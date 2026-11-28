@@ -20,6 +20,8 @@ export interface RunFilter {
   context?: string;
   /** The run is for this end customer, exactly (FOL-168). */
   customer?: string;
+  /** The run was started under this request id, exactly (FOL-482). */
+  request?: string;
 }
 
 /** The query parameters a filter comes from: tool, tool_error, agent,
@@ -40,6 +42,8 @@ export function parseRunFilter(q: { get(name: string): string | null }): { filte
   if (context) filter.context = context;
   const customer = q.get("customer");
   if (customer) filter.customer = customer;
+  const request = q.get("request");
+  if (request) filter.request = request;
   for (const [k, field] of [["min_tokens", "minTokens"], ["min_secs", "minSecs"]] as const) {
     const v = text(k);
     if (v === undefined) continue;
@@ -65,7 +69,7 @@ type FilterableStep = {
   startedAt?: string;
   finishedAt?: string;
 };
-type FilterableRun = { startedAt: string; finishedAt?: string | null; context?: { id: string }; customer?: string; steps: FilterableStep[] };
+type FilterableRun = { startedAt: string; finishedAt?: string | null; context?: { id: string }; customer?: string; request?: string; steps: FilterableStep[] };
 
 /** The index's facts, or worked out from a whole record's events (Codex
  *  review: the workspace runs page reads whole records). */
@@ -84,6 +88,7 @@ function factsOf(s: FilterableStep): { tools: string[]; toolErrors: number } {
 export function matchesRunFilter(run: FilterableRun, f: RunFilter, now = Date.now()): boolean {
   if (f.context !== undefined && run.context?.id !== f.context) return false;
   if (f.customer !== undefined && run.customer !== f.customer) return false;
+  if (f.request !== undefined && run.request !== f.request) return false;
   const steps = (run.steps ?? []).map((s) => ({ ...s, ...factsOf(s) }));
   if (f.tool && !steps.some((s) => (s.tools ?? []).some((t) => t.toLowerCase().includes(f.tool!)))) return false;
   if (f.toolError !== undefined && steps.some((s) => (s.toolErrors ?? 0) > 0) !== f.toolError) return false;

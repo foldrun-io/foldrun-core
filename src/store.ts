@@ -4007,6 +4007,10 @@ export interface RunRecord {
    *  first id, kept across rotations) that asked. A correlation only — the
    *  protocol's own state lives in the platform's a2a_tasks. */
   a2a?: { task: string; key: string };
+  /** FOL-482: the id the caller gave this start before sending it (a cloud
+   *  turn or cloud job): one start per id in a project, so a retry after a
+   *  lost answer gets this run back. Set when the run is made, never after. */
+  request?: string;
   /** A snapshot run (Part B3): the folder a person sent (its sha256), staged
    *  for the step at agents/<name>/snapshot/; the patch of what the step
    *  changed is outputs/snapshot.patch. Set when the run is made, never by a
@@ -4107,7 +4111,9 @@ export function runFilePath(tenant: string, workspace: string, runId: string) {
  * the same append-only file the charge lives in. The balance is untouched;
  * the story is complete.
  */
-export function deleteRun(tenant: string, workspace: string, runId: string, opts: { pruned?: boolean } = {}): boolean {
+/** `undone`: the queue taking back a run it never queued (a staging failure):
+ *  a request id reserved for it is freed, not kept as a deleted run's (FOL-482). */
+export function deleteRun(tenant: string, workspace: string, runId: string, opts: { pruned?: boolean; undone?: boolean } = {}): boolean {
   const file = runFilePath(tenant, workspace, runId);
   const dir = path.join(workspaceDir(tenant, workspace), "runs", runId);
   const port = records(tenant, workspace);
@@ -4125,7 +4131,7 @@ export function deleteRun(tenant: string, workspace: string, runId: string, opts
   // at it (Codex review, FOL-124).
   fs.rmSync(dir, { recursive: true, force: true });
   if (SAFE_ID.test(runId)) quietly(() => docRows(tenant, workspace)?.dropPrefix(tenant, workspace, LEGACY_CALL_KIND, `${runId}/`), undefined);
-  if (port) port.runDelete(tenant, workspace, runId);
+  if (port) port.runDelete(tenant, workspace, runId, opts.undone ? { undone: true } : undefined);
   else {
     fs.rmSync(file, { force: true });
     noteRunDeleted(path.dirname(file), runId);
@@ -4480,6 +4486,8 @@ export interface RunSummary {
   /** RunRecord.trigger and .a2a: an outside agent started it. */
   trigger?: "a2a";
   a2a?: { task: string; key: string };
+  /** RunRecord.request (FOL-482). */
+  request?: string;
   /** RunRecord.context: the conversation it belongs to (FOL-162). */
   context?: RunContext;
   /** RunRecord.customer (FOL-168). */
@@ -4528,6 +4536,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
     ...(run.revision ? { revision: run.revision } : {}),
     ...(run.trigger ? { trigger: run.trigger } : {}),
     ...(run.a2a ? { a2a: run.a2a } : {}),
+    ...(run.request ? { request: run.request } : {}),
     ...(run.context ? { context: run.context } : {}),
     ...(run.customer ? { customer: run.customer } : {}),
     awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event"),

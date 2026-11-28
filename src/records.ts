@@ -98,7 +98,10 @@ export interface RecordsPort {
   runPut(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): void;
   runGet(tenant: string, workspace: string, id: string): RunRecord | null;
   /** True when a row was there. */
-  runDelete(tenant: string, workspace: string, id: string): boolean;
+  /** `undone`: the run is taken back before it was ever queued (the queue's
+   *  own rollback), so whatever was reserved for it is freed, not kept as a
+   *  record of a run that existed (FOL-482 request ids). */
+  runDelete(tenant: string, workspace: string, id: string, opts?: { undone?: boolean }): boolean;
   /** Every run's row, newest first. */
   runSummaries(tenant: string, workspace: string): RunSummary[];
   /** The live runs, whole, newest first. */

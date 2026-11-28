@@ -5303,6 +5303,10 @@ export function createFlowRun(
   /** The run's id, when the caller chose it first (newRunId) — so what it
    *  binds to the run (session messages) is bound before the record exists. */
   id?: string,
+  /** FOL-482: the id the caller gave this start before sending it, so a
+   *  start whose answer was lost finds this run instead of making another.
+   *  Its own trailing argument, so the signature only widened. */
+  request?: string,
 ): RunRecord {
   let flowMaxOut: number | undefined;
   try {
@@ -5320,6 +5324,7 @@ export function createFlowRun(
     // An outside agent asked, over A2A: the task it serves, and whose key.
     ...(a2a ? { trigger: "a2a" as const, a2a: { task: a2a.task, key: a2a.key } } : {}),
     ...(snapshot ? { snapshot: { id: snapshot } } : {}),
+    ...(request ? { request } : {}),
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: steps.map((s) => ({
