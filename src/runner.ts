@@ -97,6 +97,7 @@ import {
   type StepRecord,
   type StepAttempt,
   sumAttempts,
+  sumTokens,
   tokensOf,
   parseSchemaText,
   STORAGE_DIR,
@@ -107,7 +108,7 @@ import {
 } from "./store.ts";
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
-import { loadCatalog, checkModel, clampEffort, catalogCost, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
+import { loadCatalog, checkModel, clampEffort, catalogCost, costOf, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
 import { resolveSecrets, getSecret, materializeSecrets, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
 import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV } from "./network.ts";
 import { BROWSER_CONFINED_ENV, VENDOR_DOOR_ENV, VENDOR_DOOR_HOSTS, browseNetworkLine, browseVerdict, vendorDoorFor } from "./browse-egress.ts";
@@ -2300,6 +2301,39 @@ export function repriced(
     push("info", `cost repriced from the gateway's catalogue: $${known.toFixed(6)} (sdk said $${sdkCost.toFixed(6)})`);
   }
   return known;
+}
+
+/**
+ * What the calls of a step a restart cut off cost (FOL-458, 28 Nov 2026).
+ *
+ * A sub-agent step failed because its worker restarted had made its calls
+ * (each is in `calls`, with its tokens) and had reported nothing: no cost, no
+ * tokens, so the step read as free and the run's total left it out. This
+ * totals the attempt that was cut off — tokens always; cost only for a step
+ * metered at the door, where the door already charged each call and the
+ * step's own cost is never billed again (billedTokenCost), so the record can
+ * say what it cost without changing a bill. A step on the operator's own key
+ * is billed from its cost, so nothing is filled in there: that is a change of
+ * what accounts pay, and is the owner's to decide.
+ *
+ * Does nothing when the attempt already has its row in `tries`, or made no calls.
+ */
+export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) => TokenPrice | null): void {
+  const attempt = step.attempts ?? 1;
+  if ((step.tries ?? []).some((t) => (t.attempt ?? t.n) === attempt)) return;
+  const calls = (step.calls ?? []).filter((c) => (c.attempt ?? 1) === attempt);
+  if (!calls.length) return;
+  const seen = sumTokens(calls.map((c) => c.tokens));
+  step.tokens = step.tokens ? sumTokens([step.tokens, seen]) : seen;
+  if (!step.meteredAtDoor) return;
+  let usd = 0;
+  for (const c of calls) {
+    const price = priceOf(c.model ?? step.model ?? "");
+    // A call with no known price leaves the cost out altogether rather than part of it.
+    if (!price) return;
+    usd += costOf({ inputTokens: c.tokens.input, outputTokens: c.tokens.output, cacheReadTokens: c.tokens.cacheRead, cacheWriteTokens: c.tokens.cacheWrite }, price);
+  }
+  step.costUsd = (step.costUsd ?? 0) + usd;
 }
 
 /**
@@ -5692,6 +5726,7 @@ function driveRunInner(
         }
         step.status = "failed";
         step.sandbox = null;
+        keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
         const entry = asker?.delegations?.find((d) => d.id === step.delegation);
         if (entry && entry.status === "running") entry.status = "failed";
