@@ -6368,7 +6368,7 @@ function driveRunInner(
           const resumed = door?.resume
             ? run.steps.find((s) => s.subagentOf === parent.agent && s.jobId === door.id && s.status === "pending" && !!s.sandbox)
             : undefined;
-          if (door?.resume && !resumed) return { status: "failed", result: "the worker running this job restarted before it finished — hand it over again if it is still needed" };
+          if (door?.resume && !resumed) return { status: "failed", result: "this job was no longer running when its step started again (no step of it was left to pick up) — hand it over again if it is still needed" };
           const id = resumed?.delegation ?? `d_${crypto.randomBytes(5).toString("hex")}`;
           // The colleague's last job for this step, when the cluster ended it
           // for want of memory or disk: the same size would end the same

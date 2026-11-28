@@ -564,7 +564,7 @@ test("FOL-457: asked to resume a job the run has no step for, it fails as before
     writeRun("acme", "desk", run);
     await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
     assert.equal(got!.status, "failed");
-    assert.match(got!.result, /restarted/);
+    assert.match(got!.result, /no longer running/);
   });
 });
 
