@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createFlowRun, driveRun, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
-import { readRun, writeRun, runComputeMeter, type FlowStep } from "../src/store.ts";
+import { keepInterruptedCalls, createFlowRun, driveRun, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
+import { readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 import { putFile, storageBaseline, readFileBytes } from "../src/storage.ts";
@@ -658,4 +658,66 @@ test("a refused credential is recognised in every wording Claude Code uses", () 
   for (const t of ["API Error: Connection refused (ECONNREFUSED)", "weekly limit reached", "API Error: 429"]) {
     assert.equal(isAuthRefusal(t), false, t);
   }
+});
+
+// FOL-458 (27 Nov 2026, cloudhost's cafe run): a sub-agent step failed because
+// its worker restarted had made 18 calls and its record said no cost and no
+// tokens, so the run's total left them out.
+const call = (n: number, input: number, output: number, extra: Record<string, unknown> = {}) => ({ id: `msg_${n}`, n, at: "2026-11-27T14:40:00.000Z", ms: 900, model: "claude-sonnet-5-5", tokens: { input, output, cacheRead: 0, cacheWrite: 0 }, tools: 1, ...extra });
+const price = () => ({ input: 2e-6, output: 10e-6 });
+
+test("keepInterruptedCalls: a step cut off keeps its calls' tokens, and their cost when the door metered them", () => {
+  const metered = { calls: [call(1, 1000, 100), call(2, 133_239, 500)], meteredAtDoor: true, costUsd: null, tokens: null } as never;
+  keepInterruptedCalls(metered, price);
+  const m = metered as { tokens: { input: number; output: number }; costUsd: number };
+  assert.deepEqual([m.tokens.input, m.tokens.output], [134_239, 600]);
+  assert.ok(Math.abs(m.costUsd - (134_239 * 2e-6 + 600 * 10e-6)) < 1e-9, `cost ${m.costUsd}`);
+});
+
+test("keepInterruptedCalls: on the operator's own key only tokens are kept — a cost there would be a new charge", () => {
+  const own = { calls: [call(1, 5000, 50)], costUsd: null, tokens: null } as never;
+  keepInterruptedCalls(own, price);
+  const o = own as { tokens: { input: number } | null; costUsd: number | null };
+  assert.equal(o.tokens?.input, 5000);
+  assert.equal(o.costUsd, null);
+});
+
+test("keepInterruptedCalls: only the cut-off attempt's calls, nothing twice, an unpriced call leaves the cost out", () => {
+  // Attempt 1 already has its row; attempt 2's calls were cut off.
+  const retried = { attempts: 2, meteredAtDoor: true, costUsd: 0.5, tokens: { input: 10, output: 1 }, tries: [{ n: 1, status: "failed", costUsd: 0.5, tokens: null }], calls: [call(1, 7, 1), call(2, 1000, 100, { attempt: 2 })] } as never;
+  keepInterruptedCalls(retried, price);
+  const r = retried as { tokens: { input: number }; costUsd: number };
+  assert.equal(r.tokens.input, 1010);
+  assert.ok(Math.abs(r.costUsd - (0.5 + 1000 * 2e-6 + 100 * 10e-6)) < 1e-9);
+  // Its row is already there: left alone.
+  const done = { attempts: 1, tries: [{ n: 1, status: "failed", costUsd: 1, tokens: null }], calls: [call(1, 9, 9)], tokens: null, costUsd: null } as never;
+  keepInterruptedCalls(done, price);
+  assert.equal((done as { tokens: unknown }).tokens, null);
+  // A call nothing can price: tokens yes, cost no.
+  const unknown = { meteredAtDoor: true, calls: [call(1, 10, 1, { model: "mystery" })], tokens: null, costUsd: null } as never;
+  keepInterruptedCalls(unknown, () => null);
+  assert.equal((unknown as { costUsd: unknown }).costUsd, null);
+  assert.equal((unknown as { tokens: { input: number } }).tokens.input, 10);
+});
+
+test("a restart fails the sub-agent step with its calls' tokens and cost on the record, and the run's total includes them", async () => {
+  const fake: Fake = async () => ({ status: "completed", result: "done", costUsd: 0.25 });
+  await withFake(fake, false, async () => {
+    const run = createFlowRun("acme", "desk", [step(), step()], "f", "running");
+    const [asker, sub] = run.steps;
+    asker.status = "pending";
+    asker.delegations = [{ id: "d-1", agent: "reader", status: "running" }];
+    sub.status = "running";
+    Object.assign(sub, { subagentOf: "worker", delegation: "d-1", meteredAtDoor: true, attempts: 1, costUsd: null, tokens: null, calls: [call(1, 2000, 200), call(2, 133_239, 400)] });
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const done = readRun("acme", "desk", run.id)!;
+    const cut = done.steps[1];
+    assert.equal(cut.status, "failed");
+    assert.equal(cut.tokens?.input, 135_239);
+    assert.ok((cut.costUsd ?? 0) > 0.27, `cost ${cut.costUsd}`);
+    assert.ok(done.steps[0].delegations?.[0].status === "failed");
+    // Display only: the door charged each call, so the step's cost is never billed again.
+    assert.equal(billedTokenCost(cut), 0);
+  });
 });
