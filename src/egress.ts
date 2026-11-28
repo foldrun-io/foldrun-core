@@ -242,6 +242,10 @@ export interface DelegationJob {
   job: string;
   /** Set when the step cancelled it (the delegate tool timed out). */
   cancelled?: () => boolean;
+  /** A worker taking the step over found this job running: the one before
+   *  it died. Re-attach to the job's sandbox if it still stands, else fail
+   *  the job (FOL-457). */
+  resume?: boolean;
 }
 
 /** Strip a header set of the proxy's own and hop-by-hop headers. */

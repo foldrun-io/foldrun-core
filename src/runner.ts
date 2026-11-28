@@ -2492,7 +2492,7 @@ async function runStepBody(
   /** Runs one job for a `sandbox: own` sub-agent as a step of its own and
    *  answers with its reply (the drive loop's delegateFor). Absent for a
    *  step that is itself a sub-agent's: depth one. */
-  delegateJob?: (agent: string, job: string, cancelled: () => boolean) => Promise<DelegationResult>,
+  delegateJob?: (agent: string, job: string, cancelled: () => boolean, door?: { id: string; resume?: boolean }) => Promise<DelegationResult>,
   /** Whether this step, finding no room to start, may go back to the queue
    *  with its run instead of waiting in this driver (the drive loop's
    *  mayDefer). Absent: it waits here, however long — a rescue, a step
@@ -3640,7 +3640,7 @@ async function runStepBody(
             // Re-attaching to a sandbox that outlived its driver: what it
             // queued before the restart is still its own, not a dead attempt's.
             { tenant, runId: runId ?? "adhoc", step: stepIndex, resuming: !!step.sandbox && step.sandbox.kind === isolation },
-            (j) => delegateJob(j.agent, j.job, j.cancelled ?? (() => false)),
+            (j) => delegateJob(j.agent, j.job, j.cancelled ?? (() => false), { id: j.id, resume: j.resume }),
           );
         } else {
           push("error", `subagents: ${delegates.map((d) => d.name).join(", ")} run in their own sandbox, and this install ${canStopAJob ? "has no door to start one from inside a step" : "cannot stop one job's sandbox on its own"} — not offered`);
@@ -5669,6 +5669,17 @@ function driveRunInner(
       // its model can hand the job over again. Never resumed or relaunched.
       for (const step of run.steps) {
         if (!step.subagentOf || (step.status !== "running" && step.status !== "pending")) continue;
+        const asker = run.steps.find((s) => s.delegations?.some((d) => d.id === step.delegation));
+        // FOL-457: a job running in a sandbox that outlives the worker goes on
+        // when the step that asked for it re-attaches to its own. Left running
+        // here; the loop below re-attaches it like any step, and the worker
+        // that serves the parent starts it again (delegateFor, door.resume).
+        // If the parent is not re-attached (its sandbox cannot be, or its
+        // check ended the run) nothing would ever drive the job: failed below.
+        if (
+          step.status === "running" && !!step.jobId && !!step.sandbox && platform.sandboxResumable(step.sandbox.kind) &&
+          asker?.status === "running" && !asker.failRun && !!asker.sandbox && platform.sandboxResumable(asker.sandbox.kind)
+        ) continue;
         // Its sandbox may still be executing — outward work included — while
         // the parent hands the job over again: destroy it before letting go
         // of the only reference to it.
@@ -5682,8 +5693,7 @@ function driveRunInner(
         step.status = "failed";
         step.sandbox = null;
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
-        const parent = run.steps.find((s) => s.delegations?.some((d) => d.id === step.delegation));
-        const entry = parent?.delegations?.find((d) => d.id === step.delegation);
+        const entry = asker?.delegations?.find((d) => d.id === step.delegation);
         if (entry && entry.status === "running") entry.status = "failed";
       }
       // The sandboxes the steps below re-attach to — the orphan sweep must
@@ -6302,13 +6312,24 @@ function driveRunInner(
         // Marked subagentOf, it is never launched, handed on or reset as a
         // step of the flow (isSplicedRecord). It gets no delegateJob of its
         // own: depth one.
-        const delegateFor = (parent: StepRecord) => async (agent: string, job: string, cancelled: () => boolean): Promise<DelegationResult> => {
+        const delegateFor = (parent: StepRecord) => async (agent: string, job: string, cancelled: () => boolean, door?: { id: string; resume?: boolean }): Promise<DelegationResult> => {
           // One folder under agents/, never a path — as the group check above.
           const dir = isOneSegment(agent) ? path.join(pDir, "agents", agent) : null;
           if (!dir || !fs.existsSync(path.join(dir, "agent.md"))) return { status: "failed", result: `${agent} is not an agent in this workspace` };
           // A stable id on both records: an index into run.steps moves when a
           // rescue or a fan-out is spliced in before the child.
-          const id = `d_${crypto.randomBytes(5).toString("hex")}`;
+          // A worker taking the parent over (FOL-457): the job the last worker
+          // started is still running in its own sandbox, which outlived that
+          // worker like the parent's did. Its step is picked up again, with
+          // its id, its sandbox and what it had written, and goes on; the
+          // parent's waiting call hears the real answer. No such step (the
+          // sandbox kind cannot be re-attached, the record is gone): the job
+          // fails as before and the parent may hand it over again.
+          const resumed = door?.resume
+            ? run.steps.find((s) => s.subagentOf === parent.agent && s.jobId === door.id && s.status === "pending" && !!s.sandbox)
+            : undefined;
+          if (door?.resume && !resumed) return { status: "failed", result: "the worker running this job restarted before it finished — hand it over again if it is still needed" };
+          const id = resumed?.delegation ?? `d_${crypto.randomBytes(5).toString("hex")}`;
           // The colleague's last job for this step, when the cluster ended it
           // for want of memory or disk: the same size would end the same
           // way, and the step that asks cannot change a colleague's size. So
@@ -6325,10 +6346,11 @@ function driveRunInner(
           const earlier = jobsFor();
           const up = delegateSizeFloor(earlier).up ?? undefined;
           const said = !!up && earlier.some((e) => e.sizeUp === up);
-          const child: StepRecord = {
+          const child: StepRecord = resumed ?? {
             agent,
             subagentOf: parent.agent,
             delegation: id,
+            ...(door ? { jobId: door.id } : {}),
             instruction: job,
             group: parent.group,
             ...(up ? { sizeUp: up } : {}),
@@ -6342,13 +6364,15 @@ function driveRunInner(
             result: null,
             costUsd: null,
           };
-          if (up && !said) {
+          if (!resumed && up && !said) {
             child.events.push({ t: new Date().toISOString(), type: "info", text: `size: ${up} asked — a job this step gave ${agent} was ended for want of memory or disk, so this one asks for a size class up` });
           }
-          run.steps.push(child);
-          const at = run.steps.length - 1;
-          const entry: StepDelegation = { id, agent, status: "running" };
-          (parent.delegations ??= []).push(entry);
+          if (resumed) child.status = "running";
+          else run.steps.push(child);
+          const at = run.steps.indexOf(child);
+          const existing = resumed ? parent.delegations?.find((d) => d.id === id) : undefined;
+          const entry: StepDelegation = existing ?? { id, agent, status: "running" };
+          if (!existing) (parent.delegations ??= []).push(entry);
           const started = Date.now();
           // The same budget rules as a step of the flow: nothing left means
           // not started (a zero ceiling would read as no cap at all), and
@@ -6723,6 +6747,23 @@ function driveRunInner(
                 // runStep mutates step.status; read it through a widened local
                 // so TS doesn't keep the "running" narrowing from above.
                 const outcome: string = step.status;
+                // FOL-457: a job re-attached on resume that the serving worker
+                // never started again would stand in its sandbox with nobody
+                // driving it. The step that asked is over: end it.
+                const mine = new Set((step.delegations ?? []).map((d) => d.id));
+                for (const kid of run.steps) {
+                  if (!kid.subagentOf || !kid.delegation || !mine.has(kid.delegation) || kid.status !== "pending" || !kid.sandbox) continue;
+                  try {
+                    platform.killSandbox?.(kid.sandbox);
+                  } catch {
+                    // a sandbox we cannot reach must not stop the run
+                  }
+                  kid.status = "failed";
+                  kid.sandbox = null;
+                  kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job ended before it was picked up again after a restart" });
+                  const left = step.delegations?.find((d) => d.id === kid.delegation);
+                  if (left && left.status === "running") left.status = "failed";
+                }
                 recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach);
                 save();
                 // A stop destroys the step's sandbox, which reads here as a
