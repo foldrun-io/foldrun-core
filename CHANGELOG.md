@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [32.2.0] — 2026-11-28
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `keepInterruptedCalls` from `@foldrun/core`
+
+- fix(runs): a sub-agent step a restart cut off keeps its calls' tokens, and their cost when the door metered them (FOL-458) ([d3d29a7](https://github.com/foldrun-io/foldrun-core/commit/d3d29a7))
+- fix(delegate): a worker restart re-attaches a running own-sandbox sub-agent instead of failing it (FOL-457) ([85cbc8a](https://github.com/foldrun-io/foldrun-core/commit/85cbc8a))
+- fix(ci): a wrong attestations answer at registry.npmjs.org is checked through registry.npmjs.com ([bacb79d](https://github.com/foldrun-io/foldrun-core/commit/bacb79d))
+
 ## [32.1.4] — 2026-11-28
 
 - fix(ci): the signature check keeps no shared cache, and says what a wrong registry answer is ([9ed7bf9](https://github.com/foldrun-io/foldrun-core/commit/9ed7bf9))
