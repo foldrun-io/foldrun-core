@@ -3763,6 +3763,11 @@ export interface StepRecord {
   /** On an isolated sub-agent's run: its job's id, as the delegating step's
    *  `delegations[].id` names it. */
   delegation?: string;
+  /** On an isolated sub-agent's run: the delegate door's id for the job (the
+   *  queue record the parent's long-poll waits on), which `delegation` is
+   *  not. A worker taking the parent over finds the running child by it
+   *  and re-attaches to the child's sandbox (FOL-457). */
+  jobId?: string;
   /** On a step that delegated to isolated sub-agents: each job, in order. */
   delegations?: StepDelegation[];
   /** FOL-162: this step reads the run's conversation — the earlier runs of

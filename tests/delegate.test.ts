@@ -504,6 +504,86 @@ test("a job left running by a dead worker is failed on resume, never launched; i
   });
 });
 
+// FOL-457: a worker restart used to fail every running own-sandbox job, though
+// its sandbox outlived the worker like the parent's did.
+const survivor = (parentSandbox: boolean) => {
+  const run = createFlowRun("acme", "desk", [step("writer")], "f", "running");
+  run.steps[0].status = "running";
+  if (parentSandbox) run.steps[0].sandbox = { kind: "fake", ref: "pod-of-writer", consumed: 2, since: new Date().toISOString() };
+  run.steps[0].delegations = [{ id: "d_x", agent: "reader", status: "running" }];
+  run.steps.push({
+    agent: "reader", subagentOf: "writer", delegation: "d_x", jobId: "job-1", instruction: "read", group: 1, optional: true, attempts: 1,
+    status: "running", events: [], result: null, costUsd: null,
+    sandbox: { kind: "fake", ref: "pod-of-reader", consumed: 1, since: new Date().toISOString() },
+  } as never);
+  return run;
+};
+
+test("FOL-457: a running job re-attaches with its parent, and the parent hears the real answer", async () => {
+  let serve: Serve | null = null;
+  let got: DelegationResult | null = null;
+  const ran: string[] = [];
+  const fake: Fake = async (args) => {
+    ran.push(agentOf(args)!);
+    if (agentOf(args) === "reader") return { status: "completed", result: "finished after the restart", costUsd: 0.03 };
+    // The worker that took the step over finds job-1 running and starts it again.
+    got = await serve!({ id: "job-1", agent: "reader", job: "read", resume: true });
+    return { status: "completed", result: `wrote it from: ${got.result}`, costUsd: 0 };
+  };
+  await withDesk(fake, { lease: async () => lease(), delegations: (_a, run) => ((serve = run), { close: async () => {} }) }, async () => {
+    const run = survivor(true);
+    writeRun("acme", "desk", run);
+    const killed: string[] = [];
+    registerPlatform({ killSandbox: (sb) => void killed.push(sb.ref) });
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const done = readRun("acme", "desk", run.id)!;
+    assert.deepEqual(killed, [], "its sandbox is not destroyed");
+    assert.equal(done.steps.length, 2, "no second record for the job");
+    assert.equal(done.steps[1].delegation, "d_x", "the same job, by its own id");
+    assert.equal(done.steps[1].status, "completed");
+    assert.ok(done.steps[1].events.some((e) => /re-attaching to the running sandbox \(pod-of-reader/.test(e.text)), done.steps[1].events.map((e) => e.text).join("\n"));
+    assert.equal(got!.status, "completed");
+    assert.equal(got!.result, "finished after the restart");
+    assert.equal(done.steps[0].delegations!.length, 1);
+    assert.equal(done.steps[0].delegations![0].status, "completed");
+    assert.equal(done.steps[0].delegations![0].costUsd, 0.03);
+    assert.equal(done.steps[0].result, "wrote it from: finished after the restart");
+    assert.deepEqual(ran.sort(), ["reader", "writer"]);
+  });
+});
+
+test("FOL-457: asked to resume a job the run has no step for, it fails as before and the parent may hand it over again", async () => {
+  let serve: Serve | null = null;
+  let got: DelegationResult | null = null;
+  const fake: Fake = async (args) => {
+    if (agentOf(args) === "writer") got = await serve!({ id: "nope", agent: "reader", job: "read", resume: true });
+    return { status: "completed", result: "ok", costUsd: 0 };
+  };
+  await withDesk(fake, { lease: async () => lease(), delegations: (_a, run) => ((serve = run), { close: async () => {} }) }, async () => {
+    const run = survivor(true);
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    assert.equal(got!.status, "failed");
+    assert.match(got!.result, /restarted/);
+  });
+});
+
+test("FOL-457: a job nobody started again is ended with the step that asked for it, its sandbox destroyed", async () => {
+  const fake: Fake = async () => ({ status: "completed", result: "ok", costUsd: 0 });
+  await withDesk(fake, { lease: async () => lease(), delegations: () => ({ close: async () => {} }) }, async () => {
+    const run = survivor(true);
+    writeRun("acme", "desk", run);
+    const killed: string[] = [];
+    registerPlatform({ killSandbox: (sb) => void killed.push(sb.ref) });
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const done = readRun("acme", "desk", run.id)!;
+    assert.deepEqual(killed, ["pod-of-reader"]);
+    assert.equal(done.steps[1].status, "failed");
+    assert.equal(done.steps[1].sandbox, null);
+    assert.equal(done.steps[0].delegations![0].status, "failed");
+  });
+});
+
 test("depth one: a job's own subagents: are not offered, of either kind", async () => {
   let serve: Serve | null = null;
   const seen: Record<string, RunInContainerArgs> = {};
