@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.0.0] — 2026-11-28
+
+### Breaking changes
+
+- `deleteRun` from `@foldrun/core` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunRecord` from `@foldrun/core`
+- `RunSummary` from `@foldrun/core`
+- `createFlowRun` from `@foldrun/core`
+
+- feat(runs): a start's request id on the run record, its summary and the runs filter; deleteRun {undone} (FOL-482) ([512e529](https://github.com/foldrun-io/foldrun-core/commit/512e529))
+
 ## [32.2.0] — 2026-11-28
 
 ### Widened in the public API
