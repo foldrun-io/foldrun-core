@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.3.0] — 2026-11-29
+
+- feat(engine): canReadOpened gets a pass — one for all the files a Grep asks about, new for each Read (FOL-504) ([7672e41](https://github.com/foldrun-io/foldrun-core/commit/7672e41))
+
 ## [33.2.1] — 2026-11-29
 
 - fix(engine): inside the walls, canReadOpened is asked of the descriptor read, not the path after (FOL-504) ([ff37c73](https://github.com/foldrun-io/foldrun-core/commit/ff37c73))
