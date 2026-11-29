@@ -148,6 +148,9 @@ export const FIELDS: Record<string, Kind> = {
   // the ms until its request body was in, and the bytes it sent. How it ended
   // is `outcome` and `phase`, words of ours.
   country: "country", reqBytes: "num",
+  // The shape of one gateway call (FOL-581): counts and closed words, never
+  // a tool's name-as-typed, input or result.
+  inputTokens: "num", outputTokens: "num", toolCalls: "num", parallelCalls: "num", toolErrors: "num", stopReason: "word",
 };
 
 export type OpsValue = string | number | boolean | null | undefined | readonly string[];
