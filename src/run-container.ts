@@ -18,7 +18,7 @@
 // The runner image bundles @foldrun/core itself, so the driver runs the same
 // executeStep the server would — one implementation, two homes.
 
-import type { RoomLevel } from "./store.ts";
+import type { RefusedOutput, RoomLevel } from "./store.ts";
 import type { PeerInfo } from "./operator.ts";
 import { isHookRecord, type HookRecord } from "./hooks.ts";
 import { platform } from "./platform.ts";
@@ -247,6 +247,9 @@ export interface ContainerStepOutcome {
   /** What the step changed that was not taken back: configuration and code
    *  (copy-back.ts). On the step record and in the trail. */
   refused?: RefusedPath[];
+  /** FOL-496: what of a snapshot step's outputs the run's store would not
+   *  keep (too big, a bad name) — on the step, noted on the run at its end. */
+  outputsRefused?: RefusedOutput[];
 }
 
 /**
@@ -2117,7 +2120,10 @@ export interface RunInContainerArgs {
    *  step to work on. Only an executor that says it can (`supportsSnapshot`
    *  on its IsolatedStepRunner) is ever given one: it stages the folder at
    *  agents/<name>/snapshot/, takes back only that agent's outputs/, and
-   *  leaves the patch there as outputs/snapshot.patch. */
+   *  leaves the patch there as outputs/snapshot.patch. FOL-496: the executor
+   *  archives that outputs/ itself, for this run, under the agent's name,
+   *  before the sandbox is let go — never via the project's shared
+   *  agents/<name>/outputs/. */
   snapshot?: { id: string };
   /** FOL-163: the run's inputs, for the step its task reaches — staged at
    *  <agentRel>/inputs/ after the workspace copy, never copied back. */

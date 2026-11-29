@@ -17,6 +17,7 @@ import type { BlobPins, PinHolder, PinKind } from "../src/blob-pins.ts";
 import { blobObjectKey, manifestObjectKey, sha256Hex } from "../src/manifest.ts";
 import { BlobMissing } from "../src/publish.ts";
 import {
+  dropRunAgentOutputs,
   archiveRunOutputs,
   dropRunOutputs,
   dropTenantOutputs,
@@ -137,6 +138,21 @@ export function runOutputsContract(label: string, make: () => Promise<Harness>):
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
+
+  t("FOL-496: one agent's outputs of one run are dropped, with their pin; the run's other agents and another run's stay", async () => {
+    const { ws, run } = ids();
+    const other = `run-${uniq()}`;
+    const mine = await publishRunOutputs(be, T, ws, run, "coder", dirWith({ "snapshot.patch": "mine" }));
+    await publishRunOutputs(be, T, ws, run, "coder@3", dirWith({ "snapshot.patch": "a later step's" }));
+    await publishRunOutputs(be, T, ws, other, "coder", dirWith({ "snapshot.patch": "another run's" }));
+    const root = path.join(tmp, "wsroot");
+    await dropRunAgentOutputs(T, ws, root, run, "coder");
+    assert.deepEqual((await h.store.list(T, ws, run)).map((r) => r.agent), ["coder@3"]);
+    assert.deepEqual((await h.store.list(T, ws, other)).map((r) => r.agent), ["coder"]);
+    assert.equal(await pins.isPinned(T, "manifest", mine.record!.manifest), false, "its pin is let go");
+    await dropRunAgentOutputs(T, ws, root, run, "coder");
+    assert.deepEqual((await h.store.list(T, ws, run)).map((r) => r.agent), ["coder@3"], "dropping none again is fine");
+  });
 
   t("publishes an agent's outputs and reads them back: names, bytes, nesting, mode", async () => {
     const { ws, run } = ids();

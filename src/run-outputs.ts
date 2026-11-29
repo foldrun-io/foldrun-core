@@ -65,7 +65,7 @@ import { opsError } from "./ops-log.ts";
 import { localDisk } from "./mirror-base.ts";
 import { refusalText } from "./run-output-refusal.ts";
 export { refusalText };
-import { listRunOutputsOnVolume, registerRunRemovedHook, runOutputPathOnVolume, type RefusedOutput, type RunOutputFile } from "./store.ts";
+import { isOneSegment, listRunOutputsOnVolume, registerRunRemovedHook, runOutputPathOnVolume, type RefusedOutput, type RunOutputFile } from "./store.ts";
 
 // ----------------------------------------------------------- the record store
 
@@ -88,7 +88,7 @@ export interface RunOutputStore {
   list(tenant: string, workspace: string, runId: string): Promise<RunOutputRecord[]>;
   /** Remove records and return them (the caller releases their pins):
    *  one run, one workspace, or (no workspace) the whole account. */
-  drop(scope: { tenant: string; workspace?: string; runId?: string }): Promise<RunOutputRecord[]>;
+  drop(scope: { tenant: string; workspace?: string; runId?: string; agent?: string }): Promise<RunOutputRecord[]>;
   /** A workspace was renamed: its records follow. What `to` held is replaced. */
   move(tenant: string, from: string, to: string): Promise<void>;
   /** The bytes this workspace's runs keep in the store, for the usage statement
@@ -100,6 +100,23 @@ const SAFE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,120}$/;
 function safeName(v: string, what: string): string {
   if (!SAFE.test(v)) throw new Error(`illegal ${what}: ${v}`);
   return v;
+}
+
+/*
+ * A snapshot step's outputs (FOL-496) are archived by the sandbox itself, for
+ * its own run, under the agent's name (what the CLI reads,
+ * `?agent=<name>&path=snapshot.patch`) — never through the project's shared
+ * agents/<agent>/outputs/: parallel cloud jobs of one agent shared that
+ * folder, and each run archived another run's patch. A snapshot run is one
+ * step (runner.ts), so one name is one step.
+ */
+
+/** Where the volume keeps one run's outputs of one agent, when the store is
+ *  off. The agent is checked as its folder is (isOneSegment): `_reviewer` is
+ *  an agent; the store's stricter names are the store's own. */
+export function runOutputsVolumeDir(workspaceRoot: string, runId: string, agent: string): string {
+  if (!isOneSegment(agent)) throw new Error(`illegal agent: ${agent}`);
+  return path.join(workspaceRoot, "runs", safeName(runId, "run"), "outputs", agent);
 }
 
 /** Files under <data>/.run-outputs/<tenant>/<workspace>/<run>/<agent>.json.
@@ -141,8 +158,16 @@ export function localRunOutputStore(root: string = path.join(dataRoot(), ".run-o
     async list(t, w, r) {
       return readDir(dir(t, w, r));
     },
-    async drop({ tenant, workspace, runId }) {
+    async drop({ tenant, workspace, runId, agent }) {
       safeName(tenant, "tenant");
+      if (agent !== undefined) {
+        // One agent's record of one run: its file alone.
+        if (!workspace || !runId) throw new Error("dropping one agent's outputs needs its workspace and run");
+        const file = path.join(dir(tenant, workspace, runId), `${safeName(agent, "agent")}.json`);
+        const had = readDir(dir(tenant, workspace, runId)).filter((r) => r.agent === agent);
+        fs.rmSync(file, { force: true });
+        return had;
+      }
       if (workspace && runId) {
         const d = dir(tenant, workspace, runId);
         const had = readDir(d);
@@ -436,6 +461,8 @@ export async function publishRunOutputs(
 export function noteRefused(
   run: { outputsRefused?: RefusedOutput[]; outputsRefusedCount?: number; steps: { status: string; events: { t: string; type: string; text: string }[] }[] },
   refused: readonly RefusedOutput[],
+  /** How many there were, when `refused` names only the first of them. */
+  total: number = refused.length,
 ): void {
   if (!refused.length) return;
   const have = run.outputsRefused ?? [];
@@ -443,12 +470,13 @@ export function noteRefused(
   const fresh = refused.filter((r) => !seen.has(`${r.agent}\u0000${r.path}`));
   if (!fresh.length) return;
   run.outputsRefused = [...have, ...fresh].slice(0, MAX_REFUSALS_ON_RECORD);
-  run.outputsRefusedCount = (run.outputsRefusedCount ?? have.length) + fresh.length;
+  run.outputsRefusedCount = (run.outputsRefusedCount ?? have.length) + fresh.length + Math.max(0, total - refused.length);
   const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
   for (const r of fresh.slice(0, 20)) {
     last?.events.push({ t: new Date().toISOString(), type: "error", text: `outputs: ${refusalText(r)}` });
   }
-  if (fresh.length > 20) last?.events.push({ t: new Date().toISOString(), type: "error", text: `outputs: ${fresh.length - 20} more files were not kept` });
+  const more = fresh.length - 20 + Math.max(0, total - refused.length);
+  if (more > 0) last?.events.push({ t: new Date().toISOString(), type: "error", text: `outputs: ${more} more files were not kept` });
 }
 
 /**
@@ -611,6 +639,17 @@ export async function dropRunOutputs(tenant: string, workspace: string, runId: s
   const b = OUT.backend;
   if (!b) return;
   await releaseRecords(b, await b.store.drop({ tenant, workspace, runId }));
+}
+
+/** One agent's (or key's) outputs of one run go — a snapshot step's fresh
+ *  attempt starts from none (FOL-496), so an earlier attempt's patch is never
+ *  what the run returns. The volume copy goes too. */
+export async function dropRunAgentOutputs(tenant: string, workspace: string, workspaceRoot: string, runId: string, agent: string): Promise<void> {
+  fs.rmSync(runOutputsVolumeDir(workspaceRoot, runId, agent), { recursive: true, force: true });
+  const b = OUT.backend;
+  // A name the store refuses was never kept there.
+  if (!b || !SAFE.test(agent)) return;
+  await releaseRecords(b, await b.store.drop({ tenant, workspace, runId, agent }));
 }
 
 /** A workspace is deleted: every run's records of it. */
