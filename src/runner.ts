@@ -31,7 +31,7 @@ import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-sc
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, grantModelKey, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
-import { archiveRunOutputs, noteRefused } from "./run-outputs.ts";
+import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { explainRefusal, isRefusalStatus, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
 import { platform } from "./platform.ts";
 import { healthKey } from "./secret-health.ts";
@@ -2475,6 +2475,22 @@ export function operatorBlock(step: Pick<StepRecord, "ask" | "approvalNote" | "a
 }
 
 
+/**
+ * A fresh attempt (not a re-attach to its held sandbox) starts from nothing
+ * an earlier one left (FOL-496): what the store would not keep of it, and on
+ * a snapshot run what it archived — gone before anything can fail, so the
+ * run never returns a failed attempt's patch as this one's.
+ */
+async function clearSnapshotAttempt(agentDir: string, tenant: string, step: StepRecord, runId: string | undefined): Promise<void> {
+  if (step.sandbox) return;
+  delete step.outputsRefused;
+  delete step.outputsRefusedCount;
+  if (!runId) return;
+  const root = workspaceRootOf(agentDir);
+  if (!readRun(tenant, path.basename(root), runId)?.snapshot) return;
+  await dropRunAgentOutputs(tenant, path.basename(root), root, runId, step.agent);
+}
+
 /** A step, and then whatever its captured calls still hold (captured-calls.ts). */
 async function runStep(...args: Parameters<typeof runStepBody>): ReturnType<typeof runStepBody> {
   try {
@@ -2680,6 +2696,17 @@ async function runStepBody(
   // attempt's span rather than starting a new one; finishedAt is stamped on
   // every exit below and the last attempt's stands.
   step.startedAt ??= new Date().toISOString();
+  // A store that cannot drop the earlier attempt's outputs fails this one,
+  // as an attempt: the retry loop may try again.
+  try {
+    await clearSnapshotAttempt(agentDir, tenant, step, runId);
+  } catch (err) {
+    push("error", `the earlier attempt's outputs could not be cleared, so nothing was run: ${err instanceof Error ? err.message : String(err)}`);
+    step.status = "failed";
+    step.finishedAt = new Date().toISOString();
+    save();
+    return;
+  }
 
   // The test seam: FOLDRUN_STUB_STEP=1 completes the step from a canned
   // script instead of a model, so the orchestration around steps — loops,
@@ -3349,8 +3376,13 @@ async function runStepBody(
     // sandbox: own sub-agents: a delegate_<name> tool each. Their jobs run as
     // steps of their own (delegate-tools.ts); dropped again below where no
     // door to the worker exists.
+    // A snapshot run is one step (FOL-496): its agent hands no job to a
+    // sandbox: own sub-agent, whose copy of the folder and outputs nothing
+    // would bring back. Sub-agents inside its own sandbox still work.
+    const inSnapshotRun = !!(runId && readRun(tenant, path.basename(workspaceRootOf(agentDir)), runId)?.snapshot);
+    if (inSnapshotRun && front.subagents?.length) push("info", "a job on a sent folder runs alone: its sandbox: own sub-agents are not offered");
     let delegates = buildDelegateSpecs({
-      names: step.subagentOf ? [] : front.subagents, self: step.agent, workspaceRoot, canRun: !!delegateJob && stepIndex !== undefined && stepIndex >= 0, push,
+      names: step.subagentOf || inSnapshotRun ? [] : front.subagents, self: step.agent, workspaceRoot, canRun: !!delegateJob && stepIndex !== undefined && stepIndex >= 0, push,
       tenant,
       tags,
       outward: (_name, acts) => void (canActOutward ||= acts),
@@ -3469,6 +3501,9 @@ async function runStepBody(
       if (!able) {
         throw new Error("this run was handed input files, and this install cannot stage them: it needs a sandbox (FOLDRUN_RUN_ISOLATION=k8s or container). Nothing was run.");
       }
+    }
+    if (snapshotId && (step.subagentOf || (runRecord?.steps.length ?? 1) > 1)) {
+      throw new Error("a run on a sent folder is one step: this one has more, so nothing was run");
     }
     if (snapshotId) {
       const able = isolatedRun() && isolation !== "container" && Boolean(platform.isolation[isolation!]) && platform.holdsSnapshot?.(isolation!) === true;
@@ -4367,6 +4402,12 @@ async function runStepBody(
       // field, saved before the cleanup, so a worker that dies there leaves
       // a step the next driver fails instead of running again.
       keepFailRun(outcome);
+      // A snapshot step's outputs the store would not keep (FOL-496), from
+      // the last go alone: on the step, noted on the run when it ends.
+      if (outcome.outputsRefused?.length) {
+        step.outputsRefused = outcome.outputsRefused.slice(0, 100);
+        step.outputsRefusedCount = outcome.outputsRefused.length;
+      }
       // What the /second door counted for this step (tools: [debate, review]), read from its lines below.
       let doorSideUsd = 0;
       if (lease) {
@@ -5393,8 +5434,12 @@ export function createFlowRun(
   //
   // This is the one thing resuming must not do: a resumed run's earlier steps
   // already wrote there, and clearing it would delete the work being resumed.
+  //
+  // A snapshot run leaves the shared folder alone (FOL-496): its steps' outputs
+  // are kept for it alone, and another run of the agent may not have archived
+  // what it copied back there yet.
   const runRoot = workspaceDir(tenant, workspace);
-  for (const agent of new Set(run.steps.map((s) => s.agent))) {
+  for (const agent of run.snapshot ? [] : new Set(run.steps.map((s) => s.agent))) {
     const outputs = path.join(runRoot, "agents", agent, "outputs");
     fs.rmSync(outputs, { recursive: true, force: true });
     fs.mkdirSync(outputs, { recursive: true });
@@ -5644,7 +5689,11 @@ function driveRunInner(
   // — TEMPORARILY, until the EFS cutover — a publish that failed) the folder is
   // copied to the volume as before.
   const archive = async () => {
-    for (const agent of new Set(run.steps.map((s) => s.agent))) {
+    // A snapshot run's outputs were archived by its step as it finished
+    // (FOL-496); the shared folders hold other runs' work. What the store
+    // would not keep is noted here, as for any run.
+    if (run.snapshot) for (const s of run.steps) if (s.outputsRefused?.length) noteRefused(run, s.outputsRefused, s.outputsRefusedCount);
+    for (const agent of run.snapshot ? [] : new Set(run.steps.map((s) => s.agent))) {
       const from = path.join(runRoot, "agents", agent, "outputs");
       if (!fs.existsSync(from) || fs.readdirSync(from).length === 0) continue;
       let done: Awaited<ReturnType<typeof archiveRunOutputs>>;

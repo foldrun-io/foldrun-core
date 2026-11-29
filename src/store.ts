@@ -3790,6 +3790,10 @@ export interface StepRecord {
    *  workspace: configuration and code, which a step proposes and a person
    *  applies (copy-back.ts, FOL-96). */
   refused?: { path: string; kind: "config" | "code" }[];
+  /** FOL-496: a snapshot step's outputs its run's store would not keep, from
+   *  its last go (at most 100 named; outputsRefusedCount is the whole number). */
+  outputsRefused?: RefusedOutput[];
+  outputsRefusedCount?: number;
   /** What the host handed back into this step's sandbox mid-step — its
    *  `sandbox: own` jobs' files, path → sha256 — recorded HERE, on the host,
    *  so the copy-out never has to take the sandbox's word for it (FOL-96). */
