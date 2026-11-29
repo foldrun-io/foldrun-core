@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.1.1] — 2026-11-29
+
+- fix(data-import): carry the account shelf (account AGENTS.md + library/) as @library (FOL-517) ([425abc7](https://github.com/foldrun-io/foldrun-core/commit/425abc7))
+
 ## [33.1.0] — 2026-11-29
 
 ### New in the public API
