@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.0.1] — 2026-11-29
+
+- fix(delegate): the message for a job that is no longer running says so, not that the worker restarted (FOL-457) (#213) ([7edc036](https://github.com/foldrun-io/foldrun-core/commit/7edc036))
+
 ## [33.0.0] — 2026-11-28
 
 ### Breaking changes
