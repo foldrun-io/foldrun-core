@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.2.0] — 2026-11-29
+
+### New in the public API
+
+- `OpenedIdentity` from `@foldrun/core/engine-loop`
+
+- feat(engine): canReadOpened — Read and Grep ask the caller about the file as it was opened (FOL-504) ([a950aea](https://github.com/foldrun-io/foldrun-core/commit/a950aea))
+
 ## [33.1.1] — 2026-11-29
 
 - fix(data-import): carry the account shelf (account AGENTS.md + library/) as @library (FOL-517) ([425abc7](https://github.com/foldrun-io/foldrun-core/commit/425abc7))
