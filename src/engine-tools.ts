@@ -65,7 +65,15 @@ export interface ToolContext {
   /** The client's own rule for what may be read (foldrun code: the folder and the ones added), over the walls':
    *  Symbols shows no location it refuses. */
   readable?: (file: string) => boolean;
+  /** The caller's own rule, asked about the file as it was opened, before its bytes are used; false refuses it
+   *  (FOL-504). A path checked before the call can be swapped before the open (a hard link to a protected file):
+   *  this sees what was actually read. Read, Edit and Symbols ask it of the descriptor they read; Grep leaves out
+   *  every file it refuses, lines and count. Absent: nothing more is asked. */
+  canReadOpened?: (file: string, st: OpenedIdentity) => boolean;
 }
+
+/** Who a file is, from the fstat of the descriptor that was read (FOL-504). */
+export type OpenedIdentity = { dev: bigint; ino: bigint; nlink: bigint };
 
 /** A command running in the background (Bash `run_in_background`, FOL-293). */
 export interface BgJob {
@@ -133,15 +141,22 @@ const ALLOW_SYNTAX_ERRORS = {
 /** A file's contents, read through the descriptor that was checked: inside
  *  the walls, the open file must be the very file now at the path the rules
  *  allow (same device and inode), so a path swapped between the check and
- *  the open is refused, not read. A string is the refusal. */
+ *  the open is refused, not read. Without walls the file is opened once,
+ *  and the caller's canReadOpened is asked about that descriptor before a
+ *  byte of it is used (FOL-504). A string is the refusal. */
 export async function readChecked(ctx: ToolContext, file: string, max?: number): Promise<Buffer | string> {
   if (!ctx.sandbox) {
-    if (max === undefined) return fs.readFileSync(file);
-    // Bounded (Symbols, FOL-297): the file as opened must be a regular file, and no more than `max` is read of it,
-    // so a path swapped for a device or a pipe is never streamed into memory.
+    // Nothing bounds the read and nothing is asked of it: read as it always was, blocking, so a FIFO waits
+    // for its writer instead of giving EOF or EAGAIN at once (Codex).
+    if (max === undefined && !ctx.canReadOpened) return fs.readFileSync(file);
     const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
     try {
-      if (!fs.fstatSync(fd).isFile()) return `${file} is not a regular file`;
+      const st = fs.fstatSync(fd, { bigint: true });
+      // Bounded (Symbols, FOL-297): the file as opened must be a regular file, and no more than `max` is read of it,
+      // so a path swapped for a device or a pipe is never streamed into memory.
+      if (max !== undefined && !st.isFile()) return `${file} is not a regular file`;
+      if (ctx.canReadOpened && !ctx.canReadOpened(file, { dev: st.dev, ino: st.ino, nlink: st.nlink })) return refusedOpened(file);
+      if (max === undefined) return fs.readFileSync(fd);
       const buf = Buffer.alloc(max);
       let n = 0;
       for (;;) {
@@ -159,7 +174,20 @@ export async function readChecked(ctx: ToolContext, file: string, max?: number):
   // however the path changes between a check and the read; `max` bounds it (head -c).
   const r = await runInside(ctx, max === undefined ? `exec /bin/cat -- ${shq(file)}` : `exec /usr/bin/head -c ${Math.floor(max)} -- ${shq(file)}`, "");
   if (r.code !== 0) return `${file} could not be read: ${r.err || "the sandbox refused it"}`;
+  // The walls held the read; the caller's rule is asked of what is at the path now, as a second net.
+  if (ctx.canReadOpened) {
+    try {
+      const st = fs.statSync(fs.realpathSync.native(file), { bigint: true });
+      if (!ctx.canReadOpened(file, { dev: st.dev, ino: st.ino, nlink: st.nlink })) return refusedOpened(file);
+    } catch {
+      return refusedOpened(file);
+    }
+  }
   return r.out;
+}
+
+function refusedOpened(file: string): string {
+  return `${file} may not be read: it is refused by the caller`;
 }
 
 /** Run a short helper inside the walls with nothing of the step's
@@ -398,20 +426,14 @@ export function imageDimensions(b: Buffer): { w: number; h: number } | null {
   return null;
 }
 
-/** The first bytes of a file, without reading all of it: inside the walls, there. */
-async function headOf(ctx: ToolContext, file: string, n: number): Promise<Buffer | null> {
-  if (ctx.sandbox) {
-    const r = await runInside(ctx, `exec /usr/bin/head -c ${n} -- ${shq(file)}`, "");
-    return r.code === 0 ? r.out : null;
-  }
+/** The first bytes of a file, without reading all of it: inside the walls, there. Through readChecked, with or
+ *  without walls, so the caller's canReadOpened is asked before these bytes are used too (FOL-504); a string is
+ *  its refusal, for the caller to pass on. Null: it could not be read here, and the whole read will say why. */
+async function headOf(ctx: ToolContext, file: string, n: number): Promise<Buffer | string | null> {
   try {
-    const fd = fs.openSync(file, "r");
-    try {
-      const buf = Buffer.alloc(n);
-      return buf.subarray(0, fs.readSync(fd, buf, 0, n, 0));
-    } finally {
-      fs.closeSync(fd);
-    }
+    const got = await readChecked(ctx, file, n);
+    if (typeof got !== "string") return got;
+    return got === refusedOpened(file) ? got : null;
   } catch {
     return null;
   }
@@ -450,6 +472,7 @@ const read: EngineTool = {
     // A large image is told from its first bytes, before the whole file is read (Codex).
     if (stat.size > READ_IMAGE_BYTES) {
       const head = await headOf(ctx, file, 16);
+      if (typeof head === "string") return fail(head);
       if (head && imageMediaType(head)) return fail(`${file} is a ${Math.round(stat.size / 1024)} KB image — larger than a model is shown (3.75 MB); make a smaller copy (sips -Z 1600 on a Mac, convert -resize 1600x1600 elsewhere) and Read that`);
     }
     const buf = await readChecked(ctx, file);
@@ -1063,6 +1086,7 @@ const { parentPort, workerData: w } = process.getBuiltinModule("node:worker_thre
 const fs = process.getBuiltinModule("node:fs");
 const re = new RegExp(w.pattern, w.flags);
 const out = [];
+const from = [];
 let total = 0;
 const seen = {};
 for (const full of w.files) {
@@ -1072,7 +1096,7 @@ for (const full of w.files) {
     try {
       const st = fs.fstatSync(fd, { bigint: true });
       if (Number(st.size) > w.maxBytes) continue;
-      seen[full] = { id: st.dev + ":" + st.ino, n: 0 };
+      seen[full] = { id: st.dev + ":" + st.ino, dev: String(st.dev), ino: String(st.ino), nlink: String(st.nlink), n: 0 };
       buf = fs.readFileSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -1088,19 +1112,26 @@ for (const full of w.files) {
     inFile++;
     if (w.mode === "content" && out.length < w.limit) {
       out.push(full + ":" + (i + 1) + ":" + (lines[i].length > 500 ? lines[i].slice(0, 500) + " [… line cut]" : lines[i]));
+      from.push(full);
     }
   }
   if (!inFile) continue;
   seen[full].n = w.mode === "content" ? inFile : 1;
   total += w.mode === "content" ? inFile : 1;
-  if (w.mode === "files_with_matches" && out.length < w.limit) out.push(full);
-  if (w.mode === "count" && out.length < w.limit) out.push(full + ":" + inFile);
+  if (w.mode === "files_with_matches" && out.length < w.limit) (out.push(full), from.push(full));
+  if (w.mode === "count" && out.length < w.limit) (out.push(full + ":" + inFile), from.push(full));
 }
-parentPort.postMessage({ out, total, seen });
+parentPort.postMessage({ out, from, total, seen });
 `;
 
 type MatchJob = { pattern: string; flags: string; files: string[]; mode: string; limit: number; maxBytes: number };
-type MatchResult = { out: string[]; total: number; seen?: Record<string, { id: string; n: number }> } | { timedOut: true } | { stopped: true } | { error: string };
+/** A file the search read: `id` is dev:ino, and dev, ino, nlink are the fstat of the descriptor read, as strings
+ *  (they cross a worker or process boundary); `n` is what it added to the total. */
+type MatchSeen = { id: string; dev: string; ino: string; nlink: string; n: number };
+/** `from[i]` is the file `out[i]` came from, exactly (FOL-504: a row is never told its file by a prefix, as `a`
+ *  and `a:b` would share one). */
+type MatchFound = { out: string[]; from?: string[]; total: number; seen?: Record<string, MatchSeen> };
+type MatchResult = MatchFound | { timedOut: true } | { stopped: true } | { error: string };
 
 /** Run MATCH_WORKER over `job.files`; end it at `ms` or when `signal` fires. */
 export function matchInWorker(job: MatchJob, signal: AbortSignal, ms: number): Promise<MatchResult> {
@@ -1119,7 +1150,7 @@ export function matchInWorker(job: MatchJob, signal: AbortSignal, ms: number): P
     const onAbort = () => finish({ stopped: true });
     const timer = setTimeout(() => finish({ timedOut: true }), ms);
     signal.addEventListener("abort", onAbort, { once: true });
-    worker.once("message", (m: { out: string[]; total: number; seen?: Record<string, { id: string; n: number }> }) => finish(m));
+    worker.once("message", (m: MatchFound) => finish(m));
     worker.once("error", (err: unknown) => finish({ error: err instanceof Error ? err.message : String(err) }));
     worker.once("exit", () => finish({ error: "the search ended without an answer" }));
   });
@@ -1194,32 +1225,57 @@ const grep: EngineTool = {
       if (filterRe && !filterRe.test(single || filterAnyDepth ? path.basename(full) : rel)) continue;
       chosen.push(full);
     }
-    const job = { pattern, flags: re.flags, files: chosen, mode, limit, maxBytes: SEARCH_FILE_BYTES };
-    const found = ctx.sandbox ? await matchInside(job, ctx, GREP_MS) : await matchInWorker(job, ctx.signal, GREP_MS);
-    if ("stopped" in found) return fail("the search was stopped");
-    if ("timedOut" in found)
-      return fail(`the search ran past ${GREP_MS / 1000} s and was ended: the pattern is too costly for this text. Use a simpler pattern or a narrower path or glob.`);
-    if ("error" in found) return fail(`the search failed: ${found.error}`);
-    let { out, total } = found;
-    // Inside the walls the search ran there, so the OS held its reads; as a
-    // second net, a file now at a path the rules deny (or swapped since it
-    // was read) is left out of the answer, its count too.
-    if (ctx.sandbox && found.seen) {
+    const deadline = Date.now() + GREP_MS;
+    let out: string[] = [];
+    let total = 0;
+    for (let files = chosen; ; ) {
+      const job = { pattern, flags: re.flags, files, mode, limit, maxBytes: SEARCH_FILE_BYTES };
+      const ms = Math.max(1, deadline - Date.now());
+      const found = ctx.sandbox ? await matchInside(job, ctx, ms) : await matchInWorker(job, ctx.signal, ms);
+      if ("stopped" in found) return fail("the search was stopped");
+      if ("timedOut" in found)
+        return fail(`the search ran past ${GREP_MS / 1000} s and was ended: the pattern is too costly for this text. Use a simpler pattern or a narrower path or glob.`);
+      if ("error" in found) return fail(`the search failed: ${found.error}`);
+      ({ out, total } = found);
+      // Inside the walls the search ran there, so the OS held its reads; as a
+      // second net, a file now at a path the rules deny (or swapped since it
+      // was read) is left out of the answer, its count too. In both cases a
+      // file the caller's canReadOpened refuses, by the identity of the very
+      // descriptor that was read, is left out the same way (FOL-504).
+      if (!(ctx.sandbox || ctx.canReadOpened) || !found.seen) break;
       const bad = new Set<string>();
-      for (const [full, { id }] of Object.entries(found.seen)) {
+      for (const [full, f] of Object.entries(found.seen)) {
         try {
+          if (ctx.canReadOpened && !ctx.canReadOpened(full, { dev: BigInt(f.dev), ino: BigInt(f.ino), nlink: BigInt(f.nlink) })) {
+            bad.add(full);
+            continue;
+          }
+          if (!ctx.sandbox) continue;
           const real = fs.realpathSync.native(full);
           const st = fs.statSync(real, { bigint: true });
-          if (`${st.dev}:${st.ino}` !== id || !ctx.sandbox.canRead(real)) bad.add(full);
+          if (`${st.dev}:${st.ino}` !== f.id || !ctx.sandbox.canRead(real)) bad.add(full);
         } catch {
           bad.add(full);
         }
       }
-      if (bad.size) {
-        // Neither its lines nor its count: the total is over accepted files.
-        out = out.filter((line) => ![...bad].some((b) => line === b || line.startsWith(`${b}:`)));
-        total = Object.entries(found.seen).reduce((sum, [full, f]) => sum + (bad.has(full) ? 0 : f.n), 0);
+      if (!bad.size) break;
+      // Neither its lines nor its count: the total is over accepted files. A
+      // row is told its file by the exact path the search kept with it, never
+      // by a prefix (`a` and `a:b`).
+      const from = found.from ?? [];
+      const kept = out.filter((_, i) => from[i] !== undefined && !bad.has(from[i]));
+      const accepted = Object.entries(found.seen).reduce((sum, [full, f]) => sum + (bad.has(full) ? 0 : f.n), 0);
+      // Refused rows took places the limit would have given accepted ones
+      // (Codex): search again without the refused files — each round leaves
+      // out at least one, so it ends. Only then: a complete answer is never
+      // searched for twice, nor lost to the deadline on a second pass.
+      if (out.length >= limit && kept.length < Math.min(limit, accepted)) {
+        files = files.filter((f) => !bad.has(f));
+        continue;
       }
+      out = kept;
+      total = accepted;
+      break;
     }
     if (!out.length) return { text: `No matches for ${pattern}${cut ? ` (search stopped at ${WALK_FILES} files)` : ""}` };
     const more = total > out.length ? `\n\n[${total - out.length} more not shown — narrow the search or raise head_limit]` : "";

@@ -42,6 +42,8 @@ import { killGroups, type EngineTool, type ToolContext, type ToolOutcome } from 
 export { ENGINE_TOOLS } from "./engine-tools.ts";
 // The Grep/Glob file filter, so a caller (koder's own-folder check, FOL-491) selects exactly the files core opens.
 export { globMatcher, globProblem } from "./engine-tools.ts";
+// What the canReadOpened option is shown of a file as it was opened (FOL-504).
+export type { OpenedIdentity } from "./engine-tools.ts";
 import type { McpConnection } from "./engine-mcp.ts";
 import { SUPPLY_PROVIDERS } from "./model-supply.ts";
 import { providerPreset } from "./providers.ts";
@@ -371,7 +373,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       .filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => ({ type: "text", text: t.slice(0, 20_000) }));
   };
-  const ctx: ToolContext = { cwd: o.cwd, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.jobs ? { jobs: o.jobs } : {}) };
+  const ctx: ToolContext = { cwd: o.cwd, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.canReadOpened ? { canReadOpened: o.canReadOpened } : {}), ...(o.jobs ? { jobs: o.jobs } : {}) };
   // Inside the walls, what a command left running (a server in the
   // background) holds the rules it started under: when a later launch finds
   // them changed, it is ended before that launch goes ahead.

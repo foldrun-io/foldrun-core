@@ -80,6 +80,9 @@ export interface LoopOptions {
    *  web_search_* / web_fetch_* / foldrun_web_browse_* types; their blocks come back in the reply. */
   serverTools?: { type: string; name: string; [k: string]: unknown }[];
   readable?: (file: string) => boolean;
+  /** The caller's own rule, asked about a file as it was opened, before its bytes are used; false refuses it
+   *  (FOL-504; ToolContext.canReadOpened). Absent: nothing more is asked. */
+  canReadOpened?: (file: string, st: import("./engine-tools.ts").OpenedIdentity) => boolean;
   /** The caller's own list for Bash's background jobs (FOL-343): it sees them as they run — foldrun code draws
    *  a row for each under the working line. Absent: the step keeps its own. */
   jobs?: Map<string, import("./engine-tools.ts").BgJob>;
@@ -272,6 +275,8 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     ...(typeof options.toolsDir === "string" && path.isAbsolute(options.toolsDir) ? { toolsDir: options.toolsDir } : {}),
     ...(Array.isArray(options.serverTools) ? { serverTools: serverToolsOf(options.serverTools) } : {}),
     ...(typeof options.readable === "function" ? { readable: options.readable as (file: string) => boolean } : {}),
+    // The caller's own rule for what was opened (FOL-504): dropped here, every tool call would run without it.
+    ...(typeof options.canReadOpened === "function" ? { canReadOpened: options.canReadOpened as NonNullable<LoopOptions["canReadOpened"]> } : {}),
     ...(options.jobs instanceof Map ? { jobs: options.jobs as Map<string, import("./engine-tools.ts").BgJob> } : {}),
     userAgent: typeof options.userAgent === "string" && /^[!-~][ -~]{0,199}$/.test(options.userAgent) && !/claude|anthropic/i.test(options.userAgent) ? options.userAgent : "foldrun-engine",
     ...mcpClientOf(options.mcpClient),
