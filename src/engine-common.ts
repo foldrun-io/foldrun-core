@@ -357,7 +357,8 @@ export async function after(o: LoopOptions, name: string, id: string, input: Jso
 }
 
 
-/** The server tools a caller may ask for, each a known dated type and its one name; anything else dropped.
+/** The server tools a caller may ask for, each a known dated type and its one name (any `foldrun_<name>_<date>`
+ *  as `foldrun_<name>`, type and name only); anything else dropped.
  *  foldrun_debate and foldrun_review (FOL-418) are sent only with a `model:` (the second model the person
  *  picked), rebuilt from their known fields so nothing else rides along. */
 export function serverToolsOf(raw: unknown[]): { type: string; name: string; [k: string]: unknown }[] {
@@ -369,7 +370,12 @@ export function serverToolsOf(raw: unknown[]): { type: string; name: string; [k:
     const x = t as { type?: unknown; name?: unknown; model?: unknown; max_tokens?: unknown; max_uses?: unknown };
     if (typeof x.name !== "string" || typeof x.type !== "string") continue;
     if (ok[x.name]?.test(x.type)) out.push(t as { type: string; name: string });
-    else if (second[x.name]?.test(x.type) && typeof x.model === "string" && x.model.includes("/")) {
+    else if (!second[x.name] && x.name !== "foldrun_web_browse" && /^foldrun_[a-z][a-z_]{0,40}$/.test(x.name) && new RegExp(`^${x.name}_\\d{8}$`).test(x.type)) {
+      // Every other tool the platform runs (FOL-412, FOL-519: foldrun_extract, then generate, docs…): sent as its
+      // type and name alone, so a new one needs no engine change; nothing else rides along. The gateway refuses a
+      // type it does not run.
+      out.push({ type: x.type, name: x.name });
+    } else if (second[x.name]?.test(x.type) && typeof x.model === "string" && x.model.includes("/")) {
       out.push({ type: x.type, name: x.name, model: x.model, ...(typeof x.max_tokens === "number" ? { max_tokens: x.max_tokens } : {}), ...(typeof x.max_uses === "number" ? { max_uses: x.max_uses } : {}) });
     }
   }

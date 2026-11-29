@@ -50,3 +50,21 @@ test("builtinToolNames / linkedToolNames read a tools: value as the runtime does
   assert.deepEqual(builtinToolNames(undefined), []);
   assert.deepEqual(builtinToolNames([{ review: "ask" }, "debate"], true), ["debate"], "ask before each use is not a grant to act unasked");
 });
+
+test("serverToolsOf: any other foldrun_<name>_<date> goes as its type and name alone (FOL-519); a mismatched or odd one is dropped", () => {
+  assert.deepEqual(
+    serverToolsOf([
+      { type: "foldrun_extract_20261129", name: "foldrun_extract", extra: "dropped" },
+      { type: "foldrun_generate_20261201", name: "foldrun_generate" },
+      { type: "foldrun_extract_20261129", name: "foldrun_generate" },
+      { type: "foldrun_web_browse_20251125", name: "foldrun_web_browse" },
+      { type: "foldrun_debate_20261127", name: "foldrun_debate" },
+      { type: "foldrun_Ex_20261129", name: "foldrun_Ex" },
+      { type: "foldrun_extract_2026112", name: "foldrun_extract" },
+    ]),
+    [
+      { type: "foldrun_extract_20261129", name: "foldrun_extract" },
+      { type: "foldrun_generate_20261201", name: "foldrun_generate" },
+    ],
+  );
+});
