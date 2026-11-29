@@ -233,3 +233,55 @@ test("walled Read: a large image the hook refuses is refused, not classified fro
     assert.match(r.text, /may not be read: it is refused by the caller/);
     assert.doesNotMatch(r.text, /image/);
   }));
+
+// Codex (CLI review): inside the walls the rule is asked of the descriptor the bytes came from, not the path after.
+test("walled readChecked: the hook is shown the identity of the file read inside the walls, and its bytes come with it", { skip: process.platform === "win32" }, () =>
+  withDir(async (dir, ctx) => {
+    const a = path.join(dir, "a.txt");
+    const twin = path.join(dir, "twin.txt");
+    fs.writeFileSync(a, "alpha\nbeta\n");
+    fs.linkSync(a, twin);
+    ctx.sandbox = { launch: async (line: string, env: Record<string, string>) => ({ line, env }), canRead: () => true, canWrite: () => true } as unknown as ToolContext["sandbox"];
+    const seen: OpenedIdentity[] = [];
+    ctx.canReadOpened = (_f, st) => (seen.push(st), true);
+    const got = await readChecked(ctx, a);
+    assert.equal(Buffer.isBuffer(got) ? got.toString("utf8") : got, "alpha\nbeta\n", "the bytes, without the identity line");
+    const st = fs.statSync(a, { bigint: true });
+    assert.deepEqual(seen, [{ dev: st.dev, ino: st.ino, nlink: 2n }]);
+    const bounded = await readChecked(ctx, a, 5);
+    assert.equal(Buffer.isBuffer(bounded) ? bounded.toString("utf8") : bounded, "alpha");
+    // Refused by identity: either name of the same file.
+    ctx.canReadOpened = refusing(a);
+    assert.match(String(await readChecked(ctx, twin)), /may not be read: it is refused by the caller/);
+  }));
+
+// Codex: the old code asked the hook about the path AFTER the read; a swap then went unseen. Here the path is
+// replaced right after the helper inside the walls exits, before readChecked goes on: the hook must still be
+// shown the file that was read.
+test("walled readChecked: a path swapped after the read inside the walls — the hook sees the file read, not the new one", { skip: process.platform === "win32" }, () =>
+  withDir(async (dir, ctx) => {
+    const a = path.join(dir, "a.txt");
+    const other = path.join(dir, "other.txt");
+    fs.writeFileSync(a, "original\n");
+    fs.writeFileSync(other, "swapped in\n");
+    const before = fs.statSync(a, { bigint: true }).ino;
+    const q = (x: string) => `'${x.replace(/'/g, "'\\''")}'`;
+    ctx.sandbox = { launch: async (line: string, env: Record<string, string>) => ({ line: `( ${line} ); /bin/mv -f ${q(other)} ${q(a)}`, env }), canRead: () => true, canWrite: () => true } as unknown as ToolContext["sandbox"];
+    const seen: bigint[] = [];
+    ctx.canReadOpened = (_f, st) => (seen.push(st.ino), true);
+    const got = await readChecked(ctx, a);
+    assert.equal(Buffer.isBuffer(got) ? got.toString("utf8") : got, "original\n");
+    assert.notEqual(fs.statSync(a, { bigint: true }).ino, before, "the path was swapped");
+    assert.deepEqual(seen, [before], "the hook was shown the file that was read");
+  }));
+
+test("walled readChecked: a bound that is no number is refused, never read whole; a missing file says why", { skip: process.platform === "win32" }, () =>
+  withDir(async (dir, ctx) => {
+    const a = path.join(dir, "a.txt");
+    fs.writeFileSync(a, "x".repeat(100));
+    ctx.sandbox = { launch: async (line: string, env: Record<string, string>) => ({ line, env }), canRead: () => true, canWrite: () => true } as unknown as ToolContext["sandbox"];
+    ctx.canReadOpened = () => true;
+    assert.match(String(await readChecked(ctx, a, Number.NaN)), /must be a number/);
+    assert.match(String(await readChecked(ctx, path.join(dir, "missing.txt"))), /could not be read: ENOENT/);
+  }));
+

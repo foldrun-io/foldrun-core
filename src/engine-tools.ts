@@ -170,21 +170,57 @@ export async function readChecked(ctx: ToolContext, file: string, max?: number):
       fs.closeSync(fd);
     }
   }
+  // With the caller's rule, the read inside the walls says which file it read: a node program opens it once and
+  // reports that descriptor's identity before its bytes, so the rule is asked of the file the bytes came from, not
+  // of whatever is at the path afterwards (FOL-504, Codex).
+  if (ctx.canReadOpened) {
+    // A bound that is no number would cross as null, which means "all of it" (Codex): refused, never unbounded.
+    if (max !== undefined && !(Number.isFinite(max) && max >= 0)) return `${file} could not be read: the most to read must be a number`;
+    const r = await runInside(ctx, `exec ${shq(process.execPath)} --input-type=commonjs -e ${shq(READ_CHILD)}`, JSON.stringify({ file, max: max === undefined ? null : Math.floor(max) }));
+    if (r.code !== 0) return `${file} could not be read: ${r.err || "the sandbox refused it"}`;
+    const nl = r.out.indexOf(10);
+    let id: { dev: string; ino: string; nlink: string };
+    try {
+      id = JSON.parse(r.out.subarray(0, nl).toString("utf8")) as { dev: string; ino: string; nlink: string };
+    } catch {
+      return `${file} could not be read: the sandbox gave no readable answer`;
+    }
+    if (nl < 0 || !ctx.canReadOpened(file, { dev: BigInt(id.dev), ino: BigInt(id.ino), nlink: BigInt(id.nlink) })) return refusedOpened(file);
+    return r.out.subarray(nl + 1);
+  }
   // Inside the walls the read itself runs there (cat), so the OS holds it
   // however the path changes between a check and the read; `max` bounds it (head -c).
   const r = await runInside(ctx, max === undefined ? `exec /bin/cat -- ${shq(file)}` : `exec /usr/bin/head -c ${Math.floor(max)} -- ${shq(file)}`, "");
   if (r.code !== 0) return `${file} could not be read: ${r.err || "the sandbox refused it"}`;
-  // The walls held the read; the caller's rule is asked of what is at the path now, as a second net.
-  if (ctx.canReadOpened) {
-    try {
-      const st = fs.statSync(fs.realpathSync.native(file), { bigint: true });
-      if (!ctx.canReadOpened(file, { dev: st.dev, ino: st.ino, nlink: st.nlink })) return refusedOpened(file);
-    } catch {
-      return refusedOpened(file);
-    }
-  }
   return r.out;
 }
+
+// The read half of readChecked inside the walls when the caller has a rule for what was opened: one open, its
+// identity as one JSON line, then its bytes (at most `max`). A bounded read refuses what is not a regular file,
+// as the read outside the walls does.
+const READ_CHILD = `
+const fs = require("node:fs");
+try {
+  const w = JSON.parse(fs.readFileSync(0, "utf8"));
+  const fd = fs.openSync(w.file, fs.constants.O_RDONLY | (w.max !== null ? (fs.constants.O_NONBLOCK || 0) : 0));
+  const st = fs.fstatSync(fd, { bigint: true });
+  if (w.max !== null && !st.isFile()) { process.stderr.write(w.file + " is not a regular file\\n"); process.exit(3); }
+  let body;
+  if (w.max === null) body = fs.readFileSync(fd);
+  else {
+    const buf = Buffer.alloc(w.max);
+    let n = 0;
+    for (;;) { const got = fs.readSync(fd, buf, n, w.max - n, null); if (got <= 0) break; n += got; if (n >= w.max) break; }
+    body = buf.subarray(0, n);
+  }
+  process.stdout.write(JSON.stringify({ dev: String(st.dev), ino: String(st.ino), nlink: String(st.nlink) }) + "\\n");
+  process.stdout.write(body);
+} catch (e) {
+  // The cause as the last line of stderr, which is what runInside keeps (Codex): not Node's version banner.
+  process.stderr.write(String((e && (e.code || e.message)) || e) + "\\n");
+  process.exit(2);
+}
+`;
 
 function refusedOpened(file: string): string {
   return `${file} may not be read: it is refused by the caller`;
