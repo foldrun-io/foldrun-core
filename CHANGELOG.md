@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.4.0] — 2026-11-29
+
+- feat(engine): any foldrun_<name>_<date> server tool is sent, as its type and name alone (FOL-519) ([5d01ac8](https://github.com/foldrun-io/foldrun-core/commit/5d01ac8))
+
 ## [33.3.0] — 2026-11-29
 
 - feat(engine): canReadOpened gets a pass — one for all the files a Grep asks about, new for each Read (FOL-504) ([7672e41](https://github.com/foldrun-io/foldrun-core/commit/7672e41))
