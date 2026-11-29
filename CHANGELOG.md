@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.5.0] — 2026-11-29
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+- fix(cloud jobs): each snapshot run keeps its own patch, never via the shared outputs/ (FOL-496) (#221) ([6241c59](https://github.com/foldrun-io/foldrun-core/commit/6241c59))
+
 ## [33.4.0] — 2026-11-29
 
 - feat(engine): any foldrun_<name>_<date> server tool is sent, as its type and name alone (FOL-519) ([5d01ac8](https://github.com/foldrun-io/foldrun-core/commit/5d01ac8))
