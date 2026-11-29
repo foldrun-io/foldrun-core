@@ -68,8 +68,10 @@ export interface ToolContext {
   /** The caller's own rule, asked about the file as it was opened, before its bytes are used; false refuses it
    *  (FOL-504). A path checked before the call can be swapped before the open (a hard link to a protected file):
    *  this sees what was actually read. Read, Edit and Symbols ask it of the descriptor they read; Grep leaves out
-   *  every file it refuses, lines and count. Absent: nothing more is asked. */
-  canReadOpened?: (file: string, st: OpenedIdentity) => boolean;
+   *  every file it refuses, lines and count. `pass` is one object for every file one check asks about together —
+   *  all the files one Grep read, asked after its reads — and a new one for each Read: a caller may keep what it
+   *  looked up for a pass, never across passes. Absent: nothing more is asked. */
+  canReadOpened?: (file: string, st: OpenedIdentity, pass: object) => boolean;
 }
 
 /** Who a file is, from the fstat of the descriptor that was read (FOL-504). */
@@ -155,7 +157,7 @@ export async function readChecked(ctx: ToolContext, file: string, max?: number):
       // Bounded (Symbols, FOL-297): the file as opened must be a regular file, and no more than `max` is read of it,
       // so a path swapped for a device or a pipe is never streamed into memory.
       if (max !== undefined && !st.isFile()) return `${file} is not a regular file`;
-      if (ctx.canReadOpened && !ctx.canReadOpened(file, { dev: st.dev, ino: st.ino, nlink: st.nlink })) return refusedOpened(file);
+      if (ctx.canReadOpened && !ctx.canReadOpened(file, { dev: st.dev, ino: st.ino, nlink: st.nlink }, {})) return refusedOpened(file);
       if (max === undefined) return fs.readFileSync(fd);
       const buf = Buffer.alloc(max);
       let n = 0;
@@ -185,7 +187,7 @@ export async function readChecked(ctx: ToolContext, file: string, max?: number):
     } catch {
       return `${file} could not be read: the sandbox gave no readable answer`;
     }
-    if (nl < 0 || !ctx.canReadOpened(file, { dev: BigInt(id.dev), ino: BigInt(id.ino), nlink: BigInt(id.nlink) })) return refusedOpened(file);
+    if (nl < 0 || !ctx.canReadOpened(file, { dev: BigInt(id.dev), ino: BigInt(id.ino), nlink: BigInt(id.nlink) }, {})) return refusedOpened(file);
     return r.out.subarray(nl + 1);
   }
   // Inside the walls the read itself runs there (cat), so the OS holds it
@@ -1280,9 +1282,12 @@ const grep: EngineTool = {
       // descriptor that was read, is left out the same way (FOL-504).
       if (!(ctx.sandbox || ctx.canReadOpened) || !found.seen) break;
       const bad = new Set<string>();
+      // One pass: every file this search read, asked about after all its reads (the caller may keep what it
+      // looked up for the pass; a Read's check is a pass of its own).
+      const pass = {};
       for (const [full, f] of Object.entries(found.seen)) {
         try {
-          if (ctx.canReadOpened && !ctx.canReadOpened(full, { dev: BigInt(f.dev), ino: BigInt(f.ino), nlink: BigInt(f.nlink) })) {
+          if (ctx.canReadOpened && !ctx.canReadOpened(full, { dev: BigInt(f.dev), ino: BigInt(f.ino), nlink: BigInt(f.nlink) }, pass)) {
             bad.add(full);
             continue;
           }

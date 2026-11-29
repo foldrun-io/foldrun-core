@@ -285,3 +285,20 @@ test("walled readChecked: a bound that is no number is refused, never read whole
     assert.match(String(await readChecked(ctx, path.join(dir, "missing.txt"))), /could not be read: ENOENT/);
   }));
 
+// The pass (FOL-504): one object for all the files a Grep asks about together, a new one for each Read.
+test("canReadOpened's pass: shared by one Grep's files, new for each Read", () =>
+  withDir(async (dir, ctx) => {
+    fs.writeFileSync(path.join(dir, "a.txt"), "alpha\n");
+    fs.writeFileSync(path.join(dir, "b.txt"), "alpha\n");
+    const passes: object[] = [];
+    ctx.canReadOpened = (_f, _st, pass) => (passes.push(pass), true);
+    await Grep.run({ pattern: "alpha" }, ctx);
+    assert.equal(passes.length, 2);
+    assert.equal(passes[0], passes[1], "one Grep, one pass");
+    passes.length = 0;
+    await readChecked(ctx, path.join(dir, "a.txt"));
+    await readChecked(ctx, path.join(dir, "a.txt"));
+    assert.equal(passes.length, 2);
+    assert.notEqual(passes[0], passes[1], "each Read its own pass");
+  }));
+

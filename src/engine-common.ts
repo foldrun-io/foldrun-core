@@ -82,7 +82,7 @@ export interface LoopOptions {
   readable?: (file: string) => boolean;
   /** The caller's own rule, asked about a file as it was opened, before its bytes are used; false refuses it
    *  (FOL-504; ToolContext.canReadOpened). Absent: nothing more is asked. */
-  canReadOpened?: (file: string, st: import("./engine-tools.ts").OpenedIdentity) => boolean;
+  canReadOpened?: (file: string, st: import("./engine-tools.ts").OpenedIdentity, pass: object) => boolean;
   /** The caller's own list for Bash's background jobs (FOL-343): it sees them as they run — foldrun code draws
    *  a row for each under the working line. Absent: the step keeps its own. */
   jobs?: Map<string, import("./engine-tools.ts").BgJob>;
