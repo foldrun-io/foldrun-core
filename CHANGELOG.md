@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.6.0] — 2026-11-29
+
+- feat(ops-log): fields for one gateway call's shape (FOL-581) ([c7ad183](https://github.com/foldrun-io/foldrun-core/commit/c7ad183))
+
 ## [33.5.0] — 2026-11-29
 
 ### Widened in the public API
