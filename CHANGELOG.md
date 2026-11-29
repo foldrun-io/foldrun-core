@@ -13,6 +13,15 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.1.0] — 2026-11-29
+
+### New in the public API
+
+- `globMatcher` from `@foldrun/core/engine-loop`
+- `globProblem` from `@foldrun/core/engine-loop`
+
+- feat(engine-loop): export the Grep/Glob file filter (globMatcher, globProblem) (FOL-491) ([ceafdbf](https://github.com/foldrun-io/foldrun-core/commit/ceafdbf))
+
 ## [33.0.1] — 2026-11-29
 
 - fix(delegate): the message for a job that is no longer running says so, not that the worker restarted (FOL-457) (#213) ([7edc036](https://github.com/foldrun-io/foldrun-core/commit/7edc036))
