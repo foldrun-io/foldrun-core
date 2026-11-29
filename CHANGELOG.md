@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [33.2.1] — 2026-11-29
+
+- fix(engine): inside the walls, canReadOpened is asked of the descriptor read, not the path after (FOL-504) ([ff37c73](https://github.com/foldrun-io/foldrun-core/commit/ff37c73))
+
 ## [33.2.0] — 2026-11-29
 
 ### New in the public API
