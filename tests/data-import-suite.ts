@@ -12,7 +12,7 @@ import { scanSource, runImport, verifyImport, planImport, renderPlan, renderVeri
 import { headsOf, manifestsAt, publish, type Deps } from "../src/publish.ts";
 import { blobObjectKey, sha256Hex, MODE_EXEC } from "../src/manifest.ts";
 import type { BlobSweeper } from "../src/blob-store.ts";
-import { buildSource, BINARY, BIG, CANARY } from "./data-import-fixture.ts";
+import { buildSource, BINARY, BIG, CANARY, ACCOUNT_AGENTS_MD } from "./data-import-fixture.ts";
 
 export interface ImportHarness {
   deps: Deps & { blobs: Deps["blobs"] & Partial<BlobSweeper> };
@@ -72,7 +72,14 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
     assert.ok(desk.unmapped.some((u) => u.path === "trigger-log.jsonl.imported-2026-11-09"), "a set-aside trigger log is reported, not read");
     assert.deepEqual(desk.runs, { recordFiles: 2, outputFolders: 1, outputFiles: 1, outputBytes: "output bytes\n".length }, "runs/ is counted, never read");
     assert.ok(!desk.files.some((f) => f.path.includes(".claude")), "engine home files are not project content");
-    for (const p of ["storage", "secrets.json", "library", ".history"]) assert.ok(acme.unmapped.some((u) => u.path === p), `account-level ${p} is reported`);
+    for (const p of ["storage", "secrets.json", ".history"]) assert.ok(acme.unmapped.some((u) => u.path === p), `account-level ${p} is reported`);
+    // The account shelf is imported now (FOL-517), as the scope "@library", not left behind as unmapped.
+    for (const p of ["library", "AGENTS.md"]) assert.ok(!acme.unmapped.some((u) => u.path === p), `account-level ${p} is no longer unmapped`);
+    const shelf = acme.workspaces.find((w) => w.workspace === "@library")!;
+    assert.ok(shelf, "the account shelf is scanned");
+    assert.deepEqual(shelf.files.map((f) => f.path).sort(), ["AGENTS.md", "library/agents/helper/AGENTS.md"], "only what the shelf owns: never workspaces/, storage/ or secrets");
+    assert.deepEqual(shelf.unmapped, [], "the rest of the account folder is the tenant scan's to report");
+    assert.ok(!scan.tenants.find((t) => t.tenant === "gamma")!.workspaces.some((w) => w.workspace === "@library"), "an account with no shelf gets no @library scope");
 
     const legacy = scan.tenants.find((t) => t.tenant === "beta")!;
     assert.deepEqual(legacy.workspaces.map((w) => w.workspace), ["old"], "a workspace under the legacy projects/ name is found");
@@ -85,7 +92,7 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
     const before = snapshot(src);
     const scan = await scanSource({ source: src });
     const report = await runImport(scan, { deps: h.deps });
-    assert.deepEqual(report.results.map((r) => `${r.tenant}/${r.workspace}:${r.status}`), ["acme/desk:imported", "acme/desk2:imported", "beta/old:imported", "gamma/blank:empty"]);
+    assert.deepEqual(report.results.map((r) => `${r.tenant}/${r.workspace}:${r.status}`), ["acme/desk:imported", "acme/desk2:imported", "acme/@library:imported", "beta/old:imported", "gamma/blank:empty"]);
     assert.equal(report.results[0].filesStreamed, 1, "the large file went up from disk");
 
     const heads = await headsOf(h.deps, { tenant: "acme", workspace: "desk" });
@@ -100,9 +107,16 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
     assert.ok(!Object.keys(all).some((p) => p.includes("evil") || p.includes("scratch") || p.includes("hooks.json") || p.includes("secrets")));
     assert.equal((await h.deps.revisions.revisions({ tenant: "acme", workspace: "desk" }))[0].by, "import:data-folder");
 
+    // The account shelf: in object storage, under the scope every pod syncs it from.
+    const shelfHeads = await headsOf(h.deps, { tenant: "acme", workspace: "@library" });
+    const shelf = (await manifestsAt(h.deps, "acme", shelfHeads)).authored.files;
+    assert.deepEqual(Object.keys(shelf).sort(), ["AGENTS.md", "library/agents/helper/AGENTS.md"]);
+    assert.equal(shelf["AGENTS.md"].sha, sha256Hex(ACCOUNT_AGENTS_MD), "the account AGENTS.md, byte for byte");
+    assert.ok(await h.deps.blobs.head(blobObjectKey("acme", shelf["AGENTS.md"].sha)), "its bytes are a blob in the store");
+
     const v = await verifyImport(scan, { deps: h.deps, deep: true });
     assert.equal(v.pass, true, renderVerify(v));
-    assert.equal(v.workspaces.length, 4);
+    assert.equal(v.workspaces.length, 5);
     const files = writeVerifyReport(out, src, v);
     assert.equal(JSON.parse(fs.readFileSync(files.json, "utf8")).pass, true);
     const txt = fs.readFileSync(files.txt, "utf8");
@@ -145,7 +159,7 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
     const count = async () => (await h.deps.revisions.revisions({ tenant: "acme", workspace: "desk" })).length;
     const n = await count();
     const again = await runImport(await scanSource({ source: src }), { deps: h.deps });
-    assert.deepEqual(again.results.map((r) => r.status), ["unchanged", "unchanged", "unchanged", "empty"]);
+    assert.deepEqual(again.results.map((r) => r.status), ["unchanged", "unchanged", "unchanged", "unchanged", "empty"]);
     assert.equal(await count(), n, "no new revision");
 
     fs.writeFileSync(path.join(src, "acme", "workspaces", "desk", "memory", "edited.md"), "new\n");
@@ -187,7 +201,7 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
 
     broken = false;
     const second = await runImport(scan, { deps: h.deps });
-    assert.deepEqual(second.results.map((r) => r.status), ["imported", "unchanged", "unchanged", "empty"]);
+    assert.deepEqual(second.results.map((r) => r.status), ["imported", "unchanged", "unchanged", "unchanged", "empty"]);
     assert.equal((await verifyImport(scan, { deps: h.deps })).pass, true);
   });
 

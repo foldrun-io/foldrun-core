@@ -14,6 +14,9 @@ export const BINARY = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x00, 0x01, 0x89, 0x5
 /** Over the importer's large-file limit (8 MiB): streamed from disk, never read whole. */
 export const BIG = Buffer.alloc(9 * 1024 * 1024 + 7, "foldrun-big-file-");
 
+/** The account's AGENTS.md: a setting and prose every agent in the account reads. */
+export const ACCOUNT_AGENTS_MD = "---\ntimezone: Australia/Sydney\n---\nAcme house rule: answer in plain English.\n";
+
 const AGENT = (n: string) => `---\nname: ${n}\n---\n${n} body\n`;
 
 /** Can this disk hold `a` and `A` as two files? (A Mac's default one cannot.) */
@@ -61,6 +64,8 @@ export function buildSource(): string {
   put(path.join(root, "acme", "storage", "desk", "index.json"), "{}");
   put(path.join(root, "acme", "secrets.json"), JSON.stringify({ ONE: { data: CANARY } }));
   put(path.join(root, "acme", "library", "agents", "helper", "AGENTS.md"), AGENT("helper"));
+  // the account shelf's own AGENTS.md: the context every agent in every project is given
+  put(path.join(root, "acme", "AGENTS.md"), ACCOUNT_AGENTS_MD);
   put(path.join(root, "acme", ".history", "desk", "x.json"), "{}");
 
   // ---- acme/desk2: shares a file's bytes with desk (one blob, two workspaces)

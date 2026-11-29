@@ -1,7 +1,10 @@
 // The data importer (FOL-126 phase 8): an old-style /data folder's workspace
 // content in, as revisions + blobs.
 //
-//   scanSource   read the folder (never writes to it) and say what is in it
+//   scanSource   read the folder (never writes to it) and say what is in it;
+//                each account's shelf (its own AGENTS.md, legacy project.md and
+//                library/) is one more scope, "@library" (FOL-517: until then
+//                it was reported as unmapped and left behind)
 //   runImport    publish every workspace's authored files and `state/` through
 //                the publish protocol, each side on its own head
 //   verifyImport compare every workspace's heads with the folder by path,
@@ -217,7 +220,18 @@ const PLATFORM_MARKERS: Record<string, string> = {
   storage: "workspace-local storage folder (the storage index moved in FOL-152; not read here)",
 };
 
+/** The account shelf's scope (FOL-126): the account's own AGENTS.md (legacy
+ *  project.md) and library/, in the store as the workspace "@library" whose
+ *  folder is the account's — the scope the journal, the mirror and every pod
+ *  already read it through. */
+export const SHELF = "@library";
+/** A name at the top of the account folder that the shelf owns: library/ and
+ *  every authored root file — AGENTS.md, project.md and their conflict copies,
+ *  by the manifest's own rule (sideOf), so nothing the store accepts is left. */
+const isShelfEntry = (name: string): boolean => name === "library" || (!name.includes("/") && sideOf(name) === "authored");
+
 async function scanWorkspace(tenant: string, workspace: string, dir: string): Promise<WorkspaceScan> {
+  const shelf = workspace === SHELF;
   const ws: WorkspaceScan = {
     tenant, workspace, dir, files: [], bytes: 0, unmapped: [], conflicts: [],
     runs: { recordFiles: 0, outputFolders: 0, outputFiles: 0, outputBytes: 0 },
@@ -239,7 +253,11 @@ async function scanWorkspace(tenant: string, workspace: string, dir: string): Pr
       let st: fs.Stats;
       try {
         st = fs.lstatSync(a);
-      } catch {
+      } catch (err) {
+        // Gone since the listing is nothing; anything else (EACCES on a folder
+        // that lists but cannot be searched) is a path the scan cannot see, so
+        // it is reported, and mirror never deletes there (Codex review, FOL-517).
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") ws.unmapped.push({ path: r, reason: `unreadable (${(err as NodeJS.ErrnoException).code ?? "error"})` });
         continue;
       }
       if (st.isSymbolicLink()) ws.unmapped.push({ path: r, reason: "symbolic link (refused, never followed)" });
@@ -258,11 +276,15 @@ async function scanWorkspace(tenant: string, workspace: string, dir: string): Pr
   }
   for (const e of top.sort(byName)) {
     const name = e.name;
+    // The shelf's folder is the account's: only what the shelf owns is read;
+    // the rest (workspaces/, storage/, secrets …) is the tenant scan's to report.
+    if (shelf && !isShelfEntry(name)) continue;
     const abs = path.join(dir, name);
     let st: fs.Stats;
     try {
       st = fs.lstatSync(abs);
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") ws.unmapped.push({ path: name, reason: `unreadable (${(err as NodeJS.ErrnoException).code ?? "error"})` });
       continue;
     }
     if (st.isSymbolicLink()) {
@@ -384,8 +406,19 @@ export async function scanSource(opts: ScanOptions): Promise<SourceScan> {
         t.workspaces.push(await scanWorkspace(tenant, w, dir));
       }
     }
+    // The account shelf (account AGENTS.md + library/), as the scope "@library":
+    // until FOL-517 it was reported as unmapped and left behind, so the 15 Nov
+    // 2026 cutover came up with no account AGENTS.md on any pod.
+    // Any shelf-named entry selects the scope, whatever its type: a folder
+    // named AGENTS.md or a file named library is then REPORTED by the shelf
+    // scan, never silently passed over (Codex review).
+    const hasShelf = fs.readdirSync(troot).some(isShelfEntry);
+    const shelfWanted = !opts.workspaces?.length || opts.tenants?.includes(tenant) || opts.workspaces.includes(`${tenant}/${SHELF}`);
+    const shelfScanned = hasShelf && shelfWanted;
+    if (shelfScanned) t.workspaces.push(await scanWorkspace(tenant, SHELF, troot));
     for (const e of fs.readdirSync(troot, { withFileTypes: true }).sort(byName)) {
       if (e.name === "workspaces" || e.name === "projects") continue;
+      if (shelfScanned && isShelfEntry(e.name)) continue; // the shelf scan above reads (or reports) it
       const p = path.join(troot, e.name);
       const tl = e.isDirectory() ? tally(p) : { files: 1, bytes: fs.lstatSync(p).size };
       const reason = e.name === ".history" ? "old history snapshots (revisions start from the imported tree)"
@@ -476,6 +509,14 @@ export async function importWorkspace(scan: WorkspaceScan, opts: ImportOptions):
     const want = wantManifest(scan);
     let changes: Changes = diffManifests(haveAll, want);
     if (!opts.mirror) changes = Object.fromEntries(Object.entries(changes).filter(([, c]) => c.op === "put"));
+    else {
+      // A path the scan could not look inside (a refused link, an unreadable
+      // folder) says nothing about what is under it: mirror never deletes
+      // there, or a library/ turned into a link would empty the stored one
+      // and verify, scanning the same way, would pass (Codex review, FOL-517).
+      const blind = scan.unmapped.filter((u) => /symbolic link|unreadable/.test(u.reason)).map((u) => u.path);
+      changes = Object.fromEntries(Object.entries(changes).filter(([p, c]) => c.op === "put" || !blind.some((b) => p === b || p.startsWith(`${b}/`))));
+    }
     if (!Object.keys(changes).length) return { ...res, status: scan.files.length ? "unchanged" : "empty" };
 
     // The heads it starts from are part of the operation: the same changes

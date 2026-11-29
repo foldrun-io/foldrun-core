@@ -1634,7 +1634,11 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
     if (workspace === "@library") {
       // The shelf's folder is the ACCOUNT's: only what the shelf owns goes —
       // never the account folder with every workspace in it (Codex review).
-      fs.rmSync(path.join(dir, "AGENTS.md"), { force: true });
+      // Every authored root file it can hold, not only AGENTS.md: a project.md
+      // left behind would still be read as the account's context (Codex, FOL-517).
+      // Files only: a folder that happens to carry such a name is not the shelf's,
+      // and a plain rmSync of it would throw and stall every later sync (Codex).
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) if (!e.isDirectory() && sideOf(e.name) === "authored") fs.rmSync(path.join(dir, e.name), { force: true });
       fs.rmSync(path.join(dir, "library"), { recursive: true, force: true });
     } else fs.rmSync(dir, { recursive: true, force: true });
     dropMirrorBase(tenant, workspace);
