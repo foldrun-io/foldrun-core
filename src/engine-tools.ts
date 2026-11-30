@@ -92,6 +92,11 @@ export interface BgJob {
   /** Wakes a `wait` when output arrives or it exits. */
   wake: Set<() => void>;
   startedAt: number;
+  /** The sandbox's id for it, and how many of its refusals were told (FOL-620). */
+  sbx?: string;
+  told?: Set<string>;
+  /** Whether its record was already waited for after it ended. */
+  settled?: boolean;
 }
 
 /** How Edit and Write check a change's syntax here: Python through the walls when they are up. */
@@ -1341,7 +1346,9 @@ function jobNews(job: BgJob): string {
   const lost = from - job.read;
   const text = job.out.slice(from - job.base);
   job.read = job.base + job.out.length;
-  const body = capped(text.trimEnd());
+  const shown = capped(text.trimEnd());
+  // Marked last: truncation can start a line in the middle of one (Codex).
+  const body = job.sbx ? ownLines(shown) : shown;
   return (lost ? `[${lost} characters it printed before this were dropped — the job keeps only its latest output]\n` : "") + body;
 }
 
@@ -1369,7 +1376,7 @@ function endJob(job: BgJob, ctx: ToolContext): void {
 }
 
 /** Start `line` in the background: its own process group, stdin open for later writes, output kept in a tail. */
-async function startJob(command: string, line: string, env: Record<string, string | undefined>, ctx: ToolContext): Promise<ToolOutcome> {
+async function startJob(command: string, line: string, env: Record<string, string | undefined>, ctx: ToolContext, sbx?: string): Promise<ToolOutcome> {
   const jobs = (ctx.jobs ??= new Map());
   // A finished job the model has read to the end makes room for a new one.
   for (const [id, j] of jobs) if (j.exit && j.read >= j.base + j.out.length && jobs.size >= BG_JOBS_MAX) jobs.delete(id);
@@ -1381,7 +1388,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   // A child that starts a process group of its own is not this job's to end — the same bound every command has.
   const child = spawn(ctx.sandbox ? LAUNCHER : ctx.shell ?? "bash", ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
   if (child.pid) ctx.groups.add(child.pid);
-  const job: BgJob = { id, command, pid: child.pid, out: "", base: 0, read: 0, exit: null, stdin: child.stdin, wake: new Set(), startedAt: Date.now() };
+  const job: BgJob = { id, command, pid: child.pid, out: "", base: 0, read: 0, exit: null, stdin: child.stdin, wake: new Set(), startedAt: Date.now(), ...(sbx ? { sbx, told: new Set<string>() } : {}) };
   const wake = () => {
     for (const w of [...job.wake]) w();
   };
@@ -1415,7 +1422,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   await waitJob(job, BG_FIRST_MS, ctx.signal);
   const news = jobNews(job);
   return {
-    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with Bash {job: "${id}", stdin?, wait?, stop?}; it ends with the step.${news ? `\n${news}` : ""}`,
+    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with Bash {job: "${id}", stdin?, wait?, stop?}; it ends with the step.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
     ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}),
   };
 }
@@ -1471,14 +1478,48 @@ async function onJob(input: Record<string, unknown>, ctx: ToolContext): Promise<
     if (!job.exit) await waitJob(job, KILL_GRACE_MS + 500, ctx.signal, true);
     const news = jobNews(job);
     ctx.jobs!.delete(id);
-    return { text: `${job.exit ? `${jobState(job)}; stopped` : `job ${id} was sent SIGTERM then SIGKILL`}${news ? `\n${news}` : ""}` };
+    return { text: `${job.exit ? `${jobState(job)}; stopped` : `job ${id} was sent SIGTERM then SIGKILL`}${news ? `\n${news}` : ""}${await withNote(job, ctx)}` };
   }
   const ms = input.wait === undefined ? 0 : Number.isInteger(input.wait) ? Math.max(0, Math.min(BASH_MAX_MS, input.wait as number)) : -1;
   if (ms < 0) return fail("wait is milliseconds, a whole number");
   // Waits for the end, not the next line: "wait 30 s for the tests" means until they finish or 30 s pass.
   if (ms) await waitJob(job, ms, ctx.signal, true);
   const news = jobNews(job);
-  return { text: `${jobState(job)}${news ? `\n${news}` : "\n(no new output)"}`, ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}) };
+  return { text: `${jobState(job)}${news ? `\n${news}` : "\n(no new output)"}${await withNote(job, ctx)}`, ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}) };
+}
+
+const withNote = async (job: BgJob, ctx: ToolContext) => {
+  const note = await jobRefusals(job, ctx);
+  return note ? `\n${note}` : "";
+};
+
+/** What the walls refused a background job since it was last read (FOL-620). */
+async function jobRefusals(job: BgJob, ctx: ToolContext): Promise<string> {
+  if (!job.sbx || !ctx.sandbox?.refusalsOf) return "";
+  try {
+    const wait = job.exit && job.exit.code !== 0 && !job.settled ? REFUSAL_SETTLE_MS : 0;
+    if (job.exit) job.settled = true;
+    const all = await ctx.sandbox.refusalsOf(job.sbx, wait);
+    const told = (job.told ??= new Set());
+    const fresh = all.filter((r) => !told.has(`${r.kind} ${r.target}`));
+    for (const r of fresh) told.add(`${r.kind} ${r.target}`);
+    return sandboxNote(fresh);
+  } catch {
+    return "";
+  }
+}
+
+/** How long a failed command waits for the sandbox's record of what it refused (FOL-620): the kernel's log and the proxy file it a moment after. */
+const REFUSAL_SETTLE_MS = 400;
+
+/** The note for what the walls refused the command launched as `id`; nothing when there is no record. */
+async function noteFor(ctx: ToolContext, id: string | undefined, settleMs: number): Promise<string> {
+  if (!id || !ctx.sandbox?.refusalsOf) return "";
+  try {
+    return sandboxNote(await ctx.sandbox.refusalsOf(id, settleMs));
+  } catch {
+    return "";
+  }
 }
 
 /** After the shell exits, how long its output may still arrive before the command counts as returned. */
@@ -1486,13 +1527,36 @@ const EXIT_GRACE_MS = 300;
 /** …and the longest it may keep arriving: what is printed after that, by a job left in the background, is not waited for. */
 const EXIT_DRAIN_MAX_MS = 2000;
 
+/** What the walls refused, said where the model reads it (FOL-620). A bare
+ *  "Operation not permitted" reads like a broken machine: agents retry it,
+ *  try to escalate, or tell the person the network is down (Cursor's evals
+ *  improved once results named the sandbox; arXiv 2610.31895). Only what the
+ *  sandbox's own record says it refused is told: nothing is guessed from what
+ *  the command printed. */
+export function sandboxNote(refused: Array<{ kind: "write" | "read" | "site"; target: string; why: string }>): string {
+  if (!refused.length) return "";
+  const shown = refused.slice(0, 5);
+  const verb = { write: "writing", read: "reading", site: "connecting to" } as const;
+  // One physical line each: a name with a line break cannot add a line of its own.
+  const one = (t: string, max: number) => t.slice(0, max).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const lines = shown.map((r) => `[sandbox] koder's sandbox refused ${verb[r.kind]} ${one(r.target, 500)}: ${one(r.why, 300)}`);
+  if (refused.length > shown.length) lines.push(`[sandbox] and ${refused.length - shown.length} more refusals`);
+  lines.push("[sandbox] these are the sandbox's rules, not a fault of this machine: running it again will not change them; if one is needed, ask the person");
+  return lines.join("\n");
+}
+
+/** A line a command printed that would read as the sandbox's own note is
+ *  marked as the command's (FOL-620). */
+const ownLines = (text: string) => text.replace(/^\[sandbox\]/gm, "[sandbox?]");
+
 const bash: EngineTool = {
   name: "Bash",
   description:
     "Run a shell command in the working directory and return its output (stdout and stderr together) and exit code. " +
     `Stops after timeout milliseconds (default ${BASH_DEFAULT_MS}, at most ${BASH_MAX_MS}). ` +
     "Each call is a new shell: a `cd` or a variable does not carry to the next. Use Read, Edit, Glob and Grep for files rather than cat, sed, find and grep. " +
-    "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end with the step.",
+    "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end with the step. " +
+    "When koder's sandbox keeps a record of a command, lines starting [sandbox] after its output list the refusals the sandbox filed under that command (a line the command printed that starts so is shown as [sandbox?]).",
   input_schema: {
     type: "object",
     properties: {
@@ -1520,16 +1584,18 @@ const bash: EngineTool = {
     // sandbox's wrapping of it. One that cannot be wrapped does not run.
     let line = command;
     let env: Record<string, string | undefined> = ctx.env;
+    let sbx: string | undefined;
     if (ctx.sandbox) {
       try {
         // The launcher starts with the walls' own few variables; the
         // command's environment is set again inside.
         ({ line, env } = await ctx.sandbox.launch(command, ctx.env));
+        sbx = ctx.sandbox.refusalsOf ? ctx.sandbox.idOf?.(line) : undefined;
       } catch (err) {
         return fail(`the command was not run: the sandbox could not wrap it (${err instanceof Error ? err.message : String(err)})`);
       }
     }
-    if (input.run_in_background === true) return startJob(command, line, env, ctx);
+    if (input.run_in_background === true) return startJob(command, line, env, ctx, sbx);
     return new Promise<ToolOutcome>((resolve) => {
       if (ctx.signal.aborted) return resolve(fail("the step was stopped before the command ran"));
       // Its own process group, so a stop or a timeout ends what it started
@@ -1579,7 +1645,10 @@ const bash: EngineTool = {
       const done = (text: string, isError: boolean) => {
         clearTimeout(timer);
         ctx.signal.removeEventListener("abort", onAbort);
-        resolve({ text, ...(isError ? { isError: true } : {}) });
+        // The status lines stay as they are; what the sandbox refused is
+        // added after them. A failed command waits a moment for the record.
+        const shown = sbx ? ownLines(text) : text;
+        void noteFor(ctx, sbx, isError ? REFUSAL_SETTLE_MS : 0).then((note) => resolve({ text: note ? `${shown}\n${note}` : shown, ...(isError ? { isError: true } : {}) }));
       };
       child.on("error", (err) => done(`the command could not start: ${err.message}`, true));
       // The shell has ended, but something it started in the background

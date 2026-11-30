@@ -58,6 +58,12 @@ export interface SandboxWalls {
   onChange?(listener: (token: string) => void | Promise<void>): () => void;
   canRead(file: string): boolean;
   canWrite(file: string): boolean;
+  /** The id the refusals of the command launched as `line` are filed under (FOL-620). */
+  idOf?(line: string): string | undefined;
+  /** What the walls refused the command launched as `id`, from the sandbox's
+   *  own record, waiting up to `settleMs` for it (FOL-620): the Bash result
+   *  names it instead of a bare "Operation not permitted". */
+  refusalsOf?(id: string, settleMs?: number): Promise<Array<{ kind: "write" | "read" | "site"; target: string; why: string }>>;
   /** A fetch through the walls' site proxy: a remote MCP server is reached
    *  only this way inside the walls; without it such a server is refused. */
   fetch?: typeof fetch;

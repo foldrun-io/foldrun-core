@@ -65,8 +65,9 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
-import { execFile, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { proxyFetch, type SiteProxy } from "./proxy-fetch.ts";
 
@@ -175,6 +176,14 @@ export interface LocalSandbox {
    *  start LAUNCHER with `-c line` and exactly `env` (the launcher's own).
    *  Refuses once this handle is closed. */
   launch(command: string, env: Record<string, string | undefined>): Promise<{ line: string; env: Record<string, string>; token: string }>;
+  /** What the walls refused the command launched as `id`, from the sandbox's
+   *  own record (FOL-620), after waiting up to `settleMs` for the record to
+   *  arrive. Empty once the handle is closed. Optional: added, not changed. */
+  refusalsOf?(id: string, settleMs?: number): Promise<WallRefusal[]>;
+  /** The id the refusals of the command `launch` gave this `line` for are
+   *  filed under (FOL-620); undefined for a line it did not give. Optional:
+   *  added, not changed. */
+  idOf?(line: string): string | undefined;
   /** Whether a process launched with `token` runs under the protections as
    *  they are now: found again, compared. */
   fresh(token: string): boolean;
@@ -197,6 +206,20 @@ export interface LocalSandbox {
   fetch?: typeof fetch;
   /** Give this handle back; the walls come down when the last one is. */
   close(): Promise<void>;
+}
+
+/** Why the walls refuse a write (FOL-620). */
+export type WriteRefusal = "credential" | "protected" | "git" | "outside";
+
+/** One thing the walls refused a command, from the sandbox's own record
+ *  (FOL-620): the kernel's log on macOS, the seccomp observer on Linux, the
+ *  site proxy everywhere. Never guessed from what the command printed. */
+export interface WallRefusal {
+  kind: "write" | "read" | "site";
+  /** The path, or host:port / the request for a site. */
+  target: string;
+  /** Why, in plain words. */
+  why: string;
 }
 
 export interface SandboxRefusal {
@@ -1139,20 +1162,26 @@ export function fileRules(policy: LocalSandboxPolicy, tmp: string, protectedWrit
   // there now, replaced later by the real file, stays denied.
   const given = [...DENY_READ, ...(policy.denyRead ?? [])].map((p) => path.resolve(expand(p)));
   const denied = [...new Set([...given, ...given.map((p) => realish(p))].map(fold))];
+  const builtIn = DENY_READ.map((p) => path.resolve(expand(p)));
+  const credentials = [...new Set([...builtIn, ...builtIn.map((p) => realish(p))].map(fold))];
   const noWrite = [...new Set([...protectedWrites.map((p) => path.resolve(p)), ...protectedWrites.map((p) => realish(p))].map(fold))];
+  // One reading for both answers, so "why" never disagrees with "may it" (FOL-620).
+  const whyNoWrite = (file: string): WriteRefusal | null => {
+    const real = realish(file);
+    const names = [fold(path.resolve(file)), fold(real)];
+    if (names.some((f) => credentials.some((d) => within(f, d)))) return "credential";
+    if (names.some((f) => denied.some((d) => within(f, d)))) return "protected";
+    if (names.some((f) => noWrite.some((d) => within(f, d)))) return "git";
+    if (NESTED_GIT.test(real)) return "git";
+    return writable.some((root) => within(real, root)) ? null : "outside";
+  };
   return {
     canRead: (file: string) => {
       const names = [fold(path.resolve(file)), fold(realish(file))];
       return !names.some((f) => denied.some((d) => within(f, d)));
     },
-    canWrite: (file: string) => {
-      const real = realish(file);
-      const names = [fold(path.resolve(file)), fold(real)];
-      if (names.some((f) => denied.some((d) => within(f, d)))) return false;
-      if (names.some((f) => noWrite.some((d) => within(f, d)))) return false;
-      if (NESTED_GIT.test(real)) return false;
-      return writable.some((root) => within(real, root));
-    },
+    canWrite: (file: string) => whyNoWrite(file) === null,
+    whyNoWrite,
   };
 }
 
@@ -1304,6 +1333,129 @@ function installTrees(): { what: string; dir: string }[] {
 }
 
 /** The one set of walls this process has up, shared by its handles. */
+/** macOS: the kernel logs each refusal with its rule's message, which the
+ *  runtime sets to `CMD64_<base64 of the command id>_END_<session>`. The
+ *  runtime's own reader keeps only the first refusal in each batch of log
+ *  lines (srt 0.0.83: a sysctl read hid a refused hook write, measured
+ *  30 Nov 2026), so koder reads the stream itself (FOL-620). Only lines the
+ *  kernel wrote count: a process may log text of its own. */
+function denyLog(): DenyLog {
+  const byId = new Map<string, Set<string>>();
+  const state: DenyLog = {
+    up: false,
+    ready: Promise.resolve(),
+    take: (id) => [...(byId.get(Buffer.from(id.slice(0, 100)).toString("base64")) ?? [])],
+    stop: () => undefined,
+  };
+  let child: ChildProcess;
+  try {
+    child = spawn("/usr/bin/log", ["stream", "--style", "ndjson", "--predicate", 'eventMessage CONTAINS "CMD64_"'], { stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return state;
+  }
+  let ready!: () => void;
+  // Ready once the stream says it is filtering (its first line), or never:
+  // a laptop without `log`, or one that ends, is a reader that is down.
+  state.ready = new Promise<void>((z) => (ready = z));
+  const down = () => {
+    state.up = false;
+    ready();
+  };
+  child.on("error", down);
+  child.on("exit", down);
+  child.unref();
+  (child.stdout as unknown as { unref?(): void } | null)?.unref?.();
+  const text = new StringDecoder("utf8");
+  let rest = "";
+  child.stdout?.on("data", (d: Buffer) => {
+    rest += text.write(d);
+    if (rest.length > 1_000_000) rest = rest.slice(-100_000);
+    const lines = rest.split("\n");
+    rest = lines.pop() ?? "";
+    for (const l of lines) {
+      if (!state.up && l.startsWith("Filtering the log data")) {
+        state.up = true;
+        ready();
+        continue;
+      }
+      let ev: { eventMessage?: unknown; processImagePath?: unknown };
+      try {
+        ev = JSON.parse(l);
+      } catch {
+        continue;
+      }
+      if (ev.processImagePath !== "/kernel" || typeof ev.eventMessage !== "string") continue;
+      const m = /^Sandbox: .*? deny\(\d+\) (file-(?:write|read)\S*) (.*)\nCMD64_([A-Za-z0-9+/=]+)_END_\w*_SBX$/s.exec(ev.eventMessage);
+      if (!m) continue;
+      const [, op, target, enc] = m;
+      const seen = byId.get(enc!) ?? new Set<string>();
+      if (seen.size < 50) seen.add(`deny ${op} ${target}`);
+      byId.set(enc!, seen);
+      // Bounded: the oldest commands' records go first.
+      if (byId.size > 500) byId.delete(byId.keys().next().value!);
+    }
+  });
+  state.stop = () => {
+    state.up = false;
+    try {
+      child.kill();
+    } catch {
+      /* gone */
+    }
+  };
+  return state;
+}
+
+/** One line of the note: a name with a line break in it cannot add a line. */
+const oneLine = (s: string, max: number) => s.slice(0, max).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** A site refusal that is the sandbox's state, not its list: trying again may work, so it is not told as a rule. */
+const PASSING = /limit of \d+ TLS-terminated tunnels|permission prompt failed|sandbox policy unavailable|request decider (unavailable|not ready)/;
+
+/** The sandbox's own record of one command, in plain words: file refusals
+ *  named with the walls' reason, site refusals only when the site list said
+ *  no (not a busy proxy). */
+export function readRefusals(lines: string[], whyNoWrite: (f: string) => WriteRefusal | null): WallRefusal[] {
+  const words: Record<WriteRefusal, string> = {
+    credential: "a key or password folder, which commands here may not touch",
+    protected: "a path this session protects",
+    git: "git hooks, git config or a program a git setting runs, which no command here may change in any repository of this folder: it would run later, outside the sandbox",
+    outside: "outside the project, its temp folder and the package cache, where commands here may not write",
+  };
+  const out: WallRefusal[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    let r: WallRefusal | null = null;
+    // Only the kernel's own refusals: Linux's observer reports what a process
+    // tried, before the outcome, from a socket the process can write (srt
+    // calls it diagnostic), so it is not told as a refusal.
+    const file = /^deny (file-(?:write|read)\S*) (\/.*)$/s.exec(line);
+    const site = /^deny (?:network-outbound|socks-tunnel) (\S+) \((.*)\)$/s.exec(line) ?? /^deny http-request \S+ (\S+) \((.*)\)$/s.exec(line);
+    if (site) {
+      if (PASSING.test(site[2]!)) continue;
+      r = { kind: "site", target: oneLine(site[1]!, 500), why: oneLine(site[2]!, 300) };
+    } else if (file) {
+      const why = whyNoWrite(file[2]!);
+      r = { kind: file[1]!.startsWith("file-read") ? "read" : "write", target: oneLine(file[2]!, 500), why: why ? words[why] : "protected by the sandbox" };
+    }
+    if (!r) continue;
+    const key = `${r.kind} ${r.target}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
+}
+
+interface DenyLog {
+  /** Whether the kernel's log is being read now. */
+  up: boolean;
+  /** Settles once the reader is listening, or is known to be down. */
+  ready: Promise<void>;
+  take(id: string): string[];
+  stop(): void;
+}
+
 interface Walls {
   key: string;
   /** Where the runtime's site proxy listens on this machine, with its credential; null when it is not up. */
@@ -1311,7 +1463,8 @@ interface Walls {
   gen: number;
   users: number;
   down: boolean;
-  wrapRaw(command: string): Promise<{ line: string; token: string }>;
+  wrapRaw(command: string, id?: string): Promise<{ line: string; token: string }>;
+  refusals(id: string, settleMs: number): Promise<WallRefusal[]>;
   fingerprint(): string;
   listeners: Set<(token: string) => void | Promise<void>>;
   last: string;
@@ -1321,7 +1474,7 @@ interface Walls {
   hostEnv: Record<string, string>;
   /** This process's PATH before the walls put the helper folder there. */
   personPath: string | undefined;
-  rules: { canRead(f: string): boolean; canWrite(f: string): boolean };
+  rules: { canRead(f: string): boolean; canWrite(f: string): boolean; whyNoWrite(f: string): WriteRefusal | null };
   backend: SandboxBackend;
   tmp: string;
   describe: string;
@@ -1362,11 +1515,14 @@ export function carry(env: Record<string, string | undefined>): { inner: string;
 function handleOf(w: Walls): LocalSandbox {
   let released = false;
   const live = () => !released && !w.down;
-  return {
-    backend: w.backend,
-    tmp: w.tmp,
-    cache: w.cache,
-    launch: async (command, env) => {
+  // The ids this handle launched, by the line each was given in: another
+  // handle's are not its to read, and a caller that wraps launch still
+  // launches through it (Codex).
+  // Keyed by a digest: a macOS line carries the whole profile (Codex).
+  const mine = new Map<string, string>();
+  const keyOf = (line: string) => createHash("sha256").update(line).digest("base64");
+  const ids = new Set<string>();
+  const launch = async (command: string, env: Record<string, string | undefined>) => {
       if (!live()) throw new Error("the sandbox is closed");
       const gen = w.gen;
       // An environment built from this process after the walls went up
@@ -1375,12 +1531,33 @@ function handleOf(w: Walls): LocalSandbox {
       // usual folders in the home are not writable inside.
       const withCache = { ...env, ...packageCacheEnv(w.cache), ...INSIDE_NODE_ENV };
       const { inner, outer } = carry(withCache.PATH === w.hostEnv.PATH ? { ...withCache, PATH: w.personPath } : withCache);
-      const { line, token } = await w.wrapRaw(`${inner ? `${inner}\n` : ""}${INSIDE_NO_PROXY_LINES}\n${command}`);
+      // An unguessable id per command: what the walls refuse it is filed
+      // under this, so one command's refusals are never told of another.
+      const id = `k${randomBytes(12).toString("hex")}`;
+      const { line, token } = await w.wrapRaw(`${inner ? `${inner}\n` : ""}${INSIDE_NO_PROXY_LINES}\n${command}`, id);
       // Made under this handle's walls, still up: a line from a later
       // policy, or for a handle given back meanwhile, is not handed out.
       if (!live() || w.gen !== gen || walls !== w) throw new Error("the sandbox closed while the command was being wrapped");
       if (!line || typeof line !== "string") throw new Error("the sandbox returned no command line");
+      mine.set(keyOf(line), id);
+      ids.add(id);
+      if (mine.size > 2000) {
+        const [oldLine, oldId] = mine.entries().next().value!;
+        mine.delete(oldLine);
+        ids.delete(oldId);
+      }
       return { line, env: { ...w.hostEnv, ...outer }, token };
+  };
+  return {
+    backend: w.backend,
+    tmp: w.tmp,
+    cache: w.cache,
+    launch,
+    idOf: (line) => (live() ? mine.get(keyOf(line)) : undefined),
+    refusalsOf: async (id, settleMs = 0) => {
+      if (!live() || !ids.has(id)) return [];
+      const got = await w.refusals(id, settleMs);
+      return live() ? got : [];
     },
     onChange: (listener) => {
       w.listeners.add(listener);
@@ -1711,7 +1888,9 @@ async function bringUp(
         const a = await ask(host, typeof port === "number" ? port : 443);
         return a === true ? true : M.askCallbackDenyReason === true && a && typeof a === "object" ? a : false;
       } catch {
-        return false;
+        // Said as what it is: a prompt that failed may work next time, so it
+        // is not told as the person's no (FOL-620).
+        return M.askCallbackDenyReason === true ? ({ allow: false, reason: "permission prompt failed" } as unknown as boolean) : false;
       }
     });
   } catch (err) {
@@ -1721,6 +1900,14 @@ async function bringUp(
   }
 
   const backend: SandboxBackend = platform === "darwin" ? "seatbelt" : "bubblewrap";
+  const log = platform === "darwin" ? denyLog() : null;
+  // Listening before the first command, so its refusals are not missed
+  // (bounded: a reader that never says so is waited for 3 s at most).
+  if (log) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([log.ready, new Promise((z) => (timer = setTimeout(z, 3000)))]);
+    clearTimeout(timer);
+  }
   // A wrapped command's TMPDIR is the runtime's, read from this process when
   // it wraps (CLAUDE_CODE_TMPDIR, else /tmp/claude, which need not exist):
   // the session's own temp folder instead, restored when it comes down.
@@ -1739,7 +1926,7 @@ async function bringUp(
     // Git's protections are found again for every launch: a repository a
     // command made, or a hooks path it set, since the walls went up counts
     // from the next command on. Not found = not launched.
-    wrapRaw: async (command) => {
+    wrapRaw: async (command, id) => {
       // Found first, and a change told (its stale processes ended) before
       // anything is wrapped, one launch at a time. A discovery that fails
       // makes every token unverifiable; a listener that cannot end what it
@@ -1769,7 +1956,7 @@ async function bringUp(
       w.gate = step.catch(() => undefined);
       const { deny, token } = await step;
       const filesystem = { denyWrite: compactDeny(deny, platform).map(lit) };
-      const line = await M.wrapWithSandbox(command, LAUNCHER, { filesystem } as unknown as Parameters<typeof M.wrapWithSandbox>[2]);
+      const line = await M.wrapWithSandbox(command, LAUNCHER, { filesystem } as unknown as Parameters<typeof M.wrapWithSandbox>[2], undefined, id ? { commandId: id } : undefined);
       // A newer launch found other rules while this one was wrapped: this
       // line is not handed out.
       if (w.last !== token) throw new Error("the sandbox's rules changed while the command was being wrapped");
@@ -1792,9 +1979,27 @@ async function bringUp(
       `internet limited to ${policy.sites.length} approved site${policy.sites.length === 1 ? "" : "s"}`,
     writable: [cwd, tmp, ...(within(fold(cache), fold(tmp)) ? [] : [cache]), ...RUNTIME_OWN_WRITES],
     cache,
+    refusals: async (id, settleMs) => {
+      const read = () => readRefusals([...(log?.take(id) ?? []), ...M.getSandboxViolationStore().getViolationsForCommand(id).map((v) => v.line)], (f) => w.rules.whyNoWrite(f));
+      // The record arrives a moment after the command ends (the kernel's log,
+      // the proxy): waited for as long as asked, ending early once it has
+      // stayed the same for 150 ms.
+      const until = Date.now() + Math.max(0, Math.min(settleMs, 2000));
+      let got = read();
+      let still = Date.now();
+      while (Date.now() < until) {
+        await new Promise((z) => setTimeout(z, 50));
+        const now = read();
+        if (now.length !== got.length) still = Date.now();
+        got = now;
+        if (got.length && Date.now() - still >= 150) break;
+      }
+      return got;
+    },
     teardown: async () => {
       if (w.down) return;
       w.down = true;
+      log?.stop();
       asker = null;
       try {
         await M.reset();
