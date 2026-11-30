@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [34.0.1] — 2026-11-30
+
+- test(data-import): the deep verify checks its own temp folder, not the shared one (FOL-605) ([09db650](https://github.com/foldrun-io/foldrun-core/commit/09db650))
+
 ## [34.0.0] — 2026-11-30
 
 ### Breaking changes
