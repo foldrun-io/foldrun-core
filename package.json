@@ -33,6 +33,7 @@
       "./providers",
       "./subagents",
       "./tool-names",
+      "./tool-titles",
       "./scan",
       "./snapshot-archive",
       "./engine-loop",
