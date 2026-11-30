@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.1.0] — 2026-11-30
+
+### New in the public API
+
+- `compactDeny` from `@foldrun/core/local-sandbox`
+
+- fix(koder): a folder of many repos no longer breaks the macOS sandbox (FOL-498) ([22c6283](https://github.com/foldrun-io/foldrun-core/commit/22c6283))
+
+### test
+
+- build fake keys at run time so the snapshot scan finds none ([5a4b035](https://github.com/foldrun-io/foldrun-core/commit/5a4b035))
+
 ## [35.0.0] — 2026-11-30
 
 ### Breaking changes
