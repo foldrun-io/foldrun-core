@@ -256,6 +256,65 @@ const foldCase = (platform: NodeJS.Platform) => (s: string) => (platform === "da
 const within = (file: string, root: string) => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 const overlaps = (a: string, b: string) => within(a, b) || within(b, a);
 
+/**
+ * The deny list as the macOS sandbox is handed it (FOL-498). macOS compiles
+ * every rule for one operation into one object of at most 64 KB; a folder of
+ * repositories listed 5,065 paths and every command was refused ("data object
+ * length … exceeds maximum (65535)"). Splitting the rules does not help (the
+ * compiler merges them); fewer entries does. The runtime denies a listed path
+ * and everything beneath it (and guards its ancestors against a rename), so an
+ * entry inside another listed entry adds nothing — but only when no link is
+ * on either path: both are plain spellings (no `.`/`..`, no doubled or
+ * trailing slash) that are already where they lead (`realish(p) === p`), so
+ * this code and the runtime cannot read them differently, and nothing a
+ * command does can change what lies under a denied folder. Anything else is
+ * kept as given; case is kept. Other platforms get the list as given
+ * (bubblewrap mounts have no such limit). Measured on that folder:
+ * 5,065 → 1,900, compiled in 1.3 s.
+ */
+export function compactDeny(paths: string[], platform: NodeJS.Platform = process.platform): string[] {
+  const given = [...new Set(paths)];
+  if (platform !== "darwin") return given;
+  const listed = new Set(given);
+  const plain = (p: string) => path.isAbsolute(p) && path.normalize(p) === p && (p === path.sep || !p.endsWith(path.sep));
+  const known = new Map<string, boolean>();
+  // Plain, and where it leads: no link anywhere on the way. Anything there
+  // (a dangling link too) must resolve to itself; only a name that is truly
+  // absent is judged by the folders above it (Codex).
+  const settled = (p: string) => {
+    let ok = known.get(p);
+    if (ok === undefined) {
+      ok = false;
+      if (plain(p)) {
+        try {
+          fs.lstatSync(p);
+          try {
+            ok = fs.realpathSync.native(p) === p;
+          } catch {
+            ok = false;
+          }
+        } catch (err) {
+          ok = (err as { code?: unknown }).code === "ENOENT" && realish(p) === p;
+        }
+      }
+      known.set(p, ok);
+    }
+    return ok;
+  };
+  const covered = (p: string) => {
+    if (!settled(p)) return false;
+    for (let up = path.dirname(p); up !== path.dirname(up); up = path.dirname(up)) if (listed.has(up) && settled(up)) return true;
+    return false;
+  };
+  return given.filter((p) => !covered(p));
+}
+
+/** What the person is told when the macOS sandbox cannot take the list (FOL-498). */
+const tooManyPaths = (n: number) =>
+  `this folder has too many git files to protect for the macOS sandbox (${n} after merging) — start koder inside one repository, not a folder of many`;
+/** The words for a profile too big for the macOS compiler, or a line too long for the system to start. */
+const TOO_BIG = /exceeds maximum \(65535\)|INSTR_JUMP_NE_MAX_LENGTH|serialize\.c|E2BIG/;
+
 /** `PATH` with every entry a command could have written removed (and every
  *  relative one): what the launcher may look programs up in. */
 export function trustedPath(pathVar: string | undefined, writable: string[], platform: NodeJS.Platform = process.platform): string {
@@ -1638,7 +1697,7 @@ async function bringUp(
         allowWrite: [lit(cwd), lit(tmp), lit(cache)],
         // Credentials are not written either: a project that holds one of
         // those folders would otherwise grant writes into it.
-        denyWrite: [...new Set([...protectedWrites, ...credWrites])].map(lit),
+        denyWrite: compactDeny([...protectedWrites, ...credWrites], platform).map(lit),
       },
       mandatoryDenySearchDepth: GIT_SEARCH_DEPTH,
       ...(pinned.rg ? { ripgrep: { command: pinned.rg } } : {}),
@@ -1709,7 +1768,7 @@ async function bringUp(
       });
       w.gate = step.catch(() => undefined);
       const { deny, token } = await step;
-      const filesystem = { denyWrite: deny.map(lit) };
+      const filesystem = { denyWrite: compactDeny(deny, platform).map(lit) };
       const line = await M.wrapWithSandbox(command, LAUNCHER, { filesystem } as unknown as Parameters<typeof M.wrapWithSandbox>[2]);
       // A newer launch found other rules while this one was wrapped: this
       // line is not handed out.
@@ -1786,6 +1845,10 @@ async function bringUp(
     fs.rmSync(inside, { force: true });
     const leaked = fs.existsSync(outside);
     const fails: string[] = [];
+    if (platform === "darwin" && r.code !== 0 && TOO_BIG.test(r.err)) {
+      await w.teardown();
+      return { refused: tooManyPaths(compactDeny([...protectedWrites, ...credWrites], platform).length) };
+    }
     if (r.code !== 0) fails.push(`the check did not finish (${r.err.split("\n")[0] || `exit ${r.code}`})`);
     if (!said.has("IN_OK") || !wrote) fails.push("a command could not write the project");
     if (!said.has("OUT_DENIED") || leaked) fails.push("a write outside the project was not stopped");
@@ -1797,6 +1860,9 @@ async function bringUp(
     }
   } catch (err) {
     await w.teardown();
+    // A line too long to start at all (E2BIG) is the same "too many paths" (Codex).
+    const why = err instanceof Error ? `${(err as { code?: unknown }).code ?? ""} ${err.message}` : String(err);
+    if (platform === "darwin" && TOO_BIG.test(why)) return { refused: tooManyPaths(compactDeny([...protectedWrites, ...credWrites], platform).length) };
     return { refused: `the sandbox could not be checked: ${err instanceof Error ? err.message : String(err)}`, hint: nsHint() };
   } finally {
     server.close();
