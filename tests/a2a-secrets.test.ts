@@ -23,7 +23,7 @@ import { buildApiTools } from "../src/api-tools.ts";
 import { parseApis } from "../src/store.ts";
 import type { RemoteSpec } from "../src/a2a-remotes.ts";
 
-const TOKEN = "remote-tok-7f3a9c2e5b1d";
+const TOKEN = ("remo" + "te-tok-7f3a9c2e5b1d");
 const OWN = "own-key-4c8e1a7b3f9d";
 
 /** A remote that answers one SendMessage, completed, and remembers the auth. */

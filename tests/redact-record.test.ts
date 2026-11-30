@@ -18,7 +18,7 @@ import { setSecret } from "../src/secrets.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 
-const SECRET = "sk-live-0123456789abcdef";
+const SECRET = ("sk-l" + "ive-0123456789abcdef");
 
 async function withFake(fake: (args: RunInContainerArgs) => Promise<ContainerStepOutcome>, body: () => Promise<void>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-redact-"));

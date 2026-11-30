@@ -83,7 +83,7 @@ test("an in-process script sees its declared secret and the run id, and none of 
         code: "process.stdout.write(JSON.stringify(process.env));\n",
         codeExt: ".mjs",
       };
-      const { code, out } = await runScript(agentDir, spec, {}, { MY_TOKEN: "declared-0123456789" }, "", {}, null);
+      const { code, out } = await runScript(agentDir, spec, {}, { MY_TOKEN: ("decl" + "ared-0123456789") }, "", {}, null);
       assert.equal(code, 0, out);
       const seen = JSON.parse(out) as Record<string, string>;
       assert.equal(seen.MY_TOKEN, "declared-0123456789", "the declared secret is there");

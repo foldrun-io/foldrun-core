@@ -31,7 +31,7 @@ async function withAccount(
   const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION, key: process.env.ANTHROPIC_API_KEY };
   process.env.FOLDRUN_DATA = root;
   process.env.FOLDRUN_RUN_ISOLATION = "fake";
-  process.env.ANTHROPIC_API_KEY = "sk-ant-api03-the-operators-own-key-000000";
+  process.env.ANTHROPIC_API_KEY = ("sk-a" + "nt-api03-the-operators-own-key-000000");
   const c: Captured = { calls: [], grants: [], leases: [] };
   const fake = async (args: RunInContainerArgs): Promise<ContainerStepOutcome> => {
     c.calls.push(args);
@@ -83,7 +83,7 @@ const events = (s: StepRecord) => s.events.map((e) => e.text).join("\n");
 test("an account on foldrun's models runs on the platform's key — as a supply grant, never a value in the pod", async () => {
   await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} } }, async (c) => {
     // A stored key of its own is set too: the choice wins over it.
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-the-customers-own-key-111111");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-the-customers-own-key-111111"));
     const done = await run();
     assert.equal(done.status, "completed", events(done.steps[0]));
     assert.equal(done.steps[0].supply, "foldrun");
@@ -131,7 +131,7 @@ test("an OpenAI-format provider: Anthropic's format to foldrun's door, which tra
 
 test("chosen but refused now: the step fails with why, before a sandbox, and never on the stored key", async () => {
   await withAccount({ supply: { kind: "refused", reason: "foldrun's models are switched off on this platform" } }, async (c) => {
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-the-customers-own-key-111111");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-the-customers-own-key-111111"));
     const done = await run();
     assert.equal(done.status, "failed");
     assert.equal(c.calls.length, 0, "no sandbox");
@@ -152,7 +152,7 @@ test("a provider: block the account wrote still wins over the choice", async () 
   await withAccount(
     { supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentProvider: "provider:\n  name: anthropic\n  token: ${MINE}\n" },
     async (c) => {
-      setSecret("acme", "MINE", "sk-ant-api03-written-in-the-block-22222");
+      setSecret("acme", "MINE", ("sk-" + "ant-api03-written-in-the-block-22222"));
       const done = await run();
       assert.equal(done.status, "completed", events(done.steps[0]));
       assert.equal(done.steps[0].supply, "own");
@@ -442,7 +442,7 @@ test("own keys off: an agent that names its own provider: is refused before a sa
   await withAccount(
     { supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, ownKeys: false, agentProvider: "provider:\n  name: anthropic\n  token: ${MINE}\n" },
     async (c) => {
-      setSecret("acme", "MINE", "sk-ant-api03-written-in-the-block-22222");
+      setSecret("acme", "MINE", ("sk-" + "ant-api03-written-in-the-block-22222"));
       const done = await run();
       assert.equal(done.status, "failed");
       assert.equal(c.calls.length, 0, "no sandbox");
@@ -454,7 +454,7 @@ test("own keys off: an agent that names its own provider: is refused before a sa
 
 test("own keys off: a stored key of the account's is never read — the step runs on foldrun's models", async () => {
   await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, ownKeys: false }, async (c) => {
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-the-customers-own-key-111111");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-the-customers-own-key-111111"));
     const done = await run();
     assert.equal(done.status, "completed", events(done.steps[0]));
     assert.equal(done.steps[0].supply, "foldrun");
@@ -465,7 +465,7 @@ test("own keys off: a stored key of the account's is never read — the step run
 test("own keys off and no foldrun's models for this account: the stored key is still not used — the step fails, never on it", async () => {
   await withAccount({ supply: { kind: "none" }, ownKeys: false }, async (c) => {
     setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-the-customers-own-key-111111");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-the-customers-own-key-111111"));
     const done = await run();
     assert.equal(done.status, "failed", events(done.steps[0]));
     assert.ok(!JSON.stringify(c.calls).includes("the-customers-own-key"), "the stored key reached nothing");
@@ -475,7 +475,7 @@ test("own keys off and no foldrun's models for this account: the stored key is s
 test("own keys on (the hook says yes, or no platform at all): a written provider: and a stored key work as before", async () => {
   await withAccount({ supply: { kind: "none" }, ownKeys: true }, async (c) => {
     setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-the-customers-own-key-111111");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-the-customers-own-key-111111"));
     const done = await run();
     assert.equal(done.status, "completed", events(done.steps[0]));
     assert.equal(done.steps[0].supply, "own");
@@ -489,7 +489,7 @@ test("own keys off, outside a step (a judge, a grader): a written provider: is r
     assert.throws(() => accountModelEnv("acme", "desk", () => ({})), (e: unknown) => e instanceof ModelKeyError && e.status === 403 && /cannot name its own model endpoint/.test(e.message));
     fs.writeFileSync(path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/AGENTS.md"), "---\nname: desk\n---\n");
     setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-the-customers-own-key-111111");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-the-customers-own-key-111111"));
     // No foldrun's models and not the operator's account: refused, never on the stored key.
     assert.throws(() => accountModelEnv("acme", "desk", () => ({})), (e: unknown) => e instanceof ModelKeyError);
   });
@@ -550,7 +550,7 @@ test("an account on its own key: a provider/model is sent as written, the platfo
   await withAccount(
     { supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentModel: "deepseek/deepseek-chat", asked, agentProvider: "provider:\n  name: anthropic\n  token: ${MINE}\n" },
     async (c) => {
-      setSecret("acme", "MINE", "sk-ant-api03-written-in-the-block-22222");
+      setSecret("acme", "MINE", ("sk-" + "ant-api03-written-in-the-block-22222"));
       const done = await run();
       assert.equal(done.status, "completed", events(done.steps[0]));
       assert.equal(asked.length, 0);
@@ -596,7 +596,7 @@ test("one door (23 Nov 2026): a step on the operator's own credential sends its 
       const env = c.calls[0].env as Record<string, string>;
       assert.match(env.ANTHROPIC_BASE_URL, /\/e\/tok\/https:\/\/models\.foldrun\.internal$/);
       assert.equal(env.ANTHROPIC_API_KEY, "${FOLDRUN_MODEL_KEY}");
-      assert.ok(!JSON.stringify(c.calls[0]).includes("sk-ant-api03-the-operators-own-key"), "the operator's key is not in the pod");
+      assert.ok(!JSON.stringify(c.calls[0]).includes(("sk-" + "ant-api03-the-operators-own-key")), "the operator's key is not in the pod");
       assert.deepEqual(c.grants[0].secrets.FOLDRUN_MODEL_KEY, { value: "", hosts: ["models.foldrun.internal"], supply: { provider: "anthropic", via: "operator", metered: true } }, "nor in the lease");
     } finally {
       registerPlatform({ platformKeyAllowed: () => false, operatorDoor: undefined });

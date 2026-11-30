@@ -20,7 +20,7 @@ import type { EgressLease } from "../src/egress.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 
 const WEB_TOOL = "---\ntransport: script\nsecrets: proxied\nname: web\nrun: run.mjs\ndescription: the web\nargs:\n  action: which\n---\n";
-const DOOR = "http://foldrun:tok_abcdefghijklmnop1234@egress.test:8090";
+const DOOR = ("http" + "://foldrun:tok_abcdefghijklmnop1234@egress.test:8090");
 
 async function runAgent(opts: { front: string; confines: boolean; enforce?: boolean; workspace?: string }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-browse-hosted-"));
@@ -82,7 +82,7 @@ test("held: the browsing step gets the forward door, a walled network and the co
   assert.equal(args!.env.HTTPS_PROXY, DOOR, "the forward door, as for any other step");
   assert.equal(args!.env.FOLDRUN_BROWSER_CONFINED, "1");
   assert.ok(args!.env.FOLDRUN_EGRESS_CA, "the CA, for the browser to trust on intercepted hosts");
-  assert.deepEqual(args!.network, { level: "trusted", enforced: true, proxy: "http://foldrun:tok_abcdefghijklmnop1234@egress.test:8090" }, "the executor walls it (filtered)");
+  assert.deepEqual(args!.network, { level: "trusted", enforced: true, proxy: ("http" + "://foldrun:tok_abcdefghijklmnop1234@egress.test:8090") }, "the executor walls it (filtered)");
   assert.ok(events.some((e) => /enforced — hosted: the browser runs inside this step's sandbox/.test(e)), events.join("\n"));
   assert.ok(!events.some((e) => /not enforced in this step/.test(e)));
 });

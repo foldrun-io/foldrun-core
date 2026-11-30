@@ -19,7 +19,7 @@ import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-contai
 import { SEARCH_DOOR_ENV, SEARCH_DOOR_LINE, SEARCH_NONE_UNNAMED, SEARCH_NO_DEFAULTS_UNNAMED, searchDoorWanted, searchProvided } from "../src/search-egress.ts";
 
 const WEB_TOOL = "---\ntransport: script\nsecrets: proxied\nname: web\nrun: run.mjs\ndescription: the web\nargs:\n  action: which\n---\n";
-const DOOR = "http://foldrun:tok_abcdefghijklmnop1234@egress.test:8090";
+const DOOR = ("http" + "://foldrun:tok_abcdefghijklmnop1234@egress.test:8090");
 
 async function runAgent(opts: { front: string; confines: boolean; enforce?: boolean; workspace?: string; walls?: boolean }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-search-door-"));

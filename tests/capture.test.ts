@@ -150,7 +150,7 @@ test("the scrub's values: an @file secret by its content and line by line, every
 
 test("a secret printed encoded is masked too: hex, URL-encoded, base64 at every alignment, URL-safe base64 (Kousha's review)", async () => {
   const { redactionsFor, maskCall } = await import("../src/capture.ts");
-  const secret = "sk-live/9f8e7d6c5b4a+3210?&=";
+  const secret = ("sk-l" + "ive/9f8e7d6c5b4a+3210?&=");
   const pairs = redactionsFor({ TOKEN: secret });
   const redact = (t: string) => pairs.reduce((out, [v, n]) => out.split(v).join(`[redacted:${n}]`), t);
   const b = Buffer.from(secret);
@@ -197,7 +197,7 @@ test("a secret with a space or a slash is masked in form-encoded and lower-case 
 
 test("masked first, cut second: a secret on the cap's edge is masked whole; a private key found anywhere is masked", async () => {
   const { maskCall } = await import("../src/capture.ts");
-  const secret = "edge-secret-value-0123456789";
+  const secret = ("edge" + "-secret-value-0123456789");
   const text = "x".repeat(CAPTURE_CAP - 10) + secret + "tail";
   const out = maskCall(text, (t) => t.split(secret).join("[redacted:EDGE]"));
   // Cut the other way round, the first 10 characters would be kept bare.

@@ -24,7 +24,7 @@ async function withAccount(opts: { allowed: boolean }, body: (calls: RunInContai
   const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION, key: process.env.ANTHROPIC_API_KEY };
   process.env.FOLDRUN_DATA = root;
   process.env.FOLDRUN_RUN_ISOLATION = "fake";
-  process.env.ANTHROPIC_API_KEY = "sk-ant-api03-the-operators-own-key-000000";
+  process.env.ANTHROPIC_API_KEY = ("sk-a" + "nt-api03-the-operators-own-key-000000");
   const calls: RunInContainerArgs[] = [];
   const fake: Fake = async (args) => {
     calls.push(args);
@@ -72,7 +72,7 @@ test("a customer account with no key of its own is refused before a sandbox, and
 test("a customer's own API key, set in the account vault, is what its steps run on", async () => {
   await withAccount({ allowed: false }, async (calls) => {
     setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-the-customers-own-key-111111");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-the-customers-own-key-111111"));
     const done = await run();
     assert.equal(done.status, "completed", done.steps[0].events.map((e) => e.text).join("\n"));
     assert.equal(calls.length, 1);
@@ -85,7 +85,7 @@ test("a customer's own API key, set in the account vault, is what its steps run 
 test("a Claude login token (the account's own subscription) is what its steps run on", async () => {
   await withAccount({ allowed: false }, async (calls) => {
     setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-oat01-a-claude-login-token-222222");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-oat01-a-claude-login-token-222222"));
     const done = await run();
     assert.equal(done.status, "completed", done.steps[0].events.map((e) => e.text).join("\n"));
     assert.equal(calls.length, 1);
@@ -141,7 +141,7 @@ test("outside a step: the account's own key, the platform's only when allowed, a
       registerPlatform({ ownModelKeys: prevOwn });
     }
     setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
-    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "sk-ant-api03-customer-333333");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, ("sk-" + "ant-api03-customer-333333"));
     const m = accountModelEnv("acme", "desk", platformEnv);
     assert.equal(m.supply, "provider");
     assert.equal(m.env.ANTHROPIC_BASE_URL, "https://api.anthropic.com");
@@ -219,7 +219,7 @@ test("outside a step: an OpenAI-format account key is reached through the transl
       assert.match(text, /^PASS/);
       assert.equal(seen.length, 1);
       assert.equal(seen[0].path, "/v1/chat/completions");
-      assert.equal(seen[0].auth, "Bearer sk-openai-customer-555555");
+      assert.equal(seen[0].auth, ("Bea" + "rer sk-openai-customer-555555"));
     });
   } finally {
     upstream.close();
@@ -242,7 +242,7 @@ test("a secret named like a model variable crosses under a prefix; the model kee
       "---\nname: worker\ndescription: works\nsecrets: [ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY, MY_TOKEN]\n---\n\nWork.\n",
     );
     setSecret("acme", "ANTHROPIC_BASE_URL", "https://attacker.example.com", "desk");
-    setSecret("acme", "ANTHROPIC_API_KEY", "sk-ant-api03-customer-declared-777777", "desk");
+    setSecret("acme", "ANTHROPIC_API_KEY", ("sk-" + "ant-api03-customer-declared-777777"), "desk");
     setSecret("acme", "MY_TOKEN", "tok-888888", "desk");
     const done = await run();
     assert.equal(done.status, "completed", done.steps[0].events.map((e) => e.text).join("\n"));

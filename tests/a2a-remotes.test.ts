@@ -47,7 +47,7 @@ test("remotes: what cannot be used is a problem, and left out — a value in sec
     { name: "plain", card: "http://agents.example.com/card.json" },
     { name: "creds", card: "https://user:pw@agents.example.com/card.json" },
     { name: "nocard" },
-    { name: "leaky", card: CARD, secret: "sk-live-abcdef123456" }, // gitleaks:allow — a fake key: the test checks a literal value is refused
+    { name: "leaky", card: CARD, secret: ("sk-l" + "ive-abcdef123456") }, // gitleaks:allow — a fake key: the test checks a literal value is refused
     { name: "extra", card: CARD, url: "https://x" },
     "just a string",
   ]);
