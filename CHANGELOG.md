@@ -13,6 +13,25 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [34.1.0] — 2026-11-30
+
+### New in the public API
+
+- `@foldrun/core/tool-titles`
+- `ToolHue` from `@foldrun/core/tool-titles`
+- `ToolPlace` from `@foldrun/core/tool-titles`
+- `ToolRow` from `@foldrun/core/tool-titles`
+- `TOOL_TITLES` from `@foldrun/core/tool-titles`
+- `ToolTitle` from `@foldrun/core/tool-titles`
+- `nameInWords` from `@foldrun/core/tool-titles`
+- `toolRowsForGrant` from `@foldrun/core/tool-titles`
+- `toolTitle` from `@foldrun/core/tool-titles`
+- `ToolWhere` from `@foldrun/core/tool-titles`
+- `toolPlace` from `@foldrun/core/tool-titles`
+- `toolTag` from `@foldrun/core/tool-titles`
+
+- feat(tool-titles): one table of every tool's title, colour group and place tag (FOL-608) ([58229ac](https://github.com/foldrun-io/foldrun-core/commit/58229ac))
+
 ## [34.0.1] — 2026-11-30
 
 - test(data-import): the deep verify checks its own temp folder, not the shared one (FOL-605) ([09db650](https://github.com/foldrun-io/foldrun-core/commit/09db650))
