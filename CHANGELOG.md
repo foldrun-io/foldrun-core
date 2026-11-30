@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.4.0] — 2026-11-30
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunSummary` from `@foldrun/core`
+- `agentContext` from `@foldrun/core`
+
+### New in the public API
+
+- `compactionStepOf` from `@foldrun/core`
+- `isCheckpointRun` from `@foldrun/core`
+- `withoutGrants` from `@foldrun/core`
+- `stepHookOpts` from `@foldrun/core`
+
+- feat(conversation): compaction checkpoints — a summary turn that later turns start from, and automatic compaction instead of dropping old turns (#234) ([0d4c133](https://github.com/foldrun-io/foldrun-core/commit/0d4c133))
+
 ## [35.3.0] — 2026-11-30
 
 - feat(engine): <area>_<verb>_<date> server tools pass as type and name (FOL-303) ([57514c4](https://github.com/foldrun-io/foldrun-core/commit/57514c4))
