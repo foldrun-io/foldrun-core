@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.3.0] — 2026-11-30
+
+- feat(engine): <area>_<verb>_<date> server tools pass as type and name (FOL-303) ([57514c4](https://github.com/foldrun-io/foldrun-core/commit/57514c4))
+- fix(sandbox): no dotAll regex flag, web compiles core at ES2017 (FOL-623) ([2491ebc](https://github.com/foldrun-io/foldrun-core/commit/2491ebc))
+
 ## [35.2.0] — 2026-11-30
 
 ### Widened in the public API
