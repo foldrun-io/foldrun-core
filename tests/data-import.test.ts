@@ -41,10 +41,22 @@ test("a deep verify catches a blob whose bytes were changed in place; the shallo
     bytes[bytes.length - 1] ^= 0xff;
     fs.writeFileSync(obj, bytes);
     assert.equal((await verifyImport(scan, { deps: h.deps })).pass, true, "the size still matches");
-    const deep = await verifyImport(scan, { deps: h.deps, deep: true });
+    // Its own temp folder (FOL-605): other test files make foldrun-verify-*
+    // folders in the shared one while the suite runs in parallel, so a check
+    // of the shared folder failed now and then on theirs, not on this one.
+    const ownTmp = fs.mkdtempSync(path.join(h.root, "tmp-")); // removed with the harness
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = ownTmp;
+    let deep: Awaited<ReturnType<typeof verifyImport>>;
+    try {
+      deep = await verifyImport(scan, { deps: h.deps, deep: true });
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
     assert.equal(deep.pass, false);
     assert.deepEqual(deep.workspaces[0].badBlobs, ["knowledge/big.bin"]);
-    assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("foldrun-verify-")), [], "its temporary files are gone");
+    assert.deepEqual(fs.readdirSync(ownTmp), [], "its temporary files are gone");
   } finally {
     await h.cleanup();
     fs.rmSync(src, { recursive: true, force: true });
