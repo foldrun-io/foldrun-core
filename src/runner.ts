@@ -3532,7 +3532,7 @@ async function runStepBody(
       // before anything is copied in. Null where no proxy is configured
       // (the CLI, a compose install without FOLDRUN_EGRESS_URL), and then
       // everything below materialises exactly as it always did.
-      const grant: EgressGrant = { secrets: {}, timezone: clock.timezone, ...(runRecord?.customer ? { customer: runRecord.customer } : {}) };
+      const grant: EgressGrant = { secrets: {}, timezone: clock.timezone, ...(runRecord?.customer ? { customer: runRecord.customer } : {}), ...(runRecord?.payer ? { payer: runRecord.payer } : {}) };
       // A direct search API's key: granted to that API's host and no other,
       // exactly as an http tool's key is granted to its base URL's host. The
       // script sends the placeholder; the worker fills it on the way out.
@@ -5348,6 +5348,9 @@ export function createFlowRun(
    *  start whose answer was lost finds this run instead of making another.
    *  Its own trailing argument, so the signature only widened. */
   request?: string,
+  /** FOL-595: the member who pays for it (a user id; RunRecord.payer).
+   *  Its own trailing argument, so the signature only widened. */
+  payer?: string,
 ): RunRecord {
   let flowMaxOut: number | undefined;
   try {
@@ -5422,6 +5425,7 @@ export function createFlowRun(
     if (run.steps[0]) run.steps[0].inputsTurn = true;
   }
   if (customer) run.customer = customer;
+  if (payer) run.payer = payer;
   if (sessionMessages?.length && run.context) run.sessionMessages = sessionMessages;
   writeRun(tenant, workspace, run);
 

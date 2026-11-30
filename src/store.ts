@@ -2709,11 +2709,13 @@ export function accountFileSealed(rel: string): string | null {
   const norm = rel.replaceAll("\\", "/");
   if (/(^|\/)secrets\.json\.[^/]+$/.test(norm)) return "the vault's lock or a save in flight — never served.";
   if (Object.hasOwn(ACCOUNT_SEALED, norm)) return ACCOUNT_SEALED[norm];
-  // What a move into the database leaves behind: billing.json.imported-<date>
-  // and the like, kept for a rollback — the same contents, so the same seal.
-  const moved = /^(.+\.json)\.imported-[\d-]+$/.exec(norm);
+  // What a move into the database leaves behind: billing.json.imported-<date>,
+  // ledger.jsonl.imported-<date> (FOL-595: its lines name who paid) and the
+  // like, kept for a rollback — the same contents, so the same seal.
+  const moved = /^(.+\.jsonl?)\.imported-[\d-]+$/.exec(norm);
   if (moved && Object.hasOwn(ACCOUNT_SEALED, moved[1])) return ACCOUNT_SEALED[moved[1]];
-  if (/^(billed|once|topups|workspaces\/[^/]+\/runs)\//.test(norm)) {
+  // The ledger import sets once/ and billed/ aside too (once.imported-<date>/).
+  if (/^(billed|once|topups)(\.imported-[\d-]+)?\//.test(norm) || /^workspaces\/[^/]+\/runs\//.test(norm)) {
     return "generated bookkeeping, not an authored file.";
   }
   if (/^workspaces\/[^/]+\/secrets\.json$/.test(norm)) {
@@ -2728,7 +2730,7 @@ export function accountFileSealed(rel: string): string | null {
  *  honesty's clothes. `accountFileSealed` still refuses these if a path is
  *  constructed directly — the listing hides them, the reader guards them. */
 const ACCOUNT_BOOKKEEPING =
-  /^(billed\/|once\/|topups\/|ledger\.jsonl$|oauth-clients\.json$|billing\.json$|oauth-connections\.json$|secret-health\.json$|[^/]+\.json\.imported-[\d-]+$)|(^|\/)runs\/|(^|\/)secrets\.json(\.[^/]+)?$|\.mirror-tmp$/;
+  /^(billed\/|once\/|topups\/|ledger\.jsonl$|oauth-clients\.json$|billing\.json$|oauth-connections\.json$|secret-health\.json$|[^/]+\.jsonl?\.imported-[\d-]+$|(billed|once|topups)\.imported-[\d-]+\/)|(^|\/)runs\/|(^|\/)secrets\.json(\.[^/]+)?$|\.mirror-tmp$/;
 
 /**
  * The account directory as it actually is on disk.
@@ -4041,6 +4043,15 @@ export interface RunRecord {
    *  id the partner maps (customer.ts). Limits, blocks and the provider's
    *  end-user id follow it. Set when the run is made, carried on a re-run. */
   customer?: string;
+  /** FOL-595: the member who pays for this run — their user id in the
+   *  account (users.id, never an email: emails change). Fixed when the run
+   *  is admitted: the person who started it, in the browser or with their
+   *  own `foldrun login` key; for a re-run, whoever asked for the re-run.
+   *  Absent for work no person started (a schedule, a webhook, a key not
+   *  minted for a person) and on runs from before: "unattributed". Written
+   *  on the run's charges (model_usage, the ledger); nothing reads it to
+   *  decide anything yet. */
+  payer?: string;
   steps: StepRecord[];
 }
 

@@ -92,6 +92,9 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
     (result ? `\n${result}` : "");
   for (const flow of flows) {
     try {
+      // FOL-595: the run it chains on pays for it — the member a person's
+      // run was started by stays the payer down the chain.
+      const payer = finished.payer;
       const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished) });
       if (!gate.admit) {
         opsLog("info", "trigger.flow_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
@@ -102,7 +105,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
         // nothing real produced, and must not act on it for real either.
         const run = await platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "previous_run", body), flow.name, flow.model, [
           `after:${finished.flow}`,
-        ], null, finished.test ? { test: true } : {});
+        ], null, { ...(finished.test ? { test: true } : {}), ...(payer ? { payer } : {}) });
         started.push(run.id);
         opsLog("info", "trigger.flow_started", { tenant, workspace, flow: flow.name, runId: run.id, kind: "previous_run", outcome: finished.status });
       } catch (err) {
@@ -147,7 +150,11 @@ export async function fireStorageTriggers(
     return [];
   }
   if (flows.length === 0) return [];
-  const writerFlow = by.startsWith("run:") ? readRun(tenant, workspace, by.slice(4))?.flow ?? null : null;
+  const writer = by.startsWith("run:") ? readRun(tenant, workspace, by.slice(4)) : null;
+  const writerFlow = writer?.flow ?? null;
+  // FOL-595: files a run wrote start runs its payer pays for; any other
+  // writer (a person's upload, a deploy) starts unattributed work.
+  const payer = writer?.payer;
   const started: string[] = [];
   for (const flow of flows) {
     if (writerFlow === flow.name) continue;
@@ -165,7 +172,7 @@ export async function fireStorageTriggers(
       try {
         const run = await platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "storage_event", body), flow.name, flow.model, [
           "storage",
-        ]);
+        ], null, payer ? { payer } : {});
         started.push(run.id);
       } catch (err) {
         await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err) });

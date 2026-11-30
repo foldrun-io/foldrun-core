@@ -122,6 +122,10 @@ export interface EgressGrant {
    *  the run record, never by the sandbox. The proxy refuses a blocked one's
    *  model calls and tells the provider its hashed end-user id. */
   customer?: string;
+  /** FOL-595: the member who pays for the run (RunRecord.payer, a user
+   *  id) — written by the worker from the run record, never by the
+   *  sandbox. The proxy writes it on every call it meters for the run. */
+  payer?: string;
   /** Which sites the step may reach through the proxy's forward door
    *  (network.ts). Absent on a grant from a runner that predates it: the
    *  forward door then allows only the hosts the secrets were granted to. */

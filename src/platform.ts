@@ -70,8 +70,11 @@ export interface PlatformHooks {
     startedBy?: string | null,
     /** `test: true` marks the run a test run (see test-mode.ts). Unset
      *  lets the platform decide — a preview workspace's runs are tests
-     *  unless the flow says `live: true`. */
-    opts?: { test?: boolean },
+     *  unless the flow says `live: true`.
+     *  `payer` (FOL-595): the member who pays, a user id — a chained or
+     *  storage-triggered run inherits the run that caused it. Unset:
+     *  unattributed. The local default records nothing. */
+    opts?: { test?: boolean; payer?: string },
   ): Promise<RunRecord>;
   /** A parked run was approved and has no driver; line it up. Default: nothing —
    *  locally the starter that parked it is still polling the record. */
