@@ -3170,15 +3170,22 @@ export function deleteWorkspace(tenant: string, workspace: string) {
  * write made in between. A new workspace of the same name starts empty.
  * Where nothing records revisions this is deleteWorkspace.
  */
-export async function deleteWorkspaceAsync(tenant: string, workspace: string, opts: { beforeRemove?: () => Promise<void> } = {}): Promise<void> {
+export async function deleteWorkspaceAsync(tenant: string, workspace: string, opts: { around?: (remove: () => void) => Promise<void> } = {}): Promise<void> {
   const lc = workspaceLifecycle();
   if (!fs.existsSync(workspaceDir(tenant, workspace))) throw new Error(`project ${workspace} not found`);
-  // `beforeRemove`: what must go with the project and must not outlive it (a platform's record of who owns its
-  // sessions, FOL-461), run at the one point after which the delete is not undone — after every check that can
-  // refuse, right before the folder goes. A failure later still leaves no new project of the name inheriting it.
+  // `around`: the platform's own part of the removal (FOL-461: who owns the project's sessions), wrapped around the
+  // removal alone — after every check that can refuse (the revision store's first drop), and before its drop again,
+  // so whatever `around` holds while it runs (the project's lock) is never held while the revision store takes its
+  // pooled connections (Codex round 30 #3). It must call `remove` once; the removal (its records, then its folder)
+  // takes no pooled connection.
   const remove = async () => {
-    await opts.beforeRemove?.();
-    deleteWorkspace(tenant, workspace);
+    if (!opts.around) return deleteWorkspace(tenant, workspace);
+    let removed = false;
+    await opts.around(() => {
+      deleteWorkspace(tenant, workspace);
+      removed = true;
+    });
+    if (!removed) throw new Error(`project ${workspace} was not removed`);
   };
   if (!lc) return remove();
   await lc.drop(tenant, workspace, remove);
@@ -3914,6 +3921,9 @@ export interface RunRecord {
   /** Tags supplied when the run started — skills can require one. */
   tags?: string[];
   status: "queued" | "running" | "awaiting-approval" | "completed" | "failed";
+  /** A turn of a registered or legacy session, admitted by the platform in the transaction that lines it up
+   *  (FOL-461). Such a run found queued with no queue row was never admitted: recovery fails it, never lines it up. */
+  sessionTurn?: true;
   startedAt: string;
   finishedAt: string | null;
   /** The prices the run was admitted under — the platform's run-start

@@ -5320,7 +5320,9 @@ export function createFlowRun(
   status: "queued" | "running",
   tags: string[] = [],
   startedBy: string | null = null,
-  opts: { test?: boolean } = {},
+  /** `sessionTurn`: a turn of a session the platform admits as the run's queue row is written (FOL-461) — on the
+   *  record from its first write, so a record left without that row is known never to have been admitted. */
+  opts: { test?: boolean; sessionTurn?: boolean } = {},
   /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
    *  own trailing argument, so the signature only widened. */
   a2a?: { task: string; key: string },
@@ -5365,6 +5367,7 @@ export function createFlowRun(
     status,
     ...(startedBy ? { startedBy: startedBy.trim().toLowerCase() } : {}),
     ...(opts.test ? { test: true } : {}),
+    ...(opts.sessionTurn ? { sessionTurn: true as const } : {}),
     // An outside agent asked, over A2A: the task it serves, and whose key.
     ...(a2a ? { trigger: "a2a" as const, a2a: { task: a2a.task, key: a2a.key } } : {}),
     ...(snapshot ? { snapshot: { id: snapshot } } : {}),

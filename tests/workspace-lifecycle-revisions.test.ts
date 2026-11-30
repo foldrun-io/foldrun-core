@@ -104,43 +104,56 @@ test("a store that cannot be reached refuses the delete BEFORE the folder is rem
   assert.equal((await heads("desk")).workspace, null);
 });
 
-test("beforeRemove runs once, after every check that can refuse and right before the folder goes; a failure after it still throws (FOL-461)", async () => {
+test("around wraps the removal alone: after the store's first drop, before its second; refused, never called; a failure after it still throws (FOL-461, Codex round 30 #3)", async () => {
   await make("desk", { "memory/a.md": "a\n" });
   const seen: string[] = [];
-  const beforeRemove = async () => {
-    seen.push(fs.existsSync(workspaceDir(T, "desk")) ? "folder there" : "folder gone");
-  };
-  // Refused before the point of no return: not called, and the project stays.
-  failNext.drop = 1;
-  await assert.rejects(() => deleteWorkspaceAsync(T, "desk", { beforeRemove }), /store is down/);
-  assert.deepEqual(seen, [], "a refused delete drops nothing of the project's");
-  await assert.rejects(() => deleteWorkspaceAsync(T, "nowhere", { beforeRemove }), /not found/);
-  assert.deepEqual(seen, []);
-  // A cleanup after the folder went fails (the second drop): it was called, and the error still reaches the caller.
-  failNext.drop = 0;
   const realDrop = inner.drop.bind(inner);
-  let calls = 0;
   (inner as any).drop = async (...a: unknown[]) => {
-    if (++calls === 2) throw new Error("the store went down after the folder");
+    seen.push("store drop");
     return (realDrop as any)(...a);
   };
+  const around = async (remove: () => void) => {
+    seen.push(fs.existsSync(workspaceDir(T, "desk")) ? "around: folder there" : "around: folder gone");
+    remove();
+    seen.push(fs.existsSync(workspaceDir(T, "desk")) ? "removed: folder there" : "removed: folder gone");
+  };
   try {
-    await assert.rejects(() => deleteWorkspaceAsync(T, "desk", { beforeRemove }), /after the folder/);
+    // Refused before the point of no return: not called, and the project stays.
+    failNext.drop = 1;
+    await assert.rejects(() => deleteWorkspaceAsync(T, "desk", { around }), /store is down/);
+    assert.equal(seen.filter((x) => x.startsWith("around")).length, 0, "a refused delete drops nothing of the project's");
+    await assert.rejects(() => deleteWorkspaceAsync(T, "nowhere", { around }), /not found/);
+    failNext.drop = 0;
+    seen.length = 0;
+    await deleteWorkspaceAsync(T, "desk", { around });
+    assert.deepEqual(seen, ["store drop", "around: folder there", "removed: folder gone", "store drop"], "the store's drops are outside what around holds");
+    // A cleanup after the folder went fails (the second drop): around ran, and the error still reaches the caller.
+    await make("desk", { "memory/a.md": "a\n" });
+    let calls = 0;
+    (inner as any).drop = async (...a: unknown[]) => {
+      if (++calls === 2) throw new Error("the store went down after the folder");
+      return (realDrop as any)(...a);
+    };
+    await assert.rejects(() => deleteWorkspaceAsync(T, "desk", { around }), /after the folder/);
+    assert.equal(fs.existsSync(workspaceDir(T, "desk")), false);
+    // An around that never removes: the delete says so, never answers as if it went.
+    await make("desk", { "memory/a.md": "a\n" });
+    (inner as any).drop = realDrop;
+    await assert.rejects(() => deleteWorkspaceAsync(T, "desk", { around: async () => {} }), /was not removed/);
   } finally {
     (inner as any).drop = realDrop;
   }
-  assert.deepEqual(seen, ["folder there"], "once, with the folder still there");
-  assert.equal(fs.existsSync(workspaceDir(T, "desk")), false);
 });
 
-test("beforeRemove runs without a revision store too (FOL-461)", async () => {
+test("around runs without a revision store too (FOL-461)", async () => {
   await make("desk", { "memory/a.md": "a\n" });
   setRevisionBackend(null);
   let n = 0;
-  await deleteWorkspaceAsync(T, "desk", { beforeRemove: async () => void n++ });
+  await deleteWorkspaceAsync(T, "desk", { around: async (remove) => { n++; remove(); } });
   assert.equal(n, 1);
   assert.equal(fs.existsSync(workspaceDir(T, "desk")), false);
 });
+
 
 test("changes queued when the delete starts are never committed afterwards", async () => {
   await make("desk", { "memory/a.md": "a\n" });
