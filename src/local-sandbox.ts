@@ -1385,7 +1385,7 @@ function denyLog(): DenyLog {
         continue;
       }
       if (ev.processImagePath !== "/kernel" || typeof ev.eventMessage !== "string") continue;
-      const m = /^Sandbox: .*? deny\(\d+\) (file-(?:write|read)\S*) (.*)\nCMD64_([A-Za-z0-9+/=]+)_END_\w*_SBX$/s.exec(ev.eventMessage);
+      const m = /^Sandbox: [\s\S]*? deny\(\d+\) (file-(?:write|read)\S*) ([\s\S]*)\nCMD64_([A-Za-z0-9+/=]+)_END_\w*_SBX$/.exec(ev.eventMessage);
       if (!m) continue;
       const [, op, target, enc] = m;
       const seen = byId.get(enc!) ?? new Set<string>();
@@ -1429,8 +1429,8 @@ export function readRefusals(lines: string[], whyNoWrite: (f: string) => WriteRe
     // Only the kernel's own refusals: Linux's observer reports what a process
     // tried, before the outcome, from a socket the process can write (srt
     // calls it diagnostic), so it is not told as a refusal.
-    const file = /^deny (file-(?:write|read)\S*) (\/.*)$/s.exec(line);
-    const site = /^deny (?:network-outbound|socks-tunnel) (\S+) \((.*)\)$/s.exec(line) ?? /^deny http-request \S+ (\S+) \((.*)\)$/s.exec(line);
+    const file = /^deny (file-(?:write|read)\S*) (\/[\s\S]*)$/.exec(line);
+    const site = /^deny (?:network-outbound|socks-tunnel) (\S+) \(([\s\S]*)\)$/.exec(line) ?? /^deny http-request \S+ (\S+) \(([\s\S]*)\)$/.exec(line);
     if (site) {
       if (PASSING.test(site[2]!)) continue;
       r = { kind: "site", target: oneLine(site[1]!, 500), why: oneLine(site[2]!, 300) };
