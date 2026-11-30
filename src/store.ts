@@ -27,6 +27,7 @@ import { FLOW_TRIGGERS } from "./frontmatter-fields.ts";
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 import { recordRevision, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
@@ -4303,9 +4304,18 @@ export function writeRun(tenant: string, workspace: string, run: RunRecord) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   // Atomic write — runs are re-read while running (dashboard polls, CLI
   // tails), and a plain writeFileSync can be caught half-written.
-  const tmp = `${p}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(run, null, 2));
-  fs.renameSync(tmp, p);
+  const tmp = `${p}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(run, null, 2));
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // best effort
+    }
+    throw err;
+  }
   noteRunWritten(path.dirname(p), run, p);
 }
 
@@ -4505,6 +4515,11 @@ export interface RunSummary {
   request?: string;
   /** RunRecord.context: the conversation it belongs to (FOL-162). */
   context?: RunContext;
+  /** The run is a conversation checkpoint a later turn starts from: a
+   *  compaction run that completed, was not stopped, and whose compaction step
+   *  completed with a summary (isCheckpointRun). Set when the run is
+   *  summarised, so a lookup can find it without reading records. */
+  checkpoint?: true;
   /** RunRecord.customer (FOL-168). */
   customer?: string;
   steps: RunSummaryStep[];
@@ -4534,6 +4549,18 @@ const RUN_INDEX = ".index.json";
 const LIVE_STATUSES = new Set<RunRecord["status"]>(["queued", "running", "awaiting-approval"]);
 
 /** One run's row. */
+/** The step a compaction run's checkpoint is: the one that was given the
+ *  conversation (the agent run's only step), when it completed. */
+export function compactionStepOf(r: RunRecord): StepRecord | null {
+  const s = r.steps.find((x) => x.conversationTurn) ?? r.steps[0];
+  return s && s.status === "completed" && !s.subagentOf ? s : null;
+}
+
+/** A finished, successful, not-stopped compaction run whose step completed and said something. */
+export function isCheckpointRun(r: RunRecord): boolean {
+  return r.context?.compaction === true && r.status === "completed" && r.stopRequested !== true && (compactionStepOf(r)?.result ?? "").trim() !== "" && compactionStepOf(r)?.history?.historyOk === true;
+}
+
 export function summarizeRun(run: RunRecord): RunSummary {
   return {
     id: run.id,
@@ -4553,6 +4580,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
     ...(run.a2a ? { a2a: run.a2a } : {}),
     ...(run.request ? { request: run.request } : {}),
     ...(run.context ? { context: run.context } : {}),
+    ...(isCheckpointRun(run) ? { checkpoint: true as const } : {}),
     ...(run.customer ? { customer: run.customer } : {}),
     awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event"),
     steps: run.steps.map((s) => {
@@ -4603,7 +4631,7 @@ function searchFacts(s: StepRecord): { tools?: string[]; toolErrors?: number; mo
 
 /** A RunRecord with the shape a list reads and nothing else — see listAllRuns. */
 export function runFromSummary(s: RunSummary): RunRecord {
-  const { awaitingApproval: _awaiting, ...run } = s;
+  const { awaitingApproval: _awaiting, checkpoint: _checkpoint, ...run } = s;
   return {
     ...run,
     steps: s.steps.map((st) => {
@@ -4715,17 +4743,25 @@ export function listRunSummaries(tenant: string, workspace: string): RunSummary[
     if (!f.endsWith(".json") || f.startsWith(".")) continue;
     const id = f.slice(0, -".json".length);
     present.add(id);
-    let st: fs.Stats;
+    let st: fs.Stats | undefined;
     try {
       st = fs.statSync(path.join(dir, f));
     } catch {
-      continue; // pruned between the listing and the stat
+      st = undefined; // pruned between the listing and the stat
     }
+    if (!st) continue;
     const stamp = fileStamp(st);
     const row = index.runs[id];
     if (row && row.stamp === stamp) continue;
+    let text: string | undefined;
     try {
-      const run = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as RunRecord;
+      text = fs.readFileSync(path.join(dir, f), "utf8");
+    } catch {
+      // unreadable: leave whatever row it had
+    }
+    if (text === undefined) continue;
+    try {
+      const run = JSON.parse(text) as RunRecord;
       index.runs[id] = { ...summarizeRun(run), mtimeMs: st.mtimeMs, stamp };
       changed = true;
     } catch {

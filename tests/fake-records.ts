@@ -137,6 +137,31 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
         .sort(newest)
         .slice(0, limit)
         .map((r) => structuredClone(r.run)),
+    conversationWindow: {
+      checkpoint: (t, w, key, cutoff, test, skip = []) => {
+        const hit = inWs(t, w)
+          .filter((r) => r.summary.context?.key === key && r.summary.checkpoint === true && !skip.includes(r.run.id) && r.run.startedAt < cutoff && !!r.run.finishedAt && r.run.finishedAt <= cutoff && (r.run.test === true) === test)
+          .sort(newest)[0];
+        return hit ? structuredClone(hit.run) : null;
+      },
+      turns: (t, w, key, cutoff, test, after, exclude, limit) => {
+        const hit = inWs(t, w)
+          .filter(
+            (r) =>
+              !exclude.includes(r.run.id) &&
+              r.summary.context?.key === key &&
+              r.summary.context?.compaction !== true &&
+              (r.run.status === "completed" || r.run.status === "failed") &&
+              r.run.startedAt < cutoff &&
+              !!r.run.finishedAt &&
+              r.run.finishedAt <= cutoff &&
+              (after === null || r.run.finishedAt > after) &&
+              (r.run.test === true) === test,
+          )
+          .sort(newest);
+        return { runs: hit.slice(0, limit).map((r) => structuredClone(r.run)), total: hit.length };
+      },
+    },
     sessionsOf: (t, w, limit) => sessionsFromSummaries(inWs(t, w).map((r) => structuredClone(r.summary)), limit),
     openRunsOfCustomer: (t, customer) => [...runs.entries()].filter(([key, r]) => key.startsWith(`${t}\0`) && r.live && r.summary.customer === customer).length,
     runStamp: (t, w, id) => runs.get(k(t, w, id))?.stamp ?? null,
