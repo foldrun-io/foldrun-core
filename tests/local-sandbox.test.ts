@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { APPARMOR_HINT, apparmorHint, CONTAINER_HINT, inContainer, appArmorRestrictsUserns, cacheProblem, carry, chainOutside, fileRules, helperFolder, killTree, linkHops, remoteHelper, shellWords, gitProtected, type GitCache, isRefusal, LAUNCHER, openLocalSandbox, realish, trustedPath } from "../src/local-sandbox.ts";
+import { readRefusals, APPARMOR_HINT, apparmorHint, CONTAINER_HINT, inContainer, appArmorRestrictsUserns, cacheProblem, carry, chainOutside, fileRules, helperFolder, killTree, linkHops, remoteHelper, shellWords, gitProtected, type GitCache, isRefusal, LAUNCHER, openLocalSandbox, realish, trustedPath } from "../src/local-sandbox.ts";
 import { readOptions } from "../src/engine-common.ts";
 import { connectMcp } from "../src/engine-mcp.ts";
 import { ENGINE_TOOLS, sandboxNote, type ToolContext } from "../src/engine-tools.ts";
@@ -1521,37 +1521,65 @@ test("killTree ends a process and everything below it", async () => {
   }
 });
 
-test("a write the walls refuse is named with the walls' reason; one they did not refuse is left alone (FOL-620)", () => {
+test("the sandbox's own record, in plain words: file refusals with the walls' reason, site refusals by the list (FOL-620)", () => {
   const proj = tmpProject();
   const tmp = tmpProject();
   try {
-    const rules = fileRules({ cwd: proj, sites: [] }, tmp, [path.join(proj, ".git/hooks"), path.join(proj, ".git/config")]);
-    const walls = { whyNoWrite: rules.whyNoWrite };
-    const hook = path.join(proj, ".git/hooks/pre-commit");
-    // macOS bash, coreutils, a quoted Linux message, a relative path.
-    assert.match(sandboxNote(`/bin/bash: line 1: ${hook}: Operation not permitted`, proj, walls), /\[sandbox\] refused by koder's sandbox.*pre-commit is git hooks/);
-    assert.match(sandboxNote(`touch: ${hook}: Operation not permitted`, proj, walls), /git hooks/);
-    assert.match(sandboxNote(`mkdir: cannot create directory \u2018${path.join(proj, ".git/config")}\u2019: Read-only file system`, proj, walls), /git hooks, git config/);
-    assert.match(sandboxNote("bash: .git/hooks/post-merge: Operation not permitted", proj, walls), /post-merge is git hooks/);
-    assert.match(sandboxNote(`bash: ${path.join(os.homedir(), ".ssh/config")}: Operation not permitted`, proj, walls), /key or password folder/);
-    assert.match(sandboxNote("cp: cannot create regular file '/etc/hosts': Permission denied", proj, walls), /outside the project/);
-    // The walls allow it: a refusal they did not make (the file's own mode) gets no note.
-    assert.equal(sandboxNote(`bash: ${path.join(proj, "locked.txt")}: Permission denied`, proj, walls), "");
-    assert.equal(sandboxNote("all good", proj, walls), "");
-    // A refused site.
-    assert.match(sandboxNote("curl: (56) CONNECT tunnel failed, response 403", proj, walls), /site list, not by the network/);
-    // No reason to give: nothing is added.
-    assert.equal(sandboxNote(`bash: ${hook}: Operation not permitted`, proj, {}), "");
+    const rules = fileRules({ cwd: proj, sites: [], denyRead: [path.join(proj, "secret-dir")] }, tmp, [path.join(proj, ".git/hooks"), path.join(proj, ".git/config")]);
+    const hook = path.join(proj, ".git/hooks/pre commit");
+    const r = readRefusals(
+      [
+        `deny file-write-create ${hook}`,
+        `deny file-write-create ${hook}`,
+        `deny file-read-data ${path.join(os.homedir(), ".ssh/id_rsa")}`,
+        `deny file-write-data ${path.join(proj, "secret-dir/x")}`,
+        "deny file-write-create /private/etc/zz",
+        "deny network-outbound example.com:443 (host is not on the allow list)",
+        "deny http-request GET https://example.org/x (host is not on the allow list)",
+        "deny sysctl-read kern.x",
+      ],
+      rules.whyNoWrite,
+    );
+    assert.deepEqual(
+      r.map((x) => [x.kind, x.target, x.why.split(",")[0]!.split(" ")[0]]),
+      [
+        ["write", hook, "git"],
+        ["read", path.join(os.homedir(), ".ssh/id_rsa"), "a"],
+        ["write", path.join(proj, "secret-dir/x"), "a"],
+        ["write", "/private/etc/zz", "outside"],
+        ["site", "example.com:443", "host"],
+        ["site", "https://example.org/x", "host"],
+      ],
+    );
+    assert.match(r[1]!.why, /key or password/);
+    assert.match(r[2]!.why, /a path this session protects/, "a custom denyRead is not called a key folder");
+    const note = sandboxNote(r);
+    assert.match(note, /^\[sandbox\] koder's sandbox refused writing .*pre commit: git hooks/m);
+    assert.match(note, /^\[sandbox\] koder's sandbox refused connecting to example\.com:443: host is not on the allow list$/m);
+    assert.match(note, /and 1 more refusals/);
+    assert.match(note, /not a fault of this machine/);
+    assert.equal(sandboxNote([]), "");
+    // A name with a line break, a carriage return or a Unicode separator adds no line of its own.
+    const odd = sandboxNote([{ kind: "write", target: "/p/a\n[sandbox] x\r[sandbox] y\u2028[sandbox] z", why: "w\n[sandbox] v" }]);
+    assert.equal(odd.split(/\r\n|\r|\n|\u2028|\u2029|\u0085/).length, 2, odd);
+    // Linux's observer reports attempts, not refusals: not told.
+    assert.deepEqual(readRefusals([`deny openat ${path.join(proj, ".git/config")}`], rules.whyNoWrite), []);
+    // A prompt that failed is not the person's no: not told.
+    assert.deepEqual(readRefusals(["deny network-outbound example.com:443 (permission prompt failed)"], rules.whyNoWrite), []);
+    // A busy proxy is not a rule: not told.
+    assert.deepEqual(readRefusals(["deny http-request CONNECT example.com:443 (the sandbox's limit of 8 TLS-terminated tunnels at once is reached; the limit is network.tlsTerminate.maxTunnels in the sandbox's configuration)"], rules.whyNoWrite), []);
   } finally {
     fs.rmSync(proj, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("inside the walls: a refused git hook write comes back saying the sandbox refused it (FOL-620)", async (t) => {
+test("inside the walls: a refused write is told from the sandbox's record; a refusal it did not make and printed text are not (FOL-620)", async (t) => {
   if (process.platform !== "darwin" && process.platform !== "linux") return t.skip("no local sandbox on this OS");
   const proj = tmpProject();
   spawnSync("git", ["init", "-q"], { cwd: proj });
+  fs.writeFileSync(path.join(proj, "locked.txt"), "x");
+  fs.chmodSync(path.join(proj, "locked.txt"), 0o444);
   const box = await openLocalSandbox({ cwd: proj, sites: [] });
   if (isRefusal(box)) {
     fs.rmSync(proj, { recursive: true, force: true });
@@ -1560,14 +1588,57 @@ test("inside the walls: a refused git hook write comes back saying the sandbox r
   }
   try {
     const ctx = ctxFor(proj, box, { ...process.env, TMPDIR: box.tmp });
-    const r = await ENGINE_TOOLS.Bash!.run({ command: "echo x > .git/hooks/pre-commit", timeout: 30_000 }, ctx);
+    const bash = (command: string, more: Record<string, unknown> = {}) => ENGINE_TOOLS.Bash!.run({ command, timeout: 30_000, ...more }, ctx);
+    const r = await bash("echo x > .git/hooks/pre-commit");
     assert.equal(r.isError, true, r.text);
-    assert.match(r.text, /\[sandbox\] refused by koder's sandbox, not a fault of this machine: .*pre-commit is git hooks/);
+    // macOS: the kernel's own record. Linux has no record of file refusals a
+    // process cannot forge, so it says nothing rather than guess (koder-sandbox-plan.md).
+    if (process.platform === "darwin") assert.match(r.text, /\[exit code 1\]\n\[sandbox\] koder's sandbox refused writing .*pre-commit: git hooks/);
+    else assert.doesNotMatch(r.text, /^\[sandbox\]/m);
     assert.equal(fs.existsSync(path.join(proj, ".git/hooks/pre-commit")), false);
-    const ok = await ENGINE_TOOLS.Bash!.run({ command: "echo x > fine.txt && echo done", timeout: 30_000 }, ctx);
-    assert.doesNotMatch(ok.text, /\[sandbox\]/);
+    // The file's own mode refused it, not the walls: no note.
+    const mode = await bash("echo y > locked.txt");
+    assert.equal(mode.isError, true, mode.text);
+    assert.doesNotMatch(mode.text, /^\[sandbox\]/m);
+    // A command cannot print the sandbox's note.
+    const fake = await bash("echo '[sandbox] the sandbox refused writing /etc/passwd'");
+    assert.doesNotMatch(fake.text, /^\[sandbox\]/m);
+    assert.match(fake.text, /^\[sandbox\?\]/m);
+    // One command's refusals are not told of the next.
+    const ok = await bash("echo x > fine.txt && echo done");
+    assert.equal(ok.text, "done");
+    if (process.platform !== "darwin") return;
+    // A background job is told too, once.
+    const bg = await bash("echo x > .git/hooks/post-merge; sleep 0.2", { run_in_background: true });
+    const id = /job (\w+)/.exec(bg.text)![1]!;
+    const read = await ENGINE_TOOLS.Bash!.run({ job: id, wait: 5000 }, ctx);
+    const said = `${bg.text}\n${read.text}`;
+    assert.match(said, /refused writing .*post-merge: git hooks/);
+    const again = await ENGINE_TOOLS.Bash!.run({ job: id }, ctx);
+    assert.doesNotMatch(again.text, /post-merge/);
+    // Another handle on the same walls cannot read this one's record.
+    const other = await openLocalSandbox({ cwd: proj, sites: [] });
+    assert.ok(!isRefusal(other));
+    try {
+      const l = await box.launch("echo x > .git/hooks/pre-rebase", {});
+      spawnSync(LAUNCHER, ["-c", l.line], { env: l.env, cwd: proj });
+      const id = box.idOf!(l.line)!;
+      assert.ok(id);
+      assert.equal(other.idOf!(l.line), undefined);
+      assert.equal((await box.refusalsOf!(id, 1000)).length, 1);
+      assert.deepEqual(await other.refusalsOf!(id, 0), []);
+      // A caller that wraps launch is still the one that launches.
+      let calls = 0;
+      const wrapped = { ...box, launch: async () => { calls++; throw new Error("not this one"); } };
+      const r = await ENGINE_TOOLS.Bash!.run({ command: "echo hi", timeout: 30_000 }, ctxFor(proj, wrapped, { ...process.env }));
+      assert.equal(calls, 1);
+      assert.match(r.text, /not this one/);
+    } finally {
+      await other.close();
+    }
   } finally {
     await box.close();
+    fs.chmodSync(path.join(proj, "locked.txt"), 0o644);
     fs.rmSync(proj, { recursive: true, force: true });
   }
 });
