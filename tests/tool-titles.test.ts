@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { TOOL_TITLES, toolTitle, toolPlace, toolTag, toolRowsForGrant, nameInWords } from "../src/tool-titles.ts";
 
-const KODER = ["Bash", "bash", "bash_outside", "Read", "Write", "Edit", "Glob", "Grep", "Symbols", "cloud_jobs", "web", "web_search", "web_fetch", "foldrun_docs", "session_send", "agent", "ask_person", "todo_write", "todo_read", "foldrun_extract", "foldrun_debate", "foldrun_review", "web_browse"];
+const KODER = ["Bash", "bash", "bash_outside", "Read", "Write", "Edit", "Glob", "Grep", "Symbols", "cloud_jobs", "web", "web_search", "web_fetch", "foldrun_docs", "session_send", "agent", "ask_person", "todo_write", "todo_read", "foldrun_extract", "foldrun_debate", "foldrun_review", "web_browse", "docs_read"];
 const PLATFORM = ["MultiEdit", "NotebookEdit", "LS", "install", "extract_text", "docs", "video", "foldrun_generate", "debate", "review", "ask", "peers_list", "peers_message", "recall_runs", "read_run", "recall_desk_runs", "read_desk_run", "search_files", "TodoWrite", "Agent", "Task", "delegate", "WebSearch", "WebFetch", "a2a_send", "a2a_status", "a2a_reply", "a2a_cancel"];
 const SERVER = ["mcp__foldrun_text__extract_text", "mcp__foldrun_ask__ask_person", "mcp__foldrun_peers__peers_list", "mcp__foldrun_peers__peers_message", "mcp__foldrun_history__recall_runs", "mcp__foldrun_history__read_run", "mcp__foldrun_desks__recall_desk_runs", "mcp__foldrun_desks__read_desk_run", "mcp__foldrun_search__search_files", "mcp__foldrun_install__install"];
 
@@ -196,4 +196,10 @@ test("every tool name core gives a model has a row", async () => {
   // A platform group is a grant word: some row must carry it.
   const grants = new Set(TOOL_TITLES.map((r) => r.grant));
   for (const g of PLATFORM_GROUPS) assert.ok(grants.has(g), `group ${g} has no row`);
+});
+
+test("docs_read, the gateway's library-docs tool (FOL-303), is Read docs on foldrun's servers; koder's own foldrun_docs keeps its place", () => {
+  assert.deepEqual(toolTitle("docs_read", { library: "next.js" }), { id: "docs", title: "Read docs", hue: "read" });
+  assert.equal(toolTag("docs_read", {}, { server: true }), "cloud");
+  assert.equal(toolTag("foldrun_docs", {}, {}), "outside sandbox");
 });

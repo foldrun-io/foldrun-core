@@ -43,7 +43,7 @@ export const TOOL_TITLES: readonly ToolRow[] = [
   { id: "symbols", grant: "symbols", names: ["Symbols", "symbols", "mcp__foldrun_symbols__symbols"], title: "Find symbol", hue: "read", place: false },
   { id: "web", grant: "web", names: ["web", "web_search", "web_fetch", "web_browse", "WebSearch", "WebFetch"], title: "Search the web", hue: "web", place: true },
   { id: "extract", grant: "text", names: ["extract_text", "mcp__foldrun_text__extract_text", "foldrun_extract"], title: "Extract", hue: "read", place: true },
-  { id: "docs", grant: "docs", names: ["docs", "foldrun_docs"], title: "Read docs", hue: "read", place: true },
+  { id: "docs", grant: "docs", names: ["docs", "foldrun_docs", "docs_read"], title: "Read docs", hue: "read", place: true },
   { id: "generate", grant: "generate", grants: ["video"], names: ["video", "generate", "foldrun_generate"], title: "Generate", hue: "other", place: true },
   { id: "debate", grant: "debate", names: ["debate", "foldrun_debate", "mcp__foldrun_second__debate"], title: "Debate", hue: "other", place: true },
   { id: "review", grant: "review", names: ["review", "foldrun_review", "mcp__foldrun_second__review"], title: "Review", hue: "other", place: true },

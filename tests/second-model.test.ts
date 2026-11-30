@@ -68,3 +68,23 @@ test("serverToolsOf: any other foldrun_<name>_<date> goes as its type and name a
     ],
   );
 });
+
+test("serverToolsOf: an <area>_<verb>_<date> platform tool goes as its type and name, with the caller's ceilings as written, for the gateway to check (FOL-303: docs_read); browse, Anthropic's own families and a mismatch are dropped", () => {
+  assert.deepEqual(
+    serverToolsOf([
+      { type: "docs_read_20261130", name: "docs_read", max_uses: 3, max_content_tokens: 2000, extra: "dropped" },
+      { type: "docs_read_20261130", name: "docs_read", max_uses: 0, max_content_tokens: "2000" },
+      { type: "docs_read_20261130", name: "docs_write" },
+      { type: "web_browse_20261130", name: "web_browse" },
+      { type: "text_editor_20250728", name: "text_editor" },
+      { type: "code_execution_20250825", name: "code_execution" },
+      { type: "Docs_read_20261130", name: "Docs_read" },
+      { type: "docs_read_files_20261130", name: "docs_read_files" },
+      { type: "docs_read_2026113", name: "docs_read" },
+      { type: "browser_toolset_20260801", name: "browser_toolset" },
+      { type: "computer_toolset_20260801", name: "computer_toolset" },
+      { type: "mcp_toolset_20251120", name: "mcp_toolset" },
+    ]),
+    [{ type: "docs_read_20261130", name: "docs_read", max_uses: 3, max_content_tokens: 2000 }, { type: "docs_read_20261130", name: "docs_read", max_uses: 0, max_content_tokens: "2000" }],
+  );
+});
