@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.2.0] — 2026-11-30
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `LocalSandbox` from `@foldrun/core/local-sandbox`
+
+### New in the public API
+
+- `WriteRefusal` from `@foldrun/core/local-sandbox`
+- `WallRefusal` from `@foldrun/core/local-sandbox`
+- `readRefusals` from `@foldrun/core/local-sandbox`
+
+- feat(koder): a command the sandbox refused says so, from the sandbox's own record (FOL-620) (#231) ([5211d66](https://github.com/foldrun-io/foldrun-core/commit/5211d66))
+
 ## [35.1.1] — 2026-11-30
 
 - docs(starter): the gallery skills comment points at foldrun gallery for the full list (FOL-621) ([ca2d7e1](https://github.com/foldrun-io/foldrun-core/commit/ca2d7e1))
