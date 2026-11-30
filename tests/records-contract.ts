@@ -104,6 +104,10 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
     const got = listSessions(T, W, 50).map((x) => [x.context, x.turns, x.lastRun, x.lastStatus]);
     assert.deepEqual(got, [["a", 2, "s3", "running"], ["b", 1, "s2", "completed"]]);
     assert.deepEqual(listSessions(T, W, 1).map((x) => x.context), ["a"], "the limit holds");
+    // FOL-461: named conversations, found however far back their last turn; nobody else's, no test or a2a one.
+    assert.deepEqual(listSessions(T, W, 1, ["b"]).map((x) => [x.context, x.turns, x.lastRun]), [["b", 1, "s2"]], "an older one asked by id");
+    assert.deepEqual(listSessions(T, W, 50, ["b", "a", "o", "x", "t"]).map((x) => x.context), ["a", "b"], "newest first, only this project's listed ones");
+    assert.deepEqual(listSessions(T, W, 50, []), [], "none asked, none listed");
   });
 
   test(t("a conversation's name (FOL-264) is kept in the project's rows when they are on, and a cleared one stays cleared"), () => {

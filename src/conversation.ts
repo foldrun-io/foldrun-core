@@ -93,8 +93,17 @@ export interface SessionMessage {
   from: string;
   /** The sender's own conversation, when they sent it from one. */
   fromContext?: string;
+  /** Where that conversation ran, as the platform stamped it (FOL-461): absent when not known. */
+  fromPlace?: "local" | "cloud";
   at: string;
   text: string;
+  /** In by a grant alone, checked in its claim (FOL-461): kept on the run, so a replay answers what the start did. */
+  trusted?: true;
+}
+
+/** How a message's place reads to a model and a person (FOL-461). */
+export function placeWords(place: SessionMessage["fromPlace"]): string | null {
+  return place === "cloud" ? "in foldrun's cloud" : place === "local" ? "on their own computer or app" : null;
 }
 
 /** What one turn may take of other sessions' messages. */
@@ -153,10 +162,18 @@ export const SESSIONS_LIMIT = 200;
  * carries a context, grouped by it. Test runs and outside agents' (A2A)
  * conversations are not listed — those belong to their caller.
  */
-export function listSessions(tenant: string, workspace: string, limit = 50): SessionSummary[] {
+export function listSessions(tenant: string, workspace: string, limit = 50, only?: readonly string[]): SessionSummary[] {
   const n = Math.max(1, Math.min(SESSIONS_LIMIT, Math.floor(limit)));
+  // `only` (FOL-461): these conversations by id, however far back their last turn — a live session the
+  // newest `limit` did not reach still shows its turns.
+  const keys = only ? [...new Set(only.map((id) => contextKey(id)))] : undefined;
+  if (keys && !keys.length) return [];
   const port = records(tenant, workspace);
-  const groups: Array<{ turns: number; turnsMore?: boolean; last: RunSummary }> = port?.sessionsOf ? port.sessionsOf(tenant, workspace, n) : sessionsFromSummaries(listRunSummaries(tenant, workspace), n);
+  const groups: Array<{ turns: number; turnsMore?: boolean; last: RunSummary }> = port?.sessionsOf
+    ? keys
+      ? port.sessionsOf(tenant, workspace, n, keys)
+      : port.sessionsOf(tenant, workspace, n)
+    : sessionsFromSummaries(keys ? listRunSummaries(tenant, workspace).filter((s) => s.context && keys.includes(s.context.key)) : listRunSummaries(tenant, workspace), n);
   const names = sessionNames(tenant, workspace);
   return groups.map(({ turns, turnsMore, last }) => ({
     context: last.context!.id,
@@ -412,7 +429,9 @@ export function messagesBlock(messages: readonly SessionMessage[] | undefined): 
   for (const m of messages.slice(0, SESSION_MESSAGE_LIMITS.perTurn)) {
     const body = cutRaw(m.text, SESSION_MESSAGE_LIMITS.textChars);
     const from = m.fromContext ? ` session="${escapeXml(m.fromContext)}"` : "";
-    const part = `<message id="${escapeXml(m.id)}" from="${escapeXml(m.from)}"${from} at="${escapeXml(m.at)}">${body.text}</message>\n`;
+    const where = placeWords(m.fromPlace);
+    const place = where ? ` where="${escapeXml(where)}"` : "";
+    const part = `<message id="${escapeXml(m.id)}" from="${escapeXml(m.from)}"${from}${place} at="${escapeXml(m.at)}">${body.text}</message>\n`;
     // Counted as sent, not as escaped: how many fit does not depend on how
     // many `<` a sender wrote (escaping at most quadruples a body).
     const size = part.length - body.text.length + Math.min(m.text.length, SESSION_MESSAGE_LIMITS.textChars);

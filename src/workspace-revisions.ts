@@ -634,10 +634,10 @@ function goneNow(tenant: string, workspace: string): void {
  * hold the commits; drop; remove the folder; drop again for whatever slipped
  * in between. A store that cannot be reached throws BEFORE `remove` runs.
  */
-export async function dropWorkspaceRevisions(tenant: string, workspace: string, remove?: () => void): Promise<void> {
+export async function dropWorkspaceRevisions(tenant: string, workspace: string, remove?: () => void | Promise<void>): Promise<void> {
   const deps = S.backend;
   if (!deps || workspace === "@library") {
-    remove?.();
+    await remove?.();
     return;
   }
   const k = key(tenant, workspace);
@@ -659,7 +659,7 @@ export async function dropWorkspaceRevisions(tenant: string, workspace: string, 
       verified.delete(k);
       throw err;
     }
-    remove?.();
+    await remove?.();
     dropJournal(tenant, workspace);
     await dropWorkspaceCalls(tenant, workspace);
     await deps.revisions.drop({ tenant, workspace });

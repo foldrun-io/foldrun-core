@@ -126,7 +126,7 @@ export interface LoopOptions {
   /** Steering (FOL-213): what a person sent while the turn runs, taken
    *  (and so removed) each time it is called. The model reads it after the
    *  calls it is making, or, about to finish, reads it and goes on. */
-  steer: (() => unknown[]) | null;
+  steer: (() => unknown[] | Promise<unknown[]>) | null;
   /** "summarized": ask the model for a readable summary of its thinking
    *  (`thinking.display`), on the models that take it (showsThinking).
    *  Thinking happens and is billed the same either way; null leaves the
@@ -299,7 +299,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     ...(readImages(options.images).length ? { images: readImages(options.images) } : {}),
     mcpServers,
     mcpGranted: mcpTools,
-    steer: typeof options.steer === "function" ? (options.steer as () => unknown[]) : null,
+    steer: typeof options.steer === "function" ? (options.steer as () => unknown[] | Promise<unknown[]>) : null,
     thinkingDisplay: options.thinkingDisplay === "summarized" ? "summarized" : null,
     effort: typeof options.effort === "string" && EFFORT_WORDS.includes(options.effort) ? options.effort : null,
     compaction: options.compaction === false ? false : compactionFor(

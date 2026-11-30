@@ -104,6 +104,44 @@ test("a store that cannot be reached refuses the delete BEFORE the folder is rem
   assert.equal((await heads("desk")).workspace, null);
 });
 
+test("beforeRemove runs once, after every check that can refuse and right before the folder goes; a failure after it still throws (FOL-461)", async () => {
+  await make("desk", { "memory/a.md": "a\n" });
+  const seen: string[] = [];
+  const beforeRemove = async () => {
+    seen.push(fs.existsSync(workspaceDir(T, "desk")) ? "folder there" : "folder gone");
+  };
+  // Refused before the point of no return: not called, and the project stays.
+  failNext.drop = 1;
+  await assert.rejects(() => deleteWorkspaceAsync(T, "desk", { beforeRemove }), /store is down/);
+  assert.deepEqual(seen, [], "a refused delete drops nothing of the project's");
+  await assert.rejects(() => deleteWorkspaceAsync(T, "nowhere", { beforeRemove }), /not found/);
+  assert.deepEqual(seen, []);
+  // A cleanup after the folder went fails (the second drop): it was called, and the error still reaches the caller.
+  failNext.drop = 0;
+  const realDrop = inner.drop.bind(inner);
+  let calls = 0;
+  (inner as any).drop = async (...a: unknown[]) => {
+    if (++calls === 2) throw new Error("the store went down after the folder");
+    return (realDrop as any)(...a);
+  };
+  try {
+    await assert.rejects(() => deleteWorkspaceAsync(T, "desk", { beforeRemove }), /after the folder/);
+  } finally {
+    (inner as any).drop = realDrop;
+  }
+  assert.deepEqual(seen, ["folder there"], "once, with the folder still there");
+  assert.equal(fs.existsSync(workspaceDir(T, "desk")), false);
+});
+
+test("beforeRemove runs without a revision store too (FOL-461)", async () => {
+  await make("desk", { "memory/a.md": "a\n" });
+  setRevisionBackend(null);
+  let n = 0;
+  await deleteWorkspaceAsync(T, "desk", { beforeRemove: async () => void n++ });
+  assert.equal(n, 1);
+  assert.equal(fs.existsSync(workspaceDir(T, "desk")), false);
+});
+
 test("changes queued when the delete starts are never committed afterwards", async () => {
   await make("desk", { "memory/a.md": "a\n" });
   // a write whose commit has not run yet

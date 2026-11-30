@@ -3170,11 +3170,18 @@ export function deleteWorkspace(tenant: string, workspace: string) {
  * write made in between. A new workspace of the same name starts empty.
  * Where nothing records revisions this is deleteWorkspace.
  */
-export async function deleteWorkspaceAsync(tenant: string, workspace: string): Promise<void> {
+export async function deleteWorkspaceAsync(tenant: string, workspace: string, opts: { beforeRemove?: () => Promise<void> } = {}): Promise<void> {
   const lc = workspaceLifecycle();
-  if (!lc) return deleteWorkspace(tenant, workspace);
   if (!fs.existsSync(workspaceDir(tenant, workspace))) throw new Error(`project ${workspace} not found`);
-  await lc.drop(tenant, workspace, () => deleteWorkspace(tenant, workspace));
+  // `beforeRemove`: what must go with the project and must not outlive it (a platform's record of who owns its
+  // sessions, FOL-461), run at the one point after which the delete is not undone — after every check that can
+  // refuse, right before the folder goes. A failure later still leaves no new project of the name inheriting it.
+  const remove = async () => {
+    await opts.beforeRemove?.();
+    deleteWorkspace(tenant, workspace);
+  };
+  if (!lc) return remove();
+  await lc.drop(tenant, workspace, remove);
 }
 
 /**

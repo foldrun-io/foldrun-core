@@ -137,7 +137,13 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
         .sort(newest)
         .slice(0, limit)
         .map((r) => structuredClone(r.run)),
-    sessionsOf: (t, w, limit) => sessionsFromSummaries(inWs(t, w).map((r) => structuredClone(r.summary)), limit),
+    sessionsOf: (t, w, limit, keys) =>
+      sessionsFromSummaries(
+        inWs(t, w)
+          .map((r) => structuredClone(r.summary))
+          .filter((s) => !keys || (s.context && keys.includes(s.context.key))),
+        limit,
+      ),
     openRunsOfCustomer: (t, customer) => [...runs.entries()].filter(([key, r]) => key.startsWith(`${t}\0`) && r.live && r.summary.customer === customer).length,
     runStamp: (t, w, id) => runs.get(k(t, w, id))?.stamp ?? null,
     triggerAppend(t, w, e) {

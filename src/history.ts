@@ -113,7 +113,8 @@ export function workspaceGone(tenant: string, workspace: string): void {
  * and finish in the background.
  */
 export interface WorkspaceLifecycle {
-  drop(tenant: string, workspace: string, remove: () => void): Promise<void>;
+  /** `remove` is the folder's removal, the point after which the delete cannot be undone; awaited. */
+  drop(tenant: string, workspace: string, remove: () => void | Promise<void>): Promise<void>;
   move(tenant: string, from: string, to: string, rename: () => void): Promise<void>;
   moved(tenant: string, from: string, to: string): void;
 }

@@ -1475,6 +1475,38 @@ both("steering: a message sent mid-turn reaches the model after its calls; one w
   }
 });
 
+both("steering that answers later (steerWaits, FOL-461): the model call waits for it, and gets what it decided then", async ({ loop }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "steer-"));
+  fs.writeFileSync(path.join(dir, "a.txt"), "hello");
+  const model = await fakeModel([
+    { content: [use("r1", "Read", { file_path: path.join(dir, "a.txt") })], stop: "tool_use" },
+    { content: [say("done")] },
+  ]);
+  let asked = 0;
+  try {
+    assert.equal(ENGINE_FEATURES.steerWaits, true);
+    for await (const m of loop({
+      prompt: "read it",
+      options: {
+        cwd: dir, model: "m", tools: ["Read"], env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" },
+        steer: async () => {
+          asked++;
+          if (asked > 1) return [];
+          // A check on its way (the platform asked): the model call is not sent before it answers.
+          await new Promise((r) => setTimeout(r, 150));
+          return ["checked, still allowed"];
+        },
+      },
+    })) void m;
+    const second = model.requests[1].body.messages.at(-1).content;
+    assert.deepEqual(second.slice(1).map((b: any) => b.text), ["checked, still allowed"], "waited for, then sent");
+    assert.equal(model.requests.length, 2);
+  } finally {
+    await model.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 both("steering: a turn that fails leaves the waiting message with the caller", async ({ loop }) => {
   const model = await fakeModel([{ content: [say("cut")], stop: "max_tokens" }]);
   const queue: unknown[] = ["later"];

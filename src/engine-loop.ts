@@ -91,7 +91,7 @@ function requestHeaders(env: Record<string, string | undefined>, userAgent: stri
  *  a finish, the way the SDK's error results do. */
 /** What this engine can do that a caller may ask about before relying on
  *  it: `steer` — messages sent while a turn runs (FOL-213). */
-export const ENGINE_FEATURES = { steer: true, thinking: true, effort: true, jobs: true } as const;
+export const ENGINE_FEATURES = { steer: true, steerWaits: true, thinking: true, effort: true, jobs: true } as const;
 
 export function endOf(stopReason: string | null, calls: number): { subtype: string; error?: string } {
   switch (stopReason) {
@@ -366,9 +366,12 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
   // Taken only when the model will get it: not once the turn is stopped,
   // nor when no request is left under maxTurns (Codex) — it stays with the
   // caller, unsent.
-  const steered = (): Block[] => {
+  // `steer` may answer later (a promise): the model call waits for it, so
+  // what goes in can be decided at the moment it goes (FOL-461) — the caller
+  // checks again then that it may still be sent (`steerWaits`).
+  const steered = async (): Promise<Block[]> => {
     if (!o.steer || interrupted() || signal.aborted || (o.maxTurns !== null && turns >= o.maxTurns)) return [];
-    const taken = o.steer();
+    const taken = await o.steer();
     return (Array.isArray(taken) ? taken : [])
       .filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => ({ type: "text", text: t.slice(0, 20_000) }));
@@ -598,7 +601,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       // next user turn, and the model goes on. Not after a turn that failed
       // (it stays with the caller, unsent).
       if (end.subtype === "success") {
-        const more = steered();
+        const more = await steered();
         if (more.length) {
           // A new question: the answer to come is its own, not this one (Codex).
           lastText = "";
@@ -679,7 +682,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     });
     const context = done.flatMap((d) => d.context);
     // After the results: what hooks add, then what the person sent meanwhile.
-    const content: Block[] = [...results, ...context.map((c) => ({ type: "text", text: c })), ...steered()];
+    const content: Block[] = [...results, ...context.map((c) => ({ type: "text", text: c })), ...(await steered())];
     messages.push({ role: "user", content });
     yield { type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: sessionId };
   }
