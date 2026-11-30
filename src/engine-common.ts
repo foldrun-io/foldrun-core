@@ -389,8 +389,10 @@ export function serverToolsOf(raw: unknown[]): { type: string; name: string; [k:
       // sent as its type and name alone, so a new one needs no engine change; nothing else rides along. The gateway
       // refuses a type it does not run. A caller's own ceilings ride along whenever given, as written, for the
       // gateway to check and refuse when wrong (Codex review: a dropped max_uses let the default bill more uses).
-      const y = x as { max_content_tokens?: unknown };
-      out.push({ type: x.type, name: x.name, ...(x.max_uses !== undefined ? { max_uses: x.max_uses } : {}), ...(y.max_content_tokens !== undefined ? { max_content_tokens: y.max_content_tokens } : {}) });
+      // docs_read's allowed_libraries (FOL-628: a plan turn's foldrun-only read) rides along as written too: dropped, it
+      // would widen what the model may read; the gateway refuses it when malformed (Codex review).
+      const y = x as { max_content_tokens?: unknown; allowed_libraries?: unknown };
+      out.push({ type: x.type, name: x.name, ...(x.max_uses !== undefined ? { max_uses: x.max_uses } : {}), ...(y.max_content_tokens !== undefined ? { max_content_tokens: y.max_content_tokens } : {}), ...(x.name === "docs_read" && y.allowed_libraries !== undefined ? { allowed_libraries: y.allowed_libraries } : {}) });
     } else if (second[x.name]?.test(x.type) && typeof x.model === "string" && x.model.includes("/")) {
       out.push({ type: x.type, name: x.name, model: x.model, ...(typeof x.max_tokens === "number" ? { max_tokens: x.max_tokens } : {}), ...(typeof x.max_uses === "number" ? { max_uses: x.max_uses } : {}) });
     }

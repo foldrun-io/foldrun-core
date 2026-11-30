@@ -69,6 +69,23 @@ test("serverToolsOf: any other foldrun_<name>_<date> goes as its type and name a
   );
 });
 
+test("serverToolsOf: docs_read's allowed_libraries rides along as written, for the gateway to check (FOL-628); never on another tool", () => {
+  assert.deepEqual(
+    serverToolsOf([
+      { type: "docs_read_20261201", name: "docs_read", allowed_libraries: ["foldrun"] },
+      { type: "docs_read_20261201", name: "docs_read", allowed_libraries: "foldrun" },
+      { type: "foldrun_extract_20261129", name: "foldrun_extract", allowed_libraries: ["foldrun"] },
+      { type: "file_extract_20261201", name: "file_extract", allowed_libraries: ["foldrun"] },
+    ]),
+    [
+      { type: "docs_read_20261201", name: "docs_read", allowed_libraries: ["foldrun"] },
+      { type: "docs_read_20261201", name: "docs_read", allowed_libraries: "foldrun" },
+      { type: "foldrun_extract_20261129", name: "foldrun_extract" },
+      { type: "file_extract_20261201", name: "file_extract" },
+    ],
+  );
+});
+
 test("serverToolsOf: an <area>_<verb>_<date> platform tool goes as its type and name, with the caller's ceilings as written, for the gateway to check (FOL-303: docs_read); browse, Anthropic's own families and a mismatch are dropped", () => {
   assert.deepEqual(
     serverToolsOf([
