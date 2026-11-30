@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.5.0] — 2026-11-30
+
+- feat(engine): docs_read's allowed_libraries rides along to the gateway; foldrun_docs leaves the tool titles (FOL-628) ([56e633f](https://github.com/foldrun-io/foldrun-core/commit/56e633f))
+
 ## [35.4.0] — 2026-11-30
 
 ### Widened in the public API
