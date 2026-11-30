@@ -305,6 +305,19 @@ export interface TokenPrice {
   output: number;
   cacheRead?: number | null;
   cacheWrite?: number | null;
+  /** A second rate card for a call whose prompt (all its input, cache reads
+   *  and writes included) is over `overPromptTokens` tokens: the whole call,
+   *  output too, is priced on it (Claude Haiku 5.5 over 100,000 tokens). */
+  over?: PromptTokenPrice;
+}
+
+/** A longer prompt's prices, per token. */
+export interface PromptTokenPrice {
+  overPromptTokens: number;
+  input: number;
+  output: number;
+  cacheRead?: number | null;
+  cacheWrite?: number | null;
 }
 
 /** A catalogue entry's prices, or null when it has no input/output price. */
@@ -324,11 +337,14 @@ export function tokenPriceOf(m: CatalogModel | null | undefined): TokenPrice | n
  * cache prices when the gateway quotes them, and only otherwise at
  * Anthropic's multipliers over the input price. Before the counts were
  * split (18 Oct 2026) every cached token was billed at the full rate.
+ * A price with a longer prompt's card is read on the card this call's own
+ * prompt falls on, so `usage` is one call's, never several added together.
  */
 export function costOf(
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number },
-  p: TokenPrice,
+  card: TokenPrice,
 ): number {
+  const p = card.over && usage.inputTokens > card.over.overPromptTokens ? card.over : card;
   const read = usage.cacheReadTokens ?? 0;
   const written = usage.cacheWriteTokens ?? 0;
   const fresh = Math.max(0, usage.inputTokens - read - written);

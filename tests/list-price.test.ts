@@ -84,3 +84,14 @@ test("sub-agents on another model: priced by the id the model is sent as and by 
   // resetPlatform takes the hook away again.
   assert.equal(priceWithoutCatalogue("anthropic", "claude-new-9"), null);
 });
+
+test("a step's meter counts a two-card model on the card each call's own prompt falls on (FOL-604: Claude Haiku 5.5)", () => {
+  const haiku = { input: 0.1e-6, output: 0.5e-6, cacheRead: 0.01e-6, cacheWrite: 0.125e-6, over: { overPromptTokens: 100_000, input: 0.5e-6, output: 2.5e-6, cacheRead: 0.05e-6, cacheWrite: 0.625e-6 } };
+  const near = (got: number, want: number) => assert.ok(Math.abs(got - want) < 1e-12, `${got} is not ${want}`);
+  // One turn's usage as the SDK reports it: input, cache writes and reads are the prompt.
+  near(priceTurn({ input_tokens: 40_000, cache_creation_input_tokens: 30_000, cache_read_input_tokens: 30_000, output_tokens: 1000 }, haiku), 40_000 * 0.1e-6 + 30_000 * 0.125e-6 + 30_000 * 0.01e-6 + 1000 * 0.5e-6);
+  near(priceTurn({ input_tokens: 40_001, cache_creation_input_tokens: 30_000, cache_read_input_tokens: 30_000, output_tokens: 1000 }, haiku), 40_001 * 0.5e-6 + 30_000 * 0.625e-6 + 30_000 * 0.05e-6 + 1000 * 2.5e-6);
+  // A one-card price is as before.
+  const { over: _, ...flat } = haiku;
+  near(priceTurn({ input_tokens: 200_000, output_tokens: 0 }, flat), 200_000 * 0.1e-6);
+});
