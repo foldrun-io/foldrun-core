@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.1.1] — 2026-11-30
+
+- docs(starter): the gallery skills comment points at foldrun gallery for the full list (FOL-621) ([ca2d7e1](https://github.com/foldrun-io/foldrun-core/commit/ca2d7e1))
+
 ## [35.1.0] — 2026-11-30
 
 ### New in the public API
