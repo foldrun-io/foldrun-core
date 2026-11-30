@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.0.0] — 2026-11-30
+
+### Breaking changes
+
+- `costOf` from `@foldrun/core` — parameter 2 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `TokenPrice` from `@foldrun/core`
+
+### New in the public API
+
+- `PromptTokenPrice` from `@foldrun/core`
+
+- feat(pricing): a token price may carry a longer prompt's card; costOf prices each call on its own prompt's card (FOL-604) ([35f0f8d](https://github.com/foldrun-io/foldrun-core/commit/35f0f8d))
+
 ## [34.1.0] — 2026-11-30
 
 ### New in the public API
