@@ -1625,6 +1625,7 @@ test("inside the walls: a refused write is told from the sandbox's record; a ref
       const id = box.idOf!(l.line)!;
       assert.ok(id);
       assert.equal(other.idOf!(l.line), undefined);
+      assert.equal(box.idOf!(`${l.line} `), undefined, "only the exact line");
       assert.equal((await box.refusalsOf!(id, 1000)).length, 1);
       assert.deepEqual(await other.refusalsOf!(id, 0), []);
       // A caller that wraps launch is still the one that launches.

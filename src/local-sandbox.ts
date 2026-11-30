@@ -65,7 +65,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -1518,7 +1518,9 @@ function handleOf(w: Walls): LocalSandbox {
   // The ids this handle launched, by the line each was given in: another
   // handle's are not its to read, and a caller that wraps launch still
   // launches through it (Codex).
+  // Keyed by a digest: a macOS line carries the whole profile (Codex).
   const mine = new Map<string, string>();
+  const keyOf = (line: string) => createHash("sha256").update(line).digest("base64");
   const ids = new Set<string>();
   const launch = async (command: string, env: Record<string, string | undefined>) => {
       if (!live()) throw new Error("the sandbox is closed");
@@ -1537,7 +1539,7 @@ function handleOf(w: Walls): LocalSandbox {
       // policy, or for a handle given back meanwhile, is not handed out.
       if (!live() || w.gen !== gen || walls !== w) throw new Error("the sandbox closed while the command was being wrapped");
       if (!line || typeof line !== "string") throw new Error("the sandbox returned no command line");
-      mine.set(line, id);
+      mine.set(keyOf(line), id);
       ids.add(id);
       if (mine.size > 2000) {
         const [oldLine, oldId] = mine.entries().next().value!;
@@ -1551,7 +1553,7 @@ function handleOf(w: Walls): LocalSandbox {
     tmp: w.tmp,
     cache: w.cache,
     launch,
-    idOf: (line) => (live() ? mine.get(line) : undefined),
+    idOf: (line) => (live() ? mine.get(keyOf(line)) : undefined),
     refusalsOf: async (id, settleMs = 0) => {
       if (!live() || !ids.has(id)) return [];
       const got = await w.refusals(id, settleMs);
