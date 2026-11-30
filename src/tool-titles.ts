@@ -43,7 +43,7 @@ export const TOOL_TITLES: readonly ToolRow[] = [
   { id: "symbols", grant: "symbols", names: ["Symbols", "symbols", "mcp__foldrun_symbols__symbols"], title: "Find symbol", hue: "read", place: false },
   { id: "web", grant: "web", names: ["web", "web_search", "web_fetch", "web_browse", "WebSearch", "WebFetch"], title: "Search the web", hue: "web", place: true },
   { id: "extract", grant: "text", names: ["extract_text", "mcp__foldrun_text__extract_text", "foldrun_extract"], title: "Extract", hue: "read", place: true },
-  { id: "docs", grant: "docs", names: ["docs", "foldrun_docs", "docs_read"], title: "Read docs", hue: "read", place: true },
+  { id: "docs", grant: "docs", names: ["docs", "docs_read"], title: "Read docs", hue: "read", place: true },
   { id: "generate", grant: "generate", grants: ["video"], names: ["video", "generate", "foldrun_generate"], title: "Generate", hue: "other", place: true },
   { id: "debate", grant: "debate", names: ["debate", "foldrun_debate", "mcp__foldrun_second__debate"], title: "Debate", hue: "other", place: true },
   { id: "review", grant: "review", names: ["review", "foldrun_review", "mcp__foldrun_second__review"], title: "Review", hue: "other", place: true },
@@ -207,7 +207,6 @@ export function toolPlace(name: unknown, input: Record<string, unknown> | null |
   // Waiting reads what this koder holds of the jobs it started, and may answer without asking the cloud.
   if (n === "cloud_jobs") return input?.wait === true ? "outside sandbox" : "cloud";
   if (n === "session_send") return "cloud";
-  if (n === "foldrun_docs") return "outside sandbox";
   if (/^mcp__/.test(n)) return (where.mcp?.(n) ?? "") as ToolPlace;
   if (n === "agent") {
     // As the handler resolves it: refused, no place; a worker in a sandbox of its own runs in one or not at all.
