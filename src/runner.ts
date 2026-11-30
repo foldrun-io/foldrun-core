@@ -10,6 +10,7 @@ import { maskPatterns, recordCallIo, redactionsFor, scrubWith } from "./capture.
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
 import { hookNames } from "./hooks.ts";
+import { compactionInstruction } from "./engine-compact.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -137,7 +138,7 @@ import { resolveLanguage, languageName, type LanguageChoice } from "./language.t
 import { replyLanguageLine } from "./reply-language.ts";
 import { resolveRegion, deriveLocale, localeProse, regionName, type RegionChoice, type LocaleFacts } from "./locale.ts";
 import { trimChars } from "./paths.ts";
-import { earlierTurns, conversationBlock, messagesBlock, type RunContext, type RunInput, type SessionMessage } from "./conversation.ts";
+import { historyOf, conversationSummariesSupported, CONVERSATION_SUMMARIES_NEED_DATABASE, conversationBlock, messagesBlock, type RunContext, type RunInput, type SessionMessage } from "./conversation.ts";
 import { inputsNote, type RunInputFile } from "./run-inputs.ts";
 import { textCandidates } from "./input-text.ts";
 import { resolveClock, localDate, type ClockChoice } from "./clock.ts";
@@ -1097,6 +1098,36 @@ export function resolveDocLinks(text: string, workspaceRoot: string): string {
   });
 }
 
+/** The frontmatter of an agent with every grant taken out (a compaction
+ *  turn's step is given none): tools, MCP servers, scripts, APIs, remote
+ *  agents, consults, sub-agents, second-opinion models, skills and hooks. */
+export function withoutGrants(data: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...data };
+  for (const k of ["tools", "use", "mcpServers", "mcp", "scripts", "apis", "remotes", "agents", "subagents", "second_model", "skills", "hooks", "permissionMode", "secrets", "web"]) delete out[k];
+  return out;
+}
+
+/** The hooks a step runs, as the options handed to its executor: the account's,
+ *  the workspace's, then the agent's own — and none at all for a compaction
+ *  turn's step (`bare`), which runs no account or workspace code, only the
+ *  model. Empty options when there are none. */
+export function stepHookOpts(
+  agentDir: string,
+  tenant: string,
+  front: { hooks?: unknown },
+  bare: boolean,
+  base: { run_id: string | null; step: number | null; agent: string; workspace: string },
+): { names: string[]; opts: { hookNames?: string[]; hookBase?: typeof base } } {
+  const names = bare
+    ? []
+    : [...new Set([
+        ...hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks),
+        ...hookNames(readAgentsMd(workspaceRootOf(agentDir))?.data?.hooks),
+        ...hookNames(front.hooks),
+      ])];
+  return { names, opts: names.length ? { hookNames: names, hookBase: base } : {} };
+}
+
 export function agentContext(
   agentDir: string,
   tenant: string,
@@ -1112,13 +1143,20 @@ export function agentContext(
   /** The step's or flow's `model:` over the agent's own, when one is set:
    *  a model that names another provider of foldrun's models runs on it. */
   stepModel?: string | null,
+  /** A compaction turn's step (conversation.ts): it holds NO tools — no
+   *  built-ins, no MCP servers, no scripts or API tools, no sub-agents or
+   *  consults, no ask or approval — whatever the agent's frontmatter grants.
+   *  The model, door, payer and budget are the agent's as usual. */
+  bare = false,
 ) {
   // agentDir is <data>/<tenant>/projects/<workspace>/agents/<agent>, so the
   // workspace a secret should resolve against is two levels up.
   const workspace = path.basename(path.resolve(agentDir, "..", ".."));
-  const { data: front, content: body } = configMatter(
+  const parsedFront = configMatter(
     fs.readFileSync(path.join(agentDir, "agent.md"), "utf8"),
   );
+  const body = parsedFront.content;
+  const front: typeof parsedFront.data = bare ? withoutGrants(parsedFront.data) : parsedFront.data;
   // The prompt's sections, by name and by how often they change. Added in
   // the order they are computed; assembled stable first, so the model's
   // cache keeps the agent's half across steps and runs (prompt-layers.ts).
@@ -1214,7 +1252,9 @@ export function agentContext(
   // skills for a few tokens each.
   // Own skills, then the workspace's, then the workspace library — nearest
   // definition of a name wins, so a team default can be overridden locally.
-  const skills = skillsInScope(agentDir, tenant);
+  // A bare step (a compaction turn) is given no skills at all: an empty
+  // `skills:` means "everything in scope" to applicableSkills, so none are read.
+  const skills = bare ? [] : skillsInScope(agentDir, tenant);
 
   // A skill with `when:` only loads when the run carries a matching tag —
   // so an agent with 119 skills costs 119 lines of context only when every
@@ -1470,7 +1510,8 @@ export function agentContext(
   // `web.search` carries the account engine's settings (engines, categories,
   // safesearch, …) beside the provider name, read off first the way
   // browse's are, so the provider resolver sees only its own part.
-  const web = webConfig(front as Record<string, unknown>, workspaceFrontmatter(agentDir, tenant));
+  // A bare step names no search, fetch or browse provider: none of their keys is resolved.
+  const web = webConfig(front as Record<string, unknown>, bare ? {} : workspaceFrontmatter(agentDir, tenant));
   const searchRead = readSearchSettings(web.raw.search);
   const searchChoice = resolveSearch(searchRead.rest, "search");
   if (searchRead.error) searchChoice.error = searchChoice.error ?? searchRead.error;
@@ -1506,7 +1547,8 @@ export function agentContext(
   // the API in frontmatter is declaring that secret — nobody should have to
   // write it twice, and a run that forgot the second line would search
   // nothing and say so only at the provider.
-  const declared: string[] = [
+  // A bare step declares none: only the model's own credential reaches it.
+  const declared: string[] = bare ? [] : [
     ...(Array.isArray(front.secrets) ? front.secrets.map(String) : []),
     ...toolSecrets,
     ...actionChoices.flatMap((c) => (c.provider ? [c.secret] : [])),
@@ -2098,7 +2140,7 @@ export function agentContext(
   // install — every agent may install what it finds it needs mid-step (apt,
   // pip, npm), declared or not (install-tool.ts). Granted by default; taken
   // away by disallowedTools: [install], and absent in plan mode (read-only).
-  allowed.push(INSTALL_TOOL);
+  if (!bare) allowed.push(INSTALL_TOOL);
 
   // Claude Code's spellings, so an agent written for it mostly runs here.
   // `permissionMode: plan` is its read-only mode; ours is the `read` group.
@@ -2805,6 +2847,9 @@ async function runStepBody(
   // later go while the sandbox re-attached to holds its own id; inside any
   // one sandbox the scripts, the shell and verify always read the same one.
   const attempt: AttemptRef = { id: step.attemptId };
+  // A compaction turn's step holds no tools, whatever the agent grants (agentContext `bare`).
+  // Read off the run record, as the test flag is — never from anything the sandbox could write.
+  const bareStep = step.conversationTurn === true && !!runId && readRun(tenant, path.basename(workspaceRootOf(agentDir)), runId)?.context?.compaction === true;
   // The check's word that the whole run must end (FOL-450), as a field on
   // the record: what ends the run reads this, never the wording of an
   // event. Masked here as an event's text is (the step's secret values,
@@ -2847,7 +2892,8 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, step.model ?? modelOverride ?? null);
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, step.model ?? modelOverride ?? null, bareStep);
+    if (bareStep) push("info", "compaction: this step holds no tools — it only writes the summary");
     disposeRuntime = runtime.dispose;
     canActOutward = outward;
     // Not const: tools: [debate, review] are decided at launch, and the prompt then names only those granted (below).
@@ -3474,14 +3520,7 @@ async function runStepBody(
     if (limitOpts.limits) push("info", `limits: ${Object.entries(stepLimits).map(([k, n]) => `${k} ${n}`).join(", ")} — per step; a call past one is refused`);
     // `hooks:` — the account's, the workspace's, then the agent's own, each
     // once; resolved and run inside the step (hooks.ts, step-exec.ts).
-    const stepHookNames = [...new Set([
-      ...hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks),
-      ...hookNames(readAgentsMd(workspaceRootOf(agentDir))?.data?.hooks),
-      ...hookNames(front.hooks),
-    ])];
-    const hookOpts = stepHookNames.length
-      ? { hookNames: stepHookNames, hookBase: { run_id: runId ?? null, step: stepIndex ?? null, agent: step.agent, workspace: path.basename(workspaceRootOf(agentDir)) } }
-      : {};
+    const { names: stepHookNames, opts: hookOpts } = stepHookOpts(agentDir, tenant, front, bareStep, { run_id: runId ?? null, step: stepIndex ?? null, agent: step.agent, workspace: path.basename(workspaceRootOf(agentDir)) });
     if (stepHookNames.length) push("info", `hooks: ${stepHookNames.join(", ")}`);
 
     const isolation = process.env.FOLDRUN_RUN_ISOLATION;
@@ -5352,6 +5391,8 @@ export function createFlowRun(
    *  Its own trailing argument, so the signature only widened. */
   payer?: string,
 ): RunRecord {
+  // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
+  if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
   let flowMaxOut: number | undefined;
   try {
     flowMaxOut = readFlow(tenant, workspace, flowName)?.maxOutputTokens;
@@ -5419,6 +5460,9 @@ export function createFlowRun(
     run.context = conversation.context;
     if (conversation.input) run.input = conversation.input;
     if (run.steps[0]) run.steps[0].conversationTurn = true;
+    // A compaction turn: the step's task is the checkpoint summary of the
+    // conversation so far (the caller's own words are what to keep in it).
+    if (conversation.context.compaction === true && run.steps[0]) run.steps[0].instruction = compactionInstruction(conversation.input?.text);
   }
   if (inputs?.length) {
     run.inputs = inputs;
@@ -6643,31 +6687,31 @@ function driveRunInner(
         const conversationFor = (step: StepRecord): string | undefined => {
           if (!step.conversationTurn || !run.context) return undefined;
           let history: string | undefined;
+          const note = (text: string) => step.events.push({ t: new Date().toISOString(), type: "info", text });
           try {
-            const built = conversationBlock(run, earlierTurns(tenant, workspace, run));
+            // Two queries: the newest checkpoint, then the turns after it
+            // (the newest that fit, and a count of the rest — what does
+            // not fit is exact, and a compaction step records what it lost).
+            const built = conversationBlock(run, historyOf(tenant, workspace, run));
             if (!built) {
+              // A compaction with nothing readable to summarise fails: no checkpoint is published.
+              if (run.context.compaction === true) throw new Error("there was nothing readable to summarise, so no summary was made");
               delete step.history;
             } else {
               step.history = built.record;
               const r = built.record;
-              step.events.push({
-                t: new Date().toISOString(),
-                type: "info",
-                text: `conversation ${run.context.id}: given ${r.runs.length} earlier run${r.runs.length === 1 ? "" : "s"} (${r.chars.toLocaleString("en")} characters)${r.omitted ? `, ${r.omitted} older not given` : ""}${r.truncated ? `, ${r.truncated} cut short` : ""}`,
-              });
+              note(`conversation ${run.context.id}: given ${r.runs.length} earlier run${r.runs.length === 1 ? "" : "s"} (${r.chars.toLocaleString("en")} characters)${r.summary ? ", starting from a compaction summary" : ""}${r.omitted ? `, ${r.omitted} older not given` : ""}${r.truncated ? `, ${r.truncated} cut short` : ""}`);
               history = built.text;
             }
           } catch (err) {
-            step.events.push({ t: new Date().toISOString(), type: "info", text: `conversation ${run.context.id}: the earlier runs could not be read (${err instanceof Error ? err.message : String(err)}) — this step runs without them` });
+            // A compaction must never summarise a history it could not read: its step fails, no checkpoint.
+            if (run.context.compaction === true) throw new Error(`the conversation's earlier runs could not be read, so no summary was made: ${err instanceof Error ? err.message : String(err)}`);
+            note(`conversation ${run.context.id}: the earlier runs could not be read (${err instanceof Error ? err.message : String(err)}) — this step runs without them`);
           }
           const messages = messagesBlock(run.sessionMessages);
           if (messages) {
             const all = run.sessionMessages?.length ?? 0;
-            step.events.push({
-              t: new Date().toISOString(),
-              type: "info",
-              text: `session messages: given ${messages.given} of ${all} from other sessions${messages.cut ? `, ${messages.cut} cut short` : ""}`,
-            });
+            note(`session messages: given ${messages.given} of ${all} from other sessions${messages.cut ? `, ${messages.cut} cut short` : ""}`);
           }
           const parts = [history, messages?.text].filter((x): x is string => !!x);
           return parts.length ? parts.join("\n\n") : undefined;
@@ -6795,6 +6839,15 @@ function driveRunInner(
                 // is replaced; anything else is a new row, a loop cycle's
                 // re-run included.
                 const reattach = !!step.sandbox;
+                let conversation: string | undefined;
+                try {
+                  conversation = conversationFor(step);
+                } catch (err) {
+                  step.status = "failed";
+                  step.events.push({ t: new Date().toISOString(), type: "error", text: err instanceof Error ? err.message : String(err) });
+                  save();
+                  return;
+                }
                 const attemptStartedAt = new Date().toISOString();
                 const eventsBefore = step.events.length;
                 step.attempts = attempt;
@@ -6828,7 +6881,7 @@ function driveRunInner(
                   peerBus,
                   delegateFor(step),
                   mayDefer(step),
-                  conversationFor(step),
+                  conversation,
                 ).finally(() => reserved.delete(step));
                 // Sent back for room: not a try. The run parks once the
                 // group is done (below) and this attempt starts again later.

@@ -121,6 +121,24 @@ export interface RecordsPort {
    *  whole, newest first, at most `limit`. Optional: without it
    *  conversation.ts filters the run summaries itself. */
   runsInContext?(tenant: string, workspace: string, key: string, before: string, test: boolean, limit: number): RunRecord[];
+  /** A conversation's block in two questions, by time (conversation.ts says
+   *  what a checkpoint covers). `cutoff` is the asking run's startedAt: only
+   *  runs that started before it and finished no later than it count. Without
+   *  it a block is built from runsInContext and no checkpoint is used. */
+  conversationWindow?: {
+    /** The newest checkpoint of the context (a run whose summary says
+     *  `checkpoint`: completed, not stopped, its step completed with a
+     *  summary), same test flag, started before the cutoff and finished no
+     *  later than it — one indexed lookup. Whole record, or null. `skip`: ids
+     *  not to give (a checkpoint whose record could not be loaded), so the
+     *  next newest is. */
+    checkpoint(tenant: string, workspace: string, key: string, cutoff: string, test: boolean, skip?: readonly string[]): RunRecord | null;
+    /** The context's turns (completed or failed, not compaction runs) within
+     *  the cutoff that finished AFTER `after` (any when null) and whose id is
+     *  not in `exclude`, newest first, at most `limit` whole; `total` is how many match, counted by id, never
+     *  by reading records. */
+    turns(tenant: string, workspace: string, key: string, cutoff: string, test: boolean, after: string | null, exclude: readonly string[], limit: number): { runs: RunRecord[]; total: number };
+  };
   /** FOL-236: a project's conversations, newest first (conversation.ts listSessions says what counts). */
   sessionsOf?(tenant: string, workspace: string, limit: number): Array<{ turns: number; turnsMore?: boolean; last: RunSummary }>;
   /** FOL-168: how many runs of this end customer are open (queued, running

@@ -23,6 +23,23 @@
 // rescue, reads the same turns. Newest first until the budget is spent,
 // then shown oldest first.
 //
+// Compaction: a run marked `context.compaction` is an ordinary agent run
+// whose one step (given no tools at all) answers with a checkpoint summary of
+// the turns it was given. A checkpoint (finished, successful, not stopped, its
+// step completed, its history read ok: `historyOk`) covers a turn of its context
+// when the turn finished at least COVER_MARGIN (15 minutes) before the
+// checkpoint STARTED, or its id is in the checkpoint's `seen` (the turns its
+// own block gave, at most 100). A later block starts from the context's newest
+// checkpoint within the run's cutoff (one lookup) and gives the other turns
+// (finished within the cutoff), newest first until it is full; the rest are
+// counted (a second query), so `omitted` is exact. The margin is because a
+// turn's finishedAt is set before its record is saved: a checkpoint reading in
+// between misses it, and it must not be hidden by time.
+// What a checkpoint could not include is lost for good and said so: it
+// records `lost` (its own block's omitted turns plus its base's) and `cut`,
+// carried forward, and every later block names them. Nothing else keeps a
+// summary: it lives in run records only.
+//
 // Where it goes: the user turn of the step(s) the run's task reaches
 // (`conversationTurn` on the step record), built at step start and never
 // stored in an instruction — so a later run's history never nests this
@@ -32,7 +49,7 @@
 // (`history`), never the text.
 
 import crypto from "node:crypto";
-import { listRunSummaries, readRun, runFailure, workspaceDir, type RunRecord, type RunSummary, type StepRecord } from "./store.ts";
+import { compactionStepOf, isCheckpointRun, listRunSummaries, readRun, runFailure, workspaceDir, type RunRecord, type RunSummary, type StepRecord } from "./store.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { records } from "./records.ts";
@@ -54,7 +71,25 @@ export const CONVERSATION_LIMITS = {
   answeredChars: 6_000,
   /** The most earlier runs given, however short. */
   turns: 20,
+  /** A compaction run's checkpoint, inside totalChars. */
+  summaryChars: 12_000,
 } as const;
+
+/** A compaction run's own block: bigger, so its checkpoint rarely leaves a
+ *  turn out. */
+export const COMPACTION_LIMITS = {
+  totalChars: 120_000,
+  askedChars: 2_000,
+  answeredChars: 6_000,
+  turns: 100,
+  summaryChars: 12_000,
+} as const;
+
+/** How many earlier runs are read to find what does not fit (the block gives at most `turns`). */
+export const CONVERSATION_FETCH = 100;
+
+/** The line that opens a summary in the block. */
+export const SUMMARY_MARKER = "(summary of the conversation before this point)";
 
 /** The run's context: the id as given, the key it is looked up by, and
  *  whether it is an outside caller's (A2A) scope. */
@@ -62,6 +97,10 @@ export interface RunContext {
   id: string;
   key: string;
   a2a?: true;
+  /** This run is a compaction turn: its answer is a checkpoint summary of the
+   *  conversation so far, and later turns start from it. Kept on the run's
+   *  summary so it can be found. */
+  compaction?: true;
 }
 
 /** What the run was asked, as given — never read back out of a step's
@@ -82,6 +121,23 @@ export interface ConversationRecord {
   truncated: number;
   chars: number;
   hash: string;
+  /** The block began with a compaction run's checkpoint (`upTo` is that run). */
+  summary?: { from: "compaction"; upTo: string; chars: number };
+  /** On a compaction run's step: how many turns its checkpoint could not
+   *  include, for good — its own block's `omitted` plus what the checkpoint it
+   *  started from had lost. Every later block says so. */
+  lost?: number;
+  /** On a compaction run's step: a summary it was made from was over the cap
+   *  and was cut; carried from checkpoint to checkpoint. */
+  cut?: true;
+  /** On a compaction run's step: the ids of the turns its own block gave
+   *  (at most its limits, so at most 100). A turn is covered by the
+   *  checkpoint when it finished COVER_MARGIN before the checkpoint started
+   *  or is in this list. */
+  seen?: string[];
+  /** On a compaction run's step: its history read succeeded. A checkpoint
+   *  without it is never used. */
+  historyOk?: true;
 }
 
 /** A message another session sent this conversation (session messages,
@@ -121,8 +177,8 @@ export function contextKey(id: string, a2aPrincipal?: string): string {
   return crypto.createHash("sha256").update(JSON.stringify(tuple)).digest("hex").slice(0, 32);
 }
 
-export function runContext(id: string, a2aPrincipal?: string): RunContext {
-  return { id, key: contextKey(id, a2aPrincipal), ...(a2aPrincipal ? { a2a: true as const } : {}) };
+export function runContext(id: string, a2aPrincipal?: string, compaction?: boolean): RunContext {
+  return { id, key: contextKey(id, a2aPrincipal), ...(a2aPrincipal ? { a2a: true as const } : {}), ...(compaction ? { compaction: true as const } : {}) };
 }
 
 /** One conversation of a project, as a list shows it (FOL-236). */
@@ -271,23 +327,32 @@ export function setSessionName(tenant: string, workspace: string, context: strin
   return value;
 }
 
-/** Runs grouped by conversation, the most recently used first: what a records port's sessionsOf answers. */
+/** Runs grouped by conversation, the most recently used first: what a records
+ *  port's sessionsOf answers. The conversations are ordered by their newest run
+ *  of any kind (a checkpoint is activity); each one's headline is its last
+ *  ORDINARY turn — a checkpoint is background work — and only a conversation
+ *  with no ordinary turn left shows its newest run. Every run counts. */
 export function sessionsFromSummaries(rows: readonly RunSummary[], limit: number): Array<{ turns: number; last: RunSummary }> {
-  const by = new Map<string, { turns: number; last: RunSummary }>();
+  const by = new Map<string, { turns: number; newest: RunSummary; last: RunSummary }>();
   const listed = rows
     .filter((s) => s.context && s.context.a2a !== true && s.test !== true)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
   for (const s of listed) {
     const had = by.get(s.context!.key);
-    if (had) had.turns++;
-    else by.set(s.context!.key, { turns: 1, last: s });
+    if (!had) by.set(s.context!.key, { turns: 1, newest: s, last: s });
+    else {
+      had.turns++;
+      if (had.last.context?.compaction === true && s.context?.compaction !== true) had.last = s;
+    }
   }
-  return [...by.values()].slice(0, limit);
+  return [...by.values()].slice(0, limit).map(({ turns, last }) => ({ turns, last }));
 }
 
 const FINISHED = new Set(["completed", "failed"]);
 
-/** The earlier runs of this run's context, newest first, at most `limit`. */
+/** The earlier runs of this run's context, newest first, at most `limit`
+ *  (compaction runs included). Only what a store without checkpoint support
+ *  gives a block (historyOf); one read, never paged. */
 export function earlierTurns(tenant: string, workspace: string, run: Pick<RunRecord, "id" | "startedAt" | "test" | "context">, limit: number = CONVERSATION_LIMITS.turns): RunRecord[] {
   const ctx = run.context;
   if (!ctx) return [];
@@ -296,7 +361,19 @@ export function earlierTurns(tenant: string, workspace: string, run: Pick<RunRec
   if (port?.runsInContext) {
     return port.runsInContext(tenant, workspace, ctx.key, run.startedAt, test, limit + 1).filter((r) => r.id !== run.id).slice(0, limit);
   }
-  const ids = listRunSummaries(tenant, workspace)
+  const out: RunRecord[] = [];
+  for (const s of contextSummaries(tenant, workspace, run).slice(0, limit)) {
+    const r = readRun(tenant, workspace, s.id);
+    if (r) out.push(r);
+  }
+  return out;
+}
+
+/** The rows of the earlier runs of the run's context in the files, newest first. */
+function contextSummaries(tenant: string, workspace: string, run: Pick<RunRecord, "id" | "startedAt" | "test" | "context">): RunSummary[] {
+  const ctx = run.context!;
+  const test = run.test === true;
+  return listRunSummaries(tenant, workspace)
     .filter(
       (s) =>
         s.context?.key === ctx.key &&
@@ -307,15 +384,85 @@ export function earlierTurns(tenant: string, workspace: string, run: Pick<RunRec
         !!s.finishedAt &&
         s.finishedAt <= run.startedAt,
     )
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id))
-    .slice(0, limit)
-    .map((s) => s.id);
-  const out: RunRecord[] = [];
-  for (const id of ids) {
-    const r = readRun(tenant, workspace, id);
-    if (r) out.push(r);
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
+}
+
+/** What a block reads, in two questions (records.ts conversationWindow):
+ *  the newest checkpoint of the context within the run's cutoff, and the
+ *  turns that finished after that checkpoint started (newest first, at most
+ *  `limit`, with how many there are in all). */
+export interface HistorySource {
+  checkpoint(): RunRecord | null;
+  /** Turns that finished after `after` (any when null) and whose id is not in `exclude`. */
+  turns(after: string | null, exclude: readonly string[], limit: number): { runs: RunRecord[]; total: number };
+}
+
+/** How long before a checkpoint started a turn must have finished to count as covered by time alone:
+ *  a turn finishes (finishedAt) a little before its record is saved, so a read just after finishedAt may miss it. */
+export const COVER_MARGIN_MS = 15 * 60 * 1000;
+
+/** The time a checkpoint covers up to: its start less the margin. */
+export function coveredUntil(startedAt: string): string {
+  const t = Date.parse(startedAt);
+  return Number.isFinite(t) ? new Date(t - COVER_MARGIN_MS).toISOString() : startedAt;
+}
+
+/** The history of a run's context. A records port with `conversationWindow`
+ *  answers both questions itself; the files answer them from their rows; a
+ *  port without it gives its earlier turns, once, and no checkpoint is used
+ *  (a block then holds what fits and counts what it saw). */
+export function historyOf(tenant: string, workspace: string, run: Pick<RunRecord, "id" | "startedAt" | "test" | "context">): HistorySource {
+  const ctx = run.context;
+  if (!ctx) return { checkpoint: () => null, turns: () => ({ runs: [], total: 0 }) };
+  const test = run.test === true;
+  const port = records(tenant, workspace);
+  const w = port?.conversationWindow;
+  if (port && w) {
+    return {
+      checkpoint: () => {
+        // The newest checkpoint whose record is there; one that vanished (or is not a checkpoint when
+        // loaded) is passed over for the next newest, twice at most — not for none.
+        const skip: string[] = [];
+        for (let i = 0; i < 3; i++) {
+          const c = w.checkpoint(tenant, workspace, ctx.key, run.startedAt, test, skip);
+          if (!c) return null;
+          if (isCheckpointRun(c)) return c;
+          skip.push(c.id);
+        }
+        return null;
+      },
+      turns: (after, exclude, limit) => w.turns(tenant, workspace, ctx.key, run.startedAt, test, after, exclude, limit),
+    };
   }
-  return out;
+  // No conversationWindow (the files, or an adapter without it): no checkpoint, the earlier turns once.
+  return {
+    checkpoint: () => null,
+    turns: (_after, _exclude, limit) => {
+      const runs = earlierTurns(tenant, workspace, run, CONVERSATION_FETCH).filter((r) => r.context?.compaction !== true);
+      return { runs: runs.slice(0, limit), total: runs.length };
+    },
+  };
+}
+
+export const CONVERSATION_SUMMARIES_NEED_DATABASE = "conversation summaries need the platform's database";
+
+/** Whether conversation checkpoints (summaries) can be made and read here: only a records adapter with
+ *  conversationWindow (the platform's database) holds them; the files never do. */
+export function conversationSummariesSupported(tenant: string, workspace: string): boolean {
+  return !!records(tenant, workspace)?.conversationWindow;
+}
+
+/** A history held in memory: `earlier` is newest first (what earlierTurns
+ *  gives), all within the run's cutoff. */
+export function historyFrom(earlier: RunRecord[]): HistorySource {
+  return {
+    checkpoint: () => earlier.find((r) => isCompaction(r)) ?? null,
+    turns(after, exclude, limit) {
+      const skip = new Set(exclude);
+      const hit = earlier.filter((r) => r.context?.compaction !== true && (after === null || (r.finishedAt ?? r.startedAt) > after) && !skip.has(r.id));
+      return { runs: hit.slice(0, limit), total: hit.length };
+    },
+  };
 }
 
 /** The step whose answer is the run's: the last completed step of the
@@ -425,45 +572,150 @@ export function messagesBlock(messages: readonly SessionMessage[] | undefined): 
   return { text: `${MESSAGES_OPEN}${parts.join("")}${MESSAGES_CLOSE}`, given: parts.length, cut: truncated };
 }
 
+/** One turn as the block shows it. */
+function turnPart(r: RunRecord, a2a: boolean, limits: { askedChars: number; answeredChars: number } = CONVERSATION_LIMITS): { text: string; cut: boolean } {
+  const asked = cut(askedText(r), limits.askedChars);
+  const answered = answeredText(r, a2a);
+  const ans = cut(answered.text, limits.answeredChars);
+  return {
+    text:
+      `<turn run="${escapeXml(r.id)}" at="${escapeXml(r.startedAt)}" status="${answered.status}">\n` +
+      `<asked>${asked.text}</asked>\n<answered>${ans.text}</answered>\n</turn>\n`,
+    cut: asked.cut || ans.cut,
+  };
+}
+
+/** The checkpoint text: the compaction step's own result — never the last
+ *  step's conclusion, never another step's. */
+function checkpointText(r: RunRecord): string {
+  return (compactionStepOf(r)?.result ?? "").trim();
+}
+
+/** A finished, successful, not-stopped compaction run whose step completed and said something. */
+export function isCompaction(r: RunRecord): boolean {
+  return isCheckpointRun(r);
+}
+
+export interface ConversationPlan {
+  /** The newest checkpoint within the cutoff: its text, when it started (it
+   *  covers every turn of the context that finished at or before that), how
+   *  many earlier turns it could not include (`lost`, carried from checkpoint
+   *  to checkpoint), and whether its text, or an earlier one it was made
+   *  from, was cut. */
+  base: { id: string; text: string; startedAt: string; lost: number; cut: boolean; seen: string[] } | null;
+  /** The turns after the checkpoint that fit, newest first. */
+  given: RunRecord[];
+  /** How many more such turns did not fit: exact (counted by the store). */
+  omitted: number;
+  /** The newest turn after the checkpoint, given or not. */
+  newest: string | null;
+}
+
+/** The limits a block keeps to: a compaction run's own block is bigger, so
+ *  its checkpoint rarely leaves anything out. */
+function limitsOf(ctx: RunContext | undefined) {
+  return ctx?.compaction === true ? COMPACTION_LIMITS : CONVERSATION_LIMITS;
+}
+
+/**
+ * Which turns the block gives, by time. The checkpoint is the context's
+ * newest finished, successful, not-stopped compaction run within the run's
+ * cutoff (one lookup); it covers the turns that finished COVER_MARGIN or more
+ * before it started and the ones in its `seen`. The block gives the other
+ * turns within the cutoff, newest first until the turn count or the
+ * characters run out; the rest are counted by the store, so `omitted` is exact.
+ */
+export function planConversation(run: Pick<RunContextHolder, "context">, src: HistorySource): ConversationPlan {
+  const ctx = run.context;
+  const a2a = ctx?.a2a === true;
+  const limits = limitsOf(ctx);
+  const comp = src.checkpoint();
+  let base: ConversationPlan["base"] = null;
+  if (comp && isCompaction(comp)) {
+    const h = compactionStepOf(comp)?.history;
+    const text = checkpointText(comp);
+    base = { id: comp.id, text, startedAt: comp.startedAt, lost: h?.lost ?? 0, cut: h?.cut === true || cut(text, limits.summaryChars).cut, seen: h?.seen ?? [] };
+  }
+  const { runs, total } = src.turns(base ? coveredUntil(base.startedAt) : null, base?.seen ?? [], limits.turns);
+  let used = OPEN(ctx?.id ?? "").length + CLOSE.length + (base ? limits.summaryChars + SUMMARY_WRAP.length : 0);
+  const given: RunRecord[] = [];
+  for (const r of runs) {
+    if (given.length >= limits.turns) break;
+    const size = turnPart(r, a2a, limits).text.length;
+    if (used + size > limits.totalChars) break;
+    used += size;
+    given.push(r);
+  }
+  return { base, given, omitted: Math.max(0, total - given.length), newest: runs[0]?.id ?? null };
+}
+
+type RunContextHolder = Pick<RunRecord, "context">;
+
+// The wrapper, the marker and the longest note after the summary text.
+const SUMMARY_WRAP = `<summary>\n${SUMMARY_MARKER}\n\n</summary>\n` + " ".repeat(120);
+
 /**
  * The block a conversation step reads before its instruction, and the
- * record of it. Null when the run has no context or there is no earlier
- * turn to give.
+ * record of it. Null when the run has no context or there is nothing to
+ * give. `history` is where the earlier runs are read from (historyOf), or
+ * the earlier runs themselves, newest first. It starts from the newest
+ * checkpoint within the cutoff and gives the turns after it (see
+ * planConversation).
+ * For a compaction run itself the record carries what its checkpoint could
+ * not include, for good: `lost` (its own block's omitted turns plus what the
+ * checkpoint it started from had lost) and `cut` (that earlier summary was
+ * over the cap, carried on). Every later block says so.
  */
-export function conversationBlock(run: Pick<RunRecord, "context">, earlier: RunRecord[]): { text: string; record: ConversationRecord } | null {
+export function conversationBlock(run: Pick<RunRecord, "context">, history: HistorySource | RunRecord[]): { text: string; record: ConversationRecord } | null {
   const ctx = run.context;
-  if (!ctx || earlier.length === 0) return null;
+  if (!ctx) return null;
   const a2a = ctx.a2a === true;
-  const open = OPEN(ctx.id);
-  let used = open.length + CLOSE.length;
-  const chosen: string[] = [];
-  const ids: string[] = [];
+  const limits = limitsOf(ctx);
+  const plan = planConversation(run, Array.isArray(history) ? historyFrom(history) : history);
+  if (!plan.given.length && !plan.base) return null;
   let truncated = 0;
-  // Newest first until the budget is spent.
-  for (const r of earlier) {
-    const asked = cut(askedText(r), CONVERSATION_LIMITS.askedChars);
-    const answered = answeredText(r, a2a);
-    const ans = cut(answered.text, CONVERSATION_LIMITS.answeredChars);
-    const turn =
-      `<turn run="${escapeXml(r.id)}" at="${escapeXml(r.startedAt)}" status="${answered.status}">\n` +
-      `<asked>${asked.text}</asked>\n<answered>${ans.text}</answered>\n</turn>\n`;
-    if (used + turn.length > CONVERSATION_LIMITS.totalChars) break;
-    used += turn.length;
-    chosen.push(turn);
-    ids.push(r.id);
-    if (asked.cut || ans.cut) truncated++;
+  let head = "";
+  let summaryChars = 0;
+  if (plan.base) {
+    const s = cut(plan.base.text, limits.summaryChars);
+    summaryChars = s.text.length;
+    const notes: string[] = [];
+    if (plan.base.lost > 0) notes.push(`${plan.base.lost} earlier turn${plan.base.lost === 1 ? " is" : "s are"} not in the summary.`);
+    if (plan.base.cut) notes.push("The earlier summary was cut.");
+    head = `<summary>\n${SUMMARY_MARKER}\n${s.text}${notes.map((n) => `\n${n}`).join("")}\n</summary>\n`;
   }
-  if (!chosen.length) return null;
-  const text = `${open}${chosen.reverse().join("")}${CLOSE}`;
+  const parts = plan.given.map((r) => {
+    const t = turnPart(r, a2a, limits);
+    if (t.cut) truncated++;
+    return t.text;
+  });
+  const text = `${OPEN(ctx.id)}${head}${parts.reverse().join("")}${CLOSE}`;
+  const runs = plan.given.map((r) => r.id).reverse();
+  const lost = plan.omitted + (plan.base?.lost ?? 0);
   return {
     text,
     record: {
       context: ctx.id,
-      runs: ids.reverse(),
-      omitted: earlier.length - ids.length,
+      runs,
+      omitted: plan.omitted,
       truncated,
       chars: text.length,
       hash: crypto.createHash("sha256").update(text).digest("hex").slice(0, 12),
+      ...(plan.base ? { summary: { from: "compaction" as const, upTo: plan.base.id, chars: summaryChars } } : {}),
+      ...(ctx.compaction === true ? { lost, historyOk: true as const, seen: runs, ...(plan.base?.cut ? { cut: true as const } : {}) } : {}),
     },
   };
+}
+
+/**
+ * What a compaction queued NOW would find, read as an ordinary turn made
+ * this moment would read it: the checkpoint it would start from, the newest
+ * turn after it, and how many turns would not fit the block. The auto-queue
+ * decides by this, never by what an earlier turn saw.
+ */
+export function compactionNow(tenant: string, workspace: string, context: RunContext, now: string = new Date().toISOString()): { checkpoint: string | null; newest: string | null; omitted: number } {
+  const { compaction: _c, ...plain } = context;
+  const probe = { id: "", startedAt: now, context: plain };
+  const plan = planConversation(probe, historyOf(tenant, workspace, probe));
+  return { checkpoint: plan.base?.id ?? null, newest: plan.newest, omitted: plan.omitted };
 }

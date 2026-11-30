@@ -20,7 +20,7 @@ import {
 import { recordTriggerEvent, readTriggerEvents, summariseTriggers } from "../src/trigger-log.ts";
 import { writeHandedIn, readHandedIn, writeBaseRevision, readBaseRevision } from "../src/run-container.ts";
 import { readStorageBaseline, writeStorageBaseline } from "../src/step-state.ts";
-import { contextKey, earlierTurns, listSessions, setSessionName } from "../src/conversation.ts";
+import { compactionNow, contextKey, conversationBlock, earlierTurns, historyOf, listSessions, setSessionName } from "../src/conversation.ts";
 import { openRunsOfCustomer } from "../src/customer.ts";
 import { putFile, getFile, listStorage, deleteFile, readFileBytes, withFileStoreLock, purgeWorkspaceStorage, moveWorkspaceStorage, usedBytes } from "../src/storage.ts";
 
@@ -89,6 +89,88 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
     assert.deepEqual(earlierTurns(T, W, asking, 1).map((r) => r.id), ["c2"], "the limit holds");
     assert.deepEqual(earlierTurns(T, W, { ...asking, id: "c2", startedAt: "2026-11-01T02:00:00.000Z" }).map((r) => r.id), ["c1"]);
     assert.equal(earlierTurns(T, W, asking)[0]!.context?.key, key, "whole records come back");
+  });
+
+  test(t("a conversation's block by time: the newest checkpoint within the cutoff, then the turns after it — two reads, an exact count, never a page"), () => {
+    const key = contextKey("long");
+    const ctx = (compaction?: true) => ({ context: { id: "long", key, ...(compaction ? { compaction } : {}) } });
+    const at = (n: number) => new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString();
+    const hist = { context: "long", runs: [], omitted: 0, truncated: 0, chars: 1, hash: "h", lost: 0, seen: [], historyOk: true as const };
+    const ck = (id: string, n: number, extra: Partial<RunRecord> = {}) => {
+      const base = run(id, at(n));
+      return run(id, at(n), { ...ctx(true), steps: [{ ...base.steps[0]!, history: hist }], ...extra });
+    };
+    writeRun(T, W, ck("k1", 1));
+    writeRun(T, W, ck("k2", 2, { status: "failed" }));
+    writeRun(T, W, ck("k3", 3, { finishedAt: at(900) }));
+    writeRun(T, W, run("k4", at(4), { ...ctx(true) })); // no historyOk: never a checkpoint
+    for (let i = 0; i < 120; i++) writeRun(T, W, run(`n${String(i).padStart(3, "0")}`, at(10 + i), { ...ctx() }));
+    writeRun(T, W, ck("kb", 60));
+    const asking = { id: "now", startedAt: at(500), ...ctx() };
+    const calls = { checkpoint: 0, turns: 0, runsInContext: 0 };
+    const port = subject.port;
+    registerPlatform({
+      records: {
+        ...port,
+        runsInContext: (...a: Parameters<NonNullable<RecordsPort["runsInContext"]>>) => (calls.runsInContext++, port.runsInContext!(...a)),
+        conversationWindow: {
+          checkpoint: (...a) => (calls.checkpoint++, port.conversationWindow!.checkpoint(...a)),
+          turns: (...a) => (calls.turns++, port.conversationWindow!.turns(...a)),
+        },
+      },
+    });
+    const built = conversationBlock(asking, historyOf(T, W, asking))!;
+    assert.deepEqual(calls, { checkpoint: 1, turns: 1, runsInContext: 0 }, "two reads, whatever the length of the conversation");
+    assert.equal(built.record.summary?.upTo, "kb", "the newest checkpoint that finished inside the cutoff; a failed or late one is not offered");
+    assert.equal(built.record.runs.length, 20);
+    assert.equal(built.record.runs.at(-1), "n119");
+    assert.equal(built.record.omitted, 84 - 20, "turns that finished less than the margin (15 minutes) before kb started, or after: n026..n119 less the 20 given, counted exactly");
+    registerPlatform({ records: port });
+    const w = port.conversationWindow!;
+    assert.equal(w.checkpoint(T, W, key, at(500), false)!.id, "kb");
+    assert.equal(w.checkpoint(T, W, key, at(50), false)!.id, "k1", "an earlier cutoff finds the earlier one");
+    assert.equal(w.checkpoint(T, W, key, at(5), true), null, "the test flag is respected");
+    const all = w.turns(T, W, key, at(500), false, null, [], 5);
+    assert.deepEqual(all.runs.map((r) => r.id), ["n119", "n118", "n117", "n116", "n115"]);
+    assert.equal(all.total, 120, "compaction runs and a failed checkpoint's own run are not turns; every ordinary turn is counted");
+    const after = w.turns(T, W, key, at(500), false, at(60), [], 3);
+    assert.equal(after.total, 69);
+    assert.equal(after.runs[0]!.id, "n119");
+    assert.equal(w.turns(T, W, key, at(500), false, at(500), [], 3).total, 0);
+    assert.deepEqual(w.turns(T, W, key, at(500), false, at(500), [], 3).runs, []);
+    const skipped = w.turns(T, W, key, at(500), false, at(60), ["n119", "n118"], 3);
+    assert.equal(skipped.total, 67, "ids in `exclude` are neither given nor counted");
+    assert.equal(skipped.runs[0]!.id, "n117");
+    // the auto-queue's question reads the same two
+    assert.deepEqual(compactionNow(T, W, { id: "long", key }, at(500)), { checkpoint: "kb", newest: "n119", omitted: 64 });
+  });
+
+  test(t("a port without conversationWindow gives a block from its earlier turns: no checkpoint, one read, no loop"), () => {
+    const key = contextKey("nowin");
+    const at = (n: number) => new Date(Date.UTC(2026, 10, 2, 0, n)).toISOString();
+    for (let i = 0; i < 30; i++) writeRun(T, W, run(`w${String(i).padStart(2, "0")}`, at(i), { context: { id: "nowin", key } }));
+    writeRun(T, W, run("wk", at(40), { context: { id: "nowin", key, compaction: true } }));
+    const { conversationWindow: _off, ...bare } = subject.port;
+    let reads = 0;
+    registerPlatform({ records: { ...bare, runsInContext: (...a) => (reads++, subject.port.runsInContext!(...a)) } });
+    const asking = { id: "now", startedAt: at(100), context: { id: "nowin", key } };
+    const built = conversationBlock(asking, historyOf(T, W, asking))!;
+    assert.equal(built.record.summary, undefined, "no checkpoint without the capability");
+    assert.equal(built.record.runs.length, 20);
+    assert.equal(built.record.omitted, 10);
+    assert.ok(reads <= 1 && reads >= 1);
+    registerPlatform({ records: subject.port });
+  });
+
+  test(t("sessions: conversations are picked by their newest run of any kind, and each headline is the last ordinary turn — the same in files and in rows"), () => {
+    const c = (id: string, compaction = false) => ({ context: { id, key: contextKey(id), ...(compaction ? { compaction: true as const } : {}) } });
+    writeRun(T, W, run("h-a1", "2026-11-03T01:00:00.000Z", c("ha")));
+    writeRun(T, W, run("h-b1", "2026-11-03T02:00:00.000Z", c("hb")));
+    writeRun(T, W, run("h-b2", "2026-11-03T03:00:00.000Z", c("hb")));
+    writeRun(T, W, run("h-a-ck", "2026-11-03T04:00:00.000Z", c("ha", true)));
+    const got = listSessions(T, W, 50).map((x) => [x.context, x.lastRun, x.turns]);
+    assert.deepEqual(got, [["ha", "h-a1", 2], ["hb", "h-b2", 2]]);
+    assert.deepEqual(listSessions(T, W, 1).map((x) => x.context), ["ha"], "the limit cuts by activity");
   });
 
   test(t("a project's conversations (FOL-236): grouped by key, newest first, turns counted; test runs, A2A and other projects left out"), () => {
