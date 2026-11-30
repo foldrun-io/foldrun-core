@@ -1486,13 +1486,44 @@ const EXIT_GRACE_MS = 300;
 /** …and the longest it may keep arriving: what is printed after that, by a job left in the background, is not waited for. */
 const EXIT_DRAIN_MAX_MS = 2000;
 
+/** What the walls refused, said where the model reads it (FOL-620). A bare
+ *  "Operation not permitted" reads like a broken machine: agents retry it,
+ *  try to escalate, or tell the person the network is down (Cursor's evals
+ *  improved once results named the sandbox; arXiv 2610.31895). Only a path the
+ *  walls themselves refuse is named, with the walls' own reason; a refusal the
+ *  walls did not make (a file's own mode) is left as it is. */
+export function sandboxNote(output: string, cwd: string, walls: Pick<import("./engine-common.ts").SandboxWalls, "whyNoWrite">): string {
+  if (!walls.whyNoWrite) return "";
+  const why = { credential: "a key or password folder, which commands here may not touch", git: "git hooks, git config, or a program a git setting runs, which no command here may change in any repository of this folder (it would run later outside the sandbox)", outside: "outside the project and its temp and package cache, where commands here may not write" } as const;
+  const found = new Map<string, "credential" | "git" | "outside">();
+  const lines = output.split("\n").filter((l) => /Operation not permitted|Permission denied|Read-only file system/.test(l)).slice(0, 50);
+  for (const line of lines) {
+    const head = line.replace(/:?\s*(Operation not permitted|Permission denied|Read-only file system).*$/, "");
+    // Every spelling a tool may print a path in: quoted, or one of the colon-separated parts before the reason.
+    const quoted = [...head.matchAll(/[\u2018'"`]([^\u2019'"`]+)[\u2019'"`]/g)].map((m) => m[1]!);
+    const parts = head.split(/:\s+/).map((x) => x.trim().replace(/^cannot \w+( \w+)*? /, ""));
+    for (const c of [...quoted, ...parts]) {
+      if (!c || c.length > 4096 || found.size >= 3) continue;
+      if (!c.includes("/") && !c.startsWith(".")) continue;
+      const file = path.isAbsolute(c) ? c : path.join(cwd, c);
+      const r = walls.whyNoWrite(file);
+      if (r && !found.has(file)) found.set(file, r);
+    }
+  }
+  const out: string[] = [];
+  for (const [file, r] of found) out.push(`[sandbox] refused by koder's sandbox, not a fault of this machine: ${file} is ${why[r]}. Running it again will not help; if the change is needed, ask the person.`);
+  if (/CONNECT tunnel failed, response 403|X-Proxy-Error|connection not allowed/.test(output)) out.push("[sandbox] a connection was refused by the sandbox's site list, not by the network. Running it again will not help; if the site is needed, ask the person to allow it.");
+  return out.join("\n");
+}
+
 const bash: EngineTool = {
   name: "Bash",
   description:
     "Run a shell command in the working directory and return its output (stdout and stderr together) and exit code. " +
     `Stops after timeout milliseconds (default ${BASH_DEFAULT_MS}, at most ${BASH_MAX_MS}). ` +
     "Each call is a new shell: a `cd` or a variable does not carry to the next. Use Read, Edit, Glob and Grep for files rather than cat, sed, find and grep. " +
-    "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end with the step.",
+    "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end with the step. " +
+    "A line starting [sandbox] means the sandbox refused that write or connection on purpose: do not retry it or work around it; ask the person if it is needed.",
   input_schema: {
     type: "object",
     properties: {
@@ -1624,6 +1655,8 @@ const bash: EngineTool = {
         finish = null;
         if (quiet) clearTimeout(quiet);
         const body = capped(out.trimEnd()) + (dropped ? `\n[${dropped} characters of output dropped while it ran]` : "") + (left ? "\n[it left something running in the background, which goes on until the turn ends; its output after this is not shown]" : "");
+        const note = ctx.sandbox ? sandboxNote(out, ctx.cwd, ctx.sandbox) : "";
+        if (note) return done(`${body}\n${note}${code === 0 ? "" : `\n[exit code ${code ?? `none, signal ${signal}`}]`}`.trim(), code !== 0);
         if (why === "timeout") return done(`${body}\n[stopped after ${ms} ms — the command did not finish]`.trim(), true);
         if (why === "stopped") return done(`${body}\n[stopped with the step]`.trim(), true);
         if (code === 0) return done(body || "(no output)", false);

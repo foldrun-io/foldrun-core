@@ -58,6 +58,9 @@ export interface SandboxWalls {
   onChange?(listener: (token: string) => void | Promise<void>): () => void;
   canRead(file: string): boolean;
   canWrite(file: string): boolean;
+  /** Why a command may not write `file`, or null (FOL-620): the Bash result
+   *  names the walls' own reason instead of a bare "Operation not permitted". */
+  whyNoWrite?(file: string): "credential" | "git" | "outside" | null;
   /** A fetch through the walls' site proxy: a remote MCP server is reached
    *  only this way inside the walls; without it such a server is refused. */
   fetch?: typeof fetch;

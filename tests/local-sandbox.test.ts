@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { APPARMOR_HINT, apparmorHint, CONTAINER_HINT, inContainer, appArmorRestrictsUserns, cacheProblem, carry, chainOutside, fileRules, helperFolder, killTree, linkHops, remoteHelper, shellWords, gitProtected, type GitCache, isRefusal, LAUNCHER, openLocalSandbox, realish, trustedPath } from "../src/local-sandbox.ts";
 import { readOptions } from "../src/engine-common.ts";
 import { connectMcp } from "../src/engine-mcp.ts";
-import { ENGINE_TOOLS, type ToolContext } from "../src/engine-tools.ts";
+import { ENGINE_TOOLS, sandboxNote, type ToolContext } from "../src/engine-tools.ts";
 import { shellLine } from "../src/engine-mcp.ts";
 
 const tmpProject = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-sbx-test-")));
@@ -1518,5 +1518,56 @@ test("killTree ends a process and everything below it", async () => {
       alive = false;
     }
     assert.equal(alive, false, `${p} still running`);
+  }
+});
+
+test("a write the walls refuse is named with the walls' reason; one they did not refuse is left alone (FOL-620)", () => {
+  const proj = tmpProject();
+  const tmp = tmpProject();
+  try {
+    const rules = fileRules({ cwd: proj, sites: [] }, tmp, [path.join(proj, ".git/hooks"), path.join(proj, ".git/config")]);
+    const walls = { whyNoWrite: rules.whyNoWrite };
+    const hook = path.join(proj, ".git/hooks/pre-commit");
+    // macOS bash, coreutils, a quoted Linux message, a relative path.
+    assert.match(sandboxNote(`/bin/bash: line 1: ${hook}: Operation not permitted`, proj, walls), /\[sandbox\] refused by koder's sandbox.*pre-commit is git hooks/);
+    assert.match(sandboxNote(`touch: ${hook}: Operation not permitted`, proj, walls), /git hooks/);
+    assert.match(sandboxNote(`mkdir: cannot create directory \u2018${path.join(proj, ".git/config")}\u2019: Read-only file system`, proj, walls), /git hooks, git config/);
+    assert.match(sandboxNote("bash: .git/hooks/post-merge: Operation not permitted", proj, walls), /post-merge is git hooks/);
+    assert.match(sandboxNote(`bash: ${path.join(os.homedir(), ".ssh/config")}: Operation not permitted`, proj, walls), /key or password folder/);
+    assert.match(sandboxNote("cp: cannot create regular file '/etc/hosts': Permission denied", proj, walls), /outside the project/);
+    // The walls allow it: a refusal they did not make (the file's own mode) gets no note.
+    assert.equal(sandboxNote(`bash: ${path.join(proj, "locked.txt")}: Permission denied`, proj, walls), "");
+    assert.equal(sandboxNote("all good", proj, walls), "");
+    // A refused site.
+    assert.match(sandboxNote("curl: (56) CONNECT tunnel failed, response 403", proj, walls), /site list, not by the network/);
+    // No reason to give: nothing is added.
+    assert.equal(sandboxNote(`bash: ${hook}: Operation not permitted`, proj, {}), "");
+  } finally {
+    fs.rmSync(proj, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("inside the walls: a refused git hook write comes back saying the sandbox refused it (FOL-620)", async (t) => {
+  if (process.platform !== "darwin" && process.platform !== "linux") return t.skip("no local sandbox on this OS");
+  const proj = tmpProject();
+  spawnSync("git", ["init", "-q"], { cwd: proj });
+  const box = await openLocalSandbox({ cwd: proj, sites: [] });
+  if (isRefusal(box)) {
+    fs.rmSync(proj, { recursive: true, force: true });
+    if (process.env.FOLDRUN_REQUIRE_SANDBOX === "1") assert.fail(`the sandbox must start here: ${box.refused}`);
+    return t.skip(`the sandbox cannot start here: ${box.refused}`);
+  }
+  try {
+    const ctx = ctxFor(proj, box, { ...process.env, TMPDIR: box.tmp });
+    const r = await ENGINE_TOOLS.Bash!.run({ command: "echo x > .git/hooks/pre-commit", timeout: 30_000 }, ctx);
+    assert.equal(r.isError, true, r.text);
+    assert.match(r.text, /\[sandbox\] refused by koder's sandbox, not a fault of this machine: .*pre-commit is git hooks/);
+    assert.equal(fs.existsSync(path.join(proj, ".git/hooks/pre-commit")), false);
+    const ok = await ENGINE_TOOLS.Bash!.run({ command: "echo x > fine.txt && echo done", timeout: 30_000 }, ctx);
+    assert.doesNotMatch(ok.text, /\[sandbox\]/);
+  } finally {
+    await box.close();
+    fs.rmSync(proj, { recursive: true, force: true });
   }
 });

@@ -184,6 +184,11 @@ export interface LocalSandbox {
    *  for everything once this handle is closed). */
   canRead(file: string): boolean;
   canWrite(file: string): boolean;
+  /** Why a command may not write `file` here, or null if it may (FOL-620): a
+   *  key or password folder, a repository's git hooks/config or a program its
+   *  settings run, or a place outside the project and its temp and cache.
+   *  Optional in the type: added, not changed. */
+  whyNoWrite?(file: string): WriteRefusal | null;
   /** For the session's record and the CLI: what the walls do, in plain words. */
   describe(): string;
   /** Every folder a command may write to: the project, its temp folder, the package cache and the runtime's own.
@@ -198,6 +203,9 @@ export interface LocalSandbox {
   /** Give this handle back; the walls come down when the last one is. */
   close(): Promise<void>;
 }
+
+/** Why the walls refuse a write (FOL-620). */
+export type WriteRefusal = "credential" | "git" | "outside";
 
 export interface SandboxRefusal {
   refused: string;
@@ -1140,19 +1148,22 @@ export function fileRules(policy: LocalSandboxPolicy, tmp: string, protectedWrit
   const given = [...DENY_READ, ...(policy.denyRead ?? [])].map((p) => path.resolve(expand(p)));
   const denied = [...new Set([...given, ...given.map((p) => realish(p))].map(fold))];
   const noWrite = [...new Set([...protectedWrites.map((p) => path.resolve(p)), ...protectedWrites.map((p) => realish(p))].map(fold))];
+  // One reading for both answers, so "why" never disagrees with "may it" (FOL-620).
+  const whyNoWrite = (file: string): WriteRefusal | null => {
+    const real = realish(file);
+    const names = [fold(path.resolve(file)), fold(real)];
+    if (names.some((f) => denied.some((d) => within(f, d)))) return "credential";
+    if (names.some((f) => noWrite.some((d) => within(f, d)))) return "git";
+    if (NESTED_GIT.test(real)) return "git";
+    return writable.some((root) => within(real, root)) ? null : "outside";
+  };
   return {
     canRead: (file: string) => {
       const names = [fold(path.resolve(file)), fold(realish(file))];
       return !names.some((f) => denied.some((d) => within(f, d)));
     },
-    canWrite: (file: string) => {
-      const real = realish(file);
-      const names = [fold(path.resolve(file)), fold(real)];
-      if (names.some((f) => denied.some((d) => within(f, d)))) return false;
-      if (names.some((f) => noWrite.some((d) => within(f, d)))) return false;
-      if (NESTED_GIT.test(real)) return false;
-      return writable.some((root) => within(real, root));
-    },
+    canWrite: (file: string) => whyNoWrite(file) === null,
+    whyNoWrite,
   };
 }
 
@@ -1321,7 +1332,7 @@ interface Walls {
   hostEnv: Record<string, string>;
   /** This process's PATH before the walls put the helper folder there. */
   personPath: string | undefined;
-  rules: { canRead(f: string): boolean; canWrite(f: string): boolean };
+  rules: { canRead(f: string): boolean; canWrite(f: string): boolean; whyNoWrite(f: string): WriteRefusal | null };
   backend: SandboxBackend;
   tmp: string;
   describe: string;
@@ -1396,6 +1407,7 @@ function handleOf(w: Walls): LocalSandbox {
     },
     canRead: (file) => live() && w.rules.canRead(file),
     canWrite: (file) => live() && w.rules.canWrite(file),
+    whyNoWrite: (file) => (live() ? w.rules.whyNoWrite(file) : "outside"),
     describe: () => w.describe,
     writable: () => [...w.writable],
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
