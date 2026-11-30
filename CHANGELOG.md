@@ -13,6 +13,21 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [34.0.0] — 2026-11-30
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — enqueueFlowRun changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunRecord` from `@foldrun/core`
+- `createFlowRun` from `@foldrun/core`
+
+- feat(runs): a run records which member pays for it; archived ledgers are sealed (FOL-595) ([725bbb4](https://github.com/foldrun-io/foldrun-core/commit/725bbb4))
+
 ## [33.6.0] — 2026-11-29
 
 - feat(ops-log): fields for one gateway call's shape (FOL-581) ([c7ad183](https://github.com/foldrun-io/foldrun-core/commit/c7ad183))
