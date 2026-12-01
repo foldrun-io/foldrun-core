@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.8.1] — 2026-12-01
+
+- feat(operator): session_send for a cloud job; fix(sandbox): a vanished nested repository is skipped (#247) ([cc84d78](https://github.com/foldrun-io/foldrun-core/commit/cc84d78))
+
 ## [35.8.0] — 2026-12-01
 
 - feat(tool-titles): code_run is Run (FOL-303) (#245) ([f41aef8](https://github.com/foldrun-io/foldrun-core/commit/f41aef8))
