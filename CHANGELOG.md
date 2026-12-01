@@ -13,6 +13,23 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.9.0] — 2026-12-01
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowInfo` from `@foldrun/core`
+- `HookDef` from `@foldrun/core/hooks`
+
+### New in the public API
+
+- `holdRunInputBytes` from `@foldrun/core`
+
+### feat
+
+- webhook delivery: file, and secrets: on hooks (#249) ([7206682](https://github.com/foldrun-io/foldrun-core/commit/7206682))
+
 ## [35.8.1] — 2026-12-01
 
 - feat(operator): session_send for a cloud job; fix(sandbox): a vanished nested repository is skipped (#247) ([cc84d78](https://github.com/foldrun-io/foldrun-core/commit/cc84d78))
