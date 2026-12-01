@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.8.0] — 2026-12-01
+
+- feat(tool-titles): code_run is Run (FOL-303) (#245) ([f41aef8](https://github.com/foldrun-io/foldrun-core/commit/f41aef8))
+
 ## [35.7.0] — 2026-12-01
 
 - fix(runner): the watchdog spares uvx/pipx MCP servers, long command lines and language servers; one kill at a time ([b11c303](https://github.com/foldrun-io/foldrun-core/commit/b11c303))
