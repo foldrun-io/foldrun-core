@@ -11,7 +11,7 @@ import { TOOL_TITLES, toolTitle, toolPlace, toolTag, toolRowsForGrant, grantTitl
 /** The pre-contract fields of a title (id, title, hue). */
 const base = ({ id, title, hue }: { id: string; title: string; hue: string }) => ({ id, title, hue });
 
-const KODER = ["Bash", "bash", "bash_outside", "Read", "Write", "Edit", "Glob", "Grep", "Symbols", "cloud_jobs", "web", "web_search", "web_fetch", "session_send", "agent", "ask_person", "todo_write", "todo_read", "foldrun_extract", "foldrun_debate", "foldrun_review", "web_browse", "docs_read"];
+const KODER = ["Bash", "bash", "bash_outside", "Read", "Write", "Edit", "Glob", "Grep", "Symbols", "cloud_jobs", "web", "web_search", "web_fetch", "session_send", "agent", "ask_person", "todo_write", "todo_read", "foldrun_extract", "foldrun_debate", "foldrun_review", "web_browse", "docs_read", "code_run"];
 const PLATFORM = ["MultiEdit", "NotebookEdit", "LS", "install", "extract_text", "docs", "video", "foldrun_generate", "debate", "review", "ask", "peers_list", "peers_message", "recall_runs", "read_run", "recall_desk_runs", "read_desk_run", "search_files", "TodoWrite", "Agent", "Task", "delegate", "WebSearch", "WebFetch", "a2a_send", "a2a_status", "a2a_reply", "a2a_cancel"];
 const SERVER = ["mcp__foldrun_text__extract_text", "mcp__foldrun_ask__ask_person", "mcp__foldrun_peers__peers_list", "mcp__foldrun_peers__peers_message", "mcp__foldrun_history__recall_runs", "mcp__foldrun_history__read_run", "mcp__foldrun_desks__recall_desk_runs", "mcp__foldrun_desks__read_desk_run", "mcp__foldrun_search__search_files", "mcp__foldrun_install__install"];
 
@@ -360,4 +360,9 @@ test("container ingestion: every named variant names something the step declared
     const none = parseDriverLine(line({ id, variant, params: { name } })) as { display?: unknown };
     assert.equal(none.display, undefined, `${id}: nothing declared, no name`);
   }
+});
+
+test("code_run, the gateway's cloud sandbox (FOL-303), is Run, tagged cloud as a server tool", () => {
+  assert.deepEqual(base(toolTitle("code_run", { command: "python3 x.py" })), { id: "run", title: "Run", hue: "run" });
+  assert.equal(toolTag("code_run", {}, { server: true }), "cloud");
 });

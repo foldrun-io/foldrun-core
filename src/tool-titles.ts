@@ -38,7 +38,8 @@ export const TOOL_TITLES: readonly ToolRow[] = [
   { id: "search", grant: "read", names: ["Grep"], title: "Search", hue: "read", place: false },
   { id: "write", grant: "write", names: ["Write"], title: "Write", hue: "change", place: false },
   { id: "edit", grant: "write", names: ["Edit", "MultiEdit", "NotebookEdit"], title: "Edit", hue: "change", place: false },
-  { id: "run", grant: "code", names: ["Bash", "bash", "bash_outside", "foldrun_code"], title: "Run", hue: "run", place: true },
+  // code_run (FOL-303): a command in a fresh cloud sandbox, the gateway's server tool.
+  { id: "run", grant: "code", names: ["Bash", "bash", "bash_outside", "foldrun_code", "code_run"], title: "Run", hue: "run", place: true },
   { id: "cloud_jobs", grant: "", names: ["cloud_jobs"], title: "Run", hue: "run", place: "cloud" },
   { id: "install", grant: "install", names: ["install", "mcp__foldrun_install__install"], title: "Install", hue: "run", place: true },
   { id: "symbols", grant: "symbols", names: ["Symbols", "symbols", "mcp__foldrun_symbols__symbols"], title: "Find symbol", hue: "read", place: false },
