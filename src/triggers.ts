@@ -17,7 +17,7 @@ import crypto from "node:crypto";
 import { platform } from "./platform.ts";
 import { refusalCode } from "./trigger-log.ts";
 import { listFlows, readRun, runVerdict, type FlowInfo, type FlowStep, type RunRecord } from "./store.ts";
-import { getSecret, signingSecretShown } from "./secrets.ts";
+import { getSecret, signingSecretShown, secretSites, isOAuth2Value, isFileValue, isSshValue, isTokenExchangeValue } from "./secrets.ts";
 
 /** The last step's result — the same reading runner.ts makes, kept local so
  *  this module never imports the runner (the queue imports both). */
@@ -352,22 +352,71 @@ export function webhookDeliveryFile(req: {
   body: Buffer;
   token: string;
 }): Buffer {
-  const headers: Record<string, string> = {};
-  const first = (v: string | undefined) => v?.split(",")[0]?.trim() || undefined;
-  for (const [k, v] of req.headers) headers[k.toLowerCase()] = v;
-  const asked = new URL(req.url);
-  const proto = first(headers["x-forwarded-proto"]) ?? asked.protocol.replace(/:$/, "");
-  const host = first(headers["x-forwarded-host"]) ?? headers.host ?? asked.host;
-  const url = `${proto}://${host}${asked.pathname}${asked.search}`;
-  for (const k of Object.keys(headers)) {
-    const bearer = /^Bearer\s+(.+)$/i.exec(headers[k])?.[1]?.trim();
-    if (k.startsWith("x-foldrun-") || k === "cookie" || (k === "authorization" && bearer === req.token)) delete headers[k];
-  }
+  const all = lowerHeaders(req.headers);
+  const url = publicUrl(req.url, all);
+  const headers = senderHeaders(all, req.token);
   const text = req.body.toString("utf8");
   const exact = Buffer.from(text, "utf8").equals(req.body);
   return Buffer.from(
     JSON.stringify({ method: req.method, url, headers, body: text, ...(exact ? {} : { body_base64: req.body.toString("base64") }) }, null, 2),
   );
+}
+
+/** Headers by lower-case name. */
+export function lowerHeaders(headers: Iterable<[string, string]>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of headers) out[k.toLowerCase()] = v;
+  return out;
+}
+
+/** The address the sender called, rebuilt from the forwarded scheme and
+ *  host (the first of each), with its path and query string. */
+export function publicUrl(asked: string, headers: Record<string, string>): string {
+  const first = (v: string | undefined) => v?.split(",")[0]?.trim() || undefined;
+  const u = new URL(asked);
+  const proto = first(headers["x-forwarded-proto"]) ?? u.protocol.replace(/:$/, "");
+  const host = first(headers["x-forwarded-host"]) ?? headers.host ?? u.host;
+  return `${proto}://${host}${u.pathname}${u.search}`;
+}
+
+/** The sender's own headers: foldrun's (`x-foldrun-*` — the hook token, the
+ *  edge and front stamps), cookies, and an Authorization carrying the hook
+ *  token left out. */
+export function senderHeaders(headers: Record<string, string>, token: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const bearer = /^Bearer\s+(.+)$/i.exec(v)?.[1]?.trim();
+    if (k.startsWith("x-foldrun-") || k === "cookie" || (k === "authorization" && bearer === token)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/** Secrets that are the platform's mail sender: the owner's alone. */
+const OWNER_ONLY_SECRETS = new Set(["RESEND_API_KEY", "EMAIL_FROM"]);
+
+/**
+ * The values a delivery hook's `secrets:` names, from the vault — or why
+ * one may not be handed to it. A hook's answer goes back to whoever called
+ * the URL, so a secret bound to sites (whose promise is that it reaches
+ * those sites alone), the platform's mail sender, and a structured secret
+ * (OAuth grant, file, SSH, token exchange) are never handed over; a plain
+ * key the hook checks a signature with is.
+ */
+export function doorSecrets(tenant: string, workspace: string, names: string[]): { secrets: Record<string, string> } | { error: string } {
+  const out: Record<string, string> = {};
+  const bound = secretSites(tenant, names, workspace);
+  for (const name of names) {
+    if (OWNER_ONLY_SECRETS.has(name)) return { error: `secret ${name} is the platform's mail sender — a delivery hook may not hold it` };
+    if (bound[name]?.length) return { error: `secret ${name} is bound to ${bound[name]!.join(", ")} — a delivery hook may not hold a bound secret; store the signing key under its own name` };
+    const got = getSecret(tenant, name, workspace);
+    if (!got) return { error: `secret ${name} is not set` };
+    if (isOAuth2Value(got.value) || isFileValue(got.value) || isSshValue(got.value) || isTokenExchangeValue(got.value)) {
+      return { error: `secret ${name} is not a plain value — a delivery hook takes a plain key` };
+    }
+    out[name] = got.value;
+  }
+  return { secrets: out };
 }
 
 // --------------------------------------------------------- trigger: email

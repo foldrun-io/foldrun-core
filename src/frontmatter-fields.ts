@@ -162,6 +162,7 @@ const FLOW: FieldSpec[] = [
   { key: "on", type: "string", validated: true, help: "trigger: flow — completed | failed | blocked | any" },
   { key: "signature", type: "string", validated: true, help: "github | stripe | slack | hmac" },
   { key: "signing_secret", type: "string", help: "the NAME of the vault secret a webhook's signature is checked with — never the value" },
+  { key: "hooks", type: ["list", "string"], help: "trigger: webhook — delivery hooks (on: delivery) that answer at the door before any run: refuse, reply as the sender expects, or start" },
   { key: "delivery", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first step the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },
   { key: "after", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
   { key: "at", type: "string", help: "trigger: once — when" },
@@ -236,11 +237,11 @@ const EVAL: FieldSpec[] = [
 ];
 
 const HOOK: FieldSpec[] = [
-  { key: "on", type: "string", validated: true, help: "tool.call | tool.result | step.start | step.end" },
+  { key: "on", type: "string", validated: true, help: "tool.call | tool.result | step.start | step.end | delivery (a flow's webhook, before any run)" },
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
-  { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120" },
+  { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a delivery hook: 1 to 3, default 1)" },
   { key: "description", type: "string", help: "what it guards" },
-  { key: "secrets", type: "list", validated: true, help: "names of the step's own secrets this hook is handed in its environment — e.g. a provider key for a signature check" },
+  { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a step hook: among the step's own, in its environment; a delivery hook: from the vault, as req.secrets (never one bound to sites)" },
   { key: "name", type: "string", help: "the folder is the name" },
 ];
 

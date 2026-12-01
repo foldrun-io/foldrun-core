@@ -180,7 +180,9 @@ export interface HookDelivery {
    *  a duplicate, a throttled burst, a quarantined flow. Distinct from
    *  `accepted` so "why did nothing run" has an answer in the log, and
    *  distinct from the refusals so nobody hunts for a bad token. */
-  outcome: "accepted" | "invalid-token" | "invalid-signature" | "not-webhook" | "no-flow" | "error" | "dropped";
+  /** `hook-refused`: a delivery hook (on: delivery) refused it at the door;
+   *  `answered`: a delivery hook replied and started no run (a handshake). */
+  outcome: "accepted" | "invalid-token" | "invalid-signature" | "not-webhook" | "no-flow" | "error" | "dropped" | "hook-refused" | "answered";
   runId?: string;
   bytes?: number;
   detail?: string;
@@ -193,7 +195,7 @@ export interface HookDelivery {
 /** What anyone can produce without the token or the signing secret. A run
  *  of these collapses into one line, so a stranger's flood costs the log a
  *  single entry and can never push an owner's real deliveries out of it. */
-const UNAUTHENTICATED: HookDelivery["outcome"][] = ["invalid-token", "invalid-signature"];
+const UNAUTHENTICATED: HookDelivery["outcome"][] = ["invalid-token", "invalid-signature", "hook-refused"];
 
 function deliveriesFile(tenant: string, workspace: string) {
   return path.join(workspaceDir(tenant, workspace), "hook-deliveries.jsonl");
