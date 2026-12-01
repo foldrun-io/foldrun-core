@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.1.0] — 2026-12-01
+
+- feat(runner): one layer per browser engine in the base (FOL-405 follow-up) ([1253b7f](https://github.com/foldrun-io/foldrun-core/commit/1253b7f))
+
 ## [37.0.1] — 2026-12-01
 
 - fix(runner): npm 11 in the runner OS image; npm 10 bundled cross-spawn 7.0.6 (CVE-2026-137199) ([eecb86e](https://github.com/foldrun-io/foldrun-core/commit/eecb86e))
