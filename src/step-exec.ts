@@ -26,6 +26,7 @@ import { spawn } from "node:child_process";
 import { checkPaths, checkBashInput, isFilesystemTool, linkWorkspace, workspaceLinkEnv, resolveAgentPath, isWithin } from "./confine.ts";
 import { DELEGATE_TOOLS, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
 import { hostSafeEnv } from "./host-env.ts";
+import { sandboxShape, sdkLimitEnv, stepCommandLimits } from "./command-limits.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { CallCounter, callKeysFor, REFUSALS_BEFORE_STOP, type Limits } from "./limits.ts";
 import { classifyCall, podAt, readPodEvents, type BrowserPodOutcome, type CallKind, type ClassifyContext } from "./browser-pod.ts";
@@ -528,6 +529,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const toolHooks = hooks.filter((h) => h.on === "tool.call");
   const resultHooks = hooks.filter((h) => h.on === "tool.result");
 
+  const commandLimits = stepCommandLimits({ timeoutSec: opts.timeoutSec });
   const q = runQuery({
     prompt,
     options: {
@@ -588,7 +590,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       // With sub-agents, the SDK would also offer its built-in ones
       // (general-purpose has every tool the session has). Only the declared
       // ones may run; the guard in the hook below refuses the rest as well.
-      env: sdkEnv(opts.env, subagents ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1" } : {}),
+      // And each command's limits (command-limits.ts): time from the step's timeout:, memory and sub-agents at
+      // once from the sandbox it runs in. foldrun's loop takes the same limits as an option, never from env.
+      env: sdkEnv(opts.env, { ...(subagents ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1" } : {}), ...sdkLimitEnv(commandLimits, sandboxShape()) }),
+      commandLimits,
       mcpServers: opts.mcpServers,
       // Only the servers foldrun passes. See sdkEnv for the claude.ai half.
       strictMcpConfig: true,
@@ -1601,6 +1606,9 @@ export function sdkEnv(base: Record<string, string | undefined> | undefined, ext
     ENABLE_CLAUDEAI_MCP_SERVERS: "false", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_DISABLE_ARTIFACT: "1", CLAUDE_CODE_DISABLE_CRON: "1", CLAUDE_CODE_SYNC_SKILLS: "0",
     CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
+    // The model process never updates itself mid-step: the image pins its version (nonessential traffic is off
+    // already; this says it outright).
+    DISABLE_UPDATES: "1",
   };
 }
 

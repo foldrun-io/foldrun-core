@@ -72,6 +72,15 @@ export interface ToolContext {
    *  all the files one Grep read, asked after its reads — and a new one for each Read: a caller may keep what it
    *  looked up for a pass, never across passes. Absent: nothing more is asked. */
   canReadOpened?: (file: string, st: OpenedIdentity, pass: object) => boolean;
+  /** Each command's limits (command-limits.ts): `maxMs` over BASH_MAX_MS for a step whose timeout allows longer,
+   *  `background: false` refuses run_in_background. Absent: the defaults. */
+  commandLimits?: import("./command-limits.ts").CommandLimits;
+}
+
+/** The longest one command may run in this context. */
+export function commandMaxMs(ctx: Pick<ToolContext, "commandLimits">): number {
+  const m = ctx.commandLimits?.maxMs;
+  return Number.isInteger(m) && (m as number) >= 1000 ? (m as number) : BASH_MAX_MS;
 }
 
 /** Who a file is, from the fstat of the descriptor that was read (FOL-504). */
@@ -1480,7 +1489,7 @@ async function onJob(input: Record<string, unknown>, ctx: ToolContext): Promise<
     ctx.jobs!.delete(id);
     return { text: `${job.exit ? `${jobState(job)}; stopped` : `job ${id} was sent SIGTERM then SIGKILL`}${news ? `\n${news}` : ""}${await withNote(job, ctx)}` };
   }
-  const ms = input.wait === undefined ? 0 : Number.isInteger(input.wait) ? Math.max(0, Math.min(BASH_MAX_MS, input.wait as number)) : -1;
+  const ms = input.wait === undefined ? 0 : Number.isInteger(input.wait) ? Math.max(0, Math.min(commandMaxMs(ctx), input.wait as number)) : -1;
   if (ms < 0) return fail("wait is milliseconds, a whole number");
   // Waits for the end, not the next line: "wait 30 s for the tests" means until they finish or 30 s pass.
   if (ms) await waitJob(job, ms, ctx.signal, true);
@@ -1548,15 +1557,30 @@ export function sandboxNote(refused: Array<{ kind: "write" | "read" | "site"; ta
 /** A line a command printed that would read as the sandbox's own note is
  *  marked as the command's (FOL-620). */
 const ownLines = (text: string) => text.replace(/^\[sandbox\]/gm, "[sandbox?]");
+/** Bash's description, saying the limits it keeps: the default and longest a command may run, and whether one may
+ *  go to the background (Codex: a model told "2 minutes, use the background" under other limits plans wrongly). */
+function bashDescription(limits?: import("./command-limits.ts").CommandLimits): string {
+  const max = commandMaxMs({ commandLimits: limits });
+  const background = limits?.background !== false;
+  return (
+    "Run a shell command in the working directory and return its output (stdout and stderr together) and exit code. " +
+    `Stops after timeout milliseconds (default ${Math.min(BASH_DEFAULT_MS, max)}, at most ${max}). ` +
+    "Each call is a new shell: a `cd` or a variable does not carry to the next. Use Read, Edit, Glob and Grep for files rather than cat, sed, find and grep. " +
+    (background
+      ? "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end with the step. "
+      : "Background commands are switched off here: run_in_background is refused, so run each command in the foreground with a timeout that fits it, and split one that would take longer than the most allowed. ") +
+    "When koder's sandbox keeps a record of a command, lines starting [sandbox] after its output list the refusals the sandbox filed under that command (a line the command printed that starts so is shown as [sandbox?])."
+  );
+}
+
+/** Bash under these limits: the same tool, its description saying them. */
+export function bashWith(limits: import("./command-limits.ts").CommandLimits): EngineTool {
+  return { ...bash, description: bashDescription(limits) };
+}
 
 const bash: EngineTool = {
   name: "Bash",
-  description:
-    "Run a shell command in the working directory and return its output (stdout and stderr together) and exit code. " +
-    `Stops after timeout milliseconds (default ${BASH_DEFAULT_MS}, at most ${BASH_MAX_MS}). ` +
-    "Each call is a new shell: a `cd` or a variable does not carry to the next. Use Read, Edit, Glob and Grep for files rather than cat, sed, find and grep. " +
-    "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end with the step. " +
-    "When koder's sandbox keeps a record of a command, lines starting [sandbox] after its output list the refusals the sandbox filed under that command (a line the command printed that starts so is shown as [sandbox?]).",
+  description: bashDescription(),
   input_schema: {
     type: "object",
     properties: {
@@ -1579,7 +1603,11 @@ const bash: EngineTool = {
     for (const k of ["stdin", "wait", "stop"]) if (input[k] !== undefined) return fail(`${k} goes with job (a background job's id)`);
     const command = str(input, "command");
     if (!command) return fail("Bash needs command (or job, for one running in the background)");
-    const ms = Math.max(1000, Math.min(BASH_MAX_MS, Number.isInteger(input.timeout) ? (input.timeout as number) : BASH_DEFAULT_MS));
+    const max = commandMaxMs(ctx);
+    const ms = Math.max(1000, Math.min(max, Number.isInteger(input.timeout) ? (input.timeout as number) : Math.min(BASH_DEFAULT_MS, max)));
+    if (input.run_in_background === true && ctx.commandLimits?.background === false) {
+      return fail("background commands are switched off here: run it in the foreground (it may take up to timeout ms), or split it into shorter commands");
+    }
     // Inside the walls on a person's machine: the line that runs is the
     // sandbox's wrapping of it. One that cannot be wrapped does not run.
     let line = command;

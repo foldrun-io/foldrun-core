@@ -6,7 +6,7 @@
 // @foldrun/core's public API.
 
 import path from "node:path";
-import { ENGINE_TOOLS, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
+import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
 import { checkMcpSpecs, grantedServer, type McpSpec } from "./mcp-specs.ts";
 import { COMPACTION_DEFAULTS, MIN_CONTEXT_WINDOW, compactionFor } from "./engine-compact.ts";
 
@@ -92,6 +92,9 @@ export interface LoopOptions {
   /** The caller's own list for Bash's background jobs (FOL-343): it sees them as they run — foldrun code draws
    *  a row for each under the working line. Absent: the step keeps its own. */
   jobs?: Map<string, import("./engine-tools.ts").BgJob>;
+  /** Each command's limits (command-limits.ts): the longest one may run, and whether Bash may start one in the
+   *  background. The caller's own choice, as an option — never read from env. Absent: the tool's defaults. */
+  commandLimits?: import("./command-limits.ts").CommandLimits;
   /** The User-Agent the model calls carry: the caller's own name
    *  (`userAgent`, e.g. foldrun-cli/27.8.0), else foldrun-engine. An option,
    *  never an environment name — a step's env holds the tenant's secrets
@@ -140,6 +143,25 @@ export interface LoopOptions {
    *  model that takes one (takesEffort). Null leaves the request as it was
    *  and the model at its own default. */
   effort?: string | null;
+}
+
+/** `commandLimits`, checked: a whole number of ms of at least a second, and background only as false. Anything
+ *  else is refused, so a limit written wrong never runs as no limit. */
+function commandLimitsOf(v: unknown): { commandLimits?: import("./command-limits.ts").CommandLimits } {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== "object" || Array.isArray(v)) throw new Error("commandLimits: an object, { maxMs?, background? }");
+  const o = v as Record<string, unknown>;
+  const out: import("./command-limits.ts").CommandLimits = {};
+  for (const k of Object.keys(o)) if (k !== "maxMs" && k !== "background") throw new Error(`commandLimits: no field ${k} (maxMs, background)`);
+  if (o.maxMs !== undefined) {
+    if (!Number.isInteger(o.maxMs) || (o.maxMs as number) < 1000 || (o.maxMs as number) > 2_147_483_647) throw new Error("commandLimits.maxMs: whole milliseconds, from 1000 to 2147483647 (a Node timer's longest)");
+    out.maxMs = o.maxMs as number;
+  }
+  if (o.background !== undefined) {
+    if (o.background !== false && o.background !== true) throw new Error("commandLimits.background: true or false");
+    if (o.background === false) out.background = false;
+  }
+  return Object.keys(out).length ? { commandLimits: out } : {};
 }
 
 /** foldrun's effort words (frontmatter-fields EFFORT_LEVELS), low to high. */
@@ -258,6 +280,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   }
   const model = String(options.model ?? "");
   if (!model) throw new Error(`the ${engine} engine needs a model`);
+  const limits = commandLimitsOf(options.commandLimits);
   // Tools the host brings, as EngineTool objects: they sit beside the
   // built-in ones and go through canUseTool and the hooks like them.
   // foldrun code's cloud_agents is one. A name may not shadow a built-in.
@@ -284,11 +307,13 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     // The caller's own rule for what was opened (FOL-504): dropped here, every tool call would run without it.
     ...(typeof options.canReadOpened === "function" ? { canReadOpened: options.canReadOpened as NonNullable<LoopOptions["canReadOpened"]> } : {}),
     ...(options.jobs instanceof Map ? { jobs: options.jobs as Map<string, import("./engine-tools.ts").BgJob> } : {}),
+    ...limits,
     userAgent: typeof options.userAgent === "string" && /^[!-~][ -~]{0,199}$/.test(options.userAgent) && !/claude|anthropic/i.test(options.userAgent) ? options.userAgent : "foldrun-engine",
     ...mcpClientOf(options.mcpClient),
     model: env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`] || TIER_DEFAULTS[model] || model,
     systemPrompt: typeof options.systemPrompt === "string" ? options.systemPrompt : "",
-    tools: [...names.map((n) => ENGINE_TOOLS[n]), ...extra],
+    // Bash says the limits it keeps here (Codex): the model plans its commands from the description.
+    tools: [...names.map((n) => (n === "Bash" && limits.commandLimits ? bashWith(limits.commandLimits) : ENGINE_TOOLS[n])), ...extra],
     maxTurns: typeof options.maxTurns === "number" && options.maxTurns > 0 ? options.maxTurns : null,
     partial: options.includePartialMessages === true,
     pre: hookFns(options.hooks, "PreToolUse"),
