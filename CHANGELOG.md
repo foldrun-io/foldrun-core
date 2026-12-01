@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.0.1] — 2026-12-01
+
+- fix(runner): npm 11 in the runner OS image; npm 10 bundled cross-spawn 7.0.6 (CVE-2026-137199) ([eecb86e](https://github.com/foldrun-io/foldrun-core/commit/eecb86e))
+
+### ci
+
+- security gate header synced from foldrun-infra (no CircleCI mention) ([ce8c92f](https://github.com/foldrun-io/foldrun-core/commit/ce8c92f))
+
+### test
+
+- sandbox-size control tolerates a macOS with no profile limit (FOL-498) ([9dd91cd](https://github.com/foldrun-io/foldrun-core/commit/9dd91cd))
+
 ## [37.0.0] — 2026-12-01
 
 ### Breaking changes
