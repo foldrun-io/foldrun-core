@@ -15,16 +15,35 @@ const def = (code: string, timeoutSec = 1) => ({ name: "door", code, timeoutSec 
 const req = (over: Partial<Parameters<typeof doorRequest>[0]> = {}, secrets: Record<string, string> = {}) =>
   doorRequest({ method: "POST", url: "https://api.foldrun.dev/v1/hooks/a/b/c?token=t&x=1", headers: { "content-type": "application/x-www-form-urlencoded" }, body: Buffer.from("B=2&A=1&A=3"), ...over }, secrets);
 
-test("the request a hook reads: query, form in order and by first name, JSON, exact bytes", () => {
+test("the request a hook reads: query, form in order and by first name, JSON, exact bytes — built inside the engine", async () => {
   const r = req();
   assert.deepEqual(r.query, { token: "t", x: "1" });
-  assert.deepEqual(r.formPairs, [["B", "2"], ["A", "1"], ["A", "3"]]);
-  assert.deepEqual(r.form, { B: "2", A: "1" });
-  assert.equal(r.json, null);
-  const j = req({ headers: { "content-type": "application/json" }, body: Buffer.from('{"a":1}') });
-  assert.deepEqual(j.json, { a: 1 });
-  assert.equal(j.formPairs, null);
   assert.equal(req({ body: Buffer.from([0xff, 0x00]) }).bodyBase64, "/wA=");
+  const view = async (rq: ReturnType<typeof req>) => JSON.parse((await runDoorHook(def("export default (r) => ({ respond: { body: JSON.stringify({ p: r.formPairs, f: r.form, j: r.json }) } })"), rq)).respond!.body);
+  assert.deepEqual(await view(r), { p: [["B", "2"], ["A", "1"], ["A", "3"]], f: { B: "2", A: "1" }, j: null });
+  assert.deepEqual(await view(req({ body: Buffer.from("a=x+y%20z&b") })), { p: [["a", "x y z"], ["b", ""]], f: { a: "x y z", b: "" }, j: null });
+  assert.deepEqual(await view(req({ headers: { "content-type": "application/json" }, body: Buffer.from('{"a":1}') })), { p: null, f: null, j: { a: 1 } });
+});
+
+test("a __proto__ key in the body or form is an own property, not a prototype", async () => {
+  const a = await runDoorHook(def("export default (r) => ({ respond: { body: JSON.stringify([Object.getPrototypeOf(r.form) === Object.prototype, Object.keys(r.form), ({}).polluted === undefined]) } })"),
+    req({ headers: { "content-type": "application/x-www-form-urlencoded" }, body: Buffer.from("__proto__=x&polluted=1") }));
+  const j = await runDoorHook(def("export default (r) => ({ respond: { body: JSON.stringify([Object.getPrototypeOf(r.json) === Object.prototype, ({}).polluted === undefined]) } })"),
+    req({ headers: { "content-type": "application/json" }, body: Buffer.from('{"__proto__":{"polluted":1}}') }));
+  assert.deepEqual(JSON.parse(j.respond!.body), [true, true]);
+  assert.deepEqual(JSON.parse(a.respond!.body), [true, ["__proto__", "polluted"], true]);
+});
+
+test("one account's share: past perKey running at once it is busy, others still run", async () => {
+  const slow = def("export default () => { const t = Date.now(); while (Date.now() - t < 600) {} return { start: true }; }", 2);
+  const mine = [runDoorHook(slow, req(), { key: "acct-a" }), runDoorHook(slow, req(), { key: "acct-a" })];
+  await new Promise((r) => setTimeout(r, 50));
+  const third = await runDoorHook(slow, req(), { key: "acct-a" });
+  assert.equal(third.busy, true);
+  const other = runDoorHook(def("export default () => ({ start: true })"), req(), { key: "acct-b" });
+  assert.equal((await other).start, true, "another account is not held up");
+  for (const a of await Promise.all(mine)) assert.equal(a.start, true);
+  assert.equal((await runDoorHook(slow, req(), { key: "acct-a" })).start, true, "the share comes back");
 });
 
 test("start, refuse, respond — and respond with start", async () => {
@@ -98,6 +117,14 @@ test("what a reply may carry: data types only, own x- headers, no redirects or c
   assert.equal(readAnswer({ respond: { headers: { "x-mine": "a\r\nb" } } }).ok, false);
   assert.equal(readAnswer({ respond: { body: "x".repeat(70_000) } }).ok, false);
   assert.equal(readAnswer({ respond: { headers: { "X-Mine": "1" } } }).respond?.headers["x-mine"], "1");
+  for (const h of ["x-accel-redirect", "X-Accel-Buffering", "x-sendfile", "x-middleware-rewrite", "x-nextjs-cache", "x-forwarded-for", "x-real-ip", "x-amz-meta", "x-ratelimit-limit", "x-request-id"]) {
+    assert.equal(readAnswer({ respond: { headers: { [h]: "/internal" } } }).ok, false, h);
+  }
+  assert.equal(readAnswer({ respond: { headers: { "x-mine": "caf\u00e9" } } }).ok, false, "not ASCII");
+  assert.equal(readAnswer({ respond: { headers: { "x-mine": "a\u0000b" } } }).ok, false, "a NUL");
+  assert.equal(readAnswer({ respond: { headers: { "x-mine": "x".repeat(2000) } } }).ok, false, "too long");
+  assert.equal(readAnswer({ respond: { status: 204, body: "x" } }).ok, false);
+  assert.equal(readAnswer({ respond: { status: 204 } }).respond?.body, "");
   assert.equal(readAnswer({ respond: { body: { a: 1 } } }).respond?.headers["content-type"], "application/json");
   assert.deepEqual(readAnswer({ refuse: "x", status: 200 }).refuse, { status: 401, reason: "x" });
 });

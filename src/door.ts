@@ -18,6 +18,7 @@
 
 import { Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
+import fs from "node:fs";
 import path from "node:path";
 import type { HookDef } from "./hooks.ts";
 
@@ -62,6 +63,9 @@ export interface DoorAnswer {
   input?: string;
   /** Why the hook failed — a failure refuses. */
   failure?: string;
+  /** Not run: too many delivery hooks running (this account's share, or the
+   *  process's) — the sender is told to try again (503), not refused. */
+  busy?: boolean;
   /** console.log lines, for a test and the trail. */
   logs: string[];
   ms: number;
@@ -70,9 +74,17 @@ export interface DoorAnswer {
 export const DOOR_LIMITS = {
   timeoutDefaultSec: 1,
   timeoutMaxSec: 3,
-  memoryMb: 32,
+  memoryMb: 64,
   /** Delivery hooks running at once in one process; past it, 503. */
   concurrent: 8,
+  /** …and for one account (the key the caller passes), so one account's
+   *  slow hooks never take the others' turns. */
+  perKey: 2,
+  /** The most of a body a delivery hook is handed; a flow with delivery
+   *  hooks refuses a bigger delivery (413). */
+  bodyBytes: 5 * 1024 * 1024,
+  responseHeaders: 20,
+  responseHeaderChars: 1024,
   responseBodyBytes: 64 * 1024,
   inputChars: 20_000,
   logLines: 50,
@@ -89,11 +101,30 @@ export const DOOR_FIXED_HEADERS: Record<string, string> = {
   "cache-control": "no-store",
 };
 
-let running = 0;
+/** Response headers a hook may never set, though they start x-: what a
+ *  proxy in front (nginx's X-Accel-*, X-Sendfile), the framework (Next's
+ *  middleware headers) or the platform (rate limits, request ids) would
+ *  read as an instruction or as its own. */
+const DENIED_HEADER = /^x-(foldrun-|accel-|sendfile|middleware-|nextjs-|forwarded-|real-ip|amz-|amzn-|ratelimit-|request-id|powered-by|frame-options|content-type-options|xss-|permitted-cross-domain|dns-prefetch|download-options|robots-tag)/;
 
-/** Whether another delivery hook may start in this process now. */
-export function doorBusy(): boolean {
-  return running >= DOOR_LIMITS.concurrent;
+let running = 0;
+const runningBy = new Map<string, number>();
+
+/** Whether another delivery hook may start now — in this process, and for
+ *  `key` (an account) when given. */
+export function doorBusy(key?: string): boolean {
+  return running >= DOOR_LIMITS.concurrent || (key !== undefined && (runningBy.get(key) ?? 0) >= DOOR_LIMITS.perKey);
+}
+
+let wasm: Promise<WebAssembly.Module> | null = null;
+/** The engine compiled once per process and handed to every worker, which
+ *  instantiates it — no compile per delivery. */
+function compiledEngine(variantPath: string): Promise<WebAssembly.Module> {
+  wasm ??= WebAssembly.compile(fs.readFileSync(path.join(path.dirname(variantPath), "emscripten-module.wasm"))).catch((err) => {
+    wasm = null;
+    throw err;
+  });
+  return wasm;
 }
 
 function resolvePackages(): { core: string; variant: string } {
@@ -110,19 +141,38 @@ function resolvePackages(): { core: string; variant: string } {
   throw new Error(`the delivery-hook engine is not installed (${(last as Error)?.message ?? "quickjs-emscripten-core"})`);
 }
 
+// Runs inside the engine: the request a hook reads, from the wire string.
+const BUILD_REQUEST = `(function (raw) {
+  var r = JSON.parse(raw);
+  var ct = String(r.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  var dec = function (x) { try { return decodeURIComponent(x.replace(/\\+/g, " ")); } catch (e) { return x; } };
+  r.formPairs = null; r.form = null; r.json = null;
+  if (ct === "application/x-www-form-urlencoded") {
+    r.formPairs = r.body ? r.body.split("&").filter(function (p) { return p.length; }).map(function (p) {
+      var i = p.indexOf("="); return i < 0 ? [dec(p), ""] : [dec(p.slice(0, i)), dec(p.slice(i + 1))];
+    }) : [];
+    r.form = {};
+    r.formPairs.forEach(function (kv) { if (!Object.prototype.hasOwnProperty.call(r.form, kv[0])) Object.defineProperty(r.form, kv[0], { value: kv[1], enumerable: true, writable: true, configurable: true }); });
+  }
+  if (r.body && r.body.trim()) { try { r.json = JSON.parse(r.body); } catch (e) { r.json = null; } }
+  return r;
+})`;
+
 // The worker: CommonJS, evaluated from this string, so it needs no file of
 // its own next to a bundled server. It loads the engine by absolute path,
 // runs one hook, posts one answer, and is thrown away — nothing it allocated
 // is freed by hand, the thread's end frees it all.
 const WORKER = String.raw`
+const BUILD = ${JSON.stringify(BUILD_REQUEST)};
 const { parentPort, workerData } = require("node:worker_threads");
 const crypto = require("node:crypto");
-const { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline } = require(workerData.paths.core);
+const { newQuickJSWASMModuleFromVariant, newVariant, shouldInterruptAfterDeadline } = require(workerData.paths.core);
 const variantMod = require(workerData.paths.variant);
 (async () => {
   const logs = [];
   try {
-    const mod = await newQuickJSWASMModuleFromVariant(variantMod.default ?? variantMod);
+    const base = variantMod.default ?? variantMod;
+    const mod = await newQuickJSWASMModuleFromVariant(workerData.wasmModule ? newVariant(base, { wasmModule: workerData.wasmModule }) : base);
     const rt = mod.newRuntime();
     rt.setMemoryLimit(workerData.memoryMb * 1024 * 1024);
     rt.setMaxStackSize(512 * 1024);
@@ -179,7 +229,11 @@ const variantMod = require(workerData.paths.variant);
     else if (st0.type === "rejected") throw new Error("run.mjs did not load: " + JSON.stringify(vm.dump(st0.error)));
     const def = vm.getProp(exportsH, "default");
     if (vm.typeof(def) !== "function") throw new Error("run.mjs has no default export function — export default function (req, foldrun) { … }");
-    const reqH = vm.unwrapResult(vm.evalCode("(" + JSON.stringify(workerData.request) + ")"));
+    // The request crosses as one string and is parsed in the engine: a key
+    // such as __proto__ is an own property there (JSON.parse), and the form
+    // and JSON views are built inside the hook's own memory, not the host's.
+    const build = vm.unwrapResult(vm.evalCode(BUILD));
+    const reqH = vm.unwrapResult(vm.callFunction(build, vm.undefined, vm.newString(workerData.request)));
     let res = vm.unwrapResult(vm.callFunction(def, vm.undefined, reqH, helpers));
     const st = vm.getPromiseState(res);
     if (st.type === "pending") {
@@ -198,41 +252,70 @@ const variantMod = require(workerData.paths.variant);
 })();
 `;
 
-/** Run one delivery hook on one request. Never throws: a failure is an answer. */
-export function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutSec">, request: DoorRequest): Promise<DoorAnswer> {
+/** Run one delivery hook on one request. Never throws: a failure is an
+ *  answer. `key` (the account) holds it to that account's share of the
+ *  engine; past it, or past the process's, it is not run (`busy`). */
+export async function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutSec">, request: DoorRequest, opts: { key?: string } = {}): Promise<DoorAnswer> {
   const started = Date.now();
   const timeoutMs = Math.min(def.timeoutSec, DOOR_LIMITS.timeoutMaxSec) * 1000;
-  const fail = (failure: string, logs: string[] = []): DoorAnswer => ({ ok: false, start: false, failure, logs, ms: Date.now() - started });
+  const fail = (failure: string, logs: string[] = [], extra: Partial<DoorAnswer> = {}): DoorAnswer => ({ ok: false, start: false, failure, logs, ms: Date.now() - started, ...extra });
+  if (doorBusy(opts.key)) return fail("busy: too many delivery hooks running at once", [], { busy: true });
   let paths: { core: string; variant: string };
+  let wasmModule: WebAssembly.Module | undefined;
   try {
     paths = resolvePackages();
+    wasmModule = await compiledEngine(paths.variant).catch(() => undefined);
   } catch (err) {
-    return Promise.resolve(fail((err as Error).message));
+    return fail((err as Error).message);
   }
+  // Checked again: the compile above may have yielded to other deliveries.
+  if (doorBusy(opts.key)) return fail("busy: too many delivery hooks running at once", [], { busy: true });
+  const key = opts.key;
   running++;
+  if (key !== undefined) runningBy.set(key, (runningBy.get(key) ?? 0) + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    running--;
+    if (key !== undefined) {
+      const n = (runningBy.get(key) ?? 1) - 1;
+      if (n <= 0) runningBy.delete(key);
+      else runningBy.set(key, n);
+    }
+  };
   return new Promise<DoorAnswer>((resolve) => {
     let done = false;
-    const worker = new Worker(WORKER, {
-      eval: true,
-      workerData: { paths, code: def.code, request, timeoutMs, memoryMb: DOOR_LIMITS.memoryMb, logLines: DOOR_LIMITS.logLines },
-      resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16 },
-      // A worker inherits the process environment unless told otherwise:
-      // nothing of the platform's reaches even the thread.
-      env: {},
-      stdout: true,
-      stderr: true,
-    });
+    let worker: Worker;
+    let kill: ReturnType<typeof setTimeout> | undefined;
     const finish = (a: DoorAnswer) => {
       if (done) return;
       done = true;
-      clearTimeout(kill);
-      running--;
-      void worker.terminate();
+      if (kill) clearTimeout(kill);
+      release();
+      void worker?.terminate().catch(() => {});
       resolve(a);
     };
+    try {
+      worker = new Worker(WORKER, {
+        eval: true,
+        workerData: { paths, wasmModule, code: def.code, request: JSON.stringify(request), timeoutMs, memoryMb: DOOR_LIMITS.memoryMb, logLines: DOOR_LIMITS.logLines },
+        resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
+        // A worker inherits the process environment unless told otherwise:
+        // nothing of the platform's reaches even the thread.
+        env: {},
+        stdout: true,
+        stderr: true,
+      });
+    } catch (err) {
+      // A thread that cannot start (no memory, too many threads) is a
+      // failure like any other — and gives its turn back.
+      finish(fail(`the engine could not start (${(err as Error).message})`));
+      return;
+    }
     // The engine's own deadline interrupts a loop; this is for a worker that
     // never gets that far (the wasm still compiling under load) or hangs.
-    const kill = setTimeout(() => finish(fail("timed out")), timeoutMs + 2000);
+    kill = setTimeout(() => finish(fail("timed out")), timeoutMs + 2000);
     worker.once("message", (m: { ok: boolean; answer?: unknown; failure?: string; logs: string[] }) => {
       finish(m.ok ? { ...readAnswer(m.answer), logs: m.logs, ms: Date.now() - started } : fail(m.failure ?? "failed", m.logs));
     });
@@ -260,20 +343,26 @@ export function readAnswer(raw: unknown): Omit<DoorAnswer, "logs" | "ms"> {
     if (!r || typeof r !== "object" || Array.isArray(r)) return bad("a respond that is not an object");
     const status = r.status === undefined ? 200 : Number(r.status);
     if (!Number.isInteger(status) || status < 200 || status > 599 || (status >= 300 && status < 400)) return bad(`status ${String(r.status)} (200–299 or 400–599)`);
-    const body = r.body === undefined ? "" : typeof r.body === "string" ? r.body : JSON.stringify(r.body);
+    let body = r.body === undefined ? "" : typeof r.body === "string" ? r.body : JSON.stringify(r.body);
+    // 204 and 205 carry no body: one given is a mistake, said as one.
+    if ((status === 204 || status === 205) && body) return bad(`a body with status ${status} (it carries none)`);
+    if (status === 204 || status === 205) body = "";
     if (Buffer.byteLength(body) > DOOR_LIMITS.responseBodyBytes) return bad(`a body over ${DOOR_LIMITS.responseBodyBytes / 1024} KB`);
     const headers: Record<string, string> = {};
     const given = (r.headers ?? {}) as Record<string, unknown>;
     if (typeof given !== "object" || Array.isArray(given)) return bad("headers that are not an object");
+    if (Object.keys(given).length > DOOR_LIMITS.responseHeaders) return bad(`more than ${DOOR_LIMITS.responseHeaders} headers`);
     for (const [k0, v] of Object.entries(given)) {
       const k = k0.toLowerCase();
-      if (typeof v !== "string" || /[\r\n]/.test(v) || !/^[a-z0-9-]{1,64}$/.test(k)) return bad(`a header ${k0} that cannot be sent`);
+      // Printable ASCII only: anything else cannot be sent as a header and
+      // would fail after the run had started.
+      if (typeof v !== "string" || v.length > DOOR_LIMITS.responseHeaderChars || !/^[\x20-\x7e\t]*$/.test(v) || !/^[a-z0-9-]{1,64}$/.test(k)) return bad(`a header ${k0} that cannot be sent`);
       if (k === "content-type") {
         const base = v.split(";")[0]!.trim().toLowerCase();
         if (!DOOR_CONTENT_TYPES.includes(base)) return bad(`content-type ${base} (allowed: ${DOOR_CONTENT_TYPES.join(", ")})`);
         headers[k] = v;
-      } else if (k.startsWith("x-") && !k.startsWith("x-foldrun-")) headers[k] = v;
-      else return bad(`header ${k0} (only content-type and x-… headers of your own)`);
+      } else if (k.startsWith("x-") && !DENIED_HEADER.test(k)) headers[k] = v;
+      else return bad(`header ${k0} (only content-type and x-… headers of your own; not a proxy's or the platform's)`);
     }
     if (!headers["content-type"]) headers["content-type"] = typeof r.body === "string" || r.body === undefined ? "text/plain; charset=utf-8" : "application/json";
     out.respond = { status, headers: { ...headers, ...DOOR_FIXED_HEADERS }, body };
@@ -284,14 +373,18 @@ export function readAnswer(raw: unknown): Omit<DoorAnswer, "logs" | "ms"> {
 
 /** Every delivery hook of a flow, in order: the first refusal ends it; the
  *  first reply is kept; the run starts only if every hook said start. */
-export async function runDoorHooks(defs: Pick<HookDef, "name" | "code" | "timeoutSec">[], requestFor: (def: Pick<HookDef, "name" | "code" | "timeoutSec">) => DoorRequest): Promise<DoorAnswer & { hook?: string }> {
+export async function runDoorHooks(
+  defs: Pick<HookDef, "name" | "code" | "timeoutSec">[],
+  requestFor: (def: Pick<HookDef, "name" | "code" | "timeoutSec">) => DoorRequest,
+  opts: { key?: string } = {},
+): Promise<DoorAnswer & { hook?: string }> {
   let start = true;
   let respond: DoorResponse | undefined;
   let input: string | undefined;
   const logs: string[] = [];
   let ms = 0;
   for (const def of defs) {
-    const a = await runDoorHook(def, requestFor(def));
+    const a = await runDoorHook(def, requestFor(def), opts);
     ms += a.ms;
     logs.push(...a.logs);
     if (!a.ok) return { ...a, logs, ms, hook: def.name };
@@ -303,25 +396,15 @@ export async function runDoorHooks(defs: Pick<HookDef, "name" | "code" | "timeou
   return { ok: true, start, ...(respond ? { respond } : {}), ...(input !== undefined ? { input } : {}), logs, ms };
 }
 
-/** The request a delivery hook reads. `headers` already stripped of
- *  foldrun's own (triggers.ts senderHeaders); `secrets` the hook's own. */
+/** The request a delivery hook reads, as it crosses to the engine: the
+ *  form and JSON views (`formPairs`, `form`, `json`) are built inside it.
+ *  `headers` already stripped of foldrun's own (triggers.ts senderHeaders);
+ *  `secrets` the hook's own. */
 export function doorRequest(req: { method: string; url: string; headers: Record<string, string>; body: Buffer }, secrets: Record<string, string>): DoorRequest {
   const u = new URL(req.url);
   const query: Record<string, string> = {};
-  for (const [k, v] of u.searchParams) if (!(k in query)) query[k] = v;
+  for (const [k, v] of u.searchParams) if (!Object.prototype.hasOwnProperty.call(query, k)) query[k] = v;
   const text = req.body.toString("utf8");
   const exact = Buffer.from(text, "utf8").equals(req.body);
-  const ctype = (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
-  let formPairs: [string, string][] | null = null;
-  if (ctype === "application/x-www-form-urlencoded") formPairs = [...new URLSearchParams(text)];
-  const form = formPairs ? Object.fromEntries([...formPairs].reverse()) : null;
-  let json: unknown = null;
-  if (text.trim()) {
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
-    }
-  }
-  return { method: req.method, url: req.url, path: u.pathname, query, headers: req.headers, body: text, ...(exact ? {} : { bodyBase64: req.body.toString("base64") }), formPairs, form, json, secrets };
+  return { method: req.method, url: req.url, path: u.pathname, query, headers: req.headers, body: text, ...(exact ? {} : { bodyBase64: req.body.toString("base64") }), formPairs: null, form: null, json: null, secrets };
 }
