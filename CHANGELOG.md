@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.7.0] — 2026-12-01
+
+- fix(runner): the watchdog spares uvx/pipx MCP servers, long command lines and language servers; one kill at a time ([b11c303](https://github.com/foldrun-io/foldrun-core/commit/b11c303))
+- feat(runner): a step's memory watchdog stops the largest command, not the step ([1d318b6](https://github.com/foldrun-io/foldrun-core/commit/1d318b6))
+- feat(engine): each command's limits, the same on both loops ([6efffaa](https://github.com/foldrun-io/foldrun-core/commit/6efffaa))
+
 ## [35.6.1] — 2026-12-01
 
 ### deps
