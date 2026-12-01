@@ -1266,6 +1266,13 @@ export const ENGINE_DOWNLOAD_ATTEMPTS = 3;
  *  step summary (buildFailureSummary). */
 export const RETRY_SH = `retry() { what=$1; shift; n=1; until "$@"; do if [ "$n" -ge ${ENGINE_DOWNLOAD_ATTEMPTS} ]; then echo "runner image: $what - download failed $n times, giving up" >&2; return 1; fi; echo "runner image: $what - download failed (attempt $n of ${ENGINE_DOWNLOAD_ATTEMPTS}), retrying in $((n * 15))s" >&2; sleep $((n * 15)); n=$((n + 1)); done; }`;
 
+/** The end of each per-engine RUN in the browsers stage: the directories the
+ *  install just added under /opt/browser world-readable (only those: a
+ *  recursive chmod over the folder would copy the earlier engines' files into
+ *  this layer a second time), apt's lists dropped, the stamp removed. */
+export const ENGINE_FINISH_SH = `find /opt/browser -mindepth 1 -maxdepth 1 -newer /tmp/.engine-stamp -exec chmod -R a+rX {} + \\
+ && rm -rf /var/lib/apt/lists/* /tmp/.engine-stamp`;
+
 /** The base both targets start from, pinned by digest. The tag alone floats:
  *  `node:22-slim` is re-pushed for every Node patch and Debian point release,
  *  and will change Debian release when the Node image decides to, so the
@@ -1415,15 +1422,38 @@ RUN apt-get update \\
 # Google Chrome and Chrome beta come from Google's apt repository, which
 # Playwright adds; each is tried ENGINE_DOWNLOAD_ATTEMPTS times. Only on
 # x86_64: Google ships no Linux Chrome for arm64, so there it is not tried.
-RUN npm install -g playwright@1.63.0 axe-core@4.13.0 >/dev/null \\
- && playwright install --with-deps chromium firefox webkit >/dev/null \\
+RUN npm install -g playwright@1.63.0 axe-core@4.13.0 >/dev/null && npm cache clean --force >/dev/null 2>&1
+# One layer per engine (FOL-405 follow-up, 1 Dec 2026). They were one RUN: a
+# single 1.2 GB layer, which is one download stream and one unpack on a cold
+# node (the browser pod's 45 s pull). The container runtime pulls the layers
+# of an image in parallel, so five layers pull faster than one of the same
+# bytes. Nothing is removed. Each RUN stamps the time, installs one engine
+# with its own apt dependencies, makes only the directories it just added
+# readable (a recursive chmod over all of /opt/browser would copy every earlier
+# engine into this layer again) and drops apt's lists, which every
+# --with-deps rewrites. Shared files (ffmpeg, the dependency packages)
+# land in the first layer that needs them.
+RUN touch /tmp/.engine-stamp \\
+ && playwright install --with-deps chromium >/dev/null \\
+ && ${ENGINE_FINISH_SH}
+RUN touch /tmp/.engine-stamp \\
+ && playwright install --with-deps firefox >/dev/null \\
+ && ${ENGINE_FINISH_SH}
+RUN touch /tmp/.engine-stamp \\
+ && playwright install --with-deps webkit >/dev/null \\
+ && ${ENGINE_FINISH_SH}
+RUN touch /tmp/.engine-stamp \\
  && ${RETRY_SH} \\
  && if [ "$(uname -m)" = x86_64 ]; then \\
       retry chrome playwright install --with-deps chrome >/dev/null || echo "runner image: chrome not installed - engine: chrome would fall back to chromium" >&2; \\
-      retry chrome-beta playwright install --with-deps chrome-beta >/dev/null || echo "runner image: chrome-beta not installed" >&2; \\
     else echo "runner image: no Google Chrome for $(uname -m) - engine: chrome falls back to chromium"; fi \\
- && chmod -R a+rX /opt/browser \\
- && npm cache clean --force >/dev/null 2>&1
+ && ${ENGINE_FINISH_SH}
+RUN touch /tmp/.engine-stamp \\
+ && ${RETRY_SH} \\
+ && if [ "$(uname -m)" = x86_64 ]; then \\
+      retry chrome-beta playwright install --with-deps chrome-beta >/dev/null || echo "runner image: chrome-beta not installed" >&2; \\
+    fi \\
+ && ${ENGINE_FINISH_SH}
 # Lightpanda (engine: lightpanda): a browser that runs the JavaScript and
 # never draws — a fraction of Chromium's memory for reading and filling
 # pages. Its own program, which web browse starts beside a call and drives
