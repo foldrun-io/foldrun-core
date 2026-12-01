@@ -23,6 +23,8 @@ export interface ProcRow {
   argv0: string;
   /** The whole command line, to know a tool server by (`spare`). */
   args?: string[];
+  /** The command line was longer than what was read (4 KiB, 16 arguments): `args` is only its beginning. */
+  cut?: boolean;
   /** The real user id it runs as: only the step's own user's processes are its commands (Codex: the container's
    *  root-owned helpers are adopted by pid 1 too). Absent: not known, not checked. */
   uid?: number;
@@ -128,12 +130,15 @@ export function procTable(read: Read = readOr, list: () => string[] = () => read
     const uid = Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]);
     // An exited child not yet reaped (Z) or a dying one (X) holds no memory to free (Codex): never a candidate.
     if (/^State:\s+[ZX]/m.test(status)) continue;
-    const args = (head(`/proc/${name}/cmdline`) ?? "").split("\0").filter((x, i, a) => x !== "" || i < a.length - 1).slice(0, 16);
+    const raw = head(`/proc/${name}/cmdline`) ?? "";
+    const all = raw.split("\0").filter((x, i, a) => x !== "" || i < a.length - 1);
+    const args = all.slice(0, 16);
+    const cut = all.length > 16 || Buffer.byteLength(raw) >= 4096;
     const argv0 = args[0] ?? "";
     // stat's fields after the name in parentheses (which may hold spaces): state is field 3, starttime field 22.
     const stat = read(`/proc/${name}/stat`) ?? "";
     const start = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
-    if (Number.isFinite(ppid)) rows.push({ pid: Number(name), ppid, rss: rssKb * 1024, argv0, args, start: Number.isFinite(start) ? start : 0, ...(Number.isFinite(uid) ? { uid } : {}) });
+    if (Number.isFinite(ppid)) rows.push({ pid: Number(name), ppid, rss: rssKb * 1024, argv0, args, ...(cut ? { cut: true } : {}), start: Number.isFinite(start) ? start : 0, ...(Number.isFinite(uid) ? { uid } : {}) });
   }
   return rows;
 }
@@ -238,7 +243,9 @@ export function startStepWatchdog(o: {
   const uid = o.uid !== undefined ? o.uid : typeof process.getuid === "function" ? process.getuid() : undefined;
   // The command being stopped, one at a time: memory it held takes a moment to come back, and the next sample would
   // otherwise stop the next command too. Another is chosen only once this one's KILL has gone out.
-  let victim: { tree: CommandTree; killAt: number } | null = null;
+  // A KILLed one is waited for too, until its processes have left /proc (review: tearing down GBs is not instant, and
+  // the next sample would otherwise pick a second command while the first one's memory is still coming back).
+  let victim: { tree: CommandTree; killAt: number; killed?: boolean } | null = null;
   // Each process is checked again right before its signal (Codex): a pid freed and taken while /proc was read is
   // left alone. Where the io cannot say (a test's), the sampled pid is used.
   const sendRows = (rows: ProcRow[], sig: NodeJS.Signals) => send(rows.filter((x) => (io.startOf ? io.startOf(x.pid) === x.start : true)).map((x) => x.pid), sig);
@@ -259,10 +266,10 @@ export function startStepWatchdog(o: {
       // Gone already on its TERM: no grace to wait out (Codex); another may be chosen in this same sample.
       if (!left.length) victim = null;
       // Still sampled through the grace (Codex): KILL at once past KILL_AT, else when the grace is over.
-      else if (Date.now() < victim.killAt && !(m && m.used >= m.limit * KILL_AT)) return true;
+      else if (!victim.killed && Date.now() < victim.killAt && !(m && m.used >= m.limit * KILL_AT)) return true;
       else {
         send(left, "SIGKILL");
-        victim = null;
+        victim.killed = true;
         return true;
       }
     }
@@ -273,6 +280,7 @@ export function startStepWatchdog(o: {
     // Already past KILL_AT at the first sample over: no grace (Codex), the rest may go before the next sample.
     if (m.used >= m.limit * KILL_AT) {
       sendRows(tree.members, "SIGKILL");
+      victim = { tree, killAt: 0, killed: true };
       o.onStop({ command: tree.argv0.split("/").pop() || String(tree.root), usedBytes: m.used, limitBytes: m.limit });
       return true;
     }
@@ -331,22 +339,27 @@ export function mcpSpare(servers: Record<string, unknown> | { command: string; a
   const specs = Array.isArray(servers) ? servers : stdioSpecs(servers);
   if (!specs.length) return () => false;
   const base = (x: string) => x.split("/").pop() ?? x;
-  const LAUNCHERS = new Set(["npx", "npm", "pnpm", "bunx", "uvx", "pipx", "yarn"]);
-  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const LAUNCHERS = new Set(["npx", "npm", "pnpm", "bunx", "uvx", "uv", "pipx", "yarn"]);
   return (r) => {
     const line = r.args ?? [r.argv0];
+    // A command line read only in part (review: a long one) matches when what was read begins the config's.
+    const same = (a: string[], b: string[]) =>
+      r.cut ? a.length <= b.length && a.every((x, i) => x === b[i] || (i === a.length - 1 && b[i].startsWith(x))) : a.length === b.length && a.every((x, i) => x === b[i]);
     return specs.some((sp) => {
       if (base(line[0] ?? "") === base(sp.command) && same(line.slice(1), sp.args)) return true;
       // A script run by its interpreter: named by path, or by a bare name PATH resolved (a console script).
       if ((line[1] === sp.command || (!sp.command.includes("/") && base(line[1] ?? "") === sp.command)) && same(line.slice(2), sp.args)) return true;
       if (!LAUNCHERS.has(base(sp.command))) return false;
-      const pkg = sp.args.find((a) => !a.startsWith("-") && a !== "exec" && a !== "dlx" && a !== "run");
+      const pkg = sp.args.find((a) => !a.startsWith("-") && !["exec", "dlx", "run", "tool", "x"].includes(a));
       if (!pkg) return false;
       // Only a launcher running it (Codex: never `npm install <pkg>`): npx itself, or npm's `npm exec <pkg>` title,
       // or node running npx's own script.
       const title = line[0] ?? "";
       if (/^(npm|pnpm|yarn) (exec|dlx)\b/.test(title)) return title.split(" ").includes(pkg);
-      const launcher = base(title) === base(sp.command) || line.slice(0, 2).some((w) => /\/npx-cli\.js$/.test(w));
+      // uvx runs as `uv tool uvx <pkg>` and pipx as `python …/pipx run <pkg>` (review): the launcher may be second.
+      const launcher =
+        line.slice(0, 2).some((w) => base(w) === base(sp.command) || /\/npx-cli\.js$/.test(w)) ||
+        (["uvx", "uv"].includes(base(sp.command)) && base(title) === "uv" && line[1] === "tool");
       return launcher && line.includes(pkg);
     });
   };
@@ -384,12 +397,20 @@ export function startStepWatchdogThread(o: {
   };
 }
 
+/** foldrun's own language servers (lsp.ts, for the Symbols tool): long-lived children of the loop, like its MCP
+ *  servers, and as much a part of the step (review: tsserver can hold a GB). Known by the program in the first
+ *  words of the command line, also inside the `sh -c` that starts them. */
+const LANGUAGE_SERVERS = new Set(["typescript-language-server", "pyright-langserver", "gopls"]);
+export function isLanguageServer(r: ProcRow): boolean {
+  return (r.args ?? [r.argv0]).slice(0, 3).some((w) => w.split(/[\s/]+/).some((t) => LANGUAGE_SERVERS.has(t)));
+}
+
 if (!isMainThread && (workerData as { foldrunStepWatchdog?: unknown } | null)?.foldrunStepWatchdog) {
   const c = (workerData as { foldrunStepWatchdog: { self: number; uid?: number; specs: { command: string; args: string[] }[]; idle: boolean } }).foldrunStepWatchdog;
   const stop = startStepWatchdog({
     self: c.self,
     ...(c.uid !== undefined ? { uid: c.uid } : {}),
-    spare: mcpSpare(c.specs),
+    spare: ((mcp) => (r: ProcRow) => mcp(r) || isLanguageServer(r))(mcpSpare(c.specs)),
     keepAlive: true,
     ...(c.idle ? { io: { memory: () => null, procs: () => [], kill: () => {} } } : {}),
     onStop: (n) => parentPort?.postMessage({ stop: n }),
