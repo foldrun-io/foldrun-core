@@ -1022,3 +1022,19 @@ test("the runner OS installs npm 11 over the node image's npm 10 (cross-spawn, 1
   // Before Playwright's `npm install -g`, so every later npm call is the new one.
   assert.ok(RUNNER_OS_DOCKERFILE.indexOf(`npm@${RUNNER_NPM}`) < RUNNER_OS_DOCKERFILE.indexOf("npm install -g playwright"));
 });
+
+test("the browsers stage is one layer per engine, and no step touches a whole /opt/browser again (FOL-405 follow-up)", () => {
+  const browsers = RUNNER_OS_DOCKERFILE.slice(RUNNER_OS_DOCKERFILE.indexOf("AS browsers"));
+  const installs = [...browsers.matchAll(/^RUN (?:[^\n]*\\\n)*[^\n]*/gm)].map((m) => m[0]).filter((r) => /playwright install/.test(r));
+  // chromium, firefox, webkit, chrome, chrome-beta: each in a RUN of its own.
+  assert.equal(installs.length, 5, installs.map((r) => r.slice(0, 80)).join("\n"));
+  const engines = installs.map((r) => (r.match(/playwright install --with-deps (\S+)/) ?? [])[1]);
+  assert.deepEqual(engines, ["chromium", "firefox", "webkit", "chrome", "chrome-beta"]);
+  for (const r of installs) {
+    assert.equal((r.match(/playwright install/g) ?? []).length, 1, "one engine per layer");
+    assert.match(r, /\/var\/lib\/apt\/lists/, "apt's lists are dropped in the same layer");
+  }
+  // A recursive chmod of the whole folder copies every earlier engine into its own layer.
+  assert.doesNotMatch(browsers, /chmod -R a\+rX \/opt\/browser(\s|$)/, "only what the install just added is made readable");
+  assert.match(browsers, /find \/opt\/browser -mindepth 1 -maxdepth 1 -newer \/tmp\/\.engine-stamp -exec chmod -R a\+rX/);
+});
