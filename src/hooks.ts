@@ -25,7 +25,8 @@
 //
 // A hook has no more reach than the agent: it runs as a child of the step,
 // inside the step's own sandbox, in the agent's directory, with an
-// environment stripped to the basics — no secrets, no model key.
+// environment stripped to the basics — no model key, and no secret but the
+// ones its hook.md names in `secrets:` from the step's own.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -59,6 +60,10 @@ export interface HookDef {
   tool?: string;
   timeoutSec: number;
   description?: string;
+  /** `secrets:` — the names, among the step's own secrets, this hook is
+   *  handed in its environment (a step.start check of a webhook's signature
+   *  needs the provider's key). Unset: none, as before. */
+  secrets?: string[];
   /** run.mjs as it was when the step started. The hook runs from this copy,
    *  so an agent that edits the file mid-step changes nothing that runs. */
   code: string;
@@ -93,6 +98,10 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (Buffer.byteLength(code) > HOOK_CODE_MAX) {
     return { error: `hooks/${name}/run.mjs is ${Math.round(Buffer.byteLength(code) / 1024)} KB — a hook is one small self-contained module, at most ${HOOK_CODE_MAX / 1024} KB` };
   }
+  const secrets = data.secrets;
+  if (secrets !== undefined && (!Array.isArray(secrets) || secrets.some((x) => typeof x !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(x)))) {
+    return { error: `hooks/${name}/hook.md: secrets: is a list of secret names, like [TWILIO_AUTH_TOKEN]` };
+  }
   const deflt = GATES.has(event) ? HOOK_TIMEOUT_DEFAULT.gate : HOOK_TIMEOUT_DEFAULT.watch;
   const timeout = data.timeout === undefined ? deflt : Number(data.timeout);
   if (!Number.isFinite(timeout) || timeout <= 0 || timeout > HOOK_TIMEOUT_MAX) {
@@ -106,6 +115,7 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     ...(typeof data.tool === "string" ? { tool: data.tool.trim() } : {}),
     timeoutSec: timeout,
     ...(typeof data.description === "string" ? { description: data.description } : {}),
+    ...(Array.isArray(secrets) && secrets.length ? { secrets: secrets as string[] } : {}),
     code,
   };
 }
@@ -210,6 +220,9 @@ function hookHome(hook: HookDef): string {
 export function hookEnv(from: Record<string, string | undefined>, hook: HookDef): Record<string, string> {
   const env: Record<string, string> = {};
   for (const k of PASSED_ENV) if (from[k]) env[k] = from[k]!;
+  // Only the names it asked for, and only those the step itself holds: a
+  // hook never reaches a secret its agent was not given.
+  for (const k of hook.secrets ?? []) if (from[k] !== undefined && !(k in env)) env[k] = from[k]!;
   env.HOME = hookHome(hook);
   env.FOLDRUN_HOOK = hook.name;
   env.FOLDRUN_HOOK_EVENT = hook.on;
