@@ -623,6 +623,9 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     // those at the link's target by the link's text, are kept from writes above.
     // Not when the folder is a bare repository itself: git takes it as one once the .git lookup fails (Codex).
     if (dir !== cwd && danglingGit(dir) && !looksBare(dir)) continue;
+    // A nested repository whose folder is gone (a worktree another session removed mid-session): nothing there to
+    // protect, and no reason to refuse every command because of it (measured 1 Dec 2026: .wt/web64-lesson, .wt/fol608-close).
+    if (dir !== cwd && !fs.existsSync(dir)) continue;
     // A repository asked before, none of whose files changed since: the same answer (FOL-214 follow-up —
     // asking git is ~20 programs a repository, seconds a launch in a folder of repositories).
     // Which repository git takes this folder for is asked of git every time, in one or two programs: a
@@ -655,7 +658,11 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     let isRepo = true;
     if (probe.status !== 0) {
       if (/not a git repository/i.test(probe.err) && dir === cwd && !hasGitAbove(cwd) && !looksBare(cwd)) isRepo = false;
-      else throw new Error(`git could not read the repository at ${dir}: ${probe.err || `exit ${probe.status}`}`);
+      else if (dir !== cwd && !fs.existsSync(dir)) {
+        // It vanished between the listing and the question.
+        pin = [];
+        continue;
+      } else throw new Error(`git could not read the repository at ${dir}: ${probe.err || `exit ${probe.status}`}`);
     }
     const bare = isRepo && probe.out.trim() === "true";
     const gitDirs: string[] = [];

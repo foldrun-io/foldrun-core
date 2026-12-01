@@ -203,7 +203,7 @@ const SIBS: PeerInfo[] = [
 test("peers: the group is a platform group, the names are fixed, and `by` tells a colleague from a person", () => {
   assert.ok(PLATFORM_GROUPS.has("peers"));
   assert.ok(PLATFORM_GROUPS.has("text"), "tools: [text] (text-tool.ts) is a platform group too");
-  assert.deepEqual(PEER_TOOLS, ["mcp__foldrun_peers__peers_list", "mcp__foldrun_peers__peers_message"]);
+  assert.deepEqual(PEER_TOOLS, ["mcp__foldrun_peers__peers_list", "mcp__foldrun_peers__peers_message", "mcp__foldrun_peers__session_send"]);
   assert.equal(peerOf(`${PEER_BY_PREFIX}writer`), "writer");
   assert.equal(peerOf("dev@example.com"), null);
   assert.equal(peerOf(null), null);
@@ -330,4 +330,25 @@ test("the http channel speaks the proxy's /peers doors", async () => {
   assert.equal(calls[1].url, `http://proxy:8090/peers/${"a".repeat(24)}/message`);
   assert.equal(calls[1].method, "POST");
   assert.deepEqual(JSON.parse(calls[1].body!), { to: "writer", text: "hello" });
+});
+
+test("session_send: a cloud job leaves a message for the session that started it, and says so when it has no line", async () => {
+  const events: Array<{ operator?: { kind?: string } }> = [];
+  const emit = ((type: string, text: string, extra?: { operator?: { kind?: string } }) => void events.push({ ...(extra ?? {}) })) as never;
+  const sent: string[] = [];
+  const channel = { ask: async () => ({ id: "q" }), poll: async () => null, inbox: async () => [], report: async (t: string) => (sent.push(t), { to: "code-abc" }) };
+  const tools = buildPeerTools({ channel, self: "coder", siblings: [], emit });
+  const ok = (await tools.sessionSend({ text: "  found the bug in a.ts  " })) as { content: Array<{ text: string }>; isError?: boolean };
+  assert.equal(ok.isError, undefined);
+  assert.match(ok.content[0]!.text, /Delivered to session code-abc/);
+  assert.deepEqual(sent, ["found the bug in a.ts"]);
+  assert.equal(events.some((e) => e.operator?.kind === "told"), true);
+  const empty = (await tools.sessionSend({ text: "   " })) as { isError?: boolean };
+  assert.equal(empty.isError, true);
+  const none = buildPeerTools({ channel: null, self: "coder", siblings: [], emit });
+  assert.equal(((await none.sessionSend({ text: "x" })) as { isError?: boolean }).isError, true);
+  const refused = buildPeerTools({ channel: { ...channel, report: async () => { throw new Error("only a cloud job started by a koder session can message it"); } }, self: "coder", siblings: [], emit });
+  const r = (await refused.sessionSend({ text: "x" })) as { isError?: boolean; content: Array<{ text: string }> };
+  assert.equal(r.isError, true);
+  assert.match(r.content[0]!.text, /only a cloud job/);
 });

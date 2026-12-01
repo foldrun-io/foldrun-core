@@ -56,6 +56,13 @@ import { records } from "./records.ts";
 import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import { lockFileExclusive } from "./secrets.ts";
 
+/** The session a cloud job was started by, read from the job's own conversation id (`<session>.job<n>-<request>`, which
+ *  koder gives each job); null for any other id. The only target a cloud job may message (session_send). */
+export function cloudJobParent(context: string): string | null {
+  const m = /^([\x21-\x7e]{1,150})\.job\d{1,4}-[A-Za-z0-9]{1,12}$/.exec(context);
+  return m ? m[1]! : null;
+}
+
 /** A context id as a caller writes it: A2A's id rule — printable ASCII, no spaces. */
 export const CONTEXT_ID = /^[\x21-\x7e]{1,200}$/;
 

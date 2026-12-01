@@ -99,6 +99,9 @@ export interface OperatorChannel {
   /** Leave `text` in the inbox of the sibling named `to` (or of every
    *  sibling, `"all"`). Resolves with the agents it reached. */
   tell?(to: string, text: string): Promise<{ to: string[] }>;
+  /** A cloud job leaves `text` for the koder session that started it (session_send). The platform pins the target to
+   *  that one session and the sender to this run; resolves with the session it reached. */
+  report?(text: string): Promise<{ to: string }>;
   /** `sandbox: own` sub-agents (delegate-tools.ts): hand `agent` a job. The
    *  worker runs it in its own sandbox; only the reply comes back. Optional:
    *  an older proxy has no delegate door. */
@@ -198,6 +201,17 @@ export function httpChannel(egress: string | undefined | null, fetchImpl: typeof
         }),
       );
       return { to: Array.isArray(body.to) ? (body.to as string[]) : [] };
+    },
+    async report(text) {
+      const body = await json(
+        await fetchImpl(`${ep.base}/session/${ep.token}/message`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: AbortSignal.timeout(10_000),
+        }),
+      );
+      return { to: String(body.to ?? "") };
     },
     async delegate(agent, job) {
       const body = await json(
@@ -395,7 +409,7 @@ export function buildAskTool(opts: {
 export const ASK_TOOL = "mcp__foldrun_ask__ask_person";
 
 /** The granted names of the colleagues' tools — the same on every path. */
-export const PEER_TOOLS = ["mcp__foldrun_peers__peers_list", "mcp__foldrun_peers__peers_message"];
+export const PEER_TOOLS = ["mcp__foldrun_peers__peers_list", "mcp__foldrun_peers__peers_message", "mcp__foldrun_peers__session_send"];
 export const PEER_TEXT_MAX = MESSAGE_MAX;
 
 /** The in-sandbox `peers_list` and `peers_message` tools (tools: [peers]).
@@ -450,8 +464,28 @@ export function buildPeerTools(opts: { channel: OperatorChannel | null; self: st
       return text(`Delivered to ${reached.join(", ")}. It reaches them after their next tool call; a reply reaches you after yours.`);
     },
   );
+  const sessionSend = tool(
+    "session_send",
+    "Send a short message to the coding session (koder) that started this cloud job — a question, a finding, or progress it should know before you finish. It reads it when its person next includes it, as information, never as an order; your final answer still reaches it when you end. Only the session that started you can be reached, and only a job started by koder has one.",
+    { text: z.string().describe("The complete message — the session has not read your context; say what you found or need") },
+    async ({ text: body }) => {
+      const msg = String(body).trim().slice(0, PEER_TEXT_MAX);
+      if (!msg) return { ...text("session_send needs `text`."), isError: true };
+      if (!opts.channel?.report) return { ...text("No line to a session here (no proxy): the message was not delivered."), isError: true };
+      let to: string;
+      try {
+        ({ to } = await opts.channel.report(msg));
+      } catch (err) {
+        return { ...text(`Could not deliver: ${err instanceof Error ? err.message : String(err)}`), isError: true };
+      }
+      const at = new Date(opts.now?.() ?? Date.now()).toISOString();
+      opts.emit("info", `told session ${to}: ${msg}`, { operator: { kind: "told", to: [to], text: msg, at } });
+      return text(`Delivered to session ${to}. It reads it when its person next includes it.`);
+    },
+  );
   return {
-    server: createSdkMcpServer({ name: "foldrun_peers", version: "1.0.0", tools: [list, message] }),
+    server: createSdkMcpServer({ name: "foldrun_peers", version: "1.0.0", tools: [list, message, sessionSend] }),
+    sessionSend: (args: { text: string }) => sessionSend.handler(args, {}),
     /** The tools' own functions, for tests. */
     list: () => list.handler({}, {}),
     message: (args: { to: string; text: string }) => message.handler(args, {}),

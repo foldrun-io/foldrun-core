@@ -66,7 +66,7 @@ export const TOOL_TITLES: readonly ToolRow[] = [
   { id: "a2a_status", grant: "remotes", names: ["a2a_status"], title: "Task status", hue: "other", place: "cloud" },
   { id: "a2a_reply", grant: "remotes", names: ["a2a_reply"], title: "Reply", hue: "other", place: "cloud" },
   { id: "a2a_cancel", grant: "remotes", names: ["a2a_cancel"], title: "Cancel task", hue: "other", place: "cloud" },
-  { id: "session_send", grant: "", names: ["session_send"], title: "Message a session", hue: "other", place: false },
+  { id: "session_send", grant: "", names: ["session_send", "mcp__foldrun_peers__session_send"], title: "Message a session", hue: "other", place: false },
 ];
 
 export interface ToolTitle {
