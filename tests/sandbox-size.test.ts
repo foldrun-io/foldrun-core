@@ -98,10 +98,15 @@ test("macOS: the deny list of a folder of 75 repositories compiles once compacte
       }
     };
     // The control: the list as gitProtected gives it is too big for macOS.
+    // A macOS that no longer has the limit (Darwin 25.6 compiles it) has nothing to
+    // control for: the compacted list below is still held to compile and to keep its walls.
     const before = await run(list);
-    assert.notEqual(before.status, 0);
-    assert.match(`${before.error?.message ?? ""} ${before.stderr ?? ""}`, /exceeds maximum \(65535\)|serialize\.c|E2BIG/, `the control compiled: ${list.length} paths`);
-    console.log(`control: ${list.length} paths → ${before.error?.message ?? before.stderr.trim()}; compacted: ${kept.length}`);
+    if (before.status === 0) {
+      console.log(`control: ${list.length} paths compiled as given on this macOS (no profile limit); compacted: ${kept.length}`);
+    } else {
+      assert.match(`${before.error?.message ?? ""} ${before.stderr ?? ""}`, /exceeds maximum \(65535\)|serialize\.c|E2BIG/, `the control failed for another reason: ${list.length} paths`);
+      console.log(`control: ${list.length} paths → ${before.error?.message ?? before.stderr.trim()}; compacted: ${kept.length}`);
+    }
     // Compacted, it compiles, and the walls hold: a protected file is not written.
     const after = await run(kept);
     assert.equal(after.status, 0, after.stderr);
