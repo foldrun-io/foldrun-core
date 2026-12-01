@@ -39,7 +39,7 @@ const COMMAND_MEMORY_SHARE = 0.75;
 /** Below this a sandbox is too small to split: Claude Code's own floor for its cgroup is 1 GiB as well. */
 const MIN_SPLIT_BYTES = 1024 ** 3;
 
-type Read = (file: string) => string | null;
+export type Read = (file: string) => string | null;
 const readOr: Read = (file) => {
   try {
     return readFileSync(file, "utf8");
@@ -51,7 +51,7 @@ const readOr: Read = (file) => {
 /** This process's own cgroup and every one above it, nearest first: in a container (its own cgroup namespace) only
  *  "", the root; on a host, a systemd scope may be limited where the root is not (Codex). v2 is one line `0::<path>`;
  *  v1 names each controller's path, `<n>:memory:<path>`. */
-function cgroupDirs(read: Read, controller: string | null): string[] {
+export function cgroupDirs(read: Read, controller: string | null): string[] {
   const own = read("/proc/self/cgroup") ?? "";
   const line = own.split("\n").find((l) => (controller === null ? l.startsWith("0::") : l.split(":")[1]?.split(",").includes(controller)));
   const rel = line ? line.slice(line.indexOf(":", line.indexOf(":") + 1) + 1).trim() : "/";

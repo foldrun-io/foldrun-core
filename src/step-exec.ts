@@ -27,6 +27,7 @@ import { checkPaths, checkBashInput, isFilesystemTool, linkWorkspace, workspaceL
 import { DELEGATE_TOOLS, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
 import { hostSafeEnv } from "./host-env.ts";
 import { sandboxShape, sdkLimitEnv, stepCommandLimits } from "./command-limits.ts";
+import { startStepWatchdogThread } from "./step-watchdog.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { CallCounter, callKeysFor, REFUSALS_BEFORE_STOP, type Limits } from "./limits.ts";
 import { classifyCall, podAt, readPodEvents, type BrowserPodOutcome, type CallKind, type ClassifyContext } from "./browser-pod.ts";
@@ -190,6 +191,9 @@ export interface ExecOptions {
    *  container): the SDK's bash sandbox is then redundant and would block
    *  declared network use. Default (undefined/true) keeps it on. */
   sandboxBash?: boolean;
+  /** The caller is a run container with its own PID namespace and memory limit (run-container.ts): the step's
+   *  memory watchdog may stop its largest command (step-watchdog.ts). Only that entrypoint says so. */
+  memoryWatchdog?: boolean;
   /** Has a person asked for the run to stop? Polled every couple of
    *  seconds while the model loop runs; true interrupts it. The in-process
    *  runner answers from the run record (stopRun writes there from another
@@ -436,6 +440,17 @@ export async function executeStep(
   fs.mkdirSync(opts.agentDir, { recursive: true });
   const link = linkWorkspace(opts.agentDir, opts.workspaceRoot);
   if (link.note) opts.emit("info", `workspace/: ${link.note}`);
+  // In a run container with a memory limit, the largest command is stopped before the sandbox fills and the
+  // kernel takes the model process with it (step-watchdog.ts) — for the whole step, its verify: included (Codex).
+  // Not on a person's machine or an in-process runner.
+  const stopWatchdog =
+    opts.memoryWatchdog === true && process.platform === "linux" && sandboxShape().memoryBytes !== null
+      ? startStepWatchdogThread({
+          mcpServers: opts.mcpServers as Record<string, unknown>,
+          onStop: (n) =>
+            opts.emit("info", `stopped ${n.command}: the sandbox held ${Math.round(n.usedBytes / 2 ** 20)} MiB of its ${Math.round(n.limitBytes / 2 ** 20)} MiB, and the largest command goes before the step does`),
+        })
+      : () => {};
   try {
     // And a Node program started through it is still its own main module
     // (confine.ts#workspaceLinkEnv) — for the model's Bash, which inherits
@@ -443,6 +458,7 @@ export async function executeStep(
     // spawn.
     return await executeStepInner({ ...opts, env: workspaceLinkEnv(opts.env, opts.agentDir) }, runQuery);
   } finally {
+    stopWatchdog();
     link.release();
   }
 }
@@ -530,6 +546,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const resultHooks = hooks.filter((h) => h.on === "tool.result");
 
   const commandLimits = stepCommandLimits({ timeoutSec: opts.timeoutSec });
+  const shape = sandboxShape();
   const q = runQuery({
     prompt,
     options: {
@@ -592,7 +609,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       // ones may run; the guard in the hook below refuses the rest as well.
       // And each command's limits (command-limits.ts): time from the step's timeout:, memory and sub-agents at
       // once from the sandbox it runs in. foldrun's loop takes the same limits as an option, never from env.
-      env: sdkEnv(opts.env, { ...(subagents ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1" } : {}), ...sdkLimitEnv(commandLimits, sandboxShape()) }),
+      env: sdkEnv(opts.env, { ...(subagents ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1" } : {}), ...sdkLimitEnv(commandLimits, shape) }),
       commandLimits,
       mcpServers: opts.mcpServers,
       // Only the servers foldrun passes. See sdkEnv for the claude.ai half.
