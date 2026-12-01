@@ -1192,6 +1192,9 @@ try {
     // The container is the boundary; the SDK's own bash sandbox here would
     // only block declared network use (SSH, curl) for no added safety.
     sandboxBash: false,
+    // Its own PID namespace and memory limit: the step may stop its largest command before the sandbox fills
+    // (step-watchdog.ts). Said here, by the container's entrypoint, never inferred from another option (Codex).
+    memoryWatchdog: true,
     emit,
   });
   for (const line of api.drainLog()) emit("info", "api: " + line);
