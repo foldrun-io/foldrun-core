@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.6.1] — 2026-12-01
+
+### deps
+
+- cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m, critical) (#241) ([fe2b986](https://github.com/foldrun-io/foldrun-core/commit/fe2b986))
+
 ## [35.6.0] — 2026-12-01
 
 ### Widened in the public API
