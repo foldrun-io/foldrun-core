@@ -34,6 +34,8 @@ export interface TraceSpan {
   /** Tool spans: the call id, and whether its input and output were recorded. */
   call?: string;
   captured?: boolean;
+  /** Tool spans: what a screen needs to title the call (the opening event's display), beside the raw label. */
+  display?: { id: string; variant: string; params: Record<string, string> };
   /** Error spans and failed tools: the words. */
   text?: string;
   subagent?: string;
@@ -135,6 +137,7 @@ function stepSpan(s: StepRecord, i: number, now: number): TraceSpan {
       status: t.err ? "error" : t.end === null && status === "running" ? "running" : "ok",
       ...(t.e.call ? { call: t.e.call } : {}),
       ...(t.captured ? { captured: true } : {}),
+      ...(t.e.display ? { display: t.e.display } : {}),
       ...(t.e.subagent ? { subagent: t.e.subagent } : {}),
       step: i,
       children: [],

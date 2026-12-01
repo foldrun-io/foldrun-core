@@ -6,7 +6,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { TOOL_TITLES, toolTitle, toolPlace, toolTag, toolRowsForGrant, nameInWords } from "../src/tool-titles.ts";
+import { TOOL_TITLES, toolTitle, toolPlace, toolTag, toolRowsForGrant, grantTitles, nameInWords, validDisplay } from "../src/tool-titles.ts";
+
+/** The pre-contract fields of a title (id, title, hue). */
+const base = ({ id, title, hue }: { id: string; title: string; hue: string }) => ({ id, title, hue });
 
 const KODER = ["Bash", "bash", "bash_outside", "Read", "Write", "Edit", "Glob", "Grep", "Symbols", "cloud_jobs", "web", "web_search", "web_fetch", "session_send", "agent", "ask_person", "todo_write", "todo_read", "foldrun_extract", "foldrun_debate", "foldrun_review", "web_browse", "docs_read"];
 const PLATFORM = ["MultiEdit", "NotebookEdit", "LS", "install", "extract_text", "docs", "video", "foldrun_generate", "debate", "review", "ask", "peers_list", "peers_message", "recall_runs", "read_run", "recall_desk_runs", "read_desk_run", "search_files", "TodoWrite", "Agent", "Task", "delegate", "WebSearch", "WebFetch", "a2a_send", "a2a_status", "a2a_reply", "a2a_cancel"];
@@ -22,7 +25,7 @@ test("every name has a plain title, never a code name", () => {
 });
 
 test("an unknown name is its name in words", () => {
-  assert.deepEqual(toolTitle("mcp__github__create_issue"), { id: "other", title: "Create issue", hue: "other" });
+  assert.deepEqual(base(toolTitle("mcp__github__create_issue")), { id: "other", title: "Create issue", hue: "other" });
   assert.equal(toolTitle("my_own_tool").title, "My own tool");
   assert.equal(toolTitle("").title, "Tool");
   assert.equal(toolTitle(undefined).title, "Tool");
@@ -51,7 +54,7 @@ test("web and extract take their action from the input", () => {
 });
 
 test("consult_<name> and call_<api> name their target", () => {
-  assert.deepEqual(toolTitle("consult_reviewer"), { id: "consult", title: "Consult reviewer", hue: "other" });
+  assert.deepEqual(base(toolTitle("consult_reviewer")), { id: "consult", title: "Consult reviewer", hue: "other" });
   assert.equal(toolTitle("call_stripe").title, "Call stripe");
 });
 
@@ -61,7 +64,7 @@ test("names the runner builds resolve to their rows", async () => {
   const { delegateToolNames } = await import("../src/delegate-tools.ts");
   const consult = buildConsultTools([{ name: "reviewer", systemPrompt: "", model: "m", effort: null }], {}, () => {});
   assert.deepEqual(consult.toolNames, ["mcp__foldrun_agents__consult_reviewer"]);
-  assert.deepEqual(toolTitle(consult.toolNames[0]), { id: "consult", title: "Consult reviewer", hue: "other" });
+  assert.deepEqual(base(toolTitle(consult.toolNames[0])), { id: "consult", title: "Consult reviewer", hue: "other" });
   const api = buildApiTools("t", [{
     name: "stripe", base: "https://api.stripe.com", description: "", headers: {}, query: {}, methods: ["GET"],
     resolvedOperations: [{ id: "list_invoices", method: "GET", path: "/v1/invoices", summary: "", params: [], hasBody: false, bodyDescription: "" }],
@@ -72,11 +75,11 @@ test("names the runner builds resolve to their rows", async () => {
   assert.equal(toolTitle("mcp__foldrun_apis__stripe_list_invoices").id, "api");
   const del = delegateToolNames([{ name: "reviewer", description: "" }]);
   assert.deepEqual(del, ["mcp__foldrun_delegate__delegate_reviewer"]);
-  assert.deepEqual(toolTitle(del[0]), { id: "delegate", title: "Delegate reviewer", hue: "other" });
+  assert.deepEqual(base(toolTitle(del[0])), { id: "delegate", title: "Delegate reviewer", hue: "other" });
 });
 
 test("a custom server's tool does not take a built-in title", () => {
-  assert.deepEqual(toolTitle("mcp__foldrun_custom__ask"), { id: "other", title: "Ask", hue: "other" });
+  assert.deepEqual(base(toolTitle("mcp__foldrun_custom__ask")), { id: "other", title: "Ask", hue: "other" });
   assert.equal(toolTitle("mcp__foldrun_ask__ask_person").title, "Ask you");
 });
 
@@ -85,7 +88,7 @@ test("cloud_jobs always shows the tag cloud; a2a_send names the remote; video is
   assert.equal(toolPlace("cloud_jobs", { wait: true }, {}), "outside sandbox");
   assert.equal(toolTitle("cloud_jobs").title, "Run");
   assert.equal(toolTag("Bash", {}, { sandboxed: true }), "sandbox");
-  assert.equal(toolTitle("a2a_send", { remote: "invoice-checker" }).title, "Message invoice-checker");
+  assert.equal(toolTitle("a2a_send", { remote: "invoice-checker" }, { remotes: ["invoice-checker"] }).title, "Message invoice-checker");
   assert.equal(toolTitle("a2a_send").title, "Message");
   assert.deepEqual(toolRowsForGrant("video").map((r) => r.id), ["generate"]);
   assert.deepEqual(toolRowsForGrant("read").map((r) => r.id), ["read", "find", "search"]);
@@ -126,15 +129,15 @@ test("toolTag: suppressed rows and cloud turns show no tag", () => {
 });
 
 test("gallery docs under foldrun_scripts takes the docs row", () => {
-  assert.deepEqual(toolTitle("mcp__foldrun_scripts__docs"), { id: "docs", title: "Read docs", hue: "read" });
+  assert.deepEqual(base(toolTitle("mcp__foldrun_scripts__docs")), { id: "docs", title: "Read docs", hue: "read" });
 });
 
 test("gallery video under foldrun_scripts takes the generate row", () => {
-  assert.deepEqual(toolTitle("mcp__foldrun_scripts__video"), { id: "generate", title: "Generate", hue: "other" });
+  assert.deepEqual(base(toolTitle("mcp__foldrun_scripts__video")), { id: "generate", title: "Generate", hue: "other" });
 });
 
 test("a project's own script stays a plain readable title", () => {
-  assert.deepEqual(toolTitle("mcp__foldrun_scripts__summarise"), { id: "other", title: "Summarise", hue: "other" });
+  assert.deepEqual(base(toolTitle("mcp__foldrun_scripts__summarise")), { id: "other", title: "Summarise", hue: "other" });
   assert.equal(toolTitle("mcp__foldrun_scripts__generate").id, "other");
 });
 
@@ -147,6 +150,8 @@ test("colours: read blue, change amber, run violet, web pink", () => {
 
 test("toolPlace: each place", () => {
   assert.equal(toolPlace("Bash", {}, { sandboxed: true }), "sandbox");
+  assert.equal(toolPlace("bash", {}, { sandboxed: true }), "sandbox", "lowercase bash is placed as Bash");
+  assert.equal(toolPlace("bash", {}, { sandboxed: false }), "outside sandbox");
   assert.equal(toolPlace("Edit", {}, { sandboxed: true }), "sandbox");
   assert.equal(toolPlace("Bash", {}, { sandboxed: false }), "outside sandbox");
   assert.equal(toolPlace("bash_outside", {}, { sandboxed: true }), "outside sandbox");
@@ -198,8 +203,161 @@ test("every tool name core gives a model has a row", async () => {
 });
 
 test("docs_read, the gateway's docs tool (FOL-303; foldrun's own docs too, FOL-628), is Read docs on foldrun's servers; foldrun_docs is gone with no alias", () => {
-  assert.deepEqual(toolTitle("docs_read", { library: "next.js" }), { id: "docs", title: "Read docs", hue: "read" });
-  assert.deepEqual(toolTitle("docs_read", { library: "foldrun" }), { id: "docs", title: "Read docs", hue: "read" });
+  assert.deepEqual(base(toolTitle("docs_read", { library: "next.js" })), { id: "docs", title: "Read docs", hue: "read" });
+  assert.deepEqual(base(toolTitle("docs_read", { library: "foldrun" })), { id: "docs", title: "Read docs", hue: "read" });
   assert.equal(toolTag("docs_read", {}, { server: true }), "cloud");
   assert.equal(toolTitle("foldrun_docs").id, "other", "the old name has no row");
+});
+
+test("the resolver contract: id, variant, params, hue; screens never compare English", () => {
+  const t = (n: string, i?: unknown, m?: { owner?: string; remotes?: string[] }) => { const r = toolTitle(n, i, m); return { id: r.id, variant: r.variant, params: r.params, title: r.title }; };
+  assert.deepEqual(t("web_search"), { id: "web", variant: "search", params: {}, title: "Search the web" });
+  assert.deepEqual(t("web_fetch"), { id: "web", variant: "fetch", params: {}, title: "Fetch" });
+  assert.deepEqual(t("web", { action: "browse" }), { id: "web", variant: "browse", params: {}, title: "Browse" });
+  assert.deepEqual(t("web", { query: "x" }), { id: "web", variant: "search", params: {}, title: "Search the web" });
+  // An old event with no input and no action.
+  assert.deepEqual(t("web"), { id: "web", variant: "any", params: {}, title: "Web" });
+  assert.deepEqual(t("web", {}), { id: "web", variant: "any", params: {}, title: "Web" });
+  assert.deepEqual(t("extract_text"), { id: "extract", variant: "text", params: {}, title: "Extract" });
+  assert.deepEqual(t("foldrun_extract", { url: "https://x.io/a.mp4" }), { id: "extract", variant: "transcribe", params: {}, title: "Transcribe" });
+  assert.deepEqual(t("a2a_send", { remote: "billing" }, { remotes: ["billing"] }), { id: "a2a_send", variant: "to", params: { name: "billing" }, title: "Message billing" });
+  assert.deepEqual(t("a2a_send"), { id: "a2a_send", variant: "any", params: {}, title: "Message" });
+  assert.deepEqual(t("consult_reviewer"), { id: "consult", variant: "name", params: { name: "reviewer" }, title: "Consult reviewer" });
+  assert.deepEqual(t("mcp__foldrun_delegate__delegate_writer"), { id: "delegate", variant: "name", params: { name: "writer" }, title: "Delegate writer" });
+  assert.deepEqual(t("call_stripe"), { id: "call", variant: "name", params: { name: "stripe" }, title: "Call stripe" });
+  assert.deepEqual(t("Bash"), { id: "run", variant: "default", params: {}, title: "Run" });
+  assert.deepEqual(t("my_own_tool"), { id: "other", variant: "default", params: {}, title: "My own tool" });
+});
+
+test("a typed API operation is titled by its declared owner; without it, as before", () => {
+  const op = "mcp__foldrun_apis__stripe_list_invoices";
+  const r = toolTitle(op, {}, { owner: "stripe" });
+  assert.deepEqual({ id: r.id, variant: r.variant, params: r.params, title: r.title }, { id: "api", variant: "owner", params: { name: "stripe" }, title: "Call stripe" });
+  const bare = toolTitle(op);
+  assert.equal(bare.id, "api");
+  assert.equal(bare.title, "Call stripe list invoices");
+  assert.equal(bare.variant, "name");
+  // The owner never changes another tool.
+  assert.equal(toolTitle("Bash", {}, { owner: "stripe" }).title, "Run");
+});
+
+test("LS is List; historical foldrun_code records are Run", () => {
+  assert.deepEqual(base(toolTitle("LS")), { id: "list", title: "List", hue: "read" });
+  assert.equal(toolTitle("Glob").title, "Find");
+  assert.equal(toolTag("LS", {}), "");
+  for (const n of ["foldrun_code", "mcp__foldrun_code__code_run", "mcp__foldrun_code__anything"]) assert.deepEqual(base(toolTitle(n)), { id: "run", title: "Run", hue: "run" }, n);
+  assert.equal(toolTitle("mcp__other__foldrun_code").id, "other");
+});
+
+test("grantTitles lists a grant's variants as ids, not English", () => {
+  const key = (g: string) => grantTitles(g).map((x) => `${x.id}:${x.variant}`);
+  assert.deepEqual(key("web"), ["web:search", "web:fetch", "web:browse"]);
+  assert.deepEqual(grantTitles("web").map((x) => x.title), ["Search the web", "Fetch", "Browse"]);
+  assert.deepEqual(key("text"), ["extract:text", "extract:transcribe"]);
+  assert.deepEqual(grantTitles("text").map((x) => x.title), ["Extract", "Transcribe"]);
+  assert.deepEqual(key("read"), ["read:default", "find:default", "search:default"]);
+  assert.deepEqual(grantTitles("nonsense"), []);
+});
+
+test("a recorded tool call carries only the resolver's id, variant and short names, never the input", async () => {
+  const { toolDisplay } = await import("../src/step-exec.ts");
+  assert.deepEqual(toolDisplay("web_fetch", { url: "https://x.io/?token=SECRET" }), { id: "web", variant: "fetch", params: {} });
+  assert.deepEqual(toolDisplay("foldrun_extract", { url: "https://x.io/a.mp3?sig=SECRET" }), { id: "extract", variant: "transcribe", params: {} });
+  const d = toolDisplay("a2a_send", { remote: "r".repeat(500), message: "SECRET" }, { remoteNames: ["billing"] });
+  assert.deepEqual(d, { id: "a2a_send", variant: "any", params: {} });
+  assert.ok(!JSON.stringify(d).includes("SECRET"));
+  assert.deepEqual(toolDisplay("a2a_send", { remote: "billing" }, { remoteNames: ["billing"] }), { id: "a2a_send", variant: "to", params: { name: "billing" } });
+});
+
+test("a2a_send with a remote the step did not declare has no name", () => {
+  const r = toolTitle("a2a_send", { remote: "evil" }, { remotes: ["billing"] });
+  assert.deepEqual({ v: r.variant, p: r.params, t: r.title }, { v: "any", p: {}, t: "Message" });
+  assert.equal(toolTitle("a2a_send", { remote: "billing" }).title, "Message");
+});
+
+test("the declared API owner reaches the display, with no limits needed", async () => {
+  const { toolDisplay } = await import("../src/step-exec.ts");
+  const op = "mcp__foldrun_apis__stripe_list_invoices";
+  assert.deepEqual(toolDisplay(op, { query: "x" }, { apiOwners: { [op]: "stripe" } }), { id: "api", variant: "owner", params: { name: "stripe" } });
+  assert.equal(toolDisplay(op, {})!.variant, "any");
+});
+
+test("the container's display is validated at ingestion", async () => {
+  const { parseDriverLine } = await import("../src/run-container.ts");
+  const ev = (display: unknown) => { const r = parseDriverLine(JSON.stringify({ e: "event", type: "tool", text: "x", display }), { consults: ["reviewer"] }) as { display?: unknown } | null; return r?.display; };
+  assert.deepEqual(ev({ id: "consult", variant: "name", params: { name: "reviewer" } }), { id: "consult", variant: "name", params: { name: "reviewer" } });
+  assert.deepEqual(ev({ id: "web", variant: "fetch", params: {} }), { id: "web", variant: "fetch", params: {} });
+  assert.equal(ev({ id: "web", variant: "fetch", params: { query: "secret" } }), undefined);
+  assert.equal(ev({ id: "consult", variant: "name", params: { token: "abc" } }), undefined);
+  assert.equal(ev({ id: "consult", variant: "name", params: { name: "has space and ?token=1" } }), undefined);
+  assert.equal(ev({ id: "consult", variant: "name", params: { name: "a".repeat(81) } }), undefined);
+  assert.equal(ev({ id: "nope", variant: "default", params: {} }), undefined);
+  assert.equal(ev({ id: "web", variant: "weird", params: {} }), undefined);
+});
+
+test("the trace tree carries the opening event's display onto the tool span", async () => {
+  const { buildTraceTree } = await import("../src/trace-tree.ts");
+  const display = { id: "web", variant: "fetch", params: {} };
+  const run = { id: "r", flow: "f", status: "completed", startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T00:00:05Z", steps: [{ agent: "a", status: "completed", startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T00:00:05Z", events: [{ t: "2026-01-01T00:00:01Z", type: "tool", text: "web_fetch", call: "c1", display }, { t: "2026-01-01T00:00:02Z", type: "tool", text: "web_fetch done", call: "c1", ms: 10 }] }] };
+  const find = (s: { kind: string; children: unknown[]; display?: unknown }): unknown => (s.kind === "tool" ? s.display : (s.children as typeof s[]).map(find).find((x) => x !== undefined));
+  assert.deepEqual(find(buildTraceTree(run as never) as never), display);
+});
+
+test("a consult, delegate or call name rides only when the step declared that wire name, as declared", async () => {
+  const { toolDisplay } = await import("../src/step-exec.ts");
+  const decl = { consultNames: ["invoice-checker"], delegateNames: ["data-miner"], apiOwners: { mcp__foldrun_apis__call_stripe: "stripe" } };
+  assert.deepEqual(toolDisplay("mcp__foldrun_agents__consult_invoice_checker", {}, decl), { id: "consult", variant: "name", params: { name: "invoice-checker" } });
+  assert.deepEqual(toolDisplay("mcp__foldrun_delegate__delegate_data_miner", {}, decl), { id: "delegate", variant: "name", params: { name: "data-miner" } });
+  assert.deepEqual(toolDisplay("mcp__foldrun_apis__call_stripe", {}, decl), { id: "call", variant: "name", params: { name: "stripe" } });
+  // Undeclared (the model made it up): variant any, no params.
+  assert.deepEqual(toolDisplay("mcp__foldrun_agents__consult_evil", {}, decl), { id: "consult", variant: "any", params: {} });
+  assert.deepEqual(toolDisplay("mcp__foldrun_agents__consult_evil", {}), { id: "consult", variant: "any", params: {} });
+  assert.deepEqual(toolDisplay("mcp__foldrun_delegate__delegate_evil", {}, decl), { id: "delegate", variant: "any", params: {} });
+  assert.deepEqual(toolDisplay("mcp__foldrun_apis__call_other", {}, decl), { id: "call", variant: "any", params: {} });
+  assert.equal(toolDisplay("not_a_tool", {}, decl), null);
+});
+
+test("a multi-word declared name is the same in process and in the container's check", async () => {
+  const { toolDisplay } = await import("../src/step-exec.ts");
+  const { parseDriverLine } = await import("../src/run-container.ts");
+  const d = toolDisplay("mcp__foldrun_agents__consult_invoice_checker", {}, { consultNames: ["invoice_checker"] });
+  assert.deepEqual(d, { id: "consult", variant: "name", params: { name: "invoice_checker" } });
+  assert.equal(toolTitle("mcp__foldrun_agents__consult_invoice_checker").title, "Consult invoice checker");
+  const got = (parseDriverLine(JSON.stringify({ e: "event", type: "tool", text: "x", display: d }), { consults: ["invoice_checker"] }) as { display?: unknown }).display;
+  assert.deepEqual(got, d);
+  assert.equal(validDisplay({ id: "consult", variant: "name", params: { name: "invoice checker" } }), null);
+});
+
+test("the container keeps the event and drops a display it cannot trust", async () => {
+  const { parseDriverLine } = await import("../src/run-container.ts");
+  const line = (display: unknown, declared?: { remotes?: string[] }) => parseDriverLine(JSON.stringify({ e: "event", type: "tool", text: "x", call: "c", display }), declared) as { text: string; display?: unknown } | null;
+  for (const id of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+    const r = line({ id, variant: "default", params: {} });
+    assert.equal(r?.text, "x", `${id}: the event is kept`);
+    assert.equal(r?.display, undefined, `${id}: no display`);
+  }
+  assert.equal(line({ id: "web", variant: "constructor", params: {} })?.display, undefined);
+  assert.equal(line({ id: "consult", variant: "name" })?.display, undefined, "named variant without a name");
+  assert.equal(line({ id: "consult", variant: "name", params: {} })?.display, undefined);
+  assert.equal(line({ id: "a2a_send", variant: "to", params: { name: "billing" } })?.display, undefined, "no declared remotes");
+  assert.equal(line({ id: "a2a_send", variant: "to", params: { name: "evil" } }, { remotes: ["billing"] })?.display, undefined, "undeclared remote");
+  assert.deepEqual(line({ id: "a2a_send", variant: "to", params: { name: "billing" } }, { remotes: ["billing"] })?.display, { id: "a2a_send", variant: "to", params: { name: "billing" } });
+  assert.equal(line({ id: "other", variant: "default", params: {} })?.display, undefined, "outside TOOL_TITLES");
+  assert.equal(line({ id: "read", variant: "default", params: {} })?.display !== undefined, true);
+});
+
+test("container ingestion: every named variant names something the step declared — consult, delegate, call, api and a2a_send alike", async () => {
+  const { parseDriverLine } = await import("../src/run-container.ts");
+  const line = (display: unknown) => JSON.stringify({ e: "event", type: "tool", text: "x", display });
+  const declared = { remotes: ["billing"], consults: ["reviewer"], delegates: ["helper"], owners: ["stripe"] };
+  const cases: [string, string, string][] = [["a2a_send", "to", "billing"], ["consult", "name", "reviewer"], ["delegate", "name", "helper"], ["call", "name", "stripe"], ["api", "owner", "stripe"]];
+  for (const [id, variant, name] of cases) {
+    const ok = parseDriverLine(line({ id, variant, params: { name } }), declared) as { display?: unknown };
+    assert.deepEqual(ok.display, { id, variant, params: { name } }, `${id}: a declared name is kept`);
+    const bad = parseDriverLine(line({ id, variant, params: { name: "intruder" } }), declared) as { e: string; display?: unknown };
+    assert.equal(bad.e, "event", `${id}: the event is kept`);
+    assert.equal(bad.display, undefined, `${id}: an undeclared name drops the display`);
+    const none = parseDriverLine(line({ id, variant, params: { name } })) as { display?: unknown };
+    assert.equal(none.display, undefined, `${id}: nothing declared, no name`);
+  }
 });

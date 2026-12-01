@@ -4022,6 +4022,7 @@ async function runStepBody(
           maxTurns: step.maxTurns,
           capture,
           ...limitOpts,
+          apiOwners: apiTools.owners,
           ...hookOpts,
           translator: keyName === MODEL_KEY_NAME ? primaryTranslator : secondTranslator,
           // Outward steps keep a browser of their own: an executor that
@@ -4673,6 +4674,10 @@ async function runStepBody(
         maxTurns: step.maxTurns,
         capture,
         ...limitOpts,
+        apiOwners: apiTools.owners,
+        remoteNames: stepRemotes.map((r) => r.name),
+        consultNames: consults.map((c) => c.name),
+        delegateNames: delegates.map((d) => d.name),
         ...hookOpts,
         stopRequested,
         // What the scripts saw, the verify sees: a flow can then check that

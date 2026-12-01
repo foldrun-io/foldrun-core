@@ -33,11 +33,12 @@ export interface ToolRow {
 
 export const TOOL_TITLES: readonly ToolRow[] = [
   { id: "read", grant: "read", names: ["Read"], title: "Read", hue: "read", place: false },
-  { id: "find", grant: "read", names: ["Glob", "LS"], title: "Find", hue: "read", place: false },
+  { id: "find", grant: "read", names: ["Glob"], title: "Find", hue: "read", place: false },
+  { id: "list", grant: "", names: ["LS"], title: "List", hue: "read", place: false },
   { id: "search", grant: "read", names: ["Grep"], title: "Search", hue: "read", place: false },
   { id: "write", grant: "write", names: ["Write"], title: "Write", hue: "change", place: false },
   { id: "edit", grant: "write", names: ["Edit", "MultiEdit", "NotebookEdit"], title: "Edit", hue: "change", place: false },
-  { id: "run", grant: "code", names: ["Bash", "bash", "bash_outside"], title: "Run", hue: "run", place: true },
+  { id: "run", grant: "code", names: ["Bash", "bash", "bash_outside", "foldrun_code"], title: "Run", hue: "run", place: true },
   { id: "cloud_jobs", grant: "", names: ["cloud_jobs"], title: "Run", hue: "run", place: "cloud" },
   { id: "install", grant: "install", names: ["install", "mcp__foldrun_install__install"], title: "Install", hue: "run", place: true },
   { id: "symbols", grant: "symbols", names: ["Symbols", "symbols", "mcp__foldrun_symbols__symbols"], title: "Find symbol", hue: "read", place: false },
@@ -72,6 +73,109 @@ export interface ToolTitle {
   id: string;
   title: string;
   hue: ToolHue;
+  /**
+   * The form of the title used (web: search | fetch | browse | any; extract: text | transcribe; a2a_send: to | any;
+   * delegate, consult, call, api: name | owner | any; otherwise "default"). A screen picks its translated message
+   * from id + variant + params, never from the English title. Always set by toolTitle; optional in the type only
+   * so the interface widens (the CLI 41.x reads titles built without them).
+   */
+  variant?: string;
+  /** The short values the title needs, e.g. { name: "reviewer" }; empty when it needs none. */
+  params?: Record<string, string>;
+}
+
+/** What the caller knows beyond the call itself. */
+export interface ToolMeta {
+  /** The declared owner of a typed API operation (the `apis:` entry it belongs to): titled "Call <owner>". */
+  owner?: string;
+  /** The names of the agent's declared `remotes:`. a2a_send is titled with a remote only when it is one of these. */
+  remotes?: readonly string[];
+}
+
+/** What toolTitle returns: a ToolTitle whose variant and params are always set. */
+export interface ResolvedTitle extends ToolTitle {
+  variant: string;
+  params: Record<string, string>;
+}
+
+/** The variants a row's title takes, in display order (rows not listed have one: "default"). */
+const VARIANTS: Record<string, string[]> = { web: ["search", "fetch", "browse"], extract: ["text", "transcribe"] };
+
+export interface GrantTitle {
+  id: string;
+  variant: string;
+  title: string;
+  hue: ToolHue;
+}
+
+/** What a grant shows, for display: web → Search the web · Fetch · Browse; text → Extract · Transcribe. Ids and variants, with the English title as a fallback only. */
+export function grantTitles(grant: string): GrantTitle[] {
+  const out: GrantTitle[] = [];
+  for (const r of toolRowsForGrant(grant)) {
+    for (const variant of VARIANTS[r.id] ?? ["default"]) {
+      const title = r.id === "web" ? ({ search: "Search the web", fetch: "Fetch", browse: "Browse" } as Record<string, string>)[variant]! : r.id === "extract" && variant === "transcribe" ? "Transcribe" : r.title;
+      out.push({ id: r.id, variant, title, hue: r.hue });
+    }
+  }
+  return out;
+}
+
+/** The recorded form of a tool call's title: ids and one short declared name, never an input. */
+export interface DisplayRecord {
+  id: string;
+  variant: string;
+  params: Record<string, string>;
+}
+
+/** The variants each row's display takes; a row not listed has only "default". */
+const DISPLAY_VARIANTS: Record<string, readonly string[]> = Object.assign(Object.create(null) as Record<string, readonly string[]>, {
+  web: ["search", "fetch", "browse", "any"],
+  extract: ["text", "transcribe"],
+  a2a_send: ["to", "any"],
+  delegate: ["name", "any"],
+  consult: ["name", "any"],
+  call: ["name", "any"],
+  api: ["owner", "any"],
+});
+/** The variants that must carry `params.name`. */
+const NAMED_VARIANTS = new Set(["to", "name", "owner"]);
+const DISPLAY_IDS = new Set(TOOL_TITLES.map((r) => r.id));
+
+/** A declared identifier as written (an agent, API or remote name): short, no spaces or punctuation beyond . _ : @ -. */
+export function validDisplayName(v: unknown): v is string {
+  return typeof v === "string" && v.length > 0 && v.length <= 80 && /^[A-Za-z0-9._:@-]+$/.test(v);
+}
+
+/**
+ * The one check of a recorded display, used where it is made (toolDisplay) and where it is received (the run
+ * container's driver lines): a known id, one of its variants, params only `name` on a named variant, that name a valid
+ * identifier, and one the step declared for that id (remotes, consults, delegates, API owners). Returns a clean copy, or null.
+ */
+/** What a step declared, by which a recorded name is checked: each named variant names one of these or none. */
+export interface DisplayDeclared {
+  remotes?: readonly string[];
+  consults?: readonly string[];
+  delegates?: readonly string[];
+  /** API owners (the `apis:` names) — `call` and `api` name one of these. */
+  owners?: readonly string[];
+}
+
+export function validDisplay(v: unknown, ctx: DisplayDeclared = {}): DisplayRecord | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const d = v as Record<string, unknown>;
+  const { id, variant } = d;
+  if (typeof id !== "string" || typeof variant !== "string" || !DISPLAY_IDS.has(id)) return null;
+  const allowed = DISPLAY_VARIANTS[id] ?? ["default"];
+  if (!allowed.includes(variant)) return null;
+  const p = d.params === undefined ? {} : d.params;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+  const keys = Object.keys(p);
+  if (!NAMED_VARIANTS.has(variant)) return keys.length === 0 ? { id, variant, params: {} } : null;
+  const name = (p as Record<string, unknown>).name;
+  if (keys.length !== 1 || !validDisplayName(name)) return null;
+  const list = id === "a2a_send" ? ctx.remotes : id === "consult" ? ctx.consults : id === "delegate" ? ctx.delegates : id === "call" || id === "api" ? ctx.owners : undefined;
+  if (!(list ?? []).includes(name)) return null;
+  return { id, variant, params: { name } };
 }
 
 const BY_NAME = new Map<string, ToolRow>();
@@ -114,7 +218,7 @@ export function toolRowsForGrant(grant: string): ToolRow[] {
 const FOLDRUN_SERVERS = new Set([
   "foldrun_ask", "foldrun_text", "foldrun_symbols", "foldrun_second", "foldrun_install", "foldrun_scripts",
   "foldrun_search", "foldrun_history", "foldrun_desks", "foldrun_peers", "foldrun_delegate", "foldrun_agents",
-  "foldrun_apis", "foldrun_a2a",
+  "foldrun_apis", "foldrun_a2a", "foldrun_code",
 ]);
 
 function rowOf(name: string): { row: ToolRow; rest: string } | null {
@@ -124,6 +228,7 @@ function rowOf(name: string): { row: ToolRow; rest: string } | null {
   if (mcp) {
     if (!FOLDRUN_SERVERS.has(mcp.server)) return null;
     const { server, tool } = mcp;
+    if (server === "foldrun_code") return { row: ROW("run"), rest: "" }; // old records only
     const fam = (id: string, prefix: string) => (tool.startsWith(prefix) && tool.length > prefix.length ? { row: ROW(id), rest: tool.slice(prefix.length) } : null);
     if (server === "foldrun_agents") return fam("consult", "consult_");
     if (server === "foldrun_delegate") return fam("delegate", "delegate_");
@@ -152,30 +257,51 @@ function str(v: unknown): string {
 
 const MEDIA = /\.(mp3|wav|m4a|ogg|oga|flac|aac|opus|mp4|mov|mkv|webm|avi|m4v)(?:[?#].*)?$/i;
 
-/** The title of any tool name; `input` refines web (Search the web / Fetch / Browse) and extract (Transcribe). */
-export function toolTitle(name: unknown, input?: unknown): ToolTitle {
+/** The title of any tool name; `input` refines web (Search the web / Fetch / Browse) and extract (Transcribe); `meta.owner` names a typed API operation's owner. */
+export function toolTitle(name: unknown, input?: unknown, meta?: ToolMeta): ResolvedTitle {
   const n = String(name ?? "").trim();
   const found = rowOf(n);
-  if (!found) return { id: "other", title: nameInWords(n), hue: "other" };
+  if (!found) return { id: "other", title: nameInWords(n), hue: "other", variant: "default", params: {} };
   const { row, rest } = found;
   const q = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   let title = row.title;
+  let variant = "default";
+  let params: Record<string, string> = {};
   if (row.id === "web") {
     const tail = splitMcp(n)?.tool ?? n;
     const action = tail === "web" ? str(q.action).toLowerCase() : tail.toLowerCase().replace(/^web_?/, "");
-    if (action === "fetch") title = "Fetch";
-    else if (action === "browse") title = "Browse";
-    else if (action === "search") title = "Search the web";
-    else if (tail === "web") title = str(q.query) ? "Search the web" : str(q.url) ? "Browse" : "Search the web";
+    let v = action === "fetch" || action === "browse" || action === "search" ? action : "";
+    if (!v && tail === "web") v = str(q.query) ? "search" : str(q.url) ? "browse" : "any";
+    if (!v) v = "search";
+    variant = v;
+    title = v === "fetch" ? "Fetch" : v === "browse" ? "Browse" : v === "any" ? "Web" : "Search the web";
   } else if (row.id === "extract") {
     const src = str(q.url) || str(q.path) || str(q.file);
-    if (MEDIA.test(src) || /^(audio|video)\//i.test(str(q.mime) || str(q.type))) title = "Transcribe";
-  } else if (row.id === "a2a_send" && str(q.remote)) {
-    title = `Message ${str(q.remote)}`;
+    const transcribe = MEDIA.test(src) || /^(audio|video)\//i.test(str(q.mime) || str(q.type));
+    variant = transcribe ? "transcribe" : "text";
+    if (transcribe) title = "Transcribe";
+  } else if (row.id === "a2a_send") {
+    // Only a name the step declared (remotes:) is shown; what the model typed is never a name.
+    const asked = str(q.remote);
+    const remote = asked && meta?.remotes?.includes(asked) ? asked : "";
+    variant = remote ? "to" : "any";
+    if (remote) {
+      title = `Message ${remote}`;
+      params = { name: remote };
+    }
+  } else if (row.id === "api" && meta?.owner) {
+    variant = "owner";
+    params = { name: meta.owner };
+    title = `Call ${meta.owner}`;
   } else if (rest) {
-    title = `${row.title} ${nameInWords(rest).toLowerCase() === rest.toLowerCase() ? rest : rest.replace(/[_-]+/g, " ")}`;
+    const shown = nameInWords(rest).toLowerCase() === rest.toLowerCase() ? rest : rest.replace(/[_-]+/g, " ");
+    variant = "name";
+    params = { name: shown };
+    title = `${row.title} ${shown}`;
+  } else if (row.id === "delegate" || row.id === "consult" || row.id === "call" || row.id === "api") {
+    variant = "any";
   }
-  return { id: row.id, title, hue: row.hue };
+  return { id: row.id, title, hue: row.hue, variant, params };
 }
 
 /**
@@ -219,7 +345,7 @@ export function toolPlace(name: unknown, input: Record<string, unknown> | null |
   // The web tool browses where /where web puts it; search and fetch here exist only when the web is here.
   if (n === "web") return where.web === "here" ? "outside sandbox" : "cloud";
   if (n === "web_search" || n === "web_fetch" || n === "WebSearch" || n === "WebFetch") return "outside sandbox";
-  if (["Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Symbols", "install"].includes(n)) {
+  if (["Bash", "bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Symbols", "install"].includes(n)) {
     return where.sandboxed === false ? "outside sandbox" : "sandbox";
   }
   return "";

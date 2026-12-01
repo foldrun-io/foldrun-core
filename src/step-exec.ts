@@ -30,6 +30,7 @@ import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-sc
 import { CallCounter, callKeysFor, REFUSALS_BEFORE_STOP, type Limits } from "./limits.ts";
 import { classifyCall, podAt, readPodEvents, type BrowserPodOutcome, type CallKind, type ClassifyContext } from "./browser-pod.ts";
 import { grantedServer } from "./mcp-specs.ts";
+import { toolTitle, validDisplay } from "./tool-titles.ts";
 
 export interface ExecUsage {
   inputTokens: number;
@@ -208,6 +209,13 @@ export interface ExecOptions {
   /** SDK tool name → the foldrun name it counts under, for the tools whose
    *  SDK name does not say (limits.ts toolOwners). */
   toolOwners?: Record<string, string>;
+  /** The step's declared `apis:` owners by exact wire name, and its declared `remotes:` names: what a call's
+   *  display may name (never an input field). Set whether or not the step has limits. */
+  apiOwners?: Record<string, string>;
+  remoteNames?: string[];
+  /** The declared `agents:` (consults) and `sandbox: own` sub-agents (delegates), by name as declared. */
+  consultNames?: string[];
+  delegateNames?: string[];
   /** The step runs on the slim image and browses through the account's
    *  browser pod (browser-pod.ts). `events` is the file the web tool writes
    *  its reconnects to; the classify context says which API operations and
@@ -266,7 +274,44 @@ export type EventExtra = {
   captured?: boolean;
   /** On a tool call: the model call (its message id) that asked for it. */
   inCall?: string;
+  /** On a tool call: what a screen needs to title it without the input (FOL-608): the resolver's id, variant and short names. */
+  display?: ToolDisplay;
 };
+
+/** The display metadata of a tool call: ids and short names only, never the input. */
+export interface ToolDisplay {
+  id: string;
+  variant: string;
+  params: Record<string, string>;
+}
+
+/** The recorded display of a call: the resolver's answer with each name capped, so no large value rides along. */
+export function toolDisplay(
+  name: string,
+  input: unknown,
+  declared: { apiOwners?: Record<string, string>; remoteNames?: readonly string[]; consultNames?: readonly string[]; delegateNames?: readonly string[] } = {},
+): ToolDisplay | null {
+  const owner = declared.apiOwners && Object.hasOwn(declared.apiOwners, name) ? declared.apiOwners[name] : undefined;
+  const remotes = declared.remoteNames ?? [];
+  const t = toolTitle(name, input, { ...(owner ? { owner } : {}), remotes });
+  // A name rides along only when the step declared that wire name: what the model typed is never a name. The
+  // name is the declared identifier as written (its title carries the words form).
+  let variant = t.variant;
+  let params: Record<string, string> = t.params;
+  if (t.id === "consult" || t.id === "delegate") {
+    const wire = (n: string) => (t.id === "consult" ? `mcp__foldrun_agents__consult_${n.replaceAll("-", "_")}` : `mcp__foldrun_delegate__delegate_${n.replaceAll("-", "_")}`);
+    const hit = variant === "name" ? (t.id === "consult" ? declared.consultNames : declared.delegateNames)?.find((n) => wire(n) === name) : undefined;
+    [variant, params] = hit ? ["name", { name: hit }] : ["any", {}];
+  } else if (t.id === "call") {
+    [variant, params] = owner ? ["name", { name: owner }] : ["any", {}];
+  } else if (t.id === "api" && variant !== "owner") {
+    [variant, params] = ["any", {}];
+  } else if (t.id === "a2a_send" && variant === "to") {
+    params = { name: params.name ?? "" };
+  }
+  const ctx = { remotes, consults: declared.consultNames ?? [], delegates: declared.delegateNames ?? [], owners: Object.values(declared.apiOwners ?? {}) };
+  return validDisplay({ id: t.id, variant, params }, ctx) ?? validDisplay({ id: t.id, variant: "any", params: {} }, ctx) ?? validDisplay({ id: t.id, variant: "default", params: {} }, ctx);
+}
 
 /** A tool call's input (on the call) or output (on its completion), capped. */
 export interface CallIo {
@@ -961,8 +1006,11 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           openCalls.set(block.id, { name: block.name, at: Date.now(), ...(via ? { subagent: via } : {}) });
           if (pod) ledger.set(block.id, classifyCall(block.name, block.input as Record<string, unknown> | undefined, pod));
           const input = opts.capture === "full" ? capped(JSON.stringify(block.input ?? {})) : null;
+          // Display metadata only (the resolver's id, variant and short names), never the input itself.
+          const display = toolDisplay(block.name, block.input, { apiOwners: opts.apiOwners, remoteNames: opts.remoteNames, consultNames: opts.consultNames, delegateNames: opts.delegateNames });
           emit("tool", block.name, {
             call: block.id,
+            ...(display ? { display } : {}),
             ...(opts.capture ? { inCall: turnKey } : {}),
             ...(via ? { subagent: via } : {}),
             ...(input ? { io: { input: input.text, inputChars: input.chars, ...(input.truncated ? { truncated: true } : {}) } } : {}),
