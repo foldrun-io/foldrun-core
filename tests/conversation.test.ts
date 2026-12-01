@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { conversationSummariesSupported, contextKey, contextIdProblem, conversationBlock, earlierTurns, historyOf, planConversation, historyFrom, isCompaction, SUMMARY_MARKER, escapeXml, listSessions, messagesBlock, runContext, sessionNameProblem, sessionNames, setSessionName, CONVERSATION_LIMITS, COMPACTION_LIMITS, SESSION_MESSAGE_LIMITS } from "../src/conversation.ts";
+import { cloudJobParent, conversationSummariesSupported, contextKey, contextIdProblem, conversationBlock, earlierTurns, historyOf, planConversation, historyFrom, isCompaction, SUMMARY_MARKER, escapeXml, listSessions, messagesBlock, runContext, sessionNameProblem, sessionNames, setSessionName, CONVERSATION_LIMITS, COMPACTION_LIMITS, SESSION_MESSAGE_LIMITS } from "../src/conversation.ts";
 import { startFlowRun, createFlowRun, waitForRun } from "../src/runner.ts";
 import { neutralizeDelimiters, summaryRequest, compacted, compactionInstruction } from "../src/engine-compact.ts";
 import { registerPlatform, resetPlatform } from "../src/platform.ts";
@@ -783,4 +783,12 @@ test("a newest checkpoint whose record is not usable when loaded: the next newes
   } finally {
     resetPlatform();
   }
+});
+
+test("cloudJobParent reads the session a cloud job was started by, from its conversation id only", () => {
+  assert.equal(cloudJobParent("code-8dcde1eb5204dc5f.job2-ab12cd"), "code-8dcde1eb5204dc5f");
+  assert.equal(cloudJobParent("code-8dcde1eb5204dc5f"), null);
+  assert.equal(cloudJobParent("x.job2-"), null);
+  assert.equal(cloudJobParent(".job1-abc"), null);
+  assert.equal(cloudJobParent("a b.job1-abc"), null);
 });
