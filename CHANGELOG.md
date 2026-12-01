@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.0.0] — 2026-12-01
+
+### Breaking changes
+
+- `FlowInfo` from `@foldrun/core` — signature changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `mcpConfig` from `@foldrun/core`
+- `signatureHeaders` from `@foldrun/core`
+
+### feat
+
+- Standard Webhooks — outgoing webhooks signed to the spec, signature: standard (#253) ([4d619ad](https://github.com/foldrun-io/foldrun-core/commit/4d619ad))
+- shared-agent turns get no secrets (FOL-550) (#254) ([fe8cadf](https://github.com/foldrun-io/foldrun-core/commit/fe8cadf))
+
 ## [36.0.0] — 2026-12-01
 
 ### Breaking changes
