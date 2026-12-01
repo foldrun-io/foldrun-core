@@ -1288,6 +1288,13 @@ export const RETRY_SH = `retry() { what=$1; shift; n=1; until "$@"; do if [ "$n"
  *  RCE, TLS hostname bypasses); the pin before carried 22.23.3. */
 export const NODE_BASE = "node:22-trixie-slim@sha256:8eb619e402eaede1748a3c8173bffab391592812e85136452f781741c7242ddf";
 
+/** The npm in the runner image (1 Dec 2026). Node 22's own npm 10.9.9 bundles
+ *  cross-spawn 7.0.6 (CVE-2026-137199, CRITICAL, fixed 7.1.0), which stopped
+ *  the hosted deploy's image scan; npm 11 no longer bundles cross-spawn at all.
+ *  The same pin as foldrun-infra's Dockerfile NPM_VERSION (brace-expansion,
+ *  FOL-188). Raise it on purpose, with that one. */
+export const RUNNER_NPM = "11.21.2";
+
 // Two images from one file, as build targets, in two parts.
 //
 //   full  (the default, the last stage) — everything, browsers included. The
@@ -1342,6 +1349,9 @@ RUN apt-get update \\
  && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates bash util-linux tar openssh-client sshpass git curl \\
  && rm -rf /var/lib/apt/lists/* \\
  && useradd -m -u 10001 agent
+# npm 11 over the node image's npm 10 (see RUNNER_NPM): the scan reads npm's own bundled packages.
+RUN npm install -g "npm@${RUNNER_NPM}" --no-fund --no-audit --no-update-notifier \\
+ && npm cache clean --force >/dev/null 2>&1
 # uv builds the declared python environments (runtime.ts): a fraction of
 # pip's time, and it can fetch a pinned python the image does not carry.
 COPY --from=ghcr.io/astral-sh/uv:${UV_VERSION} /uv /uvx /usr/local/bin/

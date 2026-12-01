@@ -14,6 +14,7 @@ import { spawn, spawnSync as spawnSh } from "node:child_process";
 import {
   DOCKERFILE,
   RUNNER_OS_DOCKERFILE,
+  RUNNER_NPM,
   RUNNER_OS_ID,
   RUNNER_OS_TARGETS,
   runnerBase,
@@ -1013,4 +1014,11 @@ test("the docker entry gives the job folder to root before root reads root-env.s
   assert.ok(own > 0, "the job folder is root's first");
   assert.ok(own < ENTRY.indexOf("/opt/runner/job/root-env.sh"), "before root-env.sh is read");
   assert.ok(own < ENTRY.indexOf("chown -R agent:agent /workspace /library /opt/runner/job"), "and the agent still gets it afterwards");
+});
+
+test("the runner OS installs npm 11 over the node image's npm 10 (cross-spawn, 1 Dec 2026)", () => {
+  assert.match(RUNNER_NPM, /^11\.\d+\.\d+$/);
+  assert.match(RUNNER_OS_DOCKERFILE, new RegExp(`^RUN npm install -g "npm@${RUNNER_NPM.replace(/\./g, "\\.")}"`, "m"));
+  // Before Playwright's `npm install -g`, so every later npm call is the new one.
+  assert.ok(RUNNER_OS_DOCKERFILE.indexOf(`npm@${RUNNER_NPM}`) < RUNNER_OS_DOCKERFILE.indexOf("npm install -g playwright"));
 });
