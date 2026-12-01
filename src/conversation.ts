@@ -62,6 +62,11 @@ export interface RunContext {
   id: string;
   key: string;
   a2a?: true;
+  /** A turn of a registered session (FOL-461): a tag of the registration it was started under (never the id
+   *  itself). Its text is shown only while that same registration is the session's owner row. */
+  reg?: string;
+  /** Ended by the platform before it was admitted (FOL-461): nothing ran, and it is no history of the id. */
+  unadmitted?: true;
 }
 
 /** What the run was asked, as given — never read back out of a step's
@@ -153,6 +158,8 @@ export interface SessionSummary {
   startedBy: string | null;
   /** The last turn's own short summary, cut. */
   lastSummary: string | null;
+  /** The registration tag its last turn was started under (RunContext.reg, FOL-461), for the platform's check. */
+  lastReg?: string;
 }
 
 export const SESSIONS_LIMIT = 200;
@@ -186,6 +193,7 @@ export function listSessions(tenant: string, workspace: string, limit = 50, only
     lastRun: last.id,
     startedBy: last.startedBy ?? null,
     lastSummary: last.summary ? last.summary.slice(0, 200) : null,
+    ...(last.context?.reg ? { lastReg: last.context.reg } : {}),
   }));
 }
 
