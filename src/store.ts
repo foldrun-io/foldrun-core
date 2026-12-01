@@ -1372,6 +1372,9 @@ export interface FlowInfo {
    *  the whole request at inputs/webhook.json (triggers.ts
    *  webhookDeliveryFile), for a signature check of the customer's own. */
   delivery?: "file";
+  /** `hooks:` (`trigger: webhook`) — delivery hooks run at the door, in
+   *  order, before any run (door.ts). Names, as written. */
+  hooks?: string[];
   /** `trigger: storage` — a path prefix under storage/; a file landing
    *  there starts the flow with the path as its task. */
   path: string | null;
@@ -2124,6 +2127,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         ? data.signing_secret.trim().replace(/^\$\{|\}$/g, "")
         : null,
     ...(data.delivery === "file" ? { delivery: "file" as const } : {}),
+    ...(refNames(data.hooks).length ? { hooks: refNames(data.hooks) } : {}),
     path: typeof data.path === "string" ? data.path.trim().replace(/^\/+/, "") : null,
     filter: data.filter === undefined || data.filter === null ? null : data.filter,
     // A header name is case-insensitive on the wire; a JSON field is not.

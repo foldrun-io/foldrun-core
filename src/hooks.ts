@@ -34,14 +34,18 @@ import os from "node:os";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import matter from "./matter.ts";
 
-export const HOOK_EVENTS = ["tool.call", "tool.result", "step.start", "step.end"] as const;
+/** `delivery` is a flow's, at its webhook's door before any run (door.ts);
+ *  the four others are a step's. */
+export const HOOK_EVENTS = ["tool.call", "tool.result", "step.start", "step.end", "delivery"] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 
 /** Events that decide something before it happens: a failure refuses. */
-const GATES: ReadonlySet<HookEvent> = new Set(["tool.call", "step.start"]);
+const GATES: ReadonlySet<HookEvent> = new Set(["tool.call", "step.start", "delivery"]);
 
 export const HOOK_TIMEOUT_DEFAULT = { gate: 30, watch: 60 } as const;
 export const HOOK_TIMEOUT_MAX = 120;
+/** A delivery hook's — the same numbers as door.ts DOOR_LIMITS. */
+export const DOOR_TIMEOUT = { default: 1, max: 3 } as const;
 export const HOOK_CODE_MAX = 100 * 1024;
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -102,10 +106,14 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (secrets !== undefined && (!Array.isArray(secrets) || secrets.some((x) => typeof x !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(x)))) {
     return { error: `hooks/${name}/hook.md: secrets: is a list of secret names, like [TWILIO_AUTH_TOKEN]` };
   }
-  const deflt = GATES.has(event) ? HOOK_TIMEOUT_DEFAULT.gate : HOOK_TIMEOUT_DEFAULT.watch;
+  // A delivery hook answers a sender that is waiting on the line: a second
+  // by default, three at most (door.ts DOOR_LIMITS).
+  const door = event === "delivery";
+  const deflt = door ? DOOR_TIMEOUT.default : GATES.has(event) ? HOOK_TIMEOUT_DEFAULT.gate : HOOK_TIMEOUT_DEFAULT.watch;
+  const max = door ? DOOR_TIMEOUT.max : HOOK_TIMEOUT_MAX;
   const timeout = data.timeout === undefined ? deflt : Number(data.timeout);
-  if (!Number.isFinite(timeout) || timeout <= 0 || timeout > HOOK_TIMEOUT_MAX) {
-    return { error: `hooks/${name}/hook.md: timeout: is seconds, 1 to ${HOOK_TIMEOUT_MAX}` };
+  if (!Number.isFinite(timeout) || timeout <= 0 || timeout > max) {
+    return { error: `hooks/${name}/hook.md: timeout: is seconds, 1 to ${max}${door ? " for a delivery hook" : ""}` };
   }
   return {
     name,
@@ -237,6 +245,9 @@ export async function runHook(
 ): Promise<HookAnswer> {
   const started = Date.now();
   const done = (a: Omit<HookAnswer, "ms">): HookAnswer => ({ ...a, ms: Date.now() - started });
+  // Never as Node: a delivery hook is customer code on the web server and
+  // runs only in door.ts's engine.
+  if (hook.on === "delivery") return Promise.resolve(done({ ok: false, failure: "a delivery hook runs at a webhook's door (runDoorHook), never as a step's process" }));
   return new Promise((resolve) => {
     let out = "";
     let err = "";
