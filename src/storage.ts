@@ -281,6 +281,33 @@ function holdLocked(tenant: string, workspace: string, runId: string, inputs: Ru
   }
 }
 
+/**
+ * Hold bytes that are not a stored file as one of `runId`'s inputs — a
+ * webhook's whole request (`delivery: file`). The blob is written and named
+ * only by the run's own hold, so it is never listed and goes when the run's
+ * record does (releaseRunInputs). Like every hold it is counted in the
+ * project's used bytes while it lasts.
+ * Called before the run is queued; enqueueFlowRun's own hold of the same
+ * input then finds the blob named and rewrites the record as it was.
+ */
+export async function holdRunInputBytes(tenant: string, workspace: string, runId: string, rel: string, body: Buffer): Promise<RunInputFile> {
+  assertSafeName(runId, "run id");
+  const norm = assertNotReserved(assertFilePath(rel));
+  if (!fileStoreEnabled()) throw new Error("this install keeps no project files, so it cannot hand a run a file");
+  if (body.length > maxBytes()) throw new Error(`${norm} is ${Math.round(body.length / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
+  const input: RunInputFile = { path: norm, sha: sha256(body), size: body.length, mime: mimeFor(norm) };
+  const driver = driverFor(tenant, workspace);
+  const key = blobKey(tenant, workspace, input.sha);
+  await driver.put(key, body, input.mime);
+  await withFileStoreLock(tenant, workspace, async () => {
+    // As putFileQuietly: a collect between the put and the lock may have
+    // taken the blob, unnamed then — put it back before a record names it.
+    if (!(await driver.has(key))) await driver.put(key, body, input.mime);
+    holdLocked(tenant, workspace, runId, [input]);
+  });
+  return input;
+}
+
 /** Let go of a run's held inputs; a blob nothing else names is collected. */
 export async function releaseRunInputs(tenant: string, workspace: string, runId: string): Promise<number> {
   if (!fileStoreEnabled()) return 0;

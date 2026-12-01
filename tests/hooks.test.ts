@@ -425,3 +425,19 @@ test("readHookDef / resolveHooks / checkHooksDir", () => {
     assert.ok(problems.some((p) => /timeout: is seconds/.test(p)));
   } finally { w.done(); }
 });
+
+test("secrets: a hook is handed only the names it lists, and only those the step holds; a bad list is not a hook", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-hook-secrets-"));
+  const h = path.join(dir, "sig-check");
+  fs.mkdirSync(h);
+  fs.writeFileSync(path.join(h, "hook.md"), "---\non: step.start\nsecrets: [TWILIO_AUTH_TOKEN, NOT_GIVEN]\n---\n");
+  fs.writeFileSync(path.join(h, "run.mjs"), 'console.log(JSON.stringify({ note: [process.env.TWILIO_AUTH_TOKEN ?? "-", process.env.OTHER_SECRET ?? "-", process.env.NOT_GIVEN ?? "-"].join(",") }));');
+  const def = readHookDef(h, "workspace");
+  assert.ok(!("error" in def), JSON.stringify(def));
+  assert.deepEqual((def as HookDef).secrets, ["TWILIO_AUTH_TOKEN", "NOT_GIVEN"]);
+  const a = await runHook(def as HookDef, { event: "step.start" }, { cwd: dir, env: { PATH: process.env.PATH, TWILIO_AUTH_TOKEN: "tok", OTHER_SECRET: "x" } });
+  assert.equal(a.note, "tok,-,-");
+  fs.writeFileSync(path.join(h, "hook.md"), "---\non: step.start\nsecrets: TWILIO_AUTH_TOKEN\n---\n");
+  assert.match((readHookDef(h, "workspace") as { error: string }).error, /secrets: is a list/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

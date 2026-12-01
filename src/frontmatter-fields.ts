@@ -162,6 +162,7 @@ const FLOW: FieldSpec[] = [
   { key: "on", type: "string", validated: true, help: "trigger: flow — completed | failed | blocked | any" },
   { key: "signature", type: "string", validated: true, help: "github | stripe | slack | hmac" },
   { key: "signing_secret", type: "string", help: "the NAME of the vault secret a webhook's signature is checked with — never the value" },
+  { key: "delivery", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first step the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },
   { key: "after", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
   { key: "at", type: "string", help: "trigger: once — when" },
   { key: "url", type: "string", help: "trigger: watch — the page watched" },
@@ -239,6 +240,7 @@ const HOOK: FieldSpec[] = [
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
   { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120" },
   { key: "description", type: "string", help: "what it guards" },
+  { key: "secrets", type: "list", validated: true, help: "names of the step's own secrets this hook is handed in its environment — e.g. a provider key for a signature check" },
   { key: "name", type: "string", help: "the folder is the name" },
 ];
 

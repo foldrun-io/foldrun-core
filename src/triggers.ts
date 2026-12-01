@@ -328,6 +328,48 @@ export function verifyWebhookSignature(
   return { ok: false, reason: `unknown signature scheme ${String(flow.signature)}` };
 }
 
+// ------------------------------------------- webhook: delivery: file
+
+/** Where a `delivery: file` run finds the request, under inputs/. */
+export const WEBHOOK_DELIVERY_FILE = "webhook.json";
+
+/**
+ * The whole request as one JSON file, for a check of the customer's own —
+ * a signature foldrun has no scheme for (Twilio, Svix/Resend, Shopify…)
+ * reads headers, the URL and the exact bytes, none of which the task text
+ * carries. foldrun's own headers (`x-foldrun-*`: the hook token, the edge
+ * and front stamps), cookies, and an Authorization that carries the hook
+ * token are left out; everything the sender sent is kept as sent. `url` is
+ * the public address the sender called, rebuilt from the forwarded host and
+ * scheme, with its query string — a `?token=` included, because a sender
+ * such as Twilio signs the URL exactly as it was given. `body` is the text;
+ * `body_base64` the exact bytes, when they are not UTF-8.
+ */
+export function webhookDeliveryFile(req: {
+  method: string;
+  url: string;
+  headers: Iterable<[string, string]>;
+  body: Buffer;
+  token: string;
+}): Buffer {
+  const headers: Record<string, string> = {};
+  const first = (v: string | undefined) => v?.split(",")[0]?.trim() || undefined;
+  for (const [k, v] of req.headers) headers[k.toLowerCase()] = v;
+  const asked = new URL(req.url);
+  const proto = first(headers["x-forwarded-proto"]) ?? asked.protocol.replace(/:$/, "");
+  const host = first(headers["x-forwarded-host"]) ?? headers.host ?? asked.host;
+  const url = `${proto}://${host}${asked.pathname}${asked.search}`;
+  for (const k of Object.keys(headers)) {
+    const bearer = /^Bearer\s+(.+)$/i.exec(headers[k])?.[1]?.trim();
+    if (k.startsWith("x-foldrun-") || k === "cookie" || (k === "authorization" && bearer === req.token)) delete headers[k];
+  }
+  const text = req.body.toString("utf8");
+  const exact = Buffer.from(text, "utf8").equals(req.body);
+  return Buffer.from(
+    JSON.stringify({ method: req.method, url, headers, body: text, ...(exact ? {} : { body_base64: req.body.toString("base64") }) }, null, 2),
+  );
+}
+
 // --------------------------------------------------------- trigger: email
 
 export interface InboundEmail {

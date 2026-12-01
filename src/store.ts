@@ -1368,6 +1368,10 @@ export interface FlowInfo {
    *  NAME of the vault secret holding the shared key, never its value. */
   signature: "github" | "stripe" | "slack" | "hmac" | null;
   signingSecret: string | null;
+  /** `delivery: file` (`trigger: webhook`) — the first step is also handed
+   *  the whole request at inputs/webhook.json (triggers.ts
+   *  webhookDeliveryFile), for a signature check of the customer's own. */
+  delivery?: "file";
   /** `trigger: storage` — a path prefix under storage/; a file landing
    *  there starts the flow with the path as its task. */
   path: string | null;
@@ -2119,6 +2123,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
       typeof data.signing_secret === "string"
         ? data.signing_secret.trim().replace(/^\$\{|\}$/g, "")
         : null,
+    ...(data.delivery === "file" ? { delivery: "file" as const } : {}),
     path: typeof data.path === "string" ? data.path.trim().replace(/^\/+/, "") : null,
     filter: data.filter === undefined || data.filter === null ? null : data.filter,
     // A header name is case-insensitive on the wire; a JSON field is not.
