@@ -160,7 +160,7 @@ const FLOW: FieldSpec[] = [
   { key: "priority", type: "string", validated: true, help: "high | normal | low" },
   { key: "catchup", type: "string", validated: true, help: "last | none" },
   { key: "on", type: "string", validated: true, help: "trigger: flow — completed | failed | blocked | any" },
-  { key: "signature", type: "string", validated: true, help: "github | stripe | slack | hmac" },
+  { key: "signature", type: "string", validated: true, help: "standard (the Standard Webhooks spec: webhook-id/-timestamp/-signature) | github | stripe | slack | hmac" },
   { key: "signing_secret", type: "string", help: "the NAME of the vault secret a webhook's signature is checked with — never the value" },
   { key: "hooks", type: ["list", "string"], help: "trigger: webhook — delivery hooks (on: delivery) that answer at the door before any run: refuse, reply as the sender expects, or start" },
   { key: "delivery", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first step the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },

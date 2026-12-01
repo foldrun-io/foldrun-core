@@ -12,7 +12,9 @@ import http from "node:http";
 import { notifyConfig, sendRunNotification, isQuietFlow, notifyMail, platformMail, attemptWebhook, nextAttemptAt, WEBHOOK_BACKOFF_MS, newDeliveryId, webhookTarget } from "../src/notify.ts";
 import crypto from "node:crypto";
 import { setSecret, setSecretSites } from "../src/secrets.ts";
-import type { RunRecord } from "../src/store.ts";
+import type { RunRecord, FlowInfo } from "../src/store.ts";
+import { verifyStandard } from "../src/standard-webhooks.ts";
+import { verifyWebhookSignature } from "../src/triggers.ts";
 
 function withWorkspace(
   agentsMd: string | null,
@@ -287,6 +289,15 @@ test("an attempt carries the delivery id, the event and a signature over timesta
       assert.equal(h["x-foldrun-signature"], `sha256=${want}`);
       const replayed = crypto.createHmac("sha256", "whsec-test").update(`${Number(ts) - 3600}.${got.body}`).digest("hex");
       assert.notEqual(h["x-foldrun-signature"], `sha256=${replayed}`, "the timestamp is inside what is signed");
+      // Standard Webhooks beside them: any receiver's standardwebhooks
+      // library, and a foldrun flow with `signature: standard`, accept it.
+      assert.equal(h["webhook-id"], "dlv_abc", "the delivery id, the same on every retry");
+      assert.equal(h["webhook-timestamp"], ts);
+      const header = (n: string) => (h[n] as string | undefined) ?? null;
+      assert.equal(verifyStandard("whsec-test", header, got.body!).ok, true);
+      const flow = { signature: "standard", signingSecret: "HOOK_KEY" } as unknown as FlowInfo;
+      assert.equal(verifyWebhookSignature("acme", "desk", flow, got.body!, header).ok, true);
+      assert.equal(verifyWebhookSignature("acme", "desk", flow, got.body! + " ", header).ok, false);
     } finally {
       server.close();
     }

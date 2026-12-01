@@ -31,6 +31,7 @@
 // that works is the quiet kind of good news, and a channel that pings on
 // every success gets muted, which un-pings the failures too.
 
+import { standardHeaders } from "./standard-webhooks.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { readAgentsMd } from "./runner.ts";
@@ -176,6 +177,10 @@ export function signatureHeaders(
   workspace: string,
   config: NotifyConfig,
   body: string,
+  /** The delivery's id: given, the Standard Webhooks headers are added
+   *  (webhook-id, webhook-timestamp, webhook-signature), which any
+   *  receiver's `standardwebhooks` library checks as they come. */
+  id?: string,
 ): Record<string, string> {
   if (!config.signingSecret) return {};
   const secret = getSecret(tenant, config.signingSecret, workspace);
@@ -191,7 +196,8 @@ export function signatureHeaders(
   // notification pointed at another foldrun webhook flow is accepted, and
   // any receiver written against the plain scheme keeps working.
   const plain = crypto.createHmac("sha256", secret.value).update(body).digest("hex");
-  return { "x-foldrun-timestamp": timestamp, "x-foldrun-signature": `sha256=${mac}`, "x-signature": plain };
+  const standard = id ? standardHeaders(secret.value, id, body, Number(timestamp) * 1000) : {};
+  return { "x-foldrun-timestamp": timestamp, "x-foldrun-signature": `sha256=${mac}`, "x-signature": plain, ...standard };
 }
 
 // ------------------------------------------------------------ deliveries
@@ -345,7 +351,7 @@ export async function attemptWebhook(
         "x-foldrun-delivery": d.id,
         "x-foldrun-event": d.event,
         "x-foldrun-attempt": String(d.attempt),
-        ...signatureHeaders(tenant, workspace, config, d.body),
+        ...signatureHeaders(tenant, workspace, config, d.body, d.id),
       },
       body: d.body,
       signal: AbortSignal.timeout(Number(process.env.FOLDRUN_WEBHOOK_TIMEOUT_MS) || 8000),

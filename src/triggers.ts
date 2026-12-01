@@ -12,6 +12,7 @@
 // read that run's fields; it receives what the run concluded, as text, and
 // an agent reads it — the same rule as every other handoff in the format.
 
+import { verifyStandard } from "./standard-webhooks.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { platform } from "./platform.ts";
@@ -270,6 +271,8 @@ function safeEqual(a: string, b: string): boolean {
  *           plus the url_verification challenge Slack sends when the URL
  *           is first saved — answered, not run
  *   hmac    X-Signature: hex HMAC(body) — for anything you sign yourself
+ *   standard  the Standard Webhooks spec (standard-webhooks.ts): any
+ *           sender that signs to it, foldrun's own notify: webhooks included
  */
 export function verifyWebhookSignature(
   tenant: string,
@@ -319,6 +322,8 @@ export function verifyWebhookSignature(
       const ok = sig.startsWith("v0=") && safeEqual(sig.slice(3), hmac(`v0:${ts}:${rawBody}`));
       return { ok, reason: ok ? "slack signature verified" : "X-Slack-Signature did not match" };
     }
+    case "standard":
+      return verifyStandard(secret.value, header, rawBody, now);
     case "hmac": {
       const sig = (header("x-signature") ?? "").replace(/^sha256=/, "");
       const ok = safeEqual(sig, hmac(rawBody));

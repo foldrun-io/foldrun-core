@@ -436,7 +436,7 @@ subflow), \`foldrun flow rm-step\` removes a step, and \`foldrun agent link
 
 \`\`\`markdown
 ---
-trigger: manual          # manual | schedule | webhook
+trigger: manual          # manual | schedule | webhook | email | flow | once | watch | storage
 schedule: "0 9 * * 1"    # cron, when trigger: schedule
 timezone: Australia/Sydney
 owner: ana@example.com   # who answers for it; else the workspace's, else the account's
@@ -523,7 +523,7 @@ limits: {web.search: 40, crm: 20, calls: 300}  # per step; a call past a limit i
 network: [api.example.com]  # sites its sandbox may reach, added to the trusted list; open | trusted | none
 timezone: Australia/Sydney  # the calendar it works to — IANA name or UTC+10
 provider: {}                # BYOK for this agent, where the platform allows own keys (models.byok); account-wide: \`foldrun account model set\`
-permissionMode: plan        # plan first, act once approved
+permissionMode: plan        # plan = read-only, whatever else is granted
 runtime:                    # only if scripts need packages
   packages: [requests]
   system: [ffmpeg]          # Debian packages, apt-installed before the step
@@ -534,7 +534,7 @@ You research a topic and report what you found...
 
 The fields that do one of the four jobs of running agents may be grouped
 under it — \`governance:\` (owner, budget), \`guardrail:\` (limits, network,
-hooks, disallowedTools, permissionMode, secrets), and in AGENTS.md also
+hooks, disallowedTools, permissionMode, secrets, sandbox, resources), and in AGENTS.md also
 \`observability:\` (alerts, telemetry, notify, capture) and \`evaluation:\`
 (judge). A block reads exactly as the same keys at the top; a key written
 both ways is refused (\`config/conflict\`). \`foldrun docs four-jobs\`.
