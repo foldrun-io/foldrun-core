@@ -3406,6 +3406,9 @@ export interface RunEvent {
   /** On a tool call: the id of the model call that asked for it (a
    *  ModelCall's `id`), so the trace can nest it. Since 19 Oct 2026. */
   inCall?: string;
+  /** On a tool call: { id, variant, params } from the title resolver (tool-titles.ts), so a screen titles the
+   *  call without its input. Short names only. Since 1 Dec 2026. */
+  display?: { id: string; variant: string; params: Record<string, string> };
 }
 
 /** One model call in a step (FOL-54 step 4): what the model was sent back

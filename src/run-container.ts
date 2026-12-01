@@ -47,6 +47,7 @@ import type { SearchRoot, RunDigest } from "./context-tools.ts";
 import type { TranslatorSpec } from "./translator.ts";
 import { parseBrowserPod, type BrowserPodOutcome } from "./browser-pod.ts";
 import type { RemoteSpec } from "./a2a-remotes.ts";
+import { validDisplay, type DisplayDeclared } from "./tool-titles.ts";
 import { putStepState, getStepState, dropStepState } from "./step-state.ts";
 import { stageRunInputs, type RunInputFile } from "./storage.ts";
 import { INPUTS_DIR, stagedLine } from "./run-inputs.ts";
@@ -113,6 +114,8 @@ export interface ContainerStepInput {
   hookNames?: string[];
   hookBase?: Record<string, unknown>;
   toolOwners?: Record<string, string>;
+  /** The declared `apis:` owners by wire name, for a call's display (set with or without limits). */
+  apiOwners?: Record<string, string>;
   /** tools: [search] — the directories to search, as paths INSIDE the
    *  container (/workspace/…, /library/…). */
   search?: SearchRoot[];
@@ -1176,6 +1179,10 @@ try {
     maxTurns: input.maxTurns,
     ...(input.capture === "metadata" || input.capture === "full" ? { capture: input.capture } : {}),
     ...(input.limits && Object.keys(input.limits).length ? { limits: input.limits, toolOwners: input.toolOwners ?? {} } : {}),
+    ...(input.apiOwners && typeof input.apiOwners === "object" ? { apiOwners: input.apiOwners } : {}),
+    ...(input.a2a && Array.isArray(input.a2a.remotes) ? { remoteNames: input.a2a.remotes.map((r) => r.name).filter((n) => typeof n === "string") } : {}),
+    consultNames: (input.consults ?? []).map((c) => c.name),
+    delegateNames: (input.delegates ?? []).map((d) => d.name),
     ...(input.hookNames?.length ? { hookNames: input.hookNames, hookBase: input.hookBase ?? {} } : {}),
     // Slim browsing: the platform put this step on the slim image to browse
     // through the account's pod, and named the file the web tool logs its
@@ -1811,9 +1818,22 @@ function modelCallOf(v: unknown): ModelCall | null {
   };
 }
 
+/** What a step declared, for checking a driver line's display: the same lists on every sandbox (container, k8s). */
+export function displayDeclaredOf(input: Pick<RunInContainerArgs["input"], "a2a" | "consults" | "delegates" | "apiOwners">): DisplayDeclared {
+  const names = (xs: readonly { name?: unknown }[] | undefined) => (xs ?? []).map((x) => x.name).filter((n): n is string => typeof n === "string");
+  return {
+    remotes: names(input.a2a?.remotes),
+    consults: names(input.consults),
+    delegates: names(input.delegates),
+    owners: Object.values(input.apiOwners ?? {}).filter((n): n is string => typeof n === "string"),
+  };
+}
+
 export function parseDriverLine(
   line: string,
-): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
+  /** The step's declared remotes: a2a_send's display names one of these or none. */
+  declared: DisplayDeclared = {},
+): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith("{")) return null;
   try {
@@ -1833,6 +1853,7 @@ export function parseDriverLine(
         ...(isHookRecord(parsed.hook) ? { hook: parsed.hook } : {}),
         ...(callIoOf(parsed.io) ? { io: callIoOf(parsed.io)! } : {}),
         ...(typeof parsed.inCall === "string" && parsed.inCall.length <= 128 ? { inCall: parsed.inCall } : {}),
+        ...(validDisplay(parsed.display, declared) ? { display: validDisplay(parsed.display, declared)! } : {}),
         ...(modelCallOf(parsed.turn) ? { turn: modelCallOf(parsed.turn)! } : {}),
         ...(parsed.responding === true ? { responding: true as const } : {}),
       };
@@ -2498,6 +2519,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         : null;
 
       let cutDone = false;
+      const declaredForDisplay = displayDeclaredOf(args.input);
       child.stdout.on("data", (chunk: Buffer) => {
         buffer += chunk.toString();
         for (;;) {
@@ -2510,7 +2532,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
             phases[marked.name] ??= Math.max(0, marked.at - t0);
             continue;
           }
-          const parsed = parseDriverLine(line);
+          const parsed = parseDriverLine(line, declaredForDisplay);
           if (!parsed) {
             if (line.trim().startsWith('{"e":"done"')) cutDone = true;
             continue;
