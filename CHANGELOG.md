@@ -13,6 +13,29 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [35.6.0] — 2026-12-01
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunEvent` from `@foldrun/core`
+- `ToolTitle` from `@foldrun/core/tool-titles`
+- `toolTitle` from `@foldrun/core/tool-titles`
+
+### New in the public API
+
+- `ToolMeta` from `@foldrun/core/tool-titles`
+- `ResolvedTitle` from `@foldrun/core/tool-titles`
+- `GrantTitle` from `@foldrun/core/tool-titles`
+- `grantTitles` from `@foldrun/core/tool-titles`
+- `DisplayRecord` from `@foldrun/core/tool-titles`
+- `validDisplayName` from `@foldrun/core/tool-titles`
+- `DisplayDeclared` from `@foldrun/core/tool-titles`
+- `validDisplay` from `@foldrun/core/tool-titles`
+
+- feat(tool-titles): one resolver contract {id, variant, params, hue}, declared names only, and a display on every recorded tool call (FOL-608) (#239) ([47abd74](https://github.com/foldrun-io/foldrun-core/commit/47abd74))
+
 ## [35.5.1] — 2026-12-01
 
 - build(deps): bump the minor-and-patch group across 1 directory with 2 updates ([8925aa1](https://github.com/foldrun-io/foldrun-core/commit/8925aa1))
