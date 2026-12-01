@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cgroupMemory, procTable, commandTrees, membersNow, isModelProcess, startStepWatchdog, startStepWatchdogThread, mcpSpare, type ProcRow } from "../src/step-watchdog.ts";
+import { cgroupMemory, procTable, commandTrees, membersNow, isModelProcess, startStepWatchdog, startStepWatchdogThread, mcpSpare, isLanguageServer, type ProcRow } from "../src/step-watchdog.ts";
 
 const files = (m: Record<string, string>) => (f: string) => (f in m ? m[f] : null);
 
@@ -276,4 +276,59 @@ test("startStepWatchdog: a pid whose start changed since the sample is not signa
   } finally {
     stop();
   }
+});
+
+test("mcpSpare: uvx runs as `uv tool uvx`, pipx under its interpreter — both spared (review)", () => {
+  const spare = mcpSpare({ f: { command: "uvx", args: ["mcp-server-fetch"] }, g: { command: "pipx", args: ["run", "mcp-server-git"] } });
+  assert.ok(spare({ pid: 5, ppid: 1, rss: 1, argv0: "/root/.local/bin/uv", args: ["/root/.local/bin/uv", "tool", "uvx", "mcp-server-fetch"], start: 1 }));
+  assert.ok(spare({ pid: 6, ppid: 1, rss: 1, argv0: "/usr/bin/python3", args: ["/usr/bin/python3", "/usr/local/bin/pipx", "run", "mcp-server-git"], start: 2 }));
+  // Not uv installing it, and not some other uv command.
+  assert.ok(!spare({ pid: 7, ppid: 1, rss: 1, argv0: "uv", args: ["uv", "pip", "install", "mcp-server-fetch"], start: 3 }));
+});
+
+test("mcpSpare: a command line read only in part matches when it begins the config's (review)", () => {
+  const long = "x".repeat(5000);
+  const spare = mcpSpare({ a: { command: "node", args: ["/app/server.js", "--config", long] } });
+  assert.ok(spare({ pid: 5, ppid: 1, rss: 1, argv0: "node", args: ["node", "/app/server.js", "--config", long.slice(0, 4000)], cut: true, start: 1 }));
+  assert.ok(!spare({ pid: 6, ppid: 1, rss: 1, argv0: "node", args: ["node", "/app/other.js", "--config", long.slice(0, 4000)], cut: true, start: 2 }));
+  // Read in full, the line must be the config exactly.
+  assert.ok(!spare({ pid: 7, ppid: 1, rss: 1, argv0: "node", args: ["node", "/app/server.js", "--config", long.slice(0, 4000)], start: 3 }));
+  const rows = procTable(
+    (f) => ({ "/proc/9/status": "PPid:\t1\nVmRSS:\t4 kB\n", "/proc/9/stat": "9 (node) S 1" } as Record<string, string>)[f] ?? null,
+    () => ["9"],
+    () => ["node", ...Array.from({ length: 20 }, (_, i) => `a${i}`)].join("\0"),
+  );
+  assert.equal(rows[0].cut, true);
+  assert.equal(rows[0].args?.length, 16);
+});
+
+test("startStepWatchdog: after a KILL, no second command is chosen until the first has left /proc (review)", async () => {
+  const sent: string[] = [];
+  let gone = false;
+  const stop = startStepWatchdog({
+    self: 10, everyMs: 20,
+    io: {
+      memory: () => ({ used: 990, limit: 1000 }),
+      // 20 lingers for a while after its KILL, as a big process does; 30 is next in size.
+      procs: () => [row(10, 1, 1, "node"), row(30, 10, 300), ...(gone ? [] : [row(20, 10, 600)])],
+      kill: (pid, sig) => void sent.push(`${sig}:${pid}`),
+    },
+    onStop: () => {},
+  });
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(sent.every((x) => x.endsWith(":20")), sent.join(" "));
+    gone = true;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(sent.includes("SIGKILL:30"), sent.join(" "));
+  } finally {
+    stop();
+  }
+});
+
+test("isLanguageServer: the Symbols tool's servers are spared, also under their sh -c (review)", () => {
+  assert.ok(isLanguageServer({ pid: 1, ppid: 0, rss: 1, argv0: "/bin/sh", args: ["/bin/sh", "-c", "exec node_modules/.bin/pyright-langserver --stdio"], start: 1 }));
+  assert.ok(isLanguageServer({ pid: 2, ppid: 0, rss: 1, argv0: "node", args: ["node", "/x/node_modules/.bin/typescript-language-server", "--stdio"], start: 1 }));
+  assert.ok(isLanguageServer({ pid: 3, ppid: 0, rss: 1, argv0: "/go/bin/gopls", args: ["/go/bin/gopls"], start: 1 }));
+  assert.ok(!isLanguageServer({ pid: 4, ppid: 0, rss: 1, argv0: "node", args: ["node", "build.js"], start: 1 }));
 });
