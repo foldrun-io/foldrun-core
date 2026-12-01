@@ -108,6 +108,22 @@ export interface RunContext {
    *  conversation so far, and later turns start from it. Kept on the run's
    *  summary so it can be found. */
   compaction?: true;
+  /** A turn of the project's shared coding agent (FOL-550): its key is made
+   *  in a scope of its own (`sharedRunContext`), so no route that takes a
+   *  client's context id can find or join it, and the step resolves no
+   *  secret at all (runner.ts agentContext). */
+  shared?: true;
+}
+
+/** The id every turn of a project's shared coding agent carries. Never a
+ *  client's: its key is in the "shared" scope, which `contextKey` never
+ *  makes for an id a caller sends. */
+export const SHARED_CONTEXT_ID = "shared-agent";
+
+/** The run context of a project's shared coding agent (FOL-550). */
+export function sharedRunContext(workspace: string): RunContext {
+  const key = crypto.createHash("sha256").update(JSON.stringify(["shared", workspace])).digest("hex").slice(0, 32);
+  return { id: SHARED_CONTEXT_ID, key, shared: true };
 }
 
 /** What the run was asked, as given — never read back out of a step's

@@ -179,6 +179,7 @@ export function unbindMcpHeaders(
             addGrant(grant, n, known[n]!, host);
             return whole;
           }
+          if (tpl.secrets === false) return whole;
           return getSecret(tpl.tenant, n, tpl.workspace)?.value ?? whole;
         });
       // The address itself — scheme and host — must stay routable: a bound
@@ -204,7 +205,7 @@ export function unbindMcpHeaders(
   return out;
 }
 
-function remembered(cfg: McpServerConfig, tpl: { url: string; headers: Record<string, string>; tenant: string; workspace: string }): McpServerConfig {
+function remembered(cfg: McpServerConfig, tpl: { url: string; headers: Record<string, string>; tenant: string; workspace: string; secrets?: boolean }): McpServerConfig {
   MCP_TEMPLATES.set(cfg, tpl);
   return cfg;
 }
@@ -216,11 +217,14 @@ function mcpSecretNames(spec: McpSpec): string[] {
 
 /** A remote server's config → the text it was filled from, so a bound secret
  *  is put back by NAME (unbindMcpHeaders), never found by its value. */
-const MCP_TEMPLATES = new WeakMap<McpServerConfig, { url: string; headers: Record<string, string>; tenant: string; workspace: string }>();
+const MCP_TEMPLATES = new WeakMap<McpServerConfig, { url: string; headers: Record<string, string>; tenant: string; workspace: string; secrets?: boolean }>();
 
-export function mcpConfig(spec: McpSpec, tenant: string, workspace: string): McpServerConfig {
+export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts: { secrets?: boolean } = {}): McpServerConfig {
+  // A shared-agent turn (FOL-550) runs for every editor of the project: no secret is filled in, ${NAME} stays as written.
+  const secrets = opts.secrets !== false;
   const fillOne = (v: string) =>
     v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
+      if (!secrets) return whole;
       const hit = getSecret(tenant, secretName, workspace);
       return hit ? hit.value : whole;
     });
@@ -235,7 +239,7 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string): Mcp
   return spec.url
     ? // ${NAME} in the URL as in the headers (FOL-160); a site-bound one goes
       // back to its name for the egress proxy (unbindMcpHeaders).
-      remembered({ type: "http", url: fillOne(spec.url), headers: fill(spec.headers), alwaysLoad: true }, { url: spec.url, headers: spec.headers, tenant, workspace })
+      remembered({ type: "http", url: fillOne(spec.url), headers: fill(spec.headers), alwaysLoad: true }, { url: spec.url, headers: spec.headers, tenant, workspace, secrets })
     : {
         type: "stdio",
         command: spec.command!,
@@ -1157,6 +1161,11 @@ export function agentContext(
   );
   const body = parsedFront.content;
   const front: typeof parsedFront.data = bare ? withoutGrants(parsedFront.data) : parsedFront.data;
+  // A turn of the project's shared coding agent (FOL-550) gets no secret at
+  // all — none declared, none an API, MCP server or remote names, and so no
+  // fallback to an account secret: it runs for every editor of the project,
+  // on material they all share. Its tools are the agent's as usual.
+  const sharedTurn = !!identity.runId && readRun(tenant, workspace, identity.runId)?.context?.shared === true;
   // The prompt's sections, by name and by how often they change. Added in
   // the order they are computed; assembled stable first, so the model's
   // cache keeps the agent's half across steps and runs (prompt-layers.ts).
@@ -1452,7 +1461,7 @@ export function agentContext(
       if (rt) toolRuntimes.push(rt);
     }
     else {
-      mcpServers[def.name] = mcpConfig(def.spec, tenant, workspace);
+      mcpServers[def.name] = mcpConfig(def.spec, tenant, workspace, { secrets: !sharedTurn });
       mcpNames.push(def.name);
       mcpSecretRefs.push(...mcpSecretNames(def.spec));
     }
@@ -1465,7 +1474,7 @@ export function agentContext(
     for (const [name, raw] of Object.entries(front.mcpServers as Record<string, unknown>)) {
       const def = parseToolDef({ ...(raw as object), type: "mcp" }, name);
       if (def?.kind === "mcp") {
-        mcpServers[name] = mcpConfig(def.spec, tenant, workspace);
+        mcpServers[name] = mcpConfig(def.spec, tenant, workspace, { secrets: !sharedTurn });
         mcpNames.push(name);
         mcpSecretRefs.push(...mcpSecretNames(def.spec));
       }
@@ -1482,7 +1491,8 @@ export function agentContext(
   // tools are built, so the tools ask when they are called.
   let readsFiles = false;
   const keepIn = { dir: agentDir, readable: () => readsFiles };
-  const apiTools = buildApiTools(tenant, apis, workspace, undefined, keepIn);
+  // A shared turn's API tools are handed an empty vault, never the live one (FOL-550).
+  const apiTools = buildApiTools(tenant, apis, workspace, sharedTurn ? { env: {}, missing: [] } : undefined, keepIn);
   if (apiTools.promptLines.length) {
     parts.add("apis", `# APIs you can call\n\n${apiTools.promptLines.join("\n")}`);
   }
@@ -1548,7 +1558,7 @@ export function agentContext(
   // write it twice, and a run that forgot the second line would search
   // nothing and say so only at the provider.
   // A bare step declares none: only the model's own credential reaches it.
-  const declared: string[] = bare ? [] : [
+  const declared: string[] = bare || sharedTurn ? [] : [
     ...(Array.isArray(front.secrets) ? front.secrets.map(String) : []),
     ...toolSecrets,
     ...actionChoices.flatMap((c) => (c.provider ? [c.secret] : [])),
@@ -1565,7 +1575,7 @@ export function agentContext(
   ];
   // One name once, however many places asked for it.
   declared.splice(0, declared.length, ...new Set(declared));
-  const referenced = [...new Set([...apis.flatMap(secretsUsedByApi), ...mcpSecretRefs])];
+  const referenced = sharedTurn ? [] : [...new Set([...apis.flatMap(secretsUsedByApi), ...mcpSecretRefs])];
   // A remote's secret travels with the remote, as an API's does: naming it
   // under remotes: is enough. One nothing else in the step uses is resolved
   // apart, into remoteSecretEnv, and reaches the a2a tools alone — never
@@ -1575,7 +1585,7 @@ export function agentContext(
   // secret the agent also declares, or an API also uses, is the agent's own
   // choice to expose, and stays where it was.
   const remoteSecrets = remoteSecretNames(remotes);
-  const remoteOnlySecrets = remoteSecrets.filter((n) => !declared.includes(n) && !referenced.includes(n));
+  const remoteOnlySecrets = sharedTurn ? [] : remoteSecrets.filter((n) => !declared.includes(n) && !referenced.includes(n));
   const {
     env: secretEnv,
     from: secretScopes,
