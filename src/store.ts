@@ -1366,7 +1366,7 @@ export interface FlowInfo {
    *  (X-Slack-Signature, plus the url_verification handshake) or a plain
    *  `hmac` (X-Signature, hex SHA-256 of the body). `signingSecret` is the
    *  NAME of the vault secret holding the shared key, never its value. */
-  signature: "github" | "stripe" | "slack" | "hmac" | null;
+  signature: "github" | "stripe" | "slack" | "hmac" | "standard" | null;
   signingSecret: string | null;
   /** `delivery: file` (`trigger: webhook`) — the first step is also handed
    *  the whole request at inputs/webhook.json (triggers.ts
@@ -2089,7 +2089,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
   badEnum("priority", data.priority, ["high", "normal", "low"]);
   badEnum("catchup", data.catchup, ["none", "last"]);
   badEnum("on", data.on, ["completed", "failed", "blocked", "any"]);
-  badEnum("signature", data.signature, ["github", "stripe", "slack", "hmac"]);
+  badEnum("signature", data.signature, ["github", "stripe", "slack", "hmac", "standard"]);
   for (const p of checkFilter(data.filter)) frontProblems.push(p);
 
   steps.sort((a, b) => a.group - b.group);
@@ -2119,7 +2119,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     at: parseInstant(data.at),
     url: typeof data.url === "string" ? data.url.trim() : null,
     every: typeof data.every === "string" || typeof data.every === "number" ? (parseWait(String(data.every)) ?? null) : null,
-    signature: ["github", "stripe", "slack", "hmac"].includes(String(data.signature))
+    signature: ["github", "stripe", "slack", "hmac", "standard"].includes(String(data.signature))
       ? (String(data.signature) as FlowInfo["signature"])
       : null,
     signingSecret:

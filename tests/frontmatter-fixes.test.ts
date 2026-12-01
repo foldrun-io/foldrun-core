@@ -20,7 +20,7 @@ test("a flow enum typo is a check error, not a silent default", () => {
   assert.match(frontErrors("priority: urgent")[0], /priority: urgent — the values are high, normal, low\./);
   assert.match(frontErrors("catchup: all")[0], /catchup: all — the values are none, last\./);
   assert.match(frontErrors("on: done")[0], /on: done — the values are completed, failed, blocked, any\./);
-  assert.match(frontErrors("signature: hmac256")[0], /signature: hmac256 — the values are github, stripe, slack, hmac\./);
+  assert.match(frontErrors("signature: hmac256")[0], /signature: hmac256 — the values are github, stripe, slack, hmac, standard\./);
 });
 
 test("the valid values still parse and raise nothing", () => {
