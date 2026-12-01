@@ -13,6 +13,38 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [36.0.0] — 2026-12-01
+
+### Breaking changes
+
+- `HookDelivery` from `@foldrun/core` — outcome changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowInfo` from `@foldrun/core`
+
+### New in the public API
+
+- `@foldrun/core/door`
+- `DoorRequest` from `@foldrun/core/door`
+- `DoorResponse` from `@foldrun/core/door`
+- `DoorAnswer` from `@foldrun/core/door`
+- `DOOR_LIMITS` from `@foldrun/core/door`
+- `DOOR_CONTENT_TYPES` from `@foldrun/core/door`
+- `DOOR_FIXED_HEADERS` from `@foldrun/core/door`
+- `doorBusy` from `@foldrun/core/door`
+- `runDoorHook` from `@foldrun/core/door`
+- `readAnswer` from `@foldrun/core/door`
+- `runDoorHooks` from `@foldrun/core/door`
+- `doorRequest` from `@foldrun/core/door`
+- `DOOR_TIMEOUT` from `@foldrun/core/hooks`
+
+### feat
+
+- delivery hooks — customer code at a webhook's door (#251) ([66cdbdd](https://github.com/foldrun-io/foldrun-core/commit/66cdbdd))
+
 ## [35.9.0] — 2026-12-01
 
 ### Widened in the public API
