@@ -3902,7 +3902,8 @@ async function runStepBody(
           ...remoteNetworkHosts(stepRemotes),
           // A granted script tool's own `network:` — the sites its program
           // reaches (a gallery `docs` tool reaching context7.com).
-          ...scriptSpecs.flatMap((sc) => sc.network ?? []),
+          // A command step's sandbox gets no tool, so no tool's hosts (FOL-667, Codex r5).
+          ...(commandStep ? [] : scriptSpecs).flatMap((sc) => sc.network ?? []),
         ],
       });
       grant.network = { level: network.level, hosts: network.hosts };
@@ -3933,8 +3934,9 @@ async function runStepBody(
       const declaredIdentities = Object.entries(liveSecrets).filter(([, v]) => typeof v === "string" && isIdentityValue(v));
       const identitiesHeld = testRun
         ? withholdSecrets(Object.fromEntries(declaredIdentities), {
-            outward: scriptSpecs.some((sc) => sc.outward),
-            allow: scriptSpecs.some((sc) => sc.testMode === "allow"),
+            // A command step gets none of these scripts, so none of their test-mode exceptions (Codex r5).
+            outward: (commandStep ? [] : scriptSpecs).some((sc) => sc.outward),
+            allow: (commandStep ? [] : scriptSpecs).some((sc) => sc.testMode === "allow"),
           }).withheld
         : [];
       const identities = Object.fromEntries(
@@ -4137,8 +4139,8 @@ async function runStepBody(
       // (nothing withheld); see test-mode.ts for the order.
       if (testRun && materialise) {
         const held = withholdSecrets(Object.fromEntries(unbound.map((name) => [name, liveSecrets[name]])), {
-          outward: scriptSpecs.some((sc) => sc.outward),
-          allow: scriptSpecs.some((sc) => sc.testMode === "allow"),
+          outward: (commandStep ? [] : scriptSpecs).some((sc) => sc.outward),
+          allow: (commandStep ? [] : scriptSpecs).some((sc) => sc.testMode === "allow"),
         });
         // Bound secrets stay placeholders: the proxy, which holds the test
         // policy, is the only party that ever fills them.
@@ -4966,8 +4968,9 @@ async function runStepBody(
       // and this is the only guard there is.
       const held = testRun
         ? withholdSecrets(liveSecrets, {
-            outward: scriptSpecs.some((sc) => sc.outward),
-            allow: scriptSpecs.some((sc) => sc.testMode === "allow"),
+            // A command step gets none of these scripts, so none of their test-mode exceptions (Codex r5).
+            outward: (commandStep ? [] : scriptSpecs).some((sc) => sc.outward),
+            allow: (commandStep ? [] : scriptSpecs).some((sc) => sc.testMode === "allow"),
           })
         : { env: liveSecrets, withheld: [] as string[] };
       for (const name of held.withheld) {
@@ -5308,6 +5311,14 @@ export function commandRetrySafe(events: { text?: string; commandStarted?: true;
   const start = events.findLastIndex((e) => e.commandStarted === true);
   if (start < 0) return false;
   return events.slice(start + 1).some((e) => (typeof e.exitCode === "number" && e.exitCode !== 0) || (e.exitCode === null && typeof e.exitSignal === "string"));
+}
+
+/** Did a command step's attempt start its command and never report how it ended? No start line is unknown too
+ *  when the record shows the executor finished without one, or a restart cut the step. */
+export function commandEndUnknown(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+  const start = events.findLastIndex((e) => e.commandStarted === true);
+  if (start < 0) return events.some((e) => typeof e.text === "string" && /finished without running the command|interrupted mid-step/.test(e.text));
+  return !events.slice(start + 1).some((e) => e.exitCode !== undefined || typeof e.exitSignal === "string");
 }
 
 /** run: (FOL-667) — did the step's last command (the latest start line) exit 0? */
@@ -7654,6 +7665,17 @@ function driveRunInner(
             });
             return;
           }
+          // A command whose end never came back may have done its work (a log that stalled, a lost sandbox):
+          // handing it to a rescuer with "it failed" could do it again (FOL-667, Codex r5).
+          if (step.run !== undefined && commandEndUnknown(step.events.slice(commandAttemptFrom(step, 0)))) {
+            step.events.push({
+              t: new Date().toISOString(),
+              type: "info",
+              text: `not handing to [[${step.onFail}]] (on-fail): the command started and how it ended never came back, so it may have done its work`,
+            });
+            save();
+            return;
+          }
           // A rescuer on the same model supply hits the same wall. On 23 Oct
           // 2026 every desk's fixer started after a spent weekly window, was
           // refused the same way, and the issue read "fixer also failed"
@@ -7708,7 +7730,10 @@ function driveRunInner(
             type: "info",
             text: `failed — handing to [[${step.onFail}]] (on-fail)`,
           });
-          const failure = (step.result ?? step.events.filter((e) => e.type === "error").map((e) => e.text).join("\n")).slice(0, 4000);
+          // A command step's failure is its exit and stderr (the error lines), then what it printed: its stdout
+          // alone is often "starting build" and says nothing of why (Codex r1 P2).
+          const errorLines = step.events.filter((e) => e.type === "error").map((e) => e.text).join("\n");
+          const failure = (step.run !== undefined ? [errorLines, step.result ?? ""].filter(Boolean).join("\n\nstdout:\n") : (step.result ?? errorLines)).slice(0, 4000);
           // A gated step's approval travels with it: the rescuer acts inside
           // the same answer the failed agent had, and must be told what it
           // was. Fixers used to dig it out of the run record, and stop when

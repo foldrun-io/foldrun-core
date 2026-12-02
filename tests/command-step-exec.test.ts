@@ -145,3 +145,11 @@ test("a secret's derived names are masked too (NAME_PASSPHRASE)", async () => {
   const { out } = await run(`printenv CERT_PASSPHRASE`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CERT: "x", CERT_PASSPHRASE: pass }, commandSecretNames: ["CERT"] });
   assert.equal(out.result, "[redacted]");
 });
+
+test("a short ssh password named by NAME_PASSWORD_FILE is masked whatever its length", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-"));
+  const pw = path.join(dir, "box.pw");
+  fs.writeFileSync(pw, "s3cr3t7");
+  const { out } = await run(`printenv BOX_PASSWORD_FILE | xargs cat`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", BOX: "/opt/wrap/box", BOX_PASSWORD_FILE: pw }, commandSecretNames: ["BOX"] });
+  assert.equal(out.result, "[redacted]");
+});

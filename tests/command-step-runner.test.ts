@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } from "../src/run-container.ts";
-import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck, commandRetrySafe, commandAttemptFrom } from "../src/runner.ts";
+import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck, commandRetrySafe, commandAttemptFrom, commandEndUnknown } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { FlowStep } from "../src/store.ts";
 
@@ -235,5 +235,26 @@ test("a command step's input names no tools but Bash, and no scripts", async () 
     await waitForRun("acme", "desk", run.id, 20_000);
     assert.deepEqual(seen[0]!.input.allowed, ["Bash"]);
     assert.deepEqual(seen[0]!.input.scripts, []);
+  });
+});
+
+test("a command whose end never came back is not handed to on-fail: — the rescuer could do it again", async () => {
+  assert.equal(commandEndUnknown([{ commandStarted: true }]), true);
+  assert.equal(commandEndUnknown([{ commandStarted: true }, { exitCode: 3 }]), false);
+  assert.equal(commandEndUnknown([{ text: "run: the executor finished without running the command (no exit code came back) — not counted as passed" }]), true);
+  assert.equal(commandEndUnknown([{ text: "run: this agent may not use Bash" }]), false);
+  const ran: string[] = [];
+  const fake: Fake = async (args) => {
+    ran.push(args.input.agentRel);
+    if (args.input.command) args.emit("info", "run: publish", { commandStarted: true });
+    return ok("done");
+  };
+  const files = { ...AGENT, "agents/fixer/agent.md": "---\nname: fixer\ndescription: fixes\n---\n\nFix.\n" };
+  await withWs("fake", fake, files, async () => {
+    const run = startFlowRun("acme", "desk", [step({ onFail: "fixer" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.deepEqual(ran, ["agents/builder"], "the rescuer never ran");
+    assert.ok(done!.steps[0]!.events.some((e) => /not handing to \[\[fixer\]\]/.test(e.text)), JSON.stringify(done!.steps[0]!.events.map((e) => e.text)));
   });
 });
