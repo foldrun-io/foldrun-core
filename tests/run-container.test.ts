@@ -1038,3 +1038,15 @@ test("the browsers stage is one layer per engine, and no step touches a whole /o
   assert.doesNotMatch(browsers, /chmod -R a\+rX \/opt\/browser(\s|$)/, "only what the install just added is made readable");
   assert.match(browsers, /find \/opt\/browser -mindepth 1 -maxdepth 1 -newer \/tmp\/\.engine-stamp -exec chmod -R a\+rX/);
 });
+
+test("the runner's own package.json sets dependency floors before core is installed (FOL-670)", () => {
+  // The runner is cached by a tag over this text, so a security fix in one of
+  // core's dependencies only gets in through a floor here (npm honours
+  // root-level overrides; a dependency's own are ignored).
+  const df = runnerDockerfile();
+  const set = df.indexOf("npm pkg set --json 'overrides=");
+  assert.ok(set > 0, "overrides are written into /opt/runner/package.json");
+  assert.ok(set < df.indexOf("npm install ./foldrun-core.tgz"), "before core is installed");
+  const json = df.slice(set).match(/overrides=(\{[^']*\})'/)?.[1];
+  assert.equal(JSON.parse(json ?? "null")["cross-spawn"], "^7.1.0");
+});
