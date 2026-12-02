@@ -137,7 +137,9 @@ export const MESSAGE_MAX = 4_000;
 export const POLL_MS = 25_000;
 export const ASK_DEFAULT_SEC = 30 * 60;
 
-/** How many questions one step may put to a person (FOL-654). Each may wait
+/** How many questions one try of a step may put to a person (FOL-654). Per
+ *  try, like `timeout:` and the outer deadlines it widens: each try is its
+ *  own sandbox with its own clock, so a retry starts the count again. Each may wait
  *  up to its `ask: {timeout}`, and that wait does not count against the
  *  step's own `timeout:`, so the sandbox's outer deadlines leave room for
  *  this many full waits (askAllowanceSec); a fourth question is refused and
@@ -380,6 +382,44 @@ export function parseDuration(raw: unknown): number | null {
   return Math.round(Number(m[1]) * mult);
 }
 
+/** A terminal (or other local) answer, given up on after `timeoutSec`: the
+ *  prompt is told to stop through its signal, and a prompt that ignores it
+ *  is not waited for either. Throwing counts as no answer. */
+async function askLocally(
+  local: NonNullable<Parameters<typeof buildAskTool>[0]["local"]>,
+  question: string,
+  options: string[] | undefined,
+  timeoutSec: number,
+): Promise<string | null> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      ac.abort();
+      resolve(null);
+    }, timeoutSec * 1000);
+  });
+  try {
+    return await Promise.race([local(question, options, ac.signal).catch(() => null), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Run an idempotent call up to `tries` times, `gapMs` apart; true once it
+ *  went through. */
+export async function retried(call: () => Promise<unknown>, tries = 3, gapMs = 1_000): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    try {
+      await call();
+      return true;
+    } catch {
+      if (i < tries - 1) await new Promise((r) => setTimeout(r, gapMs * (i + 1)));
+    }
+  }
+  return false;
+}
+
 export const NO_ANSWER =
   "No one answered in time. Decide for yourself if the choice is safe and say what you chose and why; if it is not, stop and reply BLOCKED with the question.";
 
@@ -391,7 +431,9 @@ export function buildAskTool(opts: {
   channel: OperatorChannel | null;
   timeoutSec: number;
   emit: Emit;
-  local?: (question: string, options?: string[]) => Promise<string | null>;
+  /** Must give up when `signal` aborts (the ask's timeout): the step's clock
+   *  is paused while it waits, so an unattended prompt would hold it forever. */
+  local?: (question: string, options: string[] | undefined, signal: AbortSignal) => Promise<string | null>;
   now?: () => number;
   /** Where the step's clock learns a person is being waited for (FOL-654). */
   waits?: PersonWaits;
@@ -411,13 +453,13 @@ export function buildAskTool(opts: {
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
       if (!q) return { ...text("ask_person needs a question."), isError: true };
       if (asked >= ASK_PER_STEP) {
-        return { ...text(`ask_person: this step has already asked ${ASK_PER_STEP} questions, the most one step may. Decide with what you know, or stop and say what you need.`), isError: true };
+        return { ...text(`ask_person: this try of the step has already asked ${ASK_PER_STEP} questions, the most one try may. Decide with what you know, or stop and say what you need.`), isError: true };
       }
       asked++;
       opts.waits?.start();
       try {
       if (!opts.channel) {
-        const local = opts.local ? await opts.local(q, opts2.length ? opts2 : undefined) : null;
+        const local = opts.local ? await askLocally(opts.local, q, opts2.length ? opts2 : undefined, opts.timeoutSec) : null;
         const id = "local";
         opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(opts2.length ? { options: opts2 } : {}) } });
         if (local === null || local.trim() === "") {
@@ -451,12 +493,10 @@ export function buildAskTool(opts: {
         }
       }
       // Close it on the proxy, so the dashboard stops offering a box whose
-      // answer nobody would read. Best effort: a failure changes nothing here.
-      try {
-        await opts.channel.close?.(id);
-      } catch {
-        /* the proxy's TTL clears it eventually */
-      }
+      // answer nobody would read. Tried a few times (it is idempotent); past
+      // that the attempt's end closes it again, and the proxy's TTL last.
+      const channel = opts.channel;
+      if (channel.close) await retried(() => channel.close!(id));
       opts.emit("info", `no answer after ${Math.round(opts.timeoutSec / 60)} min`, { operator: { kind: "unanswered", id } });
       return text(NO_ANSWER);
       } finally {
@@ -574,7 +614,7 @@ export function peersPromptLine(siblings: PeerInfo[]): string {
 
 /** The line the system prompt gets for it. */
 export function askPromptLine(timeoutSec: number): string {
-  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait (the wait does not use up its time limit); if nobody answers, you are told so. At most ${ASK_PER_STEP} questions in one step: ask for everything you need at once.`;
+  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait (the wait does not use up its time limit); if nobody answers, you are told so. At most ${ASK_PER_STEP} questions in one try of the step: ask for everything you need at once.`;
 }
 
 const fmtWait = (sec: number) => (sec >= 3600 ? `${Math.round(sec / 360) / 10} h` : `${Math.round(sec / 60)} min`);

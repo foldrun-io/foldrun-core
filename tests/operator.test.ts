@@ -17,6 +17,7 @@ import {
   buildAskTool,
   closeOpenQuestions,
   httpChannel,
+  retried,
   inboxReader,
   isOperatorEvent,
   openQuestion,
@@ -412,4 +413,29 @@ test("closeOpenQuestions: an ended attempt leaves no question open on the record
   assert.equal(openQuestion(step), null);
   assert.equal(step.questions![0].answer, "yes", "an answered question keeps its answer");
   assert.deepEqual(closeOpenQuestions(step), [], "closing twice changes nothing");
+});
+
+test("a local prompt nobody answers gives up at the ask's timeout, and the step's clock runs again (FOL-654)", async () => {
+  const w = new PersonWaits();
+  let aborted = false;
+  const r = recorder();
+  // A prompt that would wait forever, but listens to its signal.
+  const listens = buildAskTool({
+    channel: null, timeoutSec: 0.05, emit: r.emit as never, waits: w,
+    local: (_q, _o, signal) => new Promise((resolve) => signal.addEventListener("abort", () => { aborted = true; resolve(null); })),
+  });
+  assert.equal(textOf((await listens.call({ question: "Ship it?" })) as never), NO_ANSWER);
+  assert.equal(aborted, true, "the prompt was told to stop");
+  assert.equal(w.waiting, false);
+  // One that ignores the signal is not waited for either.
+  const deaf = buildAskTool({ channel: null, timeoutSec: 0.05, emit: r.emit as never, waits: w, local: () => new Promise(() => {}) });
+  assert.equal(textOf((await deaf.call({ question: "Ship it?" })) as never), NO_ANSWER);
+  assert.equal(w.waiting, false);
+});
+
+test("retried: an idempotent close is tried again after a failure, and says whether it went through", async () => {
+  let n = 0;
+  assert.equal(await retried(async () => { if (++n < 3) throw new Error("blip"); }, 3, 1), true);
+  assert.equal(n, 3);
+  assert.equal(await retried(async () => { throw new Error("down"); }, 2, 1), false);
 });

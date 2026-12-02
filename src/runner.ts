@@ -53,7 +53,7 @@ import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-t
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
-import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
+import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
@@ -2477,13 +2477,15 @@ async function notifyQuestion(tenant: string, workspace: string, runId: string, 
 }
 
 /** The local stand-in for a person: the terminal, when there is one. */
-async function terminalAsk(question: string, options?: string[]): Promise<string | null> {
+async function terminalAsk(question: string, options: string[] | undefined, signal: AbortSignal): Promise<string | null> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const list = options?.length ? `\n${options.map((o, i) => `  ${i + 1}. ${o}`).join("\n")}\n` : "";
-    const raw = (await rl.question(`\n  the agent asks: ${question}${list}\n  your answer: `)).trim();
+    // The ask's timeout ends the prompt (FOL-654): the step's clock is
+    // paused meanwhile, so nobody at the terminal must not hold it forever.
+    const raw = (await rl.question(`\n  the agent asks: ${question}${list}\n  your answer: `, { signal }).catch(() => "")).trim();
     const n = Number(raw);
     return options?.length && Number.isInteger(n) && n >= 1 && n <= options.length ? options[n - 1] : raw || null;
   } finally {
@@ -2541,6 +2543,21 @@ async function clearSnapshotAttempt(agentDir: string, tenant: string, step: Step
   const root = workspaceRootOf(agentDir);
   if (!readRun(tenant, path.basename(root), runId)?.snapshot) return;
   await dropRunAgentOutputs(tenant, path.basename(root), root, runId, step.agent);
+}
+
+/** The attempt that asked is over (FOL-655): its unanswered questions are
+ *  closed in the record and on the live line. The live close names the
+ *  step's index too, so a question the store took but whose reply never
+ *  reached the sandbox (so it is in no trace) is closed as well; it is
+ *  idempotent, and tried a few times before the line's TTL is left to it. */
+async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: string | undefined, stepIndex: number): Promise<void> {
+  const ids = closeOpenQuestions(step);
+  if (ids.length) {
+    step.events.push({ t: new Date().toISOString(), type: "info", text: `the attempt ended with ${ids.length === 1 ? "a question" : `${ids.length} questions`} unanswered — closed` });
+  }
+  const close = platform.egress.closeQuestions;
+  if (!close || !runId || (stepIndex < 0 && !ids.length)) return;
+  await retried(() => close({ tenant, runId, ids, ...(stepIndex >= 0 ? { step: stepIndex } : {}) }));
 }
 
 /** A step, and then whatever its captured calls still hold (captured-calls.ts). */
@@ -6593,6 +6610,8 @@ function driveRunInner(
             clearInterval(watch);
             reserved.delete(child);
           }
+          // A job cancelled mid-question leaves none open (FOL-655).
+          await closeAttemptQuestions(child, tenant, run.id, run.steps.indexOf(child));
           // runStep mutates child.status; widen past TS's "running" narrowing.
           const ended: string = child.status;
           const status = ended === "completed" ? "completed" : ended === "skipped" ? "skipped" : "failed";
@@ -6930,11 +6949,7 @@ function driveRunInner(
                 }
                 // Its questions die with the attempt (FOL-655): a retry asks
                 // afresh, and nobody should answer one no step will read.
-                const deadQuestions = closeOpenQuestions(step);
-                if (deadQuestions.length) {
-                  step.events.push({ t: new Date().toISOString(), type: "info", text: `the attempt ended with ${deadQuestions.length === 1 ? "a question" : `${deadQuestions.length} questions`} unanswered — closed` });
-                  await platform.egress.closeQuestions?.({ tenant, runId: run.id, ids: deadQuestions }).catch(() => undefined);
-                }
+                await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step));
                 recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach);
                 save();
                 // A stop destroys the step's sandbox, which reads here as a
@@ -7155,6 +7170,7 @@ function driveRunInner(
             resumed.status = "running";
             save();
             await runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed));
+            await closeAttemptQuestions(resumed, tenant, run.id, run.steps.indexOf(resumed));
             settleRescue(step, resumed);
             return;
           }
@@ -7213,6 +7229,7 @@ function driveRunInner(
           rescue.status = "running";
           save();
           await runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue));
+          await closeAttemptQuestions(rescue, tenant, run.id, run.steps.indexOf(rescue));
           settleRescue(step, rescue);
         };
         // What a rescue's end means for the step it took over.

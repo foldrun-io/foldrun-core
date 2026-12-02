@@ -230,8 +230,10 @@ export interface EgressHooks {
   stepEnded?(args: { tenant: string; runId: string; step: number }): Promise<void>;
   /** These questions' attempt ended with no answer (FOL-655): close them on
    *  the live line, so no dashboard offers to answer a step that is gone and a
-   *  late answer is refused. Optional: without it they expire with the line. */
-  closeQuestions?(args: { tenant: string; runId: string; ids: string[] }): Promise<void>;
+   *  late answer is refused. With `step` (its index in run.steps), every
+   *  question still open under that step goes too, ids or not. Optional:
+   *  without it they expire with the line. */
+  closeQuestions?(args: { tenant: string; runId: string; ids: string[]; step?: number }): Promise<void>;
   /** Serve the jobs a step posts to the delegate door while it runs
    *  (`sandbox: own` sub-agents): each is handed to `run`, whose result the
    *  door then answers the step's long-poll with. `close()` stops serving
