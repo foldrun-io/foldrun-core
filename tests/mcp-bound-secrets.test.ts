@@ -432,3 +432,29 @@ test("header put-back stays fast over many headers (Codex r6)", async () => {
   assert.equal(putBackInHeaderBlock(block, [["PIN", "a"]]).hits.size, 1);
   assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
 });
+
+test("a value written with its sites: bound in the same write, an older binding replaced, a bad site refused before anything is stored (FOL-677)", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-sites-write-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    fs.mkdirSync(path.join(root, "acme/workspaces/desk"), { recursive: true });
+    const { setSecret, setSecretSites, secretSites, getSecret } = await import("../src/secrets.ts");
+    setSecret("acme", "TRACKER", "old-value", "desk");
+    setSecretSites("acme", "TRACKER", ["old-host.example.com"], "desk");
+    setSecret("acme", "TRACKER", "new-value", "desk", undefined, { sites: ["mcp.tracker.example"] });
+    assert.deepEqual(secretSites("acme", ["TRACKER"], "desk").TRACKER, ["mcp.tracker.example"], "the new value is usable only at its own host");
+    assert.equal(getSecret("acme", "TRACKER", "desk")!.value, "new-value");
+    // Without sites, a new value keeps the binding it had (unchanged rule).
+    setSecret("acme", "TRACKER", "newer-value", "desk");
+    assert.deepEqual(secretSites("acme", ["TRACKER"], "desk").TRACKER, ["mcp.tracker.example"]);
+    assert.throws(() => setSecret("acme", "TRACKER", "bad-value", "desk", undefined, { sites: ["[2001:db8::1]"] }), /not a site/);
+    assert.equal(getSecret("acme", "TRACKER", "desk")!.value, "newer-value", "a refused write leaves the old credential");
+    assert.throws(() => setSecret("acme", "FRESH", "v", "desk", undefined, { sites: ["https://x.example.com"] }), /not a site/);
+    assert.equal(getSecret("acme", "FRESH", "desk"), null, "nothing stored under a fresh name");
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

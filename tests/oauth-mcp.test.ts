@@ -46,6 +46,8 @@ test("canonical resource and the URL check", () => {
   assert.equal(canonicalResource("https://mcp.example.com/mcp?team=1"), "https://mcp.example.com/mcp?team=1");
   assert.match(mcpServerUrlProblem("http://mcp.example.com/mcp")!, /https/);
   assert.match(mcpServerUrlProblem("not a url")!, /URL/);
+  assert.notEqual(mcpServerUrlProblem("https://u:p@mcp.example.com/mcp"), null);
+  assert.match(mcpServerUrlProblem("https://[2001:db8::1]/mcp")!, /IPv6/);
   assert.equal(mcpServerUrlProblem("https://mcp.example.com/mcp"), null);
   assert.deepEqual(protectedResourceUrls("https://mcp.example.com/v1/mcp/"), [
     "https://mcp.example.com/.well-known/oauth-protected-resource/v1/mcp",
@@ -60,6 +62,10 @@ test("a Bearer challenge's parameters, quoted or not, and another scheme's skipp
   });
   assert.deepEqual(bearerChallenge("Bearer error=invalid_token"), { error: "invalid_token" });
   assert.deepEqual(bearerChallenge('Basic realm="x"'), {});
+  // A later scheme's parameters are its own, never Bearer's (Codex, FOL-677).
+  assert.deepEqual(bearerChallenge('Bearer realm="a", Basic realm="b", scope="evil", resource_metadata="https://evil.example.com/m"'), { realm: "a" });
+  assert.deepEqual(bearerChallenge('Basic realm="b", Bearer scope="good"'), { scope: "good" });
+  assert.deepEqual(bearerChallenge('Negotiate abc==, Bearer scope="s"'), { scope: "s" });
   assert.deepEqual(bearerChallenge(null), {});
 });
 
@@ -96,7 +102,9 @@ test("no challenge: the well-known places, path first, then the root; a resource
 });
 
 test("metadata for another resource is refused (RFC 9728 §3.3)", async () => {
-  for (const resource of ["https://evil.example.com/mcp", "https://mcp.example.com/other", "https://mcp.example.com/mcpx"]) {
+  // A parent path or the origin, named by the challenge's document, would
+  // widen the token past the server asked about (Codex, FOL-677).
+  for (const resource of ["https://evil.example.com/mcp", "https://mcp.example.com/other", "https://mcp.example.com/mcpx", "https://mcp.example.com", "https://mcp.example.com/mcp#x", "https://u@mcp.example.com/mcp"]) {
     const { fetcher } = fake({
       "POST https://mcp.example.com/mcp": () => new Response("", { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://mcp.example.com/meta"' } }),
       "https://mcp.example.com/meta": json({ resource, authorization_servers: ["https://auth.example.com"] }),
@@ -109,6 +117,21 @@ test("refusals: a server that needs no sign-in, metadata over http, no authoriza
   await assert.rejects(
     fetchProtectedResource("https://mcp.example.com/mcp", fake({ "POST https://mcp.example.com/mcp": json({ jsonrpc: "2.0", id: 1, result: {} }) }).fetcher),
     /needs no OAuth connection/,
+  );
+  // A public handshake that publishes metadata is still a sign-in: the
+  // well-known places are read either way.
+  const open = await fetchProtectedResource("https://mcp.example.com/mcp", fake({
+    "POST https://mcp.example.com/mcp": json({ jsonrpc: "2.0", id: 1, result: {} }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] }),
+  }).fetcher);
+  assert.equal(open.metadata.resource, "https://mcp.example.com/mcp");
+  // The path's document is for the server, not its origin.
+  await assert.rejects(
+    fetchProtectedResource("https://mcp.example.com/team/mcp", fake({
+      "POST https://mcp.example.com/team/mcp": () => new Response("", { status: 401 }),
+      "https://mcp.example.com/.well-known/oauth-protected-resource/team/mcp": json({ resource: "https://mcp.example.com/team", authorization_servers: ["https://auth.example.com"] }),
+    }).fetcher),
+    /refused \(RFC 9728/,
   );
   await assert.rejects(
     fetchProtectedResource("https://mcp.example.com/mcp", fake({ "POST https://mcp.example.com/mcp": () => new Response("", { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="http://mcp.example.com/meta"' } }) }).fetcher),
@@ -164,4 +187,28 @@ test("the client ID metadata document names its own URL as client_id", () => {
   assert.equal(doc.client_id, "https://dash.example.com/v1/oauth/client-metadata");
   assert.equal(doc.token_endpoint_auth_method, "none");
   assert.deepEqual(doc.redirect_uris, ["https://dash.example.com/v1/oauth/callback"]);
+});
+
+test("an authorization server whose endpoints are on another site is refused unless it sends iss (mix-up, RFC 9700 §4.4.2)", async () => {
+  const routes = (as: object) => fake({
+    "POST https://mcp.example.com/mcp": () => new Response("", { status: 401 }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] }),
+    "https://auth.example.com/.well-known/oauth-authorization-server": json(as),
+  }).fetcher;
+  const mixed = { ...AS, authorization_endpoint: "https://accounts.big-provider.example/authorize" };
+  await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", routes(mixed)), /another site .* mix-up/);
+  await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", routes({ ...AS, registration_endpoint: "https://elsewhere.example/register" })), /another site/);
+  // One that sends iss is checked by the callback instead.
+  const ok = await discoverMcpSignIn("https://mcp.example.com/mcp", routes({ ...mixed, authorization_response_iss_parameter_supported: true }));
+  assert.equal(ok.client.authorize_url, mixed.authorization_endpoint);
+});
+
+test("discovery is bounded: at most three authorization servers are tried, once each", async () => {
+  const { fetcher, calls } = fake({
+    "POST https://mcp.example.com/mcp": () => new Response("", { status: 401 }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": json({ resource: "https://mcp.example.com/mcp", authorization_servers: Array.from({ length: 50 }, (_, i) => `https://as${i % 10}.example.com`) }),
+  });
+  await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", fetcher), /no authorization server/);
+  const hosts = new Set(calls.filter((c) => c.url.includes("/.well-known/oauth-authorization-server") || c.url.includes("openid-configuration")).map((c) => new URL(c.url).host));
+  assert.deepEqual([...hosts].sort(), ["as0.example.com", "as1.example.com", "as2.example.com"]);
 });

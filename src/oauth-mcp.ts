@@ -55,6 +55,10 @@ export function mcpServerUrlProblem(url: string): string | null {
   }
   if (!isSecureUrl(url)) return "the MCP server's address must be https";
   if (u.hash) return "the MCP server's address has no fragment";
+  if (u.username || u.password) return "the MCP server's address carries no user name or password";
+  // A connection is bound to the server's host, and a site is a domain name:
+  // an IPv6 address could never be bound, so it is refused before anything.
+  if (u.hostname.startsWith("[")) return "the MCP server's address must be a domain name, not an IPv6 address";
   return null;
 }
 
@@ -68,22 +72,49 @@ export function protectedResourceUrls(serverUrl: string): string[] {
   ])];
 }
 
-/** The parameters of a `WWW-Authenticate: Bearer …` challenge (RFC 6750
- *  §3, RFC 9728 §5.1): `resource_metadata`, `scope`, `error`. Quoted or
- *  token values; another scheme's challenge in the same header is skipped. */
-export function bearerChallenge(header: string | null): Record<string, string> {
-  if (!header) return {};
-  const m = /(?:^|,\s*)Bearer\b\s*(.*)$/i.exec(header);
-  if (!m) return {};
-  const out: Record<string, string> = {};
-  const re = /([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]+))/g;
-  let hit: RegExpExecArray | null;
-  while ((hit = re.exec(m[1]!)) !== null) {
-    const key = hit[1]!.toLowerCase();
-    // First one wins: a later scheme's parameter of the same name is not Bearer's.
-    if (!(key in out)) out[key] = hit[2] !== undefined ? hit[2].replace(/\\(.)/g, "$1") : hit[3]!;
+const TOKEN = "[A-Za-z0-9!#$%&'*+.^_`|~-]+";
+/** Every challenge in a `WWW-Authenticate` header (RFC 9110 §11.6.1):
+ *  scheme, then its parameters (or one token68) up to the next scheme. */
+export function authChallenges(header: string): { scheme: string; params: Record<string, string> }[] {
+  const out: { scheme: string; params: Record<string, string> }[] = [];
+  const scheme = new RegExp(`[\\s,]*(${TOKEN})`, "y");
+  const param = new RegExp(`[\\s,]*(${TOKEN})\\s*=\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([^\\s,"]*))`, "y");
+  const token68 = /[ \t]+[A-Za-z0-9._~+/-]+=*(?=[\s]*(?:,|$))/y;
+  let pos = 0;
+  while (pos < header.length) {
+    scheme.lastIndex = pos;
+    const s = scheme.exec(header);
+    if (!s) break;
+    pos = scheme.lastIndex;
+    const params: Record<string, string> = Object.create(null);
+    token68.lastIndex = pos;
+    // A token68 is the whole of a challenge's credentials (Negotiate abc==).
+    const t = new RegExp(`[ \\t]+${TOKEN}\\s*=`, "y");
+    t.lastIndex = pos;
+    if (!t.test(header) && token68.exec(header)) {
+      pos = token68.lastIndex;
+    } else {
+      for (;;) {
+        param.lastIndex = pos;
+        const p = param.exec(header);
+        if (!p) break;
+        pos = param.lastIndex;
+        const key = p[1]!.toLowerCase();
+        if (!(key in params)) params[key] = p[2] !== undefined ? p[2].replace(/\\(.)/g, "$1") : p[3]!;
+      }
+    }
+    out.push({ scheme: s[1]!, params });
   }
   return out;
+}
+
+/** The parameters of the `Bearer` challenge in a `WWW-Authenticate` header
+ *  (RFC 6750 §3, RFC 9728 §5.1): `resource_metadata`, `scope`, `error`.
+ *  Another scheme's parameters are never Bearer's. */
+export function bearerChallenge(header: string | null): Record<string, string> {
+  if (!header) return {};
+  const bearer = authChallenges(header).find((c) => c.scheme.toLowerCase() === "bearer");
+  return bearer ? { ...bearer.params } : {};
 }
 
 /** A final answer from the server (it needs no sign-in, it points somewhere
@@ -98,48 +129,77 @@ async function readJson(res: Response): Promise<unknown> {
   }
 }
 
+/** All of discovery — every request it makes — ends by this, however many
+ *  places a server points at. */
+const DISCOVERY_MS = 30_000;
+const STEP_MS = 10_000;
+/** How many authorization servers are tried, of those a document lists. */
+const MAX_ISSUERS = 3;
+const clip = (text: string) => (text.length > 200 ? `${text.slice(0, 200)}…` : text);
+
+function signal(deadline: AbortSignal): AbortSignal {
+  return AbortSignal.any([deadline, AbortSignal.timeout(STEP_MS)]);
+}
+
 /**
  * Steps 1–2: find and read the server's protected resource metadata. The
  * first request is an MCP `initialize` with no credential, as a client
- * would send; its 401's challenge says where the metadata is.
+ * would send; its 401's challenge says where the metadata is. A server that
+ * answers it anyway may still protect its tools, so the well-known places
+ * are read either way.
+ *
+ * RFC 9728 §3.3: each place is read for one resource and the document must
+ * name exactly that one — the challenge's and the path's are for the server
+ * asked about, the root's for its origin. A document naming anything else
+ * (a parent path included) is refused: a server cannot widen the token.
  */
-export async function fetchProtectedResource(serverUrl: string, fetcher: Fetcher): Promise<{ url: string; metadata: ProtectedResourceMetadata; scope?: string }> {
+export async function fetchProtectedResource(
+  serverUrl: string,
+  fetcher: Fetcher,
+  deadline: AbortSignal = AbortSignal.timeout(DISCOVERY_MS),
+): Promise<{ url: string; metadata: ProtectedResourceMetadata; scope?: string }> {
   const problem = mcpServerUrlProblem(serverUrl);
   if (problem) throw new Error(problem);
   const tried: string[] = [];
   let scope: string | undefined;
-  const candidates: string[] = [];
+  let open = false;
+  const server = new URL(serverUrl);
+  const asked = canonicalResource(serverUrl);
+  const candidates: { url: string; expect: string }[] = [];
   try {
     const res = await fetcher(serverUrl, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "foldrun", version: "1" } } }),
       redirect: "error",
-      signal: AbortSignal.timeout(10_000),
+      signal: signal(deadline),
     });
     await res.body?.cancel().catch(() => {});
-    if (res.ok) throw new Refused(`${serverUrl} answered without a sign-in — it needs no OAuth connection (use it as it is, or with the token its docs name in headers:) — refused`);
-    if (res.status !== 401 && res.status !== 403) {
-      tried.push(`${serverUrl} (${res.status}, not 401)`);
-    }
-    const challenge = bearerChallenge(res.headers.get("www-authenticate"));
+    if (res.ok) open = true;
+    else if (res.status !== 401 && res.status !== 403) tried.push(`${serverUrl} (${res.status}, not 401)`);
+    const challenge = res.ok ? {} : bearerChallenge(res.headers.get("www-authenticate"));
     if (challenge.scope) scope = challenge.scope;
     if (challenge.resource_metadata) {
-      if (!isSecureUrl(challenge.resource_metadata)) throw new Refused(`the server named its resource metadata at ${challenge.resource_metadata}, which is not https — refused`);
-      candidates.push(challenge.resource_metadata);
+      if (!isSecureUrl(challenge.resource_metadata)) throw new Refused(`the server named its resource metadata at ${clip(challenge.resource_metadata)}, which is not https — refused`);
+      candidates.push({ url: challenge.resource_metadata, expect: asked });
     }
   } catch (err) {
     if (err instanceof Refused) throw err;
-    tried.push(`${serverUrl} (${err instanceof Error ? err.message : String(err)})`);
+    tried.push(`${serverUrl} (${clip(err instanceof Error ? err.message : String(err))})`);
   }
-  candidates.push(...protectedResourceUrls(serverUrl));
-  const want = canonicalResource(serverUrl);
-  for (const url of [...new Set(candidates)]) {
+  const path = server.pathname.replace(/\/+$/, "");
+  if (path) candidates.push({ url: `${server.origin}/.well-known/oauth-protected-resource${path}`, expect: canonicalResource(`${server.origin}${path}`) });
+  candidates.push({ url: `${server.origin}/.well-known/oauth-protected-resource`, expect: canonicalResource(server.origin) });
+  const seen = new Set<string>();
+  for (const { url, expect } of candidates) {
+    if (seen.has(url)) continue;
+    seen.add(url);
     let res: Response;
     try {
-      res = await fetcher(url, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000) });
+      res = await fetcher(url, { headers: { accept: "application/json" }, redirect: "error", signal: signal(deadline) });
     } catch (err) {
-      tried.push(`${url} (${err instanceof Error ? err.message : String(err)})`);
+      tried.push(`${url} (${clip(err instanceof Error ? err.message : String(err))})`);
+      if (deadline.aborted) break;
       continue;
     }
     if (!res.ok) {
@@ -153,22 +213,25 @@ export async function fetchProtectedResource(serverUrl: string, fetcher: Fetcher
       continue;
     }
     const metadata = doc as ProtectedResourceMetadata;
-    // RFC 9728 §3.3: the document is for the resource asked about, or it is
-    // not used — a server cannot send foldrun's consent to another resource.
     let named: string;
     try {
+      const u = new URL(metadata.resource);
+      // Compared as written, less only what canonical form allows: a
+      // fragment or user info would be dropped by canonicalResource.
+      if (u.hash || u.username || u.password) throw new Error("fragment or user info");
       named = canonicalResource(metadata.resource);
     } catch {
-      throw new Error(`the metadata at ${url} names the resource ${JSON.stringify(metadata.resource)}, which is not a URL — refused (RFC 9728 §3.3)`);
+      throw new Error(`the metadata at ${url} names the resource ${clip(JSON.stringify(metadata.resource))}, which is not a plain URL — refused (RFC 9728 §3.3)`);
     }
-    if (named !== want && !want.startsWith(`${named}/`)) {
-      throw new Error(`the metadata at ${url} is for ${metadata.resource}, not ${serverUrl} — refused (RFC 9728 §3.3)`);
+    if (named !== expect) {
+      throw new Error(`the metadata at ${url} is for ${clip(metadata.resource)}, not ${expect} — refused (RFC 9728 §3.3)`);
     }
     if (!Array.isArray(metadata.authorization_servers) || !metadata.authorization_servers.some((s) => typeof s === "string")) {
       throw new Error(`the metadata at ${url} names no authorization server — this server does not sign in with OAuth`);
     }
     return { url, metadata, ...(scope ? { scope } : {}) };
   }
+  if (open) throw new Error(`${serverUrl} answered without a sign-in and publishes no OAuth metadata — it needs no OAuth connection (use it as it is, or with the token its docs name in headers:)`);
   throw new Error(`no OAuth sign-in found for ${serverUrl} — it may take a fixed token in a header instead; tried ${tried.join(", ")}`);
 }
 
@@ -192,19 +255,42 @@ export interface McpSignIn {
   registration: McpClientRegistration;
 }
 
+/** The endpoints of a discovered client (and any `more`) that are not on
+ *  its issuer's origin. */
+export function endpointsOffIssuer(client: DiscoveredClientConfig, more: string[] = []): string[] {
+  let origin: string;
+  try {
+    origin = new URL(client.issuer).origin;
+  } catch {
+    return [client.issuer];
+  }
+  const urls = [client.authorize_url, client.token_url, client.par_url, client.revocation_url, client.device_url, ...more];
+  return urls.filter((u): u is string => typeof u === "string" && u !== "").filter((u) => {
+    try {
+      return new URL(u).origin !== origin;
+    } catch {
+      return true;
+    }
+  });
+}
+
 /** Steps 1–4 short of registering: everything a saved app needs except its client id. */
 export async function discoverMcpSignIn(serverUrl: string, fetcher: Fetcher): Promise<McpSignIn> {
-  const pr = await fetchProtectedResource(serverUrl, fetcher);
-  const servers = pr.metadata.authorization_servers!.filter((s): s is string => typeof s === "string");
+  const deadline = AbortSignal.timeout(DISCOVERY_MS);
+  const pr = await fetchProtectedResource(serverUrl, fetcher, deadline);
+  const servers = [...new Set(pr.metadata.authorization_servers!.filter((s): s is string => typeof s === "string"))].slice(0, MAX_ISSUERS);
   let found: { url: string; metadata: OAuthServerMetadata } | null = null;
   const errors: string[] = [];
+  // Every request below shares the one deadline.
+  const bounded: Fetcher = (url, init) => fetcher(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : signal(deadline) });
   // MCP: the client picks one; the first that answers with metadata.
   for (const issuer of servers) {
+    if (deadline.aborted) break;
     try {
-      found = await fetchOAuthMetadata(issuer, fetcher);
+      found = await fetchOAuthMetadata(issuer, bounded);
       break;
     } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
+      errors.push(clip(err instanceof Error ? err.message : String(err)));
     }
   }
   if (!found) throw new Error(`no authorization server of ${serverUrl} answered: ${errors.join("; ")}`);
@@ -215,6 +301,15 @@ export async function discoverMcpSignIn(serverUrl: string, fetcher: Fetcher): Pr
     throw new Error(`the authorization server ${md.issuer} does not list PKCE S256 — MCP clients must refuse it`);
   }
   const client = clientConfigFromMetadata(found, { hasSecret: false, needsAuthorize: true });
+  // Mix-up defence (RFC 9700 §4.4.2): the MCP server chose this issuer, so
+  // nothing says its endpoints are the issuer's own. A server that sends
+  // `iss` on its answer (RFC 9207) is checked by the callback; one that does
+  // not must keep every endpoint on the issuer's site, or a document could
+  // pair another provider's consent page with its own token URL.
+  if (client.iss_parameter !== true) {
+    const off = endpointsOffIssuer(client, typeof md.registration_endpoint === "string" ? [md.registration_endpoint] : []);
+    if (off.length) throw new Error(`the authorization server ${md.issuer} names endpoints on another site (${off.map(clip).join(", ")}) and does not send iss on its answers (RFC 9207) — refused, it could be a mix-up`);
+  }
   const registration: McpClientRegistration =
     md.client_id_metadata_document_supported === true
       ? { kind: "metadata-document" }

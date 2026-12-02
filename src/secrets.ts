@@ -427,6 +427,11 @@ export function signingSecretShown(name: string): string {
 export interface SecretLimit {
   workspaces?: string[] | null;
   exists?: (workspace: string) => boolean;
+  /** Bind the new value to exactly these sites, in the same write: checked
+   *  before anything is stored, and replacing whatever sites the name had.
+   *  For a credential made for one resource (an MCP server, FOL-677), whose
+   *  token must never be usable at a host an earlier value was bound to. */
+  sites?: string[];
 }
 
 /** A list as stored: trimmed, de-duplicated, sorted; every name a safe one
@@ -462,12 +467,13 @@ export function setSecret(
   }
   if (value.length > 8192) throw new Error("secret too long");
   const wanted = limitFor(workspace, limit);
+  const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
   mutateVault(tenant, workspace, (all) => {
     // A new value keeps the sites the old one was bound to: binding is a
     // property of the credential's use, not of its current value, and a
     // rotation that silently unbound it would put the new value in pods.
     // Sealed here, under the lock: a bound record's AAD names those sites.
-    const sites = all[name]?.sites;
+    const sites = pinned ?? all[name]?.sites;
     // The workspaces it is limited to stay too, for the same reason: a new
     // value that every workspace could suddenly read is a widening nobody
     // asked for — unless this call says otherwise, in the same write.
@@ -494,6 +500,19 @@ function limitFor(workspace: string | undefined, limit: SecretLimit): string[] |
  * exist in that scope. Sites are `api.example.com` or `*.example.com` — no
  * scheme, path or port. Returns the list as stored.
  */
+/** Sites as stored: trimmed, lower-case, de-duplicated, each a domain or
+ *  *.domain; refused for a kind that is unpacked inside the sandbox. */
+function cleanSites(sites: string[], kind?: SecretKind): string[] {
+  const clean = [...new Set(sites.map((x) => x.trim().toLowerCase()).filter(Boolean))];
+  for (const site of clean) {
+    if (!SITE.test(site)) throw new Error(`"${site}" is not a site — a domain like api.example.com or *.example.com, no scheme, path or port`);
+  }
+  if (clean.length && (kind === "file" || kind === "ssh" || kind === "api")) {
+    throw new Error(`a ${kind} secret is unpacked inside the sandbox — only a value sent in a request can be bound to sites`);
+  }
+  return clean;
+}
+
 export function setSecretSites(tenant: string, name: string, sites: string[], workspace?: string): string[] {
   // all[name] would find ["NAME"] as NAME: see setSecret.
   if (typeof name !== "string") throw new Error("a secret's name is a string");
