@@ -295,3 +295,69 @@ test("a try's full last error is read, not the 500-character excerpt on the reco
   assert.equal(stepFailure(s)!.kind, "memory");
   assert.equal(attemptFailure(s, 0)!.kind, "memory");
 });
+
+test("Codex round 2 (FOL-657): legacy records, the run agrees with its step, an earlier try's limit, types", () => {
+  // No times on the events: an earlier try is read by its own stored error alone.
+  const legacy = step({
+    events: [{ type: "error", text: "sandbox ended: OOMKilled (exit 137)" }, { type: "error", text: "timed out after 600s (timeout: in the flow file)" }] as never,
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "sandbox ended: OOMKilled (exit 137)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:11:00Z", error: "timed out after 600s (timeout: in the flow file)" },
+    ] as never,
+  });
+  assert.equal(attemptFailure(legacy, 0)!.kind, "memory");
+  assert.equal(attemptFailure(legacy, 1)!.kind, "timeout");
+
+  // The run's failure is its failed step's: an earlier try's refusal is not it.
+  const s = step({
+    events: [
+      { t: "2026-11-05T00:00:10Z", type: "info", text: `${refusalText({ level: "trusted" } as never, "api.example.com")} Refused.` },
+      { t: "2026-11-05T00:00:20Z", type: "error", text: "script exited (code 1)" },
+      { t: "2026-11-05T00:01:10Z", type: "error", text: "script exited (code 1)" },
+    ],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "script exited (code 1)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:01:20Z", error: "script exited (code 1)" },
+    ] as never,
+  });
+  assert.equal(runFailure(run(s))!.kind, stepFailure(s)!.kind);
+
+  // A try that ran before a size-up does not claim the larger limit.
+  const sized = step({
+    size: "heavy", reserved: { cpus: 4, memGiB: 16 },
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: "sandbox ended: OOMKilled (exit 137)" }],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "sandbox ended: OOMKilled (exit 137)" },
+      { n: 2, status: "completed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:02:00Z" },
+    ] as never,
+    status: "completed",
+  });
+  const early = attemptFailure(sized, 0)!;
+  assert.equal(early.kind, "memory");
+  assert.equal(early.allowed ?? null, null, "the limit it ran under is not on the record");
+  assert.doesNotMatch(early.message, /16 GiB/);
+
+  // The enriched run keeps the record's own fields, typed.
+  const typed = withStepFailures(run(s));
+  assert.equal(typed.steps[0].agent, "writer");
+  assert.equal(typed.steps[0].failure?.kind, stepFailure(s)!.kind);
+});
+
+test("Codex round 3 (FOL-657): the runs index reads the last try's error; a stored error stands in for none", () => {
+  // Try 1 ran out of memory; the retry failed without an error event.
+  const s = step({
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: "sandbox ended: OOMKilled (exit 137)" }],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "sandbox ended: OOMKilled (exit 137)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:01:20Z" },
+    ] as never,
+  });
+  const full = runFailure(run(s))!;
+  assert.notEqual(full.kind, "memory", "the retry did not run out of memory");
+  assert.equal(runFailure(runFromSummary(summarizeRun(run(s))))!.kind, full.kind, "the list says what the run says");
+
+  // No events at all, a timeout kept on the last try's row: the step says timeout too.
+  const bare = step({ events: [], tries: [{ n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:10:00Z", error: "timed out after 600s (timeout: in the flow file)" }] as never });
+  assert.equal(stepFailure(bare)!.kind, "timeout");
+  assert.equal(attemptFailure(bare, 0)!.kind, "timeout");
+});

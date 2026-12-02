@@ -7190,8 +7190,11 @@ function driveRunInner(
                   save();
                   return;
                 }
-                const attemptStartedAt = new Date().toISOString();
-                const eventsBefore = step.events.length;
+                // Re-attached: the attempt began before the restart (FOL-657).
+                const attemptStartedAt = reattach && step.tryStartedAt ? step.tryStartedAt : new Date().toISOString();
+                const eventsBefore = reattach && typeof step.tryEventsFrom === "number" && step.tryEventsFrom <= step.events.length ? step.tryEventsFrom : step.events.length;
+                step.tryStartedAt = attemptStartedAt;
+                step.tryEventsFrom = eventsBefore;
                 step.attempts = attempt;
                 step.resumeAttempt = null;
                 step.status = "running";
