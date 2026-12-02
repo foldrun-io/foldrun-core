@@ -22,6 +22,7 @@ import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } f
 import { startFlowRun, waitForRun, recordAttempt } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { FlowStep, StepRecord } from "../src/store.ts";
+import { runMeter } from "../src/store.ts";
 
 const WEB = "mcp__foldrun_scripts__web";
 
@@ -590,4 +591,27 @@ test("every real write still reads as one: a step's own key, then/else at any de
   // Nested past what is read: unreadable, so a write, not a silent read.
   assert.match(w(nest([{ hover: "a" }], 40)), /could not read/);
   assert.deepEqual(classifyCall(WEB, { action: "browse", url: "https://x", actions: nest([{ hover: "a" }], 12) }), { write: false });
+});
+
+test("runner: traffic is every sandbox's — the slim go the pod was lost under, a retry: attempt, and the full go — each counted once", async () => {
+  let n = 0;
+  const res = (rx: number, tx: number) => ({ busyCpuSecs: 1, peakMemBytes: 1, rxBytes: rx, txBytes: tx });
+  const fake: Fake = async () => {
+    n += 1;
+    if (n === 1) return { status: "failed", result: null, costUsd: 0, image: slim, res: res(1_000, 10), browserPod: { reconnects: 3, reconnected: 0, lost: { cause: "lost", detail: "x" }, writes: [] }, timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 1000 } };
+    if (n === 2) return { status: "failed", result: "no", costUsd: 0, image: { variant: "full", why: "re-run after the browser pod was lost" }, res: res(20_000, 200), timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 1000 } };
+    return { status: "completed", result: "ok", costUsd: 0, res: res(300_000, 3_000), timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 1000 } };
+  };
+  await withFake(fake, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.equal(n, 3);
+    const s = done!.steps[0];
+    assert.deepEqual([s.traffic?.rxBytes, s.traffic?.txBytes], [321_000, 3_210], JSON.stringify(s.traffic));
+    assert.equal(new Set(s.traffic?.goes).size, 3, "three goes, each counted under its own id");
+    assert.equal(s.actual?.rxBytes, 300_000, "actual stays the last sandbox's");
+    const m = runMeter(done!);
+    assert.deepEqual([m.netInBytes, m.netOutBytes], [321_000, 3_210]);
+  });
 });

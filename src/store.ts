@@ -3906,6 +3906,44 @@ export interface StepRecord {
     rxBytes: number | null;
     txBytes: number | null;
   } | null;
+  /** Bytes every sandbox of this step received and sent, all its goes
+   *  together: a retry in a fresh sandbox, a lost browser pod's slim go, a
+   *  retry: attempt, each loop cycle (3 Dec 2026). `actual` is the last
+   *  sandbox's alone. Added as each sandbox returns; a re-run starts afresh.
+   *  Absent before 3 Dec 2026: read `actual` then (stepTraffic); null on a
+   *  step carried into a re-run (its bytes are the source run's). `goes`
+   *  names the sandbox goes already counted, so a driver that recovers a
+   *  go after a restart does not count it again. */
+  traffic?: { rxBytes: number; txBytes: number; goes?: string[] } | null;
+}
+
+/** What a step moved each way: every sandbox's (traffic), or for a record
+ *  from before that was kept, its last sandbox's (actual). */
+export function stepTraffic(s: Pick<StepRecord, "traffic" | "actual">): { rxBytes: number; txBytes: number } {
+  if (s.traffic) return { rxBytes: s.traffic.rxBytes, txBytes: s.traffic.txBytes };
+  if (s.traffic === null) return { rxBytes: 0, txBytes: 0 };
+  return { rxBytes: s.actual?.rxBytes ?? 0, txBytes: s.actual?.txBytes ?? 0 };
+}
+
+/** Add one sandbox go's counters to its step's running total, once per go
+ *  (`go`: its attempt id). A step from before 3 Dec 2026 that measured a
+ *  go into `actual` starts from those bytes, so an upgrade mid-run loses
+ *  none (Codex). */
+export function addStepTraffic(s: Pick<StepRecord, "traffic" | "actual" | "carriedFrom">, res: { rxBytes?: number | null; txBytes?: number | null } | null | undefined, go?: string): void {
+  // The seed is taken before anything else, even for a go that read no
+  // counters: the runner overwrites actual with this go's next (Codex). A
+  // carried step's actual is the source run's, never seeded.
+  if (s.traffic === undefined && s.actual && !s.carriedFrom && (s.actual.rxBytes != null || s.actual.txBytes != null)) {
+    s.traffic = { rxBytes: s.actual.rxBytes ?? 0, txBytes: s.actual.txBytes ?? 0 };
+  }
+  if (!res || (res.rxBytes == null && res.txBytes == null)) return;
+  if (go && s.traffic?.goes?.includes(go)) return;
+  const t = s.traffic ?? { rxBytes: 0, txBytes: 0 };
+  s.traffic = {
+    rxBytes: t.rxBytes + (res.rxBytes ?? 0),
+    txBytes: t.txBytes + (res.txBytes ?? 0),
+    ...(go || t.goes ? { goes: [...(t.goes ?? []), ...(go ? [go] : [])].slice(-50) } : {}),
+  };
 }
 
 /** A run's prices as they stood when it was admitted: the operator
@@ -4904,13 +4942,25 @@ export function runMeter(run: RunRecord): {
    *  before sizes existed count as large — they held the large limits. */
   smallSecs: number;
   netBytes: number;
+  /** netBytes by direction (3 Dec 2026): in is what the sandbox received,
+   *  out what it sent — priced apart (pricing.traffic_in/out_usd_per_gb). */
+  netInBytes: number;
+  netOutBytes: number;
 } {
   let steps = 0;
   let computeSecs = 0;
   let smallSecs = 0;
-  let netBytes = 0;
+  let netInBytes = 0;
+  let netOutBytes = 0;
   let tokenCostUsd = 0;
   for (const s of run.steps) {
+    // Bytes moved are moved, whatever the step's status now (a loop rewound
+    // it to pending, a budget then skipped it) and carried or not: a step
+    // carried into a re-run holds null, and any it ran again here (Codex).
+    if (s.traffic) {
+      netInBytes += s.traffic.rxBytes;
+      netOutBytes += s.traffic.txBytes;
+    }
     if (s.status !== "completed" && s.status !== "failed") continue;
     // A carried step ran — and was billed — in the run it was carried from.
     if (s.carriedFrom) continue;
@@ -4919,9 +4969,13 @@ export function runMeter(run: RunRecord): {
     const secs = s.computeSecs ?? 0;
     computeSecs += secs;
     if (s.size === "small") smallSecs += secs;
-    netBytes += (s.actual?.rxBytes ?? 0) + (s.actual?.txBytes ?? 0);
+    // A record from before 3 Dec 2026: its last sandbox's.
+    if (s.traffic === undefined) {
+      netInBytes += s.actual?.rxBytes ?? 0;
+      netOutBytes += s.actual?.txBytes ?? 0;
+    }
   }
-  return { tokenCostUsd, steps, computeSecs, smallSecs, netBytes };
+  return { tokenCostUsd, steps, computeSecs, smallSecs, netBytes: netInBytes + netOutBytes, netInBytes, netOutBytes };
 }
 
 /**
