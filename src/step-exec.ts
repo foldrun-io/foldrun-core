@@ -634,14 +634,15 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       const keys = Object.keys(env).filter((k) => k === n || k === `FOLDRUN_DECLARED_${n}` || (k.startsWith(`${n}_`) && !/_(HOST|PORT|USER)$/.test(k)));
       for (const k of keys) {
         const v = env[k];
-        if (typeof v !== "string" || v.length < 8) continue;
+        // The declared value itself, and any file a secret's own variables point at (a password, a passphrase, a
+        // key), are masked whatever their length (Codex r5, r6); a derived plain value from 8 characters.
+        const declared = k === n || k === `FOLDRUN_DECLARED_${n}`;
+        if (typeof v !== "string" || v.length < (declared ? 1 : 8)) continue;
         secrets.push(v);
-        // A password file named as one: its text is the password, masked whatever its length (Codex r5).
-        const named = /_PASSWORD_FILE$/.test(k);
         try {
           if (path.isAbsolute(v) && fs.statSync(v).isFile() && fs.statSync(v).size <= 4 * 1024 * 1024) {
             const text = fs.readFileSync(v, "utf8");
-            for (const t of new Set([text, text.trim()])) if (t.length >= (named ? 1 : 8)) secrets.push(t);
+            for (const t of new Set([text, text.trim()])) if (t.length >= 1) secrets.push(t);
           }
         } catch {
           // not a file: the value itself is the secret

@@ -5313,6 +5313,13 @@ export function commandRetrySafe(events: { text?: string; commandStarted?: true;
   return events.slice(start + 1).some((e) => (typeof e.exitCode === "number" && e.exitCode !== 0) || (e.exitCode === null && typeof e.exitSignal === "string"));
 }
 
+/** May a failed command attempt go to its rescuer? Only on proof: a recorded start then a recorded failed end, or
+ *  a refusal that says the command did not run. */
+export function commandRescueSafe(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+  if (commandRetrySafe(events)) return true;
+  return !events.some((e) => e.commandStarted === true) && events.some((e) => typeof e.text === "string" && /^run: .*— the command did not run$/.test(e.text));
+}
+
 /** Did a command step's attempt start its command and never report how it ended? No start line is unknown too
  *  when the record shows the executor finished without one, or a restart cut the step. */
 export function commandEndUnknown(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
@@ -7667,11 +7674,14 @@ function driveRunInner(
           }
           // A command whose end never came back may have done its work (a log that stalled, a lost sandbox):
           // handing it to a rescuer with "it failed" could do it again (FOL-667, Codex r5).
-          if (step.run !== undefined && commandEndUnknown(step.events.slice(commandAttemptFrom(step, 0)))) {
+          // Handed over only on proof: this attempt's command is recorded as started and failed, or as never
+          // started. Anything else — a missed start line, an exit that never came back — may have done its work
+          // (Codex r6). The attempt is the launch's own mark; with none, nothing on the record is this attempt's.
+          if (step.run !== undefined && !commandRescueSafe(step.events.slice(commandAttemptFrom(step, step.events.length)))) {
             step.events.push({
               t: new Date().toISOString(),
               type: "info",
-              text: `not handing to [[${step.onFail}]] (on-fail): the command started and how it ended never came back, so it may have done its work`,
+              text: `not handing to [[${step.onFail}]] (on-fail): this attempt's command is not known to have failed or to have never started, so it may have done its work`,
             });
             save();
             return;
@@ -7732,7 +7742,8 @@ function driveRunInner(
           });
           // A command step's failure is its exit and stderr (the error lines), then what it printed: its stdout
           // alone is often "starting build" and says nothing of why (Codex r1 P2).
-          const errorLines = step.events.filter((e) => e.type === "error").map((e) => e.text).join("\n");
+          // This attempt's errors for a command step: an earlier retry's stderr is not why this one failed.
+          const errorLines = (step.run !== undefined ? step.events.slice(commandAttemptFrom(step, step.events.length)) : step.events).filter((e) => e.type === "error").map((e) => e.text).join("\n");
           const failure = (step.run !== undefined ? [errorLines, step.result ?? ""].filter(Boolean).join("\n\nstdout:\n") : (step.result ?? errorLines)).slice(0, 4000);
           // A gated step's approval travels with it: the rescuer acts inside
           // the same answer the failed agent had, and must be told what it

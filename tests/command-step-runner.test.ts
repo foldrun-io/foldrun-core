@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } from "../src/run-container.ts";
-import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck, commandRetrySafe, commandAttemptFrom, commandEndUnknown } from "../src/runner.ts";
+import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck, commandRetrySafe, commandAttemptFrom, commandEndUnknown, commandRescueSafe } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { FlowStep } from "../src/store.ts";
 
@@ -257,4 +257,17 @@ test("a command whose end never came back is not handed to on-fail: — the resc
     assert.deepEqual(ran, ["agents/builder"], "the rescuer never ran");
     assert.ok(done!.steps[0]!.events.some((e) => /not handing to \[\[fixer\]\]/.test(e.text)), JSON.stringify(done!.steps[0]!.events.map((e) => e.text)));
   });
+});
+
+test("on-fail: takes a command step only on proof it failed or never started, in this attempt", () => {
+  const start = { text: "run: publish", commandStarted: true as const };
+  assert.equal(commandRescueSafe([start, { exitCode: 1 }]), true, "started, failed");
+  assert.equal(commandRescueSafe([{ text: "run: this agent may not use Bash (…) — the command did not run" }]), true, "never started");
+  assert.equal(commandRescueSafe([start]), false, "no end");
+  assert.equal(commandRescueSafe([]), false, "nothing on record (a pod that vanished)");
+  assert.equal(commandRescueSafe([start, { exitCode: 0 }, { text: "verify failed" }]), false, "exit 0, failed after");
+  // attempt 1 failed before publishing; attempt 2 has only a missing-exit error: its own slice decides
+  const events = [start, { exitCode: 2 }, { text: "run: the executor finished without running the command" }];
+  assert.equal(commandRescueSafe(events.slice(commandAttemptFrom({ tryEventsFrom: 2, events: events as never }, events.length))), false);
+  assert.equal(commandRescueSafe(events.slice(commandAttemptFrom({ events: events as never } as never, events.length))), false, "no launch mark: nothing is this attempt's");
 });

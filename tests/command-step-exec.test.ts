@@ -153,3 +153,8 @@ test("a short ssh password named by NAME_PASSWORD_FILE is masked whatever its le
   const { out } = await run(`printenv BOX_PASSWORD_FILE | xargs cat`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", BOX: "/opt/wrap/box", BOX_PASSWORD_FILE: pw }, commandSecretNames: ["BOX"] });
   assert.equal(out.result, "[redacted]");
 });
+
+test("a short declared secret is masked too", async () => {
+  const { out } = await run(`printenv PIN`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", PIN: "4821" }, commandSecretNames: ["PIN"] });
+  assert.equal(out.result, "[redacted]");
+});
