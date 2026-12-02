@@ -53,7 +53,7 @@ import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-t
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
-import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, askPromptLine, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
+import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
@@ -6927,6 +6927,13 @@ function driveRunInner(
                   kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job ended before it was picked up again after a restart" });
                   const left = step.delegations?.find((d) => d.id === kid.delegation);
                   if (left && left.status === "running") left.status = "failed";
+                }
+                // Its questions die with the attempt (FOL-655): a retry asks
+                // afresh, and nobody should answer one no step will read.
+                const deadQuestions = closeOpenQuestions(step);
+                if (deadQuestions.length) {
+                  step.events.push({ t: new Date().toISOString(), type: "info", text: `the attempt ended with ${deadQuestions.length === 1 ? "a question" : `${deadQuestions.length} questions`} unanswered — closed` });
+                  await platform.egress.closeQuestions?.({ tenant, runId: run.id, ids: deadQuestions }).catch(() => undefined);
                 }
                 recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach);
                 save();

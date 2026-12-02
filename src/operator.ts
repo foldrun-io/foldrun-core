@@ -646,6 +646,20 @@ export function applyOperatorEvent(
   (step.messages ??= []).push({ text: ev.text, by: ev.by ?? null, at: ev.at, deliveredAt: at });
 }
 
+/** The attempt that asked is over (FOL-655): every question it left without
+ *  an answer is marked unanswered, so the record stops offering a box for a
+ *  step that can no longer read it. Returns their ids, for the live line. */
+export function closeOpenQuestions(step: { questions?: StepQuestion[] }): string[] {
+  const ids: string[] = [];
+  for (const q of step.questions ?? []) {
+    if (q.answer === undefined && !q.unanswered) {
+      q.unanswered = true;
+      if (q.id !== "local") ids.push(q.id);
+    }
+  }
+  return ids;
+}
+
 /** The question a step is waiting on, if any. */
 export const openQuestion = (step: { questions?: StepQuestion[] }): StepQuestion | null =>
   [...(step.questions ?? [])].reverse().find((q) => q.answer === undefined && !q.unanswered) ?? null;

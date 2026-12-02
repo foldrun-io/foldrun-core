@@ -15,6 +15,7 @@ import {
   applyOperatorEvent,
   askTimeoutSec,
   buildAskTool,
+  closeOpenQuestions,
   httpChannel,
   inboxReader,
   isOperatorEvent,
@@ -398,4 +399,17 @@ test("askAllowanceSec: room for every question to wait in full, none for a step 
   assert.equal(askAllowanceSec(null), 0);
   assert.equal(askAllowanceSec(undefined), 0);
   assert.equal(askAllowanceSec({ timeoutSec: ASK_DEFAULT_SEC }), ASK_DEFAULT_SEC * ASK_PER_STEP);
+});
+
+test("closeOpenQuestions: an ended attempt leaves no question open on the record (FOL-655)", () => {
+  const step = { questions: [
+    { id: "q1", question: "A?", askedAt: "t", answer: "yes", answeredAt: "t", by: null },
+    { id: "q2", question: "B?", askedAt: "t" },
+    { id: "local", question: "C?", askedAt: "t" },
+    { id: "q3", question: "D?", askedAt: "t", unanswered: true },
+  ] } as StepRecord;
+  assert.deepEqual(closeOpenQuestions(step), ["q2"], "the live line only knows proxy ids");
+  assert.equal(openQuestion(step), null);
+  assert.equal(step.questions![0].answer, "yes", "an answered question keeps its answer");
+  assert.deepEqual(closeOpenQuestions(step), [], "closing twice changes nothing");
 });
