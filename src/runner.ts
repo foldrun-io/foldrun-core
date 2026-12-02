@@ -168,7 +168,22 @@ export function unbindMcpHeaders(
     }
     const host = hostOf(server.url);
     const tpl = MCP_TEMPLATES.get(server);
-    if (host && tpl) {
+    // No host to bind to (a relative or broken URL): its config already
+    // holds what liveMcpServers filled. One that names a bound secret is
+    // refused here, before it is put in the sandbox's input (Codex).
+    if (!host) {
+      const names = tpl ? [...placeholderNames(tpl.url), ...Object.values(tpl.headers).flatMap(placeholderNames)] : [];
+      // A config made elsewhere has no template: its filled values are looked
+      // for in its url and headers only, and only ones long enough to be a
+      // secret (a value like "http" would match the server's type).
+      const carried = tpl ? "" : [server.url, ...Object.values(server.headers ?? {})].join("\n");
+      if (names.some((n) => n in known) || Object.values(known).some((v) => v.length >= 8 && carried.includes(v))) {
+        throw new Error(`MCP server ${name}: its url is not an absolute https URL, and it names a secret bound to sites — refused, nothing put in the sandbox`);
+      }
+      out[name] = server;
+      continue;
+    }
+    if (tpl) {
       // From the server's own text, not by finding values in it (FOL-160,
       // Codex): a bound name stays ${NAME} — granted to this host for the
       // proxy to fill — however short its value; every other name is filled
@@ -194,13 +209,11 @@ export function unbindMcpHeaders(
       continue;
     }
     // A config made elsewhere (no template): put each bound value back by value.
-    out[name] = host
-      ? {
-          ...server,
-          url: unsubstitute(server.url, known, host, grant),
-          ...(server.headers ? { headers: Object.fromEntries(Object.entries(server.headers).map(([k, v]) => [k, unsubstitute(v, known, host, grant)])) } : {}),
-        }
-      : server;
+    out[name] = {
+      ...server,
+      url: unsubstitute(server.url, known, host, grant),
+      ...(server.headers ? { headers: Object.fromEntries(Object.entries(server.headers).map(([k, v]) => [k, unsubstitute(v, known, host, grant)])) } : {}),
+    };
   }
   return out;
 }
@@ -218,16 +231,57 @@ function remembered(cfg: McpServerConfig, tpl: McpTemplate): McpServerConfig {
  *  refresh token and client secret to the server (FOL-677). null: leave
  *  `${n}` as written. */
 function plainSecret(tpl: McpTemplate, n: string, live: Record<string, string> = {}): string | null {
-  const v = Object.prototype.hasOwnProperty.call(live, n) ? live[n] : getSecret(tpl.tenant, n, tpl.workspace)?.value;
+  if (Object.prototype.hasOwnProperty.call(live, n)) {
+    const v = live[n];
+    return typeof v === "string" && !isRecipeValue(v) ? v : null;
+  }
+  // From the vault directly (a name the step did not resolve — one a stdio
+  // server's env names only): never a secret bound to sites, which no
+  // sandbox config may hold (FOL-677, Codex r5).
+  if ((secretSites(tpl.tenant, [n], tpl.workspace)[n]?.length ?? 0) > 0) return null;
+  const v = getSecret(tpl.tenant, n, tpl.workspace)?.value;
   return typeof v === "string" && !isRecipeValue(v) ? v : null;
+}
+
+/** The sites a browser vendor's key is filled at: the vault's own, when they
+ *  cover every vendor host (the vendor never widens them); the vendor's
+ *  hosts for a key the vault does not bind; null for a key bound elsewhere,
+ *  which is not the vendor's key. */
+export function vendorKeySites(own: readonly string[], vendorHosts: readonly string[]): string[] | null {
+  if (!own.length) return [...vendorHosts];
+  return vendorHosts.every((h) => own.some((site) => siteCovers(site, h))) ? [...own] : null;
+}
+
+/** A local (stdio) server's env holds `${NAME}` for a site-bound secret
+ *  (liveMcpServers): granted here to that secret's vault sites, so the proxy
+ *  fills it when the server calls them — the server works, the value stays
+ *  out of the sandbox. A stored recipe is never granted from here. */
+export function grantStdioBound(servers: Record<string, McpServerConfig>, grant: EgressGrant, live: Record<string, string>): void {
+  for (const server of Object.values(servers)) {
+    if (server.type !== "stdio") continue;
+    const tpl = MCP_TEMPLATES.get(server);
+    if (!tpl?.env || tpl.secrets === false) continue;
+    for (const n of new Set(Object.values(tpl.env).flatMap(placeholderNames))) {
+      const sites = secretSites(tpl.tenant, [n], tpl.workspace)[n] ?? [];
+      if (!sites.length) continue;
+      const v = Object.prototype.hasOwnProperty.call(live, n) ? live[n] : getSecret(tpl.tenant, n, tpl.workspace)?.value;
+      if (typeof v !== "string" || isRecipeValue(v)) continue;
+      capGrantSites(grant, { [n]: sites });
+      for (const site of sites) addGrant(grant, n, v, site);
+    }
+  }
 }
 
 /** The step's MCP servers filled again from their own text with the step's
  *  live secrets (materializeSecrets' output). mcpConfig runs before the
  *  oauth2 refresh, so a connection's `${NAME}` is still unfilled there; this
  *  fills it with the access token. A server with no template (made
- *  elsewhere) passes as it is. */
-export function liveMcpServers(servers: Record<string, McpServerConfig>, live: Record<string, string>, withhold: string[] = []): Record<string, McpServerConfig> {
+ *  elsewhere) passes as it is.
+ *
+ *  `stdioWithhold`: names a local (stdio) server never gets — every secret
+ *  bound to sites: the server runs in the sandbox, and a bound secret never
+ *  enters it; the proxy fills `${NAME}` when the server calls its sites. */
+export function liveMcpServers(servers: Record<string, McpServerConfig>, live: Record<string, string>, withhold: string[] = [], stdioWithhold: string[] = withhold): Record<string, McpServerConfig> {
   const out: Record<string, McpServerConfig> = Object.create(null);
   for (const [name, server] of Object.entries(servers)) {
     const tpl = MCP_TEMPLATES.get(server);
@@ -236,7 +290,8 @@ export function liveMcpServers(servers: Record<string, McpServerConfig>, live: R
       continue;
     }
     // A withheld name (bound to sites, no proxy to fill it) stays ${NAME}.
-    const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => (withhold.includes(n) ? null : plainSecret(tpl, n, live)) ?? whole);
+    const held = server.type === "stdio" ? stdioWithhold : withhold;
+    const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => (held.includes(n) ? null : plainSecret(tpl, n, live)) ?? whole);
     const fill = (values: Record<string, string>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, render(v)]));
     out[name] =
       server.type === "http"
@@ -3641,6 +3696,9 @@ async function runStepBody(
       for (const c of actionChoices) {
         if (c.provider && c.secret in liveSecrets) addGrant(grant, c.secret, liveSecrets[c.secret], c.host);
       }
+      // A remote's own token (resolved apart from liveSecrets) is held to its
+      // vault sites like any other: the ceiling, and https only (Codex r5).
+      capGrantSites(grant, remoteBindings);
       // remotes: each secret granted to its card's host and no other — the
       // origin the owner wrote. A card cannot move the call elsewhere
       // (a2a-client.ts validateCard), so the token can only go there.
@@ -3692,8 +3750,14 @@ async function runStepBody(
       if (vendorDoor) {
         const key = clockEnv.FOLDRUN_BROWSER_SECRET;
         if (key && key in liveSecrets) {
-          boundSites[key] = [...new Set([...(boundSites[key] ?? []), ...VENDOR_DOOR_HOSTS[vendorDoor.vendor]!])];
-          capGrantSites(grant, { [key]: boundSites[key] });
+          const own = boundSites[key] ?? [];
+          const sites = vendorKeySites(own, VENDOR_DOOR_HOSTS[vendorDoor.vendor]!);
+          if (!sites) {
+            push("error", `browser: ${key} is bound to ${own.join(", ")}, not to ${vendorDoor.vendor}'s hosts — not used as the browser vendor's key`);
+          } else {
+            boundSites[key] = sites;
+            capGrantSites(grant, { [key]: sites });
+          }
         }
         grant.vendorDoor = vendorDoor;
       }
@@ -3858,7 +3922,11 @@ async function runStepBody(
       // sandbox would undo its binding. Withheld — the sandbox has its name
       // only, and whatever calls with it fails there, saying why.
       const withheld = forward ? [] : Object.keys(boundSites).filter((name) => name in liveSecrets && (boundSites[name]?.length ?? 0) > 0);
+      // Every secret bound to sites, proxy or not: what a local (stdio) MCP
+      // server in the sandbox is never handed.
+      const boundNames = Object.keys(boundSites).filter((name) => name in liveSecrets && (boundSites[name]?.length ?? 0) > 0);
       if (withheld.length) push("error", `secrets: ${withheld.join(", ")} bound to sites, and this step has no egress proxy to fill ${withheld.length === 1 ? "it" : "them"} — withheld, never put in the sandbox`);
+      if (forward) grantStdioBound(mcpServers, grant, liveSecrets);
       for (const name of bound) {
         for (const site of boundSites[name]) addGrant(grant, name, liveSecrets[name], site);
         (grant.healthKeys ??= {})[name] = healthKey(name, secretScopes[name] === "workspace" ? "workspace" : "account", workspaceName);
@@ -3929,10 +3997,13 @@ async function runStepBody(
       // which the proxy fills for the card's host alone; without one (no
       // proxy configured) the value rides in the spec, as an API header's
       // does. A test run with no proxy carries none: it sends nothing.
+      const remoteSites = secretSites(tenant, stepRemotes.flatMap((r) => (r.secret ? [r.secret] : [])), workspaceName);
       const remoteSpecs: RemoteSpec[] = stepRemotes.map((r) => {
         const value = r.secret ? remoteValue(r.secret) : undefined;
         if (!r.secret || r.unavailable || value === undefined) return r;
         if (lease) return { ...r, token: `\${${r.secret}}` };
+        // No proxy to fill it: a token bound to sites never rides in the spec.
+        if ((remoteSites[r.secret]?.length ?? 0) > 0) return { ...r, unavailable: `${r.secret} is bound to sites and this step has no egress proxy to fill it — withheld` };
         return testRun ? r : { ...r, token: value };
       });
       for (const name of identitiesHeld) {
@@ -4065,7 +4136,7 @@ async function runStepBody(
           mcpNames: consultNames,
           // A remote MCP server's headers had their secrets filled host-side;
           // a bound one goes back to its ${NAME} for the proxy to fill.
-          mcpServers: bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets, withheld), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets, withheld),
+          mcpServers: bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets, withheld, boundNames), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets, withheld, boundNames),
           apis: substitutedApis,
           ...(remoteSpecs.length && allowed.some((t) => A2A_TOOLS.includes(t)) ? { a2a: { remotes: remoteSpecs, runId: runId ?? null, step: stepIndex ?? null } } : {}),
           scripts: scriptSpecs,
