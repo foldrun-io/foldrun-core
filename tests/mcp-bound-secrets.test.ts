@@ -169,7 +169,7 @@ test("an oauth2 connection in an MCP server's headers, URL or env: the live acce
 /** One run through the runner's isolated path with a fake sandbox and a fake
  *  lease; `proxy: false` is an install (or an open browsing step) with no
  *  forward door. Returns what crossed into the sandbox and what was granted. */
-async function isolatedRun(agentMd: string, opts: { proxy: boolean; secrets: Record<string, string>; sites: Record<string, string[]> }) {
+async function isolatedRun(agentMd: string, opts: { proxy: boolean; secrets: Record<string, string>; sites: Record<string, string[]>; noLease?: boolean }) {
   const { createFlowRun, driveRun } = await import("../src/runner.ts");
   const { readRun } = await import("../src/store.ts");
   const { registerPlatform, platform } = await import("../src/platform.ts");
@@ -189,7 +189,7 @@ async function isolatedRun(agentMd: string, opts: { proxy: boolean; secrets: Rec
       },
     },
     egress: {
-      lease: async ({ grant }) => ({
+      lease: async ({ grant }) => opts.noLease ? null : ({
         url: "http://proxy/e/tok",
         ...(opts.proxy ? { proxy: "http://foldrun:tok@proxy:8090" } : {}),
         commit: async () => {
@@ -302,4 +302,37 @@ test("a remote MCP server with no absolute URL that names a site-bound secret is
     { proxy: true, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
   );
   assert.ok(!r.crossed.includes(value), "the bound value never crosses");
+});
+
+const PROVIDER = (token: string, header = "") =>
+  `---\nname: a\ndescription: x\nprovider:\n  name: acme-llm\n  base_url: https://llm.acme.test\n  token: ${token}\n${header ? `  headers:\n    x-pin: ${header}\n` : ""}---\n\nWork.\n`;
+
+test("a provider: token bound to another site is never granted to the model host under the model key's name (fix-secret-binding-3)", async () => {
+  const value = ["bound", "provider", "token", "11"].join("-");
+  const r = await isolatedRun(PROVIDER("${PIN}"), { proxy: true, secrets: { PIN: value }, sites: { PIN: ["crm.example"] } });
+  assert.ok(r.crossed.length > 0, "the step ran");
+  assert.ok(!r.crossed.includes(value), "never in the sandbox");
+  const model = Object.entries(r.granted).find(([, g]) => g.hosts.includes("llm.acme.test"));
+  assert.equal(model, undefined, `the model host is not one of PIN's sites: ${JSON.stringify(r.granted)}`);
+});
+
+test("a provider: token bound to the model host keeps https only under the model key's name (fix-secret-binding-3)", async () => {
+  const value = ["bound", "provider", "token", "12"].join("-");
+  const r = await isolatedRun(PROVIDER("${PIN}"), { proxy: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
+  const model = Object.values(r.granted).find((g) => g.hosts.includes("llm.acme.test")) as { https?: boolean } | undefined;
+  assert.equal(model?.https, true, JSON.stringify(r.granted));
+});
+
+test("a short site-bound value in a provider header never crosses (fix-secret-binding-3)", async () => {
+  const token = ["plain", "model", "token", "13"].join("-");
+  const r = await isolatedRun(PROVIDER("${TOK}", "${PIN}"), { proxy: true, secrets: { TOK: token, PIN: "s3cr7" }, sites: { PIN: ["llm.acme.test"] } });
+  assert.ok(!/s3cr7/.test(r.crossed), "a 5-character bound value is put back as its name");
+});
+
+test("no egress lease: a site-bound provider: token is withheld from the model's environment (fix-secret-binding-3)", async () => {
+  const value = ["bound", "provider", "token", "14"].join("-");
+  const r = await isolatedRun(PROVIDER("${PIN}"), { proxy: false, noLease: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
+  assert.ok(r.crossed.length > 0, "the step ran");
+  assert.ok(!r.crossed.includes(value), "never in the sandbox");
+  assert.match(r.events, /provider: PIN bound to sites, and this step has no egress proxy/);
 });

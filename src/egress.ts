@@ -286,6 +286,7 @@ export function proxyModelEnv(
   for (const key of credentialKeys) {
     const value = env[key];
     if (typeof value === "string" && value.length) {
+      inheritCeiling(grant, knownSecrets, value, name);
       grantModelKey(grant, name, value, host);
       out[key] = `\${${name}}`;
     }
@@ -294,6 +295,19 @@ export function proxyModelEnv(
     out.ANTHROPIC_CUSTOM_HEADERS = unsubstitute(env.ANTHROPIC_CUSTOM_HEADERS, knownSecrets, host, grant);
   }
   return out;
+}
+
+/** A model credential granted under its own name (FOLDRUN_MODEL_KEY) whose
+ *  value came from a site-bound vault secret keeps that secret's ceiling —
+ *  its sites and https only — instead of shedding it with the name. */
+export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, string>, value: string, name: string): void {
+  const cap = CEILINGS.get(grant) ?? {};
+  for (const [source, v] of Object.entries(knownSecrets)) {
+    if (v === value && cap[source]?.length) {
+      capGrantSites(grant, { [name]: cap[source]! });
+      return;
+    }
+  }
 }
 
 /** Grant a model credential under `name`: the platform's key when `value`
@@ -310,7 +324,10 @@ export function grantModelKey(grant: EgressGrant, name: string, value: string, h
  *  another is replaced whole. */
 export function unsubstitute(text: string, knownSecrets: Record<string, string>, host: string, grant: EgressGrant): string {
   let out = text;
-  const entries = Object.entries(knownSecrets).filter(([, v]) => v.length >= 8).sort((a, b) => b[1].length - a[1].length);
+  // A site-bound secret is put back however short: one left in the text
+  // would cross into the sandbox with it (Codex, fix-secret-binding-3).
+  const cap = CEILINGS.get(grant) ?? {};
+  const entries = Object.entries(knownSecrets).filter(([n, v]) => v.length >= 8 || (v.length > 0 && cap[n]?.length)).sort((a, b) => b[1].length - a[1].length);
   for (const [name, value] of entries) {
     if (!out.includes(value)) continue;
     out = out.split(value).join(`\${${name}}`);

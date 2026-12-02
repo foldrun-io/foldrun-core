@@ -29,7 +29,7 @@ import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvNa
 import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
-import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -4065,12 +4065,33 @@ async function runStepBody(
       // key becomes ${FOLDRUN_MODEL_KEY}, the base URL goes via the proxy,
       // and a translator's upstream request does the same. The fallback
       // supply gets its own placeholder name — two keys, two names.
+      // No lease, no proxy to fill a site-bound provider secret: its value is
+      // never written into the model's env or the translator's spec; the
+      // name stays, and the model call fails there, saying why.
+      // A provider: block's secrets are resolved apart from liveSecrets: held
+      // to their vault sites too (Codex, fix-secret-binding-3).
+      const providerSites = secretSites(tenant, Object.keys(providerSecrets), path.basename(workspaceRootOf(agentDir)));
+      capGrantSites(grant, providerSites);
+      const providerBound = Object.keys(providerSites).filter((n) => (providerSites[n]?.length ?? 0) > 0 && n in providerSecrets);
+      const withholdIn = (text: string) =>
+        providerBound.reduce((t, n) => (providerSecrets[n] ? t.split(providerSecrets[n]!).join(`\${${n}}`) : t), text);
+      if (!lease && providerBound.length) {
+        push("error", `provider: ${providerBound.join(", ")} bound to sites, and this step has no egress proxy to fill ${providerBound.length === 1 ? "it" : "them"} — withheld from the model's environment`);
+      }
       const proxied = <T extends Record<string, string | undefined>>(env: T, name: string): T =>
-        lease ? (proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T) : env;
+        lease
+          ? (proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T)
+          : providerBound.length
+            ? (Object.fromEntries(Object.entries(env).map(([k, v]) => [k, typeof v === "string" ? withholdIn(v) : v])) as T)
+            : env;
       const proxiedTranslator = (spec: TranslatorSpec | null, name: string): TranslatorSpec | null => {
+        if (spec && !lease && providerBound.length) {
+          return { ...spec, upstreamKey: withholdIn(spec.upstreamKey), headers: Object.fromEntries(Object.entries(spec.headers ?? {}).map(([k, v]) => [k, withholdIn(v)])) };
+        }
         if (!spec || !lease) return spec;
         const host = hostOf(spec.upstreamBase);
         if (!host) return spec;
+        inheritCeiling(grant, providerSecrets, spec.upstreamKey, name);
         grantModelKey(grant, name, spec.upstreamKey, host);
         return {
           ...spec,
