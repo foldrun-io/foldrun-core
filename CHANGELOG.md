@@ -13,6 +13,34 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [38.0.0] — 2026-12-02
+
+### Breaking changes
+
+- `sendPlainNotification` from `@foldrun/core` — parameter 4 changed
+- `sendPlainNotificationOutcome` from `@foldrun/core` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+- `PlatformHooks` from `@foldrun/core`
+
+### New in the public API
+
+- `stepTraffic` from `@foldrun/core`
+- `addStepTraffic` from `@foldrun/core`
+- `SubscriptionTarget` from `@foldrun/core`
+- `attemptSubscriptionWebhook` from `@foldrun/core`
+
+- feat(notify): publish every event to the account's webhook subscriptions (FOL-683) (#287) ([e4db1c0](https://github.com/foldrun-io/foldrun-core/commit/e4db1c0))
+- fix(runner): the go's bytes are counted before the run-ending verdict's save, so one save holds both ([40c2078](https://github.com/foldrun-io/foldrun-core/commit/40c2078))
+- fix(runner): the run-ending verdict and the go's bytes in one save; the seed survives a counterless go; carried steps never seeded ([5580a1c](https://github.com/foldrun-io/foldrun-core/commit/5580a1c))
+- fix(runner): each go's bytes counted once by its id; rewound and carried steps' bytes count; an upgrade mid-step keeps the measured go ([e80656e](https://github.com/foldrun-io/foldrun-core/commit/e80656e))
+- fix(runner): a step's traffic is every sandbox's, counted once as each returns ([344bd81](https://github.com/foldrun-io/foldrun-core/commit/344bd81))
+- feat(store): the run meter keeps traffic received and sent apart ([9d915b7](https://github.com/foldrun-io/foldrun-core/commit/9d915b7))
+
 ## [37.8.1] — 2026-12-02
 
 - fix(capture): declared secrets under 3 characters are not masked (FOL-709) ([94ff66f](https://github.com/foldrun-io/foldrun-core/commit/94ff66f))
