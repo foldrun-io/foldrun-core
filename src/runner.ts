@@ -3128,6 +3128,14 @@ async function runStepBody(
         push("error", `secrets: ${reserved} is the name foldrun gives the model's key — a secret by that name is not used; rename it`);
       }
     }
+    // A command step gets the secrets its agent declares under secrets: and no other: a key resolved only because
+    // one of the agent's tools names it (an http tool's header, a search API) is that tool's, and the command
+    // uses none of them (FOL-667, Codex r3).
+    if (step.run !== undefined) {
+      const own = new Set(Array.isArray(front.secrets) ? front.secrets.map(String) : []);
+      for (const name of Object.keys(secretEnv)) if (!own.has(name)) delete secretEnv[name];
+      for (const name of Object.keys(remoteSecretEnv)) delete remoteSecretEnv[name];
+    }
     const liveSecrets = await materializeSecrets(secretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
     // @file values (SSH keys, certs) still carry their content at this point.
     // The in-process branch materialises them to 0600 paths on this host
@@ -4060,7 +4068,7 @@ async function runStepBody(
         : { door: null };
       // FOL-695: a search sends the query's words to an engine the run did
       // not name — no search door for a run held to its hosts.
-      if (searchDoor.door) grant.search = searchDoor.door;
+      if (searchDoor.door && !commandStep) grant.search = searchDoor.door;
       else delete grant.search;
       if (searchDoor.line) push("info", searchDoor.line);
       const bound = forward ? Object.keys(boundSites).filter((name) => name in liveSecrets) : [];
@@ -4073,7 +4081,7 @@ async function runStepBody(
       // server in the sandbox is never handed.
       const boundNames = Object.keys(boundSites).filter((name) => name in liveSecrets && (boundSites[name]?.length ?? 0) > 0);
       if (withheld.length) push("error", `secrets: ${withheld.join(", ")} bound to sites, and this step has no egress proxy to fill ${withheld.length === 1 ? "it" : "them"} — withheld, never put in the sandbox`);
-      if (forward) grantStdioBound(mcpServers, grant, liveSecrets);
+      if (forward && !commandStep) grantStdioBound(mcpServers, grant, liveSecrets);
       for (const name of bound) {
         for (const site of boundSites[name]) addGrant(grant, name, liveSecrets[name], site);
         (grant.healthKeys ??= {})[name] = healthKey(name, secretScopes[name] === "workspace" ? "workspace" : "account", workspaceName);
@@ -4382,6 +4390,10 @@ async function runStepBody(
                 // Nothing for a model to act on, even for a driver that ignored `command`.
                 prompt: "",
                 systemPrompt: "",
+                // No model exists by this name and no credential is in the sandbox: a runner image older than
+                // FOL-667, which ignores `command`, fails at its model call rather than doing anything (Codex r3).
+                model: "foldrun/command-step-no-model",
+                allowed: ["Bash"],
                 // Names only: which env variables hold secrets, so a value the output cap cut is masked there.
                 commandSecretNames: Object.keys(liveSecrets),
                 // A command needs none of the model's tools: no MCP servers (their configs carry filled headers),
@@ -4850,7 +4862,7 @@ async function runStepBody(
       // "completed" without running it (an older driver, one that ignored `command`) is a failure (Codex r1).
       // Read from the command's own start line, not from where this driver began: a driver that re-attached
       // after a restart sees only the lines after it, and the exit may be before (Codex r2).
-      if (commandStep && !outcome.deferred && outcome.status === "completed" && !commandExitedZero(step.events)) {
+      if (commandStep && !outcome.deferred && outcome.status === "completed" && !commandExitedZero(step.events.slice(commandAttemptFrom(step, attemptFrom)))) {
         push("error", "run: the executor finished without running the command (no exit code came back) — not counted as passed");
         outcome = { ...outcome, status: "failed" };
       }
@@ -5253,10 +5265,13 @@ async function runStepBody(
   step.finishedAt = new Date().toISOString();
   save();
   // A command step that started counts as having acted, whatever its agent's tools (FOL-667, Codex r1).
-  // A command step's attempt reaches back to its command's start line, which a re-attached driver did not write.
-  const lastStart = step.run !== undefined ? step.events.findLastIndex((e) => e.commandStarted === true) : -1;
-  const actedFrom = lastStart >= 0 ? Math.min(lastStart, eventsAtStart) : eventsAtStart;
-  return { actedThenFailedCheck: (canActOutward || step.run !== undefined) && actedThenFailedCheck(step.events.slice(actedFrom)) };
+  // A command step is retried by its retry: only when this attempt's command is known to have failed (a recorded
+  // non-zero exit or signal), or never started. Started with no known end (a lost pod, a log that stalled) or
+  // ended 0 and failed after: it may have acted, so nothing runs it again (FOL-667, Codex r3).
+  if (step.run !== undefined && step.status === "failed") {
+    return { actedThenFailedCheck: !commandRetrySafe(step.events.slice(commandAttemptFrom(step, eventsAtStart))) };
+  }
+  return { actedThenFailedCheck: canActOutward && actedThenFailedCheck(step.events.slice(eventsAtStart)) };
 }
 
 /**
@@ -5271,6 +5286,20 @@ async function runStepBody(
  * headline — so the step was retried and the email went twice. The wording
  * is still honoured, for a driver image older than the tag.
  */
+/** Where a command step's attempt began on its record: the launch's own mark (kept across a re-attach), else
+ *  where this driver began. */
+export function commandAttemptFrom(step: Pick<StepRecord, "tryEventsFrom" | "events">, fallback: number): number {
+  return typeof step.tryEventsFrom === "number" && step.tryEventsFrom >= 0 && step.tryEventsFrom <= step.events.length ? Math.min(step.tryEventsFrom, fallback) : fallback;
+}
+
+/** May a failed command attempt run again? Only if its command never started, or its last start has a recorded
+ *  end that is not 0. A re-attach counts as started: the record before it may not hold the start line. */
+export function commandRetrySafe(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+  const start = events.findLastIndex((e) => e.commandStarted === true);
+  if (start < 0) return !events.some((e) => typeof e.text === "string" && e.text.startsWith("driver changed mid-step"));
+  return events.slice(start + 1).some((e) => (typeof e.exitCode === "number" && e.exitCode !== 0) || (e.exitCode === null && typeof e.exitSignal === "string"));
+}
+
 /** run: (FOL-667) — did the step's last command (the latest start line) exit 0? */
 export function commandExitedZero(events: { commandStarted?: true; exitCode?: number | null }[]): boolean {
   const start = events.findLastIndex((e) => e.commandStarted === true);
@@ -7479,7 +7508,9 @@ function driveRunInner(
                   step.events.push({
                     t: new Date().toISOString(),
                     type: "info",
-                    text: `not retried — this step's tools can act outside the workspace and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
+                    text: step.run !== undefined
+                      ? `not retried — the command started and is not known to have failed (it exited 0, or how it ended never came back), so another attempt could repeat what it did (${attempts - attempt} left unused)`
+                      : `not retried — this step's tools can act outside the workspace and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
                   });
                   save();
                   break;

@@ -139,3 +139,9 @@ test("a file-backed secret is masked by its text, not only its path", async () =
   assert.equal(out.status, "completed", JSON.stringify(lines));
   assert.equal(out.result, "[redacted]");
 });
+
+test("a secret's derived names are masked too (NAME_PASSPHRASE)", async () => {
+  const pass = "correct-horse-battery-staple";
+  const { out } = await run(`printenv CERT_PASSPHRASE`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CERT: "x", CERT_PASSPHRASE: pass }, commandSecretNames: ["CERT"] });
+  assert.equal(out.result, "[redacted]");
+});

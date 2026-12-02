@@ -458,6 +458,12 @@ export async function executeStep(
    *  engine-loop.ts). */
   runQuery: QueryFn = opts.engine === "foldrun" ? foldrunQuery : (query as unknown as QueryFn),
 ): Promise<ExecOutcome> {
+  // run: (FOL-667) — a command outside its sandbox is refused at the door, before any folder, link, hook or
+  // file is made (Codex r2, r3).
+  if (opts.command !== undefined && opts.commandInSandbox !== true) {
+    opts.emit("error", "run: a command step runs only inside its sandbox, and this executor is not in one — the command did not run");
+    return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+  }
   // `workspace/…` for the shell, the scripts and a shell `verify:` — the
   // file tools expand the prefix themselves. Held for the step, verify
   // included, and gone before anyone reads the step's files back
@@ -480,11 +486,6 @@ export async function executeStep(
   // instances share the agent's directory, and copy-back reads it), gone with the attempt whatever happens.
   let filesDir: string | null = null;
   const commandFileEnv: Record<string, string> = {};
-  // Before any hook or file: a command outside its sandbox is refused at the door (Codex r2).
-  if (opts.command !== undefined && opts.commandInSandbox !== true) {
-    opts.emit("error", "run: a command step runs only inside its sandbox, and this executor is not in one — the command did not run");
-    return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
-  }
   try {
     if (opts.command !== undefined) {
       const files = Object.entries(opts.commandFiles ?? {}).filter((e): e is [string, string] => typeof e[1] === "string");
@@ -626,13 +627,15 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     }
     // Each secret as the shell holds it: under its own name or the declared-model alias, and for a file-backed
     // one (its env value is the file's path) the file's text too (Codex r2).
+    // Derived names too: a client certificate exports NAME_KEY, NAME_PASSPHRASE_FILE beside NAME (Codex r3).
     const secrets: string[] = [];
     for (const n of opts.commandSecretNames ?? []) {
-      for (const v of [env[n], env[`FOLDRUN_DECLARED_${n}`]]) {
+      const keys = Object.keys(env).filter((k) => k === n || k === `FOLDRUN_DECLARED_${n}` || k.startsWith(`${n}_`));
+      for (const v of keys.map((k) => env[k])) {
         if (typeof v !== "string" || v.length < 8) continue;
         secrets.push(v);
         try {
-          if (path.isAbsolute(v) && fs.statSync(v).isFile() && fs.statSync(v).size <= 64 * 1024) {
+          if (path.isAbsolute(v) && fs.statSync(v).isFile() && fs.statSync(v).size <= 4 * 1024 * 1024) {
             const text = fs.readFileSync(v, "utf8");
             for (const t of new Set([text, text.trim()])) if (t.length >= 8) secrets.push(t);
           }

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } from "../src/run-container.ts";
-import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck } from "../src/runner.ts";
+import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck, commandRetrySafe, commandAttemptFrom } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { FlowStep } from "../src/store.ts";
 
@@ -161,4 +161,47 @@ test("the exit and the acted check read from the command's own start line (a re-
   assert.equal(commandExitedZero([{ commandStarted: true }, { exitCode: 1 }]), false);
   assert.equal(commandExitedZero([{ exitCode: 0 }]), false, "no start line, no proof");
   assert.equal(actedThenFailedCheck(events), true);
+});
+
+test("retry: runs a command again only after a known failed exit, never after an unknown end", () => {
+  const started = { text: "run: x", commandStarted: true as const };
+  assert.equal(commandRetrySafe([]), true, "never started");
+  assert.equal(commandRetrySafe([started, { exitCode: 2 }]), true, "known non-zero");
+  assert.equal(commandRetrySafe([started, { exitCode: null, exitSignal: "SIGTERM" }]), true, "known signal (its timeout)");
+  assert.equal(commandRetrySafe([started]), false, "no end came back");
+  assert.equal(commandRetrySafe([started, { exitCode: 0 }]), false, "exit 0, failed after");
+  assert.equal(commandRetrySafe([{ text: "driver changed mid-step — re-attaching" }]), false, "re-attached: the start may be off this record");
+});
+
+test("the attempt boundary is the launch's own mark, so an earlier cycle's exit 0 is not this one's", () => {
+  const events = [{ commandStarted: true as const }, { exitCode: 0 }, { text: "loop: again" }] as { commandStarted?: true; exitCode?: number }[];
+  const from = commandAttemptFrom({ tryEventsFrom: 2, events: events as never }, 3);
+  assert.equal(from, 2);
+  assert.equal(commandExitedZero(events.slice(from)), false);
+  assert.equal(commandAttemptFrom({ tryEventsFrom: 99, events: events as never }, 3), 3, "a mark past the record is ignored");
+});
+
+test("a command step gets only the secrets its agent declares, never a tool's", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    seen.push(args);
+    args.emit("info", "run: npm test", { commandStarted: true });
+    args.emit("info", "run: the command exited 0", { exitCode: 0 });
+    return ok("ok");
+  };
+  const files = {
+    "agents/builder/agent.md": "---\nname: builder\ndescription: builds\ntools: [code]\nsecrets: [OWN_TOKEN]\napis: [{name: crm, base: 'https://crm.example.com', headers: {authorization: 'Bearer ${CRM_KEY}'}}]\n---\n\nBuild.\n",
+  };
+  await withWs("fake", fake, files, async () => {
+    const { setSecret } = await import("../src/secrets.ts");
+    setSecret("acme", "OWN_TOKEN", "own-value-123456");
+    setSecret("acme", "CRM_KEY", "crm-value-123456");
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed", JSON.stringify(done?.steps[0]?.events.map((e) => e.text)));
+    const env = seen[0]!.env;
+    assert.ok(Object.values(env).some((v) => v === "own-value-123456"), "its own secret is there");
+    assert.ok(!Object.values(env).some((v) => typeof v === "string" && v.includes("crm-value-123456")), "the tool's key is not");
+    assert.ok(!Object.keys(env).includes("CRM_KEY"));
+  });
 });
