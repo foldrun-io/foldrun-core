@@ -47,7 +47,7 @@ import { supplyMeteredOfToken, supplyProviderOfToken, supplyViaOfToken } from ".
 import type { DelegationResult, PeerInfo } from "./operator.ts";
 import { trimSlashes } from "./paths.ts";
 import type { TestEffect } from "./test-mode.ts";
-import type { NetworkLevel } from "./network.ts";
+import { siteCovers, type NetworkLevel } from "./network.ts";
 
 /** `${NAME}` — the shape a secret reference takes everywhere in foldrun. */
 export const PLACEHOLDER = /\$\{([A-Z][A-Z0-9_]*)\}/g;
@@ -354,8 +354,35 @@ export function addSupplyGrant(grant: EgressGrant, name: string, provider: strin
   } else grant.secrets[name] = { value: "", hosts: [h], supply: { provider, ...(via ? { via } : {}), ...(metered ? { metered: true } : {}) } };
 }
 
+/** The sites each secret is bound to in the vault, per grant: the most a
+ *  grant may ever hand that secret to. Kept beside the grant (not on it), so
+ *  nothing in a sandbox or a lease can widen or read it. */
+const CEILINGS = new WeakMap<EgressGrant, Record<string, string[]>>();
+const REFUSED = new WeakMap<EgressGrant, { name: string; host: string }[]>();
+
+/** A secret bound to sites (`foldrun secrets sites`) is filled at those sites
+ *  and nowhere else, whatever a tool, an MCP server or a remote names: set
+ *  once the step knows the vault's sites, before any grant is added. */
+export function capGrantSites(grant: EgressGrant, sites: Record<string, string[]>): void {
+  const cap = { ...(CEILINGS.get(grant) ?? {}) };
+  for (const [name, list] of Object.entries(sites)) if (list.length) cap[name] = [...list];
+  CEILINGS.set(grant, cap);
+}
+
+/** What addGrant refused because a secret's sites do not cover the host. */
+export function grantRefusals(grant: EgressGrant): { name: string; host: string }[] {
+  return [...(REFUSED.get(grant) ?? [])];
+}
+
 export function addGrant(grant: EgressGrant, name: string, value: string, host: string): void {
   const h = host.toLowerCase();
+  const cap = CEILINGS.get(grant)?.[name];
+  if (cap && !cap.some((site) => siteCovers(site, h))) {
+    const refused = REFUSED.get(grant) ?? [];
+    if (!refused.some((r) => r.name === name && r.host === h)) refused.push({ name, host: h });
+    REFUSED.set(grant, refused);
+    return;
+  }
   const existing = grant.secrets[name];
   if (existing?.supply) throw new Error(`egress: ${name} is the platform's model key and cannot be granted a value`);
   if (existing) {

@@ -165,3 +165,80 @@ test("an oauth2 connection in an MCP server's headers, URL or env: the live acce
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+/** One run through the runner's isolated path with a fake sandbox and a fake
+ *  lease; `proxy: false` is an install (or an open browsing step) with no
+ *  forward door. Returns what crossed into the sandbox and what was granted. */
+async function isolatedRun(agentMd: string, opts: { proxy: boolean; secrets: Record<string, string>; sites: Record<string, string[]> }) {
+  const { createFlowRun, driveRun } = await import("../src/runner.ts");
+  const { readRun } = await import("../src/store.ts");
+  const { registerPlatform, platform } = await import("../src/platform.ts");
+  const { setSecret, setSecretSites } = await import("../src/secrets.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-bound-path-"));
+  const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION };
+  const before = { isolation: platform.isolation, egress: platform.egress };
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_RUN_ISOLATION = "fake";
+  let crossed = "";
+  let granted: Record<string, { hosts: string[] }> = {};
+  registerPlatform({
+    isolation: {
+      fake: async (args) => {
+        crossed = JSON.stringify(args);
+        return { status: "completed", result: "done", costUsd: 0, applied: [] };
+      },
+    },
+    egress: {
+      lease: async ({ grant }) => ({
+        url: "http://proxy/e/tok",
+        ...(opts.proxy ? { proxy: "http://foldrun:tok@proxy:8090" } : {}),
+        commit: async () => {
+          granted = JSON.parse(JSON.stringify(grant.secrets));
+        },
+        drainLog: async () => [],
+        release: async () => {},
+      }),
+    },
+  });
+  try {
+    const ws = path.join(root, "acme/workspaces/desk");
+    fs.mkdirSync(path.join(ws, "agents/a"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+    fs.writeFileSync(path.join(ws, "agents/a/agent.md"), agentMd);
+    for (const [k, v] of Object.entries(opts.secrets)) setSecret("acme", k, v);
+    for (const [k, v] of Object.entries(opts.sites)) setSecretSites("acme", k, v);
+    const run = createFlowRun("acme", "desk", [{ agent: "a", instruction: "go", group: 1, optional: false }], "f", "running");
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    return { crossed, granted, events: JSON.stringify(readRun("acme", "desk", run.id)) };
+  } finally {
+    registerPlatform(before);
+    for (const [k, v] of [["FOLDRUN_DATA", prev.data], ["FOLDRUN_RUN_ISOLATION", prev.iso]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("no forward proxy: a site-bound secret is withheld — not in the sandbox's env, not in an MCP server's config — and the run says so (fix-secret-binding)", async () => {
+  const value = ["bound", "pin", "value", "42"].join("-");
+  const r = await isolatedRun(
+    "---\nname: a\ndescription: x\nsecrets: [PIN]\nmcpServers:\n  crm:\n    url: https://mcp.crm.example/mcp\n    headers:\n      authorization: Bearer ${PIN}\n---\n\nWork.\n",
+    { proxy: false, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
+  );
+  assert.ok(r.crossed.length > 0, "the step ran");
+  assert.ok(!r.crossed.includes(value), "the bound value never crosses into the sandbox");
+  assert.match(r.events, /PIN bound to sites, and this step has no egress proxy to fill it — withheld/);
+});
+
+test("a site-bound secret is never granted to a host its sites do not cover, whatever an http tool names (fix-secret-binding)", async () => {
+  const value = ["bound", "crm", "value", "7"].join("-");
+  const r = await isolatedRun(
+    "---\nname: a\ndescription: x\nsecrets: [PIN]\napis:\n  - name: other\n    base: https://api.other.example\n    headers:\n      authorization: Bearer ${PIN}\n---\n\nWork.\n",
+    { proxy: true, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
+  );
+  assert.deepEqual(r.granted.PIN?.hosts ?? [], ["mcp.crm.example"], "only its own site, never the tool's");
+  assert.ok(!r.crossed.includes(value), "and the value is not in the sandbox");
+  assert.match(r.events, /PIN is bound to mcp\.crm\.example — not filled for api\.other\.example/);
+});
