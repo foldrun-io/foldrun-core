@@ -202,11 +202,24 @@ export interface EgressLease {
    *  line may carry a test-mode effect beside its text — what the proxy
    *  refused or redirected on a test lease — for the run page to list. */
   drainLog(): Promise<EgressLogLine[]>;
+  /** What this step's relays moved through the proxy so far, wire bytes,
+   *  every lease of the step together, kept after release: billable and
+   *  exempt (inside another price) apart. Null where the proxy has no
+   *  receipt. Absent on a proxy that does not count (traffic plan, slice 2). */
+  traffic?(): Promise<ProxyTraffic | null>;
   /** The step is over: the lease is void and its values are dropped. */
   release(): Promise<void>;
 }
 
 export type EgressLogLine = string | { text: string; effect: TestEffect };
+
+/** A step's traffic as the egress proxy counted it (wire bytes). */
+export interface ProxyTraffic {
+  rxBytes: number;
+  txBytes: number;
+  exemptRxBytes: number;
+  exemptTxBytes: number;
+}
 
 /**
  * The seam the platform fills. `null` from `lease` (or no `egress` at all)
@@ -232,7 +245,7 @@ export interface EgressHooks {
   /** `job` — a lease for a host-side model call (an eval's judge, a
    *  grader, a draft, the assistant) rather than a step: what the model
    *  gateway records the call against. */
-  lease(args: { tenant: string; runId: string; grant: EgressGrant; test?: boolean; step?: number; agent?: string; peers?: PeerInfo[]; who?: LeaseWho; delegates?: string[]; text?: boolean; secondModel?: { tools: ("debate" | "review")[]; model: string; firstProvider?: string; maxUsd?: number | null; uses?: Partial<Record<"debate" | "review", number>> }; job?: { kind: "grade" | "judge" | "draft" | "assistant"; name?: string } }): Promise<EgressLease | null>;
+  lease(args: { tenant: string; runId: string; grant: EgressGrant; test?: boolean; step?: number; meter?: string; agent?: string; peers?: PeerInfo[]; who?: LeaseWho; delegates?: string[]; text?: boolean; secondModel?: { tools: ("debate" | "review")[]; model: string; firstProvider?: string; maxUsd?: number | null; uses?: Partial<Record<"debate" | "review", number>> }; job?: { kind: "grade" | "judge" | "draft" | "assistant"; name?: string } }): Promise<EgressLease | null>;
   /** The run is still being driven: renew its leases' heartbeat. Optional —
    *  an install without leases has nothing to renew. */
   renew?(runId: string): Promise<number>;

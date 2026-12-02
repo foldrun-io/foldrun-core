@@ -3950,6 +3950,8 @@ async function runStepBody(
         test: testRun,
         who: { workspace: workspaceName, agent: step.agent },
         ...(stepIndex !== undefined && stepIndex >= 0 ? { step: stepIndex } : {}),
+        // The step's receipt at the proxy, the same across its leases.
+        meter: (step.meterId ??= crypto.randomUUID()),
         // tools: [peers] — the roster the proxy serves, and the inboxes a
         // colleague's message may be addressed to. Only when granted: a
         // step without the tools has no reason to know its siblings.
@@ -3970,6 +3972,13 @@ async function runStepBody(
             }
           : {}),
       });
+      // The proxy's count of this step's traffic (traffic plan, slice 2): a
+      // shadow beside the sandbox's own counters, priced from nothing yet.
+      // Set from the receipt, never added, so reading twice cannot double it.
+      const readProxyTraffic = async () => {
+        const r = await lease?.traffic?.().catch(() => null);
+        if (r) step.proxyTraffic = { ...r, at: new Date().toISOString() };
+      };
       // foldrun's models need the proxy: it holds the platform's key and
       // meters each call. No lease (no FOLDRUN_EGRESS_URL) — refused, and
       // nothing is sent; the marker token alone would only be refused.
@@ -4630,6 +4639,10 @@ async function runStepBody(
           // other (Codex).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
           else save();
+          // The proxy's receipt as it stands after this go: best effort, a
+          // relay on another replica may still be flushing (read again at
+          // release).
+          await readProxyTraffic();
           return out;
         } finally {
           // Saved now: the clean-up after an attempt (the log drain, the
@@ -4906,6 +4919,9 @@ async function runStepBody(
         await serving?.close();
         serving = null;
         await lease.release();
+        // After release: the receipt outlives the lease, and the relays the
+        // release closed have flushed what they moved.
+        await readProxyTraffic();
       }
       // Nothing a test run left in storage/public/ reached storage/, so
       // there is nothing to publish — and a share link is an outward act.
@@ -6740,6 +6756,8 @@ function driveRunInner(
             attempts: 0,
             tries: undefined,
             traffic: undefined,
+            proxyTraffic: undefined,
+            meterId: undefined,
           }));
           run.steps.splice(at + 1, 0, ...instances);
           ordered = orderedGroups();
