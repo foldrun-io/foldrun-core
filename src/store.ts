@@ -54,7 +54,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { ownToolNames, legacyUseNames, retiredToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
-import { reuseStepProblems, reuseAgentProblem } from "./step-reuse.ts";
+import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
@@ -2092,11 +2092,11 @@ export function parseFlow(file: string, raw: string): FlowInfo {
       else if (key === "inputs") {
         if (/^none$/i.test(value)) step.inputs = [];
         else {
-          const list = value.split(",").map((p) => p.trim()).filter(Boolean);
-          const bad = list.filter((p) => !p.startsWith("workspace/") || p.split("/").some((part) => part === ".." || part === "."));
+          const list = splitInputs(value);
+          const bad = list.filter((p) => inputPathProblem(p));
           if (!list.length) problem("a list of workspace/… paths or globs, or none");
-          else if (bad.length) problem(`each entry is a path in the project written workspace/…, with no . or .. part (${bad.join(", ")})`);
-          step.inputs = list.filter((p) => !bad.includes(p)).map((p) => p.slice("workspace/".length)).filter(Boolean);
+          else if (bad.length) problem(`each entry is a path in the project written workspace/…, with no empty, . or .. part (${bad.join(", ")})`);
+          step.inputs = list.filter((p) => !bad.includes(p)).map((p) => p.slice("workspace/".length));
         }
       }
       else if (key === "output") {
@@ -2175,6 +2175,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
   endBlock();
   for (const step of steps) for (const p of runStepProblems(step)) (step.problems ??= []).push(p);
   for (const step of steps) for (const p of reuseStepProblems(step)) (step.problems ??= []).push(p);
+  for (const step of steps) for (const p of contextStepProblems(step)) (step.problems ??= []).push(p);
   // A frontmatter enum written with a typo — `overlap: que` — read as null
   // and ran with the silent default. flows.md promises otherwise ("a value
   // the option cannot read is a check error, never a guess"); make it true
@@ -5088,7 +5089,7 @@ export function runMeter(run: RunRecord): {
     }
     if (s.status !== "completed" && s.status !== "failed") continue;
     // A carried step ran — and was billed — in the run it was carried from.
-    if (s.carriedFrom) continue;
+    if (s.carriedFrom || s.reusedFrom) continue;
     steps += 1;
     tokenCostUsd += billedTokenCost(s);
     const secs = s.computeSecs ?? 0;
@@ -5121,7 +5122,7 @@ export function runComputeMeter(run: RunRecord): {
   let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, busyCpuSecs = 0, flatSecs = 0;
   for (const s of run.steps) {
     if (s.status !== "completed" && s.status !== "failed") continue;
-    if (s.carriedFrom) continue;
+    if (s.carriedFrom || s.reusedFrom) continue;
     const secs = s.computeSecs ?? 0;
     if (secs <= 0) continue;
     if (s.reserved) {
@@ -5590,3 +5591,29 @@ registerTreeReader((tenant, scope) => {
     }
   });
 }, "workspace");
+
+/** `inputs:` entries, split at commas outside braces (`workspace/site/{a,b}.md` is one entry). An empty entry is
+ *  kept, so the check can name it. */
+export function splitInputs(value: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of value) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      out.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  out.push(cur.trim());
+  return out.length === 1 && out[0] === "" ? [] : out;
+}
+
+/** Why one `inputs:` entry is refused, or null: it is `workspace/` and then a path with no empty, `.` or `..` part. */
+export function inputPathProblem(entry: string): string | null {
+  if (!entry.startsWith("workspace/")) return "not workspace/…";
+  const rest = entry.slice("workspace/".length);
+  if (!rest || rest.split("/").some((part) => part === "" || part === "." || part === "..")) return "an empty, . or .. part";
+  return null;
+}

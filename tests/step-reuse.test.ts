@@ -83,13 +83,14 @@ test("a reusable checker agent is read only, without install, secrets, hooks, ru
 });
 
 test("the runner's effective check refuses anything past reading in a sandboxed ordinary run", () => {
-  const base = { allowedTools: ["Read", "Glob", "Grep"], secretNames: [], hookNames: [], runtimeDeclared: false, outward: false, sandboxed: true, testRun: false, specialRun: null };
+  const base = { allowedTools: ["Read", "Glob", "Grep"], secretNames: [], hookNames: [], runtimeDeclared: false, outward: false, sandboxed: true, testRun: false, reachesOut: [] as string[], specialRun: null };
   assert.equal(effectiveReuseProblem(base), null);
   assert.match(effectiveReuseProblem({ ...base, allowedTools: [...base.allowedTools, "install"] }) ?? "", /install/);
   assert.match(effectiveReuseProblem({ ...base, secretNames: ["K"] }) ?? "", /secrets/);
   assert.match(effectiveReuseProblem({ ...base, hookNames: ["h"] }) ?? "", /hooks/);
   assert.match(effectiveReuseProblem({ ...base, runtimeDeclared: true }) ?? "", /runtime/);
   assert.match(effectiveReuseProblem({ ...base, outward: true }) ?? "", /outward/);
+  assert.match(effectiveReuseProblem({ ...base, reachesOut: ["consults writer"] }) ?? "", /reach past its files \(consults writer\)/);
   assert.match(effectiveReuseProblem({ ...base, sandboxed: false }) ?? "", /sandbox/);
   assert.match(effectiveReuseProblem({ ...base, testRun: true }) ?? "", /test run/);
   assert.equal(effectiveReuseProblem({ ...base, specialRun: "an A2A run" }), "an A2A run");
@@ -189,13 +190,15 @@ test("context: inputs on a command step: no previous file and no stdin either", 
 
 // ── key and manifest ───────────────────────────────────────────────────────
 
-import { resolveManifest, fsManifestIo, reuseKey, canonicalJson, entryUsable, digestOf, REUSE_MAX_AGE_MS, type ReuseKeyParts } from "../src/step-reuse.ts";
+import { resolveManifest, fsManifestIo, reuseKey, canonicalJson, entryUsable, digestOf, answerDigest, REUSE_MAX_AGE_MS, REPLY_ASSERTION, contextStepProblems, type ReuseKeyParts } from "../src/step-reuse.ts";
+import { VERIFY_ASSERTION } from "../src/step-exec.ts";
+import { splitInputs } from "../src/store.ts";
 import { globMatcher } from "../src/engine-tools.ts";
 
 const parts = (over: Partial<ReuseKeyParts> = {}): ReuseKeyParts => ({
   tenant: "acme", workspace: "desk", agent: "checker", system: "S", prompt: "P",
-  route: { provider: null, model: "m", translator: null, effort: null, maxOutputTokens: null, maxTurns: null, limits: {} },
-  manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 1, size: 1 }], runtime: { image: "i", size: "small" },
+  route: { provider: null, model: "m", translator: null, effort: null, maxOutputTokens: null, maxTurns: null, limits: {}, timeoutSec: null, budgetUsd: null },
+  manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 1, size: 1 }], runtime: { image: "i", slimImage: "s", core: "c", size: "small" },
   checks: { verify: null, output: null, schema: null }, ...over,
 });
 
@@ -209,7 +212,9 @@ test("the key is canonical, and every part moves it", () => {
     parts({ route: { ...parts().route, model: "m2" } }), parts({ route: { ...parts().route, limits: { calls: 3 } } }),
     parts({ manifest: [{ path: "storage/a.md", sha256: "y", mtimeMs: 1, size: 1 }] }),
     parts({ manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 2, size: 1 }] }),
-    parts({ runtime: { image: "i2", size: "small" } }), parts({ checks: { verify: "contains: x", output: null, schema: null } }),
+    parts({ runtime: { image: "i2", slimImage: "s", core: "c", size: "small" } }), parts({ runtime: { image: "i", slimImage: "s2", core: "c", size: "small" } }),
+    parts({ route: { ...parts().route, timeoutSec: 60 } }), parts({ route: { ...parts().route, budgetUsd: 1 } }),
+    parts({ checks: { verify: "contains: x", output: null, schema: null } }), parts({ checks: { verify: null, output: "json", schema: { type: "object", required: ["z"] } } }),
   ];
   for (const p of moved) assert.notEqual(reuseKey(p), k, JSON.stringify(p));
 });
@@ -224,12 +229,20 @@ test("the manifest pins matched inputs and the step's sources, sorted, and refus
     w("agents/checker/agent.md", "agent");
     w("runs/r1.json", "{}");
     const io = fsManifestIo(globMatcher);
-    const m = resolveManifest(root, ["storage/site/pricing/**"], ["agents/checker/agent.md", "AGENTS.md"], io);
+    w("agents/checker/outputs/old.md", "last run's");
+    const keep = (rel: string) => !rel.startsWith("agents/checker/outputs/");
+    const m = resolveManifest(root, ["storage/site/pricing/**"], ["agents/checker/**"], ["AGENTS.md"], io, keep);
     assert.equal(m.problem, null);
     assert.deepEqual(m.entries.map((e) => e.path), ["agents/checker/agent.md", "storage/site/pricing/index.html", "storage/site/pricing/plans.json"]);
     assert.match(m.entries[1]!.sha256, /^[0-9a-f]{64}$/);
+    // An input named outright is pinned even where the step's own sources are filtered (Codex r1, B11).
+    const named = resolveManifest(root, ["agents/checker/outputs/old.md"], ["agents/checker/**"], [], io, keep);
+    assert.ok(named.entries.some((e) => e.path === "agents/checker/outputs/old.md"));
     fs.symlinkSync("/etc/hosts", path.join(root, "storage/site/pricing/link.html"));
-    assert.match(resolveManifest(root, ["storage/site/pricing/**"], [], io).problem ?? "", /symbolic link/);
+    assert.match(resolveManifest(root, ["storage/site/pricing/**"], [], [], io).problem ?? "", /symbolic link/);
+    // A tree that could not be listed whole is no manifest (B11).
+    const partial = { ...io, list: () => null };
+    assert.match(resolveManifest(root, ["storage/**"], [], [], partial).problem ?? "", /more files than can be pinned|could not be read/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -237,10 +250,15 @@ test("the manifest pins matched inputs and the step's sources, sorted, and refus
 
 test("a kept entry is used only for its key, with an intact reply, within 7 days", () => {
   const now = Date.parse("2026-12-03T00:00:00Z");
-  const e = { key: "k", run: "r", step: 1, attempt: "a", at: new Date(now - 3600_000).toISOString(), result: "PASS", resultDigest: digestOf("PASS") };
+  const e = { key: "k", run: "r", step: 1, attempt: "a", at: new Date(now - 3600_000).toISOString(), result: "PASS", resultDigest: answerDigest({ result: "PASS", conclusion: null, data: { n: 1 } }), hasData: true, data: { n: 1 } as unknown };
   assert.equal(entryUsable(e, "k", now), null);
   assert.equal(entryUsable(e, "other", now), "another key");
   assert.match(entryUsable({ ...e, result: "FAIL" }, "k", now) ?? "", /digest/);
+  // The digest binds the data too, and whether there is any (Codex r1, B4).
+  assert.match(entryUsable({ ...e, data: { n: 2 } }, "k", now) ?? "", /digest/);
+  assert.match(entryUsable({ ...e, hasData: false, data: undefined }, "k", now) ?? "", /digest/);
+  assert.notEqual(answerDigest({ result: "x", data: null, hasData: true }), answerDigest({ result: "x", hasData: false }));
+  void digestOf;
   assert.match(entryUsable({ ...e, at: new Date(now - REUSE_MAX_AGE_MS - 1).toISOString() }, "k", now) ?? "", /7 days/);
 });
 
@@ -339,5 +357,106 @@ test("a kept answer whose run no longer says the same is not used", async () => 
     const { run: two } = await waitForRun("acme", "desk", r2.id, 20_000);
     assert.equal(seen.length, 2);
     assert.ok(two!.steps[0]!.events.some((ev) => /kept answer does not stand/.test(ev.text)));
+  });
+});
+
+
+// ── Codex FOL-668 round 1 ───────────────────────────────────────────────────
+
+test("B1: what reuse counts as a reply check is exactly what checkVerify reads as an assertion", () => {
+  const cases = ["contains: ok", "not-contains: FAIL", "matches: ^PASS", "Contains: ok", "contains:", "contains:   ", "MATCHES: x", " matches: x ", "file: a", "judge: b", "npm test", "contains:x"];
+  for (const v of cases) {
+    const reuse = REPLY_ASSERTION.test(v.trim());
+    const m = v.trim().match(VERIFY_ASSERTION);
+    const exec = !!m && ["contains", "not-contains", "matches"].includes(m[1]!);
+    assert.equal(reuse, exec, v);
+  }
+  assert.ok((flow("1. [[c]] — x\n   reuse: true\n   inputs: none\n   verify: Contains: ok").steps[0]!.problems ?? []).some((p) => p.includes("this verify:")), "a capitalised prefix is a shell command to checkVerify, so reuse refuses it");
+});
+
+test("A2/A3: context: inputs is refused where it would be bypassed or dropped", () => {
+  assert.ok((flow("1. [[c]] — x\n   context: inputs\n   inputs: none\n   each: lines").steps[0]!.problems ?? []).some((p) => /each: lines hands every instance/.test(p)));
+  assert.ok((flow("1. [[c]] — x\n   context: inputs\n   inputs: none\n   each: items").steps[0]!.problems ?? []).some((p) => /each: items/.test(p)));
+  assert.ok((flow("1. [[flow:other]] — x\n   context: inputs").steps[0]!.problems ?? []).some((p) => /not on a \[\[flow:other\]\] step/.test(p)));
+  assert.deepEqual(contextStepProblems({ agent: "c", instruction: "x", group: 1, optional: false, context: "inputs", each: "rows" } as FlowStep), []);
+});
+
+test("A7: inputs: splits outside braces and refuses empty parts", () => {
+  assert.deepEqual(splitInputs("workspace/site/{a,b}.md, workspace/x"), ["workspace/site/{a,b}.md", "workspace/x"]);
+  assert.deepEqual(flow("1. [[c]] — x\n   inputs: workspace/site/{a,b}.md").steps[0]!.inputs, ["site/{a,b}.md"]);
+  for (const bad of ["workspace/", "workspace//x", "workspace/a,,workspace/b", "workspace/a/./b"]) {
+    assert.ok((flow(`1. [[c]] — x\n   inputs: ${bad}`).steps[0]!.problems ?? []).length, bad);
+  }
+});
+
+test("A1/A3/A5: a rescue and a delegate pick inherit context: inputs; the conversation is not handed on", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    seen.push(args);
+    const p = String(args.input.prompt);
+    if (p.startsWith("build")) return ok("SECRET SUMMARY from step one", { secret: 1 });
+    if (p.startsWith("check")) return { ...ok("nope"), status: "failed" } as ContainerStepOutcome;
+    return ok("fixed");
+  };
+  const files = { ...AGENTS, "agents/fixer/agent.md": "---\nname: fixer\ndescription: fixes\ntools: [read]\n---\n\nFix.\n" };
+  await withWs(fake, files, async () => {
+    const run = startFlowRun("acme", "desk", [
+      { agent: "builder", instruction: "build", group: 1, optional: false, output: "json" },
+      { agent: "checker", instruction: "check it", group: 2, optional: false, context: "inputs", inputs: ["storage/a.md"], onFail: "fixer" },
+    ], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const rescue = seen.find((a) => String(a.input.prompt).includes("<rescue>"));
+    assert.ok(rescue, JSON.stringify(done?.steps.map((s) => s.events)));
+    assert.ok(!String(rescue!.input.prompt).includes("SECRET SUMMARY"), String(rescue!.input.prompt));
+    assert.ok(!String(rescue!.input.prompt).includes("previous_step_data"));
+    assert.match(String(rescue!.input.prompt), /workspace\/storage\/a\.md/);
+  });
+});
+
+test("B3: a hit records no attempt row and is not metered; B14: it has a finish time", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => (seen.push(args), { ...ok("PASS"), costUsd: 0.5 } as ContainerStepOutcome);
+  await withPinWs(fake, PAGES, async () => {
+    const r1 = startFlowRun("acme", "desk", checkSteps().slice(0, 1), "check-site");
+    await waitForRun("acme", "desk", r1.id, 20_000);
+    const r2 = startFlowRun("acme", "desk", checkSteps().slice(0, 1), "check-site");
+    const { run: two } = await waitForRun("acme", "desk", r2.id, 20_000);
+    const s = two!.steps[0]!;
+    assert.ok(s.reusedFrom);
+    assert.deepEqual(s.tries ?? [], []);
+    assert.equal(s.costUsd, 0);
+    assert.ok(s.finishedAt);
+    const { runMeter } = await import("../src/store.ts");
+    const m = runMeter(two!) as { steps: number };
+    assert.equal(m.steps, 0, "a kept answer standing in is not a step that ran");
+  });
+});
+
+test("B4: a kept entry whose data was changed does not stand", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => (seen.push(args), ok("PASS", { verdict: "pass" }));
+  const steps = (): FlowStep[] => [{ ...checkSteps()[0]!, output: "json" }];
+  await withPinWs(fake, PAGES, async (ws) => {
+    const r1 = startFlowRun("acme", "desk", steps(), "check-site");
+    await waitForRun("acme", "desk", r1.id, 20_000);
+    const dir = path.join(ws, "runs/.reuse");
+    const f = path.join(dir, fs.readdirSync(dir).find((n) => n.endsWith(".json"))!);
+    const e = JSON.parse(fs.readFileSync(f, "utf8"));
+    assert.equal(e.hasData, true);
+    fs.writeFileSync(f, JSON.stringify({ ...e, data: { verdict: "fail" } }));
+    const r2 = startFlowRun("acme", "desk", steps(), "check-site");
+    const { run: two } = await waitForRun("acme", "desk", r2.id, 20_000);
+    assert.equal(seen.length, 2);
+    assert.equal(two!.steps[0]!.reusedFrom, undefined);
+  });
+});
+
+test("B6: an agent that consults a colleague is not reused at run time", async () => {
+  const fake: Fake = async () => ok("PASS");
+  const files = { ...PAGES, "agents/checker/agent.md": "---\nname: checker\ndescription: checks\ntools: [read]\ndisallowedTools: [install]\nagents: [builder]\n---\n\nCheck.\n" };
+  await withPinWs(fake, files, async () => {
+    const r = startFlowRun("acme", "desk", checkSteps().slice(0, 1), "check-site");
+    const { run } = await waitForRun("acme", "desk", r.id, 20_000);
+    assert.match(run!.steps[0]!.reuseSpoiled ?? "", /consults|reach past/);
   });
 });

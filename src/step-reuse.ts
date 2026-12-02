@@ -8,6 +8,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { openPlain, UnsafeFileError } from "./safe-open.ts";
 import type { FlowStep } from "./store.ts";
 import { builtinToolNames, linkedToolNames, TOOL_MAP } from "./tool-names.ts";
 
@@ -41,9 +42,25 @@ export function reuseStepProblems(step: FlowStep): string[] {
   return out;
 }
 
+/** The reply-reading half of step-exec's VERIFY_ASSERTION, exactly (case-sensitive, a non-empty value): anything it
+ *  accepts, checkVerify also reads as an assertion and never as a shell command (tests/step-reuse.test.ts holds the
+ *  two together). */
+export const REPLY_ASSERTION = /^(contains|not-contains|matches):\s*([\s\S]+)$/;
 /** `contains:`, `not-contains:` and `matches:` read only the reply. */
 export function replyOnlyVerify(verify: string): boolean {
-  return /^\s*(contains|not-contains|matches):/i.test(verify);
+  return REPLY_ASSERTION.test(verify.trim());
+}
+
+/** What makes `context: inputs` impossible on a step as written (errors). Each would hand the step the earlier
+ *  results under another name, or drop the setting silently (Codex FOL-668 r1, A2, A3). */
+export function contextStepProblems(step: FlowStep): string[] {
+  if (step.context === undefined) return [];
+  const out: string[] = [];
+  if (step.subflow) out.push(`context: — not on a [[flow:${step.subflow}]] step: set it on the steps of that flow`);
+  if (step.context === "inputs" && (step.each === "items" || step.each === "lines")) {
+    out.push(`context: inputs — each: ${step.each} hands every instance a piece of the earlier results; use each: rows of a file named in inputs:`);
+  }
+  return out;
 }
 
 /** What `foldrun check` warns about `context:` (FOL-668), on the step as written. */
@@ -97,6 +114,9 @@ export interface EffectiveReuseView {
   outward: boolean;
   sandboxed: boolean;
   testRun: boolean;
+  /** Everything else the step could call or be told by: consulted colleagues, MCP servers, http and script tools,
+   *  outside agents, sub-agents, delegates, a second model. Any one of them reaches past the pinned files. */
+  reachesOut: string[];
   /** An A2A, end-customer or shared-session run, or one with held uploads, a snapshot or media. */
   specialRun: string | null;
 }
@@ -108,6 +128,7 @@ export function effectiveReuseProblem(v: EffectiveReuseView): string | null {
   if (v.secretNames.length) return `it is given secrets (${v.secretNames.join(", ")})`;
   if (v.hookNames.length) return `hooks run on it (${v.hookNames.join(", ")})`;
   if (v.runtimeDeclared) return "it declares a runtime";
+  if (v.reachesOut.length) return `it can reach past its files (${v.reachesOut.join(", ")})`;
   if (v.outward) return "it can act outward";
   if (!v.sandboxed) return "this install cannot give a step only its pinned files (it needs FOLDRUN_RUN_ISOLATION=container or the hosted sandbox)";
   if (v.testRun) return "this is a test run";
@@ -140,36 +161,54 @@ export interface ManifestResult {
   problem: string | null;
 }
 
-/** Resolve `inputs:` globs plus the step's own source paths under `root` into a sorted manifest. Symlinks are
- *  refused, not followed: a link could point outside what the key covers. Reads files; reads no clock. */
+/** The filesystem as resolveManifest reads it. `list` answers null when it could not see the whole tree (too many
+ *  names, a folder it could not read): a partial manifest is no manifest. `read` takes the bytes and their
+ *  metadata from one checked descriptor, never following a link (safe-open.ts). */
+export interface ManifestIo {
+  list(root: string): string[] | null;
+  read(root: string, rel: string, maxBytes: number): { bytes: Buffer; mtimeMs: number } | "absent" | "link" | "not-file";
+  match(glob: string): (rel: string) => boolean;
+}
+
+/** Resolve the step's `inputs:` (exactly as written) and its own sources (`sourceGlobs`, filtered by `keepSource`,
+ *  plus the named `sources`) under `root` into a sorted manifest. A symlink is refused, not followed. Reads files;
+ *  reads no clock. */
 export function resolveManifest(
   root: string,
-  globs: string[],
+  inputs: string[],
+  sourceGlobs: string[],
   sources: string[],
-  io: { list: (root: string) => string[]; stat: (p: string) => { mtimeMs: number; size: number; isFile: boolean; isLink: boolean } | null; read: (p: string) => Buffer; match: (glob: string) => (rel: string) => boolean },
-  keep?: (rel: string) => boolean,
+  io: ManifestIo,
+  keepSource: (rel: string) => boolean = () => true,
 ): ManifestResult {
+  const none = (problem: string): ManifestResult => ({ entries: [], contents: new Map(), problem });
   const want = new Set<string>();
-  if (globs.length) {
-    const tests = globs.map((g) => io.match(g));
-    for (const rel of io.list(root)) if (tests.some((t) => t(rel)) && (!keep || keep(rel))) want.add(rel);
+  if (inputs.length || sourceGlobs.length) {
+    const all = io.list(root);
+    if (!all) return none("the project has more files than can be pinned, or a folder could not be read");
+    const inTests = inputs.map((g) => io.match(g));
+    const srcTests = sourceGlobs.map((g) => io.match(g));
+    for (const rel of all) {
+      if (inTests.some((t) => t(rel)) || (srcTests.some((t) => t(rel)) && keepSource(rel))) want.add(rel);
+    }
   }
   for (const s of sources) want.add(s);
   const entries: ManifestEntry[] = [];
   const contents = new Map<string, Buffer>();
   let bytes = 0;
   for (const rel of [...want].sort()) {
-    if (entries.length >= MANIFEST_MAX_FILES) return { entries: [], contents: new Map(), problem: `inputs: name more than ${MANIFEST_MAX_FILES} files` };
-    const abs = `${root}/${rel}`;
-    const st = io.stat(abs);
-    if (!st) continue; // a source that does not exist (no skills/) pins as absent: absent is part of the set
-    if (st.isLink) return { entries: [], contents: new Map(), problem: `${rel} is a symbolic link; a reused step's files are pinned by their bytes` };
-    if (!st.isFile) continue;
-    bytes += st.size;
-    if (bytes > MANIFEST_MAX_BYTES) return { entries: [], contents: new Map(), problem: `inputs: name more than ${MANIFEST_MAX_BYTES / 1024 / 1024} MB` };
-    const body = io.read(abs);
-    contents.set(rel, body);
-    entries.push({ path: rel, sha256: crypto.createHash("sha256").update(body).digest("hex"), mtimeMs: Math.trunc(st.mtimeMs), size: body.length });
+    if (entries.length >= MANIFEST_MAX_FILES) return none(`inputs: name more than ${MANIFEST_MAX_FILES} files`);
+    let got: ReturnType<ManifestIo["read"]>;
+    try {
+      got = io.read(root, rel, MANIFEST_MAX_BYTES - bytes);
+    } catch (err) {
+      return none(err instanceof Error ? err.message : String(err));
+    }
+    if (got === "absent" || got === "not-file") continue; // a source that does not exist pins as absent
+    if (got === "link") return none(`${rel} is a symbolic link; a reused step's files are pinned by their bytes`);
+    bytes += got.bytes.length;
+    contents.set(rel, got.bytes);
+    entries.push({ path: rel, sha256: crypto.createHash("sha256").update(got.bytes).digest("hex"), mtimeMs: Math.trunc(got.mtimeMs), size: got.bytes.length });
   }
   return { entries, contents, problem: null };
 }
@@ -185,9 +224,11 @@ export interface ReuseKeyParts {
   system: string;
   /** The final user prompt, as the sandbox receives it. */
   prompt: string;
-  route: { provider: string | null; model: string; translator: string | null; effort: string | null; maxOutputTokens: number | null; maxTurns: number | null; limits: Record<string, number> };
+  /** As the executor will run it: the wire model, the effective output cap, the step's clock and money bounds. */
+  route: { provider: string | null; model: string; translator: string | null; effort: string | null; maxOutputTokens: number | null; maxTurns: number | null; limits: Record<string, number>; timeoutSec: number | null; budgetUsd: number | null };
   manifest: ManifestEntry[];
-  runtime: { image: string; size: string };
+  /** Every image the step could run on, and the code that drives it (core's version). */
+  runtime: { image: string; slimImage: string; core: string; size: string };
   checks: { verify: string | null; output: string | null; schema: unknown };
 }
 
@@ -207,6 +248,13 @@ export function digestOf(text: string): string {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
 
+/** The whole answer a later step reads — the reply, its last turn and its data (and whether there is any) — as one
+ *  digest. Evidence and kept entries are bound to this, never to the reply alone. */
+export function answerDigest(a: { result: string | null; conclusion?: string | null; data?: unknown; hasData?: boolean }): string {
+  const hasData = a.hasData ?? a.data !== undefined;
+  return digestOf(canonicalJson({ result: a.result ?? "", conclusion: a.conclusion ?? null, hasData, data: hasData ? (a.data ?? null) : null }));
+}
+
 // ── what is kept ──────────────────────────────────────────────────────────────
 
 /** One kept answer. The evidence is checked again on every hit: the source run, its attempt and the reply's
@@ -218,45 +266,78 @@ export interface ReuseEntry {
   attempt: string;
   at: string;
   result: string;
+  /** answerDigest of result, conclusion and data. */
   resultDigest: string;
   conclusion?: string | null;
+  /** Present (possibly null) exactly when the answer had data. */
+  hasData?: boolean;
   data?: unknown;
 }
 
 /** Can this kept entry stand for a step starting at `now`? */
 export function entryUsable(e: ReuseEntry, key: string, now: number): string | null {
   if (e.key !== key) return "another key";
-  if (digestOf(e.result) !== e.resultDigest) return "the kept reply does not match its digest";
+  if (answerDigest({ result: e.result, conclusion: e.conclusion ?? null, data: e.data, hasData: e.hasData ?? e.data !== undefined }) !== e.resultDigest) return "the kept answer does not match its digest";
   const at = Date.parse(e.at);
   if (!Number.isFinite(at) || now - at > REUSE_MAX_AGE_MS || at > now + 60_000) return "older than 7 days";
   return null;
 }
 
-/** resolveManifest's io over the real filesystem. `list` walks without following links, skipping the folders a
- *  step never reads as input (runs/, the platform's own). */
-export function fsManifestIo(match: (glob: string) => (rel: string) => boolean) {
+/** resolveManifest's io over the real filesystem. `list` walks without following links, skipping runs/ and the
+ *  folders no step reads as input; it answers null rather than a partial list. */
+export function fsManifestIo(match: (glob: string) => (rel: string) => boolean): ManifestIo {
   const SKIP = new Set(["runs", "node_modules", ".git"]);
+  const LIMIT = MANIFEST_MAX_FILES * 50;
   return {
     match,
-    list(root: string): string[] {
+    list(root: string): string[] | null {
       const out: string[] = [];
+      let whole = true;
       const walk = (dir: string, rel: string) => {
+        if (!whole) return;
         let names: fs.Dirent[];
-        try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { whole = false; return; }
         for (const d of names) {
-          if (out.length > MANIFEST_MAX_FILES * 20) return;
+          if (out.length >= LIMIT) { whole = false; return; }
           const r = rel ? `${rel}/${d.name}` : d.name;
           if (d.isDirectory()) { if (!(rel === "" && SKIP.has(d.name))) walk(path.join(dir, d.name), r); }
-          else out.push(r); // files and links: a link is refused by stat below when it matches
+          else out.push(r); // a link is listed, and refused by read when it is wanted
         }
       };
       walk(root, "");
-      return out;
+      return whole ? out : null;
     },
-    stat(p: string) {
-      try { const st = fs.lstatSync(p); return { mtimeMs: st.mtimeMs, size: st.size, isFile: st.isFile(), isLink: st.isSymbolicLink() }; } catch { return null; }
+    read(root: string, rel: string, maxBytes: number) {
+      const abs = path.join(root, rel);
+      try {
+        const lst = fs.lstatSync(abs);
+        if (lst.isSymbolicLink()) return "link";
+        if (!lst.isFile()) return "not-file";
+      } catch {
+        return "absent";
+      }
+      try {
+        const { fd, st } = openPlain(abs, { root, maxBytes: Math.max(0, maxBytes) });
+        try {
+          const bytes = Buffer.alloc(st.size);
+          let at = 0;
+          while (at < st.size) {
+            const n = fs.readSync(fd, bytes, at, st.size - at, at);
+            if (n === 0) break;
+            at += n;
+          }
+          return { bytes: bytes.subarray(0, at), mtimeMs: st.mtimeMs };
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch (err) {
+        if (err instanceof UnsafeFileError) {
+          if (/larger than/.test(err.message)) throw new Error(`inputs: name more than ${MANIFEST_MAX_BYTES / 1024 / 1024} MB`);
+          return "link";
+        }
+        throw err;
+      }
     },
-    read: (p: string) => fs.readFileSync(p),
   };
 }
 

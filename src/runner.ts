@@ -22,7 +22,7 @@ import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL } from "./browser-pod.ts";
 import { eventUrl } from "./webhook.ts";
-import { runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, type StepTiming } from "./run-container.ts";
+import { runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
 import { readResources, hasOverride, anyMemoryMi } from "./resources.ts";
 import { hostSafeEnv, platformApiUrl } from "./host-env.ts";
 import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvName, declaredEnv, OWN_KEYS_OFF } from "./model-credential.ts";
@@ -142,7 +142,7 @@ import { replyLanguageLine } from "./reply-language.ts";
 import { resolveRegion, deriveLocale, localeProse, regionName, type RegionChoice, type LocaleFacts } from "./locale.ts";
 import { trimChars } from "./paths.ts";
 import { historyOf, conversationSummariesSupported, CONVERSATION_SUMMARIES_NEED_DATABASE, conversationBlock, messagesBlock, type RunContext, type RunInput, type SessionMessage } from "./conversation.ts";
-import { reuseStepProblems, effectiveReuseProblem, resolveManifest, fsManifestIo, reuseKey, entryUsable, digestOf, localReuseStore, stepSourceGlobs, stepSourceFilter, type ReuseEntry } from "./step-reuse.ts";
+import { reuseStepProblems, effectiveReuseProblem, resolveManifest, fsManifestIo, reuseKey, entryUsable, answerDigest, replyOnlyVerify, localReuseStore, stepSourceGlobs, stepSourceFilter, type ReuseEntry } from "./step-reuse.ts";
 import { globMatcher } from "./engine-tools.ts";
 import { isPlatformPath } from "./store.ts";
 import { checkVerify } from "./step-exec.ts";
@@ -2763,6 +2763,8 @@ async function runStepBody(
   if (step.context === "inputs") {
     context = null;
     priorData = undefined;
+    // Earlier turns of a conversation are earlier answers too (Codex r1, A5).
+    conversation = undefined;
   }
   // Secret values are injected into scripts as environment variables and
   // substituted into API headers, so a model that reads one back — from a
@@ -3801,6 +3803,13 @@ async function runStepBody(
       delete step.reuseEvidence;
       delete step.reuseSpoiled;
       if (!step.reuse || commandStep) return null;
+      // Re-attaching to a sandbox a previous driver started: it works on the files it was given then, which this
+      // lookup can no longer see. Neither looked up nor kept (Codex FOL-668 r1, B2).
+      if (step.sandbox) {
+        step.reuseSpoiled = "it re-attached to a sandbox started before a restart";
+        push("info", `reuse: not used — ${step.reuseSpoiled}; its answer is not kept`);
+        return null;
+      }
       const ws = path.basename(workspaceRoot);
       const written = reuseStepProblems(step as unknown as FlowStep)[0]?.replace(/^reuse: — /, "");
       const special =
@@ -3822,6 +3831,16 @@ async function runStepBody(
         outward: canActOutward,
         sandboxed: isolation === "container" || platform.holdsPinned?.(isolation!) === true,
         testRun,
+        reachesOut: [
+          ...consultNames.map((n) => `consults ${n}`),
+          ...Object.keys(mcpServers ?? {}).map((n) => `MCP ${n}`),
+          ...apiSpecs.map((a: { name: string }) => `API ${a.name}`),
+          ...scriptSpecs.map((sc: { name: string }) => `script ${sc.name}`),
+          ...(remotes ?? []).map((r: { name: string }) => `remote ${r.name}`),
+          ...subagents.map((a: { name: string }) => `sub-agent ${a.name}`),
+          ...delegates.map((a: { name: string }) => `delegate ${a.name}`),
+          ...(second ? ["a second model"] : []),
+        ],
         specialRun: special,
       });
       if (why) {
@@ -3830,7 +3849,9 @@ async function runStepBody(
         return null;
       }
       const keep = stepSourceFilter(step.agent);
-      const manifest = resolveManifest(workspaceRoot, [...(step.inputs ?? []), ...stepSourceGlobs(step.agent)], ["AGENTS.md"], fsManifestIo(globMatcher), (rel) => !isPlatformPath(rel) && keep(rel));
+      const manifest = resolveManifest(workspaceRoot, (step.inputs ?? []).filter((g) => !isPlatformPath(g)), stepSourceGlobs(step.agent), ["AGENTS.md"], fsManifestIo(globMatcher), (rel) => !isPlatformPath(rel) && keep(rel));
+      const inputsRefused = manifest.entries.filter((e) => isPlatformPath(e.path));
+      if (inputsRefused.length) manifest.problem = `inputs: names the platform's own files (${inputsRefused[0]!.path})`;
       if (manifest.problem) {
         step.reuseSpoiled = manifest.problem;
         push("info", `reuse: not used — ${manifest.problem}; the step runs fresh and its answer is not kept`);
@@ -3844,16 +3865,18 @@ async function runStepBody(
         prompt,
         route: {
           provider: modelRoute?.provider ?? providerLabel ?? null,
-          model,
+          model: wireModel,
           translator: translator?.label ?? null,
           effort: effort ?? null,
-          maxOutputTokens: askedOut ?? null,
+          maxOutputTokens: maxOut ?? null,
           maxTurns: step.maxTurns ?? null,
           limits: stepLimits,
+          timeoutSec: step.timeout ?? null,
+          budgetUsd: stepBudgetUsd,
         },
         manifest: manifest.entries,
-        runtime: { image: process.env.FOLDRUN_RUNNER_IMAGE ?? "", size: String(size) },
-        checks: { verify: step.verify ?? null, output: step.output ?? null, schema: step.schema ?? step.schemaPath ?? null },
+        runtime: { ...reuseImages(), size: String(size) },
+        checks: { verify: step.verify ?? null, output: step.output ?? null, schema: resolvedSchema },
       });
       const pin = { key, files: manifest.entries.map((e) => ({ path: e.path, bytes: manifest.contents.get(e.path)!, mtimeMs: e.mtimeMs })) };
       push("info", `reuse: ${manifest.entries.length} file${manifest.entries.length === 1 ? "" : "s"} pinned, key ${key.slice(0, 12)}`);
@@ -3876,24 +3899,45 @@ async function runStepBody(
         return pin;
       }
       const unusable = entryUsable(entry, key, Date.now());
+      // The source run is the authority: its step must still be the completed, unspoiled attempt the entry names,
+      // with the same evidence, and its answer as it stands must digest to what was kept (Codex r1, B4).
       const source = unusable ? null : readRun(tenant, ws, entry.run)?.steps[entry.step];
       const evidence = source?.reuseEvidence;
-      const stands = !unusable && evidence && evidence.key === key && evidence.attempt === entry.attempt && evidence.digest === entry.resultDigest && source?.attemptId === entry.attempt;
+      const stands =
+        !unusable && source && evidence &&
+        source.status === "completed" && !source.reuseSpoiled && !source.reusedFrom && !source.carriedFrom &&
+        evidence.key === key && evidence.attempt === entry.attempt && evidence.digest === entry.resultDigest &&
+        source.attemptId === entry.attempt &&
+        answerDigest({ result: source.result, conclusion: source.conclusion ?? null, data: source.data, hasData: source.data !== undefined }) === entry.resultDigest;
       if (!stands) {
         push("info", `reuse: the kept answer does not stand (${unusable ?? "its run no longer says the same"}) — the step runs`);
         return pin;
       }
+      // The reply checks again, on the kept answer. Only an assertion that reads the reply gets here (reuseStepProblems
+      // refuses any other verify:), and REPLY_ASSERTION is checkVerify's own grammar: no shell can run (B1).
       if (step.verify) {
+        if (!replyOnlyVerify(step.verify)) return pin;
         const v = await checkVerify(agentDir, step.verify, { env: {}, result: entry.result, conclusion: entry.conclusion ?? null, data: entry.data });
         if (!v.ok) {
           push("info", `reuse: the kept answer fails verify: now (${v.headline}) — the step runs`);
           return pin;
         }
       }
+      if (step.output === "json") {
+        const hasData = entry.hasData ?? entry.data !== undefined;
+        const errs = !hasData ? ["no data"] : resolvedSchema && looksLikeSchema(resolvedSchema) ? validateSchema(entry.data, resolvedSchema) : [];
+        if (errs.length) {
+          push("info", "reuse: the kept answer does not satisfy output: json / schema: now — the step runs");
+          return pin;
+        }
+      }
       step.status = "completed";
       step.result = entry.result;
       step.conclusion = entry.conclusion ?? null;
-      if (entry.data !== undefined) step.data = entry.data;
+      if (entry.hasData ?? entry.data !== undefined) step.data = entry.data ?? null;
+      step.finishedAt = new Date().toISOString();
+      // A hit is no attempt: no row, nothing summed or metered (B3).
+      step.tries = [];
       step.costUsd = 0;
       step.tokens = null;
       step.turns = 0;
@@ -3914,7 +3958,7 @@ async function runStepBody(
       // FOL-668: reuse: — pin what the step can see, key it, and use a kept answer when one stands. Before the
       // lease and the room: a reused step holds nothing and starts nothing.
       const reuse = await reuseLookup();
-      if (reuse === "hit") return;
+      if (reuse === "hit") return { actedThenFailedCheck: false, reused: true as const };
       const reusePin = reuse;
       // The *merged* lists — inline declarations plus everything `tools:`
       // granted — not a re-parse of the frontmatter. Rebuilding from `front`
@@ -4479,6 +4523,7 @@ async function runStepBody(
           agentRel: path.relative(workspaceRoot, agentDir).replaceAll("\\", "/"),
           // Its file tools inside the sandbox get the same allowance (FOL-96).
           configWrites: step.approve === true && Boolean(step.approvedAt),
+          ...(reusePin ? { privateHome: true } : {}),
           // A snapshot step is told where its folder is, and what comes back.
           prompt: `${prompt}${snapshotId ? `\n\n${SNAPSHOT_NOTE}` : ""}${stepInputs ? `\n\n${inputsNote(stepInputs, { ...(platform.extractText ? { textBeside: textCandidates(stepInputs).map((f) => f.path) } : {}), ...(front.media === "as-is" ? { media: "as-is" as const } : {}) })}` : ""}`,
           model,
@@ -5050,8 +5095,8 @@ async function runStepBody(
       if (outcome.data !== undefined) step.data = redactData(outcome.data);
       if (reusePin && outcome.status === "completed" && !step.reuseSpoiled) {
         if (step.messages?.length) step.reuseSpoiled = "a message reached it while it ran";
-        else if (outcome.outputsRefused?.length) step.reuseSpoiled = "it tried to write files";
-        else if (step.attemptId) step.reuseEvidence = { key: reusePin.key, attempt: step.attemptId, digest: digestOf(step.result ?? "") };
+        else if (outcome.outputsRefused?.length || outcome.pinnedChanged) step.reuseSpoiled = "it changed or tried to write files";
+        else if (step.attemptId) step.reuseEvidence = { key: reusePin.key, attempt: step.attemptId, digest: answerDigest({ result: step.result, conclusion: step.conclusion ?? null, data: step.data, hasData: outcome.data !== undefined }) };
       }
       step.costUsd = repriced(catalog, wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
@@ -7610,6 +7655,11 @@ function driveRunInner(
                   save();
                   return;
                 }
+                // FOL-668: a kept answer stood in — no attempt ran, so no row is recorded or summed.
+                if (verdict && "reused" in verdict && verdict.reused) {
+                  save();
+                  return;
+                }
                 // runStep mutates step.status; read it through a widened local
                 // so TS doesn't keep the "running" narrowing from above.
                 const outcome: string = step.status;
@@ -7921,6 +7971,9 @@ function driveRunInner(
             // and the inputs too.
             ...(step.conversationTurn ? { conversationTurn: true } : {}),
             ...(step.inputsTurn ? { inputsTurn: true } : {}),
+            // FOL-668: what the step may be handed holds for whoever takes it over (Codex r1, A1).
+            ...(step.context ? { context: step.context } : {}),
+            ...(step.inputs ? { inputs: step.inputs } : {}),
             attempts: 0,
             status: "pending",
             events: [],
@@ -8016,6 +8069,9 @@ function driveRunInner(
               // step of that file would have it (Codex review); the chooser's
               // own options are its own.
               ...(chooser.flowMaxOutputTokens ? { maxOutputTokens: chooser.flowMaxOutputTokens, flowMaxOutputTokens: chooser.flowMaxOutputTokens } : {}),
+              // FOL-668: a chooser held to its inputs hands its picks no more than it saw (Codex r1, A3).
+              ...(chooser.context ? { context: chooser.context } : {}),
+              ...(chooser.inputs ? { inputs: chooser.inputs } : {}),
               attempts: 0,
               status: "pending",
               events: [],
@@ -8607,9 +8663,17 @@ export async function keepReuseAnswers(tenant: string, workspace: string, run: R
   for (const [i, s] of run.steps.entries()) {
     const ev = s.reuseEvidence;
     if (!ev || !s.reuse || s.status !== "completed" || s.reusedFrom || s.carriedFrom || s.rescueOf || s.reuseSpoiled) continue;
-    if (s.attemptId !== ev.attempt || digestOf(s.result ?? "") !== ev.digest) continue;
-    await put({ key: ev.key, run: run.id, step: i, attempt: ev.attempt, at: new Date().toISOString(), result: s.result ?? "", resultDigest: ev.digest, conclusion: s.conclusion ?? null, ...(s.data !== undefined ? { data: s.data } : {}) });
+    const hasData = s.data !== undefined;
+    if (s.attemptId !== ev.attempt || answerDigest({ result: s.result, conclusion: s.conclusion ?? null, data: s.data, hasData }) !== ev.digest) continue;
+    // Its age runs from when the attempt finished, not from the run's end (a gate after it can wait for days).
+    await put({ key: ev.key, run: run.id, step: i, attempt: ev.attempt, at: s.finishedAt ?? new Date().toISOString(), result: s.result ?? "", resultDigest: ev.digest, conclusion: s.conclusion ?? null, hasData, ...(hasData ? { data: s.data } : {}) });
     kept++;
   }
   return kept;
+}
+
+/** The images a reuse: step could run on and the runner code's fingerprint, worked out once per process. */
+let reuseImagesMemo: { image: string; slimImage: string; core: string } | null = null;
+function reuseImages(): { image: string; slimImage: string; core: string } {
+  return (reuseImagesMemo ??= { image: runnerImageRef().tag, slimImage: runnerImageRef({ variant: "slim" }).tag, core: runnerImageTag() });
 }
