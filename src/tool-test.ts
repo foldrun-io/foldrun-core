@@ -153,6 +153,9 @@ export async function testTool(
       return done({ ok: false, transport: "http", missingSecrets: missing, summary: "a secret could not be refreshed", detail: live.error });
     }
     const env = live.env;
+    // Everything the endpoint controls (body, status text, a redirect's URL
+    // in an error) is shown with the secrets it was sent masked.
+    const scrub = scrubber(env, needed);
 
     try {
       let rel = probePath.startsWith("/") || probePath === "" ? probePath : `/${probePath}`;
@@ -229,7 +232,6 @@ export async function testTool(
           detail: "",
         });
       }
-      const scrub = scrubber(env, needed);
       for (const [k, v] of Object.entries(api.query)) url.searchParams.set(k, substitute(v, env));
 
       const headers: Record<string, string> = {};
@@ -261,16 +263,17 @@ export async function testTool(
         ok: res.ok && missing.length === 0,
         transport: "http",
         missingSecrets: missing,
-        summary:
+        summary: scrub(
           missing.length > 0
             ? `${method} ${url.pathname} → ${res.status}, but sent without ${missing.join(", ")}`
             : `${method} ${url.pathname} → ${res.status} ${res.statusText}`,
-        detail: scrub(clip(body)),
+        ),
+        detail: clip(scrub(body)),
       });
     } catch (err) {
       return done({
         ok: false, transport: "http", missingSecrets: missing,
-        summary: err instanceof Error ? err.message : String(err),
+        summary: scrub(err instanceof Error ? err.message : String(err)),
         // A missing secret usually surfaces as a 401 rather than an error, so
         // say it here too — it is the likeliest cause of both.
         detail: missing.length ? `unset secrets: ${missing.join(", ")}` : "",
@@ -769,13 +772,13 @@ async function testGraphql(
     // will not (a GraphQL error answer, not a refused request).
     if (errored && label === "schema" && answer.status < 500 && answer.status !== 401 && answer.status !== 403 && firstError(answer.text)) {
       const probe = await send(JSON.stringify({ query: "query { __typename }" }));
-      if (probe.ok && !failedAnswer(probe.text)) {
+      if (probe.ok && !notGraphqlAnswer(probe.text) && !failedAnswer(probe.text)) {
         return {
           ok: missing.length === 0,
           transport,
           missingSecrets: missing,
           summary: scrub(`query { __typename } → ${probe.status}, but introspection is refused (${firstError(answer.text)}) — the schema tool will not work; list operations: instead`),
-          detail: scrub(clip(answer.text)),
+          detail: clip(scrub(answer.text)),
         };
       }
     }
@@ -784,7 +787,7 @@ async function testGraphql(
       transport,
       missingSecrets: missing,
       summary: scrub(missing.length ? `${summary}, but sent without ${missing.join(", ")}` : summary),
-      detail: scrub(clip(detail)),
+      detail: clip(scrub(detail)),
     };
   } catch (err) {
     return fail(scrub(err instanceof Error ? err.message : String(err)), missing.length ? `unset secrets: ${missing.join(", ")}` : "");

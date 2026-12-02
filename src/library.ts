@@ -68,7 +68,8 @@ function assertLibraryPath(kind: LibraryKind, rel: string) {
   if (!TEXT_EXT.test(norm)) throw new Error(`unsupported file type: ${rel}`);
   // A flat tool is a lone .md; a folder tool is tool.md plus the code it
   // runs, so anything is allowed one level down inside a tool's own folder.
-  if (kind === "tools" && !norm.endsWith(".md") && !norm.includes("/")) {
+  // (A flat tool's .graphql documents sit beside it in tools/, FOL-679.)
+  if (kind === "tools" && !norm.endsWith(".md") && !/\.(graphql|gql)$/i.test(norm) && !norm.includes("/")) {
     throw new Error("a tool is a .md definition, or a folder holding tool.md and its code");
   }
   return norm;

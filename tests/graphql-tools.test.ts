@@ -34,6 +34,7 @@ import {
   resolveGraphql,
   schemaText,
   introspectionQuery,
+  notGraphqlAnswer,
 } from "../src/graphql-tools.ts";
 import { parseToolDef, type ApiSpec } from "../src/store.ts";
 import { buildApiTools } from "../src/api-tools.ts";
@@ -582,6 +583,24 @@ test("persisted: apq — a not-found error beside data is no handshake: the oper
   };
   await graphqlExchange(send, { document: "mutation m { closeIssue(id: 1) { id } }" }, "apq");
   assert.equal(sent.length, 1, "a mutation that ran is never replayed");
+  // data: null is data too — a non-null error that reached the root after the write.
+  const nulls: string[] = [];
+  await graphqlExchange(
+    async (body) => (nulls.push(body), { status: 200, statusText: "OK", ok: true, text: JSON.stringify({ data: null, errors: [{ message: "PersistedQueryNotFound" }] }) }),
+    { document: "mutation m { closeIssue(id: 1) { id } }" },
+    "apq",
+  );
+  assert.equal(nulls.length, 1);
+});
+
+test("notGraphqlAnswer: data an object or null, errors a non-empty list", () => {
+  assert.equal(notGraphqlAnswer(JSON.stringify({ data: { a: 1 } })), null);
+  assert.equal(notGraphqlAnswer(JSON.stringify({ errors: [{ message: "x" }] })), null);
+  assert.equal(notGraphqlAnswer(JSON.stringify({ data: null, errors: [{ message: "x" }] })), null);
+  assert.match(String(notGraphqlAnswer("<html>")), /not JSON/);
+  assert.match(String(notGraphqlAnswer(JSON.stringify({ errors: [] }))), /not a GraphQL answer/);
+  assert.match(String(notGraphqlAnswer(JSON.stringify({ data: "login" }))), /not a GraphQL answer/);
+  assert.match(String(notGraphqlAnswer(JSON.stringify({ data: null }))), /not a GraphQL answer/);
 });
 
 test("typed variables: a nullable one takes an explicit null, an ID an integer", async () => {
@@ -642,5 +661,21 @@ test("tool test: an endpoint that echoes the key gets it masked; a 200 that is n
     });
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("library: a flat GraphQL tool's .graphql document beside it is a library file", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-gql-lib-"));
+  const previous = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    const { writeLibraryFile, readLibraryFile } = await import("../src/library.ts");
+    writeLibraryFile("acme", "tools", "issues.graphql", "query a { a }");
+    assert.equal(readLibraryFile("acme", "tools", "issues.graphql"), "query a { a }");
+    assert.throws(() => writeLibraryFile("acme", "tools", "run.py", "x"), /a tool is a \.md definition/);
+  } finally {
+    if (previous === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = previous;
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

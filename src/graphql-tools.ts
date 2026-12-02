@@ -464,6 +464,14 @@ export function notGraphqlAnswer(text: string): string | null {
   if (!body || typeof body !== "object" || Array.isArray(body) || !("data" in body || "errors" in body)) {
     return "the answer is JSON but not a GraphQL answer (no data, no errors)";
   }
+  // GraphQL over HTTP: data is an object or null; errors, when there, a
+  // non-empty list; an answer without data carries errors.
+  const { data, errors } = body as { data?: unknown; errors?: unknown };
+  const dataOk = data === undefined || data === null || (typeof data === "object" && !Array.isArray(data));
+  const errorsOk = errors === undefined || (Array.isArray(errors) && errors.length > 0);
+  if (!dataOk || !errorsOk || ((data === undefined || data === null) && errors === undefined)) {
+    return "the answer is JSON but not a GraphQL answer (data must be an object, errors a non-empty list)";
+  }
   return null;
 }
 
@@ -472,14 +480,22 @@ export function firstError(text: string): string | null {
   return errorsOf(text)[0]?.message || null;
 }
 
-// Only an answer with no data is the handshake: a PersistedQueryNotFound
-// beside data means the operation ran, and sending it again would run a
-// mutation twice (Codex r1).
+// Only an answer with no `data` key at all is the handshake: data beside it,
+// even `data: null` (a non-null error that reached the root after a write),
+// means the operation ran, and sending it again would run a mutation twice.
+function noDataKey(text: string): boolean {
+  try {
+    const body = JSON.parse(text) as unknown;
+    return !!body && typeof body === "object" && !Array.isArray(body) && !("data" in body);
+  } catch {
+    return false;
+  }
+}
 const notFound = (text: string) =>
-  failedAnswer(text) &&
+  noDataKey(text) &&
   errorsOf(text).some((e) => e.message === "PersistedQueryNotFound" || e.code === "PERSISTED_QUERY_NOT_FOUND");
 const notSupported = (text: string) =>
-  failedAnswer(text) &&
+  noDataKey(text) &&
   errorsOf(text).some((e) => e.message === "PersistedQueryNotSupported" || e.code === "PERSISTED_QUERY_NOT_SUPPORTED");
 
 /**
