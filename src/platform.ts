@@ -313,6 +313,17 @@ export interface PlatformHooks {
    */
   mailPreference(tenant: string, email: string, category: string, workspace: string | null): Promise<boolean>;
   /**
+   * Hand an event to the account's webhook subscriptions (POST /v1/webhooks,
+   * FOL-683): every enabled one whose `events` take it, and whose
+   * `workspaces` (when it names any) include this one, gets a delivery —
+   * recorded, attempted now, retried on the same backoff as notify:. Called
+   * for every event notify.ts would send, whether or not the workspace has
+   * a `notify:`. Never throws. Absent: a laptop, which has no subscriptions.
+   */
+  /** How many subscriptions now hold it — delivered or retrying in their
+   *  log; -1 when one it should reach could not be recorded. */
+  publishEvent?(tenant: string, workspace: string, event: { event: string; body: string; asking?: boolean }): Promise<number | void>;
+  /**
    * Where runs, the run index, the trigger log and the storage file index
    * live (records.ts). Absent: files under the workspace, which is what a
    * laptop and a self-hosted install with no database have.
