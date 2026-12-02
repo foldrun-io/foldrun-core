@@ -165,3 +165,13 @@ test("bearer fetch: a tools/call whose renewal fails still says its outcome is n
   const f = bearerFetch(new URL("https://mcp.example.com/mcp"), async (o) => { if (o.rejected) throw new Error("signed out of x"); return "T"; }, m.base);
   await assert.rejects(f("https://mcp.example.com/mcp", { method: "POST", body: JSON.stringify({ method: "tools/call" }) }), (e: Error) => e instanceof McpSignedOutCall && /may not have run/.test(e.message) && /signed out of x/.test(e.message));
 });
+
+test("bearer fetch: a Request's own abort signal stays with it", async () => {
+  const seen: (AbortSignal | null | undefined)[] = [];
+  const base = (async (_i: unknown, init?: RequestInit) => { seen.push(init?.signal); if (init?.signal?.aborted) throw new Error("aborted"); return new Response("{}"); }) as typeof fetch;
+  const f = bearerFetch(new URL("https://mcp.example.com/mcp"), async () => "T", base);
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(f(new Request("https://mcp.example.com/mcp", { method: "POST", body: "{}", signal: ac.signal })), /aborted/);
+  assert.equal(seen[0]?.aborted, true);
+});

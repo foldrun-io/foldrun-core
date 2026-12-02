@@ -142,7 +142,9 @@ export function bearerFetch(approved: URL, bearer: NonNullable<McpSpec["bearer"]
     const method = (init?.method ?? req?.method ?? "GET").toUpperCase();
     const baseHeaders = new Headers(req?.headers);
     new Headers(init?.headers).forEach((v, k) => baseHeaders.set(k, v));
-    const plain = { ...init, method, headers: baseHeaders, redirect: "error" as const };
+    // A Request's own signal stays: a cancelled call is never sent (Codex).
+    const cancel = init?.signal ?? req?.signal;
+    const plain = { ...init, method, headers: baseHeaders, redirect: "error" as const, ...(cancel ? { signal: cancel } : {}) };
     if (`${target.origin}${target.pathname}${target.search}` !== at) return base(input, plain);
     // A Request's body can be read once; the SDK sends a string in init, which can be sent again.
     const body = init?.body ?? (req && method !== "GET" && method !== "HEAD" ? await req.clone().text() : undefined);
