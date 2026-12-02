@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { explainFailure, NO_PLAN, failureFactsOf, securityStopEvent, SECURITY_STOP, FAILURE_KINDS } from "../src/failure.ts";
 import { parseDriverLine } from "../src/run-container.ts";
 import { ERROR_CLASSES } from "../src/ops-log.ts";
-import { runFailure, summarizeRun, runFromSummary, type RunRecord, type StepRecord } from "../src/store.ts";
+import { runFailure, stepFailure, attemptFailure, withStepFailures, summarizeRun, runFromSummary, type RunRecord, type StepRecord } from "../src/store.ts";
 import { refusalText } from "../src/network.ts";
 
 const GIB = 1024 ** 3;
@@ -230,4 +230,39 @@ test("no model key is the account's setting, not a platform error (customer benc
   assert.match(e.fix ?? "", /Settings → Models/);
   // A step's own error that merely starts the same way is not the refusal.
   assert.notEqual(explainFailure("no model key found in fixture (exit 1)").kind, "credential");
+});
+
+// ---- FOL-657: every failed step and every failed attempt says why, in a fixed kind.
+test("withStepFailures: a failed step and each failed attempt carry failure, with the run's kinds", () => {
+  const step = {
+    agent: "coder", status: "failed", size: "large",
+    reserved: { cpus: 2, memGiB: 4 },
+    events: [
+      { t: "2026-12-02T10:00:05.000Z", type: "error", text: refusalText({ level: "trusted" }, "api.example.com") },
+      { t: "2026-12-02T10:10:05.000Z", type: "error", text: "timed out after 600s (timeout: in the flow file)" },
+    ],
+    tries: [
+      { attempt: 1, status: "failed", costUsd: 0, tokens: null, computeSecs: 5, startedAt: "2026-12-02T10:00:00.000Z", finishedAt: "2026-12-02T10:00:06.000Z", error: refusalText({ level: "trusted" }, "api.example.com") },
+      { attempt: 2, status: "failed", costUsd: 0, tokens: null, computeSecs: 600, startedAt: "2026-12-02T10:00:10.000Z", finishedAt: "2026-12-02T10:10:06.000Z", error: "timed out after 600s (timeout: in the flow file)" },
+    ],
+  } as unknown as StepRecord;
+  const done = { agent: "writer", status: "completed", events: [], tries: [{ attempt: 1, status: "completed", costUsd: 0, tokens: null, computeSecs: 1, startedAt: "x", finishedAt: "y" }] } as unknown as StepRecord;
+  const run = withStepFailures({ steps: [done, step] });
+  assert.equal(run.steps[0], done, "a step that did not fail is handed back as it was");
+  const s = run.steps[1] as StepRecord & { failure: { kind: string; reason: string }; tries: { failure?: { kind: string; host?: string } }[] };
+  assert.equal(s.failure.kind, "timeout");
+  assert.equal(s.failure.reason, "timed out after 600s (timeout: in the flow file)");
+  assert.equal(s.tries[0].failure?.kind, "network");
+  assert.equal(s.tries[0].failure?.host, "api.example.com");
+  assert.equal(s.tries[1].failure?.kind, "timeout");
+  for (const f of [s.failure, s.tries[0].failure!, s.tries[1].failure!]) assert.ok((FAILURE_KINDS as readonly string[]).includes(f.kind));
+  assert.equal((step as { failure?: unknown }).failure, undefined, "the record itself is not changed");
+});
+
+test("stepFailure: a security stop says only the fixed sentence, on the step and the attempt", () => {
+  const ev = securityStopEvent(new Date("2026-12-02T10:00:01.000Z"));
+  const step = { agent: "a", status: "failed", events: [ev], tries: [{ attempt: 1, status: "failed", costUsd: 0, tokens: null, computeSecs: 1, startedAt: "2026-12-02T10:00:00.000Z", finishedAt: "2026-12-02T10:00:02.000Z", error: SECURITY_STOP }] } as unknown as StepRecord;
+  assert.equal(stepFailure(step)?.kind, "security");
+  assert.equal(attemptFailure(step, 0)?.kind, "security");
+  assert.doesNotMatch(attemptFailure(step, 0)!.reason, /found|scan/);
 });

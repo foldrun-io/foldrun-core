@@ -4974,6 +4974,56 @@ export function runFailure(run: RunRecord): RunFailure | null {
   return { agent: step.agent, reason: explained.kind === "security" ? explained.message : raw, ...explained };
 }
 
+/** Why one step failed (FOL-657): its last error, in the same fixed `kind`,
+ *  class, sentence and fix the run's failure gives, so an integrator can tell
+ *  a customer why in their own words. Null for a step that did not fail. */
+export function stepFailure(step: StepRecord): StepFailure | null {
+  if (step.status !== "failed") return null;
+  const raw = step.events.filter((e) => e.type === "error").at(-1)?.text ?? "failed without an error event";
+  const explained = explainFailure(raw, step);
+  return { reason: explained.kind === "security" ? explained.message : raw, ...explained };
+}
+
+/** Why one attempt of a step failed (FOL-657). The step's last attempt reads
+ *  the whole step (its peak memory and refused sites are that attempt's); an
+ *  earlier one reads only the events it wrote, and its size. */
+export function attemptFailure(step: StepRecord, i: number): StepFailure | null {
+  const t = step.tries?.[i];
+  if (!t || t.status !== "failed") return null;
+  const last = i === (step.tries?.length ?? 0) - 1;
+  const raw = t.error ?? "failed without an error event";
+  const from = Date.parse(t.startedAt), to = Date.parse(t.finishedAt);
+  const own = step.events.filter((e) => {
+    const at = Date.parse(e.t);
+    return !(at < from) && !(at > to);
+  });
+  const explained = explainFailure(raw, last ? step : { events: own, size: step.size, reserved: step.reserved ?? null });
+  return { reason: explained.kind === "security" ? explained.message : raw, ...explained };
+}
+
+/** The run as the API answers it (FOL-657): each failed step carries
+ *  `failure`, and so does each failed attempt in its `tries`. Computed on
+ *  read, never stored: a record written before this has them too. */
+export function withStepFailures<T extends { steps: StepRecord[] }>(run: T): T {
+  return {
+    ...run,
+    steps: run.steps.map((step) => {
+      const failure = stepFailure(step);
+      const tries = step.tries?.some((t) => t.status === "failed")
+        ? step.tries.map((t, i) => {
+            const f = attemptFailure(step, i);
+            return f ? { ...t, failure: f } : t;
+          })
+        : step.tries;
+      return failure || tries !== step.tries ? { ...step, ...(failure ? { failure } : {}), ...(tries ? { tries } : {}) } : step;
+    }),
+  };
+}
+
+/** Why a step or one of its attempts failed: its raw last error (`reason`,
+ *  or the fixed sentence for a security stop) and the explanation. */
+export type StepFailure = { reason: string } & FailureExplained;
+
 /** Why a failed run failed: the step, its last error, and what that means
  *  for the customer (failure.ts). */
 export type RunFailure = { agent: string; reason: string } & FailureExplained;
