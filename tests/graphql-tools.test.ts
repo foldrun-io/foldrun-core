@@ -339,7 +339,9 @@ test("named operations: one typed tool each, variables as arguments, the secret 
     const list = listed.tools.find((t) => t.name === "gh_listIssues")!;
     const props = list.inputSchema.properties as Record<string, { type?: string }>;
     assert.equal(props.owner.type, "string");
-    assert.equal(props.first.type, "integer");
+    // first is a nullable Int: an integer, or null.
+    assert.match(JSON.stringify(props.first), /"integer"/);
+    assert.match(JSON.stringify(props.first), /"null"/);
     assert.deepEqual(list.inputSchema.required, ["owner"]);
     assert.match(list.description!, /List a repository's open issues/);
 
@@ -555,5 +557,90 @@ test("tool test: a GraphQL tool whose secret is unset sends, and says it is not 
     });
   } finally {
     await gql.close();
+  }
+});
+
+// ---- Codex r1 ---------------------------------------------------------------
+
+test("a FIFO named as an operations file is refused at once, never waited on", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-gql-fifo-"));
+  try {
+    execFileSync("mkfifo", [path.join(dir, "q.graphql")]);
+    const r = graphqlFileReader(dir)("q.graphql");
+    assert.ok("error" in r, "refused");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("persisted: apq — a not-found error beside data is no handshake: the operation ran, it is not sent again", async () => {
+  const sent: string[] = [];
+  const send = async (body: string) => {
+    sent.push(body);
+    return { status: 200, statusText: "OK", ok: true, text: JSON.stringify({ data: { closeIssue: { id: "1" } }, errors: [{ message: "PersistedQueryNotFound" }] }) };
+  };
+  await graphqlExchange(send, { document: "mutation m { closeIssue(id: 1) { id } }" }, "apq");
+  assert.equal(sent.length, 1, "a mutation that ran is never replayed");
+});
+
+test("typed variables: a nullable one takes an explicit null, an ID an integer", async () => {
+  const gql = await startGraphql();
+  try {
+    const built = buildApiTools("t", graphqlApi(gql.url, { operations: [ISSUES] }), undefined, { env: { GH_TOKEN: "x" }, missing: [] });
+    const client = await connect(built.server!.instance as never);
+    const r = await client.callTool({ name: "gh_listIssues", arguments: { owner: "a", first: null } });
+    assert.equal(r.isError, false, text(r));
+    assert.equal(gql.hits.at(-1)!.body.variables && (gql.hits.at(-1)!.body.variables as Record<string, unknown>).first, null);
+    const m = await client.callTool({ name: "gh_closeIssue", arguments: { id: 7 } });
+    assert.equal(m.isError, false, text(m));
+    const bad = await client.callTool({ name: "gh_listIssues", arguments: { owner: null } });
+    assert.equal(bad.isError, true, "a non-null variable still refuses null");
+  } finally {
+    await gql.close();
+  }
+});
+
+test("tool test: a site-bound secret is not sent over plain http", async () => {
+  const gql = await startGraphql();
+  try {
+    await withWorkspace({ "tools/gh.md": `---\ntransport: graphql\nname: gh\nurl: ${gql.url}\nheaders:\n  Authorization: Bearer \${GH_TOKEN}\n---\n` }, async () => {
+      const { setSecret, setSecretSites } = await import("../src/secrets.ts");
+      setSecret("acme", "GH_TOKEN", "gh-test-value-not-a-key");
+      setSecretSites("acme", "GH_TOKEN", ["127.0.0.1"]);
+      const r = await testTool("acme", "desk", workspaceTools("acme", "desk").gh!);
+      assert.equal(r.ok, false);
+      assert.match(r.summary, /GH_TOKEN is bound to sites and go only over https/);
+      assert.equal(gql.hits.length, 0, "nothing was sent");
+    });
+  } finally {
+    await gql.close();
+  }
+});
+
+test("tool test: an endpoint that echoes the key gets it masked; a 200 that is no GraphQL answer fails", async () => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": req.url === "/html" ? "text/html" : "application/json" });
+    if (req.url === "/html") return res.end("<html>sign in</html>");
+    res.end(JSON.stringify({ data: { viewer: `you sent ${req.headers.authorization}` } }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    const head = "headers:\n  Authorization: Bearer ${GH_TOKEN}\noperations:\n  - |\n    query v { viewer }\n";
+    await withWorkspace({ "tools/gh.md": toolFile(`${base}/graphql`, head), "tools/page.md": toolFile(`${base}/html`, head).replace("name: gh", "name: page") }, async () => {
+      const { setSecret } = await import("../src/secrets.ts");
+      setSecret("acme", "GH_TOKEN", "gh-echo-value-0123456789");
+      const r = await testTool("acme", "desk", workspaceTools("acme", "desk").gh!);
+      assert.equal(r.ok, true, r.summary);
+      assert.doesNotMatch(r.detail + r.summary, /gh-echo-value-0123456789/);
+      assert.match(r.detail, /redacted:GH_TOKEN/);
+
+      const p = await testTool("acme", "desk", workspaceTools("acme", "desk").page!);
+      assert.equal(p.ok, false);
+      assert.match(p.summary, /not JSON/);
+    });
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
   }
 });

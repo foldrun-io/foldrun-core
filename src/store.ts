@@ -2679,7 +2679,7 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
 // csv/tsv: a desk's registers and ledgers (who was emailed, what was
 // posted) are tables, and refusing them meant a register could be neither
 // seeded nor read through the door — only rewritten by a run (2026-09-15).
-const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
+const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|graphql|gql|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
 
 /**
  * May this path be edited — and therefore, must it be listed?

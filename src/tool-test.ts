@@ -30,8 +30,10 @@ import { parseRuntime, prepareRuntime } from "./runtime.ts";
 import { hostSafeEnv } from "./host-env.ts";
 import { linkWorkspace, workspaceLinkEnv } from "./confine.ts";
 import { fetchUntrusted, ResponseTooLarge, MAX_BYTES } from "./untrusted-fetch.ts";
+import { redactionsFor, scrubWith } from "./capture.ts";
 import {
-  attachGraphql, coerceVariable, failedAnswer, firstError, graphqlExchange, GRAPHQL_HEADERS, introspectionQuery, schemaText,
+  attachGraphql, coerceVariable, failedAnswer, firstError,
+  notGraphqlAnswer, graphqlExchange, GRAPHQL_HEADERS, introspectionQuery, schemaText,
   type GraphqlOperation, type GraphqlSpec, type SentAnswer,
 } from "./graphql-tools.ts";
 import type { ApiSpec } from "./store.ts";
@@ -219,6 +221,15 @@ export async function testTool(
           detail: offSite.map((n) => `${n}: ${bound[n].join(", ")}`).join("\n"),
         });
       }
+      const clear = boundOverPlainHttp(bound, url);
+      if (clear.length) {
+        return done({
+          ok: false, transport: "http", missingSecrets: missing,
+          summary: `${clear.join(", ")} ${clear.length === 1 ? "is" : "are"} bound to sites and go only over https — ${url.protocol}// not sent`,
+          detail: "",
+        });
+      }
+      const scrub = scrubber(env, needed);
       for (const [k, v] of Object.entries(api.query)) url.searchParams.set(k, substitute(v, env));
 
       const headers: Record<string, string> = {};
@@ -254,7 +265,7 @@ export async function testTool(
           missing.length > 0
             ? `${method} ${url.pathname} → ${res.status}, but sent without ${missing.join(", ")}`
             : `${method} ${url.pathname} → ${res.status} ${res.statusText}`,
-        detail: clip(body),
+        detail: scrub(clip(body)),
       });
     } catch (err) {
       return done({
@@ -638,6 +649,22 @@ function pickOperation(
 }
 
 /**
+ * Secrets bound to sites, sent from the tester over plain http: a run's egress
+ * proxy fills a bound secret only over https (egress.ts addGrant), so the
+ * tester must not send one in clear either (Codex r1, FOL-679).
+ */
+function boundOverPlainHttp(bound: Record<string, string[]>, url: URL): string[] {
+  return url.protocol === "https:" ? [] : Object.keys(bound);
+}
+
+/** What came back, with every secret the tool was sent masked: an endpoint
+ *  that echoes a header must not hand the key to whoever pressed Test. */
+function scrubber(env: Record<string, string>, names: readonly string[]): (text: string) => string {
+  const red = redactionsFor(Object.fromEntries(names.filter((n) => n in env).map((n) => [n, env[n]])));
+  return (text) => (red.length ? scrubWith(red, text) : text);
+}
+
+/**
  * A GraphQL tool, exercised as a run would call it: the same endpoint,
  * headers and persisted-query handshake, sent from here through the
  * platform's guard. A named query when the tool lists operations (never a
@@ -673,6 +700,9 @@ async function testGraphql(
       offSite.map((n) => `${n}: ${bound[n].join(", ")}`).join("\n"),
     );
   }
+  const clear = boundOverPlainHttp(bound, url);
+  if (clear.length) return fail(`${clear.join(", ")} ${clear.length === 1 ? "is" : "are"} bound to sites and go only over https — ${url.protocol}// not sent`);
+  const scrub = scrubber(env, needed);
 
   const { specs, warnings } = attachGraphql([api]);
   const ops = specs[0].graphql.operations ?? [];
@@ -710,19 +740,27 @@ async function testGraphql(
 
   try {
     const answer = await graphqlExchange(send, call, api.graphql.persisted);
-    const errored = !answer.ok || failedAnswer(answer.text);
+    // A 200 that is no GraphQL answer (a login page) is not a working tool.
+    const notAnswer = answer.ok ? notGraphqlAnswer(answer.text) : null;
+    let errored = !answer.ok || !!notAnswer || failedAnswer(answer.text);
     const via = sends > 1 ? ` (${sends} sends: persisted query)` : "";
     let summary = `${label} → ${answer.status} ${answer.statusText}${via}`;
     let detail = answer.text;
     if (!errored && label === "schema") {
+      // The schema tool fails on an answer it cannot read as a schema, so
+      // the test does too.
       const sdl = schemaText(answer.text);
       if (sdl && "sdl" in sdl) {
         const types = (sdl.sdl.match(/^(type|input|enum|interface|union|scalar) /gm) ?? []).length;
         summary = `schema read → ${types} types${via}`;
         detail = sdl.sdl;
+      } else {
+        errored = true;
+        summary += ` — ${sdl ? sdl.error : "the answer holds no schema"}`;
       }
     }
-    if (errored) {
+    if (notAnswer) summary += ` — ${notAnswer}`;
+    else if (errored) {
       const first = firstError(answer.text);
       if (first) summary += ` — ${first}`;
     }
@@ -736,8 +774,8 @@ async function testGraphql(
           ok: missing.length === 0,
           transport,
           missingSecrets: missing,
-          summary: `query { __typename } → ${probe.status}, but introspection is refused (${firstError(answer.text)}) — the schema tool will not work; list operations: instead`,
-          detail: clip(answer.text),
+          summary: scrub(`query { __typename } → ${probe.status}, but introspection is refused (${firstError(answer.text)}) — the schema tool will not work; list operations: instead`),
+          detail: scrub(clip(answer.text)),
         };
       }
     }
@@ -745,10 +783,10 @@ async function testGraphql(
       ok: !errored && missing.length === 0,
       transport,
       missingSecrets: missing,
-      summary: missing.length ? `${summary}, but sent without ${missing.join(", ")}` : summary,
-      detail: clip(detail),
+      summary: scrub(missing.length ? `${summary}, but sent without ${missing.join(", ")}` : summary),
+      detail: scrub(clip(detail)),
     };
   } catch (err) {
-    return fail(err instanceof Error ? err.message : String(err), missing.length ? `unset secrets: ${missing.join(", ")}` : "");
+    return fail(scrub(err instanceof Error ? err.message : String(err)), missing.length ? `unset secrets: ${missing.join(", ")}` : "");
   }
 }

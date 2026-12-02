@@ -31,6 +31,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { readPlainText } from "./safe-open.ts";
 import type * as GraphQL from "graphql";
 
 /** One variable of an operation: what the typed tool takes as an argument. */
@@ -111,12 +112,13 @@ export function graphqlFileReader(dir: string): (rel: string) => { text: string 
       const root = fs.realpathSync(dir);
       const real = fs.realpathSync(path.join(dir, name));
       if (real !== root && !real.startsWith(root + path.sep)) return { error: `${name} leaves the tool's folder` };
-      const st = fs.statSync(real);
-      if (!st.isFile()) return { error: `${name} is not a file` };
-      if (st.size > MAX_GRAPHQL_FILE_BYTES) return { error: `${name} is larger than ${MAX_GRAPHQL_FILE_BYTES / 1024 / 1024} MiB` };
-      return { text: fs.readFileSync(real, "utf8") };
+      // Read from the checked descriptor (safe-open.ts): a file swapped for a
+      // link or a FIFO after the realpath above is refused, not followed or
+      // waited on, and the size cap is on the open file (Codex r1).
+      return { text: readPlainText(real, { root, maxBytes: MAX_GRAPHQL_FILE_BYTES }) };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EUNSAFEFILE") return { error: `${name}: ${(err as Error).message.replace(/^[^:]*: /, "")}` };
       return { error: code === "ENOENT" ? `${name}: no such file beside the tool` : `${name}: ${(err as Error).message}` };
     }
   };
@@ -450,14 +452,34 @@ export function failedAnswer(text: string): boolean {
   }
 }
 
+/** Why a body is not a GraphQL answer at all (a login page, a proxy's error,
+ *  JSON with neither data nor errors), or null when it is one. */
+export function notGraphqlAnswer(text: string): string | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return "the answer is not JSON — is url: the GraphQL endpoint?";
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body) || !("data" in body || "errors" in body)) {
+    return "the answer is JSON but not a GraphQL answer (no data, no errors)";
+  }
+  return null;
+}
+
 /** The first error a GraphQL answer carries, for a one-line summary. */
 export function firstError(text: string): string | null {
   return errorsOf(text)[0]?.message || null;
 }
 
+// Only an answer with no data is the handshake: a PersistedQueryNotFound
+// beside data means the operation ran, and sending it again would run a
+// mutation twice (Codex r1).
 const notFound = (text: string) =>
+  failedAnswer(text) &&
   errorsOf(text).some((e) => e.message === "PersistedQueryNotFound" || e.code === "PERSISTED_QUERY_NOT_FOUND");
 const notSupported = (text: string) =>
+  failedAnswer(text) &&
   errorsOf(text).some((e) => e.message === "PersistedQueryNotSupported" || e.code === "PERSISTED_QUERY_NOT_SUPPORTED");
 
 /**

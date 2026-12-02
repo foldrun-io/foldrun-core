@@ -381,11 +381,24 @@ function genericTool(api: ApiSpec, env: Record<string, string>, bucket: TokenBuc
 /** Zod for one GraphQL variable: the scalars typed, anything else (a list,
  *  an input object, an enum, a custom scalar) as the JSON value it is. */
 function variableSchema(v: GraphqlVariable) {
-  const named = v.type.replace(/[!\s]/g, "");
+  const type = v.type.replace(/\s/g, "");
+  const named = type.replace(/!/g, "");
+  // ID takes a string or an integer, as GraphQL's input coercion does.
   const scalar =
-    named === "Int" ? z.number().int() : named === "Float" ? z.number() : named === "Boolean" ? z.boolean() : named === "String" || named === "ID" ? z.string() : null;
-  const base = (scalar ?? z.unknown()).describe(`GraphQL ${v.type}`);
-  return v.required ? base : base.optional();
+    named === "Int" ? z.number().int()
+    : named === "Float" ? z.number()
+    : named === "Boolean" ? z.boolean()
+    : named === "String" ? z.string()
+    : named === "ID" ? z.union([z.string(), z.number().int()])
+    : null;
+  if (!scalar) {
+    const any = z.unknown().describe(`GraphQL ${v.type}`);
+    return v.required ? any : any.optional();
+  }
+  // A nullable type takes an explicit null, which a mutation reads apart
+  // from leaving the variable out (Codex r1).
+  const typed = (type.endsWith("!") ? scalar : scalar.nullable()).describe(`GraphQL ${v.type}`);
+  return v.required ? typed : typed.optional();
 }
 
 /** How much of an operation's document its tool description carries. */
