@@ -243,3 +243,101 @@ test("a kept entry is used only for its key, with an intact reply, within 7 days
   assert.match(entryUsable({ ...e, result: "FAIL" }, "k", now) ?? "", /digest/);
   assert.match(entryUsable({ ...e, at: new Date(now - REUSE_MAX_AGE_MS - 1).toISOString() }, "k", now) ?? "", /7 days/);
 });
+
+// ── acceptance: cloudhost's shape, end to end ───────────────────────────────
+
+async function withPinWs(fake: Fake, files: Record<string, string>, body: (ws: string) => Promise<void>) {
+  const prevPinned = platform.holdsPinned;
+  registerPlatform({ holdsPinned: (k: string) => k === "fake" });
+  try {
+    await withWs(fake, files, async () => body(path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk")));
+  } finally {
+    registerPlatform({ holdsPinned: prevPinned });
+  }
+}
+
+const PAGES = {
+  ...AGENTS,
+  "storage/site/pricing/index.html": "<h1>Pricing</h1><p>$25</p>",
+  "storage/site/about/index.html": "<h1>About</h1>",
+  "storage/site/secret-notes.md": "not for the checker",
+};
+const checkSteps = (): FlowStep[] => [
+  { agent: "checker", instruction: "Check the pricing page.", group: 1, optional: false, reuse: true, context: "inputs", inputs: ["storage/site/pricing/**"], verify: "matches: ^PASS" },
+  { agent: "checker", instruction: "Check the about page.", group: 1, optional: false, reuse: true, context: "inputs", inputs: ["storage/site/about/**"], verify: "matches: ^PASS" },
+];
+
+test("acceptance: an unchanged page is reused at cost 0, a changed page runs fresh and is charged", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    seen.push(args);
+    return { ...ok(`PASS ${String(args.input.prompt).split("\n")[0]}`), costUsd: 0.5 } as ContainerStepOutcome;
+  };
+  await withPinWs(fake, PAGES, async (ws) => {
+    const r1 = startFlowRun("acme", "desk", checkSteps(), "check-site");
+    const { run: one } = await waitForRun("acme", "desk", r1.id, 20_000);
+    assert.equal(one?.status, "completed", JSON.stringify(one?.steps.map((s) => s.events)));
+    assert.equal(seen.length, 2);
+    // Only the pinned files went in: the step's inputs, its agent folder and AGENTS.md — never the rest of storage.
+    const pricingIn = seen.find((a) => String(a.input.prompt).startsWith("Check the pricing"))!;
+    assert.deepEqual(pricingIn.pinned?.map((f) => f.path).sort(), ["AGENTS.md", "agents/checker/agent.md", "storage/site/pricing/index.html"]);
+    assert.ok(one!.steps.every((s) => s.reuseEvidence && !s.reusedFrom && s.costUsd === 0.5));
+    assert.equal(fs.readdirSync(path.join(ws, "runs/.reuse")).filter((f) => f.endsWith(".json")).length, 2);
+
+    // Someone edits the about page; pricing is untouched.
+    fs.writeFileSync(path.join(ws, "storage/site/about/index.html"), "<h1>About us</h1>");
+    const r2 = startFlowRun("acme", "desk", checkSteps(), "check-site");
+    const { run: two } = await waitForRun("acme", "desk", r2.id, 20_000);
+    assert.equal(two?.status, "completed", JSON.stringify(two?.steps.map((s) => s.events)));
+    assert.equal(seen.length, 3, "only the changed page reached a sandbox");
+    assert.ok(String(seen[2]!.input.prompt).startsWith("Check the about page."));
+    const [pricing, about] = two!.steps;
+    assert.equal(pricing!.costUsd, 0);
+    assert.deepEqual(pricing!.reusedFrom && { run: pricing!.reusedFrom.run, step: pricing!.reusedFrom.step }, { run: one!.id, step: 0 });
+    assert.equal(pricing!.result, one!.steps[0]!.result);
+    assert.ok(pricing!.events.some((e) => /^reuse: the answer of run /.test(e.text)));
+    assert.equal(about!.reusedFrom, undefined);
+    assert.equal(about!.costUsd, 0.5);
+
+    // A fresh run looks nothing up.
+    const r3 = startFlowRun("acme", "desk", checkSteps(), "check-site", undefined, [], undefined, null, { fresh: true });
+    const { run: three } = await waitForRun("acme", "desk", r3.id, 20_000);
+    assert.equal(three?.status, "completed");
+    assert.equal(seen.length, 5, "a fresh run runs both");
+    assert.ok(three!.steps.every((s) => !s.reusedFrom && s.reuseEvidence));
+  });
+});
+
+test("a step that may do more than read is not reused or kept, and says why", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => (seen.push(args), ok("PASS"));
+  const files = { ...PAGES, "agents/checker/agent.md": "---\nname: checker\ndescription: checks\ntools: [write]\ndisallowedTools: [install]\n---\n\nCheck.\n" };
+  await withPinWs(fake, files, async (ws) => {
+    for (let i = 0; i < 2; i++) {
+      const r = startFlowRun("acme", "desk", checkSteps().slice(0, 1), "check-site");
+      const { run } = await waitForRun("acme", "desk", r.id, 20_000);
+      assert.equal(run?.status, "completed");
+      assert.match(run!.steps[0]!.reuseSpoiled ?? "", /may use .*Write/);
+      assert.equal(seen[i]!.pinned, undefined, "an ordinary step sees the workspace as always");
+    }
+    assert.equal(seen.length, 2);
+    assert.ok(!fs.existsSync(path.join(ws, "runs/.reuse")));
+  });
+});
+
+test("a kept answer whose run no longer says the same is not used", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => (seen.push(args), ok("PASS one"));
+  await withPinWs(fake, PAGES, async (ws) => {
+    const r1 = startFlowRun("acme", "desk", checkSteps().slice(0, 1), "check-site");
+    await waitForRun("acme", "desk", r1.id, 20_000);
+    const dir = path.join(ws, "runs/.reuse");
+    const f = path.join(dir, fs.readdirSync(dir).find((n) => n.endsWith(".json"))!);
+    const e = JSON.parse(fs.readFileSync(f, "utf8"));
+    fs.writeFileSync(f, JSON.stringify({ ...e, attempt: "forged" }));
+    const r2 = startFlowRun("acme", "desk", checkSteps().slice(0, 1), "check-site");
+    const { run: two } = await waitForRun("acme", "desk", r2.id, 20_000);
+    assert.equal(seen.length, 2);
+    assert.ok(two!.steps[0]!.events.some((ev) => /kept answer does not stand/.test(ev.text)));
+  });
+});

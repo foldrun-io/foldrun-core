@@ -109,7 +109,7 @@ export function effectiveReuseProblem(v: EffectiveReuseView): string | null {
   if (v.hookNames.length) return `hooks run on it (${v.hookNames.join(", ")})`;
   if (v.runtimeDeclared) return "it declares a runtime";
   if (v.outward) return "it can act outward";
-  if (!v.sandboxed) return "it does not run in a sandbox";
+  if (!v.sandboxed) return "this install cannot give a step only its pinned files (it needs FOLDRUN_RUN_ISOLATION=container or the hosted sandbox)";
   if (v.testRun) return "this is a test run";
   if (v.specialRun) return v.specialRun;
   return null;
@@ -133,6 +133,9 @@ export const MANIFEST_MAX_BYTES = 64 * 1024 * 1024;
 
 export interface ManifestResult {
   entries: ManifestEntry[];
+  /** The bytes each entry was hashed from, by path: what the sandbox is given, so the step reads exactly what
+   *  the key says (a file changed between the hash and the copy cannot slip in). */
+  contents: Map<string, Buffer>;
   /** Why no manifest could be made (too many files, a link out of the tree), or null. */
   problem: string | null;
 }
@@ -144,27 +147,31 @@ export function resolveManifest(
   globs: string[],
   sources: string[],
   io: { list: (root: string) => string[]; stat: (p: string) => { mtimeMs: number; size: number; isFile: boolean; isLink: boolean } | null; read: (p: string) => Buffer; match: (glob: string) => (rel: string) => boolean },
+  keep?: (rel: string) => boolean,
 ): ManifestResult {
   const want = new Set<string>();
   if (globs.length) {
     const tests = globs.map((g) => io.match(g));
-    for (const rel of io.list(root)) if (tests.some((t) => t(rel))) want.add(rel);
+    for (const rel of io.list(root)) if (tests.some((t) => t(rel)) && (!keep || keep(rel))) want.add(rel);
   }
   for (const s of sources) want.add(s);
   const entries: ManifestEntry[] = [];
+  const contents = new Map<string, Buffer>();
   let bytes = 0;
   for (const rel of [...want].sort()) {
-    if (entries.length >= MANIFEST_MAX_FILES) return { entries: [], problem: `inputs: name more than ${MANIFEST_MAX_FILES} files` };
+    if (entries.length >= MANIFEST_MAX_FILES) return { entries: [], contents: new Map(), problem: `inputs: name more than ${MANIFEST_MAX_FILES} files` };
     const abs = `${root}/${rel}`;
     const st = io.stat(abs);
     if (!st) continue; // a source that does not exist (no skills/) pins as absent: absent is part of the set
-    if (st.isLink) return { entries: [], problem: `${rel} is a symbolic link; a reused step's files are pinned by their bytes` };
+    if (st.isLink) return { entries: [], contents: new Map(), problem: `${rel} is a symbolic link; a reused step's files are pinned by their bytes` };
     if (!st.isFile) continue;
     bytes += st.size;
-    if (bytes > MANIFEST_MAX_BYTES) return { entries: [], problem: `inputs: name more than ${MANIFEST_MAX_BYTES / 1024 / 1024} MB` };
-    entries.push({ path: rel, sha256: crypto.createHash("sha256").update(io.read(abs)).digest("hex"), mtimeMs: Math.trunc(st.mtimeMs), size: st.size });
+    if (bytes > MANIFEST_MAX_BYTES) return { entries: [], contents: new Map(), problem: `inputs: name more than ${MANIFEST_MAX_BYTES / 1024 / 1024} MB` };
+    const body = io.read(abs);
+    contents.set(rel, body);
+    entries.push({ path: rel, sha256: crypto.createHash("sha256").update(body).digest("hex"), mtimeMs: Math.trunc(st.mtimeMs), size: body.length });
   }
-  return { entries, problem: null };
+  return { entries, contents, problem: null };
 }
 
 // ── the key ───────────────────────────────────────────────────────────────────
@@ -212,6 +219,7 @@ export interface ReuseEntry {
   at: string;
   result: string;
   resultDigest: string;
+  conclusion?: string | null;
   data?: unknown;
 }
 
@@ -250,4 +258,35 @@ export function fsManifestIo(match: (glob: string) => (rel: string) => boolean) 
     },
     read: (p: string) => fs.readFileSync(p),
   };
+}
+
+/** Kept answers on one machine: one file per key beside the project's runs (runs/ is the platform's, never
+ *  deployed over or copied into a sandbox). */
+export function localReuseStore(workspaceRoot: string) {
+  const dir = path.join(workspaceRoot, "runs", ".reuse");
+  const file = (key: string) => {
+    if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("not a reuse key");
+    return path.join(dir, `${key}.json`);
+  };
+  return {
+    async get(key: string): Promise<ReuseEntry | null> {
+      try { return JSON.parse(fs.readFileSync(file(key), "utf8")) as ReuseEntry; } catch { return null; }
+    },
+    async put(entry: ReuseEntry): Promise<void> {
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${file(entry.key)}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(entry));
+      fs.renameSync(tmp, file(entry.key));
+    },
+  };
+}
+
+/** The step's own source files, pinned beside its inputs: its agent folder (not outputs/ or inputs/, which are
+ *  per run) and the project's AGENTS.md. Library and gallery files are not staged for a reused step; what of
+ *  them reaches the prompt is in the system text, which the key covers. */
+export function stepSourceGlobs(agent: string): string[] {
+  return [`agents/${agent}/**`];
+}
+export function stepSourceFilter(agent: string): (rel: string) => boolean {
+  return (rel) => !rel.startsWith(`agents/${agent}/outputs/`) && !rel.startsWith(`agents/${agent}/inputs/`);
 }

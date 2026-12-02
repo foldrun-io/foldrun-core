@@ -3714,6 +3714,11 @@ export interface StepRecord {
   /** FOL-668: this step's answer was taken from an earlier run whose step was given exactly the same — no
    *  model call, no sandbox, no charge. Skipped by every meter, as `carriedFrom` is. */
   reusedFrom?: { run: string; step: number; attempt?: string; at: string };
+  /** FOL-668: what this attempt's answer may be kept under — its key, attempt and the reply's digest, taken when
+   *  it succeeded. Kept at the end of the run only if all three still hold. */
+  reuseEvidence?: { key: string; attempt: string; digest: string };
+  /** FOL-668: why this step's answer is not kept (a fallback route, a message read, a reuse refusal). */
+  reuseSpoiled?: string;
   /** FOL-668: the step already had its one chance to reuse in this run (a loop rewind must run it for real). */
   reuseTried?: boolean;
   /** Attempts made so far, for the run trace. */
@@ -4200,6 +4205,8 @@ export interface RunRecord {
    *  changed is outputs/snapshot.patch. Set when the run is made, never by a
    *  step. */
   snapshot?: { id: string };
+  /** FOL-668: run every reuse: step fresh this time (`fresh: true`, `foldrun run --fresh`). Its answers are kept. */
+  fresh?: boolean;
   /** FOL-162: the conversation this run belongs to — the id its caller
    *  gave and the key it is found by (conversation.ts). Set when the run
    *  is made, carried onto a re-run. */

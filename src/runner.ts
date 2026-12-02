@@ -142,6 +142,10 @@ import { replyLanguageLine } from "./reply-language.ts";
 import { resolveRegion, deriveLocale, localeProse, regionName, type RegionChoice, type LocaleFacts } from "./locale.ts";
 import { trimChars } from "./paths.ts";
 import { historyOf, conversationSummariesSupported, CONVERSATION_SUMMARIES_NEED_DATABASE, conversationBlock, messagesBlock, type RunContext, type RunInput, type SessionMessage } from "./conversation.ts";
+import { reuseStepProblems, effectiveReuseProblem, resolveManifest, fsManifestIo, reuseKey, entryUsable, digestOf, localReuseStore, stepSourceGlobs, stepSourceFilter, type ReuseEntry } from "./step-reuse.ts";
+import { globMatcher } from "./engine-tools.ts";
+import { isPlatformPath } from "./store.ts";
+import { checkVerify } from "./step-exec.ts";
 import { inputsNote, type RunInputFile } from "./run-inputs.ts";
 import { textCandidates } from "./input-text.ts";
 import { resolveClock, localDate, type ClockChoice } from "./clock.ts";
@@ -3792,6 +3796,114 @@ async function runStepBody(
         throw new Error("this run has a snapshot (a folder sent to work on), and this install cannot hold one: it needs the k8s sandbox (FOLDRUN_RUN_ISOLATION=k8s). Nothing was run.");
       }
     }
+    async function reuseLookup(): Promise<"hit" | { key: string; files: { path: string; bytes: Buffer; mtimeMs: number }[] } | null> {
+      delete step.reusedFrom;
+      delete step.reuseEvidence;
+      delete step.reuseSpoiled;
+      if (!step.reuse || commandStep) return null;
+      const ws = path.basename(workspaceRoot);
+      const written = reuseStepProblems(step as unknown as FlowStep)[0]?.replace(/^reuse: — /, "");
+      const special =
+        runRecord?.trigger === "a2a" || runRecord?.context?.a2a ? "an A2A run"
+          : runRecord?.customer ? "a run for an end customer"
+            : conversation || runRecord?.context ? "a conversation turn"
+              : runRecord?.sessionMessages?.length ? "a run with session messages"
+                : snapshotId ? "a run on a sent folder"
+                  : stepInputs ? "a run handed input files"
+                    : step.subagentOf ? "a delegated job"
+                      : step.rescueOf ? "a rescue"
+                        : front.media === "as-is" ? "an agent with media: as-is"
+                          : null;
+      const why = written ?? effectiveReuseProblem({
+        allowedTools: allowed,
+        secretNames: Object.keys(liveSecrets),
+        hookNames: stepHookNames,
+        runtimeDeclared: Boolean(runtime.spec && Object.keys(runtime.spec as object).length),
+        outward: canActOutward,
+        sandboxed: isolation === "container" || platform.holdsPinned?.(isolation!) === true,
+        testRun,
+        specialRun: special,
+      });
+      if (why) {
+        step.reuseSpoiled = why;
+        push("info", `reuse: not used — ${why}; the step runs fresh and its answer is not kept`);
+        return null;
+      }
+      const keep = stepSourceFilter(step.agent);
+      const manifest = resolveManifest(workspaceRoot, [...(step.inputs ?? []), ...stepSourceGlobs(step.agent)], ["AGENTS.md"], fsManifestIo(globMatcher), (rel) => !isPlatformPath(rel) && keep(rel));
+      if (manifest.problem) {
+        step.reuseSpoiled = manifest.problem;
+        push("info", `reuse: not used — ${manifest.problem}; the step runs fresh and its answer is not kept`);
+        return null;
+      }
+      const key = reuseKey({
+        tenant,
+        workspace: ws,
+        agent: step.agent,
+        system: systemPrompt,
+        prompt,
+        route: {
+          provider: modelRoute?.provider ?? providerLabel ?? null,
+          model,
+          translator: translator?.label ?? null,
+          effort: effort ?? null,
+          maxOutputTokens: askedOut ?? null,
+          maxTurns: step.maxTurns ?? null,
+          limits: stepLimits,
+        },
+        manifest: manifest.entries,
+        runtime: { image: process.env.FOLDRUN_RUNNER_IMAGE ?? "", size: String(size) },
+        checks: { verify: step.verify ?? null, output: step.output ?? null, schema: step.schema ?? step.schemaPath ?? null },
+      });
+      const pin = { key, files: manifest.entries.map((e) => ({ path: e.path, bytes: manifest.contents.get(e.path)!, mtimeMs: e.mtimeMs })) };
+      push("info", `reuse: ${manifest.entries.length} file${manifest.entries.length === 1 ? "" : "s"} pinned, key ${key.slice(0, 12)}`);
+      if (runRecord?.fresh) {
+        push("info", "reuse: a fresh run was asked for — not looked up; this answer is kept");
+        return pin;
+      }
+      if ((step.attempts ?? 1) > 1 || step.reuseTried) return pin;
+      const store = platform.reuse
+        ? { get: (k: string) => platform.reuse!.get(tenant, ws, k) }
+        : localReuseStore(workspaceRoot);
+      let entry: ReuseEntry | null = null;
+      try {
+        entry = await store.get(key);
+      } catch (err) {
+        push("info", `reuse: the kept answers could not be read (${err instanceof Error ? err.message : String(err)}) — the step runs`);
+      }
+      if (!entry) {
+        push("info", "reuse: nothing kept under this key — the step runs");
+        return pin;
+      }
+      const unusable = entryUsable(entry, key, Date.now());
+      const source = unusable ? null : readRun(tenant, ws, entry.run)?.steps[entry.step];
+      const evidence = source?.reuseEvidence;
+      const stands = !unusable && evidence && evidence.key === key && evidence.attempt === entry.attempt && evidence.digest === entry.resultDigest && source?.attemptId === entry.attempt;
+      if (!stands) {
+        push("info", `reuse: the kept answer does not stand (${unusable ?? "its run no longer says the same"}) — the step runs`);
+        return pin;
+      }
+      if (step.verify) {
+        const v = await checkVerify(agentDir, step.verify, { env: {}, result: entry.result, conclusion: entry.conclusion ?? null, data: entry.data });
+        if (!v.ok) {
+          push("info", `reuse: the kept answer fails verify: now (${v.headline}) — the step runs`);
+          return pin;
+        }
+      }
+      step.status = "completed";
+      step.result = entry.result;
+      step.conclusion = entry.conclusion ?? null;
+      if (entry.data !== undefined) step.data = entry.data;
+      step.costUsd = 0;
+      step.tokens = null;
+      step.turns = 0;
+      step.computeSecs = 0;
+      step.sandbox = null;
+      step.reusedFrom = { run: entry.run, step: entry.step, attempt: entry.attempt, at: entry.at };
+      push("info", `reuse: the answer of run ${entry.run}, step ${entry.step + 1} (${entry.at}) — the same instruction, files and model; nothing was run, nothing charged`);
+      save();
+      return "hit";
+    }
     if (isolatedRun()) {
       // The isolated path: the whole loop — model, built-in tools, scripts —
       // runs inside a throwaway container (a docker sibling, or a pod), and
@@ -3799,6 +3911,11 @@ async function runStepBody(
       // secrets are substituted into API headers before the specs cross,
       // and reach scripts as env.
       push("info", `isolation: ${isolation}`);
+      // FOL-668: reuse: — pin what the step can see, key it, and use a kept answer when one stands. Before the
+      // lease and the room: a reused step holds nothing and starts nothing.
+      const reuse = await reuseLookup();
+      if (reuse === "hit") return;
+      const reusePin = reuse;
       // The *merged* lists — inline declarations plus everything `tools:`
       // granted — not a re-parse of the frontmatter. Rebuilding from `front`
       // here silently dropped every tools:-granted http and script tool on
@@ -4350,6 +4467,7 @@ async function runStepBody(
       };
       const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, keyName = MODEL_KEY_NAME) => ({
         workspaceRoot,
+        ...(reusePin ? { pinned: reusePin.files } : {}),
         ...(snapshotId ? { snapshot: { id: snapshotId } } : {}),
         ...(stepInputs && runId ? { inputs: { runId, files: stepInputs } } : {}),
         libraryRoot: libraryDir(tenant),
@@ -4798,6 +4916,7 @@ async function runStepBody(
           step.systemPromptChars = fallbackPrompt.text.length;
           step.promptLayers = fallbackPrompt.layers;
         }
+        if (reusePin) step.reuseSpoiled = "the fallback provider answered";
         const fallbackArgs = {
           ...retryArgs,
           input: {
@@ -4929,6 +5048,11 @@ async function runStepBody(
       // so — OOMKilled, Evicted — on the record, where the retry reads it.
       if (outcome.status === "failed" && outcome.reason) push("error", `sandbox ended: ${outcome.reason}`);
       if (outcome.data !== undefined) step.data = redactData(outcome.data);
+      if (reusePin && outcome.status === "completed" && !step.reuseSpoiled) {
+        if (step.messages?.length) step.reuseSpoiled = "a message reached it while it ran";
+        else if (outcome.outputsRefused?.length) step.reuseSpoiled = "it tried to write files";
+        else if (step.attemptId) step.reuseEvidence = { key: reusePin.key, attempt: step.attemptId, digest: digestOf(step.result ?? "") };
+      }
       step.costUsd = repriced(catalog, wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = Math.max(outcome.sideCostUsd ?? 0, doorSideUsd);
@@ -5875,7 +5999,7 @@ export function buildFlowRun(
   status: "queued" | "running",
   tags: string[] = [],
   startedBy: string | null = null,
-  opts: { test?: boolean } = {},
+  opts: { test?: boolean; fresh?: boolean } = {},
   /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
    *  own trailing argument, so the signature only widened. */
   a2a?: { task: string; key: string },
@@ -5924,6 +6048,7 @@ export function buildFlowRun(
     status,
     ...(startedBy ? { startedBy: startedBy.trim().toLowerCase() } : {}),
     ...(opts.test ? { test: true } : {}),
+    ...(opts.fresh ? { fresh: true } : {}),
     // An outside agent asked, over A2A: the task it serves, and whose key.
     ...(a2a ? { trigger: "a2a" as const, a2a: { task: a2a.task, key: a2a.key } } : {}),
     ...(snapshot ? { snapshot: { id: snapshot } } : {}),
@@ -6006,7 +6131,7 @@ export function createFlowRun(
   status: "queued" | "running",
   tags: string[] = [],
   startedBy: string | null = null,
-  opts: { test?: boolean } = {},
+  opts: { test?: boolean; fresh?: boolean } = {},
   /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
    *  own trailing argument, so the signature only widened. */
   a2a?: { task: string; key: string },
@@ -6076,7 +6201,7 @@ export function startFlowRun(
   tags: string[] = [],
   effortOverride?: string | null,
   startedBy: string | null = null,
-  opts: { test?: boolean } = {},
+  opts: { test?: boolean; fresh?: boolean } = {},
 ): RunRecord {
   const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts);
   void driveRun(tenant, workspace, run, modelOverride, tags, { effortOverride });
@@ -7943,6 +8068,11 @@ function driveRunInner(
               if (isSplicedRecord(s)) continue;
               s.status = "pending";
               s.result = null;
+              // FOL-668: a loop asks again by design — a reuse: step it winds back runs, never replays.
+              if (s.reuse) {
+                delete s.reusedFrom;
+                s.reuseTried = true;
+              }
             }
             groupResults[gi] = null;
             groupResults[gi - 1] = null;
@@ -8028,6 +8158,12 @@ function driveRunInner(
           await archive();
         } catch {
           // never let bookkeeping fail a run that already finished
+        }
+        // FOL-668: kept answers — only now, and only those whose evidence still holds.
+        try {
+          await keepReuseAnswers(tenant, workspace, run);
+        } catch {
+          // a kept answer is a saving, never a reason a finished run fails
         }
         // Whatever the run left in storage/ becomes a stored file, stamped with
         // the run and the agent that wrote it — which is what lets the
@@ -8459,4 +8595,21 @@ export function scriptLanguages(scripts: ScriptSpec[]): RuntimeSpec | null {
 /** The "A second opinion" section of an agent's prompt, for the tools it names. */
 function secondSection(tools: readonly ("debate" | "review")[], model: string): string {
   return `# A second opinion\n\n${secondPromptLine(tools, model)}`;
+}
+
+/** FOL-668: at the end of a run, keep each reuse: step's answer whose evidence still holds — its attempt, key and
+ *  reply digest unchanged, run fresh in this run (not carried, rescued or itself reused), nothing spoiling it. */
+export async function keepReuseAnswers(tenant: string, workspace: string, run: RunRecord): Promise<number> {
+  if (run.test) return 0;
+  const root = workspaceDir(tenant, workspace);
+  const put = platform.reuse ? (e: ReuseEntry) => platform.reuse!.put(tenant, workspace, e) : (e: ReuseEntry) => localReuseStore(root).put(e);
+  let kept = 0;
+  for (const [i, s] of run.steps.entries()) {
+    const ev = s.reuseEvidence;
+    if (!ev || !s.reuse || s.status !== "completed" || s.reusedFrom || s.carriedFrom || s.rescueOf || s.reuseSpoiled) continue;
+    if (s.attemptId !== ev.attempt || digestOf(s.result ?? "") !== ev.digest) continue;
+    await put({ key: ev.key, run: run.id, step: i, attempt: ev.attempt, at: new Date().toISOString(), result: s.result ?? "", resultDigest: ev.digest, conclusion: s.conclusion ?? null, ...(s.data !== undefined ? { data: s.data } : {}) });
+    kept++;
+  }
+  return kept;
 }

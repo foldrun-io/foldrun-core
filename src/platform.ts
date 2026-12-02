@@ -73,8 +73,9 @@ export interface PlatformHooks {
      *  unless the flow says `live: true`.
      *  `payer` (FOL-595): the member who pays, a user id — a chained or
      *  storage-triggered run inherits the run that caused it. Unset:
-     *  unattributed. The local default records nothing. */
-    opts?: { test?: boolean; payer?: string },
+     *  unattributed. The local default records nothing.
+     *  `fresh` (FOL-668): every reuse: step runs; its answers are still kept. */
+    opts?: { test?: boolean; payer?: string; fresh?: boolean },
   ): Promise<RunRecord>;
   /** A parked run was approved and has no driver; line it up. Default: nothing —
    *  locally the starter that parked it is still polling the record. */
@@ -224,6 +225,15 @@ export interface PlatformHooks {
    *  can; a run with inputs on one that cannot fails before anything starts
    *  (FOL-163). Default: none can. */
   holdsInputs?(isolation: string): boolean;
+  /** FOL-668: can this executor stage only a reuse: step's pinned files (RunInContainerArgs.pinned)? The docker
+   *  executor can. One that cannot runs the step as an ordinary step, and nothing is kept or reused. */
+  holdsPinned?(isolation: string): boolean;
+  /** FOL-668: where kept answers live. Absent: beside the project's runs (runs/.reuse/), which is right for one
+   *  machine; the hosted platform keeps them in its database. */
+  reuse?: {
+    get(tenant: string, workspace: string, key: string): Promise<import("./step-reuse.ts").ReuseEntry | null>;
+    put(tenant: string, workspace: string, entry: import("./step-reuse.ts").ReuseEntry): Promise<void>;
+  };
   /** Does this executor run a `run:` command step (FOL-667) — its driver reads `input.command`, runs it in the
    *  sandbox and reports the exit? Asked before anything is sent: one that does not is never handed a command
    *  step. The docker executor ("container") does. Default: none. */

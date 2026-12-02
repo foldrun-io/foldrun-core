@@ -2209,8 +2209,28 @@ export function heldCores(cpus: string, isolation: string | undefined, available
   return Number.isFinite(given) && given > 0 ? given : asked;
 }
 
+/** FOL-668: lay out exactly the pinned files, with their recorded times, and nothing else. */
+export function stagePinned(files: { path: string; bytes: Buffer; mtimeMs: number }[], wsIn: string, libIn: string): void {
+  fs.mkdirSync(wsIn, { recursive: true });
+  fs.mkdirSync(libIn, { recursive: true });
+  for (const f of files) {
+    const lib = f.path.startsWith("library/");
+    const base = lib ? libIn : wsIn;
+    const rel = lib ? f.path.slice("library/".length) : f.path;
+    const abs = path.resolve(base, rel);
+    if (!rel || path.isAbsolute(rel) || !abs.startsWith(base + path.sep)) throw new Error(`a pinned path leaves its folder: ${f.path}`);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, f.bytes, { flag: "wx" });
+    const t = new Date(f.mtimeMs);
+    fs.utimesSync(abs, t, t);
+  }
+}
+
 export interface RunInContainerArgs {
   workspaceRoot: string;
+  /** FOL-668: a reuse: step is given these files and nothing else of the workspace or library — the bytes its
+   *  key was made from (a `library/` path goes under /library). No gallery, no test overlay. */
+  pinned?: { path: string; bytes: Buffer; mtimeMs: number }[];
   /** A snapshot run (Part B3): the folder a person sent, by id, for this
    *  step to work on. Only an executor that says it can (`supportsSnapshot`
    *  on its IsolatedStepRunner) is ever given one: it stages the folder at
@@ -2431,7 +2451,9 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // the bookkeeping. One definition of "platform-owned" for this filter,
     // the k8s executor's, and deploys: store.ts#isPlatformPath.
     const wsIn = path.join(staging, "workspace");
-    fs.cpSync(args.workspaceRoot, wsIn, {
+    const libIn = path.join(staging, "library");
+    if (args.pinned) stagePinned(args.pinned, wsIn, libIn);
+    else fs.cpSync(args.workspaceRoot, wsIn, {
       recursive: true,
       // Times too: a verify that asks "was this written in the last hour?"
       // is asking about the step, and a copy stamped "now" answers yes for a
@@ -2467,10 +2489,11 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         });
       }
     }
-    const libIn = path.join(staging, "library");
-    if (args.galleryRoot && fs.existsSync(args.galleryRoot)) fs.cpSync(args.galleryRoot, libIn, { recursive: true });
-    if (fs.existsSync(args.libraryRoot)) fs.cpSync(args.libraryRoot, libIn, { recursive: true });
-    else fs.mkdirSync(libIn, { recursive: true });
+    if (!args.pinned) {
+      if (args.galleryRoot && fs.existsSync(args.galleryRoot)) fs.cpSync(args.galleryRoot, libIn, { recursive: true });
+      if (fs.existsSync(args.libraryRoot)) fs.cpSync(args.libraryRoot, libIn, { recursive: true });
+      else fs.mkdirSync(libIn, { recursive: true });
+    }
 
     const jobIn = path.join(staging, "job");
     fs.mkdirSync(jobIn);
