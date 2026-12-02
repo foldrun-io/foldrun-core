@@ -448,3 +448,53 @@ test("newTry: a new try on the same ask tool starts its question count again (FO
   built.newTry();
   assert.match(textOf((await built.call({ question: "fresh try?" })) as never), /The person answered: ok/);
 });
+
+test("httpChannel.ask names the sandbox attempt asking, so its end closes the question (FOL-655)", async () => {
+  const seen: Record<string, string>[] = [];
+  const fake = (async (_url: string, init?: RequestInit) => {
+    seen.push({ ...(init?.headers as Record<string, string>) });
+    return new Response(JSON.stringify({ id: "q_1" }), { status: 200 });
+  }) as typeof fetch;
+  const before = process.env.FOLDRUN_STEP_ATTEMPT_ID;
+  try {
+    process.env.FOLDRUN_STEP_ATTEMPT_ID = "go-abc";
+    await httpChannel(`http://w:8090/e/${"t".repeat(24)}`, fake)!.ask("Ship it?");
+    delete process.env.FOLDRUN_STEP_ATTEMPT_ID;
+    await httpChannel(`http://w:8090/e/${"t".repeat(24)}`, fake)!.ask("Ship it?");
+  } finally {
+    if (before === undefined) delete process.env.FOLDRUN_STEP_ATTEMPT_ID;
+    else process.env.FOLDRUN_STEP_ATTEMPT_ID = before;
+  }
+  assert.equal(seen[0]["x-foldrun-attempt"], "go-abc");
+  assert.equal(seen[1]["x-foldrun-attempt"], undefined);
+});
+
+test("an ask the model client gives up on ends the wait at once, and its question is closed (FOL-654, Codex)", async () => {
+  const w = new PersonWaits();
+  let closed = "";
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q_c" }; },
+    async poll() { await new Promise((r) => setTimeout(r, 40)); return null; },
+    async inbox() { return []; },
+    async close(id) { closed = id; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 60, emit: r.emit as never, waits: w });
+  const ac = new AbortController();
+  const done = built.call({ question: "Ship it?" }, { signal: ac.signal });
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(w.waiting, true);
+  ac.abort();
+  assert.equal(w.waiting, false, "the step's clock runs again the moment the call is cancelled");
+  assert.equal(textOf((await done) as never), NO_ANSWER);
+  assert.equal(closed, "q_c");
+  // A terminal prompt is told to stop too.
+  let stopped = false;
+  const local = buildAskTool({ channel: null, timeoutSec: 60, emit: r.emit as never, waits: w, local: (_q, _o, signal) => new Promise((res) => signal.addEventListener("abort", () => { stopped = true; res(null); })) });
+  const ac2 = new AbortController();
+  const p = local.call({ question: "Ship it?" }, { signal: ac2.signal });
+  ac2.abort();
+  await p;
+  assert.equal(stopped, true);
+  assert.equal(w.waiting, false);
+});

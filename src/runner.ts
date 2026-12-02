@@ -2550,7 +2550,7 @@ async function clearSnapshotAttempt(agentDir: string, tenant: string, step: Step
  *  step's index too, so a question the store took but whose reply never
  *  reached the sandbox (so it is in no trace) is closed as well; it is
  *  idempotent, and tried a few times before the line's TTL is left to it. */
-async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: string | undefined, stepIndex: number): Promise<void> {
+async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: string | undefined, stepIndex: number, attempt?: string): Promise<void> {
   const ids = closeOpenQuestions(step);
   if (ids.length) {
     step.events.push({ t: new Date().toISOString(), type: "info", text: `the attempt ended with ${ids.length === 1 ? "a question" : `${ids.length} questions`} unanswered — closed` });
@@ -2559,9 +2559,11 @@ async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: st
   if (!close || !runId) return;
   // The step-wide sweep only for a step that called ask_person: one that
   // never asked has nothing open, and the sweep reads the account's list.
+  // An attempt id closes by the attempt's own set, without the pod's log
+  // (which may never have shown the call) or the account's list.
   const asked = ids.length > 0 || (step.questions?.length ?? 0) > 0 || step.events.some((e) => e.type === "tool" && e.text.includes("ask_person"));
-  if (!asked || (stepIndex < 0 && !ids.length)) return;
-  const done = await retried(() => close({ tenant, runId, ids, ...(stepIndex >= 0 ? { step: stepIndex } : {}) }));
+  if (!attempt && (!asked || (stepIndex < 0 && !ids.length))) return;
+  const done = await retried(() => close({ tenant, runId, ids, ...(asked && stepIndex >= 0 ? { step: stepIndex } : {}), ...(attempt ? { attempt } : {}) }));
   // Said, not hidden: the dashboard may still offer these until the line's TTL.
   if (!done) step.events.push({ t: new Date().toISOString(), type: "info", text: "could not close the attempt's questions on the live line; they may still show as open there until they expire, and an answer to one is not read" });
 }
@@ -4249,7 +4251,7 @@ async function runStepBody(
           // supply, a re-run on full, backoff): its questions are closed now,
           // not when the whole step is (FOL-655). A step sent back for room
           // keeps its sandbox, and its questions with it.
-          if (!out?.deferred) await closeAttemptQuestions(step, tenant, runId, stepIndex ?? -1);
+          if (!out?.deferred) await closeAttemptQuestions(step, tenant, runId, stepIndex ?? -1, goId ?? step.attemptId ?? undefined);
           save();
           // Last, after the bookkeeping: not caught — a step whose writes were
           // not kept fails (Codex review).
@@ -5902,6 +5904,9 @@ function driveRunInner(
         if (!resumable) {
           orphaned = true;
           step.sandbox = null;
+          // Run again from the start: the gone attempt's questions are
+          // nobody's now (FOL-655), closed before the new one can ask.
+          await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         } else {
           reattaching.push(step.sandbox!.ref);
         }

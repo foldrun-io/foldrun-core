@@ -217,7 +217,9 @@ export function httpChannel(egress: string | undefined | null, fetchImpl: typeof
       const body = await json(
         await fetchImpl(`${ep.base}/ask/${ep.token}`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          // The sandbox attempt asking, so the worker can close its questions
+          // by it when the attempt ends (FOL-655).
+          headers: { "content-type": "application/json", ...(process.env.FOLDRUN_STEP_ATTEMPT_ID ? { "x-foldrun-attempt": process.env.FOLDRUN_STEP_ATTEMPT_ID } : {}) },
           body: JSON.stringify({ question, options }),
           signal: AbortSignal.timeout(15_000),
         }),
@@ -390,19 +392,25 @@ async function askLocally(
   question: string,
   options: string[] | undefined,
   timeoutSec: number,
+  cancelled?: AbortSignal,
 ): Promise<string | null> {
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stop: (() => void) | undefined;
   const expired = new Promise<null>((resolve) => {
-    timer = setTimeout(() => {
+    stop = () => {
       ac.abort();
       resolve(null);
-    }, timeoutSec * 1000);
+    };
+    timer = setTimeout(stop, timeoutSec * 1000);
+    if (cancelled?.aborted) stop();
+    else cancelled?.addEventListener("abort", stop, { once: true });
   });
   try {
     return await Promise.race([local(question, options, ac.signal).catch(() => null), expired]);
   } finally {
     clearTimeout(timer);
+    if (stop) cancelled?.removeEventListener("abort", stop);
   }
 }
 
@@ -447,7 +455,7 @@ export function buildAskTool(opts: {
       question: z.string().describe("The complete, self-contained question — the person has not read your work"),
       options: z.array(z.string()).optional().describe("Up to 10 short choices, when the answer is one of them"),
     },
-    async ({ question, options }) => {
+    async ({ question, options }, extra) => {
       const q = String(question).trim().slice(0, QUESTION_MAX);
       const opts2 = (options ?? []).map((o) => String(o).trim().slice(0, OPTION_MAX)).filter(Boolean).slice(0, OPTIONS_MAX);
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
@@ -456,10 +464,22 @@ export function buildAskTool(opts: {
         return { ...text(`ask_person: this try of the step has already asked ${ASK_PER_STEP} questions, the most one try may. Decide with what you know, or stop and say what you need.`), isError: true };
       }
       asked++;
+      // The call may be given up on from outside (the model client's own tool
+      // timeout cancels the MCP request): the wait ends then, not when the
+      // abandoned ask would have, or the step's clock stays paused while the
+      // agent works on (FOL-654, Codex).
+      const cancelled = (extra as { signal?: AbortSignal } | undefined)?.signal;
+      let waiting = true;
+      const endWait = () => {
+        if (!waiting) return;
+        waiting = false;
+        opts.waits?.end();
+      };
       opts.waits?.start();
+      cancelled?.addEventListener("abort", endWait, { once: true });
       try {
       if (!opts.channel) {
-        const local = opts.local ? await askLocally(opts.local, q, opts2.length ? opts2 : undefined, opts.timeoutSec) : null;
+        const local = opts.local ? await askLocally(opts.local, q, opts2.length ? opts2 : undefined, opts.timeoutSec, cancelled) : null;
         const id = "local";
         opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(opts2.length ? { options: opts2 } : {}) } });
         if (local === null || local.trim() === "") {
@@ -477,7 +497,7 @@ export function buildAskTool(opts: {
       }
       opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(opts2.length ? { options: opts2 } : {}) } });
       const deadline = now() + opts.timeoutSec * 1000;
-      while (now() < deadline) {
+      while (now() < deadline && !cancelled?.aborted) {
         let got: { answer: string; by?: string | null } | null = null;
         try {
           got = await opts.channel.poll(id, deadline - now());
@@ -497,10 +517,11 @@ export function buildAskTool(opts: {
       // that the attempt's end closes it again, and the proxy's TTL last.
       const channel = opts.channel;
       if (channel.close) await retried(() => channel.close!(id));
-      opts.emit("info", `no answer after ${Math.round(opts.timeoutSec / 60)} min`, { operator: { kind: "unanswered", id } });
+      opts.emit("info", cancelled?.aborted ? "the ask was cancelled before an answer came" : `no answer after ${Math.round(opts.timeoutSec / 60)} min`, { operator: { kind: "unanswered", id } });
       return text(NO_ANSWER);
       } finally {
-        opts.waits?.end();
+        cancelled?.removeEventListener("abort", endWait);
+        endWait();
       }
     },
   );
@@ -513,7 +534,7 @@ export function buildAskTool(opts: {
       asked = 0;
     },
     /** The tool's own function, for tests. */
-    call: (args: { question: string; options?: string[] }) => ask.handler({ question: args.question, options: args.options }, {}),
+    call: (args: { question: string; options?: string[] }, extra: { signal?: AbortSignal } = {}) => ask.handler({ question: args.question, options: args.options }, extra),
     toolNames: [ASK_TOOL],
     promptLines: [askPromptLine(opts.timeoutSec)],
   };

@@ -8,7 +8,7 @@
 // results. That is what lets the same function run somewhere the vault, the
 // library and the account do not exist.
 
-import { MAX_TIMER_MS } from "./long-timeout.ts";
+import { MAX_TIMER_MS, setLongTimeout } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
 import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, type HookDef, type HookRecord } from "./hooks.ts";
@@ -1243,12 +1243,13 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     const halt = new AbortController();
     let cut: "timeout" | "stopped" | null = null;
     const clocks: NodeJS.Timeout[] = [];
-    if (verifyMs !== null) {
-      clocks.push(setTimeout(() => {
-        cut ??= "timeout";
-        halt.abort();
-      }, verifyMs));
-    }
+    // A long one too: `timeout: 25d` leaves more than setTimeout can wait.
+    const verifyClock = verifyMs !== null
+      ? setLongTimeout(() => {
+          cut ??= "timeout";
+          halt.abort();
+        }, verifyMs)
+      : null;
     if (opts.stopRequested) {
       clocks.push(setInterval(() => {
         try {
@@ -1275,6 +1276,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       });
     } finally {
       for (const t of clocks) clearTimeout(t);
+      verifyClock?.clear();
     }
     if (cut === "timeout") {
       emit("error", `verify \`${opts.verify}\` → timed out after ${Math.round(verifyMs! / 1000)}s (what was left of timeout: in the flow file) — it was stopped`, CHECK);

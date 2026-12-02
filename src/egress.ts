@@ -231,9 +231,12 @@ export interface EgressHooks {
   /** These questions' attempt ended with no answer (FOL-655): close them on
    *  the live line, so no dashboard offers to answer a step that is gone and a
    *  late answer is refused. With `step` (its index in run.steps), every
-   *  question still open under that step goes too, ids or not. Optional:
+   *  question still open under that step goes too, ids or not. With
+   *  `attempt` (the sandbox's FOLDRUN_STEP_ATTEMPT_ID), that attempt is
+   *  marked over and every question it asked is closed; one it posts after
+   *  is refused. Optional:
    *  without it they expire with the line. */
-  closeQuestions?(args: { tenant: string; runId: string; ids: string[]; step?: number }): Promise<void>;
+  closeQuestions?(args: { tenant: string; runId: string; ids: string[]; step?: number; attempt?: string }): Promise<void>;
   /** Serve the jobs a step posts to the delegate door while it runs
    *  (`sandbox: own` sub-agents): each is handed to `run`, whose result the
    *  door then answers the step's long-poll with. `close()` stops serving
