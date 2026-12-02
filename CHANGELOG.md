@@ -13,6 +13,29 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.3.0] — 2026-12-02
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `liveMcpServers` from `@foldrun/core`
+
+### New in the public API
+
+- `vendorKeySites` from `@foldrun/core`
+- `grantStdioBound` from `@foldrun/core`
+- `buildFlowRun` from `@foldrun/core`
+
+- fix(egress): a stdio server's env-only bound secret is granted to its sites; hostless check narrowed ([0b6ee6e](https://github.com/foldrun-io/foldrun-core/commit/0b6ee6e))
+- fix(egress): a remote MCP server with no absolute URL never carries a bound secret into the sandbox ([1260dc4](https://github.com/foldrun-io/foldrun-core/commit/1260dc4))
+- fix(egress): site-bound secrets stay at their sites, in every path (fix-secret-binding-2) ([ee62d5e](https://github.com/foldrun-io/foldrun-core/commit/ee62d5e))
+- fix(egress): a site-bound secret is filled only at its sites, and never crosses without a proxy ([66f2e51](https://github.com/foldrun-io/foldrun-core/commit/66f2e51))
+
+### fix
+
+- one transaction starts a shared turn; unknown outcome keeps the claim (FOL-690, Codex r2) ([c1f833b](https://github.com/foldrun-io/foldrun-core/commit/c1f833b))
+
 ## [37.2.0] — 2026-12-02
 
 ### New in the public API
