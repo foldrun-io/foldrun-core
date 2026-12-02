@@ -29,7 +29,7 @@ import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvNa
 import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
-import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -230,7 +230,23 @@ function remembered(cfg: McpServerConfig, tpl: McpTemplate): McpServerConfig {
  *  recipe), else the vault's — and never a stored recipe, which would hand a
  *  refresh token and client secret to the server (FOL-677). null: leave
  *  `${n}` as written. */
+/** A provider header goes into ANTHROPIC_CUSTOM_HEADERS as one "Name: value"
+ *  line: a name that is not an HTTP token, or a value (after the vault fills
+ *  it) holding a line break, would split into other lines and dodge the
+ *  value-only put-back, so a site-bound secret could cross whole (Codex,
+ *  fix-secret-binding-3). Such a header is dropped, saying why. */
+export function safeHeaders(headers: Record<string, string>, warnings: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(k)) warnings.push(`provider: header "${k.slice(0, 40)}" is not a valid header name — not sent`);
+    else if (/[\r\n]/.test(v)) warnings.push(`provider: header ${k} holds a line break once its secrets are filled — not sent`);
+    else out[k] = v;
+  }
+  return out;
+}
+
 function plainSecret(tpl: McpTemplate, n: string, live: Record<string, string> = {}): string | null {
+  if (isModelKeyName(n)) return null;
   if (Object.prototype.hasOwnProperty.call(live, n)) {
     const v = live[n];
     return typeof v === "string" && !isRecipeValue(v) ? v : null;
@@ -262,6 +278,7 @@ export function grantStdioBound(servers: Record<string, McpServerConfig>, grant:
     const tpl = MCP_TEMPLATES.get(server);
     if (!tpl?.env || tpl.secrets === false) continue;
     for (const n of new Set(Object.values(tpl.env).flatMap(placeholderNames))) {
+      if (isModelKeyName(n)) continue;
       const sites = secretSites(tpl.tenant, [n], tpl.workspace)[n] ?? [];
       if (!sites.length) continue;
       const v = Object.prototype.hasOwnProperty.call(live, n) ? live[n] : getSecret(tpl.tenant, n, tpl.workspace)?.value;
@@ -317,7 +334,7 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
   const secrets = opts.secrets !== false;
   const fillOne = (v: string) =>
     v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
-      if (!secrets) return whole;
+      if (!secrets || isModelKeyName(secretName)) return whole;
       // A recipe (an oauth2 connection, a service account…) stays ${NAME}
       // here: liveMcpServers fills it with the live token once the step has
       // made it, before any server is started (FOL-677).
@@ -1784,6 +1801,8 @@ export function agentContext(
     providerWarnings.push(...spec.warnings);
     const substitute = (text: string) =>
       text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
+        // The model key's own names are foldrun's, never a vault secret's.
+        if (isModelKeyName(secretName)) return whole;
         const hit = getSecret(tenant, secretName, workspace);
         if (!hit) return whole;
         providerSecrets[secretName] = hit.value;
@@ -1791,9 +1810,9 @@ export function agentContext(
       });
     const resolved = substitute(spec.token);
     if (spec.baseUrl) {
-      const headers = Object.fromEntries(
+      const headers = safeHeaders(Object.fromEntries(
         Object.entries(spec.headers).map(([k, v]) => [k, substitute(v)]),
-      );
+      ), providerWarnings);
       providerEnv = providerEnvFor({
         baseUrl: spec.baseUrl,
         token: resolved,
@@ -1829,7 +1848,7 @@ export function agentContext(
     }
     if (spec.fallback?.baseUrl) {
       const fb = spec.fallback;
-      const headers = Object.fromEntries(Object.entries(fb.headers).map(([k, v]) => [k, substitute(v)]));
+      const headers = safeHeaders(Object.fromEntries(Object.entries(fb.headers).map(([k, v]) => [k, substitute(v)])), providerWarnings);
       const fbToken = substitute(fb.token);
       fallbackEnv = providerEnvFor({ baseUrl: fb.baseUrl, token: fbToken, auth: fb.auth, models: fb.models, headers });
       const fbPreset = providerPreset(fb.name);
@@ -3049,6 +3068,15 @@ async function runStepBody(
     // what crosses into containers, headers and env files is the token. A
     // failed refresh fails the step naming the secret and the provider's
     // reason, which beats a 401 three layers later.
+    // The model key's grant names are the platform's: a step secret by one of
+    // those names would share its grant, and a provider token could inherit
+    // that secret's hosts. Refused, saying why (Codex, fix-secret-binding-3).
+    for (const env of [secretEnv, remoteSecretEnv]) {
+      for (const reserved of Object.keys(env).filter(isModelKeyName)) {
+        delete env[reserved];
+        push("error", `secrets: ${reserved} is the name foldrun gives the model's key — a secret by that name is not used; rename it`);
+      }
+    }
     const liveSecrets = await materializeSecrets(secretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
     // @file values (SSH keys, certs) still carry their content at this point.
     // The in-process branch materialises them to 0600 paths on this host
@@ -4065,12 +4093,73 @@ async function runStepBody(
       // key becomes ${FOLDRUN_MODEL_KEY}, the base URL goes via the proxy,
       // and a translator's upstream request does the same. The fallback
       // supply gets its own placeholder name — two keys, two names.
-      const proxied = <T extends Record<string, string | undefined>>(env: T, name: string): T =>
-        lease ? (proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T) : env;
+      // No lease, no proxy to fill a site-bound provider secret: its value is
+      // never written into the model's env or the translator's spec; the
+      // name stays, and the model call fails there, saying why.
+      // A provider: block's secrets are resolved apart from liveSecrets: held
+      // to their vault sites too (Codex, fix-secret-binding-3).
+      const providerSites = secretSites(tenant, Object.keys(providerSecrets), path.basename(workspaceRootOf(agentDir)));
+      capGrantSites(grant, providerSites);
+      const providerBound = Object.keys(providerSites).filter((n) => (providerSites[n]?.length ?? 0) > 0 && n in providerSecrets);
+      // Only where a credential sits — the key variables, a header's value —
+      // never a base URL, a model id or a header's name (a short value would
+      // rewrite them).
+      const boundEntries = (): Array<[string, string]> => providerBound.map((n) => [n, providerSecrets[n] ?? ""]);
+      const withholdIn = (text: string) => replaceSpans(text, boundEntries()).out;
+      const MODEL_CREDENTIAL_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+      const withholdEnv = <T extends Record<string, string | undefined>>(env: T): T =>
+        Object.fromEntries(
+          Object.entries(env).map(([k, v]) => [
+            k,
+            typeof v !== "string"
+              ? v
+              : MODEL_CREDENTIAL_KEYS.includes(k)
+                ? withholdIn(v)
+                : k === "ANTHROPIC_CUSTOM_HEADERS"
+                  ? putBackInHeaderBlock(v, boundEntries()).out
+                  : v,
+          ]),
+        ) as T;
+      const withholdSpec = (spec: TranslatorSpec): TranslatorSpec => ({
+        ...spec,
+        upstreamKey: withholdIn(spec.upstreamKey),
+        headers: Object.fromEntries(Object.entries(spec.headers ?? {}).map(([k, v]) => [k, withholdIn(v)])),
+      });
+      if (!lease && providerBound.length) {
+        push("error", `provider: ${providerBound.join(", ")} bound to sites, and this step has no egress proxy to fill ${providerBound.length === 1 ? "it" : "them"} — withheld from the model's environment`);
+      }
+      // A base URL with no host gets no grant: proxyModelEnv returns the env
+      // as it was, so a bound value is withheld from it there too.
+      // A model key refused its grant says why on the run, not only as the
+      // provider's 401 later (Codex, fix-secret-binding-3).
+      // Every refusal recorded while a provider is prepared reaches the run —
+      // the model key's and a header secret's alike.
+      const toldModelRefusal = new Set(grantRefusals(grant).map((r) => `${r.name} ${r.host}`));
+      const tellModelRefusals = (_name: string) => {
+        for (const r of grantRefusals(grant)) {
+          if (toldModelRefusal.has(`${r.name} ${r.host}`)) continue;
+          toldModelRefusal.add(`${r.name} ${r.host}`);
+          push("error", `provider: ${r.name === MODEL_KEY_NAME || r.name === `${MODEL_KEY_NAME}_FALLBACK` ? "the model key" : r.name} is bound to other sites — not filled for ${r.host}`);
+        }
+      };
+      const proxied = <T extends Record<string, string | undefined>>(env: T, name: string): T => {
+        if (!lease) return providerBound.length ? withholdEnv(env) : env;
+        const out = proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T;
+        tellModelRefusals(name);
+        // A base URL with no host came back as it was: withheld here. A proxied
+        // one holds placeholders only, and is not scanned again.
+        return out === env && providerBound.length ? withholdEnv(out) : out;
+      };
       const proxiedTranslator = (spec: TranslatorSpec | null, name: string): TranslatorSpec | null => {
+        if (spec && !lease && providerBound.length) return withholdSpec(spec);
         if (!spec || !lease) return spec;
         const host = hostOf(spec.upstreamBase);
-        if (!host) return spec;
+        if (!host) return providerBound.length ? withholdSpec(spec) : spec;
+        if (!inheritCeiling(grant, providerSecrets, spec.upstreamKey, name)) {
+          refuseGrant(grant, name, host);
+          tellModelRefusals(name);
+          return { ...withholdSpec(spec), egress: lease.url, upstreamKey: `\${${name}}` };
+        }
         grantModelKey(grant, name, spec.upstreamKey, host);
         return {
           ...spec,
@@ -4193,7 +4282,19 @@ async function runStepBody(
             // platform says so (one door, 23 Nov 2026): foldrun's door and the
             // operator's marker — the door holds the credential, the lease
             // never does. Not the declared second supply (its own name).
-            ...proxied(Object.keys(providerEnv).length === 0 ? (operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv) : providerEnv, keyName),
+            // The fallback's own environment under its own name: the primary's
+            // providerEnv granted as _FALLBACK would leave the primary's host
+            // on the fallback token's grant (Codex, fix-secret-binding-3).
+            // operatorAtDoorFor runs for the fallback too: it is what clears
+            // the attempt's metered-at-door flag (Codex r4).
+            ...proxied(
+              keyName !== MODEL_KEY_NAME
+                ? (operatorAtDoorFor(keyName), modelEnv)
+                : Object.keys(providerEnv).length === 0
+                  ? operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv
+                  : providerEnv,
+              keyName,
+            ),
             ...outputEnv,
             ...(lease ? { [EGRESS_ENV]: lease.url } : {}),
             // Every program's HTTP(S) through the proxy's forward door, and

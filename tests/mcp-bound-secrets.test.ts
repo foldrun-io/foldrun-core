@@ -169,7 +169,7 @@ test("an oauth2 connection in an MCP server's headers, URL or env: the live acce
 /** One run through the runner's isolated path with a fake sandbox and a fake
  *  lease; `proxy: false` is an install (or an open browsing step) with no
  *  forward door. Returns what crossed into the sandbox and what was granted. */
-async function isolatedRun(agentMd: string, opts: { proxy: boolean; secrets: Record<string, string>; sites: Record<string, string[]> }) {
+async function isolatedRun(agentMd: string, opts: { proxy: boolean; secrets: Record<string, string>; sites: Record<string, string[]>; noLease?: boolean }) {
   const { createFlowRun, driveRun } = await import("../src/runner.ts");
   const { readRun } = await import("../src/store.ts");
   const { registerPlatform, platform } = await import("../src/platform.ts");
@@ -189,7 +189,7 @@ async function isolatedRun(agentMd: string, opts: { proxy: boolean; secrets: Rec
       },
     },
     egress: {
-      lease: async ({ grant }) => ({
+      lease: async ({ grant }) => opts.noLease ? null : ({
         url: "http://proxy/e/tok",
         ...(opts.proxy ? { proxy: "http://foldrun:tok@proxy:8090" } : {}),
         commit: async () => {
@@ -302,4 +302,133 @@ test("a remote MCP server with no absolute URL that names a site-bound secret is
     { proxy: true, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
   );
   assert.ok(!r.crossed.includes(value), "the bound value never crosses");
+});
+
+const PROVIDER = (token: string, header = "") =>
+  `---\nname: a\ndescription: x\nprovider:\n  name: acme-llm\n  base_url: https://llm.acme.test\n  token: ${token}\n${header ? `  headers:\n    x-pin: ${header}\n` : ""}---\n\nWork.\n`;
+
+test("a provider: token bound to another site is never granted to the model host under the model key's name (fix-secret-binding-3)", async () => {
+  const value = ["bound", "provider", "token", "11"].join("-");
+  const r = await isolatedRun(PROVIDER("${PIN}"), { proxy: true, secrets: { PIN: value }, sites: { PIN: ["crm.example"] } });
+  assert.ok(r.crossed.length > 0, "the step ran");
+  assert.ok(!r.crossed.includes(value), "never in the sandbox");
+  const model = Object.entries(r.granted).find(([, g]) => g.hosts.includes("llm.acme.test"));
+  assert.equal(model, undefined, `the model host is not one of PIN's sites: ${JSON.stringify(r.granted)}`);
+});
+
+test("a provider: token bound to the model host keeps https only under the model key's name (fix-secret-binding-3)", async () => {
+  const value = ["bound", "provider", "token", "12"].join("-");
+  const r = await isolatedRun(PROVIDER("${PIN}"), { proxy: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
+  const model = Object.values(r.granted).find((g) => g.hosts.includes("llm.acme.test")) as { https?: boolean } | undefined;
+  assert.equal(model?.https, true, JSON.stringify(r.granted));
+});
+
+test("a short site-bound value in a provider header never crosses (fix-secret-binding-3)", async () => {
+  const token = ["plain", "model", "token", "13"].join("-");
+  const r = await isolatedRun(PROVIDER("${TOK}", "${PIN}"), { proxy: true, secrets: { TOK: token, PIN: "s3cr7" }, sites: { PIN: ["llm.acme.test"] } });
+  assert.ok(!/s3cr7/.test(r.crossed), "a 5-character bound value is put back as its name");
+});
+
+test("no egress lease: a site-bound provider: token is withheld from the model's environment (fix-secret-binding-3)", async () => {
+  const value = ["bound", "provider", "token", "14"].join("-");
+  const r = await isolatedRun(PROVIDER("${PIN}"), { proxy: false, noLease: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
+  assert.ok(r.crossed.length > 0, "the step ran");
+  assert.ok(!r.crossed.includes(value), "never in the sandbox");
+  assert.match(r.events, /provider: PIN bound to sites, and this step has no egress proxy/);
+});
+
+test("inheritCeiling: composed tokens keep the sites every source allows, wildcards included (fix-secret-binding-3, Codex)", async () => {
+  const { inheritCeiling, capGrantSites, addGrant } = await import("../src/egress.ts");
+  const fresh = () => ({ secrets: {} } as unknown as import("../src/egress.ts").EgressGrant);
+  // Composed around a bound value: its sites.
+  let g = fresh();
+  capGrantSites(g, { PIN: ["llm.acme.test"] });
+  assert.equal(inheritCeiling(g, { PIN: "abcd1234" }, "prefix-abcd1234", "MK"), true);
+  addGrant(g, "MK", "prefix-abcd1234", "llm.acme.test");
+  assert.equal((g.secrets.MK as { https?: boolean }).https, true);
+  // Two sources with no common site: refused.
+  g = fresh();
+  capGrantSites(g, { A: ["a.example"], B: ["b.example"] });
+  assert.equal(inheritCeiling(g, { A: "aaaa1111", B: "bbbb2222" }, "aaaa1111:bbbb2222", "MK"), false);
+  // A wildcard site and a host it covers share that host.
+  g = fresh();
+  capGrantSites(g, { A: ["*.acme.test"], B: ["llm.acme.test"] });
+  assert.equal(inheritCeiling(g, { A: "aaaa1111", B: "bbbb2222" }, "aaaa1111:bbbb2222", "MK"), true);
+  addGrant(g, "MK", "aaaa1111:bbbb2222", "llm.acme.test");
+  assert.deepEqual(g.secrets.MK!.hosts, ["llm.acme.test"]);
+});
+
+test("a provider: token composed around a bound value keeps its sites (fix-secret-binding-3, Codex)", async () => {
+  const value = ["bound", "pin", "15"].join("-");
+  const r = await isolatedRun(PROVIDER("sk-${PIN}"), { proxy: true, secrets: { PIN: value }, sites: { PIN: ["crm.example"] } });
+  assert.ok(!r.crossed.includes(value));
+  assert.equal(Object.values(r.granted).find((g) => g.hosts.includes("llm.acme.test")), undefined, JSON.stringify(r.granted));
+});
+
+test("a short bound value in a provider header never rewrites the header's name (fix-secret-binding-3, Codex)", async () => {
+  const token = ["plain", "model", "token", "16"].join("-");
+  const r = await isolatedRun(PROVIDER("${TOK}", "${PIN}"), { proxy: true, secrets: { TOK: token, PIN: "pin" }, sites: { PIN: ["llm.acme.test"] } });
+  assert.match(r.crossed, /x-pin: \$\{PIN\}/, "the name stays x-pin, the value is ${PIN}");
+});
+
+test("a provider base URL with no host never carries a bound token into a leased sandbox (fix-secret-binding-3, Codex)", async () => {
+  const value = ["bound", "provider", "token", "17"].join("-");
+  const md = `---\nname: a\ndescription: x\nprovider:\n  name: acme-llm\n  base_url: /v1\n  token: \${PIN}\n---\n\nWork.\n`;
+  const r = await isolatedRun(md, { proxy: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
+  assert.ok(!r.crossed.includes(value), "never in the sandbox");
+});
+
+test("a step secret named after the model key is refused, so no provider token can inherit its hosts (fix-secret-binding-3, Codex)", async () => {
+  const crm = ["crm", "value", "18"].join("-");
+  const token = ["llm", "token", "18"].join("-");
+  const md = `---\nname: a\ndescription: x\nsecrets: [FOLDRUN_MODEL_KEY]\nprovider:\n  name: acme-llm\n  base_url: https://llm.acme.test\n  token: \${TOK}\n---\n\nWork.\n`;
+  const r = await isolatedRun(md, { proxy: true, secrets: { FOLDRUN_MODEL_KEY: crm, TOK: token }, sites: { FOLDRUN_MODEL_KEY: ["crm.example"], TOK: ["llm.acme.test"] } });
+  assert.match(r.events, /FOLDRUN_MODEL_KEY is the name foldrun gives the model's key/);
+  const mk = r.granted.FOLDRUN_MODEL_KEY as { hosts: string[]; value?: string } | undefined;
+  assert.ok(!mk || !mk.hosts.includes("crm.example"), `the CRM never gets the model key: ${JSON.stringify(mk)}`);
+});
+
+test("a multiline bound value in a provider header never crosses (fix-secret-binding-3, Codex)", async () => {
+  const token = ["plain", "model", "token", "19"].join("-");
+  const multi = "line-one-abc\nline-two-def";
+  const md = `---\nname: a\ndescription: x\nprovider:\n  name: acme-llm\n  base_url: https://llm.acme.test\n  token: \${TOK}\n  headers:\n    x-cert: \${CERT}\n---\n\nWork.\n`;
+  const r = await isolatedRun(md, { proxy: true, secrets: { TOK: token, CERT: multi }, sites: { CERT: ["llm.acme.test"] } });
+  assert.ok(!r.crossed.includes("line-two-def"), "no line of it crosses");
+});
+
+test("inheritCeiling never inherits into a name that already holds a grant or a ceiling; header put-back never searches its own placeholders (fix-secret-binding-3, Codex r3)", async () => {
+  const { inheritCeiling, capGrantSites, addGrant, putBackInHeaderBlock } = await import("../src/egress.ts");
+  const g = { secrets: {} } as unknown as import("../src/egress.ts").EgressGrant;
+  capGrantSites(g, { REMOTE: ["remote.example"], TOK: ["llm.acme.test"] });
+  addGrant(g, "FOLDRUN_MODEL_KEY", "remote-value-12", "remote.example");
+  assert.equal(inheritCeiling(g, { TOK: "llm-token-5678" }, "llm-token-5678", "FOLDRUN_MODEL_KEY"), false);
+  const g2 = { secrets: {} } as unknown as import("../src/egress.ts").EgressGrant;
+  capGrantSites(g2, { FOLDRUN_MODEL_KEY: ["crm.example"], TOK: ["llm.acme.test"] });
+  assert.equal(inheritCeiling(g2, { TOK: "llm-token-5678" }, "llm-token-5678", "FOLDRUN_MODEL_KEY"), false, "a ceiling with no grant yet is not overwritten");
+  // One pass on the original text: an emitted placeholder is never rewritten,
+  // a header's name never touched, literal ${X} in a value still matched whole.
+  assert.equal(putBackInHeaderBlock("X-A: one\nX-B: two", [["NL", "\n"]]).out, "X-A: one\nX-B: two", "a line break never claims a separator");
+  assert.equal(putBackInHeaderBlock("x-pin: pin", [["PIN", "pin"]]).out, "x-pin: ${PIN}");
+  assert.equal(putBackInHeaderBlock("x-k: ab${OTHER}cd", [["K", "ab${OTHER}cd"]]).out, "x-k: ${K}");
+  const { replaceSpans } = await import("../src/egress.ts");
+  assert.equal(replaceSpans("long-cert-value", [["CERT", "long-cert-value"], ["S", "CERT"]]).out, "${CERT}");
+});
+
+test("a provider header whose filled value holds a line break is not sent; replaceSpans stays linear (fix-secret-binding-3, Codex r5)", async () => {
+  const { safeHeaders } = await import("../src/runner.ts");
+  const w: string[] = [];
+  assert.deepEqual(safeHeaders({ "x-test": "fixture-prefix\nfixture-1234", "x-ok": "v", "bad name": "v" }, w), { "x-ok": "v" });
+  assert.equal(w.length, 2);
+  const { replaceSpans } = await import("../src/egress.ts");
+  const t0 = Date.now();
+  assert.equal(replaceSpans("a".repeat(200_000), [["PIN", "a"]]).hits.size, 1);
+  assert.ok(Date.now() - t0 < 2000);
+});
+
+test("header put-back stays fast over many headers (Codex r6)", async () => {
+  const { putBackInHeaderBlock } = await import("../src/egress.ts");
+  const block = Array.from({ length: 50_000 }, (_, i) => `X-${i}: a`).join("\n");
+  const t0 = Date.now();
+  assert.equal(putBackInHeaderBlock(block, [["PIN", "a"]]).hits.size, 1);
+  assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
 });

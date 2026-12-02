@@ -286,14 +286,112 @@ export function proxyModelEnv(
   for (const key of credentialKeys) {
     const value = env[key];
     if (typeof value === "string" && value.length) {
-      grantModelKey(grant, name, value, host);
+      if (inheritCeiling(grant, knownSecrets, value, name)) grantModelKey(grant, name, value, host);
+      else refuseGrant(grant, name, host);
       out[key] = `\${${name}}`;
     }
   }
   if (typeof env.ANTHROPIC_CUSTOM_HEADERS === "string") {
-    out.ANTHROPIC_CUSTOM_HEADERS = unsubstitute(env.ANTHROPIC_CUSTOM_HEADERS, knownSecrets, host, grant);
+    // One "Name: value" per line: only the values are searched, so a short
+    // bound value never rewrites a header's name.
+    const known = knownEntries(knownSecrets, grant);
+    const put = putBackInHeaderBlock(env.ANTHROPIC_CUSTOM_HEADERS, known);
+    for (const [name, value] of known) if (put.hits.has(name)) addGrant(grant, name, value, host);
+    out.ANTHROPIC_CUSTOM_HEADERS = put.out;
   }
   return out;
+}
+
+/** A model credential granted under its own name (FOLDRUN_MODEL_KEY) whose
+ *  value came from site-bound vault secrets — the whole token, or a token
+ *  composed around them (`prefix-${PIN}`) — keeps their ceiling: the sites
+ *  every one of them allows (wildcards read as siteCovers reads them), https
+ *  only. False when they allow no common site. The model key's own names
+ *  are the platform's: a step secret by that name is refused before any
+ *  grant (runner.ts), so a new value never inherits another's hosts. */
+export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, string>, value: string, name: string): boolean {
+  const cap = CEILINGS.get(grant) ?? {};
+  const lists = Object.entries(knownSecrets).filter(([source, v]) => v.length > 0 && value.includes(v) && cap[source]?.length).map(([source]) => cap[source]!);
+  if (!lists.length) return true;
+  // A name that already holds a grant or a ceiling is never inherited into:
+  // the new value would keep its hosts (Codex, fix-secret-binding-3).
+  const prior = grant.secrets[name];
+  if ((prior && prior.value !== value) || (cap[name] && !prior)) return false;
+  const candidates = [...new Set(lists.flat())];
+  const sites = candidates.filter((x) => lists.every((l) => l.some((site) => site === x || siteCovers(site, x.replace(/^\*\./, "")) && (!x.startsWith("*.") || site.startsWith("*.")))));
+  if (!sites.length) return false;
+  capGrantSites(grant, { [name]: sites });
+  return true;
+}
+
+/** Every known value put back as `${NAME}` in one pass over the ORIGINAL
+ *  text: longest first, spans never overlap, and what one replacement
+ *  emitted is never searched again (a short value never rewrites another's
+ *  placeholder, and literal `${X}` inside a stored value is still matched
+ *  whole). `allowed` may refuse a span by where it sits. */
+export function replaceSpans(
+  text: string,
+  entries: Array<[string, string]>,
+  allowed: (value: string, start: number) => boolean = () => true,
+): { out: string; hits: Set<string> } {
+  const spans: Array<{ start: number; end: number; name: string }> = [];
+  const hits = new Set<string>();
+  // Characters already claimed, so each overlap check is one lookup (a
+  // short repeated value stays linear, Codex r5).
+  const taken = new Uint8Array(text.length);
+  for (const [name, value] of [...entries].filter(([, v]) => v.length > 0).sort((x, y) => y[1].length - x[1].length)) {
+    for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+      const end = at + value.length;
+      if (taken[at] || taken[end - 1] || !allowed(value, at)) continue;
+      // Spans are claimed longest first, so a shorter one cannot hold a whole
+      // longer one inside it: checking both ends finds every overlap.
+      taken.fill(1, at, end);
+      spans.push({ start: at, end, name });
+      hits.add(name);
+      at = end - 1;
+    }
+  }
+  spans.sort((x, y) => x.start - y.start);
+  let out = "";
+  let from = 0;
+  for (const s of spans) {
+    out += `${text.slice(from, s.start)}\${${s.name}}`;
+    from = s.end;
+  }
+  return { out: out + text.slice(from), hits };
+}
+
+/** replaceSpans over a block of "Name: value" lines, each value on one line
+ *  (safeHeaders drops a header whose filled value holds a line break): a
+ *  known value is put back only inside one line's value — never across a
+ *  separator, never in a header's name. */
+export function putBackInHeaderBlock(block: string, entries: Array<[string, string]>): { out: string; hits: Set<string> } {
+  const starts: number[] = [];
+  const values: Array<[number, number]> = [];
+  let lineStart = 0;
+  for (const line of block.split("\n")) {
+    const colon = line.indexOf(":");
+    starts.push(lineStart);
+    values.push(colon >= 0 ? [lineStart + colon + 1, lineStart + line.length] : [-1, -1]);
+    lineStart += line.length + 1;
+  }
+  return replaceSpans(block, entries.filter(([, v]) => !/[\r\n]/.test(v)), (value, start) => {
+    // The line holding `start`, by binary search: linear over many headers.
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid]! <= start) lo = mid;
+      else hi = mid - 1;
+    }
+    const [from, to] = values[lo]!;
+    return from >= 0 && start >= from && start + value.length <= to;
+  });
+}
+
+/** The grant names foldrun gives a model's key: never a step secret's. */
+export function isModelKeyName(name: string): boolean {
+  return name === MODEL_KEY_NAME || name === `${MODEL_KEY_NAME}_FALLBACK`;
 }
 
 /** Grant a model credential under `name`: the platform's key when `value`
@@ -308,14 +406,18 @@ export function grantModelKey(grant: EgressGrant, name: string, value: string, h
 /** Put the `${NAME}` back where a known secret's value sits in `text`,
  *  granting the name to `host`. Longest values first, so one that contains
  *  another is replaced whole. */
+/** The known values worth putting back: 8+ characters, or site-bound however
+ *  short — one left in the text would cross into the sandbox with it
+ *  (Codex, fix-secret-binding-3). */
+function knownEntries(knownSecrets: Record<string, string>, grant: EgressGrant): Array<[string, string]> {
+  const cap = CEILINGS.get(grant) ?? {};
+  return Object.entries(knownSecrets).filter(([n, v]) => v.length >= 8 || (v.length > 0 && cap[n]?.length));
+}
+
 export function unsubstitute(text: string, knownSecrets: Record<string, string>, host: string, grant: EgressGrant): string {
-  let out = text;
-  const entries = Object.entries(knownSecrets).filter(([, v]) => v.length >= 8).sort((a, b) => b[1].length - a[1].length);
-  for (const [name, value] of entries) {
-    if (!out.includes(value)) continue;
-    out = out.split(value).join(`\${${name}}`);
-    addGrant(grant, name, value, host);
-  }
+  const known = knownEntries(knownSecrets, grant);
+  const { out, hits } = replaceSpans(text, known);
+  for (const [name, value] of known) if (hits.has(name)) addGrant(grant, name, value, host);
   return out;
 }
 
@@ -369,6 +471,13 @@ export function capGrantSites(grant: EgressGrant, sites: Record<string, string[]
   const cap = { ...(CEILINGS.get(grant) ?? {}) };
   for (const [name, list] of Object.entries(sites)) if (list.length) cap[name] = [...list];
   CEILINGS.set(grant, cap);
+}
+
+/** Record a grant refused outright (a model key that may not inherit). */
+export function refuseGrant(grant: EgressGrant, name: string, host: string): void {
+  const refused = REFUSED.get(grant) ?? [];
+  if (!refused.some((r) => r.name === name && r.host === host)) refused.push({ name, host: host.toLowerCase() });
+  REFUSED.set(grant, refused);
 }
 
 /** What addGrant refused because a secret's sites do not cover the host. */
