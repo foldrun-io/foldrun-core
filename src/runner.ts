@@ -3288,7 +3288,8 @@ async function runStepBody(
         push("error", `run: ${why} — the command did not run`, { commandNotRun: true });
         step.status = "failed";
         save();
-        return;
+        // Every reason above holds on the next attempt too: retry: would record the same refusal (FOL-708).
+        return { actedThenFailedCheck: false, refusedBeforeRun: true as const };
       }
     }
     if (!commandStep && !onSupply && [...Object.values(providerEnv), ...Object.values(fallbackEnv ?? {})].some((v) => typeof v === "string" && v.includes("foldrun-supply:"))) {
@@ -4083,13 +4084,15 @@ async function runStepBody(
         workspace: readAgentsMd(workspaceRootOf(agentDir))?.data?.network,
         agent: front.network,
         readsWeb,
+        // A command step gets none of the agent's tools, so none of their hosts: no HTTP tool's base, MCP server,
+        // remote card or script site (FOL-708). Its own secrets' sites stay: the command uses those.
         implied: [
-          ...apiSpecs.map((a) => hostOf(a.base)).filter((h): h is string => !!h),
-          ...Object.values(mcpServers).map((m) => ("url" in m && typeof m.url === "string" ? hostOf(m.url) : null)).filter((h): h is string => !!h),
+          ...(commandStep ? [] : apiSpecs).map((a) => hostOf(a.base)).filter((h): h is string => !!h),
+          ...(commandStep ? [] : Object.values(mcpServers)).map((m) => ("url" in m && typeof m.url === "string" ? hostOf(m.url) : null)).filter((h): h is string => !!h),
           ...Object.values(grant.secrets).flatMap((g) => g.hosts),
           ...Object.values(boundSites).flat(),
           // remotes: each card's own host — never one its card names.
-          ...remoteNetworkHosts(stepRemotes),
+          ...remoteNetworkHosts(commandStep ? [] : stepRemotes),
           // A granted script tool's own `network:` — the sites its program
           // reaches (a gallery `docs` tool reaching context7.com).
           // A command step's sandbox gets no tool, so no tool's hosts (FOL-667, Codex r5).
@@ -7778,6 +7781,16 @@ function driveRunInner(
                   break;
                 }
                 if (outcome !== "failed" || attempt === attempts) break;
+                // Refused before anything ran, for a reason the next attempt shares (a command step's own rules).
+                if (verdict?.refusedBeforeRun) {
+                  step.events.push({
+                    t: new Date().toISOString(),
+                    type: "info",
+                    text: `not retried — it was refused before it ran, and another attempt is refused the same way (${attempts - attempt} left unused)`,
+                  });
+                  save();
+                  break;
+                }
                 // An outward step whose tools ran and whose check then failed
                 // is not retried: the check cannot say the send did not
                 // happen, and a retry would do it twice.

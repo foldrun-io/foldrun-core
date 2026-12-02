@@ -272,3 +272,43 @@ test("on-fail: takes a command step only on proof it failed or never started, in
   assert.equal(commandRescueSafe(events.slice(commandAttemptFrom({ tryEventsFrom: 2, events: events as never }, events.length))), false);
   assert.equal(commandRescueSafe(events.slice(commandAttemptFrom({ events: events as never } as never, events.length))), false, "no launch mark: nothing is this attempt's");
 });
+
+test("a command step's network is not widened by a tool it does not get (an MCP server's host)", async () => {
+  const grants: { network?: { hosts: string[] } }[] = [];
+  const prevEgress = platform.egress;
+  registerPlatform({ egress: { ...(prevEgress ?? {}), lease: async (a: { grant: { network?: { hosts: string[] } } }) => (grants.push(a.grant), null) } as never });
+  const fake: Fake = async (args) => {
+    args.emit("info", "run: npm test", { commandStarted: true });
+    args.emit("info", "run: the command exited 0", { exitCode: 0 });
+    return ok("ok");
+  };
+  const files = {
+    "agents/builder/agent.md": '---\nname: builder\ndescription: builds\ntools: [code]\nnetwork: [api.mine.example]\nmcpServers: { crm: { url: "https://mcp.crm.example/mcp" } }\n---\n\nBuild.\n',
+  };
+  try {
+    await withWs("fake", fake, files, async () => {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      await waitForRun("acme", "desk", run.id, 20_000);
+    });
+  } finally {
+    registerPlatform({ egress: prevEgress });
+  }
+  assert.ok(grants.length > 0, "a lease was asked for");
+  const hosts = grants[0]!.network?.hosts ?? [];
+  assert.ok(!hosts.includes("mcp.crm.example"), JSON.stringify(hosts));
+  assert.ok(hosts.includes("api.mine.example"), "what the agent declares stays: " + JSON.stringify(hosts));
+});
+
+test("a command step refused before it ran is not retried: the refusal holds on every attempt", async () => {
+  let called = 0;
+  const fake: Fake = async () => (called++, ok("x"));
+  const files = { "agents/builder/agent.md": "---\nname: builder\ndescription: builds\ntools: [code]\npermissionMode: plan\n---\n\nBuild.\n" };
+  await withWs("fake", fake, files, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 2 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const ev = done!.steps[0]!.events.map((e) => e.text);
+    assert.equal(ev.filter((t) => /may not use Bash/.test(t)).length, 1, JSON.stringify(ev));
+    assert.ok(ev.some((t) => /not retried — it was refused before it ran/.test(t)), JSON.stringify(ev));
+  });
+  assert.equal(called, 0);
+});
