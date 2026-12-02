@@ -107,7 +107,9 @@ export interface LeaseWho {
 
 export interface EgressGrant {
   /** Secret name → the hosts that secret may be substituted for. */
-  secrets: Record<string, { value: string; hosts: string[]; supply?: SupplyGrant }>;
+  /** `https`: bound to sites in the vault — filled over TLS only, never into
+   *  a plain http:// request (FOL-677). */
+  secrets: Record<string, { value: string; hosts: string[]; supply?: SupplyGrant; https?: true }>;
   /** Secret name → the vault entry it came from, as secret-health keys it:
    *  "account:NAME" or "workspace:<ws>:NAME". Two workspaces each holding an
    *  API_KEY are two credentials, and one's refusal must not paint the
@@ -393,5 +395,6 @@ export function addGrant(grant: EgressGrant, name: string, value: string, host: 
     // value here meant the "retry on the new one" sent the revoked token —
     // every 4-hourly refresh on 2026-09-18..22 failed the step it landed on.
     existing.value = value;
-  } else grant.secrets[name] = { value, hosts: [h] };
+    if (cap) existing.https = true;
+  } else grant.secrets[name] = { value, hosts: [h], ...(cap ? { https: true as const } : {}) };
 }

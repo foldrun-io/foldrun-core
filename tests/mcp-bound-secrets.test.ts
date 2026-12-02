@@ -242,3 +242,53 @@ test("a site-bound secret is never granted to a host its sites do not cover, wha
   assert.ok(!r.crossed.includes(value), "and the value is not in the sandbox");
   assert.match(r.events, /PIN is bound to mcp\.crm\.example — not filled for api\.other\.example/);
 });
+
+test("a local (stdio) MCP server in the sandbox is never handed a site-bound secret, proxy or not (FOL-677, Codex r4)", async () => {
+  const value = ["bound", "stdio", "value", "9"].join("-");
+  const r = await isolatedRun(
+    "---\nname: a\ndescription: x\nsecrets: [PIN]\nmcpServers:\n  local:\n    command: npx\n    args: [\"-y\", \"some-mcp@1.2.3\"]\n    env:\n      CRM_TOKEN: ${PIN}\n---\n\nWork.\n",
+    { proxy: true, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
+  );
+  assert.ok(r.crossed.length > 0, "the step ran");
+  assert.ok(!r.crossed.includes(value), "the bound value is not in the stdio server's env");
+  assert.ok(r.crossed.includes("${PIN}"), "it holds the name, for the proxy to fill at its site");
+});
+
+test("a site-bound grant is filled over https only: the grant says so for the proxy (FOL-677, Codex r4)", async () => {
+  const value = ["bound", "https", "value", "3"].join("-");
+  const r = await isolatedRun(
+    "---\nname: a\ndescription: x\nsecrets: [PIN]\nmcpServers:\n  crm:\n    url: https://mcp.crm.example/mcp\n    headers:\n      authorization: Bearer ${PIN}\n---\n\nWork.\n",
+    { proxy: true, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
+  );
+  assert.deepEqual(r.granted.PIN?.hosts, ["mcp.crm.example"]);
+  assert.equal((r.granted.PIN as { https?: boolean } | undefined)?.https, true);
+});
+
+test("a browser vendor never widens a key the vault binds elsewhere (FOL-677, Codex r4)", async () => {
+  const { vendorKeySites } = await import("../src/runner.ts");
+  const steel = ["api.steel.dev", "connect.steel.dev"];
+  assert.deepEqual(vendorKeySites([], steel), steel, "unbound: the vendor's hosts");
+  assert.equal(vendorKeySites(["mcp.crm.example"], steel), null, "bound elsewhere: not the vendor's key");
+  assert.equal(vendorKeySites(["api.steel.dev"], steel), null, "bound to part of the vendor: never widened to the rest");
+  assert.deepEqual(vendorKeySites(["*.steel.dev"], steel), ["*.steel.dev"], "bound over the vendor: its own sites, unchanged");
+});
+
+test("a site-bound secret a stdio server's env names ONLY (not declared, not resolved) is not read from the vault into its config (FOL-677, Codex r5)", async () => {
+  const value = ["bound", "stdio", "only", "8"].join("-");
+  const r = await isolatedRun(
+    "---\nname: a\ndescription: x\nmcpServers:\n  local:\n    command: npx\n    args: [\"-y\", \"some-mcp@1.2.3\"]\n    env:\n      CRM_TOKEN: ${PIN}\n---\n\nWork.\n",
+    { proxy: true, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
+  );
+  assert.ok(r.crossed.length > 0, "the step ran");
+  assert.ok(!r.crossed.includes(value), "the bound value never reaches the stdio server's env");
+});
+
+test("an A2A remote's own token, bound to sites, is granted https only like any other (FOL-677, Codex r5)", async () => {
+  const value = ["bound", "remote", "token", "6"].join("-");
+  const r = await isolatedRun(
+    "---\nname: a\ndescription: x\nremotes:\n  - name: helper\n    card: https://agent.bound.example/.well-known/agent-card.json\n    secret: TOK\n---\n\nWork.\n",
+    { proxy: true, secrets: { TOK: value }, sites: { TOK: ["agent.bound.example"] } },
+  );
+  assert.deepEqual(r.granted.TOK?.hosts, ["agent.bound.example"], r.events.slice(0, 400));
+  assert.equal((r.granted.TOK as { https?: boolean } | undefined)?.https, true);
+});
