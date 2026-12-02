@@ -705,16 +705,21 @@ function scrubber(env: Record<string, string>, names: readonly string[]): (text:
   // One entry at a time: a field that happens to start like a recipe
   // (`@api …`) and does not parse must not throw while an error is shown.
   const red = Object.entries(values).flatMap(([name, v]) => {
+    const n = name.replace(/#\d+$/, "");
+    // Also as a JSON body escapes it and a form post (a token request)
+    // encodes it: a token endpoint's error echoes what it was sent.
+    const extra = (x: string) => [JSON.stringify(x).slice(1, -1), new URLSearchParams({ x }).toString().slice(2)];
     try {
-      return redactionsFor({ [name.replace(/#\d+$/, "")]: v });
+      const out = redactionsFor({ [n]: v });
+      return out.length ? [...out, ...extra(v).map((x) => [x, n] as [string, string])] : out;
     } catch {
-      // Masked as a literal secret, raw and in the encoded forms a body or
-      // a form post carries it.
-      const n = name.replace(/#\d+$/, "");
-      const forms = [v, JSON.stringify(v).slice(1, -1), new URLSearchParams({ x: v }).toString().slice(2), ...encodedForms(v)];
-      return v.trim() ? [...new Set(forms)].map((x) => [x, n] as [string, string]) : [];
+      // A field that starts like a recipe and does not parse: masked as a
+      // literal secret, raw and in every encoded form.
+      return v.trim() ? [v, ...extra(v), ...encodedForms(v)].map((x) => [x, n] as [string, string]) : [];
     }
-  }).sort((x, y) => y[0].length - x[0].length); // longest first, as redactionsFor orders them
+  })
+    .filter(([x], i, all) => all.findIndex(([y]) => y === x) === i)
+    .sort((x, y) => y[0].length - x[0].length); // longest first, as redactionsFor orders them
   return (text) => (red.length ? scrubWith(red, text) : text);
 }
 

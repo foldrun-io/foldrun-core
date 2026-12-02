@@ -717,7 +717,7 @@ test("tool test: a token endpoint that echoes the refresh token in its error get
     req.on("end", () => {
       const sent = new URLSearchParams(raw).get("refresh_token");
       res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "invalid_grant", error_description: `refresh token ${sent} is revoked` }));
+      res.end(JSON.stringify({ error: "invalid_grant", error_description: `refresh token ${sent} is revoked (you sent ${raw})` }));
     });
   });
   await new Promise<void>((r) => tokens.listen(0, "127.0.0.1", r));
@@ -725,13 +725,36 @@ test("tool test: a token endpoint that echoes the refresh token in its error get
     const tokenUrl = `http://127.0.0.1:${(tokens.address() as { port: number }).port}/token`;
     await withWorkspace({ "tools/gh.md": `---\ntransport: graphql\nname: gh\nurl: https://x.test/graphql\nheaders:\n  Authorization: Bearer \${GH_OAUTH}\n---\n` }, async () => {
       const { setOAuth2Secret } = await import("../src/secrets.ts");
-      setOAuth2Secret("acme", "GH_OAUTH", { token_url: tokenUrl, client_id: "client-id-x", refresh_token: "refresh-echo-0123456789" });
+      setOAuth2Secret("acme", "GH_OAUTH", { token_url: tokenUrl, client_id: "client-id-x", refresh_token: "refresh~echo-0123456789" });
       const r = await testTool("acme", "desk", workspaceTools("acme", "desk").gh!);
       assert.equal(r.ok, false);
       assert.match(r.summary, /could not be refreshed/);
-      assert.doesNotMatch(r.detail, /refresh-echo-0123456789/, r.detail);
+      // Echoed raw and as the form post sent it (`~` → %7E).
+      assert.doesNotMatch(r.detail, /refresh~echo-0123456789|refresh%7Eecho-0123456789/, r.detail);
     });
   } finally {
     await new Promise<void>((r) => tokens.close(() => r()));
+  }
+});
+
+test("runtime: a 200 that is no GraphQL answer is an error; an endpoint keeps its trailing slash", async () => {
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => {
+    seen.push(req.url ?? "");
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html>sign in</html>");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/graphql/`;
+    const specs = graphqlApi(url, { operations: ["mutation close($id: ID!) { closeIssue(id: $id) { id } }"] });
+    assert.equal(specs[0].base, url, "posted to exactly as written");
+    const built = buildApiTools("t", specs, undefined, { env: { GH_TOKEN: "x" }, missing: [] });
+    const client = await connect(built.server!.instance as never);
+    const r = await client.callTool({ name: "gh_close", arguments: { id: "1" } });
+    assert.equal(r.isError, true, "a login page is not a mutation that ran");
+    assert.deepEqual(seen, ["/graphql/"]);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
   }
 });

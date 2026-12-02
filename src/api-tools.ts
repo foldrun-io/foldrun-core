@@ -28,6 +28,7 @@ import { resolveSecrets, materializeCurrent } from "./secrets.ts";
 import {
   checkQueryDocument,
   failedAnswer,
+  notGraphqlAnswer,
   graphqlExchange,
   GRAPHQL_HEADERS,
   introspectionQuery,
@@ -439,7 +440,9 @@ function graphqlTools(
         waited += a.waited;
         return a;
       }, payload, gql.persisted, memo);
-      const failed = !answer.ok || failedAnswer(answer.text);
+      // A 200 that is no GraphQL answer (a login page, `{}`) did not run the
+      // operation: an error, so a flow never takes a mutation as done.
+      const failed = !answer.ok || failedAnswer(answer.text) || notGraphqlAnswer(answer.text) !== null;
       log.push(
         `POST ${new URL(api.base).pathname} ${label} → ${answer.status}${failed ? " (errors)" : ""}${sends > 1 ? ` [${sends} sends]` : ""} (${Date.now() - started}ms)${waitNoteOf(waited)}`,
       );

@@ -757,6 +757,10 @@ export function parseToolDef(
     // install's ${FOLDRUN_API_URL} read the same; one endpoint, POST only.
     const [api] = parseApis([{ ...data, name, base: url, methods: ["POST"], openapi: undefined, operations: undefined, query: undefined }]);
     if (!api) return null;
+    // An endpoint is posted to exactly as written: parseApis trims a base's
+    // trailing slash (paths are appended to it), and `/graphql/` is not
+    // `/graphql` to a slash-sensitive server (Codex r8).
+    if (url.endsWith("/") && !api.base.endsWith("/")) api.base += "/";
     const guide = toolGuide(body);
     return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), graphql: graphqlFromTool(data, readFile) } };
   }
