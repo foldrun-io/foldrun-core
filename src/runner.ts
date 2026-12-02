@@ -3802,6 +3802,8 @@ async function runStepBody(
       delete step.reusedFrom;
       delete step.reuseEvidence;
       delete step.reuseSpoiled;
+      // Pinned is this attempt's: only a driver re-attaching to that very sandbox inherits it (Codex r4).
+      if (!step.sandbox) delete step.pinnedRun;
       if (!step.reuse || commandStep) return null;
       // Re-attaching to a sandbox a previous driver started: it works on the files it was given then, which this
       // lookup can no longer see. Neither looked up nor kept (Codex FOL-668 r1, B2).
