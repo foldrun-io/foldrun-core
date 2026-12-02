@@ -1728,3 +1728,18 @@ both("without the wait tracker the same step is cut off by timeout: (the bug FOL
   assert.equal(r.out?.status, "failed");
   assert.ok(r.events.some((e) => /timed out after 1s/.test(e.text)), JSON.stringify(r.events.map((e) => e.text)));
 });
+
+both("an earlier attempt's wait does not lengthen this attempt's timeout: (FOL-654)", async ({ step }) => {
+  let t = 0;
+  const waits = new PersonWaits(() => t);
+  waits.start(); t = 60_000; waits.end(); // a minute waited by an earlier attempt
+  const slow = createSdkMcpServer({ name: "slow", version: "1.0.0", tools: [
+    tool("work", "Takes a while.", {}, async () => { await new Promise((r) => setTimeout(r, 2500)); return { content: [{ type: "text" as const, text: "worked" }] }; }),
+  ] });
+  const r = await step([
+    { content: [use("t1", "mcp__slow__work", {})] },
+    { content: [say("done")] },
+  ], { mcpServers: { slow } as never, mcpNames: ["slow"], allowed: ["Read", "mcp__slow__work"], timeoutSec: 1, personWaits: waits });
+  assert.equal(r.out?.status, "failed", String(r.error));
+  assert.ok(r.events.some((e) => /timed out after 1s/.test(e.text)), JSON.stringify(r.events.map((e) => e.text)));
+});

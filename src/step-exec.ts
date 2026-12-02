@@ -787,7 +787,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // armed again for what is left. A step waited for 40 minutes used to be
   // cut off 20 minutes into its work, then retried and asked again.
   const waits = opts.personWaits;
-  const workedMs = () => Date.now() - startedAt - (waits?.waitedMs() ?? 0);
+  // Only this attempt's waits: the in-process runner hands every attempt of
+  // a step the same tracker, and an earlier attempt's wait is not this one's.
+  const waitedBefore = waits?.waitedMs() ?? 0;
+  const workedMs = () => Date.now() - startedAt - ((waits?.waitedMs() ?? 0) - waitedBefore);
   let timeoutTimer: NodeJS.Timeout | null = null;
   const armTimeout = () => {
     if (timeoutTimer) clearTimeout(timeoutTimer);
