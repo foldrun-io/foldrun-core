@@ -53,7 +53,7 @@ import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-t
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
-import { ASK_TOOL, PEER_TOOLS, applyOperatorEvent, askPromptLine, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
+import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, askPromptLine, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
@@ -4566,7 +4566,9 @@ async function runStepBody(
       );
       // On this machine nobody can write in and there is no proxy: the
       // question goes to the terminal when there is one, else unanswered.
-      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk }) : null;
+      // A wait at the terminal for the person's answer stops the step's timeout: clock (FOL-654).
+      const personWaits = new PersonWaits();
+      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits }) : null;
       // Colleagues in the same group reach each other over the run's own
       // bus here — no proxy, so no person can write in, but a sibling can.
       // Every grouped step gets the inbox (a pod reads the proxy's inbox
@@ -4671,6 +4673,7 @@ async function runStepBody(
         // (FOL-338): a declared CLAUDE_CODE_USE_VERTEX does not steer it here either.
         env: { ...hostSafeEnv(), ...clockEnv, ...(testRun ? testModeEnv() : {}), ...declaredEnv(mat.env), ...installEnv, ...modelEnv, ...outputEnv, ...(attempt.id ? { [ATTEMPT_ID_ENV]: attempt.id } : {}) },
         timeoutSec: step.timeout,
+        personWaits,
         budgetUsd: stepBudgetUsd,
         budgetNote: stepBudgetNote,
         ...(secondTools ? { sideSpend } : {}),

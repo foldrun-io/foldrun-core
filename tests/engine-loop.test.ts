@@ -23,6 +23,7 @@ import { readOptions } from "../src/engine-common.ts";
 import { readHistory } from "../src/engine-common.ts";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import { ASK_TOOL, PersonWaits, buildAskTool, type OperatorChannel } from "../src/operator.ts";
 
 type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown; rawInput?: string };
 interface Scripted {
@@ -1692,4 +1693,38 @@ test("server tools (FOL-304): sent first in tools, the gateway's announcement pa
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+// ---- FOL-654: a wait for a person's answer is not the step's work. An
+// hour-long step that waited 40 minutes for an answer was cut off 20 minutes
+// into its work, retried, and asked again (cloudhost run-mx54zaoc-w6y4).
+function slowAnswerTool(waits: PersonWaits | undefined, ms: number) {
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q_slow" }; },
+    async poll() { await new Promise((r) => setTimeout(r, ms)); return { answer: "yes", by: "dev@example.com" }; },
+    async inbox() { return []; },
+  };
+  return buildAskTool({ channel, timeoutSec: 600, emit: () => {}, ...(waits ? { waits } : {}) });
+}
+
+both("timeout: does not count the time a person takes to answer ask_person (FOL-654)", async ({ step }) => {
+  const waits = new PersonWaits();
+  const ask = slowAnswerTool(waits, 1500);
+  const r = await step([
+    { content: [use("t1", ASK_TOOL, { question: "Ship it?" })] },
+    { content: [say("shipped")] },
+  ], { mcpServers: { foldrun_ask: ask.server } as never, mcpNames: ["foldrun_ask"], allowed: ["Read", ASK_TOOL], timeoutSec: 1, personWaits: waits });
+  assert.equal(r.error, null);
+  assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
+  assert.ok(waits.waitedMs() >= 1400, `waited ${waits.waitedMs()} ms`);
+});
+
+both("without the wait tracker the same step is cut off by timeout: (the bug FOL-654 fixes)", async ({ step }) => {
+  const ask = slowAnswerTool(undefined, 1500);
+  const r = await step([
+    { content: [use("t1", ASK_TOOL, { question: "Ship it?" })] },
+    { content: [say("shipped")] },
+  ], { mcpServers: { foldrun_ask: ask.server } as never, mcpNames: ["foldrun_ask"], allowed: ["Read", ASK_TOOL], timeoutSec: 1 });
+  assert.equal(r.out?.status, "failed");
+  assert.ok(r.events.some((e) => /timed out after 1s/.test(e.text)), JSON.stringify(r.events.map((e) => e.text)));
 });

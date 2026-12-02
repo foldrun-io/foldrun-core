@@ -18,6 +18,7 @@
 // The runner image bundles @foldrun/core itself, so the driver runs the same
 // executeStep the server would — one implementation, two homes.
 
+import { askAllowanceSec } from "./operator.ts";
 import type { RefusedOutput, RoomLevel } from "./store.ts";
 import type { PeerInfo } from "./operator.ts";
 import { isHookRecord, type HookRecord } from "./hooks.ts";
@@ -967,7 +968,7 @@ try {
   const { buildScriptTools } = await import("@foldrun/core/script-tools");
   const { buildConsultTools } = await import("@foldrun/core/agent-tools");
   const { buildSearchTools, buildHistoryTools, buildDeskTools } = await import("@foldrun/core/context-tools");
-  const { httpChannel, buildAskTool, buildPeerTools, inboxReader } = await import("@foldrun/core/operator");
+  const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits } = await import("@foldrun/core/operator");
   const { buildDelegateTools } = await import("@foldrun/core/delegate-tools");
   const { buildTextTools } = await import("@foldrun/core/text-tool");
   const { buildSecondTools, SECOND_SERVER } = await import("@foldrun/core/second-tool");
@@ -1085,7 +1086,9 @@ try {
   // A person in the loop, over the proxy this step's lease already names:
   // ask_person when tools: [ask], and the run's inbox after every tool call.
   const channel = httpChannel(env.FOLDRUN_EGRESS);
-  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit }) : { server: null };
+  // A wait for the person's answer stops the step's timeout: clock (FOL-654).
+  const personWaits = new PersonWaits();
+  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits }) : { server: null };
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;
   // tools: [text] — a file as text, through the extraction service behind
@@ -1165,6 +1168,7 @@ try {
     ...(input.subagents?.length ? { subagents: input.subagents } : {}),
     env,
     timeoutSec: input.timeoutSec,
+    personWaits,
     budgetUsd: input.budgetUsd,
     budgetNote: input.budgetNote,
     ...(second.server ? { sideSpend } : {}),
@@ -2564,7 +2568,8 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       let buffer = "";
       // Only when the step set a `timeout:` — no platform default. A step
       // that names no limit runs until it finishes.
-      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + 60) * 1000 : null;
+      // Room for every question the step may ask: their waits stop its timeout: clock (FOL-654).
+      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + askAllowanceSec(args.input.ask) + 60) * 1000 : null;
       const backstop = backstopMs
         ? setTimeout(() => {
             args.emit("error", `container exceeded its ${Math.round(backstopMs / 1000)}s backstop — killed`);

@@ -8,6 +8,9 @@ import assert from "node:assert/strict";
 import {
   ASK_DEFAULT_SEC,
   ASK_MAX_SEC,
+  ASK_PER_STEP,
+  PersonWaits,
+  askAllowanceSec,
   NO_ANSWER,
   applyOperatorEvent,
   askTimeoutSec,
@@ -351,4 +354,48 @@ test("session_send: a cloud job leaves a message for the session that started it
   const r = (await refused.sessionSend({ text: "x" })) as { isError?: boolean; content: Array<{ text: string }> };
   assert.equal(r.isError, true);
   assert.match(r.content[0]!.text, /only a cloud job/);
+});
+
+// ---- FOL-654: waits stop the step's clock; a step may ask at most ASK_PER_STEP questions.
+test("PersonWaits: counts only the time a question is pending, overlapping ones once", () => {
+  let t = 0;
+  const w = new PersonWaits(() => t);
+  const seen: boolean[] = [];
+  w.on((x) => seen.push(x));
+  assert.equal(w.waitedMs(), 0);
+  w.start(); t = 100; w.start(); t = 250; w.end();
+  assert.equal(w.waiting, true);
+  assert.equal(w.waitedMs(), 250);
+  t = 400; w.end();
+  assert.equal(w.waiting, false);
+  t = 1000;
+  assert.equal(w.waitedMs(), 400);
+  w.end(); // an extra end changes nothing
+  assert.equal(w.waitedMs(), 400);
+  assert.deepEqual(seen, [true, false]);
+});
+
+test("ask_person: the wait is tracked even when asking fails, and a fourth question is refused", async () => {
+  const w = new PersonWaits();
+  let n = 0;
+  const channel: OperatorChannel = {
+    async ask() { n++; if (n === 1) throw new Error("proxy down"); return { id: `q_${n}` }; },
+    async poll() { return { answer: "ok" }; },
+    async inbox() { return []; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 60, emit: r.emit as never, waits: w });
+  const outs = [];
+  for (let i = 0; i < ASK_PER_STEP + 1; i++) outs.push(await built.call({ question: `Q${i}?` }));
+  assert.equal(w.waiting, false, "every wait ended");
+  assert.match(textOf(outs[0] as never), /Could not ask/);
+  assert.match(textOf(outs[1] as never), /The person answered: ok/);
+  assert.match(textOf(outs[ASK_PER_STEP] as never), new RegExp(`already asked ${ASK_PER_STEP} questions`));
+  assert.equal(n, ASK_PER_STEP, "the refused question never reached the proxy");
+});
+
+test("askAllowanceSec: room for every question to wait in full, none for a step that cannot ask", () => {
+  assert.equal(askAllowanceSec(null), 0);
+  assert.equal(askAllowanceSec(undefined), 0);
+  assert.equal(askAllowanceSec({ timeoutSec: ASK_DEFAULT_SEC }), ASK_DEFAULT_SEC * ASK_PER_STEP);
 });

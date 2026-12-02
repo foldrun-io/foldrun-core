@@ -136,6 +136,62 @@ export const MESSAGE_MAX = 4_000;
 /** One long-poll round trip — under any proxy's idle cut-off. */
 export const POLL_MS = 25_000;
 export const ASK_DEFAULT_SEC = 30 * 60;
+
+/** How many questions one step may put to a person (FOL-654). Each may wait
+ *  up to its `ask: {timeout}`, and that wait does not count against the
+ *  step's own `timeout:`, so the sandbox's outer deadlines leave room for
+ *  this many full waits (askAllowanceSec); a fourth question is refused and
+ *  the agent is told to decide or stop. */
+export const ASK_PER_STEP = 3;
+
+/** The time beyond `timeout:` a step that may ask needs from the deadlines
+ *  outside it (the worker's backstop, the pod's activeDeadlineSeconds): room
+ *  for every question it may ask to wait in full. 0 when it cannot ask. */
+export function askAllowanceSec(ask: { timeoutSec: number } | null | undefined): number {
+  return ask && ask.timeoutSec > 0 ? ask.timeoutSec * ASK_PER_STEP : 0;
+}
+
+/** The time a step spent waiting for a person's answer (FOL-654). The step's
+ *  `timeout:` clock is paused while one is pending: an hour-long step that
+ *  waited 40 minutes for an answer was cut off with 20 minutes of work done
+ *  (cloudhost run-mx54zaoc-w6y4, 1 Dec 2026), retried, and asked again. */
+export class PersonWaits {
+  private pending = 0;
+  private since = 0;
+  private done = 0;
+  private readonly subs = new Set<(waiting: boolean) => void>();
+  private readonly now: () => number;
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+  /** A question went out; the clock stops until it is answered or given up. */
+  start(): void {
+    if (this.pending++ === 0) {
+      this.since = this.now();
+      for (const f of this.subs) f(true);
+    }
+  }
+  /** That question ended (answered, unanswered, or the call failed). */
+  end(): void {
+    if (this.pending === 0) return;
+    if (--this.pending === 0) {
+      this.done += this.now() - this.since;
+      for (const f of this.subs) f(false);
+    }
+  }
+  get waiting(): boolean {
+    return this.pending > 0;
+  }
+  /** Every millisecond spent waiting so far, the current wait included. */
+  waitedMs(): number {
+    return this.done + (this.pending > 0 ? this.now() - this.since : 0);
+  }
+  /** Called with true when a wait starts and false when it ends; returns the unsubscribe. */
+  on(f: (waiting: boolean) => void): () => void {
+    this.subs.add(f);
+    return () => this.subs.delete(f);
+  }
+}
 export const ASK_MAX_SEC = 24 * 60 * 60;
 
 /** `http://w:8090/e/<lease>` → the proxy's origin and the lease token. */
@@ -337,8 +393,11 @@ export function buildAskTool(opts: {
   emit: Emit;
   local?: (question: string, options?: string[]) => Promise<string | null>;
   now?: () => number;
+  /** Where the step's clock learns a person is being waited for (FOL-654). */
+  waits?: PersonWaits;
 }) {
   const now = opts.now ?? Date.now;
+  let asked = 0;
   const ask = tool(
     "ask_person",
     "Ask the person running this desk a question and wait for their answer. Use it for a decision you cannot make safely yourself — not for information you can look up. Give a short list of options when the answer is one of a few choices. Returns the answer, or says nobody answered in time.",
@@ -351,6 +410,12 @@ export function buildAskTool(opts: {
       const opts2 = (options ?? []).map((o) => String(o).trim().slice(0, OPTION_MAX)).filter(Boolean).slice(0, OPTIONS_MAX);
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
       if (!q) return { ...text("ask_person needs a question."), isError: true };
+      if (asked >= ASK_PER_STEP) {
+        return { ...text(`ask_person: this step has already asked ${ASK_PER_STEP} questions, the most one step may. Decide with what you know, or stop and say what you need.`), isError: true };
+      }
+      asked++;
+      opts.waits?.start();
+      try {
       if (!opts.channel) {
         const local = opts.local ? await opts.local(q, opts2.length ? opts2 : undefined) : null;
         const id = "local";
@@ -394,6 +459,9 @@ export function buildAskTool(opts: {
       }
       opts.emit("info", `no answer after ${Math.round(opts.timeoutSec / 60)} min`, { operator: { kind: "unanswered", id } });
       return text(NO_ANSWER);
+      } finally {
+        opts.waits?.end();
+      }
     },
   );
   return {
@@ -506,7 +574,7 @@ export function peersPromptLine(siblings: PeerInfo[]): string {
 
 /** The line the system prompt gets for it. */
 export function askPromptLine(timeoutSec: number): string {
-  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait; if nobody answers, you are told so.`;
+  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait (the wait does not use up its time limit); if nobody answers, you are told so. At most ${ASK_PER_STEP} questions in one step: ask for everything you need at once.`;
 }
 
 const fmtWait = (sec: number) => (sec >= 3600 ? `${Math.round(sec / 360) / 10} h` : `${Math.round(sec / 60)} min`);
