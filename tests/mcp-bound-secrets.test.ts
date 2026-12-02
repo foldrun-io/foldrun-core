@@ -281,6 +281,8 @@ test("a site-bound secret a stdio server's env names ONLY (not declared, not res
   );
   assert.ok(r.crossed.length > 0, "the step ran");
   assert.ok(!r.crossed.includes(value), "the bound value never reaches the stdio server's env");
+  assert.deepEqual(r.granted.PIN?.hosts, ["mcp.crm.example"], "granted to its site, so the proxy fills it there (Codex: worked on main)");
+  assert.equal((r.granted.PIN as { https?: boolean } | undefined)?.https, true);
 });
 
 test("an A2A remote's own token, bound to sites, is granted https only like any other (FOL-677, Codex r5)", async () => {

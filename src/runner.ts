@@ -173,8 +173,11 @@ export function unbindMcpHeaders(
     // refused here, before it is put in the sandbox's input (Codex).
     if (!host) {
       const names = tpl ? [...placeholderNames(tpl.url), ...Object.values(tpl.headers).flatMap(placeholderNames)] : [];
-      const carried = JSON.stringify(server);
-      if (names.some((n) => n in known) || Object.values(known).some((v) => v.length >= 4 && carried.includes(v))) {
+      // A config made elsewhere has no template: its filled values are looked
+      // for in its url and headers only, and only ones long enough to be a
+      // secret (a value like "http" would match the server's type).
+      const carried = tpl ? "" : [server.url, ...Object.values(server.headers ?? {})].join("\n");
+      if (names.some((n) => n in known) || Object.values(known).some((v) => v.length >= 8 && carried.includes(v))) {
         throw new Error(`MCP server ${name}: its url is not an absolute https URL, and it names a secret bound to sites — refused, nothing put in the sandbox`);
       }
       out[name] = server;
@@ -247,6 +250,26 @@ function plainSecret(tpl: McpTemplate, n: string, live: Record<string, string> =
 export function vendorKeySites(own: readonly string[], vendorHosts: readonly string[]): string[] | null {
   if (!own.length) return [...vendorHosts];
   return vendorHosts.every((h) => own.some((site) => siteCovers(site, h))) ? [...own] : null;
+}
+
+/** A local (stdio) server's env holds `${NAME}` for a site-bound secret
+ *  (liveMcpServers): granted here to that secret's vault sites, so the proxy
+ *  fills it when the server calls them — the server works, the value stays
+ *  out of the sandbox. A stored recipe is never granted from here. */
+export function grantStdioBound(servers: Record<string, McpServerConfig>, grant: EgressGrant, live: Record<string, string>): void {
+  for (const server of Object.values(servers)) {
+    if (server.type !== "stdio") continue;
+    const tpl = MCP_TEMPLATES.get(server);
+    if (!tpl?.env || tpl.secrets === false) continue;
+    for (const n of new Set(Object.values(tpl.env).flatMap(placeholderNames))) {
+      const sites = secretSites(tpl.tenant, [n], tpl.workspace)[n] ?? [];
+      if (!sites.length) continue;
+      const v = Object.prototype.hasOwnProperty.call(live, n) ? live[n] : getSecret(tpl.tenant, n, tpl.workspace)?.value;
+      if (typeof v !== "string" || isRecipeValue(v)) continue;
+      capGrantSites(grant, { [n]: sites });
+      for (const site of sites) addGrant(grant, n, v, site);
+    }
+  }
 }
 
 /** The step's MCP servers filled again from their own text with the step's
@@ -3903,6 +3926,7 @@ async function runStepBody(
       // server in the sandbox is never handed.
       const boundNames = Object.keys(boundSites).filter((name) => name in liveSecrets && (boundSites[name]?.length ?? 0) > 0);
       if (withheld.length) push("error", `secrets: ${withheld.join(", ")} bound to sites, and this step has no egress proxy to fill ${withheld.length === 1 ? "it" : "them"} — withheld, never put in the sandbox`);
+      if (forward) grantStdioBound(mcpServers, grant, liveSecrets);
       for (const name of bound) {
         for (const site of boundSites[name]) addGrant(grant, name, liveSecrets[name], site);
         (grant.healthKeys ??= {})[name] = healthKey(name, secretScopes[name] === "workspace" ? "workspace" : "account", workspaceName);
