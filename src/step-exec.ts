@@ -108,7 +108,13 @@ export interface ExecOptions {
   commandStdin?: string;
   /** Text a model step reads in its prompt, handed to a command as files (never spliced into it): each is written
    *  to a folder of this attempt's own outside the workspace, its path in FOLDRUN_<NAME>_FILE, removed after. */
-  commandFiles?: { previous?: string; item?: string; task?: string; event?: string };
+  commandFiles?: { previous?: string; item?: string; event?: string };
+  /** The command runs only where this is set: the sandbox's own driver (run-container.ts) says it is in one.
+   *  Anything else calling executeStep with a command (a host process) is refused, never spawned (Codex r1). */
+  commandInSandbox?: boolean;
+  /** Names of the env variables holding the step's secrets: a value cut in half by the output caps is masked
+   *  where it was cut, which the host's redaction (whole values) cannot catch (Codex r1). Names only. */
+  commandSecretNames?: string[];
   /** Set by executeStep from commandFiles: FOLDRUN_<NAME>_FILE → the file it wrote. */
   commandFileEnv?: Record<string, string>;
   /** A person approved this step before it ran: its file tools may write
@@ -583,11 +589,13 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // run: (FOL-667) — the command in place of the model, through the gates the agent's own Bash goes through:
   // its grant, the shell checks, and every tool.call hook (a rewrite is checked again before it runs).
   let commandStdout: string | null = null;
+  let commandStdoutCut = false;
   if (opts.command !== undefined) {
     const refuse = (why: string): ExecOutcome => {
       emit("error", `run: ${why} — the command did not run`);
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     };
+    if (opts.commandInSandbox !== true) return refuse("a command step runs only inside its sandbox, and this executor is not in one");
     if (!opts.allowed.includes("Bash")) return refuse("this agent may not use Bash (its tools: or disallowedTools:), and a command step runs with the agent's own rights");
     let command = opts.command;
     const first = checkBashInput({ command });
@@ -605,8 +613,15 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     }
     // The input files' paths last, over anything declared with the same name (executeStep made them).
     const env = { ...(opts.env as Record<string, string>), ...(opts.commandFileEnv ?? {}) };
+    // A stop that came while the hooks ran is read now, before the shell starts, not on the next clock tick.
+    try {
+      if (opts.stopRequested?.()) return refuse("the run was stopped before the command started");
+    } catch {
+      // an unreadable record is not a stop
+    }
+    const secrets = (opts.commandSecretNames ?? []).map((n) => env[n]).filter((v): v is string => typeof v === "string" && v.length >= 8);
     emit("info", `run: ${command}`, { commandStarted: true });
-    runQuery = commandQuery(command, { cwd: agentDir, env, stdin: opts.commandStdin, emit, onStdout: (out) => (commandStdout = out) });
+    runQuery = commandQuery(command, { cwd: agentDir, env, stdin: opts.commandStdin, emit, secrets, onStdout: (out, cut) => ((commandStdout = out), (commandStdoutCut = cut)) });
   }
   const commandLimits = stepCommandLimits({ timeoutSec: opts.timeoutSec });
   const shape = sandboxShape();
@@ -1274,7 +1289,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   if (status === "completed" && opts.output === "json") {
     // A command's stdout is one JSON value, read whole (any value: false and 42 too), and a step.end hook's
     // rewrite of the reply never changes it (FOL-667, Codex).
-    const extracted = opts.command !== undefined ? strictJson(commandStdout) : extractJson(result);
+    const extracted = opts.command !== undefined ? strictJson(commandStdout, commandStdoutCut) : extractJson(result);
     if (extracted.ok) {
       data = extracted.value;
       emit("info", `output: json — ${describeJson(data)}`);
@@ -1734,9 +1749,9 @@ export function toolResultText(content: unknown): string {
 
 
 /** One whole JSON value, or why not: a command step's stdout under `output: json` (FOL-667). */
-export function strictJson(text: string | null): { ok: true; value: unknown } | { ok: false; reason: string } {
+export function strictJson(text: string | null, cut = false): { ok: true; value: unknown } | { ok: false; reason: string } {
   if (text === null || !text.trim()) return { ok: false, reason: "the command printed nothing on stdout" };
-  if (Buffer.byteLength(text) >= COMMAND_STDOUT_MAX) return { ok: false, reason: `stdout reached the ${COMMAND_STDOUT_MAX / 1024} KiB cap, so the JSON value is cut off` };
+  if (cut) return { ok: false, reason: `stdout reached the ${COMMAND_STDOUT_MAX / 1024} KiB cap, so the JSON value is cut off` };
   try {
     return { ok: true, value: JSON.parse(text) };
   } catch (err) {
@@ -1756,7 +1771,7 @@ export const COMMAND_STDERR_TAIL = 4 * 1024;
  */
 export function commandQuery(
   command: string,
-  o: { cwd: string; env: Record<string, string>; stdin?: string; emit: ExecOptions["emit"]; onStdout?: (out: string) => void },
+  o: { cwd: string; env: Record<string, string>; stdin?: string; emit: ExecOptions["emit"]; secrets?: string[]; onStdout?: (out: string, cut: boolean) => void },
 ): QueryFn {
   return () => {
     let child: ReturnType<typeof spawn> | null = null;
@@ -1777,24 +1792,33 @@ export function commandQuery(
       c.stdin!.end(o.stdin ?? "");
       const out: Buffer[] = [];
       let outBytes = 0;
+      let outCut = false;
       let errTail = Buffer.alloc(0);
-      c.stdout!.on("data", (c: Buffer) => {
-        if (outBytes >= COMMAND_STDOUT_MAX) return;
-        const take = c.subarray(0, COMMAND_STDOUT_MAX - outBytes);
+      let errCut = false;
+      c.stdout!.on("data", (chunk: Buffer) => {
+        if (outBytes >= COMMAND_STDOUT_MAX) {
+          if (chunk.length) outCut = true;
+          return;
+        }
+        const take = chunk.subarray(0, COMMAND_STDOUT_MAX - outBytes);
+        if (take.length < chunk.length) outCut = true;
         out.push(take);
         outBytes += take.length;
       });
-      c.stderr!.on("data", (c: Buffer) => {
-        errTail = Buffer.concat([errTail, c]);
-        if (errTail.length > COMMAND_STDERR_TAIL) errTail = errTail.subarray(errTail.length - COMMAND_STDERR_TAIL);
+      c.stderr!.on("data", (chunk: Buffer) => {
+        errTail = Buffer.concat([errTail, chunk]);
+        if (errTail.length > COMMAND_STDERR_TAIL) {
+          errTail = errTail.subarray(errTail.length - COMMAND_STDERR_TAIL);
+          errCut = true;
+        }
       });
       const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>((resolve) => {
         c.on("error", (e) => resolve({ code: null, signal: null, error: e.message }));
         c.on("close", (code, signal) => resolve({ code, signal }));
       });
-      const stdout = Buffer.concat(out).toString("utf8");
-      o.onStdout?.(stdout);
-      if (outBytes >= COMMAND_STDOUT_MAX) o.emit("info", `run: stdout kept to its first ${COMMAND_STDOUT_MAX / 1024} KiB`);
+      const stdout = maskCut(Buffer.concat(out).toString("utf8"), o.secrets ?? [], outCut ? "end" : null);
+      o.onStdout?.(stdout, outCut);
+      if (outCut) o.emit("info", `run: stdout kept to its first ${COMMAND_STDOUT_MAX / 1024} KiB`);
       if (stdout.trim()) yield { type: "assistant", message: { content: [{ type: "text", text: stdout }] } };
       const ok = ended.code === 0 && !killed;
       if (!ok) {
@@ -1805,10 +1829,10 @@ export function commandQuery(
             : ended.signal
               ? `killed by ${ended.signal}`
               : `exited ${ended.code}`;
-        const tail = errTail.toString("utf8").trim();
+        const tail = maskCut(errTail.toString("utf8"), o.secrets ?? [], errCut ? "start" : null).trim();
         o.emit("error", `run: the command ${why}${tail ? ` — ${tail.slice(-COMMAND_STDERR_TAIL)}` : ""}`, { exitCode: ended.code, exitSignal: ended.signal ?? killed ?? undefined });
       } else {
-        const tail = errTail.toString("utf8").trim();
+        const tail = maskCut(errTail.toString("utf8"), o.secrets ?? [], errCut ? "start" : null).trim();
         o.emit("info", `run: the command exited 0${tail ? ` — stderr: ${tail.slice(-COMMAND_STDERR_TAIL)}` : ""}`, { exitCode: 0 });
       }
       yield { type: "result", subtype: ok ? "success" : "error_command", total_cost_usd: 0, num_turns: 0 };
@@ -1821,4 +1845,28 @@ export function commandQuery(
       },
     });
   };
+}
+
+/**
+ * A command's kept output with the step's secrets masked, whole values and the piece of one the cap cut through
+ * (FOL-667, Codex r1): kept to its first bytes, the end may hold the start of a value; kept to its last, the
+ * start may hold the end of one. The host masks whole values again; a fragment it could not recognise.
+ */
+export function maskCut(text: string, secrets: string[], cut: "start" | "end" | null): string {
+  let out = text;
+  for (const v of secrets) out = out.split(v).join("[redacted]");
+  if (!cut) return out;
+  for (const v of secrets) {
+    for (let k = Math.min(v.length - 1, out.length); k >= 4; k--) {
+      if (cut === "end" && out.endsWith(v.slice(0, k))) {
+        out = `${out.slice(0, out.length - k)}[redacted]`;
+        break;
+      }
+      if (cut === "start" && out.startsWith(v.slice(v.length - k))) {
+        out = `[redacted]${out.slice(k)}`;
+        break;
+      }
+    }
+  }
+  return out;
 }

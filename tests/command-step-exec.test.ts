@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { executeStep, strictJson, COMMAND_STDOUT_MAX, type QueryFn } from "../src/step-exec.ts";
+import { executeStep, strictJson, maskCut, type QueryFn } from "../src/step-exec.ts";
 
 function dirs() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cmdstep-"));
@@ -27,6 +27,7 @@ async function run(command: string, extra: Record<string, unknown> = {}) {
       allowed: ["Bash"], mcpNames: [], mcpServers: {}, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
       emit: (type: string, text: string, e?: Record<string, unknown>) => lines.push({ type, text, extra: e }),
       command,
+      commandInSandbox: true,
       ...extra,
     } as Parameters<typeof executeStep>[0],
     noModel,
@@ -78,7 +79,8 @@ test("output: json reads the whole stdout as one value, any value", async () => 
   assert.deepEqual(strictJson("42"), { ok: true, value: 42 });
   assert.equal(strictJson("here: {\"a\":1}").ok, false, "prose around a value is not one JSON value");
   assert.equal(strictJson("").ok, false);
-  assert.equal(strictJson("x".repeat(COMMAND_STDOUT_MAX)).ok, false, "a capped stdout is cut-off JSON");
+  assert.equal(strictJson('"complete"', true).ok, false, "stdout the cap cut is cut-off JSON, however it parses");
+  assert.equal(strictJson('"' + "x".repeat(65_534) + '"').ok, true, "exactly at the cap and not cut is whole");
   const { out } = await run(`printf '[1,2,3]'`, { output: "json" });
   assert.equal(out.status, "completed");
   assert.deepEqual(out.data, [1, 2, 3]);
@@ -99,4 +101,30 @@ test("the previous result and the item reach the command as files, never in its 
   });
   assert.equal(out.status, "completed");
   assert.equal(out.result, 'earlier; rm -rf /\n{"id":"$(whoami)"}');
+});
+
+test("outside a sandbox the executor refuses the command and starts nothing", async () => {
+  const { out, lines } = await run("echo hi", { commandInSandbox: undefined });
+  assert.equal(out.status, "failed");
+  assert.ok(lines.some((l) => l.type === "error" && /only inside its sandbox/.test(l.text)));
+  assert.ok(!lines.some((l) => l.extra?.commandStarted));
+});
+
+test("a stop already asked for is read before the shell starts", async () => {
+  const { out, lines } = await run("echo hi > outputs/ran", { stopRequested: () => true });
+  assert.equal(out.status, "failed");
+  assert.ok(!lines.some((l) => l.extra?.commandStarted), "never started");
+});
+
+test("secrets are masked in stdout and stderr, a value the cap cut through included", async () => {
+  const secret = "sk-live-abcdefghijklmnop";
+  assert.equal(maskCut(`key=${secret} done`, [secret], null), "key=[redacted] done");
+  assert.equal(maskCut(`tail ${secret.slice(0, 10)}`, [secret], "end"), "tail [redacted]");
+  assert.equal(maskCut(`${secret.slice(-9)} rest`, [secret], "start"), "[redacted] rest");
+  assert.equal(maskCut("abc", [secret], "end"), "abc");
+  const { out, lines } = await run(`printf t=; printenv TOKEN; printf e= >&2; printenv TOKEN >&2; exit 1`, {
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TOKEN: secret }, commandSecretNames: ["TOKEN"],
+  });
+  assert.equal(out.result, "t=[redacted]");
+  assert.ok(lines.some((l) => l.type === "error" && l.text.includes("e=[redacted]") && !l.text.includes(secret)));
 });

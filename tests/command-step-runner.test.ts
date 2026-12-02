@@ -56,6 +56,7 @@ test("in a sandbox: the command, its stdin and files go in; no model key or tran
   const inputs: RunInContainerArgs[] = [];
   const fake: Fake = async (args) => {
     inputs.push(args);
+    if (inputs.length === 2) args.emit("info", "run: the command exited 0", { exitCode: 0 });
     return inputs.length === 1 ? ({ ...ok("[1,2]"), data: [1, 2] } as ContainerStepOutcome) : ok("tested");
   };
   await withWs("fake", fake, AGENT, async () => {
@@ -71,6 +72,9 @@ test("in a sandbox: the command, its stdin and files go in; no model key or tran
     assert.equal(a.input.commandStdin, "[1,2]");
     assert.match(a.input.commandFiles?.previous ?? "", /\[1,2\]/);
     assert.ok(!Object.keys(a.env).some((k) => /^ANTHROPIC_(API_KEY|AUTH_TOKEN)$|^CLAUDE_CODE_OAUTH_TOKEN$/.test(k)), Object.keys(a.env).join(","));
+    assert.deepEqual(a.input.mcpServers, {});
+    assert.deepEqual(a.input.apis, []);
+    assert.equal(a.input.second, undefined);
     assert.equal(done?.status, "completed");
   });
 });
@@ -104,4 +108,28 @@ test("the container decoder keeps the command's marks and nothing else", () => {
   assert.equal((bad as { commandStarted?: unknown }).commandStarted, undefined);
   assert.equal((bad as { exitCode?: unknown }).exitCode, undefined);
   assert.equal((bad as { exitSignal?: unknown }).exitSignal, undefined);
+});
+
+test("an executor that says completed without an exit code from the command has not passed the step", async () => {
+  const fake: Fake = async () => ok("I did it");
+  await withWs("fake", fake, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.ok(done!.steps[0]!.events.some((e) => /finished without running the command/.test(e.text)));
+  });
+});
+
+test("an empty run: or a model option beside it is refused at run time too, never a model turn", async () => {
+  let called = 0;
+  const fake: Fake = async () => (called++, ok("x"));
+  await withWs("fake", fake, AGENT, async () => {
+    for (const extra of [{ run: "" }, { model: "max" }]) {
+      const run = startFlowRun("acme", "desk", [step(extra)], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.status, "failed", JSON.stringify(extra));
+      assert.ok(done!.steps[0]!.events.some((e) => e.type === "error" && /^run: /.test(e.text)), JSON.stringify(done!.steps[0]!.events));
+    }
+    assert.equal(called, 0, "no sandbox, no model");
+  });
 });

@@ -153,6 +153,8 @@ function setStepOptionsLF(raw: string, index: number, set: PatternOptions): stri
       if (at !== -1) block.splice(at, 1);
       continue;
     }
+    // A command is one line as written: folding two lines into one would change what the shell runs (Codex r1).
+    if (key === "run" && /[\r\n]/.test(given.trim())) throw new Error("run: is one line — join the commands with && or put them in a script");
     let value = oneLine(given);
     if (key === "on-fail") value = `[[${value.replace(/^\[\[|\]\]$/g, "")}]]`;
     checkOption(key, value);

@@ -24,7 +24,7 @@ test("a fully quoted run: is not unquoted: the shell reads the quotes", () => {
 
 test("an empty run: is a problem, never a step that runs nothing", () => {
   const s = flow(`1. [[builder]] — Check.\n   run:`).steps[0]!;
-  assert.equal(s.run, undefined);
+  assert.equal(s.run, "", "still a command step, so it can never fall back to the model");
   assert.deepEqual(s.problems, ["run: — the command is empty"]);
 });
 
@@ -81,4 +81,5 @@ test("the command pattern writes run: on the step, and refuses it beside a model
   assert.match(out, /1\. \[\[builder\]\] — Build\.\n   run: npm ci && npm test\n2\./);
   assert.equal(applyPatternEdit(out, { op: "options", step: 0, set: { run: null } }), raw);
   assert.throws(() => applyPatternEdit(raw, { op: "options", step: 1, set: { run: "npm test" } }), /model: cannot go with run:/);
+  assert.throws(() => applyPatternEdit(raw, { op: "options", step: 0, set: { run: "npm ci\nnpm test" } }), /one line/);
 });

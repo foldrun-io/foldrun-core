@@ -107,6 +107,7 @@ import {
   isOneSegment,
   stoppedByText,
   addStepTraffic,
+  runStepProblems,
 } from "./store.ts";
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
@@ -3240,7 +3241,12 @@ async function runStepBody(
     // the person's files and network.
     const commandStep = step.run !== undefined;
     if (commandStep) {
-      const why = step.verify !== undefined && /^\s*judge:/i.test(step.verify)
+      // The parser's own rules, read again here: a flow started straight from parsed steps (the CLI's local run)
+      // never went through check. maxOutputTokens is left out: a record carries the flow's default on it.
+      const written = !step.run?.trim() ? "the command is empty" : runStepProblems({ ...(step as unknown as FlowStep), maxOutputTokens: undefined })[0]?.replace(/^run: — /, "");
+      const why = written
+        ? written
+        : step.verify !== undefined && /^\s*judge:/i.test(step.verify)
           ? "verify: judge: is a model call; a command step checks its work with contains:, matches:, file: or a shell command"
           : !isolatedRun()
             ? "a command step runs only in an isolated sandbox, and steps here run in this process with no sandbox — set FOLDRUN_RUN_ISOLATION=container (Docker) to run it on this machine"
@@ -3577,7 +3583,8 @@ async function runStepBody(
       } else {
         // Only what the step may call (plan mode, disallowedTools): never a lease or server for a tool it lacks (Codex).
         const tools = second.tools.filter((t) => allowed.includes(SECOND_TOOL_NAMES[t]));
-        if (tools.length) secondGrant = { tools, model: second.model, firstProvider: firstProvider as string };
+        // A command step is granted no paid second model either (FOL-667, Codex r1).
+        if (tools.length && !commandStep) secondGrant = { tools, model: second.model, firstProvider: firstProvider as string };
       }
     }
     if (second) {
@@ -3927,11 +3934,11 @@ async function runStepBody(
         // tools: [peers] — the roster the proxy serves, and the inboxes a
         // colleague's message may be addressed to. Only when granted: a
         // step without the tools has no reason to know its siblings.
-        ...(peers && stepIndex !== undefined && stepIndex >= 0 ? { agent: step.agent, peers: siblings } : {}),
+        ...(!commandStep && peers && stepIndex !== undefined && stepIndex >= 0 ? { agent: step.agent, peers: siblings } : {}),
         // sandbox: own sub-agents: the only names the delegate door takes.
-        ...(delegates.length ? { delegates: delegates.map((d) => d.name) } : {}),
+        ...(!commandStep && delegates.length ? { delegates: delegates.map((d) => d.name) } : {}),
         // tools: [text] — the only leases the proxy serves the /text door on.
-        ...(textTool ? { text: true } : {}),
+        ...(!commandStep && textTool ? { text: true } : {}),
         // tools: [debate, review] — the only leases the /second door answers: these tools, this model, the
         // step's own provider, and the step's ceiling and limits, held at the door (Codex).
         ...(secondGrant
@@ -4367,11 +4374,27 @@ async function runStepBody(
           ...(commandStep
             ? {
                 command: step.run,
+                // Names only: which env variables hold secrets, so a value the output cap cut is masked there.
+                commandSecretNames: Object.keys(liveSecrets),
+                // A command needs none of the model's tools: no MCP servers (their configs carry filled headers),
+                // APIs, consults, A2A remotes, peers, sub-agents or delegates go into its sandbox (Codex r1).
+                mcpNames: [],
+                mcpServers: {},
+                apis: [],
+                consults: [],
+                a2a: undefined,
+                peers: undefined,
+                text: undefined,
+                symbols: undefined,
+                second: undefined,
+                subagents: undefined,
+                delegates: undefined,
                 ...(priorData !== undefined ? { commandStdin: JSON.stringify(priorData) } : {}),
                 commandFiles: {
                   ...(context ? { previous: context } : {}),
-                  ...(step.item ? { item: step.item } : {}),
-                  ...(step.eventPayload ? { event: step.eventPayload } : {}),
+                  // Present even when empty or falsy text: an empty item or body is still what arrived (Codex r1).
+                  ...(step.item !== undefined && step.item !== null ? { item: step.item } : {}),
+                  ...(step.eventPayload !== undefined && step.eventPayload !== null ? { event: step.eventPayload } : {}),
                 },
               }
             : {}),
@@ -4815,6 +4838,12 @@ async function runStepBody(
       // kept with the class it ran at as soon as the last outcome is known
       // and saved before the cleanup below: a drain or release that throws,
       // or a worker that dies there, must not lose it (Codex, FOL-438).
+      // A command step passes only on its command's own exit 0, seen in this attempt: an executor that answered
+      // "completed" without running it (an older driver, one that ignored `command`) is a failure (Codex r1).
+      if (commandStep && !outcome.deferred && outcome.status === "completed" && !step.events.slice(attemptFrom).some((e) => e.exitCode === 0)) {
+        push("error", "run: the executor finished without running the command (no exit code came back) — not counted as passed");
+        outcome = { ...outcome, status: "failed" };
+      }
       if (outcome.status === "failed" && outcome.reason && /OOMKilled|Evicted|ephemeral-storage/i.test(outcome.reason)) {
         step.roomEndedAt = size;
         save();
@@ -5213,7 +5242,8 @@ async function runStepBody(
   }
   step.finishedAt = new Date().toISOString();
   save();
-  return { actedThenFailedCheck: canActOutward && actedThenFailedCheck(step.events.slice(eventsAtStart)) };
+  // A command step that started counts as having acted, whatever its agent's tools (FOL-667, Codex r1).
+  return { actedThenFailedCheck: (canActOutward || step.run !== undefined) && actedThenFailedCheck(step.events.slice(eventsAtStart)) };
 }
 
 /**
@@ -5228,8 +5258,8 @@ async function runStepBody(
  * headline — so the step was retried and the email went twice. The wording
  * is still honoured, for a driver image older than the tag.
  */
-export function actedThenFailedCheck(events: { type: string; text: string; check?: boolean }[]): boolean {
-  if (!events.some((e) => e.type === "tool")) return false;
+export function actedThenFailedCheck(events: { type: string; text: string; check?: boolean; commandStarted?: true }[]): boolean {
+  if (!events.some((e) => e.type === "tool" || e.commandStarted === true)) return false;
   return events.some((e) => e.type === "error" && (e.check === true || /^(verify `|output: json — |schema: the value does not fit)/.test(e.text)));
 }
 
@@ -6305,12 +6335,14 @@ function driveRunInner(
         // A command step whose command had started is not run again from the start by itself: the command may
         // have acted (a deploy, a push), and a second go could repeat it. Failed, with why; running it again is a
         // person's choice (rerun). Read over the step's whole record: a conservative "started" beats a second go.
-        if (!resumable && step.run !== undefined && step.events.some((e) => e.commandStarted)) {
+        // Whether or not its "started" line reached the record: the driver writes it and runs on, and a worker that
+        // died in between left a record that cannot tell (Codex r1).
+        if (!resumable && step.run !== undefined) {
           orphaned = true;
           step.status = "failed";
           step.sandbox = null;
           step.finishedAt ??= new Date().toISOString();
-          step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted after the command started (platform restart) — not run again by itself, since it may have acted" });
+          step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted mid-step (platform restart) — not run again by itself, since the command may have started and acted" });
           await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
           continue;
         }

@@ -63,7 +63,9 @@ export interface ContainerStepInput {
   /** run: (FOL-667) — run this command in place of the model; its stdin and input files beside it. */
   command?: string;
   commandStdin?: string;
-  commandFiles?: { previous?: string; item?: string; task?: string; event?: string };
+  commandFiles?: { previous?: string; item?: string; event?: string };
+  /** Env variable names that hold the step's secrets (names, never values). */
+  commandSecretNames?: string[];
   /** A person approved this step before it ran: its file tools may write
    *  configuration and code inside the sandbox too (FOL-96). */
   configWrites?: boolean;
@@ -1144,7 +1146,8 @@ try {
   mark("tools");
   const outcome = await executeStep({
     agentDir,
-    ...(typeof input.command === "string" ? { command: input.command, commandStdin: input.commandStdin, commandFiles: input.commandFiles } : {}),
+    // This driver runs inside the step's sandbox: the one place a command may run (commandInSandbox).
+    ...(typeof input.command === "string" ? { command: input.command, commandStdin: input.commandStdin, commandFiles: input.commandFiles, commandInSandbox: true, commandSecretNames: input.commandSecretNames } : {}),
     workspaceRoot: "/workspace",
     libraryRoot: "/library",
     configWrites: input.configWrites === true,
@@ -2578,6 +2581,17 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // Start attached and read the driver's JSONL. The step timeout gets a
     // backstop out here — a wedged container is killed, not waited on.
     let firstOutputAt: number | null = null;
+    // A stop that came while the sandbox was being staged: nothing has run yet, and nothing starts (Codex r1).
+    let stoppedEarly = false;
+    try {
+      stoppedEarly = args.stopRequested?.() === true;
+    } catch {
+      // an unreadable record is not a stop
+    }
+    if (stoppedEarly) {
+      args.emit("error", "stopped before the sandbox started — nothing ran");
+      return { status: "failed", result: null, costUsd: 0, usage: null, timing: { sandboxMs: Date.now() - t0, firstOutputMs: null, totalMs: Date.now() - t0 } } as ContainerStepOutcome;
+    }
     const outcome = await new Promise<ContainerStepOutcome>((resolve) => {
       const child = spawn(cli(), ["start", "-a", containerId], { stdio: ["ignore", "pipe", "pipe"] });
       let done: ContainerStepOutcome | null = null;

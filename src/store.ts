@@ -2061,8 +2061,10 @@ export function parseFlow(file: string, raw: string): FlowInfo {
       else if (key === "run") {
         // The raw text, not `value`: unquoting would change what a quoted path means to the shell.
         const command = rawValue.trim();
+        // Kept as "" when empty: the step is still a command step, which the runner refuses — never a model turn
+        // (Codex r1: an empty run: dropped the option and the step ran on the model).
         if (!command) (step.problems ??= []).push("run: — the command is empty");
-        else step.run = command;
+        step.run = command;
       }
       else if (key === "output") {
         if (/^json$/i.test(value)) step.output = "json";
