@@ -30,7 +30,7 @@ import { parseRuntime, prepareRuntime } from "./runtime.ts";
 import { hostSafeEnv } from "./host-env.ts";
 import { linkWorkspace, workspaceLinkEnv } from "./confine.ts";
 import { fetchUntrusted, ResponseTooLarge, MAX_BYTES } from "./untrusted-fetch.ts";
-import { redactionsFor, scrubWith } from "./capture.ts";
+import { encodedForms, redactionsFor, scrubWith } from "./capture.ts";
 import {
   attachGraphql, coerceVariable, failedAnswer, firstError,
   notGraphqlAnswer, graphqlExchange, GRAPHQL_HEADERS, introspectionQuery, schemaText,
@@ -708,7 +708,10 @@ function scrubber(env: Record<string, string>, names: readonly string[]): (text:
     try {
       return redactionsFor({ [name.replace(/#\d+$/, "")]: v });
     } catch {
-      return v.trim() ? [[v, name.replace(/#\d+$/, "")] as [string, string]] : [];
+      // Masked as a literal secret, raw and in the encoded forms a body or
+      // a form post carries it.
+      const n = name.replace(/#\d+$/, "");
+      return v.trim() ? [v, ...encodedForms(v)].map((x) => [x, n] as [string, string]) : [];
     }
   }).sort((x, y) => y[0].length - x[0].length); // longest first, as redactionsFor orders them
   return (text) => (red.length ? scrubWith(red, text) : text);
