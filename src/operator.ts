@@ -86,7 +86,8 @@ export interface OperatorMessage {
 /** The pod's side of the line. `null` when there is no proxy (the CLI, a
  *  compose install without one): then nobody can answer or write in. */
 export interface OperatorChannel {
-  ask(question: string, options?: string[]): Promise<{ id: string }>;
+  /** `signal`: the wait's deadline (FOL-654) — the post ends with it. */
+  ask(question: string, options?: string[], signal?: AbortSignal): Promise<{ id: string }>;
   /** Waits up to `maxMs` for this question's answer; null when none came. */
   /** `signal`: the ask was given up on; the long-poll ends with it. */
   poll(id: string, maxMs: number, signal?: AbortSignal): Promise<{ answer: string; by?: string | null } | null>;
@@ -235,7 +236,7 @@ export function httpChannel(egress: string | undefined | null, fetchImpl: typeof
     return body;
   };
   return {
-    async ask(question, options) {
+    async ask(question, options, signal) {
       const body = await json(
         await fetchImpl(`${ep.base}/ask/${ep.token}`, {
           method: "POST",
@@ -243,7 +244,7 @@ export function httpChannel(egress: string | undefined | null, fetchImpl: typeof
           // by it when the attempt ends (FOL-655).
           headers: { "content-type": "application/json", ...(process.env.FOLDRUN_STEP_ATTEMPT_ID ? { "x-foldrun-attempt": process.env.FOLDRUN_STEP_ATTEMPT_ID } : {}) },
           body: JSON.stringify({ question, options }),
-          signal: AbortSignal.timeout(15_000),
+          signal: signal ? AbortSignal.any([AbortSignal.timeout(15_000), signal]) : AbortSignal.timeout(15_000),
         }),
       );
       return { id: String(body.id) };
@@ -544,8 +545,15 @@ export function buildAskTool(opts: {
       }
       let id: string;
       try {
-        ({ id } = await opts.channel.ask(q, opts2.length ? opts2 : undefined));
+        ({ id } = await opts.channel.ask(q, opts2.length ? opts2 : undefined, pollSignal));
       } catch (err) {
+        // The allowance ran out (or the ask was cancelled) while posting: the
+        // ordinary no-answer; a question that did land is closed with the
+        // attempt (FOL-654, Codex).
+        if (expiry.signal.aborted || cancelled?.aborted) {
+          opts.emit("info", "no answer — the paid waiting ran out while the question was being posted");
+          return text(NO_ANSWER);
+        }
         return { ...text(`Could not ask: ${err instanceof Error ? err.message : String(err)}. ${NO_ANSWER}`), isError: true };
       }
       opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(opts2.length ? { options: opts2 } : {}) } });

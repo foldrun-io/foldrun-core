@@ -617,3 +617,22 @@ test("paid waiting: used up at the third question, a fourth call is the ordinary
   assert.equal(textOf(fourth as never), NO_ANSWER);
   assert.equal((fourth as { isError?: boolean }).isError, undefined);
 });
+
+test("paid waiting: a slow post ends at the allowance's end, as the ordinary no-answer (FOL-654, Codex)", async () => {
+  let seen: AbortSignal | undefined;
+  const channel: OperatorChannel = {
+    ask(_q, _o, signal) {
+      seen = signal;
+      return new Promise((_res, rej) => signal?.addEventListener("abort", () => rej(new Error("aborted")), { once: true }));
+    },
+    async poll() { return null; },
+    async inbox() { return []; },
+  };
+  const t0 = Date.now();
+  const built = buildAskTool({ channel, timeoutSec: 3600, emit: recorder().emit as never, waitLeftSec: 0.05 });
+  const out = await built.call({ question: "Ship it?" });
+  assert.ok(seen, "the post is handed the deadline");
+  assert.equal(textOf(out as never), NO_ANSWER);
+  assert.equal((out as { isError?: boolean }).isError, undefined);
+  assert.ok(Date.now() - t0 < 2_000, "ended at the allowance's 50 ms, not the post's 15 s");
+});
