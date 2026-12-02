@@ -2901,8 +2901,8 @@ async function runStepBody(
     // materialises inside, because a host path is meaningless in there.
 
     // Populate before the first push: everything after this point may quote a
-    // credential. Short values are skipped — a two-character secret would
-    // redact half the English language, and anything that short is not one.
+    // credential. Every declared value is masked, whatever its length; one
+    // under 8 characters only where it stands alone as a token (FOL-709).
     // remotes: — the credentials only they use, made live apart and never
     // merged into liveSecrets, which the scripts' and the sandbox's
     // environments are built from.

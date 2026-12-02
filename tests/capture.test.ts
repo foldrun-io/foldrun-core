@@ -138,7 +138,7 @@ test("the scrub's values: an @file secret by its content and line by line, every
   assert.ok(values.includes(pem) && values.includes(pemBody[0]!), "the content, and each long line");
   assert.ok(!values.some((v) => v.startsWith("@file")) || values.includes(pem));
   assert.ok(values.includes('ab\\"cd\\\\ef-123456'), "the JSON-escaped form");
-  assert.ok(!values.includes("abc"));
+  assert.ok(values.includes("abc"), "a short declared value is kept (FOL-709), masked only as a token");
   const redact = (t: string) => pairs.reduce((out, [v, n]) => out.split(v).join(`[redacted:${n}]`), t);
   // The Read tool numbers every line, so the block is never there whole.
   const numbered = pem.split("\n").map((l, i) => `${String(i + 1).padStart(6)}\t${l}`).join("\n");
@@ -191,8 +191,8 @@ test("a secret with a space or a slash is masked in form-encoded and lower-case 
     const out = maskCall(`body=${form}&x=1`, redact).text;
     assert.equal(out, "body=[redacted:TOKEN]&x=1", `masked: ${form}`);
   }
-  // the floor holds: a short value gains no encoded forms
-  assert.ok(!redactionsFor({ T: "a b/c" }).length);
+  // a short value is listed itself (FOL-709) but gains no encoded form: under 12 characters, those are no one's own
+  assert.deepEqual(redactionsFor({ T: "a b/c" }), [["a b/c", "T"]]);
 });
 
 test("masked first, cut second: a secret on the cap's edge is masked whole; a private key found anywhere is masked", async () => {
