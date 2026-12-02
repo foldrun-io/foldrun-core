@@ -137,3 +137,31 @@ test("bearer fetch: signed out (bearer throws) sends nothing", async () => {
   await assert.rejects(f("https://mcp.example.com/mcp", { method: "POST", body: "{}" }), /signed out/);
   assert.equal(m.calls.length, 0);
 });
+
+test("a token answer without token_type is refused; a lifetime of 0 is spent, not endless", async () => {
+  const run = (doc: unknown) => refreshMcpToken(signIn, "c1", "R", tokenServer(() => tok(doc)).fetcher);
+  await assert.rejects(run({ access_token: "A" }), (e: McpTokenError) => e.kind === "refused");
+  const z = await run({ access_token: "A", token_type: "bearer", expires_in: 0 });
+  assert.ok(z.expires_at! <= Date.now());
+  await assert.rejects(refreshMcpToken({ ...signIn, client: { ...signIn.client, token_url: "http://127.0.0.1/token" } }, "c1", "R", async () => tok({})), /not https/);
+  assert.throws(() => mcpAuthorizeUrl({ ...signIn, client: { ...signIn.client, authorize_url: "http://127.0.0.1/a" } }, { clientId: "c", redirectUri: "r", state: "s", codeChallenge: "c" }), /https/);
+});
+
+test("bearer fetch: a POST given as a Request is not replayed, keeps its headers; the query is part of the approved address", async () => {
+  const m = mcpServer(() => 401);
+  const f = bearerFetch(new URL("https://mcp.example.com/mcp?tenant=a"), async () => "T", m.base);
+  const call = new Request("https://mcp.example.com/mcp?tenant=a", { method: "POST", headers: { "x-keep": "1" }, body: JSON.stringify({ method: "tools/call" }) });
+  await assert.rejects(f(call), McpSignedOutCall);
+  assert.equal(m.calls.length, 1);
+  assert.equal(m.calls[0]!.auth, "Bearer T");
+  const m2 = mcpServer(() => 200);
+  const f2 = bearerFetch(new URL("https://mcp.example.com/mcp?tenant=a"), async () => "T", m2.base);
+  await f2("https://mcp.example.com/mcp?tenant=b", { method: "POST", body: "{}" });
+  assert.equal(m2.calls[0]!.auth, null, "another tenant's query gets no token");
+});
+
+test("bearer fetch: a tools/call whose renewal fails still says its outcome is not known", async () => {
+  const m = mcpServer(() => 401);
+  const f = bearerFetch(new URL("https://mcp.example.com/mcp"), async (o) => { if (o.rejected) throw new Error("signed out of x"); return "T"; }, m.base);
+  await assert.rejects(f("https://mcp.example.com/mcp", { method: "POST", body: JSON.stringify({ method: "tools/call" }) }), (e: Error) => e instanceof McpSignedOutCall && /may not have run/.test(e.message) && /signed out of x/.test(e.message));
+});

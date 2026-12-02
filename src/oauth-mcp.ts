@@ -376,7 +376,8 @@ export async function registerMcpClient(
 /** The authorize URL: PKCE S256, `state`, and the resource (RFC 8707) the token is for. */
 export function mcpAuthorizeUrl(signIn: McpSignIn, o: { clientId: string; redirectUri: string; state: string; codeChallenge: string }): string {
   if (signIn.client.par_required) throw new Error(`the authorization server ${clip(signIn.client.issuer)} requires pushed authorization requests (PAR), which this sign-in does not send yet`);
-  if (!signIn.client.authorize_url || !isSecureUrl(signIn.client.authorize_url)) throw new Error(`the authorization server ${clip(signIn.client.issuer)} names no https authorization endpoint`);
+  // https only here: the loopback exemption of isSecureUrl is for the callback, not the server (Codex).
+  if (!signIn.client.authorize_url || new URL(signIn.client.authorize_url).protocol !== "https:") throw new Error(`the authorization server ${clip(signIn.client.issuer)} names no https authorization endpoint`);
   const u = new URL(signIn.client.authorize_url);
   const p = u.searchParams;
   p.set("response_type", "code");
@@ -448,9 +449,31 @@ export interface McpTokens {
   scope?: string;
 }
 
+/** At most `max` bytes of a body, read as it arrives — never the whole of a large one first. */
+async function readCapped(res: Response, max: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      size += value.length;
+      if (size >= max) break;
+    }
+  } catch {
+    /* what arrived is read */
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(parts).subarray(0, max).toString("utf8");
+}
+
 async function mcpTokenRequest(signIn: Pick<McpSignIn, "client" | "resource">, clientId: string, params: Record<string, string>, fetcher: Fetcher): Promise<McpTokens> {
   const url = signIn.client.token_url;
-  if (!isSecureUrl(url)) throw new McpTokenError(`the token endpoint ${clip(url)} is not https`, "refused");
+  if (new URL(url).protocol !== "https:") throw new McpTokenError(`the token endpoint ${clip(url)} is not https`, "refused");
   const { headers, body } = oauthTokenRequest({ client_id: clientId, token_auth: "none" }, { ...params, resource: signIn.resource });
   let res: Response;
   try {
@@ -458,18 +481,20 @@ async function mcpTokenRequest(signIn: Pick<McpSignIn, "client" | "resource">, c
   } catch (err) {
     throw new McpTokenError(`the token endpoint did not answer: ${clip(err instanceof Error ? err.message : String(err))}`, "transient");
   }
-  const text = (await res.text().catch(() => "")).slice(0, 64_000);
+  const text = await readCapped(res, 64_000);
   const t = readTokenResponse(text, res.headers.get("content-type") ?? "");
   if (!res.ok || t.error || !t.access_token) {
     const why = t.error ? `${t.error}${t.error_description ? ` — ${clip(t.error_description)}` : ""}` : `${res.status}, no access_token`;
     const kind = t.error === "invalid_grant" ? "grant" : res.status >= 500 || res.status === 429 ? "transient" : "refused";
     throw new McpTokenError(`the token endpoint refused (${clip(why, 300)})`, kind);
   }
-  if (t.token_type && t.token_type.toLowerCase() !== "bearer") throw new McpTokenError(`the token endpoint gave a ${clip(t.token_type, 40)} token; MCP servers take Bearer tokens`, "refused");
+  // token_type is required (RFC 6749 §5.1) and MCP servers take Bearer tokens only.
+  if (!t.token_type || t.token_type.toLowerCase() !== "bearer") throw new McpTokenError(`the token endpoint gave ${t.token_type ? `a ${clip(t.token_type, 40)}` : "no token_type, not a Bearer"} token; MCP servers take Bearer tokens`, "refused");
   return {
     access_token: t.access_token,
     ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
-    ...(typeof t.expires_in === "number" && t.expires_in > 0 ? { expires_at: Date.now() + t.expires_in * 1000 } : {}),
+    // A lifetime of 0 is a token already spent, not one without an end.
+    ...(typeof t.expires_in === "number" && t.expires_in >= 0 ? { expires_at: Date.now() + t.expires_in * 1000 } : {}),
     ...(t.scope ? { scope: t.scope } : {}),
   };
 }
