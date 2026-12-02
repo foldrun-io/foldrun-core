@@ -32,6 +32,7 @@
 // every success gets muted, which un-pings the failures too.
 
 import { standardHeaders } from "./standard-webhooks.ts";
+import { WEBHOOK_EVENT_NAMES } from "./webhook-events.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { readAgentsMd } from "./runner.ts";
@@ -340,7 +341,32 @@ export async function attemptWebhook(
   }
   // A URL that carries a secret is a credential: a redirect is followed only
   // within the origin it was sent to, as the tool tester does.
-  const carriesSecret = Object.keys(filled).length > 0;
+  // A signing secret that cannot be read is this attempt's failure, recorded
+  // and backed off like any other, never a throw that leaves it unrecorded.
+  let signed: Record<string, string>;
+  try {
+    signed = signatureHeaders(tenant, workspace, config, d.body, d.id);
+  } catch (err) {
+    return { ...base, ok: false, statusCode: null, durationMs: Date.now() - started, response: null, error: `could not sign the delivery: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
+  }
+  return postWebhook(url, d, signed, filled, { sameOrigin: Object.keys(filled).length > 0, base, started });
+}
+
+/**
+ * The POST itself, for a notify: webhook and an account subscription alike:
+ * the delivery headers, the body, the 8-second timeout, through
+ * fetchUntrusted (private and cluster addresses refused, redirects checked
+ * hop by hop). Never throws; an error quoting the URL is scrubbed of every
+ * value in `filled`.
+ */
+async function postWebhook(
+  url: string,
+  d: { id: string; event: string; body: string; attempt: number },
+  signed: Record<string, string>,
+  filled: Record<string, string>,
+  opts: { sameOrigin: boolean; noRedirects?: boolean; base: { n: number; at: string; manual?: boolean }; started: number; extra?: Record<string, string> },
+): Promise<WebhookAttempt & { ok: boolean }> {
+  const { base, started } = opts;
   try {
     const res = await fetchUntrusted(url, {
       method: "POST",
@@ -351,11 +377,12 @@ export async function attemptWebhook(
         "x-foldrun-delivery": d.id,
         "x-foldrun-event": d.event,
         "x-foldrun-attempt": String(d.attempt),
-        ...signatureHeaders(tenant, workspace, config, d.body, d.id),
+        ...(opts.extra ?? {}),
+        ...signed,
       },
       body: d.body,
       signal: AbortSignal.timeout(Number(process.env.FOLDRUN_WEBHOOK_TIMEOUT_MS) || 8000),
-    }, { sameOrigin: carriesSecret });
+    }, { sameOrigin: opts.sameOrigin, ...(opts.noRedirects ? { noRedirects: true } : {}) });
     const text = (await res.text().catch(() => "")).slice(0, 500);
     return {
       ...base,
@@ -368,6 +395,57 @@ export async function attemptWebhook(
   } catch (err) {
     const why = err instanceof Error ? (err.name === "TimeoutError" ? "timed out" : err.message) : String(err);
     return { ...base, ok: false, statusCode: null, durationMs: Date.now() - started, response: null, error: scrubTarget(why, filled).slice(0, 500) };
+  }
+}
+
+/** An account's webhook subscription (POST /v1/webhooks), as one attempt
+ *  needs it: where, and the secret it is signed with (`whsec_…`). */
+export interface SubscriptionTarget {
+  id: string;
+  url: string;
+  secret: string;
+}
+
+/**
+ * One attempt at one delivery to an account subscription: the same POST,
+ * headers, timeout and address guards as a notify: webhook, always signed
+ * to the Standard Webhooks spec with the subscription's own secret, and
+ * `X-Foldrun-Subscription` naming it. No redirect is followed: a 3xx is a
+ * failed attempt, so the body never goes anywhere but the https URL the API
+ * checked — not to another origin unsigned, not down to plain http (Codex
+ * review). Never throws.
+ */
+export async function attemptSubscriptionWebhook(
+  sub: SubscriptionTarget,
+  d: { id: string; event: string; body: string; attempt: number; manual?: boolean },
+): Promise<WebhookAttempt & { ok: boolean }> {
+  const started = Date.now();
+  const base = { n: d.attempt, at: new Date(started).toISOString(), ...(d.manual ? { manual: true } : {}) };
+  return postWebhook(sub.url, d, standardHeaders(sub.secret, d.id, d.body), {}, {
+    sameOrigin: false,
+    noRedirects: true,
+    base,
+    started,
+    extra: { "x-foldrun-subscription": sub.id },
+  });
+}
+
+/** Hand an event to the account's webhook subscriptions, where the platform
+ *  has them; how many now hold it (delivered, or retrying in their log), -1
+ *  when one that should have it could not be recorded.
+ *  Never throws: a broken subscription must not fail the run or the notify:
+ *  send beside it. */
+async function publish(tenant: string, workspace: string, event: string, body: Record<string, unknown>, asking = false): Promise<number> {
+  // Only the events the list names: a run status that is not one (a run
+  // stopped by a person) is no subscriber's news, `*` included.
+  if (!platform.publishEvent || !WEBHOOK_EVENT_NAMES.includes(event) || event === "test") return 0;
+  try {
+    // A question says so in its body too (`asking: true`): a retry checks it
+    // against the subscription's events as they are then (Codex review).
+    return Number(await platform.publishEvent(tenant, workspace, { event, body: JSON.stringify(asking ? { ...body, asking: true } : body), ...(asking ? { asking: true } : {}) })) || 0;
+  } catch (err) {
+    opsError("notify.publish_failed", err, { tenant, workspace, kind: event });
+    return -1;
   }
 }
 
@@ -458,8 +536,10 @@ export async function sendPlainNotification(
   msg: { event: string; headline: string; detail: string; flow?: string; runId?: string },
   /** FOL-159, its own trailing argument so the signature only widened:
    *  `asking` — a question an agent asked, which also matches `events: [asking]`;
-   *  `extra` — fields the webhook body gains (bodies only ever gain fields). */
-  opts: { asking?: boolean; extra?: Record<string, unknown> } = {},
+   *  `extra` — fields the webhook body gains (bodies only ever gain fields);
+   *  `accountWide` — about the whole account, sent through `workspace`'s
+   *  notify: only for want of an account one (FOL-683). */
+  opts: { asking?: boolean; extra?: Record<string, unknown>; accountWide?: boolean } = {},
 ): Promise<boolean> {
   return (await sendPlainNotificationOutcome(tenant, workspace, msg, opts)).ok;
 }
@@ -477,18 +557,9 @@ export async function sendPlainNotificationOutcome(
   /** FOL-159, its own trailing argument so the signature only widened:
    *  `asking` — a question an agent asked, which also matches `events: [asking]`;
    *  `extra` — fields the webhook body gains (bodies only ever gain fields). */
-  opts: { asking?: boolean; extra?: Record<string, unknown> } = {},
-): Promise<{ ok: boolean; retrying: boolean }> {
+  opts: { asking?: boolean; extra?: Record<string, unknown>; accountWide?: boolean } = {},
+): Promise<{ ok: boolean; retrying: boolean; missed?: boolean }> {
   const no = { ok: false, retrying: false };
-  const config = notifyConfig(tenant, workspace);
-  if (!config) return no;
-  // These follow `failed`. Each one IS a failure — a flow that stopped
-  // running, a run that has stalled, a budget about to refuse work — that
-  // happens to produce no failed run for the normal path to report. A
-  // destination hearing about failures hears about these; naming one
-  // explicitly also turns it on; leaving `failed` out silences them.
-  if (!config.events.includes(msg.event) && !(opts.asking && config.events.includes("asking")) && !config.events.includes("failed")) return no;
-
   const body = {
     ...(opts.extra ?? {}),
     text: `${msg.headline} — ${msg.detail} · ${workspace}`,
@@ -498,10 +569,39 @@ export async function sendPlainNotificationOutcome(
     ...(msg.flow ? { flow: msg.flow } : {}),
     ...(msg.runId ? { runId: msg.runId } : {}),
   };
+  // The account's subscriptions hear it whether or not this workspace has a
+  // notify: (FOL-683); each takes only the events it listed. Held by one is
+  // told, for a caller that repeats what nobody heard: with no notify: of
+  // its own to send to, sending again would only give the subscriptions a
+  // second copy under a new delivery id (Codex review).
+  // An account-wide notice (a provider down, the account's budget) is
+  // published under no project: only a subscription to every project hears
+  // it, never one scoped to whichever project happens to be first.
+  // Its body names no project either (`workspace: null`), where notify:'s
+  // keeps the one it was sent through, as it always has.
+  const held = opts.accountWide
+    ? await publish(tenant, "", msg.event, { ...body, text: `${msg.headline} — ${msg.detail}`, workspace: null }, opts.asking === true)
+    : await publish(tenant, workspace, msg.event, body, opts.asking === true);
+  // `missed`: a subscription that should have it could not be recorded, so
+  // a caller dropping the event by the workspace's own choice keeps it.
+  const told = { ok: held > 0, retrying: false, ...(held < 0 ? { missed: true } : {}) };
+  // Every answer says so, the notify: one too: a caller that clears what was
+  // told must not clear what a subscription never got (Codex review).
+  const mark = (o: { ok: boolean; retrying: boolean }) => (held < 0 ? { ...o, missed: true } : o);
+  // No project to send through (an account with none yet): the
+  // subscriptions alone, for an account-wide notice.
+  const config = workspace ? notifyConfig(tenant, workspace) : null;
+  if (!config) return told;
+  // These follow `failed`. Each one IS a failure — a flow that stopped
+  // running, a run that has stalled, a budget about to refuse work — that
+  // happens to produce no failed run for the normal path to report. A
+  // destination hearing about failures hears about these; naming one
+  // explicitly also turns it on; leaving `failed` out silences them.
+  if (!config.events.includes(msg.event) && !(opts.asking && config.events.includes("asking")) && !config.events.includes("failed")) return told;
   try {
     if (config.email) {
       const mail = notifyMail(tenant, workspace);
-      if (!mail) return no;
+      if (!mail) return mark(no);
       const r = await sendMail({
         tenant,
         mail,
@@ -511,14 +611,14 @@ export async function sendPlainNotificationOutcome(
         subject: `${msg.headline}`.slice(0, 160),
         text: `${msg.headline}\n\n${msg.detail}\n\nworkspace: ${workspace}\n${msg.flow ? `flow: ${msg.flow}\n` : ""}${msg.runId ? `run: ${msg.runId}\n` : ""}`,
       });
-      return { ok: r.ok, retrying: false };
+      return mark({ ok: r.ok, retrying: false });
     }
-    if (!webhookTarget(tenant, workspace, config).url) return no;
+    if (!webhookTarget(tenant, workspace, config).url) return mark(no);
     const r = await platform.deliverWebhook(tenant, workspace, { event: msg.event, body: JSON.stringify(body), retry: true });
-    return { ok: r.ok, retrying: r.retrying === true };
+    return mark({ ok: r.ok, retrying: r.retrying === true });
   } catch (err) {
     opsError("notify.event_failed", err, { tenant, workspace, kind: msg.event });
-    return no;
+    return mark(no);
   }
 }
 
@@ -603,8 +703,6 @@ export async function sendRunNotification(
   workspace: string,
   run: RunRecord,
 ): Promise<boolean> {
-  const config = notifyConfig(tenant, workspace);
-  if (!config) return false;
   // A completed run whose work refused itself — the verdict is BLOCKED — is
   // its own event, `blocked`. It follows `failed` the way the plain alerts
   // do: whoever hears about failures hears about it, because "nothing was
@@ -612,20 +710,17 @@ export async function sendRunNotification(
   // agent stopped itself. Naming `blocked` turns it on alone; a list
   // without either stays silent.
   const blocked = run.status === "completed" && runVerdict(run) === "BLOCKED";
-  if (blocked) {
-    if (!config.events.includes("blocked") && !config.events.includes("failed")) return false;
-  } else if (!config.events.includes(run.status)) return false;
   // A test is not news. An eval case or an adhoc single-agent run is started
   // by a person who is watching it, and a desk that emails "completed" for
   // every one of them buries the weekly verdict under two hundred of these —
   // on 2026-09-06 the reader's inbox rule had sent the lot to the bin, the
   // real reports with them. Failures and gates still send: a person asked.
-  if (run.status === "completed" && isQuietFlow(run.flow)) return false;
   // A test run sent nothing outward and this must not be the exception: it
   // reports only a failure, which is the one thing the person testing it
   // needs told about without watching. Its gate mail would ask a real
   // decision about a pretend send.
-  if (run.test && run.status !== "failed") return false;
+  const quiet = (run.status === "completed" && isQuietFlow(run.flow)) || (Boolean(run.test) && run.status !== "failed");
+  const event = blocked ? "blocked" : run.status;
 
   const failed = run.steps.filter((s) => s.status === "failed").map((s) => s.agent);
   const waitingSteps = run.steps.filter((s) => s.status === "awaiting-approval");
@@ -650,9 +745,6 @@ export async function sendRunNotification(
   // reporting only its own existence is a desk nobody reads by week three.
   const summary = run.summary?.trim() || null;
 
-  // An emailed link is minted for its reader: a named approver's mail
-  // carries links that decide as them. A webhook has no reader.
-  const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null) : null;
   // At a gate the reader is being asked something; the question goes in the
   // mail, and so does what the run has concluded so far — the last finished
   // step's first line, which is the proposal's own summary ("… ·
@@ -664,7 +756,7 @@ export async function sendRunNotification(
       ? [...run.steps].reverse().find((s) => s.status === "completed" && s.result?.trim())?.result?.trim().split("\n")[0] ?? null
       : null;
 
-  const body = {
+  const baseBody = {
     // `text` is what Slack-shaped receivers render; the rest is for anything
     // that wants the data instead of the sentence.
     text: summary
@@ -679,8 +771,29 @@ export async function sendRunNotification(
     costUsd: runCost(run),
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
-    ...(links ?? {}),
   };
+
+  // The account's subscriptions (FOL-683) get the body without approve and
+  // reject links: a link decides without a login, and a subscription is an
+  // account-wide destination nobody chose for this workspace's gates. They
+  // approve through the API, with the runId.
+  // A run event has no caller to send it again: one a subscription should
+  // have had and could not record is said in the ops log, by run.
+  if (!quiet && (await publish(tenant, workspace, event, baseBody)) < 0) {
+    opsLog("error", "notify.subscription_missed", { tenant, workspace, runId: run.id, kind: event });
+  }
+
+  const config = notifyConfig(tenant, workspace);
+  if (!config) return false;
+  if (blocked) {
+    if (!config.events.includes("blocked") && !config.events.includes("failed")) return false;
+  } else if (!config.events.includes(run.status)) return false;
+  if (quiet) return false;
+
+  // An emailed link is minted for its reader: a named approver's mail
+  // carries links that decide as them. A webhook has no reader.
+  const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null) : null;
+  const body = { ...baseBody, ...(links ?? {}) };
 
   try {
     if (config.email) {
@@ -738,7 +851,6 @@ export async function sendRunNotification(
       opsLog("error", "notify.no_webhook_url", { tenant, workspace, reason: target.refused ? "refused" : "secret_not_set" });
       return false;
     }
-    const event = blocked ? "blocked" : run.status;
     const r = await platform.deliverWebhook(tenant, workspace, { event, body: JSON.stringify(body), retry: true });
     if (!r.ok) {
       opsLog("error", "notify.webhook_failed", { tenant, workspace, status: r.statusCode, retrying: r.retrying === true });
