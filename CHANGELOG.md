@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [38.1.0] — 2026-12-02
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `parseToolDef` from `@foldrun/core`
+- `ApiSpec` from `@foldrun/core`
+
+### New in the public API
+
+- `graphqlToolStarter` from `@foldrun/core/kinds`
+
+- test(capture): a verify: shell's output and reason mask a short secret (FOL-709) ([914b643](https://github.com/foldrun-io/foldrun-core/commit/914b643))
+- feat(tools): GraphQL as a tool — transport: graphql (FOL-679) (#288) ([edf4028](https://github.com/foldrun-io/foldrun-core/commit/edf4028))
+
 ## [38.0.0] — 2026-12-02
 
 ### Breaking changes
