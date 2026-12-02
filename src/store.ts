@@ -3990,6 +3990,16 @@ export interface StepRecord {
    *  names the sandbox goes already counted, so a driver that recovers a
    *  go after a restart does not count it again. */
   traffic?: { rxBytes: number; txBytes: number; goes?: string[] } | null;
+  /** The same step's traffic as the egress proxy counted it: wire bytes
+   *  through the proxy, every lease and go together, billable and exempt
+   *  apart, as last read (`at`). A shadow meter beside `traffic` (traffic
+   *  plan, slice 2): nothing is priced from it yet. Set from the proxy's
+   *  receipt, never added to, so a second read cannot double it. */
+  proxyTraffic?: { rxBytes: number; txBytes: number; exemptRxBytes: number; exemptTxBytes: number; at: string } | null;
+  /** The step's own name for its traffic receipt at the proxy: random, set
+   *  once, kept across its leases, goes and loop cycles (an index moves when
+   *  a fan-out splices steps in). Not secret. A re-run's step gets its own. */
+  meterId?: string;
 }
 
 /** What a step moved each way: every sandbox's (traffic), or for a record
