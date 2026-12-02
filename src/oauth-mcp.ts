@@ -53,6 +53,21 @@ export function exactHost(hostname: string): boolean {
   return SITE.test(h) && !h.startsWith("*.");
 }
 
+/** Why a string cannot be the resource an app's tokens are for, or null —
+ *  one rule wherever a resource is saved or inferred: https (or loopback),
+ *  no fragment, no user info, on one exact host. */
+export function mcpResourceProblem(resource: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(resource);
+  } catch {
+    return "resource must be a URL";
+  }
+  if (!isSecureUrl(resource) || resource.includes("#") || u.username || u.password) return "resource must be an https URL with no fragment or user info";
+  if (!exactHost(u.hostname)) return "resource must be on one domain name (not an IPv6 address or a wildcard)";
+  return null;
+}
+
 /** Why a URL cannot be an MCP server to sign in to, or null. */
 export function mcpServerUrlProblem(url: string): string | null {
   let u: URL;
@@ -143,7 +158,7 @@ const DISCOVERY_MS = 30_000;
 const STEP_MS = 10_000;
 /** How many authorization servers are tried, of those a document lists. */
 const MAX_ISSUERS = 3;
-const clip = (text: string) => (text.length > 200 ? `${text.slice(0, 200)}…` : text);
+const clip = (text: string, max = 200) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 function signal(deadline: AbortSignal): AbortSignal {
   return AbortSignal.any([deadline, AbortSignal.timeout(STEP_MS)]);
@@ -172,7 +187,9 @@ export async function fetchProtectedResource(
   let scope: string | undefined;
   let open = false;
   const server = new URL(serverUrl);
-  const asked = canonicalResource(serverUrl);
+  // The identifier asked about, as given (scheme and host as URL writes
+  // them): a trailing "/" on a path is part of it (RFC 9728 §3.3).
+  const asked = server.pathname === "/" && !server.search ? server.origin : `${server.origin}${server.pathname}${server.search}`;
   const candidates: { url: string; expect: string }[] = [];
   try {
     const res = await fetcher(serverUrl, {
@@ -197,9 +214,9 @@ export async function fetchProtectedResource(
   }
   // RFC 9728 §3.1: the well-known part goes between the host and the path,
   // and the path and query stay — the document is for the whole identifier.
-  const path = server.pathname.replace(/\/+$/, "");
+  const path = server.pathname === "/" ? "" : server.pathname;
   if (path || server.search) candidates.push({ url: `${server.origin}/.well-known/oauth-protected-resource${path}${server.search}`, expect: asked });
-  candidates.push({ url: `${server.origin}/.well-known/oauth-protected-resource`, expect: canonicalResource(server.origin) });
+  candidates.push({ url: `${server.origin}/.well-known/oauth-protected-resource`, expect: server.origin });
   let missing = 0;
   const seen = new Set<string>();
   for (const { url, expect } of candidates) {
@@ -229,9 +246,11 @@ export async function fetchProtectedResource(
     // token is asked for, so it must be exactly the one this place is for
     // (an origin may be written with or without its "/").
     const named = metadata.resource;
-    const fits = named === expect || (expect === asked && named === serverUrl) || (expect === canonicalResource(server.origin) && named === `${expect}/`);
+    // Exactly the one identifier this place is for; only an origin may be
+    // written with or without its "/".
+    const fits = named === expect || (expect === server.origin && named === `${expect}/`);
     if (!fits) {
-      throw new Error(`the metadata at ${url} is for ${clip(metadata.resource)}, not ${expect} — refused (RFC 9728 §3.3)`);
+      throw new Error(`the metadata at ${clip(url)} is for ${clip(metadata.resource)}, not ${clip(expect)} — refused (RFC 9728 §3.3)`);
     }
     if (!Array.isArray(metadata.authorization_servers) || !metadata.authorization_servers.some((s) => typeof s === "string")) {
       throw new Error(`the metadata at ${url} names no authorization server — this server does not sign in with OAuth`);
@@ -241,8 +260,8 @@ export async function fetchProtectedResource(
   const where = clip(tried.join(", ")).slice(0, 1000);
   // "Needs none" only when every place said it has no document; a timeout or
   // a server error says nothing about whether the tools need a sign-in.
-  if (open && missing === seen.size) throw new Error(`${serverUrl} answered without a sign-in and publishes no OAuth metadata — it needs no OAuth connection (use it as it is, or with the token its docs name in headers:)`);
-  throw new Error(`no OAuth sign-in found for ${serverUrl} — it may take a fixed token in a header instead; tried ${where}`);
+  if (open && missing === seen.size) throw new Error(`${clip(serverUrl)} answered without a sign-in and publishes no OAuth metadata — it needs no OAuth connection (use it as it is, or with the token its docs name in headers:)`);
+  throw new Error(`no OAuth sign-in found for ${clip(serverUrl)} — it may take a fixed token in a header instead; tried ${where}`);
 }
 
 /** How foldrun will identify itself to the authorization server. */
@@ -271,35 +290,41 @@ export async function discoverMcpSignIn(serverUrl: string, fetcher: Fetcher): Pr
   const pr = await fetchProtectedResource(serverUrl, fetcher, deadline);
   const servers = [...new Set(pr.metadata.authorization_servers!.filter((s): s is string => typeof s === "string"))].slice(0, MAX_ISSUERS);
   let found: { url: string; metadata: OAuthServerMetadata } | null = null;
+  let client: DiscoveredClientConfig | null = null;
   const errors: string[] = [];
   // Every request below shares the one deadline.
   const bounded: Fetcher = (url, init) => fetcher(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : signal(deadline) });
-  // MCP: the client picks one; the first that answers with metadata.
+  // MCP: the client picks one — the first that answers AND that foldrun may
+  // use, so a legacy server listed first does not hide a usable second.
   for (const issuer of servers) {
     if (deadline.aborted) break;
     try {
-      found = await fetchOAuthMetadata(issuer, bounded);
+      const got = await fetchOAuthMetadata(issuer, bounded);
+      const md = got.metadata;
+      // MCP authorization: PKCE is required, and a server that does not list
+      // S256 is refused (clientConfigFromMetadata throws for one listing others).
+      if (!Array.isArray(md.code_challenge_methods_supported) || !md.code_challenge_methods_supported.includes("S256")) {
+        throw new Error(`the authorization server ${clip(md.issuer)} does not list PKCE S256 — MCP clients must refuse it`);
+      }
+      const c = clientConfigFromMetadata(got, { hasSecret: false, needsAuthorize: true });
+      // Mix-up defence (RFC 9700 §4.4.2): the MCP server chose this issuer
+      // and every connection shares one callback, so the answer must say who
+      // issued it. A server that sends `iss` (RFC 9207) has it checked by the
+      // callback, which refuses one missing or wrong; one that does not is
+      // refused here — its code could come from any server the browser was
+      // sent on to.
+      if (c.iss_parameter !== true) {
+        throw new Error(`the authorization server ${clip(md.issuer)} does not send iss on its answers (RFC 9207, authorization_response_iss_parameter_supported) — foldrun cannot tell its answer from another server's, so it is refused`);
+      }
+      found = got;
+      client = c;
       break;
     } catch (err) {
-      errors.push(clip(err instanceof Error ? err.message : String(err)));
+      errors.push(clip(err instanceof Error ? err.message : String(err), 400));
     }
   }
-  if (!found) throw new Error(`no authorization server of ${serverUrl} answered: ${errors.join("; ")}`);
+  if (!found || !client) throw new Error(clip(`no authorization server of ${serverUrl} can be used: ${errors.join("; ")}`, 1200));
   const md = found.metadata as OAuthServerMetadata & { registration_endpoint?: unknown; client_id_metadata_document_supported?: unknown };
-  // MCP authorization: PKCE is required, and a server that does not list
-  // S256 is refused (clientConfigFromMetadata throws for one listing others).
-  if (!Array.isArray(md.code_challenge_methods_supported) || !md.code_challenge_methods_supported.includes("S256")) {
-    throw new Error(`the authorization server ${md.issuer} does not list PKCE S256 — MCP clients must refuse it`);
-  }
-  const client = clientConfigFromMetadata(found, { hasSecret: false, needsAuthorize: true });
-  // Mix-up defence (RFC 9700 §4.4.2): the MCP server chose this issuer and
-  // every connection shares one callback, so the answer must say who issued
-  // it. A server that sends `iss` (RFC 9207) has it checked by the callback,
-  // which refuses one missing or wrong; one that does not is refused here —
-  // its code could come from any server the browser was sent on to.
-  if (client.iss_parameter !== true) {
-    throw new Error(`the authorization server ${clip(md.issuer)} does not send iss on its answers (RFC 9207, authorization_response_iss_parameter_supported) — foldrun cannot tell its answer from another server's, so it is refused`);
-  }
   const registration: McpClientRegistration =
     md.client_id_metadata_document_supported === true
       ? { kind: "metadata-document" }

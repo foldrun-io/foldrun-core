@@ -236,3 +236,41 @@ test("discovery is bounded: at most three authorization servers are tried, once 
   const hosts = new Set(calls.filter((c) => c.url.includes("/.well-known/oauth-authorization-server") || c.url.includes("openid-configuration")).map((c) => new URL(c.url).host));
   assert.deepEqual([...hosts].sort(), ["as0.example.com", "as1.example.com", "as2.example.com"]);
 });
+
+test("a trailing slash is part of the identifier: /mcp/ and a document naming /mcp do not match, in the challenge or the path's place", async () => {
+  await assert.rejects(fetchProtectedResource("https://mcp.example.com/mcp/", fake({
+    "POST https://mcp.example.com/mcp/": () => new Response("", { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://mcp.example.com/meta"' } }),
+    "https://mcp.example.com/meta": json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] }),
+  }).fetcher), /refused \(RFC 9728/);
+  const { fetcher, calls } = fake({
+    "POST https://mcp.example.com/mcp/": () => new Response("", { status: 401 }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp/": json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] }),
+  });
+  await assert.rejects(fetchProtectedResource("https://mcp.example.com/mcp/", fetcher), /refused \(RFC 9728/);
+  assert.equal(calls[1]!.url, "https://mcp.example.com/.well-known/oauth-protected-resource/mcp/", "the path is kept as given");
+  // The same spelling on both sides is accepted.
+  const ok = await fetchProtectedResource("https://mcp.example.com/mcp/", fake({
+    "POST https://mcp.example.com/mcp/": () => new Response("", { status: 401 }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp/": json({ resource: "https://mcp.example.com/mcp/", authorization_servers: ["https://auth.example.com"] }),
+  }).fetcher);
+  assert.equal(ok.metadata.resource, "https://mcp.example.com/mcp/");
+});
+
+test("a legacy authorization server listed first does not hide a usable second one", async () => {
+  const found = await discoverMcpSignIn("https://mcp.example.com/mcp", fake({
+    "POST https://mcp.example.com/mcp": () => new Response("", { status: 401 }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://old.example.com", "https://auth.example.com"] }),
+    "https://old.example.com/.well-known/oauth-authorization-server": json({ ...AS, issuer: "https://old.example.com", authorization_endpoint: "https://old.example.com/a", token_endpoint: "https://old.example.com/t", authorization_response_iss_parameter_supported: false }),
+    "https://auth.example.com/.well-known/oauth-authorization-server": json(AS),
+  }).fetcher);
+  assert.equal(found.client.issuer, "https://auth.example.com");
+});
+
+test("one rule for a resource, saved or inferred", async () => {
+  const { mcpResourceProblem } = await import("../src/oauth-mcp.ts");
+  assert.equal(mcpResourceProblem("https://mcp.example.com/mcp"), null);
+  assert.equal(mcpResourceProblem("http://127.0.0.1:3900/mcp"), null, "loopback, as tests and a laptop use");
+  for (const bad of ["http://mcp.example.com/mcp", "https://mcp.example.com/mcp#", "https://u@mcp.example.com/mcp", "https://*.example.com/mcp", "https://[2001:db8::1]/mcp", "urn:example:api"]) {
+    assert.notEqual(mcpResourceProblem(bad), null, bad);
+  }
+});
