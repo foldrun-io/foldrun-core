@@ -275,10 +275,13 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: step.line,
         level: "error",
         message: problem,
-        detail:
-          "The option is written but its value cannot be read, and a run would not do what the " +
-          "line says. Durations are seconds or 90s / 30m / 4h / 3d; counts are whole numbers " +
-          "within the key's cap (retry and loop at most 5, max at most 20).",
+        detail: problem.startsWith("run: —")
+          ? "A run: step runs a shell command in the named agent's sandbox and calls no model (FOL-667), " +
+            "so an option that asks for a model or its tool calls has nothing to act on. Remove it, or drop run: " +
+            "and let the agent do the step."
+          : "The option is written but its value cannot be read, and a run would not do what the " +
+            "line says. Durations are seconds or 90s / 30m / 4h / 3d; counts are whole numbers " +
+            "within the key's cap (retry and loop at most 5, max at most 20).",
       });
     }
 

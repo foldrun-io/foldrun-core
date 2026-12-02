@@ -107,6 +107,7 @@ import {
   isOneSegment,
   stoppedByText,
   addStepTraffic,
+  runStepProblems,
 } from "./store.ts";
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
@@ -3127,6 +3128,14 @@ async function runStepBody(
         push("error", `secrets: ${reserved} is the name foldrun gives the model's key — a secret by that name is not used; rename it`);
       }
     }
+    // A command step gets the secrets its agent declares under secrets: and no other: a key resolved only because
+    // one of the agent's tools names it (an http tool's header, a search API) is that tool's, and the command
+    // uses none of them (FOL-667, Codex r3).
+    if (step.run !== undefined) {
+      const own = new Set(Array.isArray(front.secrets) ? front.secrets.map(String) : []);
+      for (const name of Object.keys(secretEnv)) if (!own.has(name)) delete secretEnv[name];
+      for (const name of Object.keys(remoteSecretEnv)) delete remoteSecretEnv[name];
+    }
     const liveSecrets = await materializeSecrets(secretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
     // @file values (SSH keys, certs) still carry their content at this point.
     // The in-process branch materialises them to 0600 paths on this host
@@ -3235,7 +3244,34 @@ async function runStepBody(
     // the platform's keys, the operator's credential or the subscription,
     // and only the platform's own answer grants one (Codex review, 23 Nov
     // 2026: a marker typed into a block would choose the payer).
-    if (!onSupply && [...Object.values(providerEnv), ...Object.values(fallbackEnv ?? {})].some((v) => typeof v === "string" && v.includes("foldrun-supply:"))) {
+    // run: (FOL-667) — a command step calls no model, so no model supply is asked for or refused below. It runs
+    // only where a step gets a sandbox of its own: on this machine a step has none, and a command here would have
+    // the person's files and network.
+    const commandStep = step.run !== undefined;
+    if (commandStep) {
+      // The parser's own rules, read again here: a flow started straight from parsed steps (the CLI's local run)
+      // never went through check. maxOutputTokens is left out: a record carries the flow's default on it.
+      const written = !step.run?.trim() ? "the command is empty" : null;
+      const writtenRule = written ?? runStepProblems({ ...(step as unknown as FlowStep), maxOutputTokens: undefined })[0]?.replace(/^run: — /, "");
+      const why = writtenRule
+        ? writtenRule
+        : !allowed.includes("Bash")
+          ? "this agent may not use Bash (its tools:, disallowedTools: or permissionMode: plan), and a command step runs with the agent's own rights"
+        : step.verify !== undefined && /^\s*judge:/i.test(step.verify)
+          ? "verify: judge: is a model call; a command step checks its work with contains:, matches:, file: or a shell command"
+          : !isolatedRun()
+            ? "a command step runs only in an isolated sandbox, and steps here run in this process with no sandbox — set FOLDRUN_RUN_ISOLATION=container (Docker) to run it on this machine"
+            : process.env.FOLDRUN_RUN_ISOLATION !== "container" && platform.runsCommands?.(process.env.FOLDRUN_RUN_ISOLATION ?? "") !== true
+              ? `the ${process.env.FOLDRUN_RUN_ISOLATION} executor does not say it runs commands, so nothing is sent to it`
+              : null;
+      if (why) {
+        push("error", `run: ${why} — the command did not run`, { commandNotRun: true });
+        step.status = "failed";
+        save();
+        return;
+      }
+    }
+    if (!commandStep && !onSupply && [...Object.values(providerEnv), ...Object.values(fallbackEnv ?? {})].some((v) => typeof v === "string" && v.includes("foldrun-supply:"))) {
       push("error", "a provider: block or model key may not carry a foldrun-supply: token — it stands for the platform's own credentials, which only the platform grants");
       step.status = "failed";
       save();
@@ -3243,7 +3279,7 @@ async function runStepBody(
     }
     // Chosen, but not to be had now: failed with why, before a sandbox —
     // never onto the account's stored key or the operator's.
-    if (supply.kind === "refused") {
+    if (!commandStep && supply.kind === "refused") {
       push("error", platform.ownModelKeys?.(tenant) ?? true ? `foldrun's models: ${supply.reason} — or switch this account back to its own key (Settings → Models, \`foldrun account model use own\`)` : `foldrun's models: ${supply.reason}`);
       step.status = "failed";
       save();
@@ -3251,7 +3287,7 @@ async function runStepBody(
     }
     // The platform's key only ever crosses the egress proxy, which meters
     // every call: a step that would run without one is refused.
-    if (onSupply && !isolatedRun()) {
+    if (!commandStep && onSupply && !isolatedRun()) {
       push("error", "foldrun's models run only in the platform's sandbox, where every call is metered — this step would run here, so it is refused");
       step.status = "failed";
       save();
@@ -3260,7 +3296,7 @@ async function runStepBody(
     // Core's own Docker container has no login to fall back to (below):
     // there, "none set" is refused with what to do, not described.
     const noCredentialInContainer = credential?.kind === "none" && process.env.FOLDRUN_RUN_ISOLATION === "container";
-    if (credential && !noCredentialInContainer) {
+    if (!commandStep && credential && !noCredentialInContainer) {
       const line = credentialLine(credential);
       push(line.type, line.text);
     }
@@ -3268,7 +3304,7 @@ async function runStepBody(
     // credential; every other account brings its own API key. Refused here,
     // before a sandbox is rented, with what to do about it — not run on the
     // operator's key, and not failed later by a provider.
-    if (!platform.platformKeyAllowed(tenant)) {
+    if (!commandStep && !platform.platformKeyAllowed(tenant)) {
       if (primaryOnPlatform) {
         push(
           "error",
@@ -3288,7 +3324,7 @@ async function runStepBody(
     // Refused here, before a sandbox is rented, saying what to set (a
     // self-hosted install with no key, 26 Oct 2026). A local `foldrun run`
     // keeps the machine's login; a registered executor brings its own.
-    if (noCredentialInContainer) {
+    if (!commandStep && noCredentialInContainer) {
       push(
         "error",
         "no model credential: this install has none and the account has no key of its own. Set ANTHROPIC_API_KEY " +
@@ -3560,7 +3596,8 @@ async function runStepBody(
       } else {
         // Only what the step may call (plan mode, disallowedTools): never a lease or server for a tool it lacks (Codex).
         const tools = second.tools.filter((t) => allowed.includes(SECOND_TOOL_NAMES[t]));
-        if (tools.length) secondGrant = { tools, model: second.model, firstProvider: firstProvider as string };
+        // A command step is granted no paid second model either (FOL-667, Codex r1).
+        if (tools.length && !commandStep) secondGrant = { tools, model: second.model, firstProvider: firstProvider as string };
       }
     }
     if (second) {
@@ -3654,8 +3691,10 @@ async function runStepBody(
     // fall back, this one is what a person reads afterwards.
     let refusalWhy = "";
     const pushWatching: typeof push = (type, text, extra) => {
-      if (type === "error" && isProviderRefusal(text)) lastRefusal = text;
-      if (type === "error" && isModelConnectionLost(text)) lastDrop = text;
+      // A command step's errors are its command's own words (its stderr may say "Connection refused" or quote an
+      // API error): never a model refusal or a cut connection, so nothing runs it again by itself (FOL-667).
+      if (!commandStep && type === "error" && isProviderRefusal(text)) lastRefusal = text;
+      if (!commandStep && type === "error" && isModelConnectionLost(text)) lastDrop = text;
       const why = refusalFromLine(text);
       if (why) refusalWhy = why;
       push(type, text, extra);
@@ -3772,12 +3811,14 @@ async function runStepBody(
       // A direct search API's key: granted to that API's host and no other,
       // exactly as an http tool's key is granted to its base URL's host. The
       // script sends the placeholder; the worker fills it on the way out.
-      for (const choice of [searchChoice, fetchChoice]) {
+      // A command step's lease carries none of the model's tools' credentials (FOL-667, Codex r2): no search or
+      // fetch API key, browser vendor, A2A remote token, http tool header, model key or MCP header is granted.
+      for (const choice of commandStep ? [] : [searchChoice, fetchChoice]) {
         if (choice.shape === "direct" && choice.secret && choice.host && choice.secret in liveSecrets) {
           addGrant(grant, choice.secret, liveSecrets[choice.secret], choice.host);
         }
       }
-      for (const c of actionChoices) {
+      for (const c of commandStep ? [] : actionChoices) {
         if (c.provider && c.secret in liveSecrets) addGrant(grant, c.secret, liveSecrets[c.secret], c.host);
       }
       // A remote's own token (resolved apart from liveSecrets) is held to its
@@ -3786,7 +3827,7 @@ async function runStepBody(
       // remotes: each secret granted to its card's host and no other — the
       // origin the owner wrote. A card cannot move the call elsewhere
       // (a2a-client.ts validateCard), so the token can only go there.
-      for (const r of stepRemotes) {
+      for (const r of commandStep ? [] : stepRemotes) {
         const host = remoteGrantHost(r);
         const value = r.secret ? remoteValue(r.secret) : undefined;
         if (!host || !r.secret || r.unavailable || value === undefined) continue;
@@ -3797,7 +3838,7 @@ async function runStepBody(
           path.basename(path.resolve(agentDir, "..", "..")),
         );
       }
-      for (const api of apiSpecs) {
+      for (const api of commandStep ? [] : apiSpecs) {
         const host = hostOf(api.base);
         if (!host) continue;
         for (const v of [...Object.values(api.headers), ...Object.values(api.query)]) {
@@ -3819,7 +3860,9 @@ async function runStepBody(
       // step that may fetch or browse the open web defaults to open; every
       // other to the trusted list plus what it declares.
       const workspaceName = path.basename(workspaceRootOf(agentDir));
-      const readsWeb = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.some((a) => a === "fetch" || a === "browse"));
+      // A command step uses none of the agent's tools: a web tool neither opens its network nor makes it browse
+      // (FOL-667, Codex r4) — its sandbox is held to the trusted list and what the agent declares under network:.
+      const readsWeb = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.some((a) => a === "fetch" || a === "browse"));
       // Secrets bound to sites in the vault: filled by the proxy for those
       // sites alone, never put in the sandbox (egress.ts).
       const boundSites = secretSites(tenant, Object.keys(liveSecrets), workspaceName);
@@ -3829,8 +3872,8 @@ async function runStepBody(
       // and the door on the grant. Only where the install lists the vendor.
       // Only for a step that may browse: a step whose web block only fetches
       // or searches keeps its vendor calls as they were (Codex review).
-      const mayBrowse = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
-      const vendorDoor = mayBrowse ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
+      const mayBrowse = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
+      const vendorDoor = mayBrowse && !commandStep ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
       if (vendorDoor) {
         const key = clockEnv.FOLDRUN_BROWSER_SECRET;
         if (key && key in liveSecrets) {
@@ -3859,7 +3902,8 @@ async function runStepBody(
           ...remoteNetworkHosts(stepRemotes),
           // A granted script tool's own `network:` — the sites its program
           // reaches (a gallery `docs` tool reaching context7.com).
-          ...scriptSpecs.flatMap((sc) => sc.network ?? []),
+          // A command step's sandbox gets no tool, so no tool's hosts (FOL-667, Codex r5).
+          ...(commandStep ? [] : scriptSpecs).flatMap((sc) => sc.network ?? []),
         ],
       });
       grant.network = { level: network.level, hosts: network.hosts };
@@ -3890,8 +3934,9 @@ async function runStepBody(
       const declaredIdentities = Object.entries(liveSecrets).filter(([, v]) => typeof v === "string" && isIdentityValue(v));
       const identitiesHeld = testRun
         ? withholdSecrets(Object.fromEntries(declaredIdentities), {
-            outward: scriptSpecs.some((sc) => sc.outward),
-            allow: scriptSpecs.some((sc) => sc.testMode === "allow"),
+            // A command step gets none of these scripts, so none of their test-mode exceptions (Codex r5).
+            outward: (commandStep ? [] : scriptSpecs).some((sc) => sc.outward),
+            allow: (commandStep ? [] : scriptSpecs).some((sc) => sc.testMode === "allow"),
           }).withheld
         : [];
       const identities = Object.fromEntries(
@@ -3908,11 +3953,11 @@ async function runStepBody(
         // tools: [peers] — the roster the proxy serves, and the inboxes a
         // colleague's message may be addressed to. Only when granted: a
         // step without the tools has no reason to know its siblings.
-        ...(peers && stepIndex !== undefined && stepIndex >= 0 ? { agent: step.agent, peers: siblings } : {}),
+        ...(!commandStep && peers && stepIndex !== undefined && stepIndex >= 0 ? { agent: step.agent, peers: siblings } : {}),
         // sandbox: own sub-agents: the only names the delegate door takes.
-        ...(delegates.length ? { delegates: delegates.map((d) => d.name) } : {}),
+        ...(!commandStep && delegates.length ? { delegates: delegates.map((d) => d.name) } : {}),
         // tools: [text] — the only leases the proxy serves the /text door on.
-        ...(textTool ? { text: true } : {}),
+        ...(!commandStep && textTool ? { text: true } : {}),
         // tools: [debate, review] — the only leases the /second door answers: these tools, this model, the
         // step's own provider, and the step's ceiling and limits, held at the door (Codex).
         ...(secondGrant
@@ -3938,7 +3983,7 @@ async function runStepBody(
       // its list where the executor walls the step's network, refused when
       // it names a vendor that list cannot hold, else as before phase 3
       // (browse-egress.ts browseVerdict, FOL-110).
-      const browses = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
+      const browses = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
       const browse = browses && lease?.proxy
         ? browseVerdict({
             // FOL-695: a run held to its hosts browses as an enforced list does.
@@ -4030,7 +4075,7 @@ async function runStepBody(
         : { door: null };
       // FOL-695: a search sends the query's words to an engine the run did
       // not name — no search door for a run held to its hosts.
-      if (searchDoor.door) grant.search = searchDoor.door;
+      if (searchDoor.door && !commandStep) grant.search = searchDoor.door;
       else delete grant.search;
       if (searchDoor.line) push("info", searchDoor.line);
       const bound = forward ? Object.keys(boundSites).filter((name) => name in liveSecrets) : [];
@@ -4043,7 +4088,7 @@ async function runStepBody(
       // server in the sandbox is never handed.
       const boundNames = Object.keys(boundSites).filter((name) => name in liveSecrets && (boundSites[name]?.length ?? 0) > 0);
       if (withheld.length) push("error", `secrets: ${withheld.join(", ")} bound to sites, and this step has no egress proxy to fill ${withheld.length === 1 ? "it" : "them"} — withheld, never put in the sandbox`);
-      if (forward) grantStdioBound(mcpServers, grant, liveSecrets);
+      if (forward && !commandStep) grantStdioBound(mcpServers, grant, liveSecrets);
       for (const name of bound) {
         for (const site of boundSites[name]) addGrant(grant, name, liveSecrets[name], site);
         (grant.healthKeys ??= {})[name] = healthKey(name, secretScopes[name] === "workspace" ? "workspace" : "account", workspaceName);
@@ -4094,8 +4139,8 @@ async function runStepBody(
       // (nothing withheld); see test-mode.ts for the order.
       if (testRun && materialise) {
         const held = withholdSecrets(Object.fromEntries(unbound.map((name) => [name, liveSecrets[name]])), {
-          outward: scriptSpecs.some((sc) => sc.outward),
-          allow: scriptSpecs.some((sc) => sc.testMode === "allow"),
+          outward: (commandStep ? [] : scriptSpecs).some((sc) => sc.outward),
+          allow: (commandStep ? [] : scriptSpecs).some((sc) => sc.testMode === "allow"),
         });
         // Bound secrets stay placeholders: the proxy, which holds the test
         // policy, is the only party that ever fills them.
@@ -4240,6 +4285,7 @@ async function runStepBody(
         return out === env && providerBound.length ? withholdEnv(out) : out;
       };
       const proxiedTranslator = (spec: TranslatorSpec | null, name: string): TranslatorSpec | null => {
+        if (commandStep) return null;
         if (spec && !lease && providerBound.length) return withholdSpec(spec);
         if (!spec || !lease) return spec;
         const host = hostOf(spec.upstreamBase);
@@ -4314,7 +4360,7 @@ async function runStepBody(
           mcpNames: consultNames,
           // A remote MCP server's headers had their secrets filled host-side;
           // a bound one goes back to its ${NAME} for the proxy to fill.
-          mcpServers: bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets, withheld, boundNames), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets, withheld, boundNames),
+          mcpServers: commandStep ? {} : bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets, withheld, boundNames), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets, withheld, boundNames),
           apis: substitutedApis,
           ...(remoteSpecs.length && allowed.some((t) => A2A_TOOLS.includes(t)) ? { a2a: { remotes: remoteSpecs, runId: runId ?? null, step: stepIndex ?? null } } : {}),
           scripts: scriptSpecs,
@@ -4343,7 +4389,45 @@ async function runStepBody(
           ...limitOpts,
           apiOwners: apiTools.owners,
           ...hookOpts,
-          translator: keyName === MODEL_KEY_NAME ? primaryTranslator : secondTranslator,
+          translator: commandStep ? null : keyName === MODEL_KEY_NAME ? primaryTranslator : secondTranslator,
+          // run: (FOL-667) — the command, the data on its stdin, and the prose a model step would read, as files.
+          ...(commandStep
+            ? {
+                command: step.run,
+                // Nothing for a model to act on, even for a driver that ignored `command`.
+                prompt: "",
+                systemPrompt: "",
+                // No model exists by this name and no credential is in the sandbox: a runner image older than
+                // FOL-667, which ignores `command`, fails at its model call rather than doing anything (Codex r3).
+                model: "foldrun/command-step-no-model",
+                // Bash only if the agent has it after plan mode and disallowedTools: never granted here (Codex r4).
+                allowed: allowed.filter((t) => t === "Bash"),
+                // None of the agent's tools: no browser, search or script tool is started for a command.
+                scripts: [],
+                // Names only: which env variables hold secrets, so a value the output cap cut is masked there.
+                commandSecretNames: Object.keys(liveSecrets),
+                // A command needs none of the model's tools: no MCP servers (their configs carry filled headers),
+                // APIs, consults, A2A remotes, peers, sub-agents or delegates go into its sandbox (Codex r1).
+                mcpNames: [],
+                mcpServers: {},
+                apis: [],
+                consults: [],
+                a2a: undefined,
+                peers: undefined,
+                text: undefined,
+                symbols: undefined,
+                second: undefined,
+                subagents: undefined,
+                delegates: undefined,
+                ...(priorData !== undefined ? { commandStdin: JSON.stringify(priorData) } : {}),
+                commandFiles: {
+                  ...(context ? { previous: context } : {}),
+                  // Present even when empty or falsy text: an empty item or body is still what arrived (Codex r1).
+                  ...(step.item !== undefined && step.item !== null ? { item: step.item } : {}),
+                  ...(step.eventPayload !== undefined && step.eventPayload !== null ? { event: step.eventPayload } : {}),
+                },
+              }
+            : {}),
           // Outward steps keep a browser of their own: an executor that
           // could browse from the slim image through the account's pod
           // leaves them on the full one (browser-pod.ts).
@@ -4376,14 +4460,15 @@ async function runStepBody(
             // on the fallback token's grant (Codex, fix-secret-binding-3).
             // operatorAtDoorFor runs for the fallback too: it is what clears
             // the attempt's metered-at-door flag (Codex r4).
-            ...proxied(
+            // A command step is handed no model credential at all (FOL-667).
+            ...(commandStep ? {} : proxied(
               keyName !== MODEL_KEY_NAME
                 ? (operatorAtDoorFor(keyName), modelEnv)
                 : Object.keys(providerEnv).length === 0
                   ? operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv
                   : providerEnv,
               keyName,
-            ),
+            )),
             ...outputEnv,
             ...(lease ? { [EGRESS_ENV]: lease.url } : {}),
             // Every program's HTTP(S) through the proxy's forward door, and
@@ -4662,7 +4747,7 @@ async function runStepBody(
       // retry included, because the retry asked the same way. Run it once
       // more with that said plainly, on the same safety rule as a dropped
       // connection: never again after an outward tool already ran.
-      for (let n = 1; n <= TEXT_CALL_RETRIES && !outcome.failRun && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
+      for (let n = 1; n <= TEXT_CALL_RETRIES && !commandStep && !outcome.failRun && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
         if (!dropRetrySafe(canActOutward, step.events.slice(attemptFrom))) {
           push("info", "the model wrote a tool call as text instead of making it — not run again: this step's tools can act outside the workspace and already ran");
           break;
@@ -4739,7 +4824,7 @@ async function runStepBody(
         for (const r of outcome.refused) seen.set(r.path, r);
         step.refused = [...seen.values()];
       }
-      if (outcome.status === "failed" && !outcome.failRun && outcome.browserPod?.lost) {
+      if (!commandStep && outcome.status === "failed" && !outcome.failRun && outcome.browserPod?.lost) {
         const decision = podLossDecision(outcome.browserPod);
         if (decision.rerun) {
           push("info", decision.note);
@@ -4783,6 +4868,14 @@ async function runStepBody(
       // kept with the class it ran at as soon as the last outcome is known
       // and saved before the cleanup below: a drain or release that throws,
       // or a worker that dies there, must not lose it (Codex, FOL-438).
+      // A command step passes only on its command's own exit 0, seen in this attempt: an executor that answered
+      // "completed" without running it (an older driver, one that ignored `command`) is a failure (Codex r1).
+      // Read from the command's own start line, not from where this driver began: a driver that re-attached
+      // after a restart sees only the lines after it, and the exit may be before (Codex r2).
+      if (commandStep && !outcome.deferred && outcome.status === "completed" && !commandExitedZero(step.events.slice(commandAttemptFrom(step, attemptFrom)))) {
+        push("error", "run: the executor finished without running the command (no exit code came back) — not counted as passed");
+        outcome = { ...outcome, status: "failed" };
+      }
       if (outcome.status === "failed" && outcome.reason && /OOMKilled|Evicted|ephemeral-storage/i.test(outcome.reason)) {
         step.roomEndedAt = size;
         save();
@@ -4875,8 +4968,9 @@ async function runStepBody(
       // and this is the only guard there is.
       const held = testRun
         ? withholdSecrets(liveSecrets, {
-            outward: scriptSpecs.some((sc) => sc.outward),
-            allow: scriptSpecs.some((sc) => sc.testMode === "allow"),
+            // A command step gets none of these scripts, so none of their test-mode exceptions (Codex r5).
+            outward: (commandStep ? [] : scriptSpecs).some((sc) => sc.outward),
+            allow: (commandStep ? [] : scriptSpecs).some((sc) => sc.testMode === "allow"),
           })
         : { env: liveSecrets, withheld: [] as string[] };
       for (const name of held.withheld) {
@@ -5181,6 +5275,13 @@ async function runStepBody(
   }
   step.finishedAt = new Date().toISOString();
   save();
+  // A command step that started counts as having acted, whatever its agent's tools (FOL-667, Codex r1).
+  // A command step is retried by its retry: only when this attempt's command is known to have failed (a recorded
+  // non-zero exit or signal), or never started. Started with no known end (a lost pod, a log that stalled) or
+  // ended 0 and failed after: it may have acted, so nothing runs it again (FOL-667, Codex r3).
+  if (step.run !== undefined && step.status === "failed") {
+    return { actedThenFailedCheck: !commandRetrySafe(step.events.slice(commandAttemptFrom(step, eventsAtStart))) };
+  }
   return { actedThenFailedCheck: canActOutward && actedThenFailedCheck(step.events.slice(eventsAtStart)) };
 }
 
@@ -5196,8 +5297,46 @@ async function runStepBody(
  * headline — so the step was retried and the email went twice. The wording
  * is still honoured, for a driver image older than the tag.
  */
-export function actedThenFailedCheck(events: { type: string; text: string; check?: boolean }[]): boolean {
-  if (!events.some((e) => e.type === "tool")) return false;
+/** Where a command step's attempt began on its record: the launch's own mark (kept across a re-attach), else
+ *  where this driver began. */
+export function commandAttemptFrom(step: Pick<StepRecord, "tryEventsFrom" | "events">, fallback: number): number {
+  return typeof step.tryEventsFrom === "number" && step.tryEventsFrom >= 0 && step.tryEventsFrom <= step.events.length ? Math.min(step.tryEventsFrom, fallback) : fallback;
+}
+
+/** May a failed command attempt run again? Only if its command never started, or its last start has a recorded
+ *  end that is not 0. A re-attach counts as started: the record before it may not hold the start line. */
+export function commandRetrySafe(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+  // No start line is not "never started": a log that stalled before it can still have run the command (Codex r4).
+  // Only a recorded end that is not 0, after a recorded start, lets retry: run it again.
+  const start = events.findLastIndex((e) => e.commandStarted === true);
+  if (start < 0) return false;
+  return events.slice(start + 1).some((e) => (typeof e.exitCode === "number" && e.exitCode !== 0) || (e.exitCode === null && typeof e.exitSignal === "string"));
+}
+
+/** May a failed command attempt go to its rescuer? Only on proof: a recorded start then a recorded failed end, or
+ *  a refusal that says the command did not run. */
+export function commandRescueSafe(events: { text?: string; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+  if (commandRetrySafe(events)) return true;
+  // foldrun's own structured mark, never text: a command can print anything, a refusal line included (Codex r7).
+  return !events.some((e) => e.commandStarted === true) && events.some((e) => e.commandNotRun === true);
+}
+
+/** Did a command step's attempt start its command and never report how it ended? No start line is unknown too
+ *  when the record shows the executor finished without one, or a restart cut the step. */
+export function commandEndUnknown(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+  const start = events.findLastIndex((e) => e.commandStarted === true);
+  if (start < 0) return events.some((e) => typeof e.text === "string" && /finished without running the command|interrupted mid-step/.test(e.text));
+  return !events.slice(start + 1).some((e) => e.exitCode !== undefined || typeof e.exitSignal === "string");
+}
+
+/** run: (FOL-667) — did the step's last command (the latest start line) exit 0? */
+export function commandExitedZero(events: { commandStarted?: true; exitCode?: number | null }[]): boolean {
+  const start = events.findLastIndex((e) => e.commandStarted === true);
+  return start >= 0 && events.slice(start + 1).some((e) => e.exitCode === 0);
+}
+
+export function actedThenFailedCheck(events: { type: string; text: string; check?: boolean; commandStarted?: true }[]): boolean {
+  if (!events.some((e) => e.type === "tool" || e.commandStarted === true)) return false;
   return events.some((e) => e.type === "error" && (e.check === true || /^(verify `|output: json — |schema: the value does not fit)/.test(e.text)));
 }
 
@@ -5802,6 +5941,7 @@ export function buildFlowRun(
       retry: s.retry,
       timeout: s.timeout,
       verify: s.verify,
+      ...(s.run !== undefined ? { run: s.run } : {}),
       loop: s.loop,
       until: s.until,
       loopRemaining: s.loop,
@@ -6269,6 +6409,20 @@ function driveRunInner(
           continue;
         }
         const resumable = !!step.sandbox && platform.sandboxResumable(step.sandbox.kind);
+        // A command step whose command had started is not run again from the start by itself: the command may
+        // have acted (a deploy, a push), and a second go could repeat it. Failed, with why; running it again is a
+        // person's choice (rerun). Read over the step's whole record: a conservative "started" beats a second go.
+        // Whether or not its "started" line reached the record: the driver writes it and runs on, and a worker that
+        // died in between left a record that cannot tell (Codex r1).
+        if (!resumable && step.run !== undefined) {
+          orphaned = true;
+          step.status = "failed";
+          step.sandbox = null;
+          step.finishedAt ??= new Date().toISOString();
+          step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted mid-step (platform restart) — not run again by itself, since the command may have started and acted" });
+          await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
+          continue;
+        }
         if (!resumable) {
           orphaned = true;
           step.sandbox = null;
@@ -7383,7 +7537,9 @@ function driveRunInner(
                   step.events.push({
                     t: new Date().toISOString(),
                     type: "info",
-                    text: `not retried — this step's tools can act outside the workspace and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
+                    text: step.run !== undefined
+                      ? `not retried — the command started and is not known to have failed (it exited 0, or how it ended never came back), so another attempt could repeat what it did (${attempts - attempt} left unused)`
+                      : `not retried — this step's tools can act outside the workspace and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
                   });
                   save();
                   break;
@@ -7517,6 +7673,20 @@ function driveRunInner(
             });
             return;
           }
+          // A command whose end never came back may have done its work (a log that stalled, a lost sandbox):
+          // handing it to a rescuer with "it failed" could do it again (FOL-667, Codex r5).
+          // Handed over only on proof: this attempt's command is recorded as started and failed, or as never
+          // started. Anything else — a missed start line, an exit that never came back — may have done its work
+          // (Codex r6). The attempt is the launch's own mark; with none, nothing on the record is this attempt's.
+          if (step.run !== undefined && !commandRescueSafe(step.events.slice(commandAttemptFrom(step, step.events.length)))) {
+            step.events.push({
+              t: new Date().toISOString(),
+              type: "info",
+              text: `not handing to [[${step.onFail}]] (on-fail): this attempt's command is not known to have failed or to have never started, so it may have done its work`,
+            });
+            save();
+            return;
+          }
           // A rescuer on the same model supply hits the same wall. On 23 Oct
           // 2026 every desk's fixer started after a spent weekly window, was
           // refused the same way, and the issue read "fixer also failed"
@@ -7571,7 +7741,11 @@ function driveRunInner(
             type: "info",
             text: `failed — handing to [[${step.onFail}]] (on-fail)`,
           });
-          const failure = (step.result ?? step.events.filter((e) => e.type === "error").map((e) => e.text).join("\n")).slice(0, 4000);
+          // A command step's failure is its exit and stderr (the error lines), then what it printed: its stdout
+          // alone is often "starting build" and says nothing of why (Codex r1 P2).
+          // This attempt's errors for a command step: an earlier retry's stderr is not why this one failed.
+          const errorLines = (step.run !== undefined ? step.events.slice(commandAttemptFrom(step, step.events.length)) : step.events).filter((e) => e.type === "error").map((e) => e.text).join("\n");
+          const failure = (step.run !== undefined ? [errorLines, step.result ?? ""].filter(Boolean).join("\n\nstdout:\n") : (step.result ?? errorLines)).slice(0, 4000);
           // A gated step's approval travels with it: the rescuer acts inside
           // the same answer the failed agent had, and must be told what it
           // was. Fixers used to dig it out of the run record, and stop when
@@ -7894,6 +8068,8 @@ function expandSubflows(
       out.push({ ...step, group });
       continue;
     }
+    // Refused before the expansion drops the step that said it (FOL-667, Codex).
+    if (step.run !== undefined) throw new Error(`run: on [[flow:${step.subflow}]] — a command step runs in an agent's sandbox, not in another flow`);
     if (seen.includes(step.subflow)) {
       throw new Error(`flow cycle: ${[...seen, step.subflow].join(" → ")}`);
     }

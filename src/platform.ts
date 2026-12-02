@@ -224,6 +224,10 @@ export interface PlatformHooks {
    *  can; a run with inputs on one that cannot fails before anything starts
    *  (FOL-163). Default: none can. */
   holdsInputs?(isolation: string): boolean;
+  /** Does this executor run a `run:` command step (FOL-667) — its driver reads `input.command`, runs it in the
+   *  sandbox and reports the exit? Asked before anything is sent: one that does not is never handed a command
+   *  step. The docker executor ("container") does. Default: none. */
+  runsCommands?(isolation: string): boolean;
   /**
    * The text of one of a run's media inputs, for the `<file>.txt` written
    * beside it at staging (input-text.ts textBesideInputs): OCR, a

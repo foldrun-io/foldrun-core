@@ -101,6 +101,22 @@ export interface ExecOutcome {
 }
 
 export interface ExecOptions {
+  /** `run:` (FOL-667): run this shell command in place of the model. The step's sandbox, env, hooks, clocks,
+   *  output and verify apply as for a model step; no model process is started. */
+  command?: string;
+  /** What the command reads on stdin: the structured data a model step would be handed (verify's contract). */
+  commandStdin?: string;
+  /** Text a model step reads in its prompt, handed to a command as files (never spliced into it): each is written
+   *  to a folder of this attempt's own outside the workspace, its path in FOLDRUN_<NAME>_FILE, removed after. */
+  commandFiles?: { previous?: string; item?: string; event?: string };
+  /** The command runs only where this is set: the sandbox's own driver (run-container.ts) says it is in one.
+   *  Anything else calling executeStep with a command (a host process) is refused, never spawned (Codex r1). */
+  commandInSandbox?: boolean;
+  /** Names of the env variables holding the step's secrets: a value cut in half by the output caps is masked
+   *  where it was cut, which the host's redaction (whole values) cannot catch (Codex r1). Names only. */
+  commandSecretNames?: string[];
+  /** Set by executeStep from commandFiles: FOLDRUN_<NAME>_FILE → the file it wrote. */
+  commandFileEnv?: Record<string, string>;
   /** A person approved this step before it ran: its file tools may write
    *  the workspace's configuration and code (confine.ts, FOL-96). */
   configWrites?: boolean;
@@ -260,6 +276,13 @@ export type QueryFn = (args: { prompt: string; options: Record<string, unknown> 
 
 /** The pairing fields on a tool event — see RunEvent in store.ts. */
 export type EventExtra = {
+  /** run: (FOL-667) — the command was handed to the shell: it may have acted, so nothing re-runs it unasked. */
+  commandStarted?: true;
+  /** run: — set by foldrun's own refusal before the shell started (never by anything the command printed). */
+  commandNotRun?: true;
+  /** run: — how the command ended (exit code, or the signal that ended it). */
+  exitCode?: number | null;
+  exitSignal?: string;
   call?: string;
   ms?: number;
   err?: boolean;
@@ -437,6 +460,12 @@ export async function executeStep(
    *  engine-loop.ts). */
   runQuery: QueryFn = opts.engine === "foldrun" ? foldrunQuery : (query as unknown as QueryFn),
 ): Promise<ExecOutcome> {
+  // run: (FOL-667) — a command outside its sandbox is refused at the door, before any folder, link, hook or
+  // file is made (Codex r2, r3).
+  if (opts.command !== undefined && opts.commandInSandbox !== true) {
+    opts.emit("error", "run: a command step runs only inside its sandbox, and this executor is not in one — the command did not run", { commandNotRun: true });
+    return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+  }
   // `workspace/…` for the shell, the scripts and a shell `verify:` — the
   // file tools expand the prefix themselves. Held for the step, verify
   // included, and gone before anyone reads the step's files back
@@ -455,13 +484,29 @@ export async function executeStep(
             opts.emit("info", `stopped ${n.command}: the sandbox held ${Math.round(n.usedBytes / 2 ** 20)} MiB of its ${Math.round(n.limitBytes / 2 ** 20)} MiB, and the largest command goes before the step does`),
         })
       : () => {};
+  // run: (FOL-667) — the command's input files, in this attempt's own folder outside the workspace (parallel
+  // instances share the agent's directory, and copy-back reads it), gone with the attempt whatever happens.
+  let filesDir: string | null = null;
+  const commandFileEnv: Record<string, string> = {};
   try {
+    if (opts.command !== undefined) {
+      const files = Object.entries(opts.commandFiles ?? {}).filter((e): e is [string, string] => typeof e[1] === "string");
+      if (files.length) {
+        filesDir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-run-"));
+        for (const [name, text] of files) {
+          const file = path.join(filesDir, `${name}.txt`);
+          fs.writeFileSync(file, text, { mode: 0o600 });
+          commandFileEnv[`FOLDRUN_${name.toUpperCase()}_FILE`] = file;
+        }
+      }
+    }
     // And a Node program started through it is still its own main module
     // (confine.ts#workspaceLinkEnv) — for the model's Bash, which inherits
     // the SDK's env; the shell verify: and the scripts get it where they
     // spawn.
-    return await executeStepInner({ ...opts, env: workspaceLinkEnv(opts.env, opts.agentDir) }, runQuery);
+    return await executeStepInner({ ...opts, env: workspaceLinkEnv(opts.env, opts.agentDir), commandFileEnv }, runQuery);
   } finally {
+    if (filesDir) fs.rmSync(filesDir, { recursive: true, force: true });
     stopWatchdog();
     link.release();
   }
@@ -549,6 +594,68 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const toolHooks = hooks.filter((h) => h.on === "tool.call");
   const resultHooks = hooks.filter((h) => h.on === "tool.result");
 
+  // run: (FOL-667) — the command in place of the model, through the gates the agent's own Bash goes through:
+  // its grant, the shell checks, and every tool.call hook (a rewrite is checked again before it runs).
+  let commandStdout: string | null = null;
+  let commandStdoutCut = false;
+  if (opts.command !== undefined) {
+    const refuse = (why: string): ExecOutcome => {
+      emit("error", `run: ${why} — the command did not run`, { commandNotRun: true });
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    };
+    if (opts.commandInSandbox !== true) return refuse("a command step runs only inside its sandbox, and this executor is not in one");
+    if (!opts.allowed.includes("Bash")) return refuse("this agent may not use Bash (its tools: or disallowedTools:), and a command step runs with the agent's own rights");
+    let command = opts.command;
+    const first = checkBashInput({ command });
+    if (!first.ok) return refuse(first.reason ?? "the shell check refused it");
+    if (toolHooks.length) {
+      const v = await runToolCallHooks(toolHooks, { tool: "Bash", input: { command }, base: hookBase }, callHook);
+      for (const r of v.records) record(r);
+      if (v.decision === "deny") return refuse(v.reason ?? "a tool.call hook refused it");
+      if (v.input) {
+        const again = checkBashInput(v.input as Record<string, unknown>);
+        if (!again.ok) return refuse(again.reason ?? "the shell check refused the rewrite");
+        command = String((v.input as Record<string, unknown>).command ?? "");
+        if (!command.trim()) return refuse("a tool.call hook rewrote it to nothing");
+      }
+    }
+    // The input files' paths last, over anything declared with the same name (executeStep made them).
+    const env = { ...(opts.env as Record<string, string>), ...(opts.commandFileEnv ?? {}) };
+    // A stop that came while the hooks ran is read now, before the shell starts, not on the next clock tick.
+    try {
+      if (opts.stopRequested?.()) return refuse("the run was stopped before the command started");
+    } catch {
+      // an unreadable record is not a stop
+    }
+    // Each secret as the shell holds it: under its own name or the declared-model alias, and for a file-backed
+    // one (its env value is the file's path) the file's text too (Codex r2).
+    // Derived names too: a client certificate exports NAME_KEY, NAME_PASSPHRASE_FILE beside NAME (Codex r3).
+    const secrets: string[] = [];
+    for (const n of opts.commandSecretNames ?? []) {
+      // NAME_HOST, NAME_PORT, NAME_USER are where to connect, not secrets: masking them would hide a host name.
+      const keys = Object.keys(env).filter((k) => k === n || k === `FOLDRUN_DECLARED_${n}` || (k.startsWith(`${n}_`) && !/_(HOST|PORT|USER)$/.test(k)));
+      for (const k of keys) {
+        const v = env[k];
+        // The declared value itself, and any file a secret's own variables point at (a password, a passphrase, a
+        // key), are masked whatever their length (Codex r5, r6); a derived plain value from 8 characters.
+        const declared = k === n || k === `FOLDRUN_DECLARED_${n}`;
+        if (typeof v !== "string" || v.length < (declared ? 1 : 8)) continue;
+        secrets.push(v);
+        try {
+          if (path.isAbsolute(v) && fs.statSync(v).isFile() && fs.statSync(v).size <= 4 * 1024 * 1024) {
+            const text = fs.readFileSync(v, "utf8");
+            for (const t of new Set([text, text.trim()])) if (t.length >= 1) secrets.push(t);
+            // An @api wrapper: each header's value on its own, as a verbose request prints it, at any length (Codex r8).
+            for (const v of apiWrapperHeaderValues(text)) secrets.push(v);
+          }
+        } catch {
+          // not a file: the value itself is the secret
+        }
+      }
+    }
+    emit("info", `run: ${command}`, { commandStarted: true });
+    runQuery = commandQuery(command, { cwd: agentDir, env, stdin: opts.commandStdin, emit, secrets, onStdout: (out, cut) => ((commandStdout = out), (commandStdoutCut = cut)) });
+  }
   const commandLimits = stepCommandLimits({ timeoutSec: opts.timeoutSec });
   const shape = sandboxShape();
   const q = runQuery({
@@ -1213,7 +1320,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // it is the failure the next step would otherwise inherit as garbage.
   let data: unknown = undefined;
   if (status === "completed" && opts.output === "json") {
-    const extracted = extractJson(result);
+    // A command's stdout is one JSON value, read whole (any value: false and 42 too), and a step.end hook's
+    // rewrite of the reply never changes it (FOL-667, Codex).
+    const extracted = opts.command !== undefined ? strictJson(commandStdout, commandStdoutCut) : extractJson(result);
     if (extracted.ok) {
       data = extracted.value;
       emit("info", `output: json — ${describeJson(data)}`);
@@ -1669,4 +1778,148 @@ export function toolResultText(content: unknown): string {
     .filter((b): b is { type: "text"; text: string } => !!b && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string")
     .map((b) => b.text)
     .join(" ");
+}
+
+
+/** One whole JSON value, or why not: a command step's stdout under `output: json` (FOL-667). */
+export function strictJson(text: string | null, cut = false): { ok: true; value: unknown } | { ok: false; reason: string } {
+  if (text === null || !text.trim()) return { ok: false, reason: "the command printed nothing on stdout" };
+  if (cut) return { ok: false, reason: `stdout reached the ${COMMAND_STDOUT_MAX / 1024} KiB cap, so the JSON value is cut off` };
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch (err) {
+    return { ok: false, reason: `stdout is not one JSON value — ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** The header values an @api secret's wrapper sends (`-H 'Name: value'`, shell-quoted), and the credential after a
+ *  scheme word (`Bearer x`, `Basic x`): each is the secret a verbose request prints alone. */
+export function apiWrapperHeaderValues(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/-H '((?:[^']|'\\'')*)'/g)) {
+    const h = m[1]!.replace(/'\\''/g, "'");
+    const at = h.indexOf(": ");
+    if (at < 0) continue;
+    const v = h.slice(at + 2);
+    // Credential headers only, at any length: masking X-API-Version: 1 or Accept: application/json would break
+    // what the command prints, a valid output: json included (Codex r9). The host scrubber still masks every
+    // header value from 8 characters, as on every step.
+    const credential = /auth|key|token|secret|pass|code|cookie|session|signature|credential/i.test(h.slice(0, at));
+    if (v && credential) out.push(v);
+    const scheme = /^(?:Bearer|Basic|Token|Bot)\s+(\S+)$/i.exec(v);
+    if (scheme) out.push(scheme[1]!);
+  }
+  return out;
+}
+
+/** The most of a command's stdout kept as its result (bytes), and of its stderr kept in the error. */
+export const COMMAND_STDOUT_MAX = 64 * 1024;
+export const COMMAND_STDERR_TAIL = 4 * 1024;
+
+/**
+ * A `run:` step's command as the model loop's stand-in (FOL-667): it spawns `bash -lc` in the agent's directory
+ * with the step's env, in its own process group, and yields what the loop reads from a model — stdout as the
+ * reply's text, then a result that is success on exit 0. `interrupt` ends the whole group, so the step's
+ * timeout and a stop end the command as they end a model turn. No model, no usage, no cost.
+ */
+export function commandQuery(
+  command: string,
+  o: { cwd: string; env: Record<string, string>; stdin?: string; emit: ExecOptions["emit"]; secrets?: string[]; onStdout?: (out: string, cut: boolean) => void },
+): QueryFn {
+  return () => {
+    let child: ReturnType<typeof spawn> | null = null;
+    let killed: NodeJS.Signals | null = null;
+    const killGroup = (sig: NodeJS.Signals) => {
+      if (!child?.pid) return;
+      killed ??= sig;
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        child.kill(sig);
+      }
+    };
+    async function* run(): AsyncGenerator<unknown> {
+      const c = spawn("bash", ["-lc", command], { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      child = c;
+      c.stdin!.on("error", () => {});
+      c.stdin!.end(o.stdin ?? "");
+      const out: Buffer[] = [];
+      let outBytes = 0;
+      let outCut = false;
+      let errTail = Buffer.alloc(0);
+      let errCut = false;
+      c.stdout!.on("data", (chunk: Buffer) => {
+        if (outBytes >= COMMAND_STDOUT_MAX) {
+          if (chunk.length) outCut = true;
+          return;
+        }
+        const take = chunk.subarray(0, COMMAND_STDOUT_MAX - outBytes);
+        if (take.length < chunk.length) outCut = true;
+        out.push(take);
+        outBytes += take.length;
+      });
+      c.stderr!.on("data", (chunk: Buffer) => {
+        errTail = Buffer.concat([errTail, chunk]);
+        if (errTail.length > COMMAND_STDERR_TAIL) {
+          errTail = errTail.subarray(errTail.length - COMMAND_STDERR_TAIL);
+          errCut = true;
+        }
+      });
+      const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>((resolve) => {
+        c.on("error", (e) => resolve({ code: null, signal: null, error: e.message }));
+        c.on("close", (code, signal) => resolve({ code, signal }));
+      });
+      const stdout = maskCut(Buffer.concat(out).toString("utf8"), o.secrets ?? [], outCut ? "end" : null);
+      o.onStdout?.(stdout, outCut);
+      if (outCut) o.emit("info", `run: stdout kept to its first ${COMMAND_STDOUT_MAX / 1024} KiB`);
+      if (stdout.trim()) yield { type: "assistant", message: { content: [{ type: "text", text: stdout }] } };
+      const ok = ended.code === 0 && !killed;
+      if (!ok) {
+        const why = ended.error
+          ? `could not start (${ended.error})`
+          : killed
+            ? `ended by ${killed}`
+            : ended.signal
+              ? `killed by ${ended.signal}`
+              : `exited ${ended.code}`;
+        const tail = maskCut(errTail.toString("utf8"), o.secrets ?? [], errCut ? "start" : null).trim();
+        o.emit("error", `run: the command ${why}${tail ? ` — ${tail.slice(-COMMAND_STDERR_TAIL)}` : ""}`, { exitCode: ended.code, exitSignal: ended.signal ?? killed ?? undefined });
+      } else {
+        const tail = maskCut(errTail.toString("utf8"), o.secrets ?? [], errCut ? "start" : null).trim();
+        o.emit("info", `run: the command exited 0${tail ? ` — stderr: ${tail.slice(-COMMAND_STDERR_TAIL)}` : ""}`, { exitCode: 0 });
+      }
+      yield { type: "result", subtype: ok ? "success" : "error_command", total_cost_usd: 0, num_turns: 0 };
+    }
+    const it = run();
+    return Object.assign(it, {
+      interrupt: async () => {
+        killGroup("SIGTERM");
+        setTimeout(() => killGroup("SIGKILL"), 2000).unref();
+      },
+    });
+  };
+}
+
+/**
+ * A command's kept output with the step's secrets masked, whole values and the piece of one the cap cut through
+ * (FOL-667, Codex r1): kept to its first bytes, the end may hold the start of a value; kept to its last, the
+ * start may hold the end of one. The host masks whole values again; a fragment it could not recognise.
+ */
+export function maskCut(text: string, secrets: string[], cut: "start" | "end" | null): string {
+  let out = text;
+  for (const v of secrets) out = out.split(v).join("[redacted]");
+  if (!cut) return out;
+  for (const v of secrets) {
+    for (let k = Math.min(v.length - 1, out.length); k >= 4; k--) {
+      if (cut === "end" && out.endsWith(v.slice(0, k))) {
+        out = `${out.slice(0, out.length - k)}[redacted]`;
+        break;
+      }
+      if (cut === "start" && out.startsWith(v.slice(v.length - k))) {
+        out = `[redacted]${out.slice(k)}`;
+        break;
+      }
+    }
+  }
+  return out;
 }

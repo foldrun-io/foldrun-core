@@ -97,6 +97,8 @@ export function materializeFileSecrets(
         const pw = path.join(dir, `${name.toLowerCase()}.pw`);
         fs.writeFileSync(pw, ssh.password ?? "", { mode: 0o600 });
         cmd = `exec sshpass -f ${q(pw)} ssh ${opts} ${q(dest)} "$@"`;
+        // The password's file by name, as the key's is: what masks a secret's text in a command's output reads it.
+        out[`${name}_PASSWORD_FILE`] = pw;
       }
       out[name] = writeWrapper(dir, name, cmd);
       // The parts, for scp/rsync/anything the wrapper doesn't cover.
