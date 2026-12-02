@@ -13,6 +13,41 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.7.0] — 2026-12-02
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `McpSpec` from `@foldrun/core/engine-mcp`
+
+### New in the public API
+
+- `McpSignedOutCall` from `@foldrun/core/engine-mcp`
+- `bearerFetch` from `@foldrun/core/engine-mcp`
+- `@foldrun/core/oauth-mcp`
+- `ProtectedResourceMetadata` from `@foldrun/core/oauth-mcp`
+- `exactHost` from `@foldrun/core/oauth-mcp`
+- `mcpResourceProblem` from `@foldrun/core/oauth-mcp`
+- `mcpServerUrlProblem` from `@foldrun/core/oauth-mcp`
+- `authChallenges` from `@foldrun/core/oauth-mcp`
+- `bearerChallenge` from `@foldrun/core/oauth-mcp`
+- `fetchProtectedResource` from `@foldrun/core/oauth-mcp`
+- `McpClientRegistration` from `@foldrun/core/oauth-mcp`
+- `McpSignIn` from `@foldrun/core/oauth-mcp`
+- `discoverMcpSignIn` from `@foldrun/core/oauth-mcp`
+- `clientMetadataDocument` from `@foldrun/core/oauth-mcp`
+- `registerMcpClient` from `@foldrun/core/oauth-mcp`
+- `mcpAuthorizeUrl` from `@foldrun/core/oauth-mcp`
+- `pkcePair` from `@foldrun/core/oauth-mcp`
+- `checkMcpCallback` from `@foldrun/core/oauth-mcp`
+- `McpTokenError` from `@foldrun/core/oauth-mcp`
+- `McpTokens` from `@foldrun/core/oauth-mcp`
+- `exchangeMcpCode` from `@foldrun/core/oauth-mcp`
+- `refreshMcpToken` from `@foldrun/core/oauth-mcp`
+
+- feat(oauth-mcp): koder local MCP OAuth sign-in support (FOL-696) (#277) ([fb88f4a](https://github.com/foldrun-io/foldrun-core/commit/fb88f4a))
+
 ## [37.6.0] — 2026-12-02
 
 ### Widened in the public API
