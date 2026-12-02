@@ -29,7 +29,7 @@ import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvNa
 import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
-import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -319,7 +319,7 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
   const secrets = opts.secrets !== false;
   const fillOne = (v: string) =>
     v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
-      if (!secrets) return whole;
+      if (!secrets || isModelKeyName(secretName)) return whole;
       // A recipe (an oauth2 connection, a service account…) stays ${NAME}
       // here: liveMcpServers fills it with the live token once the step has
       // made it, before any server is started (FOL-677).
@@ -4089,12 +4089,8 @@ async function runStepBody(
       // Only where a credential sits — the key variables, a header's value —
       // never a base URL, a model id or a header's name (a short value would
       // rewrite them).
-      const withholdIn = (text: string, multiline?: boolean) =>
-        providerBound.reduce((t, n) => {
-          const v = providerSecrets[n];
-          if (!v || (multiline !== undefined && v.includes("\n") !== multiline)) return t;
-          return t.split(v).join(`\${${n}}`);
-        }, text);
+      const boundEntries = (): Array<[string, string]> => providerBound.map((n) => [n, providerSecrets[n] ?? ""]);
+      const withholdIn = (text: string) => replaceSpans(text, boundEntries()).out;
       const MODEL_CREDENTIAL_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
       const withholdEnv = <T extends Record<string, string | undefined>>(env: T): T =>
         Object.fromEntries(
@@ -4105,7 +4101,7 @@ async function runStepBody(
               : MODEL_CREDENTIAL_KEYS.includes(k)
                 ? withholdIn(v)
                 : k === "ANTHROPIC_CUSTOM_HEADERS"
-                  ? putBackInHeaderBlock(v, (text, multiline) => withholdIn(text, multiline))
+                  ? putBackInHeaderBlock(v, boundEntries()).out
                   : v,
           ]),
         ) as T;
@@ -4274,7 +4270,16 @@ async function runStepBody(
             // The fallback's own environment under its own name: the primary's
             // providerEnv granted as _FALLBACK would leave the primary's host
             // on the fallback token's grant (Codex, fix-secret-binding-3).
-            ...proxied(keyName !== MODEL_KEY_NAME ? modelEnv : Object.keys(providerEnv).length === 0 ? (operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv) : providerEnv, keyName),
+            // operatorAtDoorFor runs for the fallback too: it is what clears
+            // the attempt's metered-at-door flag (Codex r4).
+            ...proxied(
+              keyName !== MODEL_KEY_NAME
+                ? (operatorAtDoorFor(keyName), modelEnv)
+                : Object.keys(providerEnv).length === 0
+                  ? operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv
+                  : providerEnv,
+              keyName,
+            ),
             ...outputEnv,
             ...(lease ? { [EGRESS_ENV]: lease.url } : {}),
             // Every program's HTTP(S) through the proxy's forward door, and

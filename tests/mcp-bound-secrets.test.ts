@@ -405,6 +405,11 @@ test("inheritCeiling never inherits into a name that already holds a grant or a 
   const g2 = { secrets: {} } as unknown as import("../src/egress.ts").EgressGrant;
   capGrantSites(g2, { FOLDRUN_MODEL_KEY: ["crm.example"], TOK: ["llm.acme.test"] });
   assert.equal(inheritCeiling(g2, { TOK: "llm-token-5678" }, "llm-token-5678", "FOLDRUN_MODEL_KEY"), false, "a ceiling with no grant yet is not overwritten");
-  const out = putBackInHeaderBlock("x-cert: a\nb", (t, multi) => (multi ? t.split("a\nb").join("${CERT}") : t.split("CERT").join("${SHORT}")));
-  assert.equal(out, "x-cert: ${CERT}");
+  // One pass on the original text: an emitted placeholder is never rewritten,
+  // a header's name never touched, literal ${X} in a value still matched whole.
+  assert.equal(putBackInHeaderBlock("x-cert: a\nb", [["CERT", "a\nb"], ["SHORT", "CERT"]]).out, "x-cert: ${CERT}");
+  assert.equal(putBackInHeaderBlock("x-pin: pin", [["PIN", "pin"]]).out, "x-pin: ${PIN}");
+  assert.equal(putBackInHeaderBlock("x-k: ab${OTHER}cd", [["K", "ab${OTHER}cd"]]).out, "x-k: ${K}");
+  const { replaceSpans } = await import("../src/egress.ts");
+  assert.equal(replaceSpans("long-cert-value", [["CERT", "long-cert-value"], ["S", "CERT"]]).out, "${CERT}");
 });

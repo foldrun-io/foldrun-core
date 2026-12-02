@@ -294,9 +294,10 @@ export function proxyModelEnv(
   if (typeof env.ANTHROPIC_CUSTOM_HEADERS === "string") {
     // One "Name: value" per line: only the values are searched, so a short
     // bound value never rewrites a header's name.
-    out.ANTHROPIC_CUSTOM_HEADERS = putBackInHeaderBlock(env.ANTHROPIC_CUSTOM_HEADERS, (text, multiline) =>
-      unsubstitute(text, Object.fromEntries(Object.entries(knownSecrets).filter(([, v]) => v.includes("\n") === multiline)), host, grant),
-    );
+    const known = knownEntries(knownSecrets, grant);
+    const put = putBackInHeaderBlock(env.ANTHROPIC_CUSTOM_HEADERS, known);
+    for (const [name, value] of known) if (put.hits.has(name)) addGrant(grant, name, value, host);
+    out.ANTHROPIC_CUSTOM_HEADERS = put.out;
   }
   return out;
 }
@@ -323,20 +324,50 @@ export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, 
   return true;
 }
 
-/** Put known values back as `${NAME}` in a block of "Name: value" lines:
- *  a value holding a line break over the whole block (it spans lines), every
- *  other one in each line's value only, never in a header's name. */
-export function putBackInHeaderBlock(block: string, put: (text: string, multiline: boolean) => string): string {
-  // A placeholder already put back is never searched again.
-  const outside = (text: string, multiline: boolean) =>
-    text.split(/(\$\{[A-Z][A-Z0-9_]*\})/).map((part, i) => (i % 2 ? part : put(part, multiline))).join("");
-  return outside(block, true)
-    .split("\n")
-    .map((line) => {
-      const at = line.indexOf(":");
-      return at < 0 ? line : `${line.slice(0, at + 1)}${outside(line.slice(at + 1), false)}`;
-    })
-    .join("\n");
+/** Every known value put back as `${NAME}` in one pass over the ORIGINAL
+ *  text: longest first, spans never overlap, and what one replacement
+ *  emitted is never searched again (a short value never rewrites another's
+ *  placeholder, and literal `${X}` inside a stored value is still matched
+ *  whole). `allowed` may refuse a span by where it sits. */
+export function replaceSpans(
+  text: string,
+  entries: Array<[string, string]>,
+  allowed: (value: string, start: number) => boolean = () => true,
+): { out: string; hits: Set<string> } {
+  const spans: Array<{ start: number; end: number; name: string }> = [];
+  const hits = new Set<string>();
+  for (const [name, value] of [...entries].filter(([, v]) => v.length > 0).sort((x, y) => y[1].length - x[1].length)) {
+    for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+      const end = at + value.length;
+      if (!allowed(value, at) || spans.some((s) => at < s.end && end > s.start)) continue;
+      spans.push({ start: at, end, name });
+      hits.add(name);
+    }
+  }
+  spans.sort((x, y) => x.start - y.start);
+  let out = "";
+  let from = 0;
+  for (const s of spans) {
+    out += `${text.slice(from, s.start)}\${${s.name}}`;
+    from = s.end;
+  }
+  return { out: out + text.slice(from), hits };
+}
+
+/** replaceSpans over a block of "Name: value" lines: a value holding a line
+ *  break anywhere (it spans lines), every other one only inside a line's
+ *  value, never in a header's name. */
+export function putBackInHeaderBlock(block: string, entries: Array<[string, string]>): { out: string; hits: Set<string> } {
+  const values: Array<[number, number]> = [];
+  let lineStart = 0;
+  for (const line of block.split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon >= 0) values.push([lineStart + colon + 1, lineStart + line.length]);
+    lineStart += line.length + 1;
+  }
+  return replaceSpans(block, entries, (value, start) =>
+    value.includes("\n") || values.some(([from, to]) => start >= from && start + value.length <= to),
+  );
 }
 
 /** The grant names foldrun gives a model's key: never a step secret's. */
@@ -356,17 +387,18 @@ export function grantModelKey(grant: EgressGrant, name: string, value: string, h
 /** Put the `${NAME}` back where a known secret's value sits in `text`,
  *  granting the name to `host`. Longest values first, so one that contains
  *  another is replaced whole. */
-export function unsubstitute(text: string, knownSecrets: Record<string, string>, host: string, grant: EgressGrant): string {
-  let out = text;
-  // A site-bound secret is put back however short: one left in the text
-  // would cross into the sandbox with it (Codex, fix-secret-binding-3).
+/** The known values worth putting back: 8+ characters, or site-bound however
+ *  short — one left in the text would cross into the sandbox with it
+ *  (Codex, fix-secret-binding-3). */
+function knownEntries(knownSecrets: Record<string, string>, grant: EgressGrant): Array<[string, string]> {
   const cap = CEILINGS.get(grant) ?? {};
-  const entries = Object.entries(knownSecrets).filter(([n, v]) => v.length >= 8 || (v.length > 0 && cap[n]?.length)).sort((a, b) => b[1].length - a[1].length);
-  for (const [name, value] of entries) {
-    if (!out.includes(value)) continue;
-    out = out.split(value).join(`\${${name}}`);
-    addGrant(grant, name, value, host);
-  }
+  return Object.entries(knownSecrets).filter(([n, v]) => v.length >= 8 || (v.length > 0 && cap[n]?.length));
+}
+
+export function unsubstitute(text: string, knownSecrets: Record<string, string>, host: string, grant: EgressGrant): string {
+  const known = knownEntries(knownSecrets, grant);
+  const { out, hits } = replaceSpans(text, known);
+  for (const [name, value] of known) if (hits.has(name)) addGrant(grant, name, value, host);
   return out;
 }
 
