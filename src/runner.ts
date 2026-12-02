@@ -7143,8 +7143,10 @@ function driveRunInner(
         // already answered. Filtering on status alone asked again.
         // `wait: event` parks in the same place: the gate is the same, the
         // key is held by a machine. A person can still release it by hand.
+        // A command step with ask: never parks: ask: cannot go with run:, and the step is refused when it starts,
+        // not after a person was made to answer a question nothing would read (FOL-708).
         const needsApproval = freshGroup.filter(
-          (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt,
+          (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt && !(s.run !== undefined && s.ask),
         );
         if (needsApproval.length) {
           for (const step of needsApproval) {

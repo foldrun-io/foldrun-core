@@ -312,3 +312,17 @@ test("a command step refused before it ran is not retried: the refusal holds on 
   });
   assert.equal(called, 0);
 });
+
+test("a command step with ask: is refused at once, never parked for an answer nothing reads", async () => {
+  let called = 0;
+  const fake: Fake = async () => (called++, ok("x"));
+  await withWs("fake", fake, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [step({ ask: "which branch?" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    const ev = done!.steps[0]!.events.map((e) => e.text);
+    assert.ok(!ev.some((t) => /waiting for an answer/.test(t)), JSON.stringify(ev));
+    assert.ok(ev.some((t) => /ask:.*the command did not run/.test(t)), JSON.stringify(ev));
+  });
+  assert.equal(called, 0);
+});
