@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.1.1] — 2026-12-02
+
+- fix(runner): a dependency floor in the runner's own package.json (FOL-670) (#262) ([fd3f68a](https://github.com/foldrun-io/foldrun-core/commit/fd3f68a))
+
 ## [37.1.0] — 2026-12-01
 
 - feat(runner): one layer per browser engine in the base (FOL-405 follow-up) ([1253b7f](https://github.com/foldrun-io/foldrun-core/commit/1253b7f))
