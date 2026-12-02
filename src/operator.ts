@@ -42,6 +42,7 @@ import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { EventExtra } from "./step-exec.ts";
 import type { StepMessage, StepQuestion } from "./store.ts";
+import { setLongTimeout } from "./long-timeout.ts";
 
 /** What a trace event carries when a person was involved. */
 export type OperatorEvent =
@@ -474,7 +475,13 @@ export function buildAskTool(opts: {
 }) {
   const now = opts.now ?? Date.now;
   let asked = 0;
+  // One clock for the allowance, however many asks are open at once (an
+  // agent may call the tool in parallel): it runs while at least one is
+  // pending, and every pending ask ends by the same moment (FOL-654, Codex).
   let leftMs = typeof opts.waitLeftSec === "number" ? Math.max(0, opts.waitLeftSec * 1000) : Infinity;
+  let pending = 0;
+  let pendingSince = 0;
+  const leftNow = () => leftMs - (pending > 0 ? now() - pendingSince : 0);
   const ask = tool(
     "ask_person",
     "Ask the person running this desk a question and wait for their answer. Use it for a decision you cannot make safely yourself — not for information you can look up. Give a short list of options when the answer is one of a few choices. Returns the answer, or says nobody answered in time.",
@@ -487,24 +494,33 @@ export function buildAskTool(opts: {
       const opts2 = (options ?? []).map((o) => String(o).trim().slice(0, OPTION_MAX)).filter(Boolean).slice(0, OPTIONS_MAX);
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
       if (!q) return { ...text("ask_person needs a question."), isError: true };
-      if (asked >= ASK_PER_STEP) {
-        return { ...text(`ask_person: this try of the step has already asked ${ASK_PER_STEP} questions, the most one try may. Decide with what you know, or stop and say what you need.`), isError: true };
-      }
-      // The step's paid waiting is used up: no new wait starts (FOL-654).
-      if (leftMs <= 0) {
+      // The step's paid waiting is used up: no new wait starts, and the
+      // answer is the ordinary "nobody answered" (FOL-654).
+      if (leftNow() <= 0) {
         opts.emit("info", "not asked — this step has no paid waiting left for an answer (its waits share its time limit, or 30 min without one)");
         return text(NO_ANSWER);
       }
+      if (asked >= ASK_PER_STEP) {
+        return { ...text(`ask_person: this try of the step has already asked ${ASK_PER_STEP} questions, the most one try may. Decide with what you know, or stop and say what you need.`), isError: true };
+      }
       asked++;
-      const waitSec = Math.min(opts.timeoutSec, leftMs / 1000);
+      const cancelled = (extra as { signal?: AbortSignal } | undefined)?.signal;
+      // The wait's one deadline, set before the question is even posted: its
+      // own timeout, or the allowance's end, whichever comes first.
       const waitStarted = now();
+      if (pending++ === 0) pendingSince = waitStarted;
+      const deadline = Math.min(waitStarted + opts.timeoutSec * 1000, pendingSince + leftMs);
+      const waitSec = Math.max(0, (deadline - waitStarted) / 1000);
       const sayWaiting = () =>
-        opts.emit("info", `Waiting for your answer — the sandbox keeps billing; up to ${Math.max(1, Math.ceil(leftMs / 60_000))} min of paid waiting left for this step`);
+        opts.emit("info", `Waiting for your answer — the sandbox keeps billing; up to ${Math.max(1, Math.ceil(Math.max(0, leftNow()) / 60_000))} min of paid waiting left for this step`);
+      // Ends the poll at the deadline: no last poll or retry sleeps past it.
+      const expiry = new AbortController();
+      const expiryTimer = setLongTimeout(() => expiry.abort(), Math.max(1, deadline - now()));
+      const pollSignal = cancelled ? AbortSignal.any([cancelled, expiry.signal]) : expiry.signal;
       // The call may be given up on from outside (the model client's own tool
       // timeout cancels the MCP request): the wait ends then, not when the
       // abandoned ask would have, or the step's clock stays paused while the
       // agent works on (FOL-654, Codex).
-      const cancelled = (extra as { signal?: AbortSignal } | undefined)?.signal;
       let waiting = true;
       const endWait = () => {
         if (!waiting) return;
@@ -534,15 +550,14 @@ export function buildAskTool(opts: {
       }
       opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(opts2.length ? { options: opts2 } : {}) } });
       sayWaiting();
-      const deadline = now() + waitSec * 1000;
-      while (now() < deadline && !cancelled?.aborted) {
+      while (now() < deadline && !cancelled?.aborted && !expiry.signal.aborted) {
         let got: { answer: string; by?: string | null } | null = null;
         try {
-          got = await opts.channel.poll(id, deadline - now(), cancelled);
+          got = await opts.channel.poll(id, deadline - now(), pollSignal);
         } catch {
-          if (cancelled?.aborted) break;
+          if (cancelled?.aborted || expiry.signal.aborted) break;
           // A dropped long-poll is retried; the deadline is what ends it.
-          await new Promise((r) => setTimeout(r, 2_000));
+          await new Promise((r) => setTimeout(r, Math.max(0, Math.min(2_000, deadline - now()))));
           continue;
         }
         // Given up on while the poll was out: an answer that came back now
@@ -563,14 +578,16 @@ export function buildAskTool(opts: {
       // Close it on the proxy, so the dashboard stops offering a box whose
       // answer nobody would read. Tried a few times (it is idempotent); past
       // that the attempt's end closes it again, and the proxy's TTL last.
+      // Not awaited: closing must not hold the sandbox past the deadline.
       const channel = opts.channel;
-      if (channel.close) await retried(() => channel.close!(id));
+      if (channel.close) void retried(() => channel.close!(id)).catch(() => {});
       opts.emit("info", cancelled?.aborted ? "the ask was cancelled before an answer came" : `no answer after ${Math.max(1, Math.round(waitSec / 60))} min`, { operator: { kind: "unanswered", id } });
       return text(NO_ANSWER);
       } finally {
         cancelled?.removeEventListener("abort", endWait);
         endWait();
-        leftMs -= now() - waitStarted;
+        expiryTimer.clear();
+        if (--pending === 0) leftMs -= now() - pendingSince;
       }
     },
   );
@@ -730,12 +747,19 @@ export function inboxReader(channel: OperatorChannel | null, emit: Emit, minGapM
 /** Fold one operator event into the step's record. Pure; the runner calls
  *  it as events arrive, whichever sandbox sent them. */
 export function applyOperatorEvent(
-  step: { questions?: StepQuestion[]; messages?: StepMessage[]; waitedSec?: number },
+  step: { questions?: StepQuestion[]; messages?: StepMessage[]; waitedSec?: number; waitMark?: string },
   ev: OperatorEvent,
   at: string,
 ): void {
   if (ev.kind === "asked") {
     const qs = (step.questions ??= []);
+    // Questions already open: their waiting so far is counted up to now, so
+    // the stretch before this one opened is not lost (FOL-654, Codex).
+    const open = qs.filter((q) => q.answer === undefined && !q.unanswered);
+    if (open.length) {
+      const earliest = open.reduce((a, b) => (Date.parse(a.askedAt) <= Date.parse(b.askedAt) ? a : b));
+      addWaited(step, earliest, at);
+    }
     if (!qs.some((q) => q.id === ev.id && ev.id !== "local")) {
       qs.push({ id: ev.id, question: ev.question, ...(ev.options?.length ? { options: ev.options } : {}), askedAt: at });
     }
@@ -766,15 +790,19 @@ export function applyOperatorEvent(
 /** A question's wait is over: its length, by the worker's own clock (the
  *  times it recorded the question and its end), is added to the step's paid
  *  waiting used (FOL-654). On the record, so retries and restarts see it. */
-function addWaited(step: { waitedSec?: number }, q: StepQuestion, at: string): void {
-  const ms = Date.parse(at) - Date.parse(q.askedAt);
+function addWaited(step: { waitedSec?: number; waitMark?: string }, q: StepQuestion, at: string): void {
+  // Counted from the last moment already counted while questions were open
+  // (waitMark), so two questions open together count their overlap once.
+  const from = Math.max(Date.parse(q.askedAt), step.waitMark ? Date.parse(step.waitMark) : -Infinity);
+  const ms = Date.parse(at) - from;
   if (Number.isFinite(ms) && ms > 0) step.waitedSec = Math.round(((step.waitedSec ?? 0) + ms / 1000) * 10) / 10;
+  if (!step.waitMark || Date.parse(at) > Date.parse(step.waitMark)) step.waitMark = at;
 }
 
 /** The attempt that asked is over (FOL-655): every question it left without
  *  an answer is marked unanswered, so the record stops offering a box for a
  *  step that can no longer read it. Returns their ids, for the live line. */
-export function closeOpenQuestions(step: { questions?: StepQuestion[]; waitedSec?: number }, at = new Date().toISOString()): string[] {
+export function closeOpenQuestions(step: { questions?: StepQuestion[]; waitedSec?: number; waitMark?: string }, at = new Date().toISOString()): string[] {
   const ids: string[] = [];
   for (const q of step.questions ?? []) {
     if (q.answer === undefined && !q.unanswered) {

@@ -517,8 +517,9 @@ test("an answer that lands after the ask was cancelled is not taken as read (FOL
   const ac = new AbortController();
   const done = built.call({ question: "Ship it?" }, { signal: ac.signal });
   await new Promise((res) => setTimeout(res, 10));
-  assert.equal(pollSignal, ac.signal, "the poll is handed the cancellation");
+  assert.equal(pollSignal?.aborted, false);
   ac.abort();
+  assert.equal(pollSignal?.aborted, true, "the poll's signal follows the cancellation");
   release({ answer: "yes" });
   assert.equal(textOf((await done) as never), NO_ANSWER);
   assert.ok(!r.events.some((e) => (e as { operator?: { kind?: string } }).operator?.kind === "answered"), "no answered event for an answer no model read");
@@ -570,4 +571,49 @@ test("paid waiting: retries share the allowance through the record, and it survi
   assert.equal(restored.waitedSec, 2100);
   assert.equal(paidWaitLeftSec(restored, 3600), 1500, "the next try gets what is left of the hour, not a fresh one");
   assert.equal(paidWaitLeftSec(restored, undefined), 0, "a step with no timeout had 30 min, all used");
+});
+
+test("paid waiting: two asks open together share one clock — neither outlasts the allowance, and the overlap counts once", async () => {
+  let clock = 0;
+  const polls: Array<() => void> = [];
+  const channel: OperatorChannel = {
+    async ask() { return { id: `q${polls.length}` }; },
+    // Nobody answers: each poll returns at its own deadline.
+    async poll() { await new Promise<void>((res) => polls.push(res)); return null; },
+    async inbox() { return []; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 60 });
+  const a = built.call({ question: "A?" });
+  await new Promise((res) => setTimeout(res, 5));
+  clock = 50_000;
+  const b = built.call({ question: "B?" });
+  await new Promise((res) => setTimeout(res, 5));
+  clock = 60_000;
+  polls.splice(0).forEach((f) => f());
+  await Promise.all([a, b]);
+  // Both ended at 60 s, the allowance's end — B did not get a fresh 60 s.
+  assert.equal(clock, 60_000);
+  assert.equal(textOf((await built.call({ question: "C?" })) as never), NO_ANSWER, "used up after 60 s of wall time, not 110");
+  // The record counts the overlap once.
+  const step = { questions: [] as never[] } as { questions: never[]; waitedSec?: number };
+  applyOperatorEvent(step as never, { kind: "asked", id: "a", question: "A?" }, "2026-12-02T10:00:00.000Z");
+  applyOperatorEvent(step as never, { kind: "asked", id: "b", question: "B?" }, "2026-12-02T10:00:10.000Z");
+  applyOperatorEvent(step as never, { kind: "unanswered", id: "b" }, "2026-12-02T10:00:50.000Z");
+  applyOperatorEvent(step as never, { kind: "unanswered", id: "a" }, "2026-12-02T10:01:40.000Z");
+  assert.equal(step.waitedSec, 100, "0–100 s once, not 100 + 40");
+});
+
+test("paid waiting: used up at the third question, a fourth call is the ordinary no-answer, not an error", async () => {
+  let clock = 0;
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q" }; },
+    async poll(_id, maxMs) { clock += maxMs; return null; },
+    async inbox() { return []; },
+  };
+  const built = buildAskTool({ channel, timeoutSec: 20, emit: recorder().emit as never, now: () => clock, waitLeftSec: 60 });
+  for (const q of ["1?", "2?", "3?"]) await built.call({ question: q });
+  const fourth = await built.call({ question: "4?" });
+  assert.equal(textOf(fourth as never), NO_ANSWER);
+  assert.equal((fourth as { isError?: boolean }).isError, undefined);
 });

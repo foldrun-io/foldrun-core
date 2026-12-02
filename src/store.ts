@@ -3868,6 +3868,8 @@ export interface StepRecord {
    *  answers with its sandbox held (FOL-654): what its paid waiting
    *  allowance (its timeout:, or 30 min) has used. */
   waitedSec?: number;
+  /** The last moment `waitedSec` counted to: overlapping questions count once. */
+  waitMark?: string;
   /** Token counts behind costUsd, kept so usage reports can say "how many"
    *  and not only "how much" — the price of a token changes, the count is
    *  the fact. Absent on steps recorded before this existed. */
