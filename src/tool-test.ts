@@ -652,7 +652,7 @@ function pickOperation(
   return { op, variables };
 }
 
-/** Every string of 8 characters or more inside a recipe's JSON. */
+/** Every string inside a recipe's JSON (redactionsFor applies its own floor). */
 function recipeStrings(value: string): string[] {
   const at = value.indexOf(" ");
   let parsed: unknown;
@@ -664,7 +664,7 @@ function recipeStrings(value: string): string[] {
   const out: string[] = [];
   const walk = (v: unknown) => {
     if (typeof v === "string") {
-      if (v.trim().length >= 8) out.push(v);
+      if (v.trim()) out.push(v);
     } else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x);
   };
   walk(parsed);
@@ -702,7 +702,15 @@ function scrubber(env: Record<string, string>, names: readonly string[]): (text:
     // them alone (Codex r4).
     if (isRecipeValue(env[n])) recipeStrings(env[n]).forEach((v, i) => (values[`${n}#${i}`] = v));
   }
-  const red = redactionsFor(values).map(([v, name]) => [v, name.replace(/#\d+$/, "")] as [string, string]);
+  // One entry at a time: a field that happens to start like a recipe
+  // (`@api …`) and does not parse must not throw while an error is shown.
+  const red = Object.entries(values).flatMap(([name, v]) => {
+    try {
+      return redactionsFor({ [name.replace(/#\d+$/, "")]: v });
+    } catch {
+      return v.trim() ? [[v, name.replace(/#\d+$/, "")] as [string, string]] : [];
+    }
+  }).sort((x, y) => y[0].length - x[0].length); // longest first, as redactionsFor orders them
   return (text) => (red.length ? scrubWith(red, text) : text);
 }
 
