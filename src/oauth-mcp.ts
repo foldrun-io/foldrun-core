@@ -21,6 +21,8 @@
 // with redirects refused. Nothing here stores anything.
 
 import { SITE } from "./network.ts";
+import crypto from "node:crypto";
+import { oauthTokenRequest, readTokenResponse } from "./oauth-token.ts";
 import { fetchOAuthMetadata, clientConfigFromMetadata, isSecureUrl, type DiscoveredClientConfig, type OAuthServerMetadata } from "./oauth-discovery.ts";
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
@@ -363,4 +365,122 @@ export async function registerMcpClient(
     throw new Error(`the authorization server refused to register foldrun (${res.status}): ${clip(why)}`);
   }
   return { client_id: doc.client_id, ...(typeof doc.client_secret === "string" && doc.client_secret ? { client_secret: doc.client_secret } : {}) };
+}
+
+// ---- Signing in on a person's computer (FOL-696, koder local) -------------
+// The steps after discovery, for a public client with a loopback redirect
+// (RFC 8252 §7.3). Pure: the caller owns the listener, the browser, storage
+// and the fetcher (which must refuse redirects and private addresses for
+// any host but the approved server's).
+
+/** The authorize URL: PKCE S256, `state`, and the resource (RFC 8707) the token is for. */
+export function mcpAuthorizeUrl(signIn: McpSignIn, o: { clientId: string; redirectUri: string; state: string; codeChallenge: string }): string {
+  if (signIn.client.par_required) throw new Error(`the authorization server ${clip(signIn.client.issuer)} requires pushed authorization requests (PAR), which this sign-in does not send yet`);
+  if (!signIn.client.authorize_url || !isSecureUrl(signIn.client.authorize_url)) throw new Error(`the authorization server ${clip(signIn.client.issuer)} names no https authorization endpoint`);
+  const u = new URL(signIn.client.authorize_url);
+  const p = u.searchParams;
+  p.set("response_type", "code");
+  p.set("client_id", o.clientId);
+  p.set("redirect_uri", o.redirectUri);
+  p.set("state", o.state);
+  p.set("code_challenge", o.codeChallenge);
+  p.set("code_challenge_method", "S256");
+  p.set("resource", signIn.resource);
+  if (signIn.scopes.trim()) p.set("scope", signIn.scopes.trim());
+  return u.toString();
+}
+
+/** A PKCE verifier (43 base64url characters) and its S256 challenge. */
+export function pkcePair(): { verifier: string; challenge: string } {
+  const verifier = crypto.randomBytes(32).toString("base64url");
+  return { verifier, challenge: crypto.createHash("sha256").update(verifier).digest("base64url") };
+}
+
+const sameText = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+/**
+ * Read one request that reached the loopback callback. `stray`: not this
+ * sign-in's answer (no or another state, a field twice) — leave the listener
+ * open. Otherwise it is final: the code, or why the sign-in failed.
+ * The issuer must say who it is (RFC 9207): discovery only accepts servers
+ * that send `iss`, so one missing or different is refused.
+ */
+export function checkMcpCallback(
+  query: URLSearchParams,
+  expect: { state: string; issuer: string },
+): { code: string } | { stray: string } | { failed: string } {
+  for (const k of ["state", "code", "error", "iss"]) if (query.getAll(k).length > 1) return { stray: `${k} given twice` };
+  const state = query.get("state");
+  if (!state || !sameText(state, expect.state)) return { stray: "not this sign-in's answer" };
+  const iss = query.get("iss");
+  if (iss === null) return { failed: "the authorization server's answer did not say who sent it (iss) — refused" };
+  if (iss !== expect.issuer) return { failed: `the answer came from ${clip(iss)}, not ${clip(expect.issuer)} — refused` };
+  const code = query.get("code");
+  const error = query.get("error");
+  if ((code === null) === (error === null)) return { failed: "the answer must carry exactly one of code and error" };
+  if (error !== null) {
+    const why = query.get("error_description");
+    return { failed: `the sign-in was not given: ${clip(error, 80)}${why ? ` — ${clip(why)}` : ""}` };
+  }
+  if (!code) return { failed: "the answer carried an empty code" };
+  return { code };
+}
+
+/** A token endpoint's refusal, told apart: `grant` — the refresh token (or
+ *  code) is spent or revoked; `transient` — try again later, keep it. */
+export class McpTokenError extends Error {
+  readonly kind: "grant" | "transient" | "refused";
+  constructor(message: string, kind: "grant" | "transient" | "refused") {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+export interface McpTokens {
+  access_token: string;
+  refresh_token?: string;
+  /** Epoch ms, when the server said how long the token lives. */
+  expires_at?: number;
+  scope?: string;
+}
+
+async function mcpTokenRequest(signIn: Pick<McpSignIn, "client" | "resource">, clientId: string, params: Record<string, string>, fetcher: Fetcher): Promise<McpTokens> {
+  const url = signIn.client.token_url;
+  if (!isSecureUrl(url)) throw new McpTokenError(`the token endpoint ${clip(url)} is not https`, "refused");
+  const { headers, body } = oauthTokenRequest({ client_id: clientId, token_auth: "none" }, { ...params, resource: signIn.resource });
+  let res: Response;
+  try {
+    res = await fetcher(url, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(20_000) });
+  } catch (err) {
+    throw new McpTokenError(`the token endpoint did not answer: ${clip(err instanceof Error ? err.message : String(err))}`, "transient");
+  }
+  const text = (await res.text().catch(() => "")).slice(0, 64_000);
+  const t = readTokenResponse(text, res.headers.get("content-type") ?? "");
+  if (!res.ok || t.error || !t.access_token) {
+    const why = t.error ? `${t.error}${t.error_description ? ` — ${clip(t.error_description)}` : ""}` : `${res.status}, no access_token`;
+    const kind = t.error === "invalid_grant" ? "grant" : res.status >= 500 || res.status === 429 ? "transient" : "refused";
+    throw new McpTokenError(`the token endpoint refused (${clip(why, 300)})`, kind);
+  }
+  if (t.token_type && t.token_type.toLowerCase() !== "bearer") throw new McpTokenError(`the token endpoint gave a ${clip(t.token_type, 40)} token; MCP servers take Bearer tokens`, "refused");
+  return {
+    access_token: t.access_token,
+    ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
+    ...(typeof t.expires_in === "number" && t.expires_in > 0 ? { expires_at: Date.now() + t.expires_in * 1000 } : {}),
+    ...(t.scope ? { scope: t.scope } : {}),
+  };
+}
+
+/** The code for tokens, with the same redirect URI and the verifier. */
+export function exchangeMcpCode(signIn: Pick<McpSignIn, "client" | "resource">, clientId: string, o: { code: string; codeVerifier: string; redirectUri: string }, fetcher: Fetcher): Promise<McpTokens> {
+  return mcpTokenRequest(signIn, clientId, { grant_type: "authorization_code", code: o.code, code_verifier: o.codeVerifier, redirect_uri: o.redirectUri }, fetcher);
+}
+
+/** A new access token. A server that rotates sends a new refresh token; one
+ *  that does not keeps the old one valid — the caller keeps it then. */
+export function refreshMcpToken(signIn: Pick<McpSignIn, "client" | "resource">, clientId: string, refreshToken: string, fetcher: Fetcher): Promise<McpTokens> {
+  return mcpTokenRequest(signIn, clientId, { grant_type: "refresh_token", refresh_token: refreshToken }, fetcher);
 }

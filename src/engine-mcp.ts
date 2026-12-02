@@ -97,8 +97,62 @@ function transportFor(s: McpSpec, env: Record<string, string | undefined>, cwd: 
   // because an agent may name a server that has nothing newer.
   // Inside the walls, every request (the SSE stream too) goes through their
   // site proxy (FOL-222): the same list decides as for a command.
+  if (s.bearer) {
+    if (s.type === "sse") throw new Error("an OAuth sign-in works with Streamable HTTP servers only, not the older SSE transport");
+    if (Object.keys(s.headers ?? {}).some((h) => h.toLowerCase() === "authorization")) throw new Error("a server with its own Authorization header cannot also use an OAuth sign-in");
+    return { client: new StreamableHTTPClientTransport(url, { requestInit, fetch: bearerFetch(url, s.bearer, viaProxy ?? fetch) }) };
+  }
   const via = viaProxy ? { fetch: viaProxy } : {};
   return { client: s.type === "sse" ? new SSEClientTransport(url, { requestInit, ...via }) : new StreamableHTTPClientTransport(url, { requestInit, ...via }) };
+}
+
+/** JSON-RPC methods that change nothing on the server: safe to send again
+ *  after a refused token was refreshed. A tools/call is never sent twice —
+ *  nothing in MCP says a server would not run it twice. */
+const REPLAYABLE = new Set(["initialize", "notifications/initialized", "tools/list", "ping", "resources/list", "prompts/list", "notifications/cancelled"]);
+
+function replayable(init: RequestInit | undefined): boolean {
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method === "GET" || method === "DELETE") return true;
+  if (typeof init?.body !== "string") return false;
+  try {
+    const parsed = JSON.parse(init.body) as unknown;
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list.length > 0 && list.every((m) => m && typeof m === "object" && REPLAYABLE.has(String((m as { method?: unknown }).method)));
+  } catch {
+    return false;
+  }
+}
+
+/** Thrown for a 401 on a call that is not sent again: the person is told
+ *  the call may or may not have run, and that the sign-in was renewed. */
+export class McpSignedOutCall extends Error {}
+
+/**
+ * The fetch a signed-in server's transport uses: the token goes on requests
+ * to the approved address alone (never another path or host), redirects are
+ * refused, and a 401 renews the token once — then sends the request again
+ * only when it changes nothing (REPLAYABLE).
+ */
+export function bearerFetch(approved: URL, bearer: NonNullable<McpSpec["bearer"]>, base: typeof fetch): typeof fetch {
+  const at = `${approved.origin}${approved.pathname}`;
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    const plain = { ...init, redirect: "error" as const };
+    if (`${target.origin}${target.pathname}` !== at) return base(input, plain);
+    const send = (token: string) => {
+      const headers = new Headers(init?.headers);
+      headers.set("authorization", `Bearer ${token}`);
+      return base(input, { ...plain, headers });
+    };
+    const token = await bearer({});
+    const res = await send(token);
+    if (res.status !== 401) return res;
+    await res.body?.cancel().catch(() => {});
+    const fresh = await bearer({ rejected: token });
+    if (replayable(init)) return send(fresh);
+    throw new McpSignedOutCall("the server refused the sign-in (401) for this call, so it may not have run; the sign-in was renewed — ask for it again");
+  }) as typeof fetch;
 }
 
 /** A call's result as the loop hands it on: its text and images in the
