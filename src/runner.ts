@@ -230,6 +230,21 @@ function remembered(cfg: McpServerConfig, tpl: McpTemplate): McpServerConfig {
  *  recipe), else the vault's — and never a stored recipe, which would hand a
  *  refresh token and client secret to the server (FOL-677). null: leave
  *  `${n}` as written. */
+/** A provider header goes into ANTHROPIC_CUSTOM_HEADERS as one "Name: value"
+ *  line: a name that is not an HTTP token, or a value (after the vault fills
+ *  it) holding a line break, would split into other lines and dodge the
+ *  value-only put-back, so a site-bound secret could cross whole (Codex,
+ *  fix-secret-binding-3). Such a header is dropped, saying why. */
+export function safeHeaders(headers: Record<string, string>, warnings: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(k)) warnings.push(`provider: header "${k.slice(0, 40)}" is not a valid header name — not sent`);
+    else if (/[\r\n]/.test(v)) warnings.push(`provider: header ${k} holds a line break once its secrets are filled — not sent`);
+    else out[k] = v;
+  }
+  return out;
+}
+
 function plainSecret(tpl: McpTemplate, n: string, live: Record<string, string> = {}): string | null {
   if (isModelKeyName(n)) return null;
   if (Object.prototype.hasOwnProperty.call(live, n)) {
@@ -1795,9 +1810,9 @@ export function agentContext(
       });
     const resolved = substitute(spec.token);
     if (spec.baseUrl) {
-      const headers = Object.fromEntries(
+      const headers = safeHeaders(Object.fromEntries(
         Object.entries(spec.headers).map(([k, v]) => [k, substitute(v)]),
-      );
+      ), providerWarnings);
       providerEnv = providerEnvFor({
         baseUrl: spec.baseUrl,
         token: resolved,
@@ -1833,7 +1848,7 @@ export function agentContext(
     }
     if (spec.fallback?.baseUrl) {
       const fb = spec.fallback;
-      const headers = Object.fromEntries(Object.entries(fb.headers).map(([k, v]) => [k, substitute(v)]));
+      const headers = safeHeaders(Object.fromEntries(Object.entries(fb.headers).map(([k, v]) => [k, substitute(v)])), providerWarnings);
       const fbToken = substitute(fb.token);
       fallbackEnv = providerEnvFor({ baseUrl: fb.baseUrl, token: fbToken, auth: fb.auth, models: fb.models, headers });
       const fbPreset = providerPreset(fb.name);

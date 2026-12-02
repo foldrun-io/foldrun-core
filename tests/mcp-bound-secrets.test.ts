@@ -413,3 +413,14 @@ test("inheritCeiling never inherits into a name that already holds a grant or a 
   const { replaceSpans } = await import("../src/egress.ts");
   assert.equal(replaceSpans("long-cert-value", [["CERT", "long-cert-value"], ["S", "CERT"]]).out, "${CERT}");
 });
+
+test("a provider header whose filled value holds a line break is not sent; replaceSpans stays linear (fix-secret-binding-3, Codex r5)", async () => {
+  const { safeHeaders } = await import("../src/runner.ts");
+  const w: string[] = [];
+  assert.deepEqual(safeHeaders({ "x-test": "fixture-prefix\nfixture-1234", "x-ok": "v", "bad name": "v" }, w), { "x-ok": "v" });
+  assert.equal(w.length, 2);
+  const { replaceSpans } = await import("../src/egress.ts");
+  const t0 = Date.now();
+  assert.equal(replaceSpans("a".repeat(200_000), [["PIN", "a"]]).hits.size, 1);
+  assert.ok(Date.now() - t0 < 2000);
+});

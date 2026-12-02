@@ -336,12 +336,19 @@ export function replaceSpans(
 ): { out: string; hits: Set<string> } {
   const spans: Array<{ start: number; end: number; name: string }> = [];
   const hits = new Set<string>();
+  // Characters already claimed, so each overlap check is one lookup (a
+  // short repeated value stays linear, Codex r5).
+  const taken = new Uint8Array(text.length);
   for (const [name, value] of [...entries].filter(([, v]) => v.length > 0).sort((x, y) => y[1].length - x[1].length)) {
     for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
       const end = at + value.length;
-      if (!allowed(value, at) || spans.some((s) => at < s.end && end > s.start)) continue;
+      if (taken[at] || taken[end - 1] || !allowed(value, at)) continue;
+      // Spans are claimed longest first, so a shorter one cannot hold a whole
+      // longer one inside it: checking both ends finds every overlap.
+      taken.fill(1, at, end);
       spans.push({ start: at, end, name });
       hits.add(name);
+      at = end - 1;
     }
   }
   spans.sort((x, y) => x.start - y.start);
