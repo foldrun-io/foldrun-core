@@ -711,7 +711,8 @@ function scrubber(env: Record<string, string>, names: readonly string[]): (text:
       // Masked as a literal secret, raw and in the encoded forms a body or
       // a form post carries it.
       const n = name.replace(/#\d+$/, "");
-      return v.trim() ? [v, ...encodedForms(v)].map((x) => [x, n] as [string, string]) : [];
+      const forms = [v, JSON.stringify(v).slice(1, -1), new URLSearchParams({ x: v }).toString().slice(2), ...encodedForms(v)];
+      return v.trim() ? [...new Set(forms)].map((x) => [x, n] as [string, string]) : [];
     }
   }).sort((x, y) => y[0].length - x[0].length); // longest first, as redactionsFor orders them
   return (text) => (red.length ? scrubWith(red, text) : text);
