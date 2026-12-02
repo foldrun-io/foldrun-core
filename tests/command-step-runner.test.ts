@@ -262,7 +262,8 @@ test("a command whose end never came back is not handed to on-fail: — the resc
 test("on-fail: takes a command step only on proof it failed or never started, in this attempt", () => {
   const start = { text: "run: publish", commandStarted: true as const };
   assert.equal(commandRescueSafe([start, { exitCode: 1 }]), true, "started, failed");
-  assert.equal(commandRescueSafe([{ text: "run: this agent may not use Bash (…) — the command did not run" }]), true, "never started");
+  assert.equal(commandRescueSafe([{ text: "run: this agent may not use Bash (…) — the command did not run", commandNotRun: true }]), true, "never started");
+  assert.equal(commandRescueSafe([{ text: "run: x — the command did not run" }, { exitCode: 0 }]), false, "the same words printed by the command prove nothing");
   assert.equal(commandRescueSafe([start]), false, "no end");
   assert.equal(commandRescueSafe([]), false, "nothing on record (a pod that vanished)");
   assert.equal(commandRescueSafe([start, { exitCode: 0 }, { text: "verify failed" }]), false, "exit 0, failed after");

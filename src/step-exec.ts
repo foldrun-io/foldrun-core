@@ -278,6 +278,8 @@ export type QueryFn = (args: { prompt: string; options: Record<string, unknown> 
 export type EventExtra = {
   /** run: (FOL-667) — the command was handed to the shell: it may have acted, so nothing re-runs it unasked. */
   commandStarted?: true;
+  /** run: — set by foldrun's own refusal before the shell started (never by anything the command printed). */
+  commandNotRun?: true;
   /** run: — how the command ended (exit code, or the signal that ended it). */
   exitCode?: number | null;
   exitSignal?: string;
@@ -461,7 +463,7 @@ export async function executeStep(
   // run: (FOL-667) — a command outside its sandbox is refused at the door, before any folder, link, hook or
   // file is made (Codex r2, r3).
   if (opts.command !== undefined && opts.commandInSandbox !== true) {
-    opts.emit("error", "run: a command step runs only inside its sandbox, and this executor is not in one — the command did not run");
+    opts.emit("error", "run: a command step runs only inside its sandbox, and this executor is not in one — the command did not run", { commandNotRun: true });
     return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
   }
   // `workspace/…` for the shell, the scripts and a shell `verify:` — the
@@ -598,7 +600,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   let commandStdoutCut = false;
   if (opts.command !== undefined) {
     const refuse = (why: string): ExecOutcome => {
-      emit("error", `run: ${why} — the command did not run`);
+      emit("error", `run: ${why} — the command did not run`, { commandNotRun: true });
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     };
     if (opts.commandInSandbox !== true) return refuse("a command step runs only inside its sandbox, and this executor is not in one");

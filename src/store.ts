@@ -3452,6 +3452,8 @@ export interface RunEvent {
   bytes?: number;
   /** run: (FOL-667) — on the line that handed the command to the shell: it may have acted from here on. */
   commandStarted?: true;
+  /** run: — on foldrun's own refusal before the shell started: proof the command did not run. */
+  commandNotRun?: true;
   /** run: — how the command ended: its exit code (null when a signal ended it) and that signal. */
   exitCode?: number | null;
   exitSignal?: string;

@@ -1902,7 +1902,7 @@ export function parseDriverLine(
   line: string,
   /** The step's declared remotes: a2a_send's display names one of these or none. */
   declared: DisplayDeclared = {},
-): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
+): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith("{")) return null;
   try {
@@ -1927,6 +1927,7 @@ export function parseDriverLine(
         ...(parsed.responding === true ? { responding: true as const } : {}),
         // run: (FOL-667) — the command was handed to the shell, and how it ended.
         ...(parsed.commandStarted === true ? { commandStarted: true as const } : {}),
+        ...(parsed.commandNotRun === true ? { commandNotRun: true as const } : {}),
         ...(Number.isInteger(parsed.exitCode) || parsed.exitCode === null ? { exitCode: parsed.exitCode as number | null } : {}),
         ...(typeof parsed.exitSignal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(parsed.exitSignal) ? { exitSignal: parsed.exitSignal } : {}),
       };

@@ -3265,7 +3265,7 @@ async function runStepBody(
               ? `the ${process.env.FOLDRUN_RUN_ISOLATION} executor does not say it runs commands, so nothing is sent to it`
               : null;
       if (why) {
-        push("error", `run: ${why} — the command did not run`);
+        push("error", `run: ${why} — the command did not run`, { commandNotRun: true });
         step.status = "failed";
         save();
         return;
@@ -5315,9 +5315,10 @@ export function commandRetrySafe(events: { text?: string; commandStarted?: true;
 
 /** May a failed command attempt go to its rescuer? Only on proof: a recorded start then a recorded failed end, or
  *  a refusal that says the command did not run. */
-export function commandRescueSafe(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+export function commandRescueSafe(events: { text?: string; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
   if (commandRetrySafe(events)) return true;
-  return !events.some((e) => e.commandStarted === true) && events.some((e) => typeof e.text === "string" && /^run: .*— the command did not run$/.test(e.text));
+  // foldrun's own structured mark, never text: a command can print anything, a refusal line included (Codex r7).
+  return !events.some((e) => e.commandStarted === true) && events.some((e) => e.commandNotRun === true);
 }
 
 /** Did a command step's attempt start its command and never report how it ended? No start line is unknown too
