@@ -22,25 +22,27 @@ export const CAPTURE_SLACK = 4096;
  * its stored form; a multi-line value also line by line, because a file is
  * read back a line at a time (the Read tool numbers each); and every value
  * also as it appears inside JSON, where `"` `\` and newlines are escaped — a
- * tool's input is JSON. Values under 8 characters are skipped: a two-letter
- * secret would redact half the language, and anything that short is not one.
+ * tool's input is JSON. A declared value is masked at ANY length (FOL-709: a
+ * four-digit PIN is a secret); one under 8 characters is masked only where it
+ * stands alone as a token (see `standsAlone`), so the same digits inside a
+ * longer number, a date or a word are left as they were.
  */
 export function redactionsFor(secrets: Record<string, string | undefined>): [string, string][] {
   const out = new Map<string, string>();
   const put = (v: string, name: string) => {
-    if (v.length >= 8 && !out.has(v)) out.set(v, name);
+    if (v.trim() !== "" && !out.has(v)) out.set(v, name);
   };
   // Every value also as a tool prints it encoded (Kousha's review, 14 Nov
   // 2026): hex, URL-encoded, and base64 — standard and URL-safe, at each of
   // the three byte alignments it can take inside a longer encoded text
   // (`base64 <<< "user:$TOKEN"`, a JWT segment, a Basic header the agent built).
   const add = (v: string, name: string) => {
-    if (v.length < 8) return;
     put(v, name);
     for (const e of encodedForms(v)) put(e, name);
   };
   for (const [name, raw] of Object.entries(secrets)) {
-    if (typeof raw !== "string") continue;
+    // a blank value is no secret, and its JSON form (`\n`) would mask every line break
+    if (typeof raw !== "string" || raw.trim() === "") continue;
     // An API connection's header values are each a secret in their own right
     // (a token, Basic credentials) — and a Basic header's password too.
     // An exported client certificate's passphrase and private key reach the
@@ -127,6 +129,58 @@ export function encodedForms(v: string): string[] {
  *  fewer characters than that is no key. */
 const EDGE_MIN = 8;
 
+/** A value shorter than this is masked only where it stands alone. */
+export const WHOLE_TOKEN_BELOW = 8;
+
+const WORD = /[\p{L}\p{N}_]/u;
+const DIGIT = /\p{Nd}/u;
+const NUMBER_GLUE = ".,:/-+";
+
+/** Does the match `text[at, end)` stand alone as a token? Not touching a
+ *  letter, digit or `_` on either side, and — for a value of digits only — not
+ *  a piece of a longer number: `1234` is not found in `1234.50`, `12,345`,
+ *  `2026-1234` or `10:1234`, but is in `pin 1234.`, `PIN=1234`, `"1234"`. */
+function standsAlone(text: string, at: number, end: number, numeric: boolean): boolean {
+  const before = text[at - 1];
+  const after = text[end];
+  if ((before && WORD.test(before)) || (after && WORD.test(after))) return false;
+  if (numeric) {
+    if (after && NUMBER_GLUE.includes(after) && DIGIT.test(text[end + 1] ?? "")) return false;
+    if (before && NUMBER_GLUE.includes(before) && DIGIT.test(text[at - 2] ?? "")) return false;
+  }
+  return true;
+}
+
+/** Every value → its marker, in one pass over the original text, longest
+ *  first, spans never overlapping: a short value cannot match inside a longer
+ *  secret already claimed, nor inside a marker an earlier replacement wrote. */
+function replaceValues(redactions: [string, string][], text: string): string {
+  const spans: { start: number; end: number; name: string }[] = [];
+  const taken = new Uint8Array(text.length);
+  for (const [value, name] of redactions) {
+    if (!value) continue;
+    const short = value.length < WHOLE_TOKEN_BELOW;
+    const numeric = short && /^\p{Nd}+$/u.test(value);
+    for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+      const end = at + value.length;
+      if (taken[at] || taken[end - 1]) continue;
+      if (short && !standsAlone(text, at, end, numeric)) continue;
+      taken.fill(1, at, end);
+      spans.push({ start: at, end, name });
+      at = end - 1;
+    }
+  }
+  if (!spans.length) return text;
+  spans.sort((x, y) => x.start - y.start);
+  let out = "";
+  let from = 0;
+  for (const sp of spans) {
+    out += `${text.slice(from, sp.start)}[redacted:${sp.name}]`;
+    from = sp.end;
+  }
+  return out + text.slice(from);
+}
+
 /**
  * Every secret value in `text` → `[redacted:NAME]` (the runner's scrub), and
  * also the piece of one a cut left at an end of the text. A sandbox cuts what
@@ -138,8 +192,7 @@ const EDGE_MIN = 8;
  * masked as that value, plain or in any of the encoded forms in the list.
  */
 export function scrubWith(redactions: [string, string][], text: string): string {
-  let out = text;
-  for (const [value, name] of redactions) out = out.split(value).join(`[redacted:${name}]`);
+  let out = replaceValues(redactions, text);
   if (out.length < EDGE_MIN) return out;
   for (const [value, name] of redactions) {
     if (value.length <= EDGE_MIN) continue;
@@ -182,7 +235,22 @@ const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A
  *  key a tool read off disk is not kept just because it was never a secret
  *  of ours. Ordinary text (ids, URLs, paths, hashes) is left as it was. */
 export function maskPatterns(text: string): string {
-  return redactText(text).replace(PRIVATE_KEY, "[redacted:private key]");
+  return redactText(text).replace(CREDENTIAL_HEADER, maskHeaderValue).replace(PRIVATE_KEY, "[redacted:private key]");
+}
+
+// A credential header's value, at any length (FOL-709): `Authorization`,
+// `X-Api-Key`, `Cookie` and the like carry a secret whatever it looks like, so
+// a short one the shape rules above cannot know is masked by the header's
+// name. Plain (`-H 'X-Api-Key: 1234'`), as a JSON field, or in a tool's
+// JSON-escaped input. The value ends at a quote, a backslash or the line.
+const CREDENTIAL_HEADER =
+  /(?<![\p{L}\p{N}-])((?:proxy-)?authorization|x-api-key|api-key|x-auth-token|x-access-token|x-amz-security-token|set-cookie|cookie)(["']?[ \t]*[:=][ \t]*["']?)([^\r\n"'\\]+)/giu;
+
+function maskHeaderValue(whole: string, name: string, sep: string, value: string): string {
+  // the agent's own `${NAME}` placeholder, or a value already masked, is no secret
+  if (/^\s*(?:(?:Bearer|Basic|Token)\s+)?(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\[redacted:[^\]]*\])\s*$/i.test(value)) return whole;
+  const trail = /\s*$/.exec(value)![0];
+  return `${name}${sep}[redacted:header]${trail}`;
 }
 
 /** Masked, then cut to the cap. */
