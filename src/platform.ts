@@ -241,6 +241,11 @@ export interface PlatformHooks {
    * reach. Absent or false: it reaches the engine as it always did.
    */
   wallsRestricted?(isolation: string): boolean;
+  /** FOL-695: can a step under this isolation be held to the hosts its run
+   *  was started with — a pod walled to the egress proxy, DNS walled too, a
+   *  proxy that ends TLS for every host? Absent or false: a run that names
+   *  its hosts is refused before any step runs, never run wider. */
+  holdsRunHosts?(isolation: string): boolean;
   /**
    * An operator setting, by the environment variable that used to hold it
    * (30 Oct 2026): the platform answers with the operator's value where one

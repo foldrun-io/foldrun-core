@@ -161,6 +161,47 @@ export function siteCovers(site: string, host: string): boolean {
   return h === s;
 }
 
+// ---- A run's own host list (FOL-695) ---------------------------------------
+// Given when the run is started (`allowedHosts`), it only NARROWS: a step of
+// that run reaches a host only if its own network: allows it AND the run's
+// list names it. Exact host names in this version — no `*.`, no address.
+
+/** The most hosts one run may name. */
+export const RUN_HOSTS_MAX = 50;
+
+/** An IP address written as a name: dotted or bare numbers, hex, octal. */
+const NUMERIC_HOST = /^(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+))*$/i;
+
+/** Why a run's host list cannot be taken, or null. `[]` is a list: no host. */
+export function runHostsProblem(list: unknown): string | null {
+  if (!Array.isArray(list)) return "allowedHosts must be a list of host names";
+  if (list.length > RUN_HOSTS_MAX) return `allowedHosts names at most ${RUN_HOSTS_MAX} hosts`;
+  for (const h of list) {
+    if (typeof h !== "string") return "allowedHosts must be a list of host names";
+    const v = h.trim().toLowerCase().replace(/\.$/, "");
+    if (!v || v.length > 253) return `allowedHosts: ${JSON.stringify(String(h).slice(0, 80))} is not a host name`;
+    if (v.startsWith("*.")) return `allowedHosts: ${JSON.stringify(v.slice(0, 80))} — name each host exactly; a wildcard is not taken here`;
+    if (v.includes(":") || v.startsWith("[") || NUMERIC_HOST.test(v)) return `allowedHosts: ${JSON.stringify(v.slice(0, 80))} — a host name, not an address or a port`;
+    if (!SITE.test(v) || !v.includes(".")) return `allowedHosts: ${JSON.stringify(v.slice(0, 80))} is not a host name (such as preview-42.example.com)`;
+  }
+  return null;
+}
+
+/** Said when a run names its hosts on an install that cannot hold a step
+ *  to them (Platform.holdsRunHosts). */
+export const RUN_HOSTS_UNHELD = "network: this run was started with its own hosts (allowedHosts), and this install cannot hold a step to them — it needs the hosted sandbox walled to the egress proxy, DNS walled too. Refused before it ran; start it without allowedHosts to run it as the agent's network: allows.";
+
+/** The list as it is kept: lowercase, no trailing dot, each once, sorted. */
+export function normalRunHosts(list: string[]): string[] {
+  return [...new Set(list.map((h) => h.trim().toLowerCase().replace(/\.$/, "")))].sort();
+}
+
+/** Does a run's list name `host` (any port)? */
+export function runHostAllows(list: readonly string[], host: string): boolean {
+  const h = normalHost(host);
+  return list.includes(h);
+}
+
 /** May a step under `policy` reach `host`? `open` reaches any public host —
  *  the caller still refuses private addresses, which no level opens. */
 export function networkAllows(policy: Pick<NetworkPolicy, "level" | "hosts">, host: string): boolean {
