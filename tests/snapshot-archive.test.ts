@@ -109,14 +109,24 @@ test("a broken archive is refused, not half-read: not gzip, a bad checksum, not 
   refused(zlib.gzipSync(Buffer.concat([raw("a", { content: Buffer.from("x") }), Buffer.alloc(1024, 0), Buffer.from("trailing")])), /after the end/);
 });
 
-test("20,000 files unpack in well under a second (the clash check is not quadratic)", () => {
-  const many = Array.from({ length: 20_000 }, (_, i) => ({ path: `d${i % 50}/f${i}.txt`, mode: 0o644, content: Buffer.from("x") }));
-  const packed = packSnapshot(many);
-  const t0 = performance.now();
-  const out = unpackSnapshot(packed.archive);
-  const ms = performance.now() - t0;
-  assert.equal(out.entries.length, 20_000);
-  assert.ok(ms < 1500, `${Math.round(ms)} ms`);
+test("unpacking grows linearly with the file count (the clash check is not quadratic)", () => {
+  // Measured against itself, not a clock: a busy machine (five suites at once) slows both sizes alike, and a
+  // fixed 1.5 s limit failed there while the code was fine. 10x the files is ~10-25x the time when linear (fixed costs weigh more at 2,000) and
+  // ~100x when quadratic; the best of three of each takes out a pause.
+  const archiveOf = (n: number) => packSnapshot(Array.from({ length: n }, (_, i) => ({ path: `d${i % 50}/f${i}.txt`, mode: 0o644, content: Buffer.from("x") }))).archive;
+  const best = (archive: Buffer, n: number) => {
+    let low = Infinity;
+    for (let r = 0; r < 3; r++) {
+      const t0 = performance.now();
+      const out = unpackSnapshot(archive);
+      low = Math.min(low, performance.now() - t0);
+      assert.equal(out.entries.length, n);
+    }
+    return low;
+  };
+  const small = best(archiveOf(2_000), 2_000);
+  const large = best(archiveOf(20_000), 20_000);
+  assert.ok(large < Math.max(small, 1) * 50, `2,000 files ${small.toFixed(1)} ms, 20,000 files ${large.toFixed(1)} ms`);
 });
 
 test("clashes are found whatever the case, and the writer refuses what the reader would (Codex)", () => {
