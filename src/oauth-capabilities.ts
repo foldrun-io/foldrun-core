@@ -134,7 +134,7 @@ export const OAUTH_CAPABILITIES: OAuthCapability[] = [
   },
   {
     id: "client.protected-resource-metadata", role: "client", title: "An MCP server's sign-in found from its URL", spec: "RFC 9728, MCP authorization",
-    status: "supported", note: "Connections → MCP server, or `foldrun connect NAME --mcp <url>`: the 401's `resource_metadata`, else the well-known places, path first; a document for another resource is refused, and the authorization server must list PKCE S256.",
+    status: "supported", note: "Connections → MCP server, or `foldrun connect NAME --mcp <url>`: the 401's `resource_metadata`, else the well-known places, path (and query) first; a document naming any other resource is refused, and the authorization server must list PKCE S256 and send `iss` (RFC 9207).",
     proof: [core("tests/oauth-mcp.test.ts", "the 401's resource_metadata is read first"), core("tests/oauth-mcp.test.ts", "metadata for another resource is refused"), platform("tests/oauth-mcp-connect.test.ts", "from the URL alone"), web("tests/oauth-mcp-route.test.ts", "POST { mcp }: discovered, registered"), cli("tests/cli-parity-dashboard.test.ts", "connect --mcp")],
   },
   {

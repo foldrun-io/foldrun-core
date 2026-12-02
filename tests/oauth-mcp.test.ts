@@ -16,6 +16,7 @@ import {
   registerMcpClient,
   clientMetadataDocument,
   mcpServerUrlProblem,
+  exactHost,
 } from "../src/oauth-mcp.ts";
 
 type Route = (init?: RequestInit) => Response;
@@ -38,6 +39,7 @@ const AS = {
   token_endpoint: "https://auth.example.com/token",
   registration_endpoint: "https://auth.example.com/register",
   code_challenge_methods_supported: ["S256"],
+  authorization_response_iss_parameter_supported: true,
 };
 
 test("canonical resource and the URL check", () => {
@@ -189,18 +191,40 @@ test("the client ID metadata document names its own URL as client_id", () => {
   assert.deepEqual(doc.redirect_uris, ["https://dash.example.com/v1/oauth/callback"]);
 });
 
-test("an authorization server whose endpoints are on another site is refused unless it sends iss (mix-up, RFC 9700 §4.4.2)", async () => {
+test("an authorization server that does not send iss is refused (mix-up, RFC 9700 §4.4.2)", async () => {
   const routes = (as: object) => fake({
     "POST https://mcp.example.com/mcp": () => new Response("", { status: 401 }),
     "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] }),
     "https://auth.example.com/.well-known/oauth-authorization-server": json(as),
   }).fetcher;
-  const mixed = { ...AS, authorization_endpoint: "https://accounts.big-provider.example/authorize" };
-  await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", routes(mixed)), /another site .* mix-up/);
-  await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", routes({ ...AS, registration_endpoint: "https://elsewhere.example/register" })), /another site/);
-  // One that sends iss is checked by the callback instead.
-  const ok = await discoverMcpSignIn("https://mcp.example.com/mcp", routes({ ...mixed, authorization_response_iss_parameter_supported: true }));
-  assert.equal(ok.client.authorize_url, mixed.authorization_endpoint);
+  await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", routes({ ...AS, authorization_response_iss_parameter_supported: undefined })), /does not send iss .* refused/);
+  await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", routes({ ...AS, authorization_response_iss_parameter_supported: false })), /does not send iss/);
+  // One that sends it is checked by the callback, which refuses an answer without it.
+  assert.equal((await discoverMcpSignIn("https://mcp.example.com/mcp", routes(AS))).client.iss_parameter, true);
+});
+
+test("a query is part of the resource: its own well-known place, and a document without it is refused (RFC 9728 §3.1)", async () => {
+  const { fetcher, calls } = fake({
+    "POST https://mcp.example.com/mcp?team=a": () => new Response("", { status: 401 }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp?team=a": json({ resource: "https://mcp.example.com/mcp?team=a", authorization_servers: ["https://auth.example.com"] }),
+    "https://auth.example.com/.well-known/oauth-authorization-server": json(AS),
+  });
+  assert.equal((await discoverMcpSignIn("https://mcp.example.com/mcp?team=a", fetcher)).resource, "https://mcp.example.com/mcp?team=a");
+  assert.equal(calls[1]!.url, "https://mcp.example.com/.well-known/oauth-protected-resource/mcp?team=a");
+  await assert.rejects(fetchProtectedResource("https://mcp.example.com/mcp?team=a", fake({
+    "POST https://mcp.example.com/mcp?team=a": () => new Response("", { status: 401 }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp?team=a": json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] }),
+  }).fetcher), /refused \(RFC 9728/);
+});
+
+test("a public handshake with a discovery outage is not reported as needing no sign-in", async () => {
+  await assert.rejects(fetchProtectedResource("https://mcp.example.com/mcp", fake({
+    "POST https://mcp.example.com/mcp": json({ jsonrpc: "2.0", id: 1, result: {} }),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": () => new Response("", { status: 503 }),
+  }).fetcher), (err: Error) => /no OAuth sign-in found/.test(err.message) && !/needs no OAuth/.test(err.message));
+  assert.equal(exactHost("*.example.com"), false);
+  assert.equal(exactHost("mcp.example.com"), true);
+  assert.notEqual(mcpServerUrlProblem("https://*.example.com/mcp"), null);
 });
 
 test("discovery is bounded: at most three authorization servers are tried, once each", async () => {
