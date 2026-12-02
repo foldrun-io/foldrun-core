@@ -3251,9 +3251,12 @@ async function runStepBody(
     if (commandStep) {
       // The parser's own rules, read again here: a flow started straight from parsed steps (the CLI's local run)
       // never went through check. maxOutputTokens is left out: a record carries the flow's default on it.
-      const written = !step.run?.trim() ? "the command is empty" : runStepProblems({ ...(step as unknown as FlowStep), maxOutputTokens: undefined })[0]?.replace(/^run: — /, "");
-      const why = written
-        ? written
+      const written = !step.run?.trim() ? "the command is empty" : null;
+      const writtenRule = written ?? runStepProblems({ ...(step as unknown as FlowStep), maxOutputTokens: undefined })[0]?.replace(/^run: — /, "");
+      const why = writtenRule
+        ? writtenRule
+        : !allowed.includes("Bash")
+          ? "this agent may not use Bash (its tools:, disallowedTools: or permissionMode: plan), and a command step runs with the agent's own rights"
         : step.verify !== undefined && /^\s*judge:/i.test(step.verify)
           ? "verify: judge: is a model call; a command step checks its work with contains:, matches:, file: or a shell command"
           : !isolatedRun()
@@ -3857,7 +3860,9 @@ async function runStepBody(
       // step that may fetch or browse the open web defaults to open; every
       // other to the trusted list plus what it declares.
       const workspaceName = path.basename(workspaceRootOf(agentDir));
-      const readsWeb = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.some((a) => a === "fetch" || a === "browse"));
+      // A command step uses none of the agent's tools: a web tool neither opens its network nor makes it browse
+      // (FOL-667, Codex r4) — its sandbox is held to the trusted list and what the agent declares under network:.
+      const readsWeb = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.some((a) => a === "fetch" || a === "browse"));
       // Secrets bound to sites in the vault: filled by the proxy for those
       // sites alone, never put in the sandbox (egress.ts).
       const boundSites = secretSites(tenant, Object.keys(liveSecrets), workspaceName);
@@ -3867,7 +3872,7 @@ async function runStepBody(
       // and the door on the grant. Only where the install lists the vendor.
       // Only for a step that may browse: a step whose web block only fetches
       // or searches keeps its vendor calls as they were (Codex review).
-      const mayBrowse = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
+      const mayBrowse = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
       const vendorDoor = mayBrowse && !commandStep ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
       if (vendorDoor) {
         const key = clockEnv.FOLDRUN_BROWSER_SECRET;
@@ -3976,7 +3981,7 @@ async function runStepBody(
       // its list where the executor walls the step's network, refused when
       // it names a vendor that list cannot hold, else as before phase 3
       // (browse-egress.ts browseVerdict, FOL-110).
-      const browses = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
+      const browses = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
       const browse = browses && lease?.proxy
         ? browseVerdict({
             // FOL-695: a run held to its hosts browses as an enforced list does.
@@ -4393,7 +4398,10 @@ async function runStepBody(
                 // No model exists by this name and no credential is in the sandbox: a runner image older than
                 // FOL-667, which ignores `command`, fails at its model call rather than doing anything (Codex r3).
                 model: "foldrun/command-step-no-model",
-                allowed: ["Bash"],
+                // Bash only if the agent has it after plan mode and disallowedTools: never granted here (Codex r4).
+                allowed: allowed.filter((t) => t === "Bash"),
+                // None of the agent's tools: no browser, search or script tool is started for a command.
+                scripts: [],
                 // Names only: which env variables hold secrets, so a value the output cap cut is masked there.
                 commandSecretNames: Object.keys(liveSecrets),
                 // A command needs none of the model's tools: no MCP servers (their configs carry filled headers),
@@ -5295,8 +5303,10 @@ export function commandAttemptFrom(step: Pick<StepRecord, "tryEventsFrom" | "eve
 /** May a failed command attempt run again? Only if its command never started, or its last start has a recorded
  *  end that is not 0. A re-attach counts as started: the record before it may not hold the start line. */
 export function commandRetrySafe(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
+  // No start line is not "never started": a log that stalled before it can still have run the command (Codex r4).
+  // Only a recorded end that is not 0, after a recorded start, lets retry: run it again.
   const start = events.findLastIndex((e) => e.commandStarted === true);
-  if (start < 0) return !events.some((e) => typeof e.text === "string" && e.text.startsWith("driver changed mid-step"));
+  if (start < 0) return false;
   return events.slice(start + 1).some((e) => (typeof e.exitCode === "number" && e.exitCode !== 0) || (e.exitCode === null && typeof e.exitSignal === "string"));
 }
 

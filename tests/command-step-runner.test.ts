@@ -165,7 +165,7 @@ test("the exit and the acted check read from the command's own start line (a re-
 
 test("retry: runs a command again only after a known failed exit, never after an unknown end", () => {
   const started = { text: "run: x", commandStarted: true as const };
-  assert.equal(commandRetrySafe([]), true, "never started");
+  assert.equal(commandRetrySafe([]), false, "no start line is not proof it never ran (a stalled log)");
   assert.equal(commandRetrySafe([started, { exitCode: 2 }]), true, "known non-zero");
   assert.equal(commandRetrySafe([started, { exitCode: null, exitSignal: "SIGTERM" }]), true, "known signal (its timeout)");
   assert.equal(commandRetrySafe([started]), false, "no end came back");
@@ -203,5 +203,37 @@ test("a command step gets only the secrets its agent declares, never a tool's", 
     assert.ok(Object.values(env).some((v) => v === "own-value-123456"), "its own secret is there");
     assert.ok(!Object.values(env).some((v) => typeof v === "string" && v.includes("crm-value-123456")), "the tool's key is not");
     assert.ok(!Object.keys(env).includes("CRM_KEY"));
+  });
+});
+
+test("plan mode or disallowedTools: [Bash] — the command step is refused before anything is sent", async () => {
+  let called = 0;
+  const fake: Fake = async () => (called++, ok("x"));
+  for (const extra of ["permissionMode: plan", "disallowedTools: [Bash]"]) {
+    const files = { "agents/builder/agent.md": `---\nname: builder\ndescription: builds\ntools: [code]\n${extra}\n---\n\nBuild.\n` };
+    await withWs("fake", fake, files, async () => {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.status, "failed", extra);
+      assert.ok(done!.steps[0]!.events.some((e) => /may not use Bash/.test(e.text)), JSON.stringify(done!.steps[0]!.events.map((e) => e.text)));
+    });
+  }
+  assert.equal(called, 0);
+});
+
+test("a command step's input names no tools but Bash, and no scripts", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    seen.push(args);
+    args.emit("info", "run: npm test", { commandStarted: true });
+    args.emit("info", "run: the command exited 0", { exitCode: 0 });
+    return ok("ok");
+  };
+  const files = { "agents/builder/agent.md": "---\nname: builder\ndescription: builds\ntools: [code, web]\n---\n\nBuild.\n" };
+  await withWs("fake", fake, files, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    await waitForRun("acme", "desk", run.id, 20_000);
+    assert.deepEqual(seen[0]!.input.allowed, ["Bash"]);
+    assert.deepEqual(seen[0]!.input.scripts, []);
   });
 });

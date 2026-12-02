@@ -630,7 +630,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     // Derived names too: a client certificate exports NAME_KEY, NAME_PASSPHRASE_FILE beside NAME (Codex r3).
     const secrets: string[] = [];
     for (const n of opts.commandSecretNames ?? []) {
-      const keys = Object.keys(env).filter((k) => k === n || k === `FOLDRUN_DECLARED_${n}` || k.startsWith(`${n}_`));
+      // NAME_HOST, NAME_PORT, NAME_USER are where to connect, not secrets: masking them would hide a host name.
+      const keys = Object.keys(env).filter((k) => k === n || k === `FOLDRUN_DECLARED_${n}` || (k.startsWith(`${n}_`) && !/_(HOST|PORT|USER)$/.test(k)));
       for (const v of keys.map((k) => env[k])) {
         if (typeof v !== "string" || v.length < 8) continue;
         secrets.push(v);
