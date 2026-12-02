@@ -1801,7 +1801,11 @@ export function apiWrapperHeaderValues(text: string): string[] {
     const at = h.indexOf(": ");
     if (at < 0) continue;
     const v = h.slice(at + 2);
-    if (v) out.push(v);
+    // Credential headers only, at any length: masking X-API-Version: 1 or Accept: application/json would break
+    // what the command prints, a valid output: json included (Codex r9). The host scrubber still masks every
+    // header value from 8 characters, as on every step.
+    const credential = /auth|key|token|secret|pass|code|cookie|session|signature|credential/i.test(h.slice(0, at));
+    if (v && credential) out.push(v);
     const scheme = /^(?:Bearer|Basic|Token|Bot)\s+(\S+)$/i.exec(v);
     if (scheme) out.push(scheme[1]!);
   }

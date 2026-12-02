@@ -166,4 +166,14 @@ test("an @api secret's short header value is masked when a verbose request print
   fs.writeFileSync(wrap, `#!/bin/sh\nexec curl -sS -H 'X-Access-Code: 4821' "$@"\n`);
   const { out } = await run(`echo '> X-Access-Code: 4821'`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CRM: wrap }, commandSecretNames: ["CRM"] });
   assert.equal(out.result, "> X-Access-Code: [redacted]");
+  assert.deepEqual(apiWrapperHeaderValues(`exec curl -sS -H 'X-API-Version: 1' -H 'Accept: application/json' "$@"`), [], "a header that carries no credential is not masked here");
+});
+
+test("output: json survives a non-credential @api header", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "api-"));
+  const wrap = path.join(dir, "CRM");
+  fs.writeFileSync(wrap, `#!/bin/sh\nexec curl -sS -H 'X-API-Version: 1' -H 'X-Api-Key: k9' "$@"\n`);
+  const { out } = await run(`printf '{"count":12}'`, { output: "json", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CRM: wrap }, commandSecretNames: ["CRM"] });
+  assert.equal(out.status, "completed");
+  assert.deepEqual(out.data, { count: 12 });
 });
