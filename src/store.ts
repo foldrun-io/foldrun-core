@@ -1230,6 +1230,10 @@ export interface FlowStep {
   optional: boolean; // "2?" — failure doesn't fail the flow
   /** Set when the step targets another flow (`[[flow:name]]`) instead of an agent. */
   subflow?: string;
+  /** `run:` — the step runs this shell command and calls no model (FOL-667). The named agent gives only its
+   *  environment (sandbox, runtime, secrets, network, hooks). Kept exactly as written: never unquoted, never
+   *  filled with an input, the previous result or an item — those reach the command as files and stdin. */
+  run?: string;
   /** Overrides the agent's own model for this step only. */
   model?: string;
   /** Overrides the agent's own effort for this step only — the expensive
@@ -1740,7 +1744,7 @@ const OPTION_RE = /^(\s+)([a-z_-]+):(.*)$/;
  *  key. The consistency suite reads this list against the docs. */
 export const STEP_OPTION_KEYS: ReadonlySet<string> = new Set([
   "approve", "ask", "case", "delegate", "each", "effort", "else", "limits", "loop", "max", "max_output_tokens", "max_turns", "model",
-  "on-fail", "onfail", "output", "parallel", "preview", "retry", "schema", "timeout", "until", "verify", "wait", "when",
+  "on-fail", "onfail", "output", "parallel", "preview", "retry", "run", "schema", "timeout", "until", "verify", "wait", "when",
 ]);
 
 /** A line that opens a markdown block rather than continuing a sentence:
@@ -1891,6 +1895,24 @@ export function markerPresent(text: string | null | undefined, marker: string): 
   return false;
 }
 
+/** What a `run:` step may not also say (FOL-667): each of these asks for a model, or for a model's tool calls,
+ *  which a command step never makes. Read on the options as written, before any default is copied on. */
+export function runStepProblems(step: FlowStep): string[] {
+  if (step.run === undefined) return [];
+  const out: string[] = [];
+  const no = (what: string, why: string) => out.push(`run: — ${what} cannot go with run: (${why})`);
+  if (step.subflow) no(`[[flow:${step.subflow}]]`, "a command step runs in an agent's sandbox; name the agent whose environment it uses");
+  if (step.model !== undefined) no("model:", "a command step calls no model");
+  if (step.effort !== undefined) no("effort:", "a command step calls no model");
+  if (step.maxOutputTokens !== undefined) no("max_output_tokens:", "a command step calls no model");
+  if (step.maxTurns !== undefined) no("max_turns:", "a command step has no turns");
+  if (step.delegate?.length) no("delegate:", "a command step hands nothing to an agent");
+  if (step.ask !== undefined) no("ask:", "the answer would go to a model");
+  if (step.limits !== undefined) no("limits:", "a command step makes no tool calls");
+  if (step.verify !== undefined && /^\s*judge:/i.test(step.verify)) no("verify: judge:", "the judge is a model call; check the output with contains:, matches:, file: or a shell command");
+  return out;
+}
+
 export function parseFlow(file: string, raw: string): FlowInfo {
   // A flow saved with CRLF (Windows, some editors) read as no steps at all:
   // every line kept its "\r", which STEP_RE's `.` will not match. Read it as
@@ -2036,6 +2058,12 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         else step.timeout = secs;
       }
       else if (key === "verify") step.verify = value;
+      else if (key === "run") {
+        // The raw text, not `value`: unquoting would change what a quoted path means to the shell.
+        const command = rawValue.trim();
+        if (!command) (step.problems ??= []).push("run: — the command is empty");
+        else step.run = command;
+      }
       else if (key === "output") {
         if (/^json$/i.test(value)) step.output = "json";
         else problem("the only shape is json");
@@ -2110,6 +2138,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     }
   }
   endBlock();
+  for (const step of steps) for (const p of runStepProblems(step)) (step.problems ??= []).push(p);
   // A frontmatter enum written with a typo — `overlap: que` — read as null
   // and ran with the silent default. flows.md promises otherwise ("a value
   // the option cannot read is a check error, never a guess"); make it true

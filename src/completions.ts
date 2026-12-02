@@ -332,6 +332,7 @@ const STEP_OPTIONS: Completion[] = [
   { label: "retry", insert: "retry: 1" },
   { label: "timeout", insert: "timeout: 300", hint: "seconds" },
   { label: "verify", insert: "verify: ", hint: "shell command, or contains:/matches:/file:/judge:" },
+  { label: "run", insert: "run: ", hint: "run this shell command in the agent's sandbox, no model" },
   { label: "output", insert: "output: json", hint: "the step returns a JSON value" },
   { label: "each", insert: "each: items", hint: "fan out: lines | items | rows of <csv>" },
   { label: "model", insert: "model: fast" },
