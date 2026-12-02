@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.8.1] — 2026-12-02
+
+- fix(capture): declared secrets under 3 characters are not masked (FOL-709) ([94ff66f](https://github.com/foldrun-io/foldrun-core/commit/94ff66f))
+- fix(capture): mask declared secrets at any length, credential headers by name (FOL-709) ([bbc7151](https://github.com/foldrun-io/foldrun-core/commit/bbc7151))
+
 ## [37.8.0] — 2026-12-02
 
 ### Widened in the public API
