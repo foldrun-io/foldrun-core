@@ -5,20 +5,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } from "../src/run-container.ts";
-import { startFlowRun, waitForRun } from "../src/runner.ts";
+import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { FlowStep } from "../src/store.ts";
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
 
-async function withWs(iso: string | undefined, fake: Fake | null, files: Record<string, string>, body: () => Promise<void>) {
+async function withWs(iso: string | undefined, fake: Fake | null, files: Record<string, string>, body: () => Promise<void>, noCommands = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cmdrun-"));
   const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION };
   process.env.FOLDRUN_DATA = root;
   if (iso) process.env.FOLDRUN_RUN_ISOLATION = iso;
   else delete process.env.FOLDRUN_RUN_ISOLATION;
   const prevIso = platform.isolation;
-  if (fake) registerPlatform({ isolation: { fake } });
+  const prevRuns = platform.runsCommands;
+  if (fake) registerPlatform({ isolation: { fake }, runsCommands: (k: string) => k === "fake" && !noCommands });
   try {
     const ws = path.join(root, "acme/workspaces/desk");
     fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
@@ -29,7 +30,7 @@ async function withWs(iso: string | undefined, fake: Fake | null, files: Record<
     }
     await body();
   } finally {
-    registerPlatform({ isolation: prevIso });
+    registerPlatform({ isolation: prevIso, runsCommands: prevRuns });
     for (const [k, v] of [["FOLDRUN_DATA", prev.data], ["FOLDRUN_RUN_ISOLATION", prev.iso]] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -56,7 +57,10 @@ test("in a sandbox: the command, its stdin and files go in; no model key or tran
   const inputs: RunInContainerArgs[] = [];
   const fake: Fake = async (args) => {
     inputs.push(args);
-    if (inputs.length === 2) args.emit("info", "run: the command exited 0", { exitCode: 0 });
+    if (inputs.length === 2) {
+      args.emit("info", "run: npm test", { commandStarted: true });
+      args.emit("info", "run: the command exited 0", { exitCode: 0 });
+    }
     return inputs.length === 1 ? ({ ...ok("[1,2]"), data: [1, 2] } as ContainerStepOutcome) : ok("tested");
   };
   await withWs("fake", fake, AGENT, async () => {
@@ -132,4 +136,29 @@ test("an empty run: or a model option beside it is refused at run time too, neve
     }
     assert.equal(called, 0, "no sandbox, no model");
   });
+});
+
+test("an executor that does not say it runs commands is never sent a command step", async () => {
+  let called = 0;
+  const fake: Fake = async () => (called++, ok("x"));
+  await withWs("fake", fake, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.equal(called, 0);
+    assert.ok(done!.steps[0]!.events.some((e) => /does not say it runs commands/.test(e.text)));
+  }, true);
+});
+
+test("the exit and the acted check read from the command's own start line (a re-attached driver's record)", () => {
+  const events = [
+    { type: "info", text: "run: deploy", commandStarted: true as const },
+    { type: "info", text: "run: the command exited 0", exitCode: 0 },
+    { type: "info", text: "driver changed mid-step — re-attaching" },
+    { type: "error", text: "verify `test -s x` → failed", check: true },
+  ];
+  assert.equal(commandExitedZero(events), true);
+  assert.equal(commandExitedZero([{ commandStarted: true }, { exitCode: 1 }]), false);
+  assert.equal(commandExitedZero([{ exitCode: 0 }]), false, "no start line, no proof");
+  assert.equal(actedThenFailedCheck(events), true);
 });

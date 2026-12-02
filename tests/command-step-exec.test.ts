@@ -108,6 +108,7 @@ test("outside a sandbox the executor refuses the command and starts nothing", as
   assert.equal(out.status, "failed");
   assert.ok(lines.some((l) => l.type === "error" && /only inside its sandbox/.test(l.text)));
   assert.ok(!lines.some((l) => l.extra?.commandStarted));
+  assert.ok(!lines.some((l) => /step\.start/.test(l.text)), "refused before any hook");
 });
 
 test("a stop already asked for is read before the shell starts", async () => {
@@ -127,4 +128,14 @@ test("secrets are masked in stdout and stderr, a value the cap cut through inclu
   });
   assert.equal(out.result, "t=[redacted]");
   assert.ok(lines.some((l) => l.type === "error" && l.text.includes("e=[redacted]") && !l.text.includes(secret)));
+});
+
+test("a file-backed secret is masked by its text, not only its path", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sec-"));
+  const file = path.join(dir, "key");
+  const secret = "-----BEGIN KEY-----abcdefghijklmnopqrstuvwxyz";
+  fs.writeFileSync(file, secret);
+  const { out, lines } = await run(`printenv KEY_FILE | xargs cat`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", KEY_FILE: file }, commandSecretNames: ["KEY_FILE"] });
+  assert.equal(out.status, "completed", JSON.stringify(lines));
+  assert.equal(out.result, "[redacted]");
 });

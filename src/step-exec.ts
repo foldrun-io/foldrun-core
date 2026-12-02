@@ -480,6 +480,11 @@ export async function executeStep(
   // instances share the agent's directory, and copy-back reads it), gone with the attempt whatever happens.
   let filesDir: string | null = null;
   const commandFileEnv: Record<string, string> = {};
+  // Before any hook or file: a command outside its sandbox is refused at the door (Codex r2).
+  if (opts.command !== undefined && opts.commandInSandbox !== true) {
+    opts.emit("error", "run: a command step runs only inside its sandbox, and this executor is not in one — the command did not run");
+    return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+  }
   try {
     if (opts.command !== undefined) {
       const files = Object.entries(opts.commandFiles ?? {}).filter((e): e is [string, string] => typeof e[1] === "string");
@@ -619,7 +624,23 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     } catch {
       // an unreadable record is not a stop
     }
-    const secrets = (opts.commandSecretNames ?? []).map((n) => env[n]).filter((v): v is string => typeof v === "string" && v.length >= 8);
+    // Each secret as the shell holds it: under its own name or the declared-model alias, and for a file-backed
+    // one (its env value is the file's path) the file's text too (Codex r2).
+    const secrets: string[] = [];
+    for (const n of opts.commandSecretNames ?? []) {
+      for (const v of [env[n], env[`FOLDRUN_DECLARED_${n}`]]) {
+        if (typeof v !== "string" || v.length < 8) continue;
+        secrets.push(v);
+        try {
+          if (path.isAbsolute(v) && fs.statSync(v).isFile() && fs.statSync(v).size <= 64 * 1024) {
+            const text = fs.readFileSync(v, "utf8");
+            for (const t of new Set([text, text.trim()])) if (t.length >= 8) secrets.push(t);
+          }
+        } catch {
+          // not a file: the value itself is the secret
+        }
+      }
+    }
     emit("info", `run: ${command}`, { commandStarted: true });
     runQuery = commandQuery(command, { cwd: agentDir, env, stdin: opts.commandStdin, emit, secrets, onStdout: (out, cut) => ((commandStdout = out), (commandStdoutCut = cut)) });
   }

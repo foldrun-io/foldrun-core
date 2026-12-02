@@ -3250,7 +3250,9 @@ async function runStepBody(
           ? "verify: judge: is a model call; a command step checks its work with contains:, matches:, file: or a shell command"
           : !isolatedRun()
             ? "a command step runs only in an isolated sandbox, and steps here run in this process with no sandbox — set FOLDRUN_RUN_ISOLATION=container (Docker) to run it on this machine"
-            : null;
+            : process.env.FOLDRUN_RUN_ISOLATION !== "container" && platform.runsCommands?.(process.env.FOLDRUN_RUN_ISOLATION ?? "") !== true
+              ? `the ${process.env.FOLDRUN_RUN_ISOLATION} executor does not say it runs commands, so nothing is sent to it`
+              : null;
       if (why) {
         push("error", `run: ${why} — the command did not run`);
         step.status = "failed";
@@ -3798,12 +3800,14 @@ async function runStepBody(
       // A direct search API's key: granted to that API's host and no other,
       // exactly as an http tool's key is granted to its base URL's host. The
       // script sends the placeholder; the worker fills it on the way out.
-      for (const choice of [searchChoice, fetchChoice]) {
+      // A command step's lease carries none of the model's tools' credentials (FOL-667, Codex r2): no search or
+      // fetch API key, browser vendor, A2A remote token, http tool header, model key or MCP header is granted.
+      for (const choice of commandStep ? [] : [searchChoice, fetchChoice]) {
         if (choice.shape === "direct" && choice.secret && choice.host && choice.secret in liveSecrets) {
           addGrant(grant, choice.secret, liveSecrets[choice.secret], choice.host);
         }
       }
-      for (const c of actionChoices) {
+      for (const c of commandStep ? [] : actionChoices) {
         if (c.provider && c.secret in liveSecrets) addGrant(grant, c.secret, liveSecrets[c.secret], c.host);
       }
       // A remote's own token (resolved apart from liveSecrets) is held to its
@@ -3812,7 +3816,7 @@ async function runStepBody(
       // remotes: each secret granted to its card's host and no other — the
       // origin the owner wrote. A card cannot move the call elsewhere
       // (a2a-client.ts validateCard), so the token can only go there.
-      for (const r of stepRemotes) {
+      for (const r of commandStep ? [] : stepRemotes) {
         const host = remoteGrantHost(r);
         const value = r.secret ? remoteValue(r.secret) : undefined;
         if (!host || !r.secret || r.unavailable || value === undefined) continue;
@@ -3823,7 +3827,7 @@ async function runStepBody(
           path.basename(path.resolve(agentDir, "..", "..")),
         );
       }
-      for (const api of apiSpecs) {
+      for (const api of commandStep ? [] : apiSpecs) {
         const host = hostOf(api.base);
         if (!host) continue;
         for (const v of [...Object.values(api.headers), ...Object.values(api.query)]) {
@@ -3856,7 +3860,7 @@ async function runStepBody(
       // Only for a step that may browse: a step whose web block only fetches
       // or searches keeps its vendor calls as they were (Codex review).
       const mayBrowse = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
-      const vendorDoor = mayBrowse ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
+      const vendorDoor = mayBrowse && !commandStep ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
       if (vendorDoor) {
         const key = clockEnv.FOLDRUN_BROWSER_SECRET;
         if (key && key in liveSecrets) {
@@ -4266,6 +4270,7 @@ async function runStepBody(
         return out === env && providerBound.length ? withholdEnv(out) : out;
       };
       const proxiedTranslator = (spec: TranslatorSpec | null, name: string): TranslatorSpec | null => {
+        if (commandStep) return null;
         if (spec && !lease && providerBound.length) return withholdSpec(spec);
         if (!spec || !lease) return spec;
         const host = hostOf(spec.upstreamBase);
@@ -4340,7 +4345,7 @@ async function runStepBody(
           mcpNames: consultNames,
           // A remote MCP server's headers had their secrets filled host-side;
           // a bound one goes back to its ${NAME} for the proxy to fill.
-          mcpServers: bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets, withheld, boundNames), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets, withheld, boundNames),
+          mcpServers: commandStep ? {} : bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets, withheld, boundNames), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets, withheld, boundNames),
           apis: substitutedApis,
           ...(remoteSpecs.length && allowed.some((t) => A2A_TOOLS.includes(t)) ? { a2a: { remotes: remoteSpecs, runId: runId ?? null, step: stepIndex ?? null } } : {}),
           scripts: scriptSpecs,
@@ -4374,6 +4379,9 @@ async function runStepBody(
           ...(commandStep
             ? {
                 command: step.run,
+                // Nothing for a model to act on, even for a driver that ignored `command`.
+                prompt: "",
+                systemPrompt: "",
                 // Names only: which env variables hold secrets, so a value the output cap cut is masked there.
                 commandSecretNames: Object.keys(liveSecrets),
                 // A command needs none of the model's tools: no MCP servers (their configs carry filled headers),
@@ -4840,7 +4848,9 @@ async function runStepBody(
       // or a worker that dies there, must not lose it (Codex, FOL-438).
       // A command step passes only on its command's own exit 0, seen in this attempt: an executor that answered
       // "completed" without running it (an older driver, one that ignored `command`) is a failure (Codex r1).
-      if (commandStep && !outcome.deferred && outcome.status === "completed" && !step.events.slice(attemptFrom).some((e) => e.exitCode === 0)) {
+      // Read from the command's own start line, not from where this driver began: a driver that re-attached
+      // after a restart sees only the lines after it, and the exit may be before (Codex r2).
+      if (commandStep && !outcome.deferred && outcome.status === "completed" && !commandExitedZero(step.events)) {
         push("error", "run: the executor finished without running the command (no exit code came back) — not counted as passed");
         outcome = { ...outcome, status: "failed" };
       }
@@ -5243,7 +5253,10 @@ async function runStepBody(
   step.finishedAt = new Date().toISOString();
   save();
   // A command step that started counts as having acted, whatever its agent's tools (FOL-667, Codex r1).
-  return { actedThenFailedCheck: (canActOutward || step.run !== undefined) && actedThenFailedCheck(step.events.slice(eventsAtStart)) };
+  // A command step's attempt reaches back to its command's start line, which a re-attached driver did not write.
+  const lastStart = step.run !== undefined ? step.events.findLastIndex((e) => e.commandStarted === true) : -1;
+  const actedFrom = lastStart >= 0 ? Math.min(lastStart, eventsAtStart) : eventsAtStart;
+  return { actedThenFailedCheck: (canActOutward || step.run !== undefined) && actedThenFailedCheck(step.events.slice(actedFrom)) };
 }
 
 /**
@@ -5258,6 +5271,12 @@ async function runStepBody(
  * headline — so the step was retried and the email went twice. The wording
  * is still honoured, for a driver image older than the tag.
  */
+/** run: (FOL-667) — did the step's last command (the latest start line) exit 0? */
+export function commandExitedZero(events: { commandStarted?: true; exitCode?: number | null }[]): boolean {
+  const start = events.findLastIndex((e) => e.commandStarted === true);
+  return start >= 0 && events.slice(start + 1).some((e) => e.exitCode === 0);
+}
+
 export function actedThenFailedCheck(events: { type: string; text: string; check?: boolean; commandStarted?: true }[]): boolean {
   if (!events.some((e) => e.type === "tool" || e.commandStarted === true)) return false;
   return events.some((e) => e.type === "error" && (e.check === true || /^(verify `|output: json — |schema: the value does not fit)/.test(e.text)));
