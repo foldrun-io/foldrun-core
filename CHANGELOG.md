@@ -13,6 +13,28 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.8.0] — 2026-12-02
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunRecord` from `@foldrun/core`
+- `RunSummary` from `@foldrun/core`
+- `buildFlowRun` from `@foldrun/core`
+- `createFlowRun` from `@foldrun/core`
+- `PlatformHooks` from `@foldrun/core`
+
+### New in the public API
+
+- `RUN_HOSTS_MAX` from `@foldrun/core/network`
+- `runHostsProblem` from `@foldrun/core/network`
+- `RUN_HOSTS_UNHELD` from `@foldrun/core/network`
+- `normalRunHosts` from `@foldrun/core/network`
+- `runHostAllows` from `@foldrun/core/network`
+
+- feat(runs): a run held to its own hosts (FOL-695) ([c3daaaa](https://github.com/foldrun-io/foldrun-core/commit/c3daaaa))
+
 ## [37.7.0] — 2026-12-02
 
 ### Widened in the public API
