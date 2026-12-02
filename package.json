@@ -39,6 +39,7 @@
       "./snapshot-archive",
       "./engine-loop",
       "./engine-mcp",
+      "./oauth-mcp",
       "./local-sandbox",
       "./local-resources",
       "./frontmatter-read",

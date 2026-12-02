@@ -34,11 +34,17 @@ export interface McpSpec {
   /** `"error"`: a remote server that answers with a redirect is refused, so
    *  the headers a person approved for one address never follow to another. */
   redirect?: "error";
+  /** A remote (Streamable HTTP) server signed in with OAuth on this computer
+   *  (FOL-696): the access token for each request to its own address.
+   *  `rejected`: that token was just refused (401) — refresh, unless another
+   *  session already did. Throws when signed out. Never with a header of
+   *  its own named Authorization. */
+  bearer?: (o: { rejected?: string }) => Promise<string>;
 }
 
 /** What a host may rely on from this connector: a host that keeps servers
  *  for a session (foldrun code) refuses to start any on a build without them. */
-export const ENGINE_MCP_FEATURES = { killOnClose: true, maxTools: true, redirectError: true, kill: true, remoteInWalls: true } as const;
+export const ENGINE_MCP_FEATURES = { killOnClose: true, maxTools: true, redirectError: true, kill: true, remoteInWalls: true, bearer: true } as const;
 
 /** Refused before a model call is paid for: a server this loop cannot connect. */
 export function checkMcpSpecs(servers: Record<string, unknown>, engine: string): Record<string, McpSpec> {
