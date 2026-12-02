@@ -13,6 +13,17 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.5.0] — 2026-12-02
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `SecretLimit` from `@foldrun/core`
+- `OAuthServerMetadata` from `@foldrun/core`
+
+- feat(oauth): sign in to an MCP server from its URL (FOL-677) (#273) ([f7db3dd](https://github.com/foldrun-io/foldrun-core/commit/f7db3dd))
+
 ## [37.4.0] — 2026-12-02
 
 ### Widened in the public API
