@@ -22,15 +22,16 @@ export const CAPTURE_SLACK = 4096;
  * its stored form; a multi-line value also line by line, because a file is
  * read back a line at a time (the Read tool numbers each); and every value
  * also as it appears inside JSON, where `"` `\` and newlines are escaped — a
- * tool's input is JSON. A declared value is masked at ANY length (FOL-709: a
- * four-digit PIN is a secret); one under 8 characters is masked only where it
+ * tool's input is JSON. A declared value of 3 characters or more is masked
+ * (FOL-709: a four-digit PIN is a secret; one or two characters is no secret
+ * and would redact half the language); one under 8 characters is masked only where it
  * stands alone as a token (see `standsAlone`), so the same digits inside a
  * longer number, a date or a word are left as they were.
  */
 export function redactionsFor(secrets: Record<string, string | undefined>): [string, string][] {
   const out = new Map<string, string>();
   const put = (v: string, name: string) => {
-    if (v.trim() !== "" && !out.has(v)) out.set(v, name);
+    if (v.trim().length >= MIN_SECRET && !out.has(v)) out.set(v, name);
   };
   // Every value also as a tool prints it encoded (Kousha's review, 14 Nov
   // 2026): hex, URL-encoded, and base64 — standard and URL-safe, at each of
@@ -42,7 +43,7 @@ export function redactionsFor(secrets: Record<string, string | undefined>): [str
   };
   for (const [name, raw] of Object.entries(secrets)) {
     // a blank value is no secret, and its JSON form (`\n`) would mask every line break
-    if (typeof raw !== "string" || raw.trim() === "") continue;
+    if (typeof raw !== "string" || raw.trim().length < MIN_SECRET) continue;
     // An API connection's header values are each a secret in their own right
     // (a token, Basic credentials) — and a Basic header's password too.
     // An exported client certificate's passphrase and private key reach the
@@ -128,6 +129,9 @@ export function encodedForms(v: string): string[] {
  *  much of it at an edge of a text. The same floor as a whole secret (8):
  *  fewer characters than that is no key. */
 const EDGE_MIN = 8;
+
+/** The shortest declared value that is masked at all. */
+export const MIN_SECRET = 3;
 
 /** A value shorter than this is masked only where it stands alone. */
 export const WHOLE_TOKEN_BELOW = 8;

@@ -36,23 +36,25 @@ test("a short value that is not digits stands alone by letters, digits and _ onl
 });
 
 test("a short value is not matched inside a longer secret or a marker already written", () => {
-  const s = { LONG: "pin 4821 and more", PIN: "4821", X: "X", TOK: "tok-1234567890" };
+  const s = { LONG: "pin 4821 and more", PIN: "4821", XYZ: "XYZ", TOK: "tok-1234567890" };
   assert.equal(scrub(s, "say: pin 4821 and more."), "say: [redacted:LONG].");
-  // `X` stands alone inside `[redacted:X]`'s name, but markers come from the pass, not the text
-  assert.equal(scrub(s, "X and tok-1234567890"), "[redacted:X] and [redacted:TOK]");
+  // `XYZ` stands alone inside `[redacted:XYZ]`'s name, but markers come from the pass, not the text
+  assert.equal(scrub(s, "XYZ and tok-1234567890"), "[redacted:XYZ] and [redacted:TOK]");
   assert.equal(scrub(s, "4821 tok-1234567890 4821"), "[redacted:PIN] [redacted:TOK] [redacted:PIN]");
 });
 
-test("an empty or blank value is no secret", () => {
-  assert.deepEqual(redactionsFor({ A: "", B: "   ", C: "\n" }), []);
+test("an empty, blank or 1-2 character value is no secret; 3 is", () => {
+  assert.deepEqual(redactionsFor({ A: "", B: "   ", C: "\n", D: "7", E: "ab", F: " ab " }), []);
+  assert.equal(scrub({ P: "123" }, "code 123 of 1234"), "code [redacted:P] of 1234");
+  assert.equal(scrub({ P: "ok" }, "ok"), "ok");
 });
 
 test("an API connection's short header value and a Basic password are masked", () => {
-  const api = `@api ${JSON.stringify({ url: "https://x.example", headers: { "X-Pin": "4821", Authorization: "Basic " + Buffer.from("bob:99").toString("base64") } })}`;
+  const api = `@api ${JSON.stringify({ url: "https://x.example", headers: { "X-Pin": "4821", Authorization: "Basic " + Buffer.from("bob:9931").toString("base64") } })}`;
   const reds = redactionsFor({ CRM: api });
-  const out = scrubWith(reds, 'curl -H "X-Pin: 4821" and password 99 and 990 or 1990');
+  const out = scrubWith(reds, 'curl -H "X-Pin: 4821" and password 9931 and 99310 or 19931');
   assert.match(out, /X-Pin: \[redacted:CRM\]/);
-  assert.match(out, /password \[redacted:CRM\] and 990 or 1990/);
+  assert.match(out, /password \[redacted:CRM\] and 99310 or 19931/);
 });
 
 test("ordinary numbers in a captured call survive when no secret is that short", () => {
