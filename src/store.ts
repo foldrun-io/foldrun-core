@@ -4897,11 +4897,16 @@ export function runMeter(run: RunRecord): {
    *  before sizes existed count as large — they held the large limits. */
   smallSecs: number;
   netBytes: number;
+  /** netBytes by direction (3 Dec 2026): in is what the sandbox received,
+   *  out what it sent — priced apart (pricing.traffic_in/out_usd_per_gb). */
+  netInBytes: number;
+  netOutBytes: number;
 } {
   let steps = 0;
   let computeSecs = 0;
   let smallSecs = 0;
-  let netBytes = 0;
+  let netInBytes = 0;
+  let netOutBytes = 0;
   let tokenCostUsd = 0;
   for (const s of run.steps) {
     if (s.status !== "completed" && s.status !== "failed") continue;
@@ -4912,9 +4917,10 @@ export function runMeter(run: RunRecord): {
     const secs = s.computeSecs ?? 0;
     computeSecs += secs;
     if (s.size === "small") smallSecs += secs;
-    netBytes += (s.actual?.rxBytes ?? 0) + (s.actual?.txBytes ?? 0);
+    netInBytes += s.actual?.rxBytes ?? 0;
+    netOutBytes += s.actual?.txBytes ?? 0;
   }
-  return { tokenCostUsd, steps, computeSecs, smallSecs, netBytes };
+  return { tokenCostUsd, steps, computeSecs, smallSecs, netBytes: netInBytes + netOutBytes, netInBytes, netOutBytes };
 }
 
 /**
