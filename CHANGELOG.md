@@ -13,6 +13,27 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.6.0] — 2026-12-02
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `stepFailure` from `@foldrun/core`
+- `attemptFailure` from `@foldrun/core`
+- `withStepFailures` from `@foldrun/core`
+- `StepFailure` from `@foldrun/core`
+
+- fix(failure): Codex round 4 — the runs index keeps the explanation of an error past its 500-character cut (FOL-657) ([0a92f80](https://github.com/foldrun-io/foldrun-core/commit/0a92f80))
+- fix(failure): Codex rounds 2–3 — the run, its step and the runs index read the last try alike (FOL-657) ([43552ad](https://github.com/foldrun-io/foldrun-core/commit/43552ad))
+- fix(failure): Codex round 1 — each try read from its own events and full last error (FOL-657) ([9518762](https://github.com/foldrun-io/foldrun-core/commit/9518762))
+- refactor(failure): step and attempt failures live in pure failure.ts (FOL-657) ([f42c76d](https://github.com/foldrun-io/foldrun-core/commit/f42c76d))
+- feat(runs): stepFailure, attemptFailure and withStepFailures (FOL-657) ([1d0246b](https://github.com/foldrun-io/foldrun-core/commit/1d0246b))
+
 ## [37.5.0] — 2026-12-02
 
 ### Widened in the public API
