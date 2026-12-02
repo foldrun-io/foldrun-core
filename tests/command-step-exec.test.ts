@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { executeStep, strictJson, maskCut, type QueryFn } from "../src/step-exec.ts";
+import { executeStep, strictJson, maskCut, apiWrapperHeaderValues, type QueryFn } from "../src/step-exec.ts";
 
 function dirs() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cmdstep-"));
@@ -157,4 +157,13 @@ test("a short ssh password named by NAME_PASSWORD_FILE is masked whatever its le
 test("a short declared secret is masked too", async () => {
   const { out } = await run(`printenv PIN`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", PIN: "4821" }, commandSecretNames: ["PIN"] });
   assert.equal(out.result, "[redacted]");
+});
+
+test("an @api secret's short header value is masked when a verbose request prints it alone", async () => {
+  assert.deepEqual(apiWrapperHeaderValues(`exec curl -sS -H 'X-Access-Code: 4821' -H 'Authorization: Bearer tok'\\''en9' "$@"`), ["4821", "Bearer tok'en9", "tok'en9"]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "api-"));
+  const wrap = path.join(dir, "CRM");
+  fs.writeFileSync(wrap, `#!/bin/sh\nexec curl -sS -H 'X-Access-Code: 4821' "$@"\n`);
+  const { out } = await run(`echo '> X-Access-Code: 4821'`, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CRM: wrap }, commandSecretNames: ["CRM"] });
+  assert.equal(out.result, "> X-Access-Code: [redacted]");
 });

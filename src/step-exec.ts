@@ -645,6 +645,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           if (path.isAbsolute(v) && fs.statSync(v).isFile() && fs.statSync(v).size <= 4 * 1024 * 1024) {
             const text = fs.readFileSync(v, "utf8");
             for (const t of new Set([text, text.trim()])) if (t.length >= 1) secrets.push(t);
+            // An @api wrapper: each header's value on its own, as a verbose request prints it, at any length (Codex r8).
+            for (const v of apiWrapperHeaderValues(text)) secrets.push(v);
           }
         } catch {
           // not a file: the value itself is the secret
@@ -1788,6 +1790,22 @@ export function strictJson(text: string | null, cut = false): { ok: true; value:
   } catch (err) {
     return { ok: false, reason: `stdout is not one JSON value — ${err instanceof Error ? err.message : String(err)}` };
   }
+}
+
+/** The header values an @api secret's wrapper sends (`-H 'Name: value'`, shell-quoted), and the credential after a
+ *  scheme word (`Bearer x`, `Basic x`): each is the secret a verbose request prints alone. */
+export function apiWrapperHeaderValues(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/-H '((?:[^']|'\\'')*)'/g)) {
+    const h = m[1]!.replace(/'\\''/g, "'");
+    const at = h.indexOf(": ");
+    if (at < 0) continue;
+    const v = h.slice(at + 2);
+    if (v) out.push(v);
+    const scheme = /^(?:Bearer|Basic|Token|Bot)\s+(\S+)$/i.exec(v);
+    if (scheme) out.push(scheme[1]!);
+  }
+  return out;
 }
 
 /** The most of a command's stdout kept as its result (bytes), and of its stderr kept in the error. */
