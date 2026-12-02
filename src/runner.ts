@@ -29,7 +29,7 @@ import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvNa
 import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
-import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -3049,6 +3049,15 @@ async function runStepBody(
     // what crosses into containers, headers and env files is the token. A
     // failed refresh fails the step naming the secret and the provider's
     // reason, which beats a 401 three layers later.
+    // The model key's grant names are the platform's: a step secret by one of
+    // those names would share its grant, and a provider token could inherit
+    // that secret's hosts. Refused, saying why (Codex, fix-secret-binding-3).
+    for (const reserved of [MODEL_KEY_NAME, `${MODEL_KEY_NAME}_FALLBACK`]) {
+      if (reserved in secretEnv) {
+        delete secretEnv[reserved];
+        push("error", `secrets: ${reserved} is the name foldrun gives the model's key — a secret by that name is not used; rename it`);
+      }
+    }
     const liveSecrets = await materializeSecrets(secretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
     // @file values (SSH keys, certs) still carry their content at this point.
     // The in-process branch materialises them to 0600 paths on this host
@@ -4076,8 +4085,12 @@ async function runStepBody(
       // Only where a credential sits — the key variables, a header's value —
       // never a base URL, a model id or a header's name (a short value would
       // rewrite them).
-      const withholdIn = (text: string) =>
-        providerBound.reduce((t, n) => (providerSecrets[n] ? t.split(providerSecrets[n]!).join(`\${${n}}`) : t), text);
+      const withholdIn = (text: string, multiline?: boolean) =>
+        providerBound.reduce((t, n) => {
+          const v = providerSecrets[n];
+          if (!v || (multiline !== undefined && v.includes("\n") !== multiline)) return t;
+          return t.split(v).join(`\${${n}}`);
+        }, text);
       const MODEL_CREDENTIAL_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
       const withholdEnv = <T extends Record<string, string | undefined>>(env: T): T =>
         Object.fromEntries(
@@ -4088,7 +4101,7 @@ async function runStepBody(
               : MODEL_CREDENTIAL_KEYS.includes(k)
                 ? withholdIn(v)
                 : k === "ANTHROPIC_CUSTOM_HEADERS"
-                  ? v.split("\n").map((line) => (line.indexOf(":") < 0 ? line : `${line.slice(0, line.indexOf(":") + 1)}${withholdIn(line.slice(line.indexOf(":") + 1))}`)).join("\n")
+                  ? putBackInHeaderBlock(v, (text, multiline) => withholdIn(text, multiline))
                   : v,
           ]),
         ) as T;
@@ -4104,19 +4117,23 @@ async function runStepBody(
       // as it was, so a bound value is withheld from it there too.
       // A model key refused its grant says why on the run, not only as the
       // provider's 401 later (Codex, fix-secret-binding-3).
-      const toldModelRefusal = new Set<string>();
-      const tellModelRefusals = (name: string) => {
+      // Every refusal recorded while a provider is prepared reaches the run —
+      // the model key's and a header secret's alike.
+      const toldModelRefusal = new Set(grantRefusals(grant).map((r) => `${r.name} ${r.host}`));
+      const tellModelRefusals = (_name: string) => {
         for (const r of grantRefusals(grant)) {
-          if (r.name !== name || toldModelRefusal.has(`${r.name} ${r.host}`)) continue;
+          if (toldModelRefusal.has(`${r.name} ${r.host}`)) continue;
           toldModelRefusal.add(`${r.name} ${r.host}`);
-          push("error", `provider: the model key is bound to other sites (or its name holds another credential) — not filled for ${r.host}`);
+          push("error", `provider: ${r.name === MODEL_KEY_NAME || r.name === `${MODEL_KEY_NAME}_FALLBACK` ? "the model key" : r.name} is bound to other sites — not filled for ${r.host}`);
         }
       };
       const proxied = <T extends Record<string, string | undefined>>(env: T, name: string): T => {
         if (!lease) return providerBound.length ? withholdEnv(env) : env;
-        const out = withholdEnv(proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T);
+        const out = proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T;
         tellModelRefusals(name);
-        return out;
+        // A base URL with no host came back as it was: withheld here. A proxied
+        // one holds placeholders only, and is not scanned again.
+        return out === env && providerBound.length ? withholdEnv(out) : out;
       };
       const proxiedTranslator = (spec: TranslatorSpec | null, name: string): TranslatorSpec | null => {
         if (spec && !lease && providerBound.length) return withholdSpec(spec);

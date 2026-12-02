@@ -337,7 +337,7 @@ test("no egress lease: a site-bound provider: token is withheld from the model's
   assert.match(r.events, /provider: PIN bound to sites, and this step has no egress proxy/);
 });
 
-test("inheritCeiling: composed tokens keep every source's ceiling; a name holding another credential is never inherited into (fix-secret-binding-3, Codex)", async () => {
+test("inheritCeiling: composed tokens keep the sites every source allows, wildcards included (fix-secret-binding-3, Codex)", async () => {
   const { inheritCeiling, capGrantSites, addGrant } = await import("../src/egress.ts");
   const fresh = () => ({ secrets: {} } as unknown as import("../src/egress.ts").EgressGrant);
   // Composed around a bound value: its sites.
@@ -350,14 +350,12 @@ test("inheritCeiling: composed tokens keep every source's ceiling; a name holdin
   g = fresh();
   capGrantSites(g, { A: ["a.example"], B: ["b.example"] });
   assert.equal(inheritCeiling(g, { A: "aaaa1111", B: "bbbb2222" }, "aaaa1111:bbbb2222", "MK"), false);
-  // The name already holds another bound credential (a vault secret by that
-  // name, at the CRM): a new value never inherits a ceiling there.
+  // A wildcard site and a host it covers share that host.
   g = fresh();
-  capGrantSites(g, { MK: ["crm.example"], TOK: ["llm.acme.test"] });
-  addGrant(g, "MK", "crm-value-1234", "crm.example");
-  assert.equal(inheritCeiling(g, { TOK: "llm-token-5678" }, "llm-token-5678", "MK"), false);
-  assert.deepEqual(g.secrets.MK!.hosts, ["crm.example"]);
-  assert.equal(g.secrets.MK!.value, "crm-value-1234", "the CRM never gets the LLM token");
+  capGrantSites(g, { A: ["*.acme.test"], B: ["llm.acme.test"] });
+  assert.equal(inheritCeiling(g, { A: "aaaa1111", B: "bbbb2222" }, "aaaa1111:bbbb2222", "MK"), true);
+  addGrant(g, "MK", "aaaa1111:bbbb2222", "llm.acme.test");
+  assert.deepEqual(g.secrets.MK!.hosts, ["llm.acme.test"]);
 });
 
 test("a provider: token composed around a bound value keeps its sites (fix-secret-binding-3, Codex)", async () => {
@@ -378,4 +376,22 @@ test("a provider base URL with no host never carries a bound token into a leased
   const md = `---\nname: a\ndescription: x\nprovider:\n  name: acme-llm\n  base_url: /v1\n  token: \${PIN}\n---\n\nWork.\n`;
   const r = await isolatedRun(md, { proxy: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
   assert.ok(!r.crossed.includes(value), "never in the sandbox");
+});
+
+test("a step secret named after the model key is refused, so no provider token can inherit its hosts (fix-secret-binding-3, Codex)", async () => {
+  const crm = ["crm", "value", "18"].join("-");
+  const token = ["llm", "token", "18"].join("-");
+  const md = `---\nname: a\ndescription: x\nsecrets: [FOLDRUN_MODEL_KEY]\nprovider:\n  name: acme-llm\n  base_url: https://llm.acme.test\n  token: \${TOK}\n---\n\nWork.\n`;
+  const r = await isolatedRun(md, { proxy: true, secrets: { FOLDRUN_MODEL_KEY: crm, TOK: token }, sites: { FOLDRUN_MODEL_KEY: ["crm.example"], TOK: ["llm.acme.test"] } });
+  assert.match(r.events, /FOLDRUN_MODEL_KEY is the name foldrun gives the model's key/);
+  const mk = r.granted.FOLDRUN_MODEL_KEY as { hosts: string[]; value?: string } | undefined;
+  assert.ok(!mk || !mk.hosts.includes("crm.example"), `the CRM never gets the model key: ${JSON.stringify(mk)}`);
+});
+
+test("a multiline bound value in a provider header never crosses (fix-secret-binding-3, Codex)", async () => {
+  const token = ["plain", "model", "token", "19"].join("-");
+  const multi = "line-one-abc\nline-two-def";
+  const md = `---\nname: a\ndescription: x\nprovider:\n  name: acme-llm\n  base_url: https://llm.acme.test\n  token: \${TOK}\n  headers:\n    x-cert: \${CERT}\n---\n\nWork.\n`;
+  const r = await isolatedRun(md, { proxy: true, secrets: { TOK: token, CERT: multi }, sites: { CERT: ["llm.acme.test"] } });
+  assert.ok(!r.crossed.includes("line-two-def"), "no line of it crosses");
 });

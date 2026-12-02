@@ -294,12 +294,9 @@ export function proxyModelEnv(
   if (typeof env.ANTHROPIC_CUSTOM_HEADERS === "string") {
     // One "Name: value" per line: only the values are searched, so a short
     // bound value never rewrites a header's name.
-    out.ANTHROPIC_CUSTOM_HEADERS = env.ANTHROPIC_CUSTOM_HEADERS.split("\n")
-      .map((line) => {
-        const at = line.indexOf(":");
-        return at < 0 ? line : `${line.slice(0, at + 1)}${unsubstitute(line.slice(at + 1), knownSecrets, host, grant)}`;
-      })
-      .join("\n");
+    out.ANTHROPIC_CUSTOM_HEADERS = putBackInHeaderBlock(env.ANTHROPIC_CUSTOM_HEADERS, (text, multiline) =>
+      unsubstitute(text, Object.fromEntries(Object.entries(knownSecrets).filter(([, v]) => v.includes("\n") === multiline)), host, grant),
+    );
   }
   return out;
 }
@@ -307,27 +304,32 @@ export function proxyModelEnv(
 /** A model credential granted under its own name (FOLDRUN_MODEL_KEY) whose
  *  value came from site-bound vault secrets — the whole token, or a token
  *  composed around them (`prefix-${PIN}`) — keeps their ceiling: the sites
- *  every one of them allows, https only. False when it may not be granted:
- *  its sources allow no common site, or the name already holds another
- *  credential with another ceiling or hosts (a vault secret by that name),
- *  which a new value must never inherit (Codex, fix-secret-binding-3). */
+ *  every one of them allows (wildcards read as siteCovers reads them), https
+ *  only. False when they allow no common site. The model key's own names
+ *  are the platform's: a step secret by that name is refused before any
+ *  grant (runner.ts), so a new value never inherits another's hosts. */
 export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, string>, value: string, name: string): boolean {
   const cap = CEILINGS.get(grant) ?? {};
   const lists = Object.entries(knownSecrets).filter(([source, v]) => v.length > 0 && value.includes(v) && cap[source]?.length).map(([source]) => cap[source]!);
-  const prior = grant.secrets[name];
-  const priorCap = cap[name];
-  if (!lists.length) {
-    // Nothing bound in it: a name another bound credential holds is not reused.
-    return !(priorCap && prior && prior.value !== value);
-  }
-  const sites = lists.reduce((acc, l) => acc.filter((x) => l.includes(x)));
+  if (!lists.length) return true;
+  const candidates = [...new Set(lists.flat())];
+  const sites = candidates.filter((x) => lists.every((l) => l.some((site) => site === x || siteCovers(site, x.replace(/^\*\./, "")) && (!x.startsWith("*.") || site.startsWith("*.")))));
   if (!sites.length) return false;
-  if (prior && prior.value !== value) {
-    const same = priorCap && priorCap.length === sites.length && priorCap.every((x) => sites.includes(x));
-    if (!same || prior.hosts.some((h) => !sites.some((site) => siteCovers(site, h)))) return false;
-  }
   capGrantSites(grant, { [name]: sites });
   return true;
+}
+
+/** Put known values back as `${NAME}` in a block of "Name: value" lines:
+ *  a value holding a line break over the whole block (it spans lines), every
+ *  other one in each line's value only, never in a header's name. */
+export function putBackInHeaderBlock(block: string, put: (text: string, multiline: boolean) => string): string {
+  return put(block, true)
+    .split("\n")
+    .map((line) => {
+      const at = line.indexOf(":");
+      return at < 0 ? line : `${line.slice(0, at + 1)}${put(line.slice(at + 1), false)}`;
+    })
+    .join("\n");
 }
 
 /** Grant a model credential under `name`: the platform's key when `value`
