@@ -13,6 +13,35 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.4.0] — 2026-12-02
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `safeHeaders` from `@foldrun/core`
+
+- fix(egress): header put-back never crosses a line separator; line lookup by binary search (fix-secret-binding-3, Codex r6 P2s) ([0827da8](https://github.com/foldrun-io/foldrun-core/commit/0827da8))
+- fix(egress): a provider header with a line break once filled is not sent; replaceSpans linear (fix-secret-binding-3, Codex r6) ([bc33fa3](https://github.com/foldrun-io/foldrun-core/commit/bc33fa3))
+- fix(egress): put back known values in one pass over the original text; fallback clears the door's metering flag (fix-secret-binding-3, Codex r5) ([994925c](https://github.com/foldrun-io/foldrun-core/commit/994925c))
+- fix(egress): the model key's names reserved at every vault entry; fallback granted from its own env (fix-secret-binding-3, Codex r4) ([5bf253a](https://github.com/foldrun-io/foldrun-core/commit/5bf253a))
+- fix(egress): the model key's names are reserved; multiline header values; one withholding pass (fix-secret-binding-3, Codex r3) ([31810a0](https://github.com/foldrun-io/foldrun-core/commit/31810a0))
+- fix(egress): model keys never inherit into a name that holds another credential; composed and hostless provider tokens (fix-secret-binding-3, Codex r2) ([869581e](https://github.com/foldrun-io/foldrun-core/commit/869581e))
+- fix(egress): a provider: block's site-bound secrets keep their sites (fix-secret-binding-3) ([0d9d379](https://github.com/foldrun-io/foldrun-core/commit/0d9d379))
+- fix(ask): the question's post also ends at the wait's deadline (FOL-654, Codex closing check) ([c717f2a](https://github.com/foldrun-io/foldrun-core/commit/c717f2a))
+- fix(ask): Codex round 6 — parallel asks share one allowance clock; the wait ends at its deadline (FOL-654) ([cc522cd](https://github.com/foldrun-io/foldrun-core/commit/cc522cd))
+- fix(ask): one paid-wait allowance per step, shared by its questions and retries (FOL-654) ([734298d](https://github.com/foldrun-io/foldrun-core/commit/734298d))
+- fix(ask): Codex rounds 3–4 — questions closed by their sandbox attempt; a cancelled ask ends the wait (FOL-654, FOL-655) ([2f6f16e](https://github.com/foldrun-io/foldrun-core/commit/2f6f16e))
+- fix(ask): Codex check round — close questions at every sandbox end and on recovery, long deadlines wait (FOL-654, FOL-655) ([5fab714](https://github.com/foldrun-io/foldrun-core/commit/5fab714))
+- fix(ask): Codex round 1 — a terminal prompt gives up at its timeout, every attempt closes its questions (FOL-654, FOL-655) ([3860223](https://github.com/foldrun-io/foldrun-core/commit/3860223))
+- fix(ask): an earlier attempt's wait does not lengthen this one's timeout: (FOL-654) ([ba05b95](https://github.com/foldrun-io/foldrun-core/commit/ba05b95))
+- fix(ask): an ended attempt closes the questions it left unanswered (FOL-655) ([530f5bf](https://github.com/foldrun-io/foldrun-core/commit/530f5bf))
+- fix(ask): a wait for a person's answer no longer counts against timeout: (FOL-654) ([844800a](https://github.com/foldrun-io/foldrun-core/commit/844800a))
+
 ## [37.3.0] — 2026-12-02
 
 ### Widened in the public API
