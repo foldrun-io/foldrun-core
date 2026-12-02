@@ -29,7 +29,7 @@ import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvNa
 import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
-import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, grantModelKey, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -227,7 +227,7 @@ function plainSecret(tpl: McpTemplate, n: string, live: Record<string, string> =
  *  oauth2 refresh, so a connection's `${NAME}` is still unfilled there; this
  *  fills it with the access token. A server with no template (made
  *  elsewhere) passes as it is. */
-export function liveMcpServers(servers: Record<string, McpServerConfig>, live: Record<string, string>): Record<string, McpServerConfig> {
+export function liveMcpServers(servers: Record<string, McpServerConfig>, live: Record<string, string>, withhold: string[] = []): Record<string, McpServerConfig> {
   const out: Record<string, McpServerConfig> = Object.create(null);
   for (const [name, server] of Object.entries(servers)) {
     const tpl = MCP_TEMPLATES.get(server);
@@ -235,7 +235,8 @@ export function liveMcpServers(servers: Record<string, McpServerConfig>, live: R
       out[name] = server;
       continue;
     }
-    const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => plainSecret(tpl, n, live) ?? whole);
+    // A withheld name (bound to sites, no proxy to fill it) stays ${NAME}.
+    const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => (withhold.includes(n) ? null : plainSecret(tpl, n, live)) ?? whole);
     const fill = (values: Record<string, string>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, render(v)]));
     out[name] =
       server.type === "http"
@@ -3625,6 +3626,10 @@ async function runStepBody(
       // (the CLI, a compose install without FOLDRUN_EGRESS_URL), and then
       // everything below materialises exactly as it always did.
       const grant: EgressGrant = { secrets: {}, timezone: clock.timezone, ...(runRecord?.customer ? { customer: runRecord.customer } : {}), ...(runRecord?.payer ? { payer: runRecord.payer } : {}) };
+      // A secret bound to sites in the vault is filled there and nowhere
+      // else: no http tool's base, MCP server or remote named below can
+      // widen it (addGrant refuses a host its sites do not cover).
+      capGrantSites(grant, secretSites(tenant, Object.keys(liveSecrets), path.basename(workspaceRootOf(agentDir))));
       // A direct search API's key: granted to that API's host and no other,
       // exactly as an http tool's key is granted to its base URL's host. The
       // script sends the placeholder; the worker fills it on the way out.
@@ -3686,7 +3691,10 @@ async function runStepBody(
       const vendorDoor = mayBrowse ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
       if (vendorDoor) {
         const key = clockEnv.FOLDRUN_BROWSER_SECRET;
-        if (key && key in liveSecrets) boundSites[key] = [...new Set([...(boundSites[key] ?? []), ...VENDOR_DOOR_HOSTS[vendorDoor.vendor]!])];
+        if (key && key in liveSecrets) {
+          boundSites[key] = [...new Set([...(boundSites[key] ?? []), ...VENDOR_DOOR_HOSTS[vendorDoor.vendor]!])];
+          capGrantSites(grant, { [key]: boundSites[key] });
+        }
         grant.vendorDoor = vendorDoor;
       }
       const network = resolveNetwork({
@@ -3845,9 +3853,18 @@ async function runStepBody(
       else delete grant.search;
       if (searchDoor.line) push("info", searchDoor.line);
       const bound = forward ? Object.keys(boundSites).filter((name) => name in liveSecrets) : [];
+      // No forward door (no proxy on this install, or an open browsing step):
+      // nothing can fill a bound secret on the way out, and putting it in the
+      // sandbox would undo its binding. Withheld — the sandbox has its name
+      // only, and whatever calls with it fails there, saying why.
+      const withheld = forward ? [] : Object.keys(boundSites).filter((name) => name in liveSecrets && (boundSites[name]?.length ?? 0) > 0);
+      if (withheld.length) push("error", `secrets: ${withheld.join(", ")} bound to sites, and this step has no egress proxy to fill ${withheld.length === 1 ? "it" : "them"} — withheld, never put in the sandbox`);
       for (const name of bound) {
         for (const site of boundSites[name]) addGrant(grant, name, liveSecrets[name], site);
         (grant.healthKeys ??= {})[name] = healthKey(name, secretScopes[name] === "workspace" ? "workspace" : "account", workspaceName);
+      }
+      for (const r of grantRefusals(grant)) {
+        push("error", `secrets: ${r.name} is bound to ${(boundSites[r.name] ?? []).join(", ") || "other sites"} — not filled for ${r.host}, which a tool, MCP server or remote of this step names`);
       }
       // Which secrets must still be real inside the sandbox: a script tool
       // reads them from its environment, and unless it says `secrets:
@@ -3865,7 +3882,7 @@ async function runStepBody(
       // A secret only remotes: use is the proxy's to fill for the card's
       // origin, or crosses inside the remote's spec when there is no proxy —
       // never as an environment variable every program in the sandbox reads.
-      const unbound = declared.filter((name) => !bound.includes(name) && !remoteOnlySecrets.includes(name));
+      const unbound = declared.filter((name) => !bound.includes(name) && !withheld.includes(name) && !remoteOnlySecrets.includes(name));
       const materialise = (!lease || materialisers.length > 0) && unbound.length > 0;
       if (lease) {
         const boundNote = bound.length ? `${bound.join(", ")} bound to sites — filled by the egress proxy, never in the sandbox` : "";
@@ -3882,7 +3899,7 @@ async function runStepBody(
       // a placeholder that the proxy fills on the way out.
       const placeholders = Object.fromEntries(declared.map((name) => [name, `\${${name}}`]));
       let sandboxSecrets: Record<string, string> = materialise
-        ? { ...liveSecrets, ...Object.fromEntries(bound.map((name) => [name, placeholders[name]])) }
+        ? { ...liveSecrets, ...Object.fromEntries([...bound, ...withheld].map((name) => [name, placeholders[name]])) }
         : placeholders;
       // A test run hands the sandbox no send-capable value. The env var is
       // still there, reading TEST_MODE_WITHHELD, so a script that never
@@ -3897,7 +3914,7 @@ async function runStepBody(
         });
         // Bound secrets stay placeholders: the proxy, which holds the test
         // policy, is the only party that ever fills them.
-        sandboxSecrets = { ...held.env, ...Object.fromEntries(bound.map((name) => [name, placeholders[name]])) };
+        sandboxSecrets = { ...held.env, ...Object.fromEntries([...bound, ...withheld].map((name) => [name, placeholders[name]])) };
         for (const name of held.withheld) {
           push("info", `test: ${name} withheld from the sandbox — TEST_MODE_WITHHELD`, { effect: { kind: "withheld", summary: `${name} withheld from the sandbox` } });
         }
@@ -4048,7 +4065,7 @@ async function runStepBody(
           mcpNames: consultNames,
           // A remote MCP server's headers had their secrets filled host-side;
           // a bound one goes back to its ${NAME} for the proxy to fill.
-          mcpServers: bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets),
+          mcpServers: bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets, withheld), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets, withheld),
           apis: substitutedApis,
           ...(remoteSpecs.length && allowed.some((t) => A2A_TOOLS.includes(t)) ? { a2a: { remotes: remoteSpecs, runId: runId ?? null, step: stepIndex ?? null } } : {}),
           scripts: scriptSpecs,
