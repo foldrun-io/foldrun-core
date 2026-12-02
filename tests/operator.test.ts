@@ -8,11 +8,19 @@ import assert from "node:assert/strict";
 import {
   ASK_DEFAULT_SEC,
   ASK_MAX_SEC,
+  ASK_PER_STEP,
+  PersonWaits,
+  askAllowanceSec,
   NO_ANSWER,
   applyOperatorEvent,
   askTimeoutSec,
   buildAskTool,
+  closeOpenQuestions,
+  paidWaitAllowanceSec,
+  paidWaitLeftSec,
+  UNTIMED_WAIT_SEC,
   httpChannel,
+  retried,
   inboxReader,
   isOperatorEvent,
   openQuestion,
@@ -67,8 +75,8 @@ test("ask_person: the question goes out, the answer comes back, both on the trac
   const out = await built.call({ question: "Publish at 9 or 10?", options: ["9 am", "10 am"] });
   assert.match(textOf(out as never), /The person answered: 10 am/);
   assert.deepEqual(asked, [{ q: "Publish at 9 or 10?", o: ["9 am", "10 am"] }]);
-  assert.deepEqual(r.events.map((e) => e.operator?.kind), ["asked", "answered"]);
-  assert.equal((r.events[1].operator as { by: string }).by, "dev@example.com");
+  assert.deepEqual(r.events.map((e) => e.operator?.kind).filter(Boolean), ["asked", "answered"]);
+  assert.equal((r.events.find((e) => e.operator?.kind === "answered")!.operator as { by: string }).by, "dev@example.com");
 });
 
 test("ask_person: nobody answers in time — the step is told so, not failed", async () => {
@@ -90,7 +98,7 @@ test("ask_person: nobody answers in time — the step is told so, not failed", a
   const out = await built.call({ question: "Which list?" });
   assert.equal(textOf(out as never), NO_ANSWER);
   assert.equal((out as { isError?: boolean }).isError, undefined, "no answer is an answer, not an error");
-  assert.deepEqual(r.events.map((e) => e.operator?.kind), ["asked", "unanswered"]);
+  assert.deepEqual(r.events.map((e) => e.operator?.kind).filter(Boolean), ["asked", "unanswered"]);
 });
 
 test("ask_person: an unanswered question is closed on the proxy, best effort", async () => {
@@ -351,4 +359,280 @@ test("session_send: a cloud job leaves a message for the session that started it
   const r = (await refused.sessionSend({ text: "x" })) as { isError?: boolean; content: Array<{ text: string }> };
   assert.equal(r.isError, true);
   assert.match(r.content[0]!.text, /only a cloud job/);
+});
+
+// ---- FOL-654: waits stop the step's clock; a step may ask at most ASK_PER_STEP questions.
+test("PersonWaits: counts only the time a question is pending, overlapping ones once", () => {
+  let t = 0;
+  const w = new PersonWaits(() => t);
+  const seen: boolean[] = [];
+  w.on((x) => seen.push(x));
+  assert.equal(w.waitedMs(), 0);
+  w.start(); t = 100; w.start(); t = 250; w.end();
+  assert.equal(w.waiting, true);
+  assert.equal(w.waitedMs(), 250);
+  t = 400; w.end();
+  assert.equal(w.waiting, false);
+  t = 1000;
+  assert.equal(w.waitedMs(), 400);
+  w.end(); // an extra end changes nothing
+  assert.equal(w.waitedMs(), 400);
+  assert.deepEqual(seen, [true, false]);
+});
+
+test("ask_person: the wait is tracked even when asking fails, and a fourth question is refused", async () => {
+  const w = new PersonWaits();
+  let n = 0;
+  const channel: OperatorChannel = {
+    async ask() { n++; if (n === 1) throw new Error("proxy down"); return { id: `q_${n}` }; },
+    async poll() { return { answer: "ok" }; },
+    async inbox() { return []; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 60, emit: r.emit as never, waits: w });
+  const outs = [];
+  for (let i = 0; i < ASK_PER_STEP + 1; i++) outs.push(await built.call({ question: `Q${i}?` }));
+  assert.equal(w.waiting, false, "every wait ended");
+  assert.match(textOf(outs[0] as never), /Could not ask/);
+  assert.match(textOf(outs[1] as never), /The person answered: ok/);
+  assert.match(textOf(outs[ASK_PER_STEP] as never), new RegExp(`already asked ${ASK_PER_STEP} questions`));
+  assert.equal(n, ASK_PER_STEP, "the refused question never reached the proxy");
+});
+
+test("askAllowanceSec: room for every question to wait in full, none for a step that cannot ask", () => {
+  assert.equal(askAllowanceSec(null), 0);
+  assert.equal(askAllowanceSec(undefined), 0);
+  assert.equal(askAllowanceSec({ timeoutSec: ASK_DEFAULT_SEC }), ASK_DEFAULT_SEC * ASK_PER_STEP);
+});
+
+test("closeOpenQuestions: an ended attempt leaves no question open on the record (FOL-655)", () => {
+  const step = { questions: [
+    { id: "q1", question: "A?", askedAt: "t", answer: "yes", answeredAt: "t", by: null },
+    { id: "q2", question: "B?", askedAt: "t" },
+    { id: "local", question: "C?", askedAt: "t" },
+    { id: "q3", question: "D?", askedAt: "t", unanswered: true },
+  ] } as StepRecord;
+  assert.deepEqual(closeOpenQuestions(step), ["q2"], "the live line only knows proxy ids");
+  assert.equal(openQuestion(step), null);
+  assert.equal(step.questions![0].answer, "yes", "an answered question keeps its answer");
+  assert.deepEqual(closeOpenQuestions(step), [], "closing twice changes nothing");
+});
+
+test("a local prompt nobody answers gives up at the ask's timeout, and the step's clock runs again (FOL-654)", async () => {
+  const w = new PersonWaits();
+  let aborted = false;
+  const r = recorder();
+  // A prompt that would wait forever, but listens to its signal.
+  const listens = buildAskTool({
+    channel: null, timeoutSec: 0.05, emit: r.emit as never, waits: w,
+    local: (_q, _o, signal) => new Promise((resolve) => signal.addEventListener("abort", () => { aborted = true; resolve(null); })),
+  });
+  assert.equal(textOf((await listens.call({ question: "Ship it?" })) as never), NO_ANSWER);
+  assert.equal(aborted, true, "the prompt was told to stop");
+  assert.equal(w.waiting, false);
+  // One that ignores the signal is not waited for either.
+  const deaf = buildAskTool({ channel: null, timeoutSec: 0.05, emit: r.emit as never, waits: w, local: () => new Promise(() => {}) });
+  assert.equal(textOf((await deaf.call({ question: "Ship it?" })) as never), NO_ANSWER);
+  assert.equal(w.waiting, false);
+});
+
+test("retried: an idempotent close is tried again after a failure, and says whether it went through", async () => {
+  let n = 0;
+  assert.equal(await retried(async () => { if (++n < 3) throw new Error("blip"); }, 3, 1), true);
+  assert.equal(n, 3);
+  assert.equal(await retried(async () => { throw new Error("down"); }, 2, 1), false);
+});
+
+test("newTry: a new try on the same ask tool starts its question count again (FOL-654)", async () => {
+  const r = recorder();
+  const built = buildAskTool({ channel: null, timeoutSec: 60, emit: r.emit as never, local: async () => "ok" });
+  for (let i = 0; i < ASK_PER_STEP; i++) await built.call({ question: `Q${i}?` });
+  assert.match(textOf((await built.call({ question: "one more?" })) as never), /already asked/);
+  built.newTry();
+  assert.match(textOf((await built.call({ question: "fresh try?" })) as never), /The person answered: ok/);
+});
+
+test("httpChannel.ask names the sandbox attempt asking, so its end closes the question (FOL-655)", async () => {
+  const seen: Record<string, string>[] = [];
+  const fake = (async (_url: string, init?: RequestInit) => {
+    seen.push({ ...(init?.headers as Record<string, string>) });
+    return new Response(JSON.stringify({ id: "q_1" }), { status: 200 });
+  }) as typeof fetch;
+  const before = process.env.FOLDRUN_STEP_ATTEMPT_ID;
+  try {
+    process.env.FOLDRUN_STEP_ATTEMPT_ID = "go-abc";
+    await httpChannel(`http://w:8090/e/${"t".repeat(24)}`, fake)!.ask("Ship it?");
+    delete process.env.FOLDRUN_STEP_ATTEMPT_ID;
+    await httpChannel(`http://w:8090/e/${"t".repeat(24)}`, fake)!.ask("Ship it?");
+  } finally {
+    if (before === undefined) delete process.env.FOLDRUN_STEP_ATTEMPT_ID;
+    else process.env.FOLDRUN_STEP_ATTEMPT_ID = before;
+  }
+  assert.equal(seen[0]["x-foldrun-attempt"], "go-abc");
+  assert.equal(seen[1]["x-foldrun-attempt"], undefined);
+});
+
+test("an ask the model client gives up on ends the wait at once, and its question is closed (FOL-654, Codex)", async () => {
+  const w = new PersonWaits();
+  let closed = "";
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q_c" }; },
+    async poll() { await new Promise((r) => setTimeout(r, 40)); return null; },
+    async inbox() { return []; },
+    async close(id) { closed = id; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 60, emit: r.emit as never, waits: w });
+  const ac = new AbortController();
+  const done = built.call({ question: "Ship it?" }, { signal: ac.signal });
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(w.waiting, true);
+  ac.abort();
+  assert.equal(w.waiting, false, "the step's clock runs again the moment the call is cancelled");
+  assert.equal(textOf((await done) as never), NO_ANSWER);
+  assert.equal(closed, "q_c");
+  // A terminal prompt is told to stop too.
+  let stopped = false;
+  const local = buildAskTool({ channel: null, timeoutSec: 60, emit: r.emit as never, waits: w, local: (_q, _o, signal) => new Promise((res) => signal.addEventListener("abort", () => { stopped = true; res(null); })) });
+  const ac2 = new AbortController();
+  const p = local.call({ question: "Ship it?" }, { signal: ac2.signal });
+  ac2.abort();
+  await p;
+  assert.equal(stopped, true);
+  assert.equal(w.waiting, false);
+});
+
+test("an answer that lands after the ask was cancelled is not taken as read (FOL-654, Codex)", async () => {
+  const w = new PersonWaits();
+  let release: (v: { answer: string }) => void = () => {};
+  let pollSignal: AbortSignal | undefined;
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q_late" }; },
+    poll(_id, _ms, signal) { pollSignal = signal; return new Promise((res) => { release = res; }); },
+    async inbox() { return []; },
+    async close() {},
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 60, emit: r.emit as never, waits: w });
+  const ac = new AbortController();
+  const done = built.call({ question: "Ship it?" }, { signal: ac.signal });
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(pollSignal?.aborted, false);
+  ac.abort();
+  assert.equal(pollSignal?.aborted, true, "the poll's signal follows the cancellation");
+  release({ answer: "yes" });
+  assert.equal(textOf((await done) as never), NO_ANSWER);
+  assert.ok(!r.events.some((e) => (e as { operator?: { kind?: string } }).operator?.kind === "answered"), "no answered event for an answer no model read");
+  assert.ok(r.events.some((e) => (e as { operator?: { kind?: string } }).operator?.kind === "unanswered"));
+});
+
+
+// ---- FOL-654: one paid-wait allowance per logical step, shared by its questions and retries.
+test("paid waiting: the allowance is the step's timeout, or 30 min without one", () => {
+  assert.equal(paidWaitAllowanceSec(3600), 3600);
+  assert.equal(paidWaitAllowanceSec(undefined), UNTIMED_WAIT_SEC);
+  assert.equal(UNTIMED_WAIT_SEC, 30 * 60);
+  assert.equal(paidWaitLeftSec({ waitedSec: 1000 }, 3600), 2600);
+  assert.equal(paidWaitLeftSec({ waitedSec: 5000 }, 3600), 0);
+  assert.equal(askAllowanceSec({ timeoutSec: 24 * 3600, waitLeftSec: 600 }), 600, "the outer deadlines widen by what is left, not 3 × 24 h");
+});
+
+test("paid waiting: an explicit 24 h ask timeout is still capped by what the step has left, and the line says what is left", async () => {
+  let clock = 0;
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q_cap" }; },
+    async poll(_id, maxMs) { clock += maxMs; return null; },
+    async inbox() { return []; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 24 * 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 600 });
+  assert.equal(textOf((await built.call({ question: "Ship it?" })) as never), NO_ANSWER);
+  assert.equal(clock, 600_000, "it waited the 10 minutes left, not 24 h");
+  assert.ok(r.events.some((e) => e.text === "Waiting for your answer — the sandbox keeps billing; up to 10 min of paid waiting left for this step"));
+  // Used up: the next question is not asked and starts no wait.
+  let asked = 0;
+  const after = buildAskTool({ channel: { ...channel, async ask() { asked++; return { id: "x" }; } }, timeoutSec: 24 * 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 600 });
+  await after.call({ question: "first" });
+  assert.equal(textOf((await after.call({ question: "second?" })) as never), NO_ANSWER);
+  assert.equal(asked, 1, "the second question never reached the proxy");
+});
+
+test("paid waiting: retries share the allowance through the record, and it survives a restart", () => {
+  const step = { questions: [] as never[], waitedSec: 0 } as { questions: never[]; waitedSec: number };
+  // Try 1 waits 20 min and gets no answer.
+  applyOperatorEvent(step as never, { kind: "asked", id: "q1", question: "A?" }, "2026-12-02T10:00:00.000Z");
+  applyOperatorEvent(step as never, { kind: "unanswered", id: "q1" }, "2026-12-02T10:20:00.000Z");
+  assert.equal(step.waitedSec, 1200);
+  // The worker restarts: the record is read back as it was saved.
+  const restored = JSON.parse(JSON.stringify(step));
+  // Try 2 (a retry) asks again; its attempt ends with the question open 15 min later.
+  applyOperatorEvent(restored, { kind: "asked", id: "q2", question: "B?" }, "2026-12-02T11:00:00.000Z");
+  closeOpenQuestions(restored, "2026-12-02T11:15:00.000Z");
+  assert.equal(restored.waitedSec, 2100);
+  assert.equal(paidWaitLeftSec(restored, 3600), 1500, "the next try gets what is left of the hour, not a fresh one");
+  assert.equal(paidWaitLeftSec(restored, undefined), 0, "a step with no timeout had 30 min, all used");
+});
+
+test("paid waiting: two asks open together share one clock — neither outlasts the allowance, and the overlap counts once", async () => {
+  let clock = 0;
+  const polls: Array<() => void> = [];
+  const channel: OperatorChannel = {
+    async ask() { return { id: `q${polls.length}` }; },
+    // Nobody answers: each poll returns at its own deadline.
+    async poll() { await new Promise<void>((res) => polls.push(res)); return null; },
+    async inbox() { return []; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 60 });
+  const a = built.call({ question: "A?" });
+  await new Promise((res) => setTimeout(res, 5));
+  clock = 50_000;
+  const b = built.call({ question: "B?" });
+  await new Promise((res) => setTimeout(res, 5));
+  clock = 60_000;
+  polls.splice(0).forEach((f) => f());
+  await Promise.all([a, b]);
+  // Both ended at 60 s, the allowance's end — B did not get a fresh 60 s.
+  assert.equal(clock, 60_000);
+  assert.equal(textOf((await built.call({ question: "C?" })) as never), NO_ANSWER, "used up after 60 s of wall time, not 110");
+  // The record counts the overlap once.
+  const step = { questions: [] as never[] } as { questions: never[]; waitedSec?: number };
+  applyOperatorEvent(step as never, { kind: "asked", id: "a", question: "A?" }, "2026-12-02T10:00:00.000Z");
+  applyOperatorEvent(step as never, { kind: "asked", id: "b", question: "B?" }, "2026-12-02T10:00:10.000Z");
+  applyOperatorEvent(step as never, { kind: "unanswered", id: "b" }, "2026-12-02T10:00:50.000Z");
+  applyOperatorEvent(step as never, { kind: "unanswered", id: "a" }, "2026-12-02T10:01:40.000Z");
+  assert.equal(step.waitedSec, 100, "0–100 s once, not 100 + 40");
+});
+
+test("paid waiting: used up at the third question, a fourth call is the ordinary no-answer, not an error", async () => {
+  let clock = 0;
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q" }; },
+    async poll(_id, maxMs) { clock += maxMs; return null; },
+    async inbox() { return []; },
+  };
+  const built = buildAskTool({ channel, timeoutSec: 20, emit: recorder().emit as never, now: () => clock, waitLeftSec: 60 });
+  for (const q of ["1?", "2?", "3?"]) await built.call({ question: q });
+  const fourth = await built.call({ question: "4?" });
+  assert.equal(textOf(fourth as never), NO_ANSWER);
+  assert.equal((fourth as { isError?: boolean }).isError, undefined);
+});
+
+test("paid waiting: a slow post ends at the allowance's end, as the ordinary no-answer (FOL-654, Codex)", async () => {
+  let seen: AbortSignal | undefined;
+  const channel: OperatorChannel = {
+    ask(_q, _o, signal) {
+      seen = signal;
+      return new Promise((_res, rej) => signal?.addEventListener("abort", () => rej(new Error("aborted")), { once: true }));
+    },
+    async poll() { return null; },
+    async inbox() { return []; },
+  };
+  const t0 = Date.now();
+  const built = buildAskTool({ channel, timeoutSec: 3600, emit: recorder().emit as never, waitLeftSec: 0.05 });
+  const out = await built.call({ question: "Ship it?" });
+  assert.ok(seen, "the post is handed the deadline");
+  assert.equal(textOf(out as never), NO_ANSWER);
+  assert.equal((out as { isError?: boolean }).isError, undefined);
+  assert.ok(Date.now() - t0 < 2_000, "ended at the allowance's 50 ms, not the post's 15 s");
 });

@@ -18,6 +18,8 @@
 // The runner image bundles @foldrun/core itself, so the driver runs the same
 // executeStep the server would — one implementation, two homes.
 
+import { askAllowanceSec } from "./operator.ts";
+import { setLongTimeout } from "./long-timeout.ts";
 import type { RefusedOutput, RoomLevel } from "./store.ts";
 import type { PeerInfo } from "./operator.ts";
 import { isHookRecord, type HookRecord } from "./hooks.ts";
@@ -124,7 +126,9 @@ export interface ContainerStepInput {
   /** tools: [desks] — the account's other workspaces' runs, gathered host-side. */
   desks?: RunDigest[];
   /** tools: [ask] — ask_person, and how long it may wait for an answer. */
-  ask?: { timeoutSec: number };
+  /** `waitLeftSec`: the step's paid waiting left for answers (FOL-654); a
+   *  driver given none lets each question wait its own timeout. */
+  ask?: { timeoutSec: number; waitLeftSec?: number };
   /** tools: [peers] — this step's agent and the other steps of its
    *  parallel group, gathered host-side at launch. The driver rebuilds the
    *  colleagues' tools in here over the lease's /peers door. */
@@ -967,7 +971,7 @@ try {
   const { buildScriptTools } = await import("@foldrun/core/script-tools");
   const { buildConsultTools } = await import("@foldrun/core/agent-tools");
   const { buildSearchTools, buildHistoryTools, buildDeskTools } = await import("@foldrun/core/context-tools");
-  const { httpChannel, buildAskTool, buildPeerTools, inboxReader } = await import("@foldrun/core/operator");
+  const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits } = await import("@foldrun/core/operator");
   const { buildDelegateTools } = await import("@foldrun/core/delegate-tools");
   const { buildTextTools } = await import("@foldrun/core/text-tool");
   const { buildSecondTools, SECOND_SERVER } = await import("@foldrun/core/second-tool");
@@ -1085,7 +1089,9 @@ try {
   // A person in the loop, over the proxy this step's lease already names:
   // ask_person when tools: [ask], and the run's inbox after every tool call.
   const channel = httpChannel(env.FOLDRUN_EGRESS);
-  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit }) : { server: null };
+  // A wait for the person's answer stops the step's timeout: clock (FOL-654).
+  const personWaits = new PersonWaits();
+  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, ...(typeof input.ask.waitLeftSec === "number" ? { waitLeftSec: input.ask.waitLeftSec } : {}) }) : { server: null };
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;
   // tools: [text] — a file as text, through the extraction service behind
@@ -1165,6 +1171,7 @@ try {
     ...(input.subagents?.length ? { subagents: input.subagents } : {}),
     env,
     timeoutSec: input.timeoutSec,
+    personWaits,
     budgetUsd: input.budgetUsd,
     budgetNote: input.budgetNote,
     ...(second.server ? { sideSpend } : {}),
@@ -2564,9 +2571,10 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       let buffer = "";
       // Only when the step set a `timeout:` — no platform default. A step
       // that names no limit runs until it finishes.
-      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + 60) * 1000 : null;
+      // Room for the paid waiting the step has left: its waits stop its timeout: clock (FOL-654).
+      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + askAllowanceSec(args.input.ask) + 60) * 1000 : null;
       const backstop = backstopMs
-        ? setTimeout(() => {
+        ? setLongTimeout(() => {
             args.emit("error", `container exceeded its ${Math.round(backstopMs / 1000)}s backstop — killed`);
             spawnSync(cli(), ["kill", containerId], { stdio: "ignore" });
           }, backstopMs)
@@ -2604,7 +2612,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         stderrTail = (stderrTail + c.toString()).slice(-2000);
       });
       child.on("close", () => {
-        if (backstop) clearTimeout(backstop);
+        backstop?.clear();
         // The last line may have lost only its newline (FOL-374, Codex).
         if (!done && buffer.trim()) {
           const last = parseDriverLine(buffer);
@@ -2620,7 +2628,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         resolve(done ?? { status: "failed", result: null, costUsd: null });
       });
       child.on("error", (err) => {
-        if (backstop) clearTimeout(backstop);
+        backstop?.clear();
         args.emit("error", err.message);
         resolve({ status: "failed", result: null, costUsd: null });
       });

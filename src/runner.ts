@@ -53,7 +53,7 @@ import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-t
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
-import { ASK_TOOL, PEER_TOOLS, applyOperatorEvent, askPromptLine, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
+import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
@@ -2201,7 +2201,8 @@ export function agentContext(
   // tools: [ask] — ask_person. Its server is built where the step runs (it
   // needs the step's emit, and in a pod the proxy's address); here only the
   // grant, the wait and the prompt's line.
-  const ask = wantAsk ? { timeoutSec: askTimeoutSec(front) } : null;
+  // waitLeftSec is the step's, filled in where the step runs (FOL-654).
+  const ask: { timeoutSec: number; waitLeftSec?: number } | null = wantAsk ? { timeoutSec: askTimeoutSec(front) } : null;
   if (ask) {
     allowed.push(ASK_TOOL);
     parts.add("ask", `# Asking a person\n\n${askPromptLine(ask.timeoutSec)}`);
@@ -2595,13 +2596,15 @@ async function notifyQuestion(tenant: string, workspace: string, runId: string, 
 }
 
 /** The local stand-in for a person: the terminal, when there is one. */
-async function terminalAsk(question: string, options?: string[]): Promise<string | null> {
+async function terminalAsk(question: string, options: string[] | undefined, signal: AbortSignal): Promise<string | null> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const list = options?.length ? `\n${options.map((o, i) => `  ${i + 1}. ${o}`).join("\n")}\n` : "";
-    const raw = (await rl.question(`\n  the agent asks: ${question}${list}\n  your answer: `)).trim();
+    // The ask's timeout ends the prompt (FOL-654): the step's clock is
+    // paused meanwhile, so nobody at the terminal must not hold it forever.
+    const raw = (await rl.question(`\n  the agent asks: ${question}${list}\n  your answer: `, { signal }).catch(() => "")).trim();
     const n = Number(raw);
     return options?.length && Number.isInteger(n) && n >= 1 && n <= options.length ? options[n - 1] : raw || null;
   } finally {
@@ -2659,6 +2662,29 @@ async function clearSnapshotAttempt(agentDir: string, tenant: string, step: Step
   const root = workspaceRootOf(agentDir);
   if (!readRun(tenant, path.basename(root), runId)?.snapshot) return;
   await dropRunAgentOutputs(tenant, path.basename(root), root, runId, step.agent);
+}
+
+/** The attempt that asked is over (FOL-655): its unanswered questions are
+ *  closed in the record and on the live line. The live close names the
+ *  step's index too, so a question the store took but whose reply never
+ *  reached the sandbox (so it is in no trace) is closed as well; it is
+ *  idempotent, and tried a few times before the line's TTL is left to it. */
+async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: string | undefined, stepIndex: number, attempt?: string): Promise<void> {
+  const ids = closeOpenQuestions(step);
+  if (ids.length) {
+    step.events.push({ t: new Date().toISOString(), type: "info", text: `the attempt ended with ${ids.length === 1 ? "a question" : `${ids.length} questions`} unanswered — closed` });
+  }
+  const close = platform.egress.closeQuestions;
+  if (!close || !runId) return;
+  // The step-wide sweep only for a step that called ask_person: one that
+  // never asked has nothing open, and the sweep reads the account's list.
+  // An attempt id closes by the attempt's own set, without the pod's log
+  // (which may never have shown the call) or the account's list.
+  const asked = ids.length > 0 || (step.questions?.length ?? 0) > 0 || step.events.some((e) => e.type === "tool" && e.text.includes("ask_person"));
+  if (!attempt && (!asked || (stepIndex < 0 && !ids.length))) return;
+  const done = await retried(() => close({ tenant, runId, ids, ...(asked && stepIndex >= 0 ? { step: stepIndex } : {}), ...(attempt ? { attempt } : {}) }));
+  // Said, not hidden: the dashboard may still offer these until the line's TTL.
+  if (!done) step.events.push({ t: new Date().toISOString(), type: "info", text: "could not close the attempt's questions on the live line; they may still show as open there until they expire, and an answer to one is not read" });
 }
 
 /** A step, and then whatever its captured calls still hold (captured-calls.ts). */
@@ -4412,6 +4438,9 @@ async function runStepBody(
         // would be the sandbox that just ended.
         if (!firstGo && a.resume) a = { ...a, resume: null };
         firstGo = false;
+        // Each sandbox go is told the step's paid waiting left now (FOL-654):
+        // what earlier goes and attempts waited is on the record.
+        if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
         // Last in the environment: no declared secret stands in for it.
         const goId = a.resume ? undefined : newAttemptId();
         if (goId) a = { ...a, env: { ...a.env, [ATTEMPT_ID_ENV]: goId } };
@@ -4454,6 +4483,11 @@ async function runStepBody(
           // anything started, nothing did.
           if (out && !out.deferred && goId) step.attemptId = goId;
           sandboxGoId = undefined;
+          // That sandbox is over, whatever comes next (a retry on another
+          // supply, a re-run on full, backoff): its questions are closed now,
+          // not when the whole step is (FOL-655). A step sent back for room
+          // keeps its sandbox, and its questions with it.
+          if (!out?.deferred) await closeAttemptQuestions(step, tenant, runId, stepIndex ?? -1, goId ?? step.attemptId ?? undefined);
           save();
           // Last, after the bookkeeping: not caught — a step whose writes were
           // not kept fails (Codex review).
@@ -4798,7 +4832,9 @@ async function runStepBody(
       );
       // On this machine nobody can write in and there is no proxy: the
       // question goes to the terminal when there is one, else unanswered.
-      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk }) : null;
+      // A wait at the terminal for the person's answer stops the step's timeout: clock (FOL-654).
+      const personWaits = new PersonWaits();
+      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits, waitLeftSec: paidWaitLeftSec(step, step.timeout) }) : null;
       // Colleagues in the same group reach each other over the run's own
       // bus here — no proxy, so no person can write in, but a sibling can.
       // Every grouped step gets the inbox (a pod reads the proxy's inbox
@@ -4903,6 +4939,7 @@ async function runStepBody(
         // (FOL-338): a declared CLAUDE_CODE_USE_VERTEX does not steer it here either.
         env: { ...hostSafeEnv(), ...clockEnv, ...(testRun ? testModeEnv() : {}), ...declaredEnv(mat.env), ...installEnv, ...modelEnv, ...outputEnv, ...(attempt.id ? { [ATTEMPT_ID_ENV]: attempt.id } : {}) },
         timeoutSec: step.timeout,
+        personWaits,
         budgetUsd: stepBudgetUsd,
         budgetNote: stepBudgetNote,
         ...(secondTools ? { sideSpend } : {}),
@@ -4955,6 +4992,8 @@ async function runStepBody(
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
           nextAttemptId();
+          // Its own count of questions, like its own clock (FOL-654).
+          askTools?.newTry();
           const out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv);
           // On the record before the clean-up below can fail (FOL-450).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
@@ -6127,6 +6166,7 @@ function driveRunInner(
         step.sandbox = null;
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
+        void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         const entry = asker?.delegations?.find((d) => d.id === step.delegation);
         if (entry && entry.status === "running") entry.status = "failed";
       }
@@ -6150,6 +6190,9 @@ function driveRunInner(
         if (!resumable) {
           orphaned = true;
           step.sandbox = null;
+          // Run again from the start: the gone attempt's questions are
+          // nobody's now (FOL-655), closed before the new one can ask.
+          await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         } else {
           reattaching.push(step.sandbox!.ref);
         }
@@ -6872,6 +6915,8 @@ function driveRunInner(
             clearInterval(watch);
             reserved.delete(child);
           }
+          // A job cancelled mid-question leaves none open (FOL-655).
+          await closeAttemptQuestions(child, tenant, run.id, run.steps.indexOf(child));
           // runStep mutates child.status; widen past TS's "running" narrowing.
           const ended: string = child.status;
           const status = ended === "completed" ? "completed" : ended === "skipped" ? "skipped" : "failed";
@@ -7204,9 +7249,13 @@ function driveRunInner(
                   kid.status = "failed";
                   kid.sandbox = null;
                   kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job ended before it was picked up again after a restart" });
+                  await closeAttemptQuestions(kid, tenant, run.id, run.steps.indexOf(kid));
                   const left = step.delegations?.find((d) => d.id === kid.delegation);
                   if (left && left.status === "running") left.status = "failed";
                 }
+                // Its questions die with the attempt (FOL-655): a retry asks
+                // afresh, and nobody should answer one no step will read.
+                await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step));
                 recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach);
                 save();
                 // A stop destroys the step's sandbox, which reads here as a
@@ -7427,6 +7476,7 @@ function driveRunInner(
             resumed.status = "running";
             save();
             await runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed));
+            await closeAttemptQuestions(resumed, tenant, run.id, run.steps.indexOf(resumed));
             settleRescue(step, resumed);
             return;
           }
@@ -7485,6 +7535,7 @@ function driveRunInner(
           rescue.status = "running";
           save();
           await runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue));
+          await closeAttemptQuestions(rescue, tenant, run.id, run.steps.indexOf(rescue));
           settleRescue(step, rescue);
         };
         // What a rescue's end means for the step it took over.
@@ -7943,6 +7994,8 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
             type: "error",
             text: "interrupted — the process running this step went away before it finished",
           });
+          // Nobody will read an answer now (FOL-655).
+          void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         } else if (step.status === "pending") {
           step.status = "skipped";
           step.skipReason = "the run was interrupted before this step started";

@@ -8,6 +8,7 @@
 // results. That is what lets the same function run somewhere the vault, the
 // library and the account do not exist.
 
+import { MAX_TIMER_MS, setLongTimeout } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
 import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, type HookDef, type HookRecord } from "./hooks.ts";
@@ -21,7 +22,7 @@ import type { HookInput, McpServerConfig, SDKMessage } from "@anthropic-ai/claud
 import { CAPTURE_CAP, type Effort, type ModelCall } from "./store.ts";
 import { costOf, type TokenPrice } from "./catalog.ts";
 import type { TestEffect } from "./test-mode.ts";
-import type { OperatorEvent } from "./operator.ts";
+import type { OperatorEvent, PersonWaits } from "./operator.ts";
 import { spawn } from "node:child_process";
 import { checkPaths, checkBashInput, isFilesystemTool, linkWorkspace, workspaceLinkEnv, resolveAgentPath, isWithin } from "./confine.ts";
 import { DELEGATE_TOOLS, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
@@ -148,6 +149,9 @@ export interface ExecOptions {
   /** The child environment: process env + secrets + provider. */
   env: Record<string, string | undefined>;
   timeoutSec?: number;
+  /** Time spent waiting for a person's answer (ask_person) stops this
+   *  step's `timeout:` clock (FOL-654): the same object the ask tool holds. */
+  personWaits?: PersonWaits;
   /** The most this step may spend, in USD, before it is stopped mid-turn.
    *  The runner derives it from the flow's `budget:` and what the run has
    *  already spent; absent means no ceiling on this step. */
@@ -779,7 +783,30 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     void q.interrupt().catch(() => {});
     timers.push(setTimeout(() => abort.abort(), INTERRUPT_GRACE_MS));
   };
-  if (opts.timeoutSec) timers.push(setTimeout(() => endWith("timeout"), opts.timeoutSec * 1000));
+  // `timeout:` counts the step's own work, not a wait for a person (FOL-654):
+  // while ask_person waits the timer is off, and when the wait ends it is
+  // armed again for what is left. A step waited for 40 minutes used to be
+  // cut off 20 minutes into its work, then retried and asked again.
+  const waits = opts.personWaits;
+  // Only this attempt's waits: the in-process runner hands every attempt of
+  // a step the same tracker, and an earlier attempt's wait is not this one's.
+  const waitedBefore = waits?.waitedMs() ?? 0;
+  const workedMs = () => Date.now() - startedAt - ((waits?.waitedMs() ?? 0) - waitedBefore);
+  let timeoutTimer: NodeJS.Timeout | null = null;
+  const armTimeout = () => {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    timeoutTimer = null;
+    if (!opts.timeoutSec || waits?.waiting) return;
+    timeoutTimer = setTimeout(() => {
+      if (waits?.waiting) return;
+      if (workedMs() < opts.timeoutSec! * 1000) return armTimeout();
+      endWith("timeout");
+      // Capped at what setTimeout can wait (a longer delay fires at once);
+      // the check above re-arms it for the rest.
+    }, Math.min(MAX_TIMER_MS, Math.max(0, opts.timeoutSec * 1000 - workedMs())));
+  };
+  armTimeout();
+  const offWaits = waits?.on((waiting) => (waiting ? (timeoutTimer && clearTimeout(timeoutTimer), (timeoutTimer = null)) : armTimeout()));
   if (opts.stopRequested) {
     timers.push(setInterval(() => {
       try {
@@ -1105,6 +1132,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     if (!ended) throw err;
   } finally {
     for (const t of timers) clearTimeout(t);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    offWaits?.();
   }
   // What the step used of each limit, on the trace whenever any is set —
   // so "it stopped searching at 40" is read off the run, not guessed.
@@ -1210,16 +1239,17 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // — a build waiting on a lock, a judge that never answers — used to hold
   // the step, and the run, with nothing to end it.
   if (status === "completed" && opts.verify) {
-    const verifyMs = verifyBudgetMs(opts.timeoutSec, Date.now() - startedAt);
+    const verifyMs = verifyBudgetMs(opts.timeoutSec, workedMs());
     const halt = new AbortController();
     let cut: "timeout" | "stopped" | null = null;
     const clocks: NodeJS.Timeout[] = [];
-    if (verifyMs !== null) {
-      clocks.push(setTimeout(() => {
-        cut ??= "timeout";
-        halt.abort();
-      }, verifyMs));
-    }
+    // A long one too: `timeout: 25d` leaves more than setTimeout can wait.
+    const verifyClock = verifyMs !== null
+      ? setLongTimeout(() => {
+          cut ??= "timeout";
+          halt.abort();
+        }, verifyMs)
+      : null;
     if (opts.stopRequested) {
       clocks.push(setInterval(() => {
         try {
@@ -1246,6 +1276,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       });
     } finally {
       for (const t of clocks) clearTimeout(t);
+      verifyClock?.clear();
     }
     if (cut === "timeout") {
       emit("error", `verify \`${opts.verify}\` → timed out after ${Math.round(verifyMs! / 1000)}s (what was left of timeout: in the flow file) — it was stopped`, CHECK);
