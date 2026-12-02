@@ -1225,10 +1225,21 @@ try {
 // foldrun to a person reading the repo, and which no step reads — stay in
 // that stage and never become a layer of the image. Owner rule, 2026-10-02:
 // foldrun's own docs live in git, not in containers.
+//
+// Core's dependencies are resolved here, with no lockfile, and the image is
+// cached by a tag that hashes this text (runnerImageTag): a dependency that
+// gains a security fix never gets in until core's code changes. A floor for
+// one goes in RUNNER_OVERRIDES — npm honours `overrides` in this root
+// package.json, and the changed text rebuilds the image once (FOL-670:
+// cross-spawn 7.0.6, CVE-2026-137199, sat in the cached runner for days).
+const RUNNER_OVERRIDES: Record<string, string> = {
+  "cross-spawn": "^7.1.0",
+};
 const CORE_STAGE = `FROM base AS core
 WORKDIR /opt/runner
 COPY foldrun-core.tgz ./
-RUN npm init -y >/dev/null && npm install ./foldrun-core.tgz --omit=dev \\
+RUN npm init -y >/dev/null && npm pkg set --json 'overrides=${JSON.stringify(RUNNER_OVERRIDES)}' \\
+ && npm install ./foldrun-core.tgz --omit=dev \\
  && npm cache clean --force >/dev/null 2>&1 \\
  && rm -f foldrun-core.tgz node_modules/@foldrun/core/README.md
 `;
