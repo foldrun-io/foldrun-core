@@ -13,6 +13,44 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [39.0.0] — 2026-12-02
+
+### Breaking changes
+
+- `actedThenFailedCheck` from `@foldrun/core` — parameter 1 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowStep` from `@foldrun/core`
+- `RunEvent` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `PlatformHooks` from `@foldrun/core`
+
+### New in the public API
+
+- `runStepProblems` from `@foldrun/core`
+- `commandAttemptFrom` from `@foldrun/core`
+- `commandRetrySafe` from `@foldrun/core`
+- `commandRescueSafe` from `@foldrun/core`
+- `commandEndUnknown` from `@foldrun/core`
+- `commandExitedZero` from `@foldrun/core`
+
+- fix(flows): mask only credential @api headers in command output, so output: json survives X-API-Version: 1 (FOL-667, Codex r9) ([4d5580b](https://github.com/foldrun-io/foldrun-core/commit/4d5580b))
+- fix(flows): a command step masks each @api header value at any length (FOL-667, Codex r8) ([8f9e4a7](https://github.com/foldrun-io/foldrun-core/commit/8f9e4a7))
+- fix(flows): rescue proof is foldrun's own commandNotRun mark, never command text (FOL-667, Codex r7) ([9f6d267](https://github.com/foldrun-io/foldrun-core/commit/9f6d267))
+- fix(flows): command step Codex r6 — rescue only on proof of a failed or unstarted command in this attempt, short declared secrets masked (FOL-667) ([dc86a59](https://github.com/foldrun-io/foldrun-core/commit/dc86a59))
+- fix(flows): command step Codex r5 — no rescue on an unknown end, rescuer reads exit and stderr, test-mode exceptions and tool hosts not inherited, short ssh passwords masked (FOL-667) ([cb9b2ec](https://github.com/foldrun-io/foldrun-core/commit/cb9b2ec))
+- fix(flows): command step Codex r4 — Bash only if the agent has it, no tools or web network for a command, retry only after a recorded failed exit, ssh password file masked (FOL-667) ([924cfb4](https://github.com/foldrun-io/foldrun-core/commit/924cfb4))
+- fix(flows): command step Codex r3 — own secrets only, no retry on an unknown end, launch-mark attempt boundary, derived secret names, no-model id for old images, door check first (FOL-667) ([9caa83c](https://github.com/foldrun-io/foldrun-core/commit/9caa83c))
+- fix(flows): command step Codex r2 — no tool or model grants on its lease, exit read from its start line, runsCommands before dispatch, file-backed secrets masked, refused at the executor's door (FOL-667) ([2b0103d](https://github.com/foldrun-io/foldrun-core/commit/2b0103d))
+- fix(flows): command step Codex r1 — sandbox-only executor, exit-0 proof, no second model or MCP, empty run: refused, masked cut secrets, early stop, no retry after acted (FOL-667) ([458553f](https://github.com/foldrun-io/foldrun-core/commit/458553f))
+- feat(flows): the command pattern writes run: (canvas, flow add), starter row (FOL-667, WIP) ([a8d72ae](https://github.com/foldrun-io/foldrun-core/commit/a8d72ae))
+- feat(flows): the runner runs a run: step in its sandbox, no model (FOL-667, WIP) ([37ef1e6](https://github.com/foldrun-io/foldrun-core/commit/37ef1e6))
+- feat(flows): executeStep runs a run: command in place of the model (FOL-667, WIP) ([a5ef467](https://github.com/foldrun-io/foldrun-core/commit/a5ef467))
+- feat(flows): run: step option parsed and checked — a command step's format layer (FOL-667, WIP: runner not yet) ([a79b650](https://github.com/foldrun-io/foldrun-core/commit/a79b650))
+
 ## [38.1.0] — 2026-12-02
 
 ### Widened in the public API
