@@ -395,3 +395,16 @@ test("a multiline bound value in a provider header never crosses (fix-secret-bin
   const r = await isolatedRun(md, { proxy: true, secrets: { TOK: token, CERT: multi }, sites: { CERT: ["llm.acme.test"] } });
   assert.ok(!r.crossed.includes("line-two-def"), "no line of it crosses");
 });
+
+test("inheritCeiling never inherits into a name that already holds a grant or a ceiling; header put-back never searches its own placeholders (fix-secret-binding-3, Codex r3)", async () => {
+  const { inheritCeiling, capGrantSites, addGrant, putBackInHeaderBlock } = await import("../src/egress.ts");
+  const g = { secrets: {} } as unknown as import("../src/egress.ts").EgressGrant;
+  capGrantSites(g, { REMOTE: ["remote.example"], TOK: ["llm.acme.test"] });
+  addGrant(g, "FOLDRUN_MODEL_KEY", "remote-value-12", "remote.example");
+  assert.equal(inheritCeiling(g, { TOK: "llm-token-5678" }, "llm-token-5678", "FOLDRUN_MODEL_KEY"), false);
+  const g2 = { secrets: {} } as unknown as import("../src/egress.ts").EgressGrant;
+  capGrantSites(g2, { FOLDRUN_MODEL_KEY: ["crm.example"], TOK: ["llm.acme.test"] });
+  assert.equal(inheritCeiling(g2, { TOK: "llm-token-5678" }, "llm-token-5678", "FOLDRUN_MODEL_KEY"), false, "a ceiling with no grant yet is not overwritten");
+  const out = putBackInHeaderBlock("x-cert: a\nb", (t, multi) => (multi ? t.split("a\nb").join("${CERT}") : t.split("CERT").join("${SHORT}")));
+  assert.equal(out, "x-cert: ${CERT}");
+});

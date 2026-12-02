@@ -312,6 +312,10 @@ export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, 
   const cap = CEILINGS.get(grant) ?? {};
   const lists = Object.entries(knownSecrets).filter(([source, v]) => v.length > 0 && value.includes(v) && cap[source]?.length).map(([source]) => cap[source]!);
   if (!lists.length) return true;
+  // A name that already holds a grant or a ceiling is never inherited into:
+  // the new value would keep its hosts (Codex, fix-secret-binding-3).
+  const prior = grant.secrets[name];
+  if ((prior && prior.value !== value) || (cap[name] && !prior)) return false;
   const candidates = [...new Set(lists.flat())];
   const sites = candidates.filter((x) => lists.every((l) => l.some((site) => site === x || siteCovers(site, x.replace(/^\*\./, "")) && (!x.startsWith("*.") || site.startsWith("*.")))));
   if (!sites.length) return false;
@@ -323,13 +327,21 @@ export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, 
  *  a value holding a line break over the whole block (it spans lines), every
  *  other one in each line's value only, never in a header's name. */
 export function putBackInHeaderBlock(block: string, put: (text: string, multiline: boolean) => string): string {
-  return put(block, true)
+  // A placeholder already put back is never searched again.
+  const outside = (text: string, multiline: boolean) =>
+    text.split(/(\$\{[A-Z][A-Z0-9_]*\})/).map((part, i) => (i % 2 ? part : put(part, multiline))).join("");
+  return outside(block, true)
     .split("\n")
     .map((line) => {
       const at = line.indexOf(":");
-      return at < 0 ? line : `${line.slice(0, at + 1)}${put(line.slice(at + 1), false)}`;
+      return at < 0 ? line : `${line.slice(0, at + 1)}${outside(line.slice(at + 1), false)}`;
     })
     .join("\n");
+}
+
+/** The grant names foldrun gives a model's key: never a step secret's. */
+export function isModelKeyName(name: string): boolean {
+  return name === MODEL_KEY_NAME || name === `${MODEL_KEY_NAME}_FALLBACK`;
 }
 
 /** Grant a model credential under `name`: the platform's key when `value`

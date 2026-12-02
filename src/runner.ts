@@ -29,7 +29,7 @@ import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvNa
 import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
-import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -231,6 +231,7 @@ function remembered(cfg: McpServerConfig, tpl: McpTemplate): McpServerConfig {
  *  refresh token and client secret to the server (FOL-677). null: leave
  *  `${n}` as written. */
 function plainSecret(tpl: McpTemplate, n: string, live: Record<string, string> = {}): string | null {
+  if (isModelKeyName(n)) return null;
   if (Object.prototype.hasOwnProperty.call(live, n)) {
     const v = live[n];
     return typeof v === "string" && !isRecipeValue(v) ? v : null;
@@ -262,6 +263,7 @@ export function grantStdioBound(servers: Record<string, McpServerConfig>, grant:
     const tpl = MCP_TEMPLATES.get(server);
     if (!tpl?.env || tpl.secrets === false) continue;
     for (const n of new Set(Object.values(tpl.env).flatMap(placeholderNames))) {
+      if (isModelKeyName(n)) continue;
       const sites = secretSites(tpl.tenant, [n], tpl.workspace)[n] ?? [];
       if (!sites.length) continue;
       const v = Object.prototype.hasOwnProperty.call(live, n) ? live[n] : getSecret(tpl.tenant, n, tpl.workspace)?.value;
@@ -1784,6 +1786,8 @@ export function agentContext(
     providerWarnings.push(...spec.warnings);
     const substitute = (text: string) =>
       text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
+        // The model key's own names are foldrun's, never a vault secret's.
+        if (isModelKeyName(secretName)) return whole;
         const hit = getSecret(tenant, secretName, workspace);
         if (!hit) return whole;
         providerSecrets[secretName] = hit.value;
@@ -3052,9 +3056,9 @@ async function runStepBody(
     // The model key's grant names are the platform's: a step secret by one of
     // those names would share its grant, and a provider token could inherit
     // that secret's hosts. Refused, saying why (Codex, fix-secret-binding-3).
-    for (const reserved of [MODEL_KEY_NAME, `${MODEL_KEY_NAME}_FALLBACK`]) {
-      if (reserved in secretEnv) {
-        delete secretEnv[reserved];
+    for (const env of [secretEnv, remoteSecretEnv]) {
+      for (const reserved of Object.keys(env).filter(isModelKeyName)) {
+        delete env[reserved];
         push("error", `secrets: ${reserved} is the name foldrun gives the model's key — a secret by that name is not used; rename it`);
       }
     }
@@ -4267,7 +4271,10 @@ async function runStepBody(
             // platform says so (one door, 23 Nov 2026): foldrun's door and the
             // operator's marker — the door holds the credential, the lease
             // never does. Not the declared second supply (its own name).
-            ...proxied(Object.keys(providerEnv).length === 0 ? (operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv) : providerEnv, keyName),
+            // The fallback's own environment under its own name: the primary's
+            // providerEnv granted as _FALLBACK would leave the primary's host
+            // on the fallback token's grant (Codex, fix-secret-binding-3).
+            ...proxied(keyName !== MODEL_KEY_NAME ? modelEnv : Object.keys(providerEnv).length === 0 ? (operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv) : providerEnv, keyName),
             ...outputEnv,
             ...(lease ? { [EGRESS_ENV]: lease.url } : {}),
             // Every program's HTTP(S) through the proxy's forward door, and
