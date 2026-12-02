@@ -3448,6 +3448,11 @@ export interface RunEvent {
    *  into the conversation, which every later turn sends again. Absent before
    *  18 Oct 2026. */
   bytes?: number;
+  /** run: (FOL-667) — on the line that handed the command to the shell: it may have acted from here on. */
+  commandStarted?: true;
+  /** run: — how the command ended: its exit code (null when a signal ended it) and that signal. */
+  exitCode?: number | null;
+  exitSignal?: string;
   /** Set on a test run's event that reports what the platform did instead
    *  of the real thing — a refused send, a redirected email, a diverted
    *  state write, a withheld secret. The run page lists these; the text is
@@ -3665,6 +3670,8 @@ export interface StepRecord {
   retry?: number;
   timeout?: number;
   verify?: string;
+  /** `run:` (FOL-667), snapshotted when the run is made: this step runs the command, not the agent's model. */
+  run?: string;
   /** Attempts made so far, for the run trace. */
   attempts?: number;
   /**

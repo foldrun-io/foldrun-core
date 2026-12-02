@@ -1,0 +1,107 @@
+// FOL-667: the runner's side of a run: step — sandbox only, no model credential, never re-run by itself.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } from "../src/run-container.ts";
+import { startFlowRun, waitForRun } from "../src/runner.ts";
+import { registerPlatform, platform } from "../src/platform.ts";
+import type { FlowStep } from "../src/store.ts";
+
+type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
+
+async function withWs(iso: string | undefined, fake: Fake | null, files: Record<string, string>, body: () => Promise<void>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cmdrun-"));
+  const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION };
+  process.env.FOLDRUN_DATA = root;
+  if (iso) process.env.FOLDRUN_RUN_ISOLATION = iso;
+  else delete process.env.FOLDRUN_RUN_ISOLATION;
+  const prevIso = platform.isolation;
+  if (fake) registerPlatform({ isolation: { fake } });
+  try {
+    const ws = path.join(root, "acme/workspaces/desk");
+    fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
+      fs.writeFileSync(path.join(ws, rel), text);
+    }
+    await body();
+  } finally {
+    registerPlatform({ isolation: prevIso });
+    for (const [k, v] of [["FOLDRUN_DATA", prev.data], ["FOLDRUN_RUN_ISOLATION", prev.iso]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const AGENT = { "agents/builder/agent.md": "---\nname: builder\ndescription: builds\ntools: [code]\n---\n\nBuild.\n" };
+const step = (extra: Partial<FlowStep> = {}): FlowStep => ({ agent: "builder", instruction: "build it", group: 1, optional: false, run: "npm test", ...extra });
+const ok = (result: string): ContainerStepOutcome => ({ status: "completed", result, costUsd: 0, usage: null, timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 10 } } as ContainerStepOutcome);
+
+test("in this process (no sandbox) a command step is refused, nothing runs", async () => {
+  await withWs(undefined, null, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    const s = done!.steps[0]!;
+    assert.ok(s.events.some((e) => e.type === "error" && /^run: a command step runs only in an isolated sandbox/.test(e.text)), JSON.stringify(s.events));
+  });
+});
+
+test("in a sandbox: the command, its stdin and files go in; no model key or translator; no model line", async () => {
+  const inputs: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    inputs.push(args);
+    return inputs.length === 1 ? ({ ...ok("[1,2]"), data: [1, 2] } as ContainerStepOutcome) : ok("tested");
+  };
+  await withWs("fake", fake, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [
+      { agent: "builder", instruction: "list", group: 1, optional: false, output: "json" },
+      step({ group: 2 }),
+    ], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(inputs.length, 2, JSON.stringify(done?.steps.map((s) => s.events)));
+    const a = inputs[1]!;
+    assert.equal(a.input.command, "npm test");
+    assert.equal(a.input.translator ?? null, null);
+    assert.equal(a.input.commandStdin, "[1,2]");
+    assert.match(a.input.commandFiles?.previous ?? "", /\[1,2\]/);
+    assert.ok(!Object.keys(a.env).some((k) => /^ANTHROPIC_(API_KEY|AUTH_TOKEN)$|^CLAUDE_CODE_OAUTH_TOKEN$/.test(k)), Object.keys(a.env).join(","));
+    assert.equal(done?.status, "completed");
+  });
+});
+
+test("a command whose stderr reads like a dropped connection is not run again by itself", async () => {
+  let n = 0;
+  const fake: Fake = async (args) => {
+    n++;
+    args.emit("info", "run: npm test", { commandStarted: true });
+    args.emit("error", "run: the command exited 1 — Error: connect ECONNREFUSED Connection refused; API Error: 529 overloaded", { exitCode: 1 });
+    return { status: "failed", result: null, costUsd: 0, usage: null, timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 10 } } as ContainerStepOutcome;
+  };
+  await withWs("fake", fake, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+    assert.equal(done?.status, "failed");
+    assert.equal(n, 1, "one go");
+    const s = done!.steps[0]!;
+    assert.ok(s.events.some((e) => e.commandStarted === true));
+    assert.ok(s.events.some((e) => e.exitCode === 1));
+  });
+});
+
+test("the container decoder keeps the command's marks and nothing else", () => {
+  const p = parseDriverLine(JSON.stringify({ e: "event", type: "error", text: "x", commandStarted: true, exitCode: 2, exitSignal: "SIGTERM" }));
+  assert.ok(p && p.e === "event");
+  assert.equal((p as { commandStarted?: true }).commandStarted, true);
+  assert.equal((p as { exitCode?: number }).exitCode, 2);
+  assert.equal((p as { exitSignal?: string }).exitSignal, "SIGTERM");
+  const bad = parseDriverLine(JSON.stringify({ e: "event", type: "info", text: "x", commandStarted: "yes", exitCode: 1.5, exitSignal: "rm -rf" }));
+  assert.equal((bad as { commandStarted?: unknown }).commandStarted, undefined);
+  assert.equal((bad as { exitCode?: unknown }).exitCode, undefined);
+  assert.equal((bad as { exitSignal?: unknown }).exitSignal, undefined);
+});

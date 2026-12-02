@@ -60,6 +60,10 @@ import { readPlain, readPlainText, UnsafeFileError } from "./safe-open.ts";
  *  secrets in headers, assembled prompt, serializable MCP configs. */
 export interface ContainerStepInput {
   agentRel: string; // "agents/<name>" inside the workspace
+  /** run: (FOL-667) — run this command in place of the model; its stdin and input files beside it. */
+  command?: string;
+  commandStdin?: string;
+  commandFiles?: { previous?: string; item?: string; task?: string; event?: string };
   /** A person approved this step before it ran: its file tools may write
    *  configuration and code inside the sandbox too (FOL-96). */
   configWrites?: boolean;
@@ -1140,6 +1144,7 @@ try {
   mark("tools");
   const outcome = await executeStep({
     agentDir,
+    ...(typeof input.command === "string" ? { command: input.command, commandStdin: input.commandStdin, commandFiles: input.commandFiles } : {}),
     workspaceRoot: "/workspace",
     libraryRoot: "/library",
     configWrites: input.configWrites === true,
@@ -1894,7 +1899,7 @@ export function parseDriverLine(
   line: string,
   /** The step's declared remotes: a2a_send's display names one of these or none. */
   declared: DisplayDeclared = {},
-): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
+): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith("{")) return null;
   try {
@@ -1917,6 +1922,10 @@ export function parseDriverLine(
         ...(validDisplay(parsed.display, declared) ? { display: validDisplay(parsed.display, declared)! } : {}),
         ...(modelCallOf(parsed.turn) ? { turn: modelCallOf(parsed.turn)! } : {}),
         ...(parsed.responding === true ? { responding: true as const } : {}),
+        // run: (FOL-667) — the command was handed to the shell, and how it ended.
+        ...(parsed.commandStarted === true ? { commandStarted: true as const } : {}),
+        ...(Number.isInteger(parsed.exitCode) || parsed.exitCode === null ? { exitCode: parsed.exitCode as number | null } : {}),
+        ...(typeof parsed.exitSignal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(parsed.exitSignal) ? { exitSignal: parsed.exitSignal } : {}),
       };
     }
     if (parsed.e === "done") {

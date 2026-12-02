@@ -41,7 +41,7 @@ test("exit 0 completes with stdout as the result, at no cost and no tokens", asy
   assert.equal(out.costUsd, 0);
   assert.equal(out.usage, null);
   assert.ok(lines.some((l) => l.text === "run: echo built; echo 'warn: slow' >&2" && l.extra?.commandStarted === true));
-  assert.ok(lines.some((l) => l.text.includes("stderr — warn: slow")));
+  assert.ok(lines.some((l) => l.text.includes("stderr: warn: slow") && l.extra?.exitCode === 0));
 });
 
 test("a non-zero exit fails with its code and the end of stderr", async () => {
@@ -91,4 +91,12 @@ test("verify: still checks a command step's work", async () => {
   assert.equal(pass.out.status, "completed");
   const fail = await run("true", { verify: "test -s outputs/missing.txt" });
   assert.equal(fail.out.status, "failed");
+});
+
+test("the previous result and the item reach the command as files, never in its text, and go after", async () => {
+  const { out } = await run(`cat "$FOLDRUN_PREVIOUS_FILE"; echo; cat "$FOLDRUN_ITEM_FILE"; echo; echo "$FOLDRUN_PREVIOUS_FILE" > outputs/where`, {
+    commandFiles: { previous: "earlier; rm -rf /", item: '{"id":"$(whoami)"}' },
+  });
+  assert.equal(out.status, "completed");
+  assert.equal(out.result, 'earlier; rm -rf /\n{"id":"$(whoami)"}');
 });

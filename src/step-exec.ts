@@ -106,6 +106,11 @@ export interface ExecOptions {
   command?: string;
   /** What the command reads on stdin: the structured data a model step would be handed (verify's contract). */
   commandStdin?: string;
+  /** Text a model step reads in its prompt, handed to a command as files (never spliced into it): each is written
+   *  to a folder of this attempt's own outside the workspace, its path in FOLDRUN_<NAME>_FILE, removed after. */
+  commandFiles?: { previous?: string; item?: string; task?: string; event?: string };
+  /** Set by executeStep from commandFiles: FOLDRUN_<NAME>_FILE → the file it wrote. */
+  commandFileEnv?: Record<string, string>;
   /** A person approved this step before it ran: its file tools may write
    *  the workspace's configuration and code (confine.ts, FOL-96). */
   configWrites?: boolean;
@@ -266,7 +271,7 @@ export type QueryFn = (args: { prompt: string; options: Record<string, unknown> 
 /** The pairing fields on a tool event — see RunEvent in store.ts. */
 export type EventExtra = {
   /** run: (FOL-667) — the command was handed to the shell: it may have acted, so nothing re-runs it unasked. */
-  commandStarted?: boolean;
+  commandStarted?: true;
   /** run: — how the command ended (exit code, or the signal that ended it). */
   exitCode?: number | null;
   exitSignal?: string;
@@ -465,13 +470,29 @@ export async function executeStep(
             opts.emit("info", `stopped ${n.command}: the sandbox held ${Math.round(n.usedBytes / 2 ** 20)} MiB of its ${Math.round(n.limitBytes / 2 ** 20)} MiB, and the largest command goes before the step does`),
         })
       : () => {};
+  // run: (FOL-667) — the command's input files, in this attempt's own folder outside the workspace (parallel
+  // instances share the agent's directory, and copy-back reads it), gone with the attempt whatever happens.
+  let filesDir: string | null = null;
+  const commandFileEnv: Record<string, string> = {};
   try {
+    if (opts.command !== undefined) {
+      const files = Object.entries(opts.commandFiles ?? {}).filter((e): e is [string, string] => typeof e[1] === "string");
+      if (files.length) {
+        filesDir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-run-"));
+        for (const [name, text] of files) {
+          const file = path.join(filesDir, `${name}.txt`);
+          fs.writeFileSync(file, text, { mode: 0o600 });
+          commandFileEnv[`FOLDRUN_${name.toUpperCase()}_FILE`] = file;
+        }
+      }
+    }
     // And a Node program started through it is still its own main module
     // (confine.ts#workspaceLinkEnv) — for the model's Bash, which inherits
     // the SDK's env; the shell verify: and the scripts get it where they
     // spawn.
-    return await executeStepInner({ ...opts, env: workspaceLinkEnv(opts.env, opts.agentDir) }, runQuery);
+    return await executeStepInner({ ...opts, env: workspaceLinkEnv(opts.env, opts.agentDir), commandFileEnv }, runQuery);
   } finally {
+    if (filesDir) fs.rmSync(filesDir, { recursive: true, force: true });
     stopWatchdog();
     link.release();
   }
@@ -582,8 +603,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         if (!command.trim()) return refuse("a tool.call hook rewrote it to nothing");
       }
     }
+    // The input files' paths last, over anything declared with the same name (executeStep made them).
+    const env = { ...(opts.env as Record<string, string>), ...(opts.commandFileEnv ?? {}) };
     emit("info", `run: ${command}`, { commandStarted: true });
-    runQuery = commandQuery(command, { cwd: agentDir, env: opts.env as Record<string, string>, stdin: opts.commandStdin, emit, onStdout: (out) => (commandStdout = out) });
+    runQuery = commandQuery(command, { cwd: agentDir, env, stdin: opts.commandStdin, emit, onStdout: (out) => (commandStdout = out) });
   }
   const commandLimits = stepCommandLimits({ timeoutSec: opts.timeoutSec });
   const shape = sandboxShape();
@@ -1783,8 +1806,9 @@ export function commandQuery(
               : `exited ${ended.code}`;
         const tail = errTail.toString("utf8").trim();
         o.emit("error", `run: the command ${why}${tail ? ` — ${tail.slice(-COMMAND_STDERR_TAIL)}` : ""}`, { exitCode: ended.code, exitSignal: ended.signal ?? killed ?? undefined });
-      } else if (errTail.length) {
-        o.emit("info", `run: stderr — ${errTail.toString("utf8").trim().slice(-COMMAND_STDERR_TAIL)}`);
+      } else {
+        const tail = errTail.toString("utf8").trim();
+        o.emit("info", `run: the command exited 0${tail ? ` — stderr: ${tail.slice(-COMMAND_STDERR_TAIL)}` : ""}`, { exitCode: 0 });
       }
       yield { type: "result", subtype: ok ? "success" : "error_command", total_cost_usd: 0, num_turns: 0 };
     }

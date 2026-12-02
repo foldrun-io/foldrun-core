@@ -3235,7 +3235,24 @@ async function runStepBody(
     // the platform's keys, the operator's credential or the subscription,
     // and only the platform's own answer grants one (Codex review, 23 Nov
     // 2026: a marker typed into a block would choose the payer).
-    if (!onSupply && [...Object.values(providerEnv), ...Object.values(fallbackEnv ?? {})].some((v) => typeof v === "string" && v.includes("foldrun-supply:"))) {
+    // run: (FOL-667) — a command step calls no model, so no model supply is asked for or refused below. It runs
+    // only where a step gets a sandbox of its own: on this machine a step has none, and a command here would have
+    // the person's files and network.
+    const commandStep = step.run !== undefined;
+    if (commandStep) {
+      const why = step.verify !== undefined && /^\s*judge:/i.test(step.verify)
+          ? "verify: judge: is a model call; a command step checks its work with contains:, matches:, file: or a shell command"
+          : !isolatedRun()
+            ? "a command step runs only in an isolated sandbox, and steps here run in this process with no sandbox — set FOLDRUN_RUN_ISOLATION=container (Docker) to run it on this machine"
+            : null;
+      if (why) {
+        push("error", `run: ${why} — the command did not run`);
+        step.status = "failed";
+        save();
+        return;
+      }
+    }
+    if (!commandStep && !onSupply && [...Object.values(providerEnv), ...Object.values(fallbackEnv ?? {})].some((v) => typeof v === "string" && v.includes("foldrun-supply:"))) {
       push("error", "a provider: block or model key may not carry a foldrun-supply: token — it stands for the platform's own credentials, which only the platform grants");
       step.status = "failed";
       save();
@@ -3243,7 +3260,7 @@ async function runStepBody(
     }
     // Chosen, but not to be had now: failed with why, before a sandbox —
     // never onto the account's stored key or the operator's.
-    if (supply.kind === "refused") {
+    if (!commandStep && supply.kind === "refused") {
       push("error", platform.ownModelKeys?.(tenant) ?? true ? `foldrun's models: ${supply.reason} — or switch this account back to its own key (Settings → Models, \`foldrun account model use own\`)` : `foldrun's models: ${supply.reason}`);
       step.status = "failed";
       save();
@@ -3251,7 +3268,7 @@ async function runStepBody(
     }
     // The platform's key only ever crosses the egress proxy, which meters
     // every call: a step that would run without one is refused.
-    if (onSupply && !isolatedRun()) {
+    if (!commandStep && onSupply && !isolatedRun()) {
       push("error", "foldrun's models run only in the platform's sandbox, where every call is metered — this step would run here, so it is refused");
       step.status = "failed";
       save();
@@ -3260,7 +3277,7 @@ async function runStepBody(
     // Core's own Docker container has no login to fall back to (below):
     // there, "none set" is refused with what to do, not described.
     const noCredentialInContainer = credential?.kind === "none" && process.env.FOLDRUN_RUN_ISOLATION === "container";
-    if (credential && !noCredentialInContainer) {
+    if (!commandStep && credential && !noCredentialInContainer) {
       const line = credentialLine(credential);
       push(line.type, line.text);
     }
@@ -3268,7 +3285,7 @@ async function runStepBody(
     // credential; every other account brings its own API key. Refused here,
     // before a sandbox is rented, with what to do about it — not run on the
     // operator's key, and not failed later by a provider.
-    if (!platform.platformKeyAllowed(tenant)) {
+    if (!commandStep && !platform.platformKeyAllowed(tenant)) {
       if (primaryOnPlatform) {
         push(
           "error",
@@ -3288,7 +3305,7 @@ async function runStepBody(
     // Refused here, before a sandbox is rented, saying what to set (a
     // self-hosted install with no key, 26 Oct 2026). A local `foldrun run`
     // keeps the machine's login; a registered executor brings its own.
-    if (noCredentialInContainer) {
+    if (!commandStep && noCredentialInContainer) {
       push(
         "error",
         "no model credential: this install has none and the account has no key of its own. Set ANTHROPIC_API_KEY " +
@@ -3654,8 +3671,10 @@ async function runStepBody(
     // fall back, this one is what a person reads afterwards.
     let refusalWhy = "";
     const pushWatching: typeof push = (type, text, extra) => {
-      if (type === "error" && isProviderRefusal(text)) lastRefusal = text;
-      if (type === "error" && isModelConnectionLost(text)) lastDrop = text;
+      // A command step's errors are its command's own words (its stderr may say "Connection refused" or quote an
+      // API error): never a model refusal or a cut connection, so nothing runs it again by itself (FOL-667).
+      if (!commandStep && type === "error" && isProviderRefusal(text)) lastRefusal = text;
+      if (!commandStep && type === "error" && isModelConnectionLost(text)) lastDrop = text;
       const why = refusalFromLine(text);
       if (why) refusalWhy = why;
       push(type, text, extra);
@@ -4343,7 +4362,19 @@ async function runStepBody(
           ...limitOpts,
           apiOwners: apiTools.owners,
           ...hookOpts,
-          translator: keyName === MODEL_KEY_NAME ? primaryTranslator : secondTranslator,
+          translator: commandStep ? null : keyName === MODEL_KEY_NAME ? primaryTranslator : secondTranslator,
+          // run: (FOL-667) — the command, the data on its stdin, and the prose a model step would read, as files.
+          ...(commandStep
+            ? {
+                command: step.run,
+                ...(priorData !== undefined ? { commandStdin: JSON.stringify(priorData) } : {}),
+                commandFiles: {
+                  ...(context ? { previous: context } : {}),
+                  ...(step.item ? { item: step.item } : {}),
+                  ...(step.eventPayload ? { event: step.eventPayload } : {}),
+                },
+              }
+            : {}),
           // Outward steps keep a browser of their own: an executor that
           // could browse from the slim image through the account's pod
           // leaves them on the full one (browser-pod.ts).
@@ -4376,14 +4407,15 @@ async function runStepBody(
             // on the fallback token's grant (Codex, fix-secret-binding-3).
             // operatorAtDoorFor runs for the fallback too: it is what clears
             // the attempt's metered-at-door flag (Codex r4).
-            ...proxied(
+            // A command step is handed no model credential at all (FOL-667).
+            ...(commandStep ? {} : proxied(
               keyName !== MODEL_KEY_NAME
                 ? (operatorAtDoorFor(keyName), modelEnv)
                 : Object.keys(providerEnv).length === 0
                   ? operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv
                   : providerEnv,
               keyName,
-            ),
+            )),
             ...outputEnv,
             ...(lease ? { [EGRESS_ENV]: lease.url } : {}),
             // Every program's HTTP(S) through the proxy's forward door, and
@@ -4662,7 +4694,7 @@ async function runStepBody(
       // retry included, because the retry asked the same way. Run it once
       // more with that said plainly, on the same safety rule as a dropped
       // connection: never again after an outward tool already ran.
-      for (let n = 1; n <= TEXT_CALL_RETRIES && !outcome.failRun && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
+      for (let n = 1; n <= TEXT_CALL_RETRIES && !commandStep && !outcome.failRun && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
         if (!dropRetrySafe(canActOutward, step.events.slice(attemptFrom))) {
           push("info", "the model wrote a tool call as text instead of making it — not run again: this step's tools can act outside the workspace and already ran");
           break;
@@ -4739,7 +4771,7 @@ async function runStepBody(
         for (const r of outcome.refused) seen.set(r.path, r);
         step.refused = [...seen.values()];
       }
-      if (outcome.status === "failed" && !outcome.failRun && outcome.browserPod?.lost) {
+      if (!commandStep && outcome.status === "failed" && !outcome.failRun && outcome.browserPod?.lost) {
         const decision = podLossDecision(outcome.browserPod);
         if (decision.rerun) {
           push("info", decision.note);
@@ -5802,6 +5834,7 @@ export function buildFlowRun(
       retry: s.retry,
       timeout: s.timeout,
       verify: s.verify,
+      ...(s.run !== undefined ? { run: s.run } : {}),
       loop: s.loop,
       until: s.until,
       loopRemaining: s.loop,
@@ -6269,6 +6302,18 @@ function driveRunInner(
           continue;
         }
         const resumable = !!step.sandbox && platform.sandboxResumable(step.sandbox.kind);
+        // A command step whose command had started is not run again from the start by itself: the command may
+        // have acted (a deploy, a push), and a second go could repeat it. Failed, with why; running it again is a
+        // person's choice (rerun). Read over the step's whole record: a conservative "started" beats a second go.
+        if (!resumable && step.run !== undefined && step.events.some((e) => e.commandStarted)) {
+          orphaned = true;
+          step.status = "failed";
+          step.sandbox = null;
+          step.finishedAt ??= new Date().toISOString();
+          step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted after the command started (platform restart) — not run again by itself, since it may have acted" });
+          await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
+          continue;
+        }
         if (!resumable) {
           orphaned = true;
           step.sandbox = null;
@@ -7894,6 +7939,8 @@ function expandSubflows(
       out.push({ ...step, group });
       continue;
     }
+    // Refused before the expansion drops the step that said it (FOL-667, Codex).
+    if (step.run !== undefined) throw new Error(`run: on [[flow:${step.subflow}]] — a command step runs in an agent's sandbox, not in another flow`);
     if (seen.includes(step.subflow)) {
       throw new Error(`flow cycle: ${[...seen, step.subflow].join(" → ")}`);
     }
