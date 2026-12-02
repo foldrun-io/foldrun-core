@@ -110,7 +110,7 @@ import {
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
 import { loadCatalog, checkModel, clampEffort, catalogCost, costOf, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
-import { resolveSecrets, getSecret, materializeSecrets, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
+import { resolveSecrets, getSecret, materializeSecrets, isRecipeValue, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
 import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV } from "./network.ts";
 import { BROWSER_CONFINED_ENV, VENDOR_DOOR_ENV, VENDOR_DOOR_HOSTS, browseNetworkLine, browseVerdict, vendorDoorFor } from "./browse-egress.ts";
 import { SEARCH_DOOR_ENV, searchDoorWanted, searchProvided } from "./search-egress.ts";
@@ -180,7 +180,7 @@ export function unbindMcpHeaders(
             return whole;
           }
           if (tpl.secrets === false) return whole;
-          return getSecret(tpl.tenant, n, tpl.workspace)?.value ?? whole;
+          return plainSecret(tpl, n, values) ?? whole;
         });
       // The address itself — scheme and host — must stay routable: a bound
       // secret there would leave the sandbox a URL it cannot call, and filling
@@ -205,9 +205,46 @@ export function unbindMcpHeaders(
   return out;
 }
 
-function remembered(cfg: McpServerConfig, tpl: { url: string; headers: Record<string, string>; tenant: string; workspace: string; secrets?: boolean }): McpServerConfig {
+type McpTemplate = { url: string; headers: Record<string, string>; env?: Record<string, string>; tenant: string; workspace: string; secrets?: boolean };
+
+function remembered(cfg: McpServerConfig, tpl: McpTemplate): McpServerConfig {
   MCP_TEMPLATES.set(cfg, tpl);
   return cfg;
+}
+
+/** The value `${n}` is filled with in an MCP server's text: the step's live
+ *  value when it has one (an oauth2 connection's access token, not its
+ *  recipe), else the vault's — and never a stored recipe, which would hand a
+ *  refresh token and client secret to the server (FOL-677). null: leave
+ *  `${n}` as written. */
+function plainSecret(tpl: McpTemplate, n: string, live: Record<string, string> = {}): string | null {
+  const v = Object.prototype.hasOwnProperty.call(live, n) ? live[n] : getSecret(tpl.tenant, n, tpl.workspace)?.value;
+  return typeof v === "string" && !isRecipeValue(v) ? v : null;
+}
+
+/** The step's MCP servers filled again from their own text with the step's
+ *  live secrets (materializeSecrets' output). mcpConfig runs before the
+ *  oauth2 refresh, so a connection's `${NAME}` is still unfilled there; this
+ *  fills it with the access token. A server with no template (made
+ *  elsewhere) passes as it is. */
+export function liveMcpServers(servers: Record<string, McpServerConfig>, live: Record<string, string>): Record<string, McpServerConfig> {
+  const out: Record<string, McpServerConfig> = Object.create(null);
+  for (const [name, server] of Object.entries(servers)) {
+    const tpl = MCP_TEMPLATES.get(server);
+    if (!tpl || tpl.secrets === false) {
+      out[name] = server;
+      continue;
+    }
+    const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => plainSecret(tpl, n, live) ?? whole);
+    const fill = (values: Record<string, string>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, render(v)]));
+    out[name] =
+      server.type === "http"
+        ? remembered({ ...server, url: render(tpl.url), headers: fill(tpl.headers) }, tpl)
+        : server.type === "stdio" && tpl.env
+          ? remembered({ ...server, env: fill(tpl.env) }, tpl)
+          : server;
+  }
+  return out;
 }
 
 /** The secrets a remote MCP server names in its URL and headers. */
@@ -217,7 +254,7 @@ function mcpSecretNames(spec: McpSpec): string[] {
 
 /** A remote server's config → the text it was filled from, so a bound secret
  *  is put back by NAME (unbindMcpHeaders), never found by its value. */
-const MCP_TEMPLATES = new WeakMap<McpServerConfig, { url: string; headers: Record<string, string>; tenant: string; workspace: string; secrets?: boolean }>();
+const MCP_TEMPLATES = new WeakMap<McpServerConfig, McpTemplate>();
 
 export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts: { secrets?: boolean } = {}): McpServerConfig {
   // A shared-agent turn (FOL-550) runs for every editor of the project: no secret is filled in, ${NAME} stays as written.
@@ -225,8 +262,11 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
   const fillOne = (v: string) =>
     v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
       if (!secrets) return whole;
+      // A recipe (an oauth2 connection, a service account…) stays ${NAME}
+      // here: liveMcpServers fills it with the live token once the step has
+      // made it, before any server is started (FOL-677).
       const hit = getSecret(tenant, secretName, workspace);
-      return hit ? hit.value : whole;
+      return hit && !isRecipeValue(hit.value) ? hit.value : whole;
     });
   const fill = (values: Record<string, string>) => {
     const out: Record<string, string> = {};
@@ -240,13 +280,16 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
     ? // ${NAME} in the URL as in the headers (FOL-160); a site-bound one goes
       // back to its name for the egress proxy (unbindMcpHeaders).
       remembered({ type: "http", url: fillOne(spec.url), headers: fill(spec.headers), alwaysLoad: true }, { url: spec.url, headers: spec.headers, tenant, workspace, secrets })
-    : {
-        type: "stdio",
-        command: spec.command!,
-        args: spec.args,
-        env: fill(spec.env),
-        alwaysLoad: true,
-      };
+    : remembered(
+        {
+          type: "stdio",
+          command: spec.command!,
+          args: spec.args,
+          env: fill(spec.env),
+          alwaysLoad: true,
+        },
+        { url: "", headers: {}, env: spec.env ?? {}, tenant, workspace, secrets },
+      );
 }
 
 
@@ -4005,7 +4048,7 @@ async function runStepBody(
           mcpNames: consultNames,
           // A remote MCP server's headers had their secrets filled host-side;
           // a bound one goes back to its ${NAME} for the proxy to fill.
-          mcpServers: bound.length ? unbindMcpHeaders(mcpServers, bound, liveSecrets, grant) : mcpServers,
+          mcpServers: bound.length ? unbindMcpHeaders(liveMcpServers(mcpServers, liveSecrets), bound, liveSecrets, grant) : liveMcpServers(mcpServers, liveSecrets),
           apis: substitutedApis,
           ...(remoteSpecs.length && allowed.some((t) => A2A_TOOLS.includes(t)) ? { a2a: { remotes: remoteSpecs, runId: runId ?? null, step: stepIndex ?? null } } : {}),
           scripts: scriptSpecs,
@@ -4659,7 +4702,7 @@ async function runStepBody(
           ...(delegateTools?.server ? { foldrun_delegate: delegateTools.server } : {}),
           ...(a2aTools?.server ? { foldrun_a2a: a2aTools.server } : {}),
           ...(installTools ? { foldrun_install: installTools.server } : {}),
-          ...mcpServers,
+          ...liveMcpServers(mcpServers, liveSecrets),
           ...(secondTools?.server ? { [SECOND_SERVER]: secondTools.server } : {}),
         },
         // Declared secrets reach the agent's scripts as env vars; the model

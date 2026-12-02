@@ -120,3 +120,48 @@ test("a bound secret that names the server's address (the whole URL, or its host
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an oauth2 connection in an MCP server's headers, URL or env: the live access token, never the stored recipe (FOL-677)", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-mcp-recipe-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    fs.mkdirSync(path.join(root, "acme/workspaces/desk"), { recursive: true });
+    const { setSecret, setOAuth2Secret } = await import("../src/secrets.ts");
+    const secret = ["recipe", "client", "secret", "value"].join("-");
+    const refresh = ["recipe", "refresh", "token", "value"].join("-");
+    setOAuth2Secret("acme", "LINEAR", { token_url: "https://auth.example.com/token", client_id: "cid", client_secret: secret, refresh_token: refresh });
+    setSecret("acme", "TEAM", "team-plain-value");
+    const { mcpConfig, liveMcpServers, unbindMcpHeaders } = await import("../src/runner.ts");
+    const remote = mcpConfig({ name: "linear", description: "", args: [], env: {}, url: "https://mcp.example.com/mcp?t=${LINEAR}&team=${TEAM}", headers: { authorization: "Bearer ${LINEAR}" } }, "acme", "desk") as { url: string; headers: Record<string, string> };
+    const local = mcpConfig({ name: "kit", description: "", args: [], env: { TOKEN: "${LINEAR}", TEAM: "${TEAM}" }, command: "kit" }, "acme", "desk") as { env: Record<string, string> };
+    const leaked = (x: unknown) => { const t = JSON.stringify(x); return t.includes(secret) || t.includes(refresh) || t.includes("@oauth2"); };
+    assert.ok(!leaked(remote) && !leaked(local), "before the step's refresh, the recipe is filled nowhere");
+    assert.equal(remote.headers.authorization, "Bearer ${LINEAR}");
+    assert.equal(local.env.TEAM, "team-plain-value", "a plain secret is still filled at once");
+
+    const live = { LINEAR: "live-access-token", TEAM: "team-plain-value" };
+    const out = liveMcpServers({ linear: remote as never, kit: local as never }, live) as Record<string, { url?: string; headers?: Record<string, string>; env?: Record<string, string> }>;
+    assert.equal(out.linear!.headers!.authorization, "Bearer live-access-token", "the access token the step made");
+    assert.equal(out.linear!.url, "https://mcp.example.com/mcp?t=live-access-token&team=team-plain-value");
+    assert.equal(out.kit!.env!.TOKEN, "live-access-token");
+    assert.ok(!leaked(out));
+
+    // No live value (a refresh that was not made): ${NAME} stays, the recipe does not go in.
+    const none = liveMcpServers({ linear: remote as never }, {}) as Record<string, { headers: Record<string, string> }>;
+    assert.equal(none.linear!.headers.authorization, "Bearer ${LINEAR}");
+
+    // The isolated path with another name bound: the unbound connection still gets the live token.
+    setSecret("acme", "OTHER", "other-bound-value");
+    const both = mcpConfig({ name: "b", description: "", args: [], env: {}, url: "https://mcp.example.com/mcp", headers: { authorization: "Bearer ${LINEAR}", "x-other": "${OTHER}" } }, "acme", "desk");
+    const grant = { secrets: {} } as never;
+    const iso = unbindMcpHeaders(liveMcpServers({ b: both }, { ...live, OTHER: "other-bound-value" }), ["OTHER"], { ...live, OTHER: "other-bound-value" }, grant) as Record<string, { headers: Record<string, string> }>;
+    assert.equal(iso.b!.headers.authorization, "Bearer live-access-token");
+    assert.equal(iso.b!.headers["x-other"], "${OTHER}");
+    assert.ok(!leaked(iso));
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

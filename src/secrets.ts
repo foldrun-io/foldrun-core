@@ -1111,6 +1111,17 @@ export function isOAuth2Value(value: string): boolean {
   return value.startsWith(OAUTH2_PREFIX);
 }
 
+/** A stored recipe rather than a credential to send: an oauth2, service
+ *  account or token-exchange config (refresh tokens, client secrets, private
+ *  keys), or a value only the run layer can make usable (@file, @ssh, @api,
+ *  @client-cert, @identity). Text that is filled into a request — an MCP
+ *  server's URL, headers or env — takes the live value materializeSecrets
+ *  made, and never one of these (FOL-677). Prefixes are read at call time:
+ *  the constants are declared further down this module. */
+export function isRecipeValue(value: string): boolean {
+  return [OAUTH2_PREFIX, SERVICE_ACCOUNT_PREFIX, TOKEN_EXCHANGE_PREFIX, FILE_PREFIX, SSH_PREFIX, API_PREFIX, CLIENT_CERT_PREFIX, IDENTITY_PREFIX].some((p) => value.startsWith(p));
+}
+
 // Fresh tokens are cached until shortly before expiry, and concurrent
 // requests for the same secret share one exchange — a fan-out of twenty
 // steps must not hit Google twenty times in one second.
