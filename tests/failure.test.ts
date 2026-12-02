@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { explainFailure, NO_PLAN, failureFactsOf, securityStopEvent, SECURITY_STOP, FAILURE_KINDS } from "../src/failure.ts";
 import { parseDriverLine } from "../src/run-container.ts";
 import { ERROR_CLASSES } from "../src/ops-log.ts";
-import { runFailure, summarizeRun, runFromSummary, type RunRecord, type StepRecord } from "../src/store.ts";
+import { runFailure, stepFailure, attemptFailure, withStepFailures, summarizeRun, runFromSummary, type RunRecord, type StepRecord } from "../src/store.ts";
 import { refusalText } from "../src/network.ts";
 
 const GIB = 1024 ** 3;
@@ -230,4 +230,144 @@ test("no model key is the account's setting, not a platform error (customer benc
   assert.match(e.fix ?? "", /Settings → Models/);
   // A step's own error that merely starts the same way is not the refusal.
   assert.notEqual(explainFailure("no model key found in fixture (exit 1)").kind, "credential");
+});
+
+// ---- FOL-657: every failed step and every failed attempt says why, in a fixed kind.
+test("withStepFailures: a failed step and each failed attempt carry failure, with the run's kinds", () => {
+  const step = {
+    agent: "coder", status: "failed", size: "large",
+    reserved: { cpus: 2, memGiB: 4 },
+    events: [
+      { t: "2026-12-02T10:00:05.000Z", type: "error", text: refusalText({ level: "trusted" }, "api.example.com") },
+      { t: "2026-12-02T10:10:05.000Z", type: "error", text: "timed out after 600s (timeout: in the flow file)" },
+    ],
+    tries: [
+      { attempt: 1, status: "failed", costUsd: 0, tokens: null, computeSecs: 5, startedAt: "2026-12-02T10:00:00.000Z", finishedAt: "2026-12-02T10:00:06.000Z", error: refusalText({ level: "trusted" }, "api.example.com") },
+      { attempt: 2, status: "failed", costUsd: 0, tokens: null, computeSecs: 600, startedAt: "2026-12-02T10:00:10.000Z", finishedAt: "2026-12-02T10:10:06.000Z", error: "timed out after 600s (timeout: in the flow file)" },
+    ],
+  } as unknown as StepRecord;
+  const done = { agent: "writer", status: "completed", events: [], tries: [{ attempt: 1, status: "completed", costUsd: 0, tokens: null, computeSecs: 1, startedAt: "x", finishedAt: "y" }] } as unknown as StepRecord;
+  const run = withStepFailures({ steps: [done, step] });
+  assert.equal(run.steps[0], done, "a step that did not fail is handed back as it was");
+  const s = run.steps[1] as StepRecord & { failure: { kind: string; reason: string }; tries: { failure?: { kind: string; host?: string } }[] };
+  assert.equal(s.failure.kind, "timeout");
+  assert.equal(s.failure.reason, "timed out after 600s (timeout: in the flow file)");
+  assert.equal(s.tries[0].failure?.kind, "network");
+  assert.equal(s.tries[0].failure?.host, "api.example.com");
+  assert.equal(s.tries[1].failure?.kind, "timeout");
+  for (const f of [s.failure, s.tries[0].failure!, s.tries[1].failure!]) assert.ok((FAILURE_KINDS as readonly string[]).includes(f.kind));
+  assert.equal((step as { failure?: unknown }).failure, undefined, "the record itself is not changed");
+});
+
+test("stepFailure: a security stop says only the fixed sentence, on the step and the attempt", () => {
+  const ev = securityStopEvent(new Date("2026-12-02T10:00:01.000Z"));
+  const step = { agent: "a", status: "failed", events: [ev], tries: [{ attempt: 1, status: "failed", costUsd: 0, tokens: null, computeSecs: 1, startedAt: "2026-12-02T10:00:00.000Z", finishedAt: "2026-12-02T10:00:02.000Z", error: SECURITY_STOP }] } as unknown as StepRecord;
+  assert.equal(stepFailure(step)?.kind, "security");
+  assert.equal(attemptFailure(step, 0)?.kind, "security");
+  assert.doesNotMatch(attemptFailure(step, 0)!.reason, /found|scan/);
+});
+
+test("each try is read from its own events; the last does not inherit an earlier try's refusal (FOL-657, Codex)", () => {
+  const host = "api.example.com";
+  const at = (iso: string, type: "error" | "info", text: string) => ({ t: iso, type, text });
+  const s = step({
+    events: [
+      at("2026-11-05T00:00:10Z", "info", `${refusalText({ level: "trusted" } as never, host)} Refused.`),
+      at("2026-11-05T00:00:20Z", "error", "script exited (code 1)"),
+      at("2026-11-05T00:01:10Z", "error", "script exited (code 1)"),
+    ],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "script exited (code 1)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:01:20Z", error: "script exited (code 1)" },
+    ] as never,
+  });
+  assert.equal(attemptFailure(s, 0)!.kind, "network", "try 1 was refused a site");
+  assert.notEqual(attemptFailure(s, 1)!.kind, "network", "try 2 was not");
+  assert.equal(stepFailure(s)!.kind, attemptFailure(s, 1)!.kind, "the step fails for its last try's reason");
+});
+
+test("a try's full last error is read, not the 500-character excerpt on the record (FOL-657, Codex)", () => {
+  const long = `${"x".repeat(600)} OOMKilled`;
+  const s = step({
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: long }],
+    tries: [{ n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: long.slice(0, 500) }] as never,
+  });
+  assert.equal(stepFailure(s)!.kind, "memory");
+  assert.equal(attemptFailure(s, 0)!.kind, "memory");
+});
+
+test("Codex round 2 (FOL-657): legacy records, the run agrees with its step, an earlier try's limit, types", () => {
+  // No times on the events: an earlier try is read by its own stored error alone.
+  const legacy = step({
+    events: [{ type: "error", text: "sandbox ended: OOMKilled (exit 137)" }, { type: "error", text: "timed out after 600s (timeout: in the flow file)" }] as never,
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "sandbox ended: OOMKilled (exit 137)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:11:00Z", error: "timed out after 600s (timeout: in the flow file)" },
+    ] as never,
+  });
+  assert.equal(attemptFailure(legacy, 0)!.kind, "memory");
+  assert.equal(attemptFailure(legacy, 1)!.kind, "timeout");
+
+  // The run's failure is its failed step's: an earlier try's refusal is not it.
+  const s = step({
+    events: [
+      { t: "2026-11-05T00:00:10Z", type: "info", text: `${refusalText({ level: "trusted" } as never, "api.example.com")} Refused.` },
+      { t: "2026-11-05T00:00:20Z", type: "error", text: "script exited (code 1)" },
+      { t: "2026-11-05T00:01:10Z", type: "error", text: "script exited (code 1)" },
+    ],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "script exited (code 1)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:01:20Z", error: "script exited (code 1)" },
+    ] as never,
+  });
+  assert.equal(runFailure(run(s))!.kind, stepFailure(s)!.kind);
+
+  // A try that ran before a size-up does not claim the larger limit.
+  const sized = step({
+    size: "heavy", reserved: { cpus: 4, memGiB: 16 },
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: "sandbox ended: OOMKilled (exit 137)" }],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "sandbox ended: OOMKilled (exit 137)" },
+      { n: 2, status: "completed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:02:00Z" },
+    ] as never,
+    status: "completed",
+  });
+  const early = attemptFailure(sized, 0)!;
+  assert.equal(early.kind, "memory");
+  assert.equal(early.allowed ?? null, null, "the limit it ran under is not on the record");
+  assert.doesNotMatch(early.message, /16 GiB/);
+
+  // The enriched run keeps the record's own fields, typed.
+  const typed = withStepFailures(run(s));
+  assert.equal(typed.steps[0].agent, "writer");
+  assert.equal(typed.steps[0].failure?.kind, stepFailure(s)!.kind);
+});
+
+test("Codex round 3 (FOL-657): the runs index reads the last try's error; a stored error stands in for none", () => {
+  // Try 1 ran out of memory; the retry failed without an error event.
+  const s = step({
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: "sandbox ended: OOMKilled (exit 137)" }],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "sandbox ended: OOMKilled (exit 137)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:01:20Z" },
+    ] as never,
+  });
+  const full = runFailure(run(s))!;
+  assert.notEqual(full.kind, "memory", "the retry did not run out of memory");
+  assert.equal(runFailure(runFromSummary(summarizeRun(run(s))))!.kind, full.kind, "the list says what the run says");
+
+  // No events at all, a timeout kept on the last try's row: the step says timeout too.
+  const bare = step({ events: [], tries: [{ n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:10:00Z", error: "timed out after 600s (timeout: in the flow file)" }] as never });
+  assert.equal(stepFailure(bare)!.kind, "timeout");
+  assert.equal(attemptFailure(bare, 0)!.kind, "timeout");
+});
+
+test("the runs index keeps the explanation of a long error whose cause is past its 500-character excerpt (FOL-657, Codex)", () => {
+  const long = `${"x".repeat(600)} OOMKilled`;
+  const s = step({
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: long }],
+    tries: [{ n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: long.slice(0, 500) }] as never,
+  });
+  assert.equal(runFailure(run(s))!.kind, "memory");
+  assert.equal(runFailure(runFromSummary(summarizeRun(run(s))))!.kind, "memory");
 });

@@ -94,11 +94,15 @@ export interface FailureFacts {
   security?: true;
   /** Its error was a failed check's (verify:, output: json, schema:). */
   check?: true;
+  /** The explanation of its whole error, when the row keeps only the first
+   *  500 characters of it (FOL-657): the words that say why may be past the
+   *  cut ("… OOMKilled"), so the excerpt is not classified again. */
+  explained?: FailureExplained;
 }
 
 /** As much of a step as this reads. */
 export interface FailedStepLike {
-  events: { type: string; text: string; check?: boolean; security?: boolean }[];
+  events: { t?: string; type: string; text: string; check?: boolean; security?: boolean }[];
   size?: string;
   reserved?: { cpus: number; memGiB: number; diskGiB?: number } | null;
   actual?: { peakMemBytes: number | null } | null;
@@ -242,6 +246,7 @@ export const NO_PLAN = /^no plan: this platform runs every model call on its own
 export function explainFailure(reason: string, step?: FailedStepLike | null): FailureExplained {
   const facts = step?.failureFacts;
   const text = String(reason ?? "");
+  if (facts?.explained) return facts.explained;
 
   // A security control — only the flag a host-side writer sets
   // (securityStopEvent), never words that could come from the step itself.
@@ -396,4 +401,104 @@ function networkRefusal(r: { host: string; secret: boolean }, onTrail: boolean, 
 function firstSentence(text: string): string {
   const line = (text.split("\n").find((l) => l.trim()) ?? "").trim();
   return line.length > 300 ? `${line.slice(0, 297)}…` : line || "The step failed without saying why.";
+}
+
+/** Do this step's events carry their times? A record written before they
+ *  did cannot be split by try. */
+const timed = (step: FailedStepLike) => step.events.some((e) => e.t);
+
+/** The events written between two instants (ms), by their `t`. */
+function eventsBetween(step: FailedStepLike, from: number, to: number): FailedStepLike["events"] {
+  return step.events.filter((e) => {
+    if (!e.t) return false;
+    const at = Date.parse(e.t);
+    return !(at < from) && !(at > to);
+  });
+}
+
+const lastError = (events: FailedStepLike["events"]) => events.filter((e) => e.type === "error").at(-1)?.text;
+
+/** The step as its last try saw it (FOL-657): only the events from that
+ *  try's start on (its own, and what the runner wrote after it), so a site
+ *  refused in an earlier try is not read as why the step failed. The whole
+ *  step when it has no tries or its events carry no times. Used for the
+ *  step's failure, the run's, and the facts the runs index keeps. */
+export function lastTryScope<S extends FailedStepLike & { tries?: AttemptLike[] }>(step: S): S {
+  const from = Date.parse(step.tries?.at(-1)?.startedAt ?? "");
+  return Number.isFinite(from) && timed(step) ? { ...step, events: eventsBetween(step, from, Infinity) } : step;
+}
+
+/** A failed step's own reason text (FOL-657): the last error its last try
+ *  wrote (or the runner after it), else that try's stored error; never an
+ *  earlier try's. */
+export function lastTryError(step: FailedStepLike & { tries?: AttemptLike[] }): string | undefined {
+  const scoped = lastTryScope(step);
+  const lastTry = step.tries?.at(-1);
+  return lastError(scoped.events) ?? (lastTry?.status === "failed" ? lastTry.error : undefined);
+}
+
+/** Why one step failed (FOL-657): its last error, in the same fixed `kind`,
+ *  class, sentence and fix the run's failure gives, so an integrator can tell
+ *  a customer why in their own words. Null for a step that did not fail. */
+export function stepFailure(step: FailedStepLike & { status: string; tries?: AttemptLike[] }): StepFailure | null {
+  if (step.status !== "failed") return null;
+  const scoped = lastTryScope(step);
+  const raw = lastTryError(step) ?? "failed without an error event";
+  const explained = explainFailure(raw, scoped);
+  return { reason: explained.kind === "security" ? explained.message : raw, ...explained };
+}
+
+/** Why one attempt of a step failed (FOL-657): read from the events that
+ *  attempt wrote, its full last error among them (the stored `error` is cut
+ *  at 500 characters, and may lose the words that say why). The step's size,
+ *  reservation and measured peak are its last attempt's (an earlier one may
+ *  have run smaller, before a size-up), so only the last attempt reads them.
+ *  A record whose events carry no times is read whole for its last attempt
+ *  and by its stored error alone for the others. */
+export function attemptFailure(step: FailedStepLike & { tries?: AttemptLike[] }, i: number): StepFailure | null {
+  const t = step.tries?.[i];
+  if (!t || t.status !== "failed") return null;
+  const last = i === (step.tries?.length ?? 0) - 1;
+  const own = timed(step) ? eventsBetween(step, Date.parse(t.startedAt), Date.parse(t.finishedAt)) : last ? step.events : [];
+  const raw = lastError(own) ?? t.error ?? "failed without an error event";
+  const explained = explainFailure(raw, {
+    events: own,
+    ...(last ? { size: step.size, reserved: step.reserved ?? null, actual: step.actual ?? null, failureFacts: step.failureFacts } : {}),
+  });
+  return { reason: explained.kind === "security" ? explained.message : raw, ...explained };
+}
+
+/** A step as the API answers it: `failure` on a failed one, and on each
+ *  failed attempt in its `tries`. */
+export type StepWithFailure<S> = Omit<S, "tries"> & { failure?: StepFailure } & (S extends { tries?: (infer A)[] } ? { tries?: (A & { failure?: StepFailure })[] } : unknown);
+
+/** The run as the API answers it (FOL-657): each failed step carries
+ *  `failure`, and so does each failed attempt in its `tries`. Computed on
+ *  read, never stored: a record written before this has them too. */
+export function withStepFailures<T extends { steps: (FailedStepLike & { status: string; tries?: AttemptLike[] })[] }>(run: T): Omit<T, "steps"> & { steps: StepWithFailure<T["steps"][number]>[] } {
+  return {
+    ...run,
+    steps: run.steps.map((step) => {
+      const failure = stepFailure(step);
+      const tries = step.tries?.some((t) => t.status === "failed")
+        ? step.tries.map((t, i) => {
+            const f = attemptFailure(step, i);
+            return f ? { ...t, failure: f } : t;
+          })
+        : step.tries;
+      return (failure || tries !== step.tries ? { ...step, ...(failure ? { failure } : {}), ...(tries ? { tries } : {}) } : step) as StepWithFailure<T["steps"][number]>;
+    }),
+  };
+}
+
+/** Why a step or one of its attempts failed: its raw last error (`reason`,
+ *  or the fixed sentence for a security stop) and the explanation. */
+export type StepFailure = { reason: string } & FailureExplained;
+
+/** As much of one attempt (store.ts StepAttempt) as this reads. */
+export interface AttemptLike {
+  status: string;
+  error?: string;
+  startedAt: string;
+  finishedAt: string;
 }

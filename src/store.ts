@@ -58,7 +58,7 @@ import { checkFilter } from "./trigger-filter.ts";
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
 import { parseBudget, budgetProblem } from "./budget.ts";
-import { explainFailure, failureFactsOf, type FailureExplained, type FailureFacts } from "./failure.ts";
+import { explainFailure, failureFactsOf, lastTryError, lastTryScope, stepFailure, type FailureExplained, type FailureFacts } from "./failure.ts";
 import { timezoneProblem } from "./clock.ts";
 import { parseStepLimits, readLimits } from "./limits.ts";
 import { networkEnforceWanted, networkProblems, resolveNetwork, toolSites, type NetworkPolicy } from "./network.ts";
@@ -3870,6 +3870,12 @@ export interface StepRecord {
   waitedSec?: number;
   /** The last moment `waitedSec` counted to: overlapping questions count once. */
   waitMark?: string;
+  /** When the running attempt started, and how many events the step had
+   *  then (FOL-657): a driver that re-attaches to its sandbox after a restart
+   *  keeps them, so the try's row and its failure read the whole attempt,
+   *  not only what came after the restart. */
+  tryStartedAt?: string;
+  tryEventsFrom?: number;
   /** Token counts behind costUsd, kept so usage reports can say "how many"
    *  and not only "how much" — the price of a token changes, the count is
    *  the fact. Absent on steps recorded before this existed. */
@@ -4559,7 +4565,9 @@ interface RunIndexRow extends RunSummary {
  */
 const fileStamp = (st: fs.Stats) => `${st.mtimeMs}:${st.ino}:${st.size}`;
 interface RunIndex {
-  v: 1;
+  /** 2 since FOL-657: failure facts and errors are the last try's. An index
+   *  of another version is rebuilt from the records. */
+  v: 2;
   runs: Record<string, RunIndexRow>;
 }
 
@@ -4606,8 +4614,11 @@ export function summarizeRun(run: RunRecord): RunSummary {
       // groups, the budget's error the runner wrote onto the step before
       // (runFailure reads it from there; FOL-124, Codex review).
       const last = s.events.filter((e) => e.type === "error").at(-1)?.text;
-      const error = s.status === "failed" || (run.status === "failed" && last !== undefined && /^over budget/.test(last)) ? last : undefined;
-      const failureFacts = s.status === "failed" ? failureFactsOf(s) : undefined;
+      // A failed step's: its last try's own error (FOL-657), as stepFailure reads it.
+      const error = s.status === "failed" ? lastTryError(s) : run.status === "failed" && last !== undefined && /^over budget/.test(last) ? last : undefined;
+      const scopedFacts = s.status === "failed" ? failureFactsOf(lastTryScope(s)) : undefined;
+      // Cut at 500 below: the whole error is explained now, and kept with the facts.
+      const failureFacts = s.status === "failed" && error && error.length > 500 ? { ...scopedFacts, explained: explainFailure(error, lastTryScope(s)) } : scopedFacts;
       return {
         agent: s.agent,
         group: s.group,
@@ -4680,7 +4691,7 @@ function readRunIndex(dir: string): RunIndex | null {
   if (cached && cached.stamp === stamp) return cached.index;
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as RunIndex;
-    if (parsed?.v !== 1 || typeof parsed.runs !== "object" || !parsed.runs) return null;
+    if (parsed?.v !== 2 || typeof parsed.runs !== "object" || !parsed.runs) return null;
     runIndexCache.set(dir, { index: parsed, stamp });
     return parsed;
   } catch {
@@ -4754,7 +4765,7 @@ export function listRunSummaries(tenant: string, workspace: string): RunSummary[
   if (port) return port.runSummaries(tenant, workspace);
   const dir = path.join(workspaceDir(tenant, workspace), "runs");
   if (!fs.existsSync(dir)) return [];
-  const index: RunIndex = readRunIndex(dir) ?? { v: 1, runs: {} };
+  const index: RunIndex = readRunIndex(dir) ?? { v: 2, runs: {} };
   const present = new Set<string>();
   let changed = false;
   for (const f of fs.readdirSync(dir)) {
@@ -4965,14 +4976,14 @@ export function runFailure(run: RunRecord): RunFailure | null {
     if (holder && text) return { agent: holder.agent, reason: text, ...explainFailure(text, null) };
     return null;
   }
-  const errors = step.events.filter((e) => e.type === "error");
-  const last = errors[errors.length - 1];
-  const raw = last?.text ?? "failed without an error event";
-  // The customer's sentence, its class and its fix (failure.ts, FOL-124).
-  // A security stop's reason is that sentence too: nothing else is said.
-  const explained = explainFailure(raw, step);
-  return { agent: step.agent, reason: explained.kind === "security" ? explained.message : raw, ...explained };
+  // The customer's sentence, its class and its fix (failure.ts, FOL-124),
+  // read as the step's own failure is (FOL-657: its last try's events), so
+  // the run and its failed step never disagree. A security stop's reason is
+  // that sentence too: nothing else is said.
+  return { agent: step.agent, ...stepFailure(step)! };
 }
+
+export { stepFailure, attemptFailure, withStepFailures, type StepFailure } from "./failure.ts";
 
 /** Why a failed run failed: the step, its last error, and what that means
  *  for the customer (failure.ts). */
