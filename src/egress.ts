@@ -361,20 +361,32 @@ export function replaceSpans(
   return { out: out + text.slice(from), hits };
 }
 
-/** replaceSpans over a block of "Name: value" lines: a value holding a line
- *  break anywhere (it spans lines), every other one only inside a line's
- *  value, never in a header's name. */
+/** replaceSpans over a block of "Name: value" lines, each value on one line
+ *  (safeHeaders drops a header whose filled value holds a line break): a
+ *  known value is put back only inside one line's value — never across a
+ *  separator, never in a header's name. */
 export function putBackInHeaderBlock(block: string, entries: Array<[string, string]>): { out: string; hits: Set<string> } {
+  const starts: number[] = [];
   const values: Array<[number, number]> = [];
   let lineStart = 0;
   for (const line of block.split("\n")) {
     const colon = line.indexOf(":");
-    if (colon >= 0) values.push([lineStart + colon + 1, lineStart + line.length]);
+    starts.push(lineStart);
+    values.push(colon >= 0 ? [lineStart + colon + 1, lineStart + line.length] : [-1, -1]);
     lineStart += line.length + 1;
   }
-  return replaceSpans(block, entries, (value, start) =>
-    value.includes("\n") || values.some(([from, to]) => start >= from && start + value.length <= to),
-  );
+  return replaceSpans(block, entries.filter(([, v]) => !/[\r\n]/.test(v)), (value, start) => {
+    // The line holding `start`, by binary search: linear over many headers.
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid]! <= start) lo = mid;
+      else hi = mid - 1;
+    }
+    const [from, to] = values[lo]!;
+    return from >= 0 && start >= from && start + value.length <= to;
+  });
 }
 
 /** The grant names foldrun gives a model's key: never a step secret's. */

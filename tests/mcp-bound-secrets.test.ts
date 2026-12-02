@@ -407,7 +407,7 @@ test("inheritCeiling never inherits into a name that already holds a grant or a 
   assert.equal(inheritCeiling(g2, { TOK: "llm-token-5678" }, "llm-token-5678", "FOLDRUN_MODEL_KEY"), false, "a ceiling with no grant yet is not overwritten");
   // One pass on the original text: an emitted placeholder is never rewritten,
   // a header's name never touched, literal ${X} in a value still matched whole.
-  assert.equal(putBackInHeaderBlock("x-cert: a\nb", [["CERT", "a\nb"], ["SHORT", "CERT"]]).out, "x-cert: ${CERT}");
+  assert.equal(putBackInHeaderBlock("X-A: one\nX-B: two", [["NL", "\n"]]).out, "X-A: one\nX-B: two", "a line break never claims a separator");
   assert.equal(putBackInHeaderBlock("x-pin: pin", [["PIN", "pin"]]).out, "x-pin: ${PIN}");
   assert.equal(putBackInHeaderBlock("x-k: ab${OTHER}cd", [["K", "ab${OTHER}cd"]]).out, "x-k: ${K}");
   const { replaceSpans } = await import("../src/egress.ts");
@@ -423,4 +423,12 @@ test("a provider header whose filled value holds a line break is not sent; repla
   const t0 = Date.now();
   assert.equal(replaceSpans("a".repeat(200_000), [["PIN", "a"]]).hits.size, 1);
   assert.ok(Date.now() - t0 < 2000);
+});
+
+test("header put-back stays fast over many headers (Codex r6)", async () => {
+  const { putBackInHeaderBlock } = await import("../src/egress.ts");
+  const block = Array.from({ length: 50_000 }, (_, i) => `X-${i}: a`).join("\n");
+  const t0 = Date.now();
+  assert.equal(putBackInHeaderBlock(block, [["PIN", "a"]]).hits.size, 1);
+  assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
 });
