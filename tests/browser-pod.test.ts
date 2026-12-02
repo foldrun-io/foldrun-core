@@ -608,7 +608,8 @@ test("runner: traffic is every sandbox's — the slim go the pod was lost under,
     assert.equal(done?.status, "completed");
     assert.equal(n, 3);
     const s = done!.steps[0];
-    assert.deepEqual(s.traffic, { rxBytes: 321_000, txBytes: 3_210 }, JSON.stringify(s.traffic));
+    assert.deepEqual([s.traffic?.rxBytes, s.traffic?.txBytes], [321_000, 3_210], JSON.stringify(s.traffic));
+    assert.equal(new Set(s.traffic?.goes).size, 3, "three goes, each counted under its own id");
     assert.equal(s.actual?.rxBytes, 300_000, "actual stays the last sandbox's");
     const m = runMeter(done!);
     assert.deepEqual([m.netInBytes, m.netOutBytes], [321_000, 3_210]);

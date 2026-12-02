@@ -3910,22 +3910,34 @@ export interface StepRecord {
    *  together: a retry in a fresh sandbox, a lost browser pod's slim go, a
    *  retry: attempt, each loop cycle (3 Dec 2026). `actual` is the last
    *  sandbox's alone. Added as each sandbox returns; a re-run starts afresh.
-   *  Absent before 3 Dec 2026: read `actual` then (stepTraffic). */
-  traffic?: { rxBytes: number; txBytes: number } | null;
+   *  Absent before 3 Dec 2026: read `actual` then (stepTraffic); null on a
+   *  step carried into a re-run (its bytes are the source run's). `goes`
+   *  names the sandbox goes already counted, so a driver that recovers a
+   *  go after a restart does not count it again. */
+  traffic?: { rxBytes: number; txBytes: number; goes?: string[] } | null;
 }
 
 /** What a step moved each way: every sandbox's (traffic), or for a record
  *  from before that was kept, its last sandbox's (actual). */
 export function stepTraffic(s: Pick<StepRecord, "traffic" | "actual">): { rxBytes: number; txBytes: number } {
-  if (s.traffic) return s.traffic;
+  if (s.traffic) return { rxBytes: s.traffic.rxBytes, txBytes: s.traffic.txBytes };
+  if (s.traffic === null) return { rxBytes: 0, txBytes: 0 };
   return { rxBytes: s.actual?.rxBytes ?? 0, txBytes: s.actual?.txBytes ?? 0 };
 }
 
-/** Add one sandbox's counters to its step's running total. */
-export function addStepTraffic(s: Pick<StepRecord, "traffic">, res: { rxBytes?: number | null; txBytes?: number | null } | null | undefined): void {
+/** Add one sandbox go's counters to its step's running total, once per go
+ *  (`go`: its attempt id). A step from before 3 Dec 2026 that measured a
+ *  go into `actual` starts from those bytes, so an upgrade mid-run loses
+ *  none (Codex). */
+export function addStepTraffic(s: Pick<StepRecord, "traffic" | "actual">, res: { rxBytes?: number | null; txBytes?: number | null } | null | undefined, go?: string): void {
   if (!res || (res.rxBytes == null && res.txBytes == null)) return;
-  const t = s.traffic ?? { rxBytes: 0, txBytes: 0 };
-  s.traffic = { rxBytes: t.rxBytes + (res.rxBytes ?? 0), txBytes: t.txBytes + (res.txBytes ?? 0) };
+  if (go && s.traffic?.goes?.includes(go)) return;
+  const t = s.traffic ?? (s.traffic === undefined && s.actual ? { rxBytes: s.actual.rxBytes ?? 0, txBytes: s.actual.txBytes ?? 0 } : { rxBytes: 0, txBytes: 0 });
+  s.traffic = {
+    rxBytes: t.rxBytes + (res.rxBytes ?? 0),
+    txBytes: t.txBytes + (res.txBytes ?? 0),
+    ...(go || t.goes ? { goes: [...(t.goes ?? []), ...(go ? [go] : [])].slice(-50) } : {}),
+  };
 }
 
 /** A run's prices as they stood when it was admitted: the operator
@@ -4929,6 +4941,13 @@ export function runMeter(run: RunRecord): {
   let netOutBytes = 0;
   let tokenCostUsd = 0;
   for (const s of run.steps) {
+    // Bytes moved are moved, whatever the step's status now (a loop rewound
+    // it to pending, a budget then skipped it) and carried or not: a step
+    // carried into a re-run holds null, and any it ran again here (Codex).
+    if (s.traffic) {
+      netInBytes += s.traffic.rxBytes;
+      netOutBytes += s.traffic.txBytes;
+    }
     if (s.status !== "completed" && s.status !== "failed") continue;
     // A carried step ran — and was billed — in the run it was carried from.
     if (s.carriedFrom) continue;
@@ -4937,9 +4956,11 @@ export function runMeter(run: RunRecord): {
     const secs = s.computeSecs ?? 0;
     computeSecs += secs;
     if (s.size === "small") smallSecs += secs;
-    const t = stepTraffic(s);
-    netInBytes += t.rxBytes;
-    netOutBytes += t.txBytes;
+    // A record from before 3 Dec 2026: its last sandbox's.
+    if (s.traffic === undefined) {
+      netInBytes += s.actual?.rxBytes ?? 0;
+      netOutBytes += s.actual?.txBytes ?? 0;
+    }
   }
   return { tokenCostUsd, steps, computeSecs, smallSecs, netBytes: netInBytes + netOutBytes, netInBytes, netOutBytes };
 }

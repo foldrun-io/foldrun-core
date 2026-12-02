@@ -35,3 +35,28 @@ test("a step's traffic is every sandbox's, added as each returns; a record from 
   const m = runMeter({ id: "r", flow: "f", status: "completed", startedAt: "", steps: [step, legacy] } as never);
   assert.deepEqual([m.netInBytes, m.netOutBytes, m.netBytes], [1_000_000, 20, 1_000_020]);
 });
+
+test("each go counted once; a pre-3-Dec step resumed mid-run keeps its measured go; a rewound or carried step's bytes count", async () => {
+  const { addStepTraffic, runMeter } = await import("../src/store.ts");
+  const s = { status: "completed" } as Record<string, unknown> as Parameters<typeof addStepTraffic>[0];
+  addStepTraffic(s, { rxBytes: 100, txBytes: 1 }, "go-1");
+  addStepTraffic(s, { rxBytes: 100, txBytes: 1 }, "go-1"); // the next driver recovers the same go after a restart
+  addStepTraffic(s, { rxBytes: 50, txBytes: 2 }, "go-2");
+  assert.deepEqual([s.traffic!.rxBytes, s.traffic!.txBytes, s.traffic!.goes], [150, 3, ["go-1", "go-2"]]);
+
+  const legacy = { status: "running", actual: { busyCpuSecs: 1, peakMemBytes: 1, rxBytes: 70, txBytes: 7 } } as Record<string, unknown> as Parameters<typeof addStepTraffic>[0];
+  addStepTraffic(legacy, { rxBytes: 30, txBytes: 3 }, "go-9");
+  assert.deepEqual([legacy.traffic!.rxBytes, legacy.traffic!.txBytes], [100, 10], "the go measured before the upgrade is kept");
+
+  const run = {
+    id: "r", flow: "f", status: "failed", startedAt: "",
+    steps: [
+      { status: "skipped", traffic: { rxBytes: 10, txBytes: 1 } }, // a loop rewound it, then a budget skipped it
+      { status: "completed", carriedFrom: "r0", traffic: null, actual: { busyCpuSecs: 1, peakMemBytes: 1, rxBytes: 999, txBytes: 999 } }, // carried: the source's
+      { status: "completed", carriedFrom: "r0", traffic: { rxBytes: 5, txBytes: 5 } }, // carried, then run again here
+      { status: "completed", actual: { busyCpuSecs: 1, peakMemBytes: 1, rxBytes: 3, txBytes: 4 } }, // a record from before
+    ],
+  };
+  const m = runMeter(run as never);
+  assert.deepEqual([m.netInBytes, m.netOutBytes], [18, 10]);
+});
