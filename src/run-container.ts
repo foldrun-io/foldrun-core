@@ -126,7 +126,9 @@ export interface ContainerStepInput {
   /** tools: [desks] — the account's other workspaces' runs, gathered host-side. */
   desks?: RunDigest[];
   /** tools: [ask] — ask_person, and how long it may wait for an answer. */
-  ask?: { timeoutSec: number };
+  /** `waitLeftSec`: the step's paid waiting left for answers (FOL-654); a
+   *  driver given none lets each question wait its own timeout. */
+  ask?: { timeoutSec: number; waitLeftSec?: number };
   /** tools: [peers] — this step's agent and the other steps of its
    *  parallel group, gathered host-side at launch. The driver rebuilds the
    *  colleagues' tools in here over the lease's /peers door. */
@@ -1089,7 +1091,7 @@ try {
   const channel = httpChannel(env.FOLDRUN_EGRESS);
   // A wait for the person's answer stops the step's timeout: clock (FOL-654).
   const personWaits = new PersonWaits();
-  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits }) : { server: null };
+  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, ...(typeof input.ask.waitLeftSec === "number" ? { waitLeftSec: input.ask.waitLeftSec } : {}) }) : { server: null };
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;
   // tools: [text] — a file as text, through the extraction service behind
@@ -2569,7 +2571,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       let buffer = "";
       // Only when the step set a `timeout:` — no platform default. A step
       // that names no limit runs until it finishes.
-      // Room for every question the step may ask: their waits stop its timeout: clock (FOL-654).
+      // Room for the paid waiting the step has left: its waits stop its timeout: clock (FOL-654).
       const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + askAllowanceSec(args.input.ask) + 60) * 1000 : null;
       const backstop = backstopMs
         ? setLongTimeout(() => {

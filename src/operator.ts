@@ -87,7 +87,8 @@ export interface OperatorMessage {
 export interface OperatorChannel {
   ask(question: string, options?: string[]): Promise<{ id: string }>;
   /** Waits up to `maxMs` for this question's answer; null when none came. */
-  poll(id: string, maxMs: number): Promise<{ answer: string; by?: string | null } | null>;
+  /** `signal`: the ask was given up on; the long-poll ends with it. */
+  poll(id: string, maxMs: number, signal?: AbortSignal): Promise<{ answer: string; by?: string | null } | null>;
   inbox(): Promise<OperatorMessage[]>;
   /** Nobody will read this question's answer now (the wait timed out):
    *  stop offering it to people. Best effort; optional for fakes. */
@@ -146,11 +147,31 @@ export const ASK_DEFAULT_SEC = 30 * 60;
  *  the agent is told to decide or stop. */
 export const ASK_PER_STEP = 3;
 
+/** Paid waiting for a step without a `timeout:` (FOL-654). */
+export const UNTIMED_WAIT_SEC = 30 * 60;
+
+/** How long one logical step may wait, in all, for people's answers while
+ *  its sandbox is held (FOL-654): its own `timeout:`, or 30 minutes without
+ *  one. Every question and every retry of the step share it: the sandbox
+ *  bills while it waits, and per-question limits reset with each retry. */
+export function paidWaitAllowanceSec(stepTimeoutSec: number | null | undefined): number {
+  return typeof stepTimeoutSec === "number" && Number.isFinite(stepTimeoutSec) && stepTimeoutSec > 0 ? stepTimeoutSec : UNTIMED_WAIT_SEC;
+}
+
+/** What is left of it: the step record keeps what was used (`waitedSec`),
+ *  so a retry or a worker restart starts from there, not from full. */
+export function paidWaitLeftSec(step: { waitedSec?: number }, stepTimeoutSec: number | null | undefined): number {
+  return Math.max(0, paidWaitAllowanceSec(stepTimeoutSec) - (step.waitedSec ?? 0));
+}
+
 /** The time beyond `timeout:` a step that may ask needs from the deadlines
- *  outside it (the worker's backstop, the pod's activeDeadlineSeconds): room
- *  for every question it may ask to wait in full. 0 when it cannot ask. */
-export function askAllowanceSec(ask: { timeoutSec: number } | null | undefined): number {
-  return ask && ask.timeoutSec > 0 ? ask.timeoutSec * ASK_PER_STEP : 0;
+ *  outside it (the worker's backstop, the pod's activeDeadlineSeconds): the
+ *  paid waiting it has left, which bounds every wait it can still make (an
+ *  input from before it was sent: every question waiting in full). 0 when it
+ *  cannot ask. */
+export function askAllowanceSec(ask: { timeoutSec: number; waitLeftSec?: number } | null | undefined): number {
+  if (!ask || !(ask.timeoutSec > 0)) return 0;
+  return typeof ask.waitLeftSec === "number" ? Math.max(0, ask.waitLeftSec) : ask.timeoutSec * ASK_PER_STEP;
 }
 
 /** The time a step spent waiting for a person's answer (FOL-654). The step's
@@ -226,11 +247,12 @@ export function httpChannel(egress: string | undefined | null, fetchImpl: typeof
       );
       return { id: String(body.id) };
     },
-    async poll(id, maxMs) {
+    async poll(id, maxMs, signal) {
       const wait = Math.max(0, Math.min(maxMs, POLL_MS));
+      const timeout = AbortSignal.timeout(wait + 15_000);
       const body = await json(
         await fetchImpl(`${ep.base}/ask/${ep.token}/${encodeURIComponent(id)}?wait=${wait}`, {
-          signal: AbortSignal.timeout(wait + 15_000),
+          signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
         }),
       );
       return typeof body.answer === "string" ? { answer: body.answer, by: (body.by as string | null) ?? null } : null;
@@ -445,9 +467,14 @@ export function buildAskTool(opts: {
   now?: () => number;
   /** Where the step's clock learns a person is being waited for (FOL-654). */
   waits?: PersonWaits;
+  /** The step's paid waiting left (paidWaitLeftSec): each question waits at
+   *  most what is left of it, and none starts once it is used up. Undefined:
+   *  no step-wide allowance (each question its own timeout). */
+  waitLeftSec?: number;
 }) {
   const now = opts.now ?? Date.now;
   let asked = 0;
+  let leftMs = typeof opts.waitLeftSec === "number" ? Math.max(0, opts.waitLeftSec * 1000) : Infinity;
   const ask = tool(
     "ask_person",
     "Ask the person running this desk a question and wait for their answer. Use it for a decision you cannot make safely yourself — not for information you can look up. Give a short list of options when the answer is one of a few choices. Returns the answer, or says nobody answered in time.",
@@ -463,7 +490,16 @@ export function buildAskTool(opts: {
       if (asked >= ASK_PER_STEP) {
         return { ...text(`ask_person: this try of the step has already asked ${ASK_PER_STEP} questions, the most one try may. Decide with what you know, or stop and say what you need.`), isError: true };
       }
+      // The step's paid waiting is used up: no new wait starts (FOL-654).
+      if (leftMs <= 0) {
+        opts.emit("info", "not asked — this step has no paid waiting left for an answer (its waits share its time limit, or 30 min without one)");
+        return text(NO_ANSWER);
+      }
       asked++;
+      const waitSec = Math.min(opts.timeoutSec, leftMs / 1000);
+      const waitStarted = now();
+      const sayWaiting = () =>
+        opts.emit("info", `Waiting for your answer — the sandbox keeps billing; up to ${Math.max(1, Math.ceil(leftMs / 60_000))} min of paid waiting left for this step`);
       // The call may be given up on from outside (the model client's own tool
       // timeout cancels the MCP request): the wait ends then, not when the
       // abandoned ask would have, or the step's clock stays paused while the
@@ -479,9 +515,10 @@ export function buildAskTool(opts: {
       cancelled?.addEventListener("abort", endWait, { once: true });
       try {
       if (!opts.channel) {
-        const local = opts.local ? await askLocally(opts.local, q, opts2.length ? opts2 : undefined, opts.timeoutSec, cancelled) : null;
         const id = "local";
         opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(opts2.length ? { options: opts2 } : {}) } });
+        sayWaiting();
+        const local = opts.local ? await askLocally(opts.local, q, opts2.length ? opts2 : undefined, waitSec, cancelled) : null;
         if (local === null || local.trim() === "") {
           opts.emit("info", "no answer — nobody can answer here", { operator: { kind: "unanswered", id } });
           return text(NO_ANSWER);
@@ -496,15 +533,26 @@ export function buildAskTool(opts: {
         return { ...text(`Could not ask: ${err instanceof Error ? err.message : String(err)}. ${NO_ANSWER}`), isError: true };
       }
       opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(opts2.length ? { options: opts2 } : {}) } });
-      const deadline = now() + opts.timeoutSec * 1000;
+      sayWaiting();
+      const deadline = now() + waitSec * 1000;
       while (now() < deadline && !cancelled?.aborted) {
         let got: { answer: string; by?: string | null } | null = null;
         try {
-          got = await opts.channel.poll(id, deadline - now());
+          got = await opts.channel.poll(id, deadline - now(), cancelled);
         } catch {
+          if (cancelled?.aborted) break;
           // A dropped long-poll is retried; the deadline is what ends it.
           await new Promise((r) => setTimeout(r, 2_000));
           continue;
+        }
+        // Given up on while the poll was out: an answer that came back now
+        // reaches no model, so it is not taken as one (FOL-654, Codex).
+        if (cancelled?.aborted) {
+          if (got) {
+            opts.emit("info", "an answer came after the ask was cancelled — the agent did not read it", { operator: { kind: "unanswered", id } });
+            return text(NO_ANSWER);
+          }
+          break;
         }
         if (got) {
           const answer = got.answer.slice(0, ANSWER_MAX);
@@ -517,11 +565,12 @@ export function buildAskTool(opts: {
       // that the attempt's end closes it again, and the proxy's TTL last.
       const channel = opts.channel;
       if (channel.close) await retried(() => channel.close!(id));
-      opts.emit("info", cancelled?.aborted ? "the ask was cancelled before an answer came" : `no answer after ${Math.round(opts.timeoutSec / 60)} min`, { operator: { kind: "unanswered", id } });
+      opts.emit("info", cancelled?.aborted ? "the ask was cancelled before an answer came" : `no answer after ${Math.max(1, Math.round(waitSec / 60))} min`, { operator: { kind: "unanswered", id } });
       return text(NO_ANSWER);
       } finally {
         cancelled?.removeEventListener("abort", endWait);
         endWait();
+        leftMs -= now() - waitStarted;
       }
     },
   );
@@ -641,7 +690,7 @@ export function peersPromptLine(siblings: PeerInfo[]): string {
 
 /** The line the system prompt gets for it. */
 export function askPromptLine(timeoutSec: number): string {
-  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait (the wait does not use up its time limit); if nobody answers, you are told so. At most ${ASK_PER_STEP} questions in one try of the step: ask for everything you need at once.`;
+  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait (the wait does not use up its time limit, but the sandbox keeps billing, so all the waits of a step, retries included, share one allowance: its time limit, or 30 min without one); if nobody answers, you are told so. At most ${ASK_PER_STEP} questions in one try of the step: ask for everything you need at once.`;
 }
 
 const fmtWait = (sec: number) => (sec >= 3600 ? `${Math.round(sec / 360) / 10} h` : `${Math.round(sec / 60)} min`);
@@ -681,7 +730,7 @@ export function inboxReader(channel: OperatorChannel | null, emit: Emit, minGapM
 /** Fold one operator event into the step's record. Pure; the runner calls
  *  it as events arrive, whichever sandbox sent them. */
 export function applyOperatorEvent(
-  step: { questions?: StepQuestion[]; messages?: StepMessage[] },
+  step: { questions?: StepQuestion[]; messages?: StepMessage[]; waitedSec?: number },
   ev: OperatorEvent,
   at: string,
 ): void {
@@ -700,6 +749,7 @@ export function applyOperatorEvent(
       q.answeredAt = at;
       q.by = ev.by ?? null;
     } else q.unanswered = true;
+    addWaited(step, q, at);
     return;
   }
   if (ev.kind === "peer") {
@@ -713,14 +763,23 @@ export function applyOperatorEvent(
   (step.messages ??= []).push({ text: ev.text, by: ev.by ?? null, at: ev.at, deliveredAt: at });
 }
 
+/** A question's wait is over: its length, by the worker's own clock (the
+ *  times it recorded the question and its end), is added to the step's paid
+ *  waiting used (FOL-654). On the record, so retries and restarts see it. */
+function addWaited(step: { waitedSec?: number }, q: StepQuestion, at: string): void {
+  const ms = Date.parse(at) - Date.parse(q.askedAt);
+  if (Number.isFinite(ms) && ms > 0) step.waitedSec = Math.round(((step.waitedSec ?? 0) + ms / 1000) * 10) / 10;
+}
+
 /** The attempt that asked is over (FOL-655): every question it left without
  *  an answer is marked unanswered, so the record stops offering a box for a
  *  step that can no longer read it. Returns their ids, for the live line. */
-export function closeOpenQuestions(step: { questions?: StepQuestion[] }): string[] {
+export function closeOpenQuestions(step: { questions?: StepQuestion[]; waitedSec?: number }, at = new Date().toISOString()): string[] {
   const ids: string[] = [];
   for (const q of step.questions ?? []) {
     if (q.answer === undefined && !q.unanswered) {
       q.unanswered = true;
+      addWaited(step, q, at);
       if (q.id !== "local") ids.push(q.id);
     }
   }

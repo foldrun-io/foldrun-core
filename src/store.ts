@@ -3864,6 +3864,10 @@ export interface StepRecord {
   /** The attempt a step sent back to the queue for room resumes on — a
    *  wait is not a try, so it spends none of its `retry:`. */
   resumeAttempt?: number | null;
+  /** Seconds this step has spent, in all its attempts, waiting for people's
+   *  answers with its sandbox held (FOL-654): what its paid waiting
+   *  allowance (its timeout:, or 30 min) has used. */
+  waitedSec?: number;
   /** Token counts behind costUsd, kept so usage reports can say "how many"
    *  and not only "how much" — the price of a token changes, the count is
    *  the fact. Absent on steps recorded before this existed. */

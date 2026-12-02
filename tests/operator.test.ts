@@ -16,6 +16,9 @@ import {
   askTimeoutSec,
   buildAskTool,
   closeOpenQuestions,
+  paidWaitAllowanceSec,
+  paidWaitLeftSec,
+  UNTIMED_WAIT_SEC,
   httpChannel,
   retried,
   inboxReader,
@@ -72,8 +75,8 @@ test("ask_person: the question goes out, the answer comes back, both on the trac
   const out = await built.call({ question: "Publish at 9 or 10?", options: ["9 am", "10 am"] });
   assert.match(textOf(out as never), /The person answered: 10 am/);
   assert.deepEqual(asked, [{ q: "Publish at 9 or 10?", o: ["9 am", "10 am"] }]);
-  assert.deepEqual(r.events.map((e) => e.operator?.kind), ["asked", "answered"]);
-  assert.equal((r.events[1].operator as { by: string }).by, "dev@example.com");
+  assert.deepEqual(r.events.map((e) => e.operator?.kind).filter(Boolean), ["asked", "answered"]);
+  assert.equal((r.events.find((e) => e.operator?.kind === "answered")!.operator as { by: string }).by, "dev@example.com");
 });
 
 test("ask_person: nobody answers in time — the step is told so, not failed", async () => {
@@ -95,7 +98,7 @@ test("ask_person: nobody answers in time — the step is told so, not failed", a
   const out = await built.call({ question: "Which list?" });
   assert.equal(textOf(out as never), NO_ANSWER);
   assert.equal((out as { isError?: boolean }).isError, undefined, "no answer is an answer, not an error");
-  assert.deepEqual(r.events.map((e) => e.operator?.kind), ["asked", "unanswered"]);
+  assert.deepEqual(r.events.map((e) => e.operator?.kind).filter(Boolean), ["asked", "unanswered"]);
 });
 
 test("ask_person: an unanswered question is closed on the proxy, best effort", async () => {
@@ -497,4 +500,74 @@ test("an ask the model client gives up on ends the wait at once, and its questio
   await p;
   assert.equal(stopped, true);
   assert.equal(w.waiting, false);
+});
+
+test("an answer that lands after the ask was cancelled is not taken as read (FOL-654, Codex)", async () => {
+  const w = new PersonWaits();
+  let release: (v: { answer: string }) => void = () => {};
+  let pollSignal: AbortSignal | undefined;
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q_late" }; },
+    poll(_id, _ms, signal) { pollSignal = signal; return new Promise((res) => { release = res; }); },
+    async inbox() { return []; },
+    async close() {},
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 60, emit: r.emit as never, waits: w });
+  const ac = new AbortController();
+  const done = built.call({ question: "Ship it?" }, { signal: ac.signal });
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(pollSignal, ac.signal, "the poll is handed the cancellation");
+  ac.abort();
+  release({ answer: "yes" });
+  assert.equal(textOf((await done) as never), NO_ANSWER);
+  assert.ok(!r.events.some((e) => (e as { operator?: { kind?: string } }).operator?.kind === "answered"), "no answered event for an answer no model read");
+  assert.ok(r.events.some((e) => (e as { operator?: { kind?: string } }).operator?.kind === "unanswered"));
+});
+
+
+// ---- FOL-654: one paid-wait allowance per logical step, shared by its questions and retries.
+test("paid waiting: the allowance is the step's timeout, or 30 min without one", () => {
+  assert.equal(paidWaitAllowanceSec(3600), 3600);
+  assert.equal(paidWaitAllowanceSec(undefined), UNTIMED_WAIT_SEC);
+  assert.equal(UNTIMED_WAIT_SEC, 30 * 60);
+  assert.equal(paidWaitLeftSec({ waitedSec: 1000 }, 3600), 2600);
+  assert.equal(paidWaitLeftSec({ waitedSec: 5000 }, 3600), 0);
+  assert.equal(askAllowanceSec({ timeoutSec: 24 * 3600, waitLeftSec: 600 }), 600, "the outer deadlines widen by what is left, not 3 × 24 h");
+});
+
+test("paid waiting: an explicit 24 h ask timeout is still capped by what the step has left, and the line says what is left", async () => {
+  let clock = 0;
+  const channel: OperatorChannel = {
+    async ask() { return { id: "q_cap" }; },
+    async poll(_id, maxMs) { clock += maxMs; return null; },
+    async inbox() { return []; },
+  };
+  const r = recorder();
+  const built = buildAskTool({ channel, timeoutSec: 24 * 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 600 });
+  assert.equal(textOf((await built.call({ question: "Ship it?" })) as never), NO_ANSWER);
+  assert.equal(clock, 600_000, "it waited the 10 minutes left, not 24 h");
+  assert.ok(r.events.some((e) => e.text === "Waiting for your answer — the sandbox keeps billing; up to 10 min of paid waiting left for this step"));
+  // Used up: the next question is not asked and starts no wait.
+  let asked = 0;
+  const after = buildAskTool({ channel: { ...channel, async ask() { asked++; return { id: "x" }; } }, timeoutSec: 24 * 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 600 });
+  await after.call({ question: "first" });
+  assert.equal(textOf((await after.call({ question: "second?" })) as never), NO_ANSWER);
+  assert.equal(asked, 1, "the second question never reached the proxy");
+});
+
+test("paid waiting: retries share the allowance through the record, and it survives a restart", () => {
+  const step = { questions: [] as never[], waitedSec: 0 } as { questions: never[]; waitedSec: number };
+  // Try 1 waits 20 min and gets no answer.
+  applyOperatorEvent(step as never, { kind: "asked", id: "q1", question: "A?" }, "2026-12-02T10:00:00.000Z");
+  applyOperatorEvent(step as never, { kind: "unanswered", id: "q1" }, "2026-12-02T10:20:00.000Z");
+  assert.equal(step.waitedSec, 1200);
+  // The worker restarts: the record is read back as it was saved.
+  const restored = JSON.parse(JSON.stringify(step));
+  // Try 2 (a retry) asks again; its attempt ends with the question open 15 min later.
+  applyOperatorEvent(restored, { kind: "asked", id: "q2", question: "B?" }, "2026-12-02T11:00:00.000Z");
+  closeOpenQuestions(restored, "2026-12-02T11:15:00.000Z");
+  assert.equal(restored.waitedSec, 2100);
+  assert.equal(paidWaitLeftSec(restored, 3600), 1500, "the next try gets what is left of the hour, not a fresh one");
+  assert.equal(paidWaitLeftSec(restored, undefined), 0, "a step with no timeout had 30 min, all used");
 });

@@ -53,7 +53,7 @@ import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-t
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
-import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
+import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
@@ -2083,7 +2083,8 @@ export function agentContext(
   // tools: [ask] — ask_person. Its server is built where the step runs (it
   // needs the step's emit, and in a pod the proxy's address); here only the
   // grant, the wait and the prompt's line.
-  const ask = wantAsk ? { timeoutSec: askTimeoutSec(front) } : null;
+  // waitLeftSec is the step's, filled in where the step runs (FOL-654).
+  const ask: { timeoutSec: number; waitLeftSec?: number } | null = wantAsk ? { timeoutSec: askTimeoutSec(front) } : null;
   if (ask) {
     allowed.push(ASK_TOOL);
     parts.add("ask", `# Asking a person\n\n${askPromptLine(ask.timeoutSec)}`);
@@ -4205,6 +4206,9 @@ async function runStepBody(
         // would be the sandbox that just ended.
         if (!firstGo && a.resume) a = { ...a, resume: null };
         firstGo = false;
+        // Each sandbox go is told the step's paid waiting left now (FOL-654):
+        // what earlier goes and attempts waited is on the record.
+        if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
         // Last in the environment: no declared secret stands in for it.
         const goId = a.resume ? undefined : newAttemptId();
         if (goId) a = { ...a, env: { ...a.env, [ATTEMPT_ID_ENV]: goId } };
@@ -4598,7 +4602,7 @@ async function runStepBody(
       // question goes to the terminal when there is one, else unanswered.
       // A wait at the terminal for the person's answer stops the step's timeout: clock (FOL-654).
       const personWaits = new PersonWaits();
-      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits }) : null;
+      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits, waitLeftSec: paidWaitLeftSec(step, step.timeout) }) : null;
       // Colleagues in the same group reach each other over the run's own
       // bus here — no proxy, so no person can write in, but a sibling can.
       // Every grouped step gets the inbox (a pod reads the proxy's inbox
@@ -5880,7 +5884,7 @@ function driveRunInner(
         step.sandbox = null;
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
-        void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step));
+        void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         const entry = asker?.delegations?.find((d) => d.id === step.delegation);
         if (entry && entry.status === "running") entry.status = "failed";
       }
@@ -7709,7 +7713,7 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
             text: "interrupted — the process running this step went away before it finished",
           });
           // Nobody will read an answer now (FOL-655).
-          void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step));
+          void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         } else if (step.status === "pending") {
           step.status = "skipped";
           step.skipReason = "the run was interrupted before this step started";
