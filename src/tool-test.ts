@@ -19,7 +19,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { resolveSecrets, materializeSecrets, secretSites, isRecipeValue } from "./secrets.ts";
+import { resolveSecrets, materializeSecrets, secretSites } from "./secrets.ts";
 import { siteCovers } from "./network.ts";
 import { listAgents, workspaceDir, type ToolDef } from "./store.ts";
 import { libraryDir } from "./library.ts";
@@ -30,13 +30,17 @@ import { parseRuntime, prepareRuntime } from "./runtime.ts";
 import { hostSafeEnv } from "./host-env.ts";
 import { linkWorkspace, workspaceLinkEnv } from "./confine.ts";
 import { fetchUntrusted, ResponseTooLarge, MAX_BYTES } from "./untrusted-fetch.ts";
-import { encodedForms, redactionsFor, scrubWith } from "./capture.ts";
+import { scrubber } from "./echo-mask.ts";
+import { openWebSocket, WebSocketError, type WsConnection, type CloseInfo } from "./websocket-client.ts";
+import { MAX_MESSAGE_BYTES } from "./websocket-tools.ts";
 import {
   attachGraphql, coerceVariable, failedAnswer, firstError,
   notGraphqlAnswer, graphqlExchange, GRAPHQL_HEADERS, introspectionQuery, schemaText,
   type GraphqlOperation, type GraphqlSpec, type SentAnswer,
 } from "./graphql-tools.ts";
 import type { ApiSpec } from "./store.ts";
+import type { WebsocketSpec } from "./websocket-spec.ts";
+import { platform, guardsUntrustedUrls } from "./platform.ts";
 
 export interface ToolTestResult {
   ok: boolean;
@@ -107,6 +111,10 @@ export interface ToolTestInput {
    *  Without it, the first query whose required variables are given; a
    *  tool with no `operations:` reads the schema instead. */
   operation?: string;
+  /** websocket: a message to send once the socket is open, then the first
+   *  message back is shown. Without it, the test opens the socket and shows
+   *  what the server sends of its own accord in a few seconds. */
+  message?: string;
 }
 
 /**
@@ -139,6 +147,10 @@ export async function testTool(
   const probePath = input.path ?? "";
   const started = Date.now();
   const done = (r: Omit<ToolTestResult, "ms">): ToolTestResult => ({ ...r, ms: Date.now() - started });
+
+  if (def.kind === "http" && def.spec.websocket) {
+    return done(await testWebsocket(tenant, workspace, def.spec as ApiSpec & { websocket: WebsocketSpec }, input));
+  }
 
   if (def.kind === "http" && def.spec.graphql) {
     return done(await testGraphql(tenant, workspace, def.spec as ApiSpec & { graphql: GraphqlSpec }, input));
@@ -652,25 +664,6 @@ function pickOperation(
   return { op, variables };
 }
 
-/** Every string inside a recipe's JSON (redactionsFor applies its own floor). */
-function recipeStrings(value: string): string[] {
-  const at = value.indexOf(" ");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value.slice(at + 1));
-  } catch {
-    return [];
-  }
-  const out: string[] = [];
-  const walk = (v: unknown) => {
-    if (typeof v === "string") {
-      if (v.trim()) out.push(v);
-    } else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x);
-  };
-  walk(parsed);
-  return out;
-}
-
 /** `data.__typename` of a `{ __typename }` answer: the proof the endpoint
  *  answered GraphQL, not a page or an empty object. */
 function typenameOf(text: string): string | null {
@@ -689,38 +682,6 @@ function typenameOf(text: string): string | null {
  */
 function boundOverPlainHttp(bound: Record<string, string[]>, url: URL): string[] {
   return url.protocol === "https:" ? [] : Object.keys(bound);
-}
-
-/** What came back, with every secret the tool was sent masked: an endpoint
- *  that echoes a header must not hand the key to whoever pressed Test. */
-function scrubber(env: Record<string, string>, names: readonly string[]): (text: string) => string {
-  const values: Record<string, string> = {};
-  for (const n of names.filter((n) => n in env)) {
-    values[n] = env[n];
-    // A stored recipe (@oauth2 {…}: a refresh token, a client secret) is
-    // masked field by field too: a token endpoint's error may echo one of
-    // them alone (Codex r4).
-    if (isRecipeValue(env[n])) recipeStrings(env[n]).forEach((v, i) => (values[`${n}#${i}`] = v));
-  }
-  // One entry at a time: a field that happens to start like a recipe
-  // (`@api …`) and does not parse must not throw while an error is shown.
-  const red = Object.entries(values).flatMap(([name, v]) => {
-    const n = name.replace(/#\d+$/, "");
-    // Also as a JSON body escapes it and a form post (a token request)
-    // encodes it: a token endpoint's error echoes what it was sent.
-    const extra = (x: string) => [JSON.stringify(x).slice(1, -1), new URLSearchParams({ x }).toString().slice(2)];
-    try {
-      const out = redactionsFor({ [n]: v });
-      return out.length ? [...out, ...extra(v).map((x) => [x, n] as [string, string])] : out;
-    } catch {
-      // A field that starts like a recipe and does not parse: masked as a
-      // literal secret, raw and in every encoded form.
-      return v.trim() ? [v, ...extra(v), ...encodedForms(v)].map((x) => [x, n] as [string, string]) : [];
-    }
-  })
-    .filter(([x], i, all) => all.findIndex(([y]) => y === x) === i)
-    .sort((x, y) => y[0].length - x[0].length); // longest first, as redactionsFor orders them
-  return (text) => (red.length ? scrubWith(red, text) : text);
 }
 
 /**
@@ -847,5 +808,180 @@ async function testGraphql(
     };
   } catch (err) {
     return fail(scrub(err instanceof Error ? err.message : String(err)), missing.length ? `unset secrets: ${missing.join(", ")}` : "");
+  }
+}
+
+/** How long the WebSocket test listens for a message after opening (or after its send). */
+const WS_LISTEN_MS = 4000;
+
+/**
+ * A WebSocket tool, exercised as a run would open it: the same address,
+ * query and headers, the opening handshake, then — only when the person gave
+ * one — one message sent, and whatever the server sends in a few seconds
+ * shown. Opened from here through the platform's guard (no private or
+ * internal address, at connect time too); a secret goes only over wss:// and
+ * only to the sites it is bound to; what comes back is masked.
+ */
+async function testWebsocket(
+  tenant: string,
+  workspace: string,
+  api: ApiSpec & { websocket: WebsocketSpec },
+  input: ToolTestInput,
+): Promise<Omit<ToolTestResult, "ms">> {
+  const transport = "http" as const;
+  if (api.websocket.refused) return { ok: false, transport, missingSecrets: [], summary: `not opened: ${api.websocket.refused}`, detail: "" };
+  const needed = secretsUsedByApi(api);
+  const { env: stored, missing } = resolveSecrets(tenant, needed, workspace);
+  const fail = (summary: string, detail = ""): Omit<ToolTestResult, "ms"> => ({ ok: false, transport, missingSecrets: missing, summary, detail });
+  const live = await liveSecrets(stored, { tenant, workspace });
+  if ("error" in live) return fail("a secret could not be refreshed", scrubber(stored, needed)(live.error));
+  const env = live.env;
+  const scrub = scrubber(env, needed);
+
+  let url: URL;
+  try {
+    url = new URL(api.base);
+  } catch {
+    return fail("url: is not a URL");
+  }
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") return fail(`url: ${url.protocol}// is not a WebSocket address — ws:// or wss://`);
+  // As a run refuses it (Codex r2): a credential never rides in the address.
+  if (url.username || url.password) return fail("url: carries a user:password — a credential goes in headers: or query: as ${NAME}, never in the address");
+  // A secret goes only over TLS, bound or not: frames and the opening
+  // request travel in clear over ws://.
+  if (url.protocol === "ws:" && needed.length) return fail(`${needed.join(", ")} would go over plain ws:// — a secret goes only over wss://, not sent`);
+  const bound = secretSites(tenant, needed, workspace);
+  const offSite = Object.entries(bound).filter(([, sites]) => !sites.some((site) => siteCovers(site, url.hostname))).map(([n]) => n);
+  if (offSite.length) {
+    return fail(
+      `${offSite.join(", ")} ${offSite.length === 1 ? "is" : "are"} bound to other sites than ${url.hostname} — not sent`,
+      offSite.map((n) => `${n}: ${bound[n].join(", ")}`).join("\n"),
+    );
+  }
+  if (input.message !== undefined && Buffer.byteLength(input.message) > MAX_MESSAGE_BYTES) return fail(`the message is larger than ${MAX_MESSAGE_BYTES} bytes — not sent`);
+  // A message is an action: never sent on a test that already failed for a
+  // missing secret, where a retry would send it again (Codex r6).
+  if (input.message !== undefined && missing.length) return fail(`${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not set — the message was not sent`);
+
+  for (const [k, v] of Object.entries(api.query)) url.searchParams.set(k, substitute(v, env));
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(api.headers)) headers[k] = substitute(v, env);
+  // From the web tier, only through the platform's guard; a laptop goes direct.
+  let socket: (() => Promise<import("node:net").Socket>) | undefined;
+  if (guardsUntrustedUrls()) {
+    if (!platform.connectUntrusted) return fail("this install guards the addresses it calls, and has no guarded WebSocket connection — not opened");
+    const connect = platform.connectUntrusted.bind(platform);
+    socket = () => connect(url.href, { timeoutMs: TIMEOUT_MS, bound: Object.keys(bound).length > 0 });
+  }
+
+  const started = Date.now();
+  let conn: WsConnection;
+  try {
+    conn = await openWebSocket({ url: url.href, headers, protocols: api.websocket.protocols, timeoutMs: TIMEOUT_MS, maxMessageBytes: MAX_MESSAGE_BYTES, mask: scrub, ...(socket ? { socket } : {}) });
+  } catch (err) {
+    const status = err instanceof WebSocketError && err.status ? err.status : null;
+    return fail(scrub(`${status ? `${status} — ` : ""}${err instanceof Error ? err.message : String(err)}`), missing.length ? `unset secrets: ${missing.join(", ")}` : "");
+  }
+  const got: string[] = [];
+  let ended: CloseInfo | null = null;
+  /** How many messages had come when the message went; null: not sent. */
+  let sentAt: number | null = null;
+  let sendError: string | null = null;
+  let stopped = false;
+  /** The write's outcome: "ok" once the socket handed it on (Codex r11). */
+  let writing: Promise<string> | null = null;
+  try {
+    const opened = `opened → 101${conn.protocol ? ` (protocol ${conn.protocol})` : ""} in ${Date.now() - started}ms`;
+    await new Promise<void>((resolve) => {
+      // Every way out stops collecting in the same turn: nothing more is
+      // kept once the count, the clock or a close says done (Codex r2).
+      const stop = () => {
+        stopped = true;
+        clearTimeout(timer);
+        conn.off("message", onMessage);
+        conn.off("close", onClose);
+        resolve();
+      };
+      const timer = setTimeout(stop, WS_LISTEN_MS);
+      const onMessage = (data: Buffer, binary: boolean) => {
+        got.push(binary ? `(binary, ${data.length} bytes, base64) ${data.toString("base64")}` : data.toString("utf8"));
+        // With a message sent, the first answer after it is the test's (a
+        // greeting before it does not count, Codex r5); without, a few
+        // seconds of whatever the server pushes.
+        if (input.message !== undefined ? sentAt !== null && got.length > sentAt : got.length >= 5) stop();
+      };
+      const onClose = (info: CloseInfo) => {
+        ended = info;
+        stop();
+      };
+      conn.on("message", onMessage);
+      conn.on("close", onClose);
+      // Frames that came with the 101 first, then the message (Codex r4); a
+      // write that fails ends the test, said, never thrown (Codex r5).
+      if (input.message !== undefined) {
+        setImmediate(() => {
+          if (stopped) return;
+          try {
+            if (!conn.open) throw new Error("the socket closed before the message could be sent");
+            // Counted as sent at once (replies after this point are its);
+            // a write that then fails ends the test as not sent (Codex r10).
+            writing = conn.send(input.message!).then(
+              () => "ok" as const,
+              (err: unknown) => `the write failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            writing.then((w) => w !== "ok" && stop());
+            sentAt = got.length;
+          } catch (err) {
+            sendError = err instanceof Error ? err.message : String(err);
+            stop();
+          }
+        });
+      }
+    });
+    // What the parser already saw counts, even after the collector stopped
+    // listening (a reply and a 1008 in one read, Codex r4).
+    const close = (ended as CloseInfo | null) ?? conn.closed;
+    // Queued is not sent: wait a moment for the write to settle, and say
+    // what is not known as such — a retry must not repeat it (Codex r11).
+    if (writing && !sendError) {
+      const w = await Promise.race([writing, new Promise<string>((r) => setTimeout(() => r("the write was still queued when the test ended — it may or may not have reached the server"), 2000).unref())]);
+      if (w !== "ok") sendError = w;
+    }
+    // Closed (or done) before the message went: not sent, a failed test.
+    if (input.message !== undefined && sentAt === null && !sendError) sendError = "the socket closed before the message could be sent";
+    if (sendError) return { ok: false, transport, missingSecrets: missing, summary: scrub(`${opened} — ${sendError.startsWith("the write") ? "not confirmed" : "not sent"}: ${sendError}`), detail: clip(scrub(got.map((m, i) => `[${i + 1}] ${m}`).join("\n"))) };
+    // The answer first: a long greeting must not push it past the clip (Codex r7).
+    const numbered = (from: number, to: number) => got.slice(from, to).map((m, i) => `[${from + i + 1}] ${m}`).join("\n");
+    const shownDetail = () =>
+      input.message !== undefined && sentAt !== null && sentAt > 0
+        ? [got.length > sentAt ? `After the message:\n${numbered(sentAt, got.length)}` : "After the message: nothing", `Before it:\n${numbered(0, sentAt)}`].join("\n\n")
+        : numbered(0, got.length);
+    // With a message, only what came after it is its answer (Codex r6).
+    const back = input.message !== undefined ? got.length - (sentAt ?? got.length) : got.length;
+    const heard = back ? ` — ${back} message${back === 1 ? "" : "s"} back` : input.message !== undefined ? ` — sent, no reply within ${WS_LISTEN_MS / 1000}s` : ` — nothing sent by the server within ${WS_LISTEN_MS / 1000}s`;
+    // Closed here, before the test ended it: the server broke the protocol
+    // (a message past the cap, text that is not UTF-8) or the connection
+    // dropped — a failed test, said as such (Codex r1).
+    // A server's own close is a failure too unless it is a plain one
+    // (1000, or 1001 going away): 1008, 1011 refuse the session (Codex r3).
+    // 1005: a close frame with no status — a clean close, not an error.
+    const broken = !!close && (close.by !== "server" || ![1000, 1001, 1005].includes(close.code));
+    const closedNote = !close
+      ? ""
+      : close.by === "server"
+        ? `; the server closed it (${close.code}${close.reason ? ` ${scrub(close.reason)}` : ""})`
+        : close.by === "lost"
+          ? "; the connection dropped"
+          : `; closed here (${close.code}): ${close.reason}`;
+    const summary = `${opened}${heard}${closedNote}`;
+    return {
+      ok: missing.length === 0 && !broken,
+      transport,
+      missingSecrets: missing,
+      summary: scrub(missing.length ? `${summary}, but opened without ${missing.join(", ")}` : summary),
+      detail: clip(scrub(shownDetail())),
+    };
+  } finally {
+    conn.close(1000, "test over");
   }
 }

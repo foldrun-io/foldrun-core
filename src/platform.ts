@@ -308,6 +308,16 @@ export interface PlatformHooks {
    */
   checkUntrustedUrl(url: string): Promise<string | null>;
   /**
+   * A connection for a WebSocket to a URL a tenant chose (FOL-681): TCP to
+   * its host, TLS on top for wss://, refused — by name, by IP literal and at
+   * connect time — when it is a private or internal address, as
+   * fetchUntrusted refuses a request. `bound`: the opening request carries a
+   * site-bound secret, so never this machine either. Used where a WebSocket
+   * tool is opened from the host (its Test button, a step run in-process).
+   * Absent: a laptop, which connects directly.
+   */
+  connectUntrusted?(url: string, opts: { timeoutMs: number; bound: boolean }): Promise<import("node:net").Socket>;
+  /**
    * Hand a notify: webhook to whatever delivers it. The platform records
    * the delivery, makes the first attempt now and retries on a backoff from
    * the worker (`retry: true`); `retry: false` is one attempt, recorded —

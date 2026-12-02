@@ -79,8 +79,10 @@
   },
   "devDependencies": {
     "@types/node": "^26",
+    "@types/ws": "8.18.2",
     "graphql-http": "1.23.1",
-    "typescript": "^7"
+    "typescript": "^7",
+    "ws": "8.23.1"
   },
   "repository": {
     "type": "git",

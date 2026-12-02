@@ -9,7 +9,9 @@
 //
 // A `transport: graphql` tool is an API too, with one endpoint: its named
 // operations become typed tools, or a generic query tool and the schema
-// stand in for them (graphqlTools below, graphql-tools.ts).
+// stand in for them (graphqlTools below, graphql-tools.ts). A
+// `transport: websocket` tool is one too: a send and a read tool sharing one
+// socket for the step (websocket-tools.ts).
 //
 // Either way the platform resolves ${SECRET} placeholders from the encrypted
 // store, enforces the declared base URL and method allowlist, and returns
@@ -36,6 +38,8 @@ import {
   type GraphqlSpec,
   type GraphqlVariable,
 } from "./graphql-tools.ts";
+import { websocketTools, type WebsocketSpec } from "./websocket-tools.ts";
+import { shownAddress } from "./websocket-spec.ts";
 
 /** Whose vault the secrets came from, on a host step: the account (and
  *  workspace) they are made live in. Null inside a sandbox, where the values
@@ -136,8 +140,16 @@ export interface ApiToolResult {
   missingSecrets: string[];
   /** Human-readable lines describing each API, appended to the system prompt. */
   promptLines: string[];
-  /** Called after the run to collect a log of every request made. */
+  /** Called after the run to collect a log of every request made. It also
+   *  closes what the step's tools still hold open (a WebSocket tool's
+   *  socket): the run is over when its log is read. */
   drainLog: () => string[];
+  /** Close what the tools hold open, without reading the log (a step that
+   *  ended by throwing). Safe to call more than once. */
+  close: () => void;
+  /** Tell the tools this step is a test run: a WebSocket tool then sends no
+   *  message (they are built before the runner knows). */
+  setTestRun?: (on: boolean) => void;
 }
 
 interface Request {
@@ -574,7 +586,7 @@ export function buildApiTools(
   keepIn?: KeepIn,
 ): ApiToolResult {
   if (apis.length === 0) {
-    return { server: null, toolNames: [], owners: {}, methods: {}, missingSecrets: [], promptLines: [], drainLog: () => [] };
+    return { server: null, toolNames: [], owners: {}, methods: {}, missingSecrets: [], promptLines: [], drainLog: () => [], close: () => {} };
   }
 
   const neededSecrets = [...new Set(apis.flatMap(secretsUsedByApi))];
@@ -598,6 +610,8 @@ export function buildApiTools(
   const owners: Record<string, string> = {};
   const methods: Record<string, string> = {};
   const promptLines: string[] = [];
+  const closers: (() => void)[] = [];
+  const testSetters: ((on: boolean) => void)[] = [];
 
   for (const api of apis) {
     // One bucket per API per step: the limit is the vendor's, the scope is
@@ -624,9 +638,37 @@ export function buildApiTools(
     // than hand the model a URL that cannot resolve.
     if (/\$\{[A-Z_]+\}/.test(api.base)) {
       promptLines.push(
-        `- **${api.name}** — unavailable this run: its base \`${api.base}\` names a variable this ` +
+        `- **${api.name}** — unavailable this run: its base \`${api.websocket ? shownAddress(api.base) : api.base}\` names a variable this ` +
           `install does not set (FOLDRUN_API_URL or FOLDRUN_PUBLIC_URL). Report it as blocked.`,
       );
+      continue;
+    }
+
+    // `transport: websocket`: one socket for the step, a send and a read.
+    if (api.websocket?.refused) {
+      promptLines.push(`- **${api.name}** — unavailable this run: ${api.websocket.refused}. Report it as blocked; do not reach it another way.`);
+      continue;
+    }
+    if (api.websocket) {
+      const built = websocketTools(
+        api as ApiSpec & { websocket: WebsocketSpec },
+        env,
+        () => (bucket ? bucket.take() : Promise.resolve(0)),
+        log,
+        { send: typedToolName(api.name, "send"), read: typedToolName(api.name, "read") },
+        keepIn,
+        scope,
+      );
+      closers.push(built.close);
+      testSetters.push(built.setTestRun);
+      for (const t of built.tools) {
+        tools.push(t.def);
+        const sdkName = `mcp__foldrun_apis__${t.name}`;
+        toolNames.push(sdkName);
+        owners[sdkName] = api.name;
+        methods[sdkName] = t.method;
+      }
+      promptLines.push(...built.promptLines);
       continue;
     }
 
@@ -682,6 +724,9 @@ export function buildApiTools(
   }
 
   const server = createSdkMcpServer({ name: "foldrun_apis", version: "1.0.0", tools });
+  const close = () => {
+    for (const c of closers) c();
+  };
 
   return {
     server,
@@ -690,6 +735,13 @@ export function buildApiTools(
     methods,
     missingSecrets: missing,
     promptLines,
-    drainLog: () => log.splice(0, log.length),
+    drainLog: () => {
+      close();
+      return log.splice(0, log.length);
+    },
+    close,
+    setTestRun: (on: boolean) => {
+      for (const f of testSetters) f(on);
+    },
   };
 }
