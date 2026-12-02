@@ -19,6 +19,7 @@
 // executeStep the server would — one implementation, two homes.
 
 import { askAllowanceSec } from "./operator.ts";
+import { setLongTimeout } from "./long-timeout.ts";
 import type { RefusedOutput, RoomLevel } from "./store.ts";
 import type { PeerInfo } from "./operator.ts";
 import { isHookRecord, type HookRecord } from "./hooks.ts";
@@ -2571,7 +2572,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       // Room for every question the step may ask: their waits stop its timeout: clock (FOL-654).
       const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + askAllowanceSec(args.input.ask) + 60) * 1000 : null;
       const backstop = backstopMs
-        ? setTimeout(() => {
+        ? setLongTimeout(() => {
             args.emit("error", `container exceeded its ${Math.round(backstopMs / 1000)}s backstop — killed`);
             spawnSync(cli(), ["kill", containerId], { stdio: "ignore" });
           }, backstopMs)
@@ -2609,7 +2610,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         stderrTail = (stderrTail + c.toString()).slice(-2000);
       });
       child.on("close", () => {
-        if (backstop) clearTimeout(backstop);
+        backstop?.clear();
         // The last line may have lost only its newline (FOL-374, Codex).
         if (!done && buffer.trim()) {
           const last = parseDriverLine(buffer);
@@ -2625,7 +2626,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         resolve(done ?? { status: "failed", result: null, costUsd: null });
       });
       child.on("error", (err) => {
-        if (backstop) clearTimeout(backstop);
+        backstop?.clear();
         args.emit("error", err.message);
         resolve({ status: "failed", result: null, costUsd: null });
       });

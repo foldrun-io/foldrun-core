@@ -2556,8 +2556,14 @@ async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: st
     step.events.push({ t: new Date().toISOString(), type: "info", text: `the attempt ended with ${ids.length === 1 ? "a question" : `${ids.length} questions`} unanswered — closed` });
   }
   const close = platform.egress.closeQuestions;
-  if (!close || !runId || (stepIndex < 0 && !ids.length)) return;
-  await retried(() => close({ tenant, runId, ids, ...(stepIndex >= 0 ? { step: stepIndex } : {}) }));
+  if (!close || !runId) return;
+  // The step-wide sweep only for a step that called ask_person: one that
+  // never asked has nothing open, and the sweep reads the account's list.
+  const asked = ids.length > 0 || (step.questions?.length ?? 0) > 0 || step.events.some((e) => e.type === "tool" && e.text.includes("ask_person"));
+  if (!asked || (stepIndex < 0 && !ids.length)) return;
+  const done = await retried(() => close({ tenant, runId, ids, ...(stepIndex >= 0 ? { step: stepIndex } : {}) }));
+  // Said, not hidden: the dashboard may still offer these until the line's TTL.
+  if (!done) step.events.push({ t: new Date().toISOString(), type: "info", text: "could not close the attempt's questions on the live line; they may still show as open there until they expire, and an answer to one is not read" });
 }
 
 /** A step, and then whatever its captured calls still hold (captured-calls.ts). */
@@ -4239,6 +4245,11 @@ async function runStepBody(
           // anything started, nothing did.
           if (out && !out.deferred && goId) step.attemptId = goId;
           sandboxGoId = undefined;
+          // That sandbox is over, whatever comes next (a retry on another
+          // supply, a re-run on full, backoff): its questions are closed now,
+          // not when the whole step is (FOL-655). A step sent back for room
+          // keeps its sandbox, and its questions with it.
+          if (!out?.deferred) await closeAttemptQuestions(step, tenant, runId, stepIndex ?? -1);
           save();
           // Last, after the bookkeeping: not caught — a step whose writes were
           // not kept fails (Codex review).
@@ -4743,6 +4754,8 @@ async function runStepBody(
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
           nextAttemptId();
+          // Its own count of questions, like its own clock (FOL-654).
+          askTools?.newTry();
           const out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv);
           // On the record before the clean-up below can fail (FOL-450).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
@@ -5865,6 +5878,7 @@ function driveRunInner(
         step.sandbox = null;
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
+        void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step));
         const entry = asker?.delegations?.find((d) => d.id === step.delegation);
         if (entry && entry.status === "running") entry.status = "failed";
       }
@@ -6944,6 +6958,7 @@ function driveRunInner(
                   kid.status = "failed";
                   kid.sandbox = null;
                   kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job ended before it was picked up again after a restart" });
+                  await closeAttemptQuestions(kid, tenant, run.id, run.steps.indexOf(kid));
                   const left = step.delegations?.find((d) => d.id === kid.delegation);
                   if (left && left.status === "running") left.status = "failed";
                 }
@@ -7688,6 +7703,8 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
             type: "error",
             text: "interrupted — the process running this step went away before it finished",
           });
+          // Nobody will read an answer now (FOL-655).
+          void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step));
         } else if (step.status === "pending") {
           step.status = "skipped";
           step.skipReason = "the run was interrupted before this step started";

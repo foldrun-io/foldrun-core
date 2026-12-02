@@ -506,6 +506,12 @@ export function buildAskTool(opts: {
   );
   return {
     server: createSdkMcpServer({ name: "foldrun_ask", version: "1.0.0", tools: [ask] }),
+    /** A new try of the step on the same tool (the in-process runner's
+     *  fallback, a retry): the question count starts again, as the try's
+     *  clock and deadlines do. */
+    newTry() {
+      asked = 0;
+    },
     /** The tool's own function, for tests. */
     call: (args: { question: string; options?: string[] }) => ask.handler({ question: args.question, options: args.options }, {}),
     toolNames: [ASK_TOOL],

@@ -8,6 +8,7 @@
 // results. That is what lets the same function run somewhere the vault, the
 // library and the account do not exist.
 
+import { MAX_TIMER_MS } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
 import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, type HookDef, type HookRecord } from "./hooks.ts";
@@ -800,7 +801,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       if (waits?.waiting) return;
       if (workedMs() < opts.timeoutSec! * 1000) return armTimeout();
       endWith("timeout");
-    }, Math.max(0, opts.timeoutSec * 1000 - workedMs()));
+      // Capped at what setTimeout can wait (a longer delay fires at once);
+      // the check above re-arms it for the rest.
+    }, Math.min(MAX_TIMER_MS, Math.max(0, opts.timeoutSec * 1000 - workedMs())));
   };
   armTimeout();
   const offWaits = waits?.on((waiting) => (waiting ? (timeoutTimer && clearTimeout(timeoutTimer), (timeoutTimer = null)) : armTimeout()));

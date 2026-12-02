@@ -439,3 +439,12 @@ test("retried: an idempotent close is tried again after a failure, and says whet
   assert.equal(n, 3);
   assert.equal(await retried(async () => { throw new Error("down"); }, 2, 1), false);
 });
+
+test("newTry: a new try on the same ask tool starts its question count again (FOL-654)", async () => {
+  const r = recorder();
+  const built = buildAskTool({ channel: null, timeoutSec: 60, emit: r.emit as never, local: async () => "ok" });
+  for (let i = 0; i < ASK_PER_STEP; i++) await built.call({ question: `Q${i}?` });
+  assert.match(textOf((await built.call({ question: "one more?" })) as never), /already asked/);
+  built.newTry();
+  assert.match(textOf((await built.call({ question: "fresh try?" })) as never), /The person answered: ok/);
+});
