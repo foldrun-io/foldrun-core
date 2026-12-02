@@ -7,6 +7,10 @@
 // declares — path parameters filled into the template by the platform,
 // query and header parameters routed to where they belong.
 //
+// A `transport: graphql` tool is an API too, with one endpoint: its named
+// operations become typed tools, or a generic query tool and the schema
+// stand in for them (graphqlTools below, graphql-tools.ts).
+//
 // Either way the platform resolves ${SECRET} placeholders from the encrypted
 // store, enforces the declared base URL and method allowlist, and returns
 // status + body. Credentials never enter the agent's context — it sees the
@@ -21,6 +25,16 @@ import type { ApiSpec } from "./store.ts";
 import { previewOrKeep, RESULT_KEEP_CHARS, type KeepIn } from "./tool-output.ts";
 import type { OperationSpec } from "./openapi.ts";
 import { resolveSecrets, materializeCurrent } from "./secrets.ts";
+import {
+  checkQueryDocument,
+  failedAnswer,
+  graphqlExchange,
+  GRAPHQL_HEADERS,
+  introspectionQuery,
+  schemaText,
+  type GraphqlSpec,
+  type GraphqlVariable,
+} from "./graphql-tools.ts";
 
 /** Whose vault the secrets came from, on a host step: the account (and
  *  workspace) they are made live in. Null inside a sandbox, where the values
@@ -136,12 +150,86 @@ interface Request {
 
 type ToolReply = { content: { type: "text"; text: string }[]; isError: boolean };
 
+/** What one request answered, before it is said to the model. */
+interface Answer {
+  status: number;
+  statusText: string;
+  ok: boolean;
+  text: string;
+  /** The URL as sent, for the log line. */
+  url: URL;
+}
+
 /**
- * The one request path both tool shapes share: rate limit, secrets made
+ * The one request path every tool shape shares: rate limit, secrets made
  * live, base-URL confinement, the API's own headers and query, the timeout,
- * the truncation, the log line. Typed and generic tools differ only in how
- * they arrive at a Request.
+ * the egress proxy. Typed, generic and GraphQL tools differ only in how they
+ * arrive at a Request and what they say about the answer. Throws on a
+ * request that could not be made.
  */
+async function sendRequest(
+  api: ApiSpec,
+  env: Record<string, string>,
+  bucket: TokenBucket | null,
+  req: Request,
+  scope: VaultScope = null,
+): Promise<Answer & { waited: number }> {
+  const waited = bucket ? await bucket.take() : 0;
+  // Per call, not per build: an oauth2 secret's recipe becomes a
+  // live access token here, so a step that runs for an hour keeps
+  // getting fresh tokens (the exchange is cached until near expiry)
+  // — and a recipe can never end up inside a header. On a host, the
+  // vault's recipe as it is now, made live in the account's scope: a
+  // rotating refresh token the runner (or an earlier call) spent is never
+  // sent again (secrets.ts materializeCurrent).
+  const live = await materializeCurrent(env, scope);
+  // A GraphQL endpoint is the base itself: no path is appended, not even "/".
+  const path = req.path === "" && api.graphql ? "" : req.path.startsWith("/") ? req.path : `/${req.path}`;
+  const url = new URL(api.base + path);
+  // Base-URL confinement: a path can't escape the declared host.
+  if (!url.href.startsWith(api.base)) {
+    throw new Error(`path escapes the declared base URL (${api.base})`);
+  }
+  for (const [k, v] of Object.entries(api.query)) {
+    url.searchParams.set(k, substitute(v, live));
+  }
+  for (const [k, v] of Object.entries(req.query)) url.searchParams.set(k, v);
+
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(api.headers)) headers[k] = substitute(v, live);
+  for (const [k, v] of Object.entries(req.headers)) headers[k] = v;
+  if (req.body && !headers["content-type"] && !headers["Content-Type"]) {
+    headers["content-type"] = "application/json";
+  }
+
+  // Through the egress proxy when this sandbox was given one: the header
+  // still says ${NAME}, and the worker fills it for this host. Without
+  // one, straight to the API with the value the env held — the CLI, tests,
+  // and an install with no proxy.
+  const res = await fetch(viaEgress(env[EGRESS_ENV], url.href), {
+    method: req.method,
+    headers,
+    body: req.body,
+    // The tool.md's `timeout:` is the only clock; none set, none applied.
+    ...(api.timeout ? { signal: AbortSignal.timeout(api.timeout * 1000) } : {}),
+  });
+  return { status: res.status, statusText: res.statusText, ok: res.ok, text: await res.text(), url, waited };
+}
+
+/** An answer as the model reads it: the status line, then the body, long
+ *  bodies kept where the agent can read them back (tool-output.ts). */
+function answerText(api: ApiSpec, label: string, answer: { status: number; statusText: string; text: string }, keepIn?: KeepIn): string {
+  const text = answer.text;
+  const body =
+    text.length > MAX_BODY_CHARS
+      ? `${text.slice(0, MAX_BODY_CHARS)}\n…[truncated ${text.length - MAX_BODY_CHARS} chars]`
+      : text;
+  return `HTTP ${answer.status} ${answer.statusText}\n\n${previewOrKeep(body, keepIn, `${api.name}-${label}`)}`;
+}
+
+const waitNoteOf = (waited: number) => (waited >= LOG_WAIT_MS ? ` [waited ${(waited / 1000).toFixed(1)}s for rate limit]` : "");
+
+/** The REST tools' call: one request, said as status + body. */
 async function performRequest(
   api: ApiSpec,
   env: Record<string, string>,
@@ -154,58 +242,13 @@ async function performRequest(
 ): Promise<ToolReply> {
   const started = Date.now();
   try {
-    const waited = bucket ? await bucket.take() : 0;
-    const waitNote = waited >= LOG_WAIT_MS ? ` [waited ${(waited / 1000).toFixed(1)}s for rate limit]` : "";
-    // Per call, not per build: an oauth2 secret's recipe becomes a
-    // live access token here, so a step that runs for an hour keeps
-    // getting fresh tokens (the exchange is cached until near expiry)
-    // — and a recipe can never end up inside a header. On a host, the
-    // vault's recipe as it is now, made live in the account's scope: a
-    // rotating refresh token the runner (or an earlier call) spent is never
-    // sent again (secrets.ts materializeCurrent).
-    const live = await materializeCurrent(env, scope);
-    const path = req.path.startsWith("/") ? req.path : `/${req.path}`;
-    const url = new URL(api.base + path);
-    // Base-URL confinement: a path can't escape the declared host.
-    if (!url.href.startsWith(api.base)) {
-      throw new Error(`path escapes the declared base URL (${api.base})`);
-    }
-    for (const [k, v] of Object.entries(api.query)) {
-      url.searchParams.set(k, substitute(v, live));
-    }
-    for (const [k, v] of Object.entries(req.query)) url.searchParams.set(k, v);
-
-    const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(api.headers)) headers[k] = substitute(v, live);
-    for (const [k, v] of Object.entries(req.headers)) headers[k] = v;
-    if (req.body && !headers["content-type"] && !headers["Content-Type"]) {
-      headers["content-type"] = "application/json";
-    }
-
-    // Through the egress proxy when this sandbox was given one: the header
-    // still says ${NAME}, and the worker fills it for this host. Without
-    // one, straight to the API with the value the env held — the CLI, tests,
-    // and an install with no proxy.
-    const res = await fetch(viaEgress(env[EGRESS_ENV], url.href), {
-      method: req.method,
-      headers,
-      body: req.body,
-      // The tool.md's `timeout:` is the only clock; none set, none applied.
-      ...(api.timeout ? { signal: AbortSignal.timeout(api.timeout * 1000) } : {}),
-    });
-    const text = await res.text();
-    const body =
-      text.length > MAX_BODY_CHARS
-        ? `${text.slice(0, MAX_BODY_CHARS)}\n…[truncated ${text.length - MAX_BODY_CHARS} chars]`
-        : text;
-    const truncated = previewOrKeep(body, keepIn, `${api.name}-${req.method.toLowerCase()}`);
-
+    const answer = await sendRequest(api, env, bucket, req, scope);
     log.push(
-      `${req.method} ${url.pathname}${url.search ? "?…" : ""} → ${res.status} (${Date.now() - started}ms)${waitNote}`,
+      `${req.method} ${answer.url.pathname}${answer.url.search ? "?…" : ""} → ${answer.status} (${Date.now() - started}ms)${waitNoteOf(answer.waited)}`,
     );
     return {
-      content: [{ type: "text" as const, text: `HTTP ${res.status} ${res.statusText}\n\n${truncated}` }],
-      isError: !res.ok,
+      content: [{ type: "text" as const, text: answerText(api, req.method.toLowerCase(), answer, keepIn) }],
+      isError: !answer.ok,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -335,6 +378,174 @@ function genericTool(api: ApiSpec, env: Record<string, string>, bucket: TokenBuc
   );
 }
 
+/** Zod for one GraphQL variable: the scalars typed, anything else (a list,
+ *  an input object, an enum, a custom scalar) as the JSON value it is. */
+function variableSchema(v: GraphqlVariable) {
+  const named = v.type.replace(/[!\s]/g, "");
+  const scalar =
+    named === "Int" ? z.number().int() : named === "Float" ? z.number() : named === "Boolean" ? z.boolean() : named === "String" || named === "ID" ? z.string() : null;
+  const base = (scalar ?? z.unknown()).describe(`GraphQL ${v.type}`);
+  return v.required ? base : base.optional();
+}
+
+/** How much of an operation's document its tool description carries. */
+const DOC_IN_DESCRIPTION = 1500;
+
+/**
+ * The tools of one `transport: graphql` tool (graphql-tools.ts):
+ *   - with `operations:`, one typed tool per named operation, its variables
+ *     as arguments — and nothing else, ever (fails closed);
+ *   - without, `<tool>_query` (a document of the agent's own; read-only
+ *     unless `mutations: true`) and `<tool>_schema` (introspection, as SDL).
+ * Every one is the same POST to the one endpoint, through sendRequest.
+ */
+function graphqlTools(
+  api: ApiSpec & { graphql: GraphqlSpec },
+  env: Record<string, string>,
+  bucket: TokenBucket | null,
+  log: string[],
+  keepIn?: KeepIn,
+  scope: VaultScope = null,
+): { tools: { def: SdkMcpToolDefinition<any>; name: string; method: string }[]; promptLines: string[] } { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const gql = api.graphql;
+  const memo: { noApq?: boolean } = {};
+  const auth = "Authentication is added automatically — never ask the user for credentials.";
+  const call = async (label: string, payload: { document: string; operationName?: string; variables?: Record<string, unknown> }): Promise<ToolReply> =>
+    (await exchange(label, payload)).reply;
+  const exchange = async (
+    label: string,
+    payload: { document: string; operationName?: string; variables?: Record<string, unknown> },
+  ): Promise<{ reply: ToolReply; body?: string }> => {
+    const started = Date.now();
+    let sends = 0;
+    let waited = 0;
+    try {
+      const answer = await graphqlExchange(async (body) => {
+        sends++;
+        const a = await sendRequest(api, env, bucket, { method: "POST", path: "", query: {}, headers: { ...GRAPHQL_HEADERS }, body }, scope);
+        waited += a.waited;
+        return a;
+      }, payload, gql.persisted, memo);
+      const failed = !answer.ok || failedAnswer(answer.text);
+      log.push(
+        `POST ${new URL(api.base).pathname} ${label} → ${answer.status}${failed ? " (errors)" : ""}${sends > 1 ? ` [${sends} sends]` : ""} (${Date.now() - started}ms)${waitNoteOf(waited)}`,
+      );
+      return { reply: { content: [{ type: "text" as const, text: answerText(api, label, answer, keepIn) }], isError: failed }, body: answer.text };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.push(`POST ${label} → error: ${message}`);
+      return { reply: { content: [{ type: "text" as const, text: `Request failed: ${message}` }], isError: true } };
+    }
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the SDK types its own list this way
+  const tools: { def: SdkMcpToolDefinition<any>; name: string; method: string }[] = [];
+  const ops = gql.operations ?? [];
+
+  if (gql.listed) {
+    for (const op of ops) {
+      const shape: Record<string, z.ZodTypeAny> = {};
+      for (const v of op.variables) shape[v.name] = variableSchema(v);
+      const doc = op.document.length > DOC_IN_DESCRIPTION ? `${op.document.slice(0, DOC_IN_DESCRIPTION)}\n…` : op.document;
+      const name = typedToolName(api.name, op.name);
+      const description =
+        `${op.description || `The ${op.name} ${op.kind}`} — a GraphQL ${op.kind} on the ${api.name} API. ${auth}` +
+        rateSentence(api) + `\n\nIt sends:\n${doc}`;
+      tools.push({
+        name,
+        // A query reads; a mutation the file listed writes (browser-pod.ts reads this).
+        method: op.kind === "query" ? "GET" : "POST",
+        def: tool(name, description, shape, async (args) => {
+          const variables: Record<string, unknown> = {};
+          for (const v of op.variables) {
+            const value = (args as Record<string, unknown>)[v.name];
+            if (value !== undefined) variables[v.name] = value;
+          }
+          return call(op.name, { document: op.document, operationName: op.name, variables });
+        }),
+      });
+    }
+    const listedNames = ops.slice(0, PROMPT_LIST_CAP).map((op) => `  - \`${typedToolName(api.name, op.name)}\` — ${op.description || `${op.kind} ${op.name}`}`);
+    const more = ops.length > PROMPT_LIST_CAP ? [`  - …and ${ops.length - PROMPT_LIST_CAP} more`] : [];
+    const promptLines = ops.length
+      ? [
+          `- **${api.name}** — ${api.description} GraphQL at \`${api.base}\`. ${ops.length} operation${ops.length === 1 ? "" : "s"}, ` +
+            `each its own tool; nothing else on this API is reachable. Credentials are injected for you.`,
+          ...listedNames,
+          ...more,
+          ...(api.guide ? [`  How to use it (from its tool.md):\n${api.guide}`] : []),
+        ]
+      : [
+          `- **${api.name}** — unavailable this run: its \`operations:\` list resolved no operations, ` +
+            `so no tool is exposed. Report it as blocked; do not reach this API another way.`,
+        ];
+    return { tools, promptLines };
+  }
+
+  const queryName = typedToolName(api.name, "query");
+  const schemaName = typedToolName(api.name, "schema");
+  const readOnly = !gql.mutations;
+  tools.push({
+    name: queryName,
+    method: readOnly ? "GET" : "POST",
+    def: tool(
+      queryName,
+      `Send a GraphQL document to the ${api.name} API. ${api.description} ` +
+        (readOnly ? "Read-only: a document holding a mutation is refused before it is sent. " : "Queries and mutations. ") +
+        `Read the schema with \`${schemaName}\` first if you do not know it. ${auth}` +
+        rateSentence(api) +
+        (api.guide ? `\n\nHow to use it (from its tool.md):\n${api.guide}` : ""),
+      {
+        query: z.string().describe("The GraphQL document"),
+        variables: z.record(z.string(), z.unknown()).optional().describe("Variables, by name"),
+        operationName: z.string().optional().describe("Which operation to run, when the document holds more than one"),
+      },
+      async (args) => {
+        const refused = checkQueryDocument(args.query, gql.mutations);
+        if (refused) {
+          log.push(`POST query → refused: ${refused}`);
+          return { content: [{ type: "text" as const, text: `Refused: ${refused}` }], isError: true };
+        }
+        return call("query", { document: args.query, operationName: args.operationName, variables: args.variables });
+      },
+    ),
+  });
+  // One introspection per step: the schema does not move under a step.
+  let introspected: string | null = null;
+  tools.push({
+    name: schemaName,
+    method: "GET",
+    def: tool(
+      schemaName,
+      `The ${api.name} GraphQL API's schema, read by introspection and given as SDL. ` +
+        `Name a \`type\` for that type alone; a large schema is kept in a file you can read in parts.`,
+      { type: z.string().optional().describe("One type's name, e.g. Repository") },
+      async (args) => {
+        if (introspected === null) {
+          const got = await exchange("schema", { document: introspectionQuery(), operationName: "IntrospectionQuery" });
+          if (got.reply.isError || got.body === undefined) return got.reply;
+          introspected = got.body;
+        }
+        const read = schemaText(introspected, args.type);
+        if (!read) {
+          introspected = null;
+          return { content: [{ type: "text" as const, text: "The answer was not an introspection result — the server may have introspection turned off." }], isError: true };
+        }
+        if ("error" in read) return { content: [{ type: "text" as const, text: read.error }], isError: true };
+        return { content: [{ type: "text" as const, text: previewOrKeep(read.sdl, keepIn, `${api.name}-schema`) }], isError: false };
+      },
+    ),
+  });
+  return {
+    tools,
+    promptLines: [
+      `- **${api.name}** — ${api.description} GraphQL at \`${api.base}\`: \`${queryName}\` sends a document` +
+        (readOnly ? " (queries only — the tool file does not allow mutations)" : " (queries and mutations)") +
+        `, \`${schemaName}\` reads the schema. Credentials are injected for you.` +
+        (api.rate ? ` Rate limit ${api.rate.count}/${Math.round(api.rate.count / api.rate.perSec)}s — over it, calls wait.` : ""),
+    ],
+  };
+}
+
 export function buildApiTools(
   tenant: string,
   apis: ApiSpec[],
@@ -400,6 +611,20 @@ export function buildApiTools(
         `- **${api.name}** — unavailable this run: its base \`${api.base}\` names a variable this ` +
           `install does not set (FOLDRUN_API_URL or FOLDRUN_PUBLIC_URL). Report it as blocked.`,
       );
+      continue;
+    }
+
+    // `transport: graphql`: one endpoint, its own tool shapes.
+    if (api.graphql) {
+      const built = graphqlTools(api as ApiSpec & { graphql: GraphqlSpec }, env, bucket, log, keepIn, scope);
+      for (const t of built.tools) {
+        tools.push(t.def);
+        const sdkName = `mcp__foldrun_apis__${t.name}`;
+        toolNames.push(sdkName);
+        owners[sdkName] = api.name;
+        methods[sdkName] = t.method;
+      }
+      promptLines.push(...built.promptLines);
       continue;
     }
 

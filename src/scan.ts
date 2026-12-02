@@ -37,6 +37,7 @@ import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
+import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 
 export type ScanLevel = "error" | "warn" | "info";
 export type ScanCategory = "secret" | "security" | "content" | "supply-chain" | "config";
@@ -318,6 +319,17 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "Each of the four blocks (governance, guardrail, observability, evaluation) holds its own fields. A setting written in " +
       "another block is not read — a guardrail under governance: guards nothing — so the file is refused until it is moved " +
       "to the block the message names, or to the top. A word foldrun does not read at all is only a note.",
+  },
+  {
+    id: "config/graphql-operations",
+    category: "config",
+    level: "warn",
+    title: "A GraphQL tool whose operations do not all become tools",
+    help:
+      "A `transport: graphql` tool turns each named query or mutation under `operations:` into a tool. A document that does not " +
+      "parse, a `.graphql` file that is not beside the tool file, an operation with no name, a subscription or a fragment from " +
+      "another document is left out — and a list that resolves nothing leaves the tool with no tools at all (it fails closed, " +
+      "it never falls back to the generic query tool). No `url:` gives it nowhere to send.",
   },
   {
     id: "config/invalid-frontmatter",
@@ -1374,6 +1386,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const name = typeof data.name === "string" ? data.name : f.path.replace(/^(?:library\/)?tools\//, "").replace(/(?:\/tool)?\.md$/, "");
       if (data.outward === true) outward.add(name);
       toolDefs.set(f.path, { data, lines });
+      // A GraphQL tool's operations, parsed as the runtime will (FOL-679),
+      // its .graphql files read from beside it in this same set of files.
+      if (isGraphqlTool(data)) {
+        const at = keyLine(lines, "operations") ?? keyLine(lines, "transport");
+        for (const p of graphqlToolProblems(data, graphqlListReader(files, f.path))) {
+          push("config/graphql-operations", f.path, /needs url:/.test(p) ? keyLine(lines, "transport") : at, `config/graphql-operations ${p}`, p);
+        }
+      }
     }
   }
   // project.md is the older name the runtime still reads (Codex review, FOL-58).

@@ -30,6 +30,11 @@ import { parseRuntime, prepareRuntime } from "./runtime.ts";
 import { hostSafeEnv } from "./host-env.ts";
 import { linkWorkspace, workspaceLinkEnv } from "./confine.ts";
 import { fetchUntrusted, ResponseTooLarge, MAX_BYTES } from "./untrusted-fetch.ts";
+import {
+  attachGraphql, coerceVariable, failedAnswer, firstError, graphqlExchange, GRAPHQL_HEADERS, introspectionQuery, schemaText,
+  type GraphqlOperation, type GraphqlSpec, type SentAnswer,
+} from "./graphql-tools.ts";
+import type { ApiSpec } from "./store.ts";
 
 export interface ToolTestResult {
   ok: boolean;
@@ -93,8 +98,13 @@ function matchesTemplate(op: OperationSpec, concrete: string): boolean {
 export interface ToolTestInput {
   /** http: the path to try, appended to `base:`. */
   path?: string;
-  /** script: values for the tool's declared `args:`. */
+  /** script: values for the tool's declared `args:`; graphql: the
+   *  operation's variables, each read as its declared type. */
   args?: Record<string, string>;
+  /** graphql: which named query to run (a mutation is never run here).
+   *  Without it, the first query whose required variables are given; a
+   *  tool with no `operations:` reads the schema instead. */
+  operation?: string;
 }
 
 /**
@@ -127,6 +137,10 @@ export async function testTool(
   const probePath = input.path ?? "";
   const started = Date.now();
   const done = (r: Omit<ToolTestResult, "ms">): ToolTestResult => ({ ...r, ms: Date.now() - started });
+
+  if (def.kind === "http" && def.spec.graphql) {
+    return done(await testGraphql(tenant, workspace, def.spec as ApiSpec & { graphql: GraphqlSpec }, input));
+  }
 
   if (def.kind === "http") {
     const api = def.spec;
@@ -585,4 +599,156 @@ function mcpHandshake(
       },
     });
   });
+}
+
+/** The one operation a GraphQL tool test sends, or why it cannot pick one. */
+function pickOperation(
+  ops: GraphqlOperation[],
+  input: ToolTestInput,
+): { op: GraphqlOperation; variables: Record<string, unknown> } | { summary: string; detail: string } {
+  const listed = ops.map((o) => `${o.kind} ${o.name}(${o.variables.map((v) => `$${v.name}: ${v.type}`).join(", ")})`).join("\n");
+  const given = input.args ?? {};
+  const fits = (o: GraphqlOperation) => o.variables.every((v) => !v.required || given[v.name] !== undefined);
+  let op: GraphqlOperation | undefined;
+  if (input.operation) {
+    op = ops.find((o) => o.name === input.operation);
+    if (!op) return { summary: `no operation "${input.operation}" in this tool`, detail: `operations:\n${listed}` };
+  } else {
+    op = ops.find((o) => o.kind === "query" && fits(o));
+    if (!op) {
+      const queries = ops.filter((o) => o.kind === "query");
+      return queries.length
+        ? { summary: `every query needs variables; name one and give them, like ${queries[0].name} ${queries[0].variables.filter((v) => v.required).map((v) => `${v.name}=…`).join(" ")}`, detail: `operations:\n${listed}` }
+        : { summary: "the tool lists no query, and a test never sends a mutation: it would change something", detail: `operations:\n${listed}` };
+    }
+  }
+  // A test is a read. A mutation the file lists runs in a step, never here.
+  if (op.kind === "mutation") {
+    return { summary: `${op.name} is a mutation, and a test never sends one: it would change something`, detail: `operations:\n${listed}` };
+  }
+  const unknown = Object.keys(given).filter((k) => !op.variables.some((v) => v.name === k));
+  if (unknown.length) {
+    return { summary: `${unknown.join(", ")} ${unknown.length === 1 ? "is not a variable" : "are not variables"} of ${op.name}`, detail: `operations:\n${listed}` };
+  }
+  const missing = op.variables.filter((v) => v.required && given[v.name] === undefined).map((v) => v.name);
+  if (missing.length) return { summary: `${op.name} needs ${missing.join(", ")}`, detail: `operations:\n${listed}` };
+  const variables: Record<string, unknown> = {};
+  for (const v of op.variables) if (given[v.name] !== undefined) variables[v.name] = coerceVariable(v.type, given[v.name]);
+  return { op, variables };
+}
+
+/**
+ * A GraphQL tool, exercised as a run would call it: the same endpoint,
+ * headers and persisted-query handshake, sent from here through the
+ * platform's guard. A named query when the tool lists operations (never a
+ * mutation), the schema by introspection when it does not.
+ */
+async function testGraphql(
+  tenant: string,
+  workspace: string,
+  api: ApiSpec & { graphql: GraphqlSpec },
+  input: ToolTestInput,
+): Promise<Omit<ToolTestResult, "ms">> {
+  const transport = "http" as const;
+  const needed = secretsUsedByApi(api);
+  const { env: stored, missing } = resolveSecrets(tenant, needed, workspace);
+  const fail = (summary: string, detail = ""): Omit<ToolTestResult, "ms"> => ({ ok: false, transport, missingSecrets: missing, summary, detail });
+  const live = await liveSecrets(stored, { tenant, workspace });
+  if ("error" in live) return fail("a secret could not be refreshed", live.error);
+  const env = live.env;
+
+  let url: URL;
+  try {
+    url = new URL(api.base);
+  } catch {
+    return fail(`url: ${api.base} is not a URL`);
+  }
+  // A bound secret goes only to its sites, here as in a run (see the http
+  // branch above for why the tester must ask).
+  const bound = secretSites(tenant, needed, workspace);
+  const offSite = Object.entries(bound).filter(([, sites]) => !sites.some((site) => siteCovers(site, url.hostname))).map(([n]) => n);
+  if (offSite.length) {
+    return fail(
+      `${offSite.join(", ")} ${offSite.length === 1 ? "is" : "are"} bound to other sites than ${url.hostname} — not sent`,
+      offSite.map((n) => `${n}: ${bound[n].join(", ")}`).join("\n"),
+    );
+  }
+
+  const { specs, warnings } = attachGraphql([api]);
+  const ops = specs[0].graphql.operations ?? [];
+  let call: { document: string; operationName?: string; variables?: Record<string, unknown> };
+  let label: string;
+  if (api.graphql.listed) {
+    if (!ops.length) return fail("its operations: list resolved no operations, so a run gets no tools from it", warnings.join("\n"));
+    const picked = pickOperation(ops, input);
+    if ("summary" in picked) return fail(picked.summary, picked.detail);
+    call = { document: picked.op.document, operationName: picked.op.name, variables: picked.variables };
+    label = `query ${picked.op.name}`;
+  } else {
+    if (input.operation) return fail("this tool lists no operations: its test reads the schema, as its schema tool does");
+    call = { document: introspectionQuery(), operationName: "IntrospectionQuery" };
+    label = "schema";
+  }
+
+  for (const [k, v] of Object.entries(api.query)) url.searchParams.set(k, substitute(v, env));
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(api.headers)) headers[k] = substitute(v, env);
+  Object.assign(headers, GRAPHQL_HEADERS);
+  let sends = 0;
+  const send = async (body: string): Promise<SentAnswer> => {
+    sends++;
+    const res = await fetchUntrusted(url.href, { method: "POST", headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) }, { sameOrigin: true });
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (err) {
+      if (!(err instanceof ResponseTooLarge)) throw err;
+      text = `(the answer was larger than ${MAX_BYTES / (1024 * 1024)} MiB — not shown)`;
+    }
+    return { status: res.status, statusText: res.statusText, ok: res.ok, text };
+  };
+
+  try {
+    const answer = await graphqlExchange(send, call, api.graphql.persisted);
+    const errored = !answer.ok || failedAnswer(answer.text);
+    const via = sends > 1 ? ` (${sends} sends: persisted query)` : "";
+    let summary = `${label} → ${answer.status} ${answer.statusText}${via}`;
+    let detail = answer.text;
+    if (!errored && label === "schema") {
+      const sdl = schemaText(answer.text);
+      if (sdl && "sdl" in sdl) {
+        const types = (sdl.sdl.match(/^(type|input|enum|interface|union|scalar) /gm) ?? []).length;
+        summary = `schema read → ${types} types${via}`;
+        detail = sdl.sdl;
+      }
+    }
+    if (errored) {
+      const first = firstError(answer.text);
+      if (first) summary += ` — ${first}`;
+    }
+    // A server that turned introspection off still answers queries: say
+    // that the endpoint and its credentials work, and that the schema tool
+    // will not (a GraphQL error answer, not a refused request).
+    if (errored && label === "schema" && answer.status < 500 && answer.status !== 401 && answer.status !== 403 && firstError(answer.text)) {
+      const probe = await send(JSON.stringify({ query: "query { __typename }" }));
+      if (probe.ok && !failedAnswer(probe.text)) {
+        return {
+          ok: missing.length === 0,
+          transport,
+          missingSecrets: missing,
+          summary: `query { __typename } → ${probe.status}, but introspection is refused (${firstError(answer.text)}) — the schema tool will not work; list operations: instead`,
+          detail: clip(answer.text),
+        };
+      }
+    }
+    return {
+      ok: !errored && missing.length === 0,
+      transport,
+      missingSecrets: missing,
+      summary: missing.length ? `${summary}, but sent without ${missing.join(", ")}` : summary,
+      detail: clip(detail),
+    };
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err), missing.length ? `unset secrets: ${missing.join(", ")}` : "");
+  }
 }
