@@ -3929,10 +3929,16 @@ export function stepTraffic(s: Pick<StepRecord, "traffic" | "actual">): { rxByte
  *  (`go`: its attempt id). A step from before 3 Dec 2026 that measured a
  *  go into `actual` starts from those bytes, so an upgrade mid-run loses
  *  none (Codex). */
-export function addStepTraffic(s: Pick<StepRecord, "traffic" | "actual">, res: { rxBytes?: number | null; txBytes?: number | null } | null | undefined, go?: string): void {
+export function addStepTraffic(s: Pick<StepRecord, "traffic" | "actual" | "carriedFrom">, res: { rxBytes?: number | null; txBytes?: number | null } | null | undefined, go?: string): void {
+  // The seed is taken before anything else, even for a go that read no
+  // counters: the runner overwrites actual with this go's next (Codex). A
+  // carried step's actual is the source run's, never seeded.
+  if (s.traffic === undefined && s.actual && !s.carriedFrom && (s.actual.rxBytes != null || s.actual.txBytes != null)) {
+    s.traffic = { rxBytes: s.actual.rxBytes ?? 0, txBytes: s.actual.txBytes ?? 0 };
+  }
   if (!res || (res.rxBytes == null && res.txBytes == null)) return;
   if (go && s.traffic?.goes?.includes(go)) return;
-  const t = s.traffic ?? (s.traffic === undefined && s.actual ? { rxBytes: s.actual.rxBytes ?? 0, txBytes: s.actual.txBytes ?? 0 } : { rxBytes: 0, txBytes: 0 });
+  const t = s.traffic ?? { rxBytes: 0, txBytes: 0 };
   s.traffic = {
     rxBytes: t.rxBytes + (res.rxBytes ?? 0),
     txBytes: t.txBytes + (res.txBytes ?? 0),

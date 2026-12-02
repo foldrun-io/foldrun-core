@@ -4468,16 +4468,17 @@ async function runStepBody(
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         try {
           out = await runIsolated(a);
-          // Its bytes, now: whatever this go leads to next (a retry in a
-          // fresh sandbox, a re-run on full, a throw in the clean-up), what
-          // it moved is counted once, here (Codex, 3 Dec 2026).
-          // Once per go: a go re-attached after a restart has the id its
-          // first driver counted it under (step.attemptId).
-          addStepTraffic(step, out.res, goId ?? step.attemptId ?? undefined);
-          save();
           // The check's word that the run must end, on the record before any
           // clean-up can fail or the worker can die (no go follows one).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
+          // Its bytes, now, in the same save as that verdict (Codex):
+          // whatever this go leads to next (a retry in a fresh sandbox, a
+          // re-run on full, a throw in the clean-up), what it moved is
+          // counted once, here (Codex, 3 Dec 2026). Once per go: a go
+          // re-attached after a restart has the id its first driver counted
+          // it under (step.attemptId).
+          addStepTraffic(step, out.res, goId ?? step.attemptId ?? undefined);
+          save();
           return out;
         } finally {
           // Saved now: the clean-up after an attempt (the log drain, the

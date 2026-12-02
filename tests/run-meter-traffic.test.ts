@@ -60,3 +60,13 @@ test("each go counted once; a pre-3-Dec step resumed mid-run keeps its measured 
   const m = runMeter(run as never);
   assert.deepEqual([m.netInBytes, m.netOutBytes], [18, 10]);
 });
+
+test("a pre-3-Dec step retried by a go that read no counters keeps its measured bytes; a carried one is never seeded", async () => {
+  const { addStepTraffic } = await import("../src/store.ts");
+  const legacy = { actual: { busyCpuSecs: 1, peakMemBytes: 1, rxBytes: 70, txBytes: 7 } } as Record<string, unknown> as Parameters<typeof addStepTraffic>[0];
+  addStepTraffic(legacy, { rxBytes: null, txBytes: null }, "go-1");
+  assert.deepEqual([legacy.traffic?.rxBytes, legacy.traffic?.txBytes], [70, 7], "seeded before actual is overwritten");
+  const carried = { carriedFrom: "r0", actual: { busyCpuSecs: 1, peakMemBytes: 1, rxBytes: 999, txBytes: 999 } } as Record<string, unknown> as Parameters<typeof addStepTraffic>[0];
+  addStepTraffic(carried, { rxBytes: 5, txBytes: 6 }, "go-2");
+  assert.deepEqual([carried.traffic?.rxBytes, carried.traffic?.txBytes], [5, 6], "the source run's bytes are not added");
+});
