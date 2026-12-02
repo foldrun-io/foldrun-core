@@ -101,6 +101,11 @@ export interface ExecOutcome {
 }
 
 export interface ExecOptions {
+  /** `run:` (FOL-667): run this shell command in place of the model. The step's sandbox, env, hooks, clocks,
+   *  output and verify apply as for a model step; no model process is started. */
+  command?: string;
+  /** What the command reads on stdin: the structured data a model step would be handed (verify's contract). */
+  commandStdin?: string;
   /** A person approved this step before it ran: its file tools may write
    *  the workspace's configuration and code (confine.ts, FOL-96). */
   configWrites?: boolean;
@@ -260,6 +265,11 @@ export type QueryFn = (args: { prompt: string; options: Record<string, unknown> 
 
 /** The pairing fields on a tool event — see RunEvent in store.ts. */
 export type EventExtra = {
+  /** run: (FOL-667) — the command was handed to the shell: it may have acted, so nothing re-runs it unasked. */
+  commandStarted?: boolean;
+  /** run: — how the command ended (exit code, or the signal that ended it). */
+  exitCode?: number | null;
+  exitSignal?: string;
   call?: string;
   ms?: number;
   err?: boolean;
@@ -549,6 +559,32 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const toolHooks = hooks.filter((h) => h.on === "tool.call");
   const resultHooks = hooks.filter((h) => h.on === "tool.result");
 
+  // run: (FOL-667) — the command in place of the model, through the gates the agent's own Bash goes through:
+  // its grant, the shell checks, and every tool.call hook (a rewrite is checked again before it runs).
+  let commandStdout: string | null = null;
+  if (opts.command !== undefined) {
+    const refuse = (why: string): ExecOutcome => {
+      emit("error", `run: ${why} — the command did not run`);
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    };
+    if (!opts.allowed.includes("Bash")) return refuse("this agent may not use Bash (its tools: or disallowedTools:), and a command step runs with the agent's own rights");
+    let command = opts.command;
+    const first = checkBashInput({ command });
+    if (!first.ok) return refuse(first.reason ?? "the shell check refused it");
+    if (toolHooks.length) {
+      const v = await runToolCallHooks(toolHooks, { tool: "Bash", input: { command }, base: hookBase }, callHook);
+      for (const r of v.records) record(r);
+      if (v.decision === "deny") return refuse(v.reason ?? "a tool.call hook refused it");
+      if (v.input) {
+        const again = checkBashInput(v.input as Record<string, unknown>);
+        if (!again.ok) return refuse(again.reason ?? "the shell check refused the rewrite");
+        command = String((v.input as Record<string, unknown>).command ?? "");
+        if (!command.trim()) return refuse("a tool.call hook rewrote it to nothing");
+      }
+    }
+    emit("info", `run: ${command}`, { commandStarted: true });
+    runQuery = commandQuery(command, { cwd: agentDir, env: opts.env as Record<string, string>, stdin: opts.commandStdin, emit, onStdout: (out) => (commandStdout = out) });
+  }
   const commandLimits = stepCommandLimits({ timeoutSec: opts.timeoutSec });
   const shape = sandboxShape();
   const q = runQuery({
@@ -1213,7 +1249,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // it is the failure the next step would otherwise inherit as garbage.
   let data: unknown = undefined;
   if (status === "completed" && opts.output === "json") {
-    const extracted = extractJson(result);
+    // A command's stdout is one JSON value, read whole (any value: false and 42 too), and a step.end hook's
+    // rewrite of the reply never changes it (FOL-667, Codex).
+    const extracted = opts.command !== undefined ? strictJson(commandStdout) : extractJson(result);
     if (extracted.ok) {
       data = extracted.value;
       emit("info", `output: json — ${describeJson(data)}`);
@@ -1669,4 +1707,93 @@ export function toolResultText(content: unknown): string {
     .filter((b): b is { type: "text"; text: string } => !!b && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string")
     .map((b) => b.text)
     .join(" ");
+}
+
+
+/** One whole JSON value, or why not: a command step's stdout under `output: json` (FOL-667). */
+export function strictJson(text: string | null): { ok: true; value: unknown } | { ok: false; reason: string } {
+  if (text === null || !text.trim()) return { ok: false, reason: "the command printed nothing on stdout" };
+  if (Buffer.byteLength(text) >= COMMAND_STDOUT_MAX) return { ok: false, reason: `stdout reached the ${COMMAND_STDOUT_MAX / 1024} KiB cap, so the JSON value is cut off` };
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch (err) {
+    return { ok: false, reason: `stdout is not one JSON value — ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** The most of a command's stdout kept as its result (bytes), and of its stderr kept in the error. */
+export const COMMAND_STDOUT_MAX = 64 * 1024;
+export const COMMAND_STDERR_TAIL = 4 * 1024;
+
+/**
+ * A `run:` step's command as the model loop's stand-in (FOL-667): it spawns `bash -lc` in the agent's directory
+ * with the step's env, in its own process group, and yields what the loop reads from a model — stdout as the
+ * reply's text, then a result that is success on exit 0. `interrupt` ends the whole group, so the step's
+ * timeout and a stop end the command as they end a model turn. No model, no usage, no cost.
+ */
+export function commandQuery(
+  command: string,
+  o: { cwd: string; env: Record<string, string>; stdin?: string; emit: ExecOptions["emit"]; onStdout?: (out: string) => void },
+): QueryFn {
+  return () => {
+    let child: ReturnType<typeof spawn> | null = null;
+    let killed: NodeJS.Signals | null = null;
+    const killGroup = (sig: NodeJS.Signals) => {
+      if (!child?.pid) return;
+      killed ??= sig;
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        child.kill(sig);
+      }
+    };
+    async function* run(): AsyncGenerator<unknown> {
+      child = spawn("bash", ["-lc", command], { cwd: o.cwd, env: o.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(o.stdin ?? "");
+      const out: Buffer[] = [];
+      let outBytes = 0;
+      let errTail = Buffer.alloc(0);
+      child.stdout!.on("data", (c: Buffer) => {
+        if (outBytes >= COMMAND_STDOUT_MAX) return;
+        const take = c.subarray(0, COMMAND_STDOUT_MAX - outBytes);
+        out.push(take);
+        outBytes += take.length;
+      });
+      child.stderr!.on("data", (c: Buffer) => {
+        errTail = Buffer.concat([errTail, c]);
+        if (errTail.length > COMMAND_STDERR_TAIL) errTail = errTail.subarray(errTail.length - COMMAND_STDERR_TAIL);
+      });
+      const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>((resolve) => {
+        child!.on("error", (e) => resolve({ code: null, signal: null, error: e.message }));
+        child!.on("close", (code, signal) => resolve({ code, signal }));
+      });
+      const stdout = Buffer.concat(out).toString("utf8");
+      o.onStdout?.(stdout);
+      if (outBytes >= COMMAND_STDOUT_MAX) o.emit("info", `run: stdout kept to its first ${COMMAND_STDOUT_MAX / 1024} KiB`);
+      if (stdout.trim()) yield { type: "assistant", message: { content: [{ type: "text", text: stdout }] } };
+      const ok = ended.code === 0 && !killed;
+      if (!ok) {
+        const why = ended.error
+          ? `could not start (${ended.error})`
+          : killed
+            ? `ended by ${killed}`
+            : ended.signal
+              ? `killed by ${ended.signal}`
+              : `exited ${ended.code}`;
+        const tail = errTail.toString("utf8").trim();
+        o.emit("error", `run: the command ${why}${tail ? ` — ${tail.slice(-COMMAND_STDERR_TAIL)}` : ""}`, { exitCode: ended.code, exitSignal: ended.signal ?? killed ?? undefined });
+      } else if (errTail.length) {
+        o.emit("info", `run: stderr — ${errTail.toString("utf8").trim().slice(-COMMAND_STDERR_TAIL)}`);
+      }
+      yield { type: "result", subtype: ok ? "success" : "error_command", total_cost_usd: 0, num_turns: 0 };
+    }
+    const it = run();
+    return Object.assign(it, {
+      interrupt: async () => {
+        killGroup("SIGTERM");
+        setTimeout(() => killGroup("SIGKILL"), 2000).unref();
+      },
+    });
+  };
 }

@@ -1,0 +1,94 @@
+// FOL-667: executeStep with `command` — the command in place of the model.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { executeStep, strictJson, COMMAND_STDOUT_MAX, type QueryFn } from "../src/step-exec.ts";
+
+function dirs() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cmdstep-"));
+  const agentDir = path.join(root, "agents", "builder");
+  fs.mkdirSync(agentDir, { recursive: true });
+  return { root, agentDir };
+}
+
+/** A model that must never be asked: a command step starts no model process. */
+const noModel: QueryFn = () => {
+  throw new Error("the model was called");
+};
+
+async function run(command: string, extra: Record<string, unknown> = {}) {
+  const { root, agentDir } = dirs();
+  const lines: { type: string; text: string; extra?: Record<string, unknown> }[] = [];
+  const out = await executeStep(
+    {
+      agentDir, workspaceRoot: root, libraryRoot: root, prompt: "p", model: "m", systemPrompt: "s",
+      allowed: ["Bash"], mcpNames: [], mcpServers: {}, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      emit: (type: string, text: string, e?: Record<string, unknown>) => lines.push({ type, text, extra: e }),
+      command,
+      ...extra,
+    } as Parameters<typeof executeStep>[0],
+    noModel,
+  );
+  return { out, lines, agentDir };
+}
+
+test("exit 0 completes with stdout as the result, at no cost and no tokens", async () => {
+  const { out, lines } = await run("echo built; echo 'warn: slow' >&2");
+  assert.equal(out.status, "completed");
+  assert.equal(out.result, "built");
+  assert.equal(out.costUsd, 0);
+  assert.equal(out.usage, null);
+  assert.ok(lines.some((l) => l.text === "run: echo built; echo 'warn: slow' >&2" && l.extra?.commandStarted === true));
+  assert.ok(lines.some((l) => l.text.includes("stderr — warn: slow")));
+});
+
+test("a non-zero exit fails with its code and the end of stderr", async () => {
+  const { out, lines } = await run("echo partial; echo 'boom' >&2; exit 3");
+  assert.equal(out.status, "failed");
+  const err = lines.find((l) => l.type === "error" && l.text.startsWith("run: the command exited 3"));
+  assert.ok(err, JSON.stringify(lines));
+  assert.match(err!.text, /boom/);
+  assert.equal(err!.extra?.exitCode, 3);
+});
+
+test("the command runs in the agent's directory and reads the data on stdin", async () => {
+  const { out, agentDir } = await run("pwd; cat", { commandStdin: '{"n":1}' });
+  assert.equal(out.status, "completed");
+  assert.equal(out.result, `${fs.realpathSync(agentDir)}\n{"n":1}`);
+});
+
+test("timeout: ends the command's whole process group", async () => {
+  const t0 = Date.now();
+  const { out } = await run("sleep 30 & sleep 30; wait", { timeoutSec: 1 });
+  assert.equal(out.status, "failed");
+  assert.ok(Date.now() - t0 < 15_000, "ended well before the sleeps");
+});
+
+test("an agent without Bash may not run a command step", async () => {
+  const { out, lines } = await run("echo hi", { allowed: ["Read"] });
+  assert.equal(out.status, "failed");
+  assert.ok(lines.some((l) => l.type === "error" && /may not use Bash/.test(l.text)));
+  assert.ok(!lines.some((l) => l.extra?.commandStarted), "nothing started");
+});
+
+test("output: json reads the whole stdout as one value, any value", async () => {
+  assert.deepEqual(strictJson("false\n"), { ok: true, value: false });
+  assert.deepEqual(strictJson("42"), { ok: true, value: 42 });
+  assert.equal(strictJson("here: {\"a\":1}").ok, false, "prose around a value is not one JSON value");
+  assert.equal(strictJson("").ok, false);
+  assert.equal(strictJson("x".repeat(COMMAND_STDOUT_MAX)).ok, false, "a capped stdout is cut-off JSON");
+  const { out } = await run(`printf '[1,2,3]'`, { output: "json" });
+  assert.equal(out.status, "completed");
+  assert.deepEqual(out.data, [1, 2, 3]);
+  const bad = await run(`echo 'Result: {"a":1}'`, { output: "json" });
+  assert.equal(bad.out.status, "failed");
+});
+
+test("verify: still checks a command step's work", async () => {
+  const pass = await run("echo ok > outputs/x.txt", { verify: "test -s outputs/x.txt" });
+  assert.equal(pass.out.status, "completed");
+  const fail = await run("true", { verify: "test -s outputs/missing.txt" });
+  assert.equal(fail.out.status, "failed");
+});
