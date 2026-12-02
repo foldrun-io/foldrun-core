@@ -5426,7 +5426,13 @@ export function newRunId(): string {
   return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function createFlowRun(
+/**
+ * The record createFlowRun writes, built and not written (FOL-690): for a caller
+ * that writes it itself, in one transaction with the rest of its start (the
+ * platform's shared-agent turn). Nothing else of createFlowRun's is done: no
+ * write, no outputs/ cleared.
+ */
+export function buildFlowRun(
   tenant: string,
   workspace: string,
   steps: FlowStep[],
@@ -5546,6 +5552,50 @@ export function createFlowRun(
   if (customer) run.customer = customer;
   if (payer) run.payer = payer;
   if (sessionMessages?.length && run.context) run.sessionMessages = sessionMessages;
+  return run;
+}
+
+export function createFlowRun(
+  tenant: string,
+  workspace: string,
+  steps: FlowStep[],
+  flowName: string,
+  status: "queued" | "running",
+  tags: string[] = [],
+  startedBy: string | null = null,
+  opts: { test?: boolean } = {},
+  /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
+   *  own trailing argument, so the signature only widened. */
+  a2a?: { task: string; key: string },
+  /** A snapshot run's folder (Part B3): the id POST …/snapshots answered.
+   *  Its own trailing argument, as a2a is, so the signature only widened. */
+  snapshot?: string,
+  /** FOL-162: the conversation this run is a turn of, and what it was
+   *  asked — written with the record, before any worker can see it. The
+   *  run's first step (the one its task reaches) reads the earlier turns. */
+  conversation?: { context: RunContext; input?: RunInput },
+  /** FOL-163: the files the run is handed, already held for it (storage.ts
+   *  holdRunInputs). The run's first step — the one its task reaches — is
+   *  given them at agents/<name>/inputs/. */
+  inputs?: RunInputFile[],
+  /** FOL-168: which of the partner's own users the run is for. */
+  customer?: string,
+  /** Session messages this turn includes (19 Nov 2026), on the record from
+   *  its first write so no later write can race a stop. Only with a
+   *  conversation. */
+  sessionMessages?: SessionMessage[],
+  /** The run's id, when the caller chose it first (newRunId) — so what it
+   *  binds to the run (session messages) is bound before the record exists. */
+  id?: string,
+  /** FOL-482: the id the caller gave this start before sending it, so a
+   *  start whose answer was lost finds this run instead of making another.
+   *  Its own trailing argument, so the signature only widened. */
+  request?: string,
+  /** FOL-595: the member who pays for it (a user id; RunRecord.payer).
+   *  Its own trailing argument, so the signature only widened. */
+  payer?: string,
+): RunRecord {
+  const run = buildFlowRun(tenant, workspace, steps, flowName, status, tags, startedBy, opts, a2a, snapshot, conversation, inputs, customer, sessionMessages, id, request, payer);
   writeRun(tenant, workspace, run);
 
   // Start every run from an empty outputs/ for each agent it will touch.
