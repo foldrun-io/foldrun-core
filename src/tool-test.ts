@@ -150,7 +150,8 @@ export async function testTool(
     const { env: stored, missing } = resolveSecrets(tenant, needed, workspace);
     const live = await liveSecrets(stored, { tenant, workspace });
     if ("error" in live) {
-      return done({ ok: false, transport: "http", missingSecrets: missing, summary: "a secret could not be refreshed", detail: live.error });
+      // A provider's refresh error may echo what it was sent: masked.
+      return done({ ok: false, transport: "http", missingSecrets: missing, summary: "a secret could not be refreshed", detail: scrubber(stored, needed)(live.error) });
     }
     const env = live.env;
     // Everything the endpoint controls (body, status text, a redirect's URL
@@ -651,6 +652,17 @@ function pickOperation(
   return { op, variables };
 }
 
+/** `data.__typename` of a `{ __typename }` answer: the proof the endpoint
+ *  answered GraphQL, not a page or an empty object. */
+function typenameOf(text: string): string | null {
+  try {
+    const t = (JSON.parse(text) as { data?: { __typename?: unknown } }).data?.__typename;
+    return typeof t === "string" && t ? t : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Secrets bound to sites, sent from the tester over plain http: a run's egress
  * proxy fills a bound secret only over https (egress.ts addGrant), so the
@@ -684,7 +696,7 @@ async function testGraphql(
   const { env: stored, missing } = resolveSecrets(tenant, needed, workspace);
   const fail = (summary: string, detail = ""): Omit<ToolTestResult, "ms"> => ({ ok: false, transport, missingSecrets: missing, summary, detail });
   const live = await liveSecrets(stored, { tenant, workspace });
-  if ("error" in live) return fail("a secret could not be refreshed", live.error);
+  if ("error" in live) return fail("a secret could not be refreshed", scrubber(stored, needed)(live.error));
   const env = live.env;
 
   let url: URL;
@@ -772,7 +784,7 @@ async function testGraphql(
     // will not (a GraphQL error answer, not a refused request).
     if (errored && label === "schema" && answer.status < 500 && answer.status !== 401 && answer.status !== 403 && firstError(answer.text)) {
       const probe = await send(JSON.stringify({ query: "query { __typename }" }));
-      if (probe.ok && !notGraphqlAnswer(probe.text) && !failedAnswer(probe.text)) {
+      if (probe.ok && typenameOf(probe.text) !== null) {
         return {
           ok: missing.length === 0,
           transport,

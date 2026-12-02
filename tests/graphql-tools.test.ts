@@ -679,3 +679,33 @@ test("library: a flat GraphQL tool's .graphql document beside it is a library fi
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("library: a flat GraphQL tool naming .graphql files is not moved alone", async () => {
+  await withWorkspace({ "tools/gh.md": toolFile("https://x.test/graphql", "operations: [issues.graphql]\n"), "tools/issues.graphql": "query a { a }", "tools/inline.md": toolFile("https://x.test/graphql", "operations:\n  - |\n    query b { b }\n").replace("name: gh", "name: inline") }, async () => {
+    const { moveToLibrary } = await import("../src/library.ts");
+    assert.throws(() => moveToLibrary("acme", "desk", "tools/gh.md", { dryRun: true }), /names \.graphql files beside it — make it a folder tool/);
+    // Inline documents travel inside the file: that one moves.
+    assert.equal(moveToLibrary("acme", "desk", "tools/inline.md", { dryRun: true }).kind, "tools");
+  });
+});
+
+test("tool test: with introspection off, an empty data object is no proof the endpoint answers", async () => {
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      res.writeHead(raw.includes("__schema") ? 400 : 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(raw.includes("__schema") ? { errors: [{ message: "introspection is disabled" }] } : { data: {} }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/graphql`;
+    await withWorkspace({ "tools/gh.md": toolFile(url) }, async () => {
+      const r = await testTool("acme", "desk", workspaceTools("acme", "desk").gh!);
+      assert.equal(r.ok, false, r.summary);
+    });
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

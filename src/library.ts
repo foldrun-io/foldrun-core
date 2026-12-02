@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataRoot, singleWorkspace, singleAccountRoot, MAX_EDITABLE_FILE } from "./paths.ts";
 import matter from "./matter.ts";
+import { isGraphqlFileRef, isGraphqlTool } from "./graphql-tools.ts";
 import { KINDS } from "./kinds.ts";
 import { recordRevision, registerTreeReader } from "./history.ts";
 import {
@@ -528,6 +529,20 @@ export function moveToLibrary(
         .sort()
     : [unit];
   if (!members.length) throw refusal(`${unit} is empty — nothing to move`, 400);
+  // A flat GraphQL tool that names .graphql files beside it would arrive in
+  // the library without them (FOL-679, Codex r3): moved alone, its operations
+  // would resolve against whatever the library's tools/ holds.
+  if (kind === "tools" && !stat.isDirectory() && unit.endsWith(".md")) {
+    let data: Record<string, unknown> = {};
+    try {
+      data = matter(fs.readFileSync(full, "utf8")).data as Record<string, unknown>;
+    } catch {
+      /* the frontmatter check below says so */
+    }
+    const ops = data.operations;
+    const refs = isGraphqlTool(data) && (Array.isArray(ops) ? ops : ops && typeof ops === "object" ? Object.values(ops) : [ops]).some((o) => typeof o === "string" && isGraphqlFileRef(o));
+    if (refs) throw refusal(`${unit} names .graphql files beside it — make it a folder tool (tools/<name>/tool.md with its documents) and move the folder; nothing was moved`, 409);
+  }
 
   const files: { from: string; to: string; replaces: boolean; content: string }[] = [];
   const cannot: string[] = [];
