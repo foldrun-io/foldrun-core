@@ -460,3 +460,27 @@ test("B6: an agent that consults a colleague is not reused at run time", async (
     assert.match(run!.steps[0]!.reuseSpoiled ?? "", /consults|reach past/);
   });
 });
+
+test("r2: a pinned sandbox that changed a link, a file copy-back skips, or bytes is seen as changed; an empty folder is not", async () => {
+  const { pinnedTreeChanged } = await import("../src/run-container.ts");
+  const mk = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "pin-"));
+    fs.mkdirSync(path.join(d, "knowledge"), { recursive: true });
+    fs.writeFileSync(path.join(d, "knowledge/plan.md"), "a");
+    return d;
+  };
+  const a = mk();
+  const same = mk();
+  fs.mkdirSync(path.join(same, "agents/c/outputs"), { recursive: true });
+  assert.equal(pinnedTreeChanged(a, same), false);
+  const bytes = mk();
+  fs.writeFileSync(path.join(bytes, "knowledge/plan.md"), "b");
+  assert.equal(pinnedTreeChanged(a, bytes), true);
+  const link = mk();
+  fs.symlinkSync("/etc/hosts", path.join(link, "x"));
+  assert.equal(pinnedTreeChanged(a, link), true);
+  const nm = mk();
+  fs.mkdirSync(path.join(nm, "node_modules"));
+  fs.writeFileSync(path.join(nm, "node_modules/p.js"), "1");
+  assert.equal(pinnedTreeChanged(a, nm), true);
+});

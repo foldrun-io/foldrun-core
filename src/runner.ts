@@ -3805,11 +3805,7 @@ async function runStepBody(
       if (!step.reuse || commandStep) return null;
       // Re-attaching to a sandbox a previous driver started: it works on the files it was given then, which this
       // lookup can no longer see. Neither looked up nor kept (Codex FOL-668 r1, B2).
-      if (step.sandbox) {
-        step.reuseSpoiled = "it re-attached to a sandbox started before a restart";
-        push("info", `reuse: not used — ${step.reuseSpoiled}; its answer is not kept`);
-        return null;
-      }
+      const reattached = Boolean(step.sandbox);
       const ws = path.basename(workspaceRoot);
       const written = reuseStepProblems(step as unknown as FlowStep)[0]?.replace(/^reuse: — /, "");
       const special =
@@ -3843,7 +3839,7 @@ async function runStepBody(
         ],
         specialRun: special,
       });
-      if (why) {
+      if (why && !(reattached && step.pinnedRun)) {
         step.reuseSpoiled = why;
         push("info", `reuse: not used — ${why}; the step runs fresh and its answer is not kept`);
         return null;
@@ -3852,7 +3848,7 @@ async function runStepBody(
       const manifest = resolveManifest(workspaceRoot, (step.inputs ?? []).filter((g) => !isPlatformPath(g)), stepSourceGlobs(step.agent), ["AGENTS.md"], fsManifestIo(globMatcher), (rel) => !isPlatformPath(rel) && keep(rel));
       const inputsRefused = manifest.entries.filter((e) => isPlatformPath(e.path));
       if (inputsRefused.length) manifest.problem = `inputs: names the platform's own files (${inputsRefused[0]!.path})`;
-      if (manifest.problem) {
+      if (manifest.problem && !(reattached && step.pinnedRun)) {
         step.reuseSpoiled = manifest.problem;
         push("info", `reuse: not used — ${manifest.problem}; the step runs fresh and its answer is not kept`);
         return null;
@@ -3875,10 +3871,19 @@ async function runStepBody(
           budgetUsd: stepBudgetUsd,
         },
         manifest: manifest.entries,
-        runtime: { ...reuseImages(), size: String(size) },
+        runtime: { ...reuseImages(), size: String(size), executor: isolation ?? "process", resources: { cpus: limits.cpus ?? null, memory: limits.memory ?? null, disk: limits.disk ?? null } },
         checks: { verify: step.verify ?? null, output: step.output ?? null, schema: resolvedSchema },
       });
       const pin = { key, files: manifest.entries.map((e) => ({ path: e.path, bytes: manifest.contents.get(e.path)!, mtimeMs: e.mtimeMs })) };
+      // Re-attaching to a pinned sandbox a previous driver started: it stays pinned (nothing applied back, a retry is
+      // staged from the pin), but it works on files this lookup did not see then, so it is neither looked up nor
+      // kept (Codex FOL-668 r2).
+      if (reattached) {
+        step.reuseSpoiled = "it re-attached to a sandbox started before a restart";
+        push("info", `reuse: not used — ${step.reuseSpoiled}; its answer is not kept`);
+        return step.pinnedRun && !manifest.problem ? pin : null;
+      }
+      step.pinnedRun = true;
       push("info", `reuse: ${manifest.entries.length} file${manifest.entries.length === 1 ? "" : "s"} pinned, key ${key.slice(0, 12)}`);
       if (runRecord?.fresh) {
         push("info", "reuse: a fresh run was asked for — not looked up; this answer is kept");
@@ -3935,6 +3940,7 @@ async function runStepBody(
       step.result = entry.result;
       step.conclusion = entry.conclusion ?? null;
       if (entry.hasData ?? entry.data !== undefined) step.data = entry.data ?? null;
+      else delete step.data;
       step.finishedAt = new Date().toISOString();
       // A hit is no attempt: no row, nothing summed or metered (B3).
       step.tries = [];
@@ -4932,6 +4938,8 @@ async function runStepBody(
         const previousSide = outcome.sideCostUsd;
         const base = isolatedArgs(platformModelEnv());
         const again = { ...base, input: { ...base.input, prompt: `${base.input.prompt}\n\n${TEXT_CALL_NOTE}` } };
+        // The prompt the key was made from is not the one this attempt ran on (Codex FOL-668 r2).
+        if (reusePin) step.reuseSpoiled = "it was run again with a note added to its prompt";
         await lease?.commit();
         outcome = withEarlierTiming(await runTracked(again), previous, previousSide);
       }
@@ -8072,6 +8080,7 @@ function driveRunInner(
               // FOL-668: a chooser held to its inputs hands its picks no more than it saw (Codex r1, A3).
               ...(chooser.context ? { context: chooser.context } : {}),
               ...(chooser.inputs ? { inputs: chooser.inputs } : {}),
+              pickOf: chooser.agent,
               attempts: 0,
               status: "pending",
               events: [],

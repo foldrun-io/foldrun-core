@@ -228,7 +228,9 @@ export interface ReuseKeyParts {
   route: { provider: string | null; model: string; translator: string | null; effort: string | null; maxOutputTokens: number | null; maxTurns: number | null; limits: Record<string, number>; timeoutSec: number | null; budgetUsd: number | null };
   manifest: ManifestEntry[];
   /** Every image the step could run on, and the code that drives it (core's version). */
-  runtime: { image: string; slimImage: string; core: string; size: string };
+  /** The images, the runner code, the size class, which executor runs it and the resources it is given: a step that
+   *  passed on one may run out of memory on another (Codex FOL-668 r2). */
+  runtime: { image: string; slimImage: string; core: string; size: string; executor?: string; resources?: { cpus: unknown; memory: unknown; disk: unknown } };
   checks: { verify: string | null; output: string | null; schema: unknown };
 }
 

@@ -217,8 +217,24 @@ export interface StepActuals {
 
 /** FOL-668: did a pinned step leave the workspace other than it was handed? Nothing of it is applied either way. */
 export function pinnedTreeChanged(wsIn: string, wsOut: string): boolean {
-  const a = hashTree(wsIn);
-  const b = hashTree(wsOut);
+  // Every entry, not only what copy-back would take: a link, a folder copy-back skips, a file's bytes (Codex r2).
+  const all = (dir: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const abs = path.join(d, e.name);
+        const rel = path.relative(dir, abs).replaceAll("\\", "/");
+        if (e.isSymbolicLink()) out[rel] = "link:" + fs.readlinkSync(abs);
+        else if (e.isDirectory()) walk(abs); // an empty folder the driver made is no change to the answer
+        else if (e.isFile()) out[rel] = crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
+        else out[rel] = "other";
+      }
+    };
+    if (fs.existsSync(dir)) walk(dir);
+    return out;
+  };
+  const a = all(wsIn);
+  const b = all(wsOut);
   const ka = Object.keys(a);
   return ka.length !== Object.keys(b).length || ka.some((k) => a[k] !== b[k]);
 }

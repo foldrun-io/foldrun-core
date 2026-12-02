@@ -3852,6 +3852,10 @@ export interface StepRecord {
   /** Set once a delegate step's picks have been expanded — the guard that
    *  a loop rewind cannot fan the same choice out twice. */
   delegated?: boolean;
+  /** A delegate pick: the runner added it for this chooser (an agent name); not a step of the flow file. */
+  pickOf?: string;
+  /** FOL-668: this step was launched pinned (reuse:); a driver that re-attaches keeps it pinned. */
+  pinnedRun?: boolean;
   /**
    * When a person approved this step. Set by the approval API and never
    * cleared, because approval is a fact about the past.
