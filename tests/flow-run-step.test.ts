@@ -73,3 +73,12 @@ test("a step without run: is untouched by the run: rules", () => {
   assert.equal(s.run, undefined);
   assert.equal(s.problems, undefined);
 });
+
+test("the command pattern writes run: on the step, and refuses it beside a model option", async () => {
+  const { applyPatternEdit } = await import("../src/flow-patterns.ts");
+  const raw = "---\ntrigger: manual\n---\n\n1. [[builder]] — Build.\n2. [[writer]] — Write.\n   model: max\n";
+  const out = applyPatternEdit(raw, { op: "options", step: 0, set: { run: "npm ci && npm test" } });
+  assert.match(out, /1\. \[\[builder\]\] — Build\.\n   run: npm ci && npm test\n2\./);
+  assert.equal(applyPatternEdit(out, { op: "options", step: 0, set: { run: null } }), raw);
+  assert.throws(() => applyPatternEdit(raw, { op: "options", step: 1, set: { run: "npm test" } }), /model: cannot go with run:/);
+});

@@ -484,6 +484,7 @@ Indented under a step, any of:
 | \`ask: <question>\` | ask a human, use the answer |
 | \`preview: draft/*.mdx\` | what the approval box shows — paths under \`storage/\`, globs allowed |
 | \`delegate: [[a]], [[b]]\` | hand the step to whichever fits, up to 5 |
+| \`run: npm test\` | run this command in the agent's sandbox instead of the model; exit 0 passes (inputs as files: \`$FOLDRUN_PREVIOUS_FILE\`, \`$FOLDRUN_ITEM_FILE\`) |
 | \`output: json\` | the reply ends with one JSON value; the next step gets it as data, \`each: items\` fans out over it |
 | \`schema: {...}\` | with \`output: json\` — the JSON Schema the value must satisfy; inline, a YAML block under the key, or a file path |
 | \`each: items\` | run once per element of the previous step's JSON array |

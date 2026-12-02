@@ -41,6 +41,8 @@ export function flowGroups(steps: FlowStep[]): Groups {
  *  author's (and updateFlowStep's) business. */
 export const PATTERN_OPTION_KEYS = [
   "ask", "wait", "on-fail", "each", "max", "loop", "until", "verify", "case", "else", "when", "retry", "approve",
+  // run: (FOL-667) — the command pattern: the step runs this command in its agent's sandbox, no model.
+  "run",
 ] as const;
 export type PatternOptionKey = (typeof PATTERN_OPTION_KEYS)[number];
 export type PatternOptions = Partial<Record<PatternOptionKey, string | null>>;
@@ -121,6 +123,10 @@ function checkOption(key: PatternOptionKey, value: string) {
       break;
     case "on-fail":
       assertSafeName(value.replace(/^\[\[|\]\]$/g, ""), "on-fail agent");
+      break;
+    case "run":
+      // One line, as written: the shell reads it; nothing here unquotes or rewrites it.
+      if (!value.trim()) throw new Error("run: is the command to run, on one line");
       break;
   }
 }

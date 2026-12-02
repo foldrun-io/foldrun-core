@@ -1771,25 +1771,26 @@ export function commandQuery(
       }
     };
     async function* run(): AsyncGenerator<unknown> {
-      child = spawn("bash", ["-lc", command], { cwd: o.cwd, env: o.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
-      child.stdin!.on("error", () => {});
-      child.stdin!.end(o.stdin ?? "");
+      const c = spawn("bash", ["-lc", command], { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      child = c;
+      c.stdin!.on("error", () => {});
+      c.stdin!.end(o.stdin ?? "");
       const out: Buffer[] = [];
       let outBytes = 0;
       let errTail = Buffer.alloc(0);
-      child.stdout!.on("data", (c: Buffer) => {
+      c.stdout!.on("data", (c: Buffer) => {
         if (outBytes >= COMMAND_STDOUT_MAX) return;
         const take = c.subarray(0, COMMAND_STDOUT_MAX - outBytes);
         out.push(take);
         outBytes += take.length;
       });
-      child.stderr!.on("data", (c: Buffer) => {
+      c.stderr!.on("data", (c: Buffer) => {
         errTail = Buffer.concat([errTail, c]);
         if (errTail.length > COMMAND_STDERR_TAIL) errTail = errTail.subarray(errTail.length - COMMAND_STDERR_TAIL);
       });
       const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>((resolve) => {
-        child!.on("error", (e) => resolve({ code: null, signal: null, error: e.message }));
-        child!.on("close", (code, signal) => resolve({ code, signal }));
+        c.on("error", (e) => resolve({ code: null, signal: null, error: e.message }));
+        c.on("close", (code, signal) => resolve({ code, signal }));
       });
       const stdout = Buffer.concat(out).toString("utf8");
       o.onStdout?.(stdout);
