@@ -120,6 +120,7 @@ import { buildApiTools, secretsUsedByApi } from "./api-tools.ts";
 import { buildA2ATools } from "./a2a-tools.ts";
 import { parseRemotes, remoteSecretNames, remoteGrantHost, remoteNetworkHosts, remotesPromptLines, A2A_TOOLS, type RemoteSpec } from "./a2a-remotes.ts";
 import { attachOperations, prefetchOpenApi } from "./openapi.ts";
+import { attachGraphql } from "./graphql-tools.ts";
 import { buildSearchTools, buildHistoryTools, buildDeskTools, digestRuns, type SearchRoot, type RunDigest } from "./context-tools.ts";
 import { startTranslator, translatorSpecFor, type TranslatorSpec } from "./translator.ts";
 import { providerPreset } from "./providers.ts";
@@ -1601,8 +1602,10 @@ export function agentContext(
   // per operation. Resolved here, host-side, so the operations cross into a
   // container as values like the rest of the spec.
   const attached = attachOperations(apis, tenant, path.resolve(agentDir, "..", ".."));
-  const apiWarnings = attached.warnings;
-  apis.splice(0, apis.length, ...attached.specs);
+  // A GraphQL tool's documents → its named operations, host-side too (FOL-679).
+  const attachedGraphql = attachGraphql(attached.specs);
+  const apiWarnings = [...attached.warnings, ...attachedGraphql.warnings];
+  apis.splice(0, apis.length, ...attachedGraphql.specs);
   // A long tool result is kept in a file only for an agent that can read it
   // back (tool-output.ts). The grants are settled further down, after the
   // tools are built, so the tools ask when they are called.
@@ -3301,7 +3304,8 @@ async function runStepBody(
     // A level that wrote a language nobody can read was skipped, not obeyed.
     for (const l of language.lines) push("info", l);
     for (const l of region.lines) push("info", l);
-    for (const w of apiWarnings) push("error", `openapi: ${w}`);
+    // A GraphQL tool's warnings say "graphql <tool>:" themselves.
+    for (const w of apiWarnings) push("error", w.startsWith("graphql ") ? w : `openapi: ${w}`);
     if (formatWarning) push("error", formatWarning);
     if (legacyUse.length) push("error", legacyUseError(legacyUse));
     for (const t of retiredTools) push("error", retiredToolError(t));

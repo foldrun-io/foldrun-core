@@ -28,7 +28,7 @@
 // So the asymmetry is not an oversight. Ours was redundant; OKF's carries
 // information nothing else has.
 //
-// Tools declare `transport:` (http | script | mcp) — how the tool reaches the
+// Tools declare `transport:` (http | script | mcp | graphql) — how the tool reaches the
 // thing it calls, which is a different question from what the file is. A
 // legacy `type: http` is still read as a transport; see readTransport below.
 //
@@ -530,6 +530,40 @@ tools: [${name}]
   }
 
   return [{ file: KINDS.tools.file(name), content: KINDS.tools.template(name) }];
+}
+
+/**
+ * A new GraphQL tool (`transport: graphql`, FOL-679), one flat file like an
+ * API's. Its own function beside toolStarter, whose transport list is public
+ * and stays as it is: GraphQL is an HTTP tool to every reader of the
+ * definition (store.ts parseToolDef), so the type that names transports did
+ * not need to grow.
+ */
+export function graphqlToolStarter(name: string): { file: string; content: string }[] {
+  return [
+    {
+      file: `tools/${name}.md`,
+      content: `---
+transport: graphql
+name: ${name}
+description: What this API holds, and when an agent should reach for it.
+url: https://api.example.com/graphql
+headers:
+  Authorization: Bearer \${${envName(name)}_TOKEN}
+# operations:            # named queries, one typed tool each, in .graphql files
+#   - ${name}.graphql    # beside this one or inline. Without a list: a generic
+#                        # query tool (read-only unless mutations: true) and
+#                        # the schema, read by introspection
+---
+
+The API's queries reach the agent that opts in with:
+
+\`\`\`yaml
+tools: [${name}]
+\`\`\`
+`,
+    },
+  ];
 }
 
 export const ALL_KINDS = Object.keys(KINDS) as Kind[];

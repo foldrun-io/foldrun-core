@@ -116,6 +116,7 @@ const TRANSPORTS: Completion[] = [
   { label: "http", hint: "an API — needs base:" },
   { label: "script", hint: "an executable — needs run:" },
   { label: "mcp", hint: "an MCP server — needs command: or url:" },
+  { label: "graphql", hint: "a GraphQL API — needs url:" },
 ];
 
 
@@ -175,7 +176,7 @@ const FIELDS: Record<string, Completion[]> = {
   tool: [
     { label: "name", insert: "name: " },
     { label: "description", insert: "description: " },
-    { label: "transport", insert: "transport: http", hint: "http | script | mcp" },
+    { label: "transport", insert: "transport: http", hint: "http | script | mcp | graphql" },
     { label: "base", insert: "base: https://", hint: "http tools" },
     { label: "methods", insert: "methods: [GET]" },
     {
@@ -201,14 +202,21 @@ const FIELDS: Record<string, Completion[]> = {
     {
       label: "graphql",
       insert:
-        "base: https://api.example.com\nmethods: [POST]\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
-      hint: "POST the query as the body to /graphql",
+        "transport: graphql\nurl: https://api.example.com/graphql\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
+      hint: "a GraphQL API: named operations, or a read-only query tool and its schema",
     },
+    {
+      label: "operations (graphql)",
+      insert: "operations:\n  - queries.graphql",
+      hint: "graphql: each named query or mutation becomes a tool",
+    },
+    { label: "mutations", insert: "mutations: true", hint: "graphql: the generic query tool may send mutations" },
+    { label: "persisted", insert: "persisted: apq", hint: "graphql: Automatic Persisted Queries" },
     { label: "query", insert: "query:\n  key: ${API_KEY}" },
     { label: "run", insert: "run: workspace/scripts/", hint: "script tools" },
     { label: "args", insert: "args:\n  name: what it is" },
     { label: "command", insert: "command: npx", hint: "mcp over stdio" },
-    { label: "url", insert: "url: https://", hint: "mcp over http" },
+    { label: "url", insert: "url: https://", hint: "mcp over http, or a graphql endpoint" },
   ],
   flow: [
     { label: "name", insert: "name: " },

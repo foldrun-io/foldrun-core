@@ -72,6 +72,7 @@ import {
   readBundle, syncIndex, appendLog, provenanceMarks, syncWorkspaceBundles,
 } from "./okf.ts";
 import { readTransport, KINDS } from "./kinds.ts";
+import { graphqlFromTool, graphqlFileReader, type GraphqlSpec } from "./graphql-tools.ts";
 import { providerPreset, looksOpenAiShaped, PROTECTED_PARAMS, type WireFormat, type AuthShape } from "./providers.ts";
 import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
@@ -650,6 +651,9 @@ export interface McpSpec {
 export type OutwardMark = { outward?: boolean };
 
 export type ToolDef =
+  // `transport: graphql` is kind http too: an ApiSpec with one endpoint and
+  // a `graphql` half (graphql-tools.ts), so secrets, egress grants, rate and
+  // limits are the HTTP tool's own and every reader of a def keeps working.
   | ({ kind: "http"; name: string; spec: ApiSpec } & OutwardMark)
   | ({ kind: "script"; name: string; spec: Record<string, unknown> } & OutwardMark)
   | ({ kind: "mcp"; name: string; spec: McpSpec } & OutwardMark);
@@ -719,12 +723,24 @@ export function toolGuide(body: string | undefined, inlineProgram = false): stri
   return text.length > TOOL_GUIDE_MAX ? `${text.slice(0, TOOL_GUIDE_MAX)}\n\n[the rest of tool.md is cut here]` : text;
 }
 
-export function parseToolDef(data: Record<string, unknown>, fallbackName: string, body?: string): ToolDef | null {
+export function parseToolDef(
+  data: Record<string, unknown>,
+  fallbackName: string,
+  body?: string,
+  /** Reads a file named beside the tool file (a GraphQL tool's `.graphql`
+   *  operations), when the caller knows the folder. Without it, a file is a
+   *  document "not read here" and resolves to no operation. */
+  readFile?: (rel: string) => { text: string } | { error: string },
+): ToolDef | null {
   const name = typeof data.name === "string" ? data.name : fallbackName;
   // `transport:`, or a legacy `type: http|script|mcp` from before `type:` meant
   // the document. `type: Tool` says what the file is and deliberately says
   // nothing about how it connects, so it falls through to inference below.
   const declared = readTransport(data);
+  // `transport: graphql` (FOL-679) is read here, apart from readTransport,
+  // whose public type names the three older transports; written as `type:`
+  // it is not one (that spelling predates it).
+  const graphql = typeof data.transport === "string" && data.transport.trim().toLowerCase() === "graphql";
   // Inferred when neither is present, so simple files stay simple.
   const kind =
     declared ??
@@ -734,6 +750,20 @@ export function parseToolDef(data: Record<string, unknown>, fallbackName: string
         ? "script"
         : "http");
 
+  if (graphql) {
+    const url = typeof data.url === "string" ? data.url.trim() : "";
+    if (!url) return null;
+    // The HTTP tool's own reader, so headers, rate, timeout and the
+    // install's ${FOLDRUN_API_URL} read the same; one endpoint, POST only.
+    const [api] = parseApis([{ ...data, name, base: url, methods: ["POST"], openapi: undefined, operations: undefined, query: undefined }]);
+    if (!api) return null;
+    // An endpoint is posted to exactly as written: parseApis trims a base's
+    // trailing slash (paths are appended to it), and `/graphql/` is not
+    // `/graphql` to a slash-sensitive server (Codex r8).
+    if (url.endsWith("/") && !api.base.endsWith("/")) api.base += "/";
+    const guide = toolGuide(body);
+    return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), graphql: graphqlFromTool(data, readFile) } };
+  }
   if (kind === "mcp") {
     const command = typeof data.command === "string" ? data.command : undefined;
     const url = typeof data.url === "string" ? data.url : undefined;
@@ -896,7 +926,9 @@ function readToolDir(dir: string, scope: "workspace" | "account" = "workspace"):
         const extra = folderRuntime(path.join(dir, folder));
         if (extra) d.runtime = mergeRuntimeBlocks(d.runtime, extra);
       }
-      const def = parseToolDef(d, fallbackName, content);
+      // A GraphQL tool's `.graphql` files sit beside its tool file, in its
+      // folder or in tools/ for a flat one, and are read from there only.
+      const def = parseToolDef(d, fallbackName, content, graphqlFileReader(folder ? path.join(dir, folder) : dir));
       // `outward: true` rides on the definition so a caller that resolved the
       // grants — `check` — can ask which agents can act outside the workspace
       // without reading every tool file a second time.
@@ -991,6 +1023,9 @@ export interface ApiSpec {
    *  attachOperations (openapi.ts) before the step is assembled. parseApis
    *  leaves it unset. Plain JSON: this crosses into the run container. */
   resolvedOperations?: import("./openapi.ts").OperationSpec[];
+  /** `transport: graphql` — the endpoint is `base`; this is the rest
+   *  (graphql-tools.ts). Absent on every plain HTTP API. */
+  graphql?: GraphqlSpec;
 }
 
 export interface AgentInfo {
@@ -2648,7 +2683,7 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
 // csv/tsv: a desk's registers and ledgers (who was emailed, what was
 // posted) are tables, and refusing them meant a register could be neither
 // seeded nor read through the door — only rewritten by a run (2026-09-15).
-const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
+const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|graphql|gql|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
 
 /**
  * May this path be edited — and therefore, must it be listed?

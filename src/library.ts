@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataRoot, singleWorkspace, singleAccountRoot, MAX_EDITABLE_FILE } from "./paths.ts";
 import matter from "./matter.ts";
+import { isGraphqlFileRef, isGraphqlTool } from "./graphql-tools.ts";
 import { KINDS } from "./kinds.ts";
 import { recordRevision, registerTreeReader } from "./history.ts";
 import {
@@ -59,7 +60,7 @@ export function libraryDir(tenant: string, kind?: LibraryKind) {
     : path.join(dataRoot(), tenant, "library");
 }
 
-const TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|txt|json|ya?ml|toml)$/i;
+const TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|txt|json|ya?ml|toml)$/i;
 
 function assertLibraryPath(kind: LibraryKind, rel: string) {
   const norm = path.normalize(rel);
@@ -68,7 +69,8 @@ function assertLibraryPath(kind: LibraryKind, rel: string) {
   if (!TEXT_EXT.test(norm)) throw new Error(`unsupported file type: ${rel}`);
   // A flat tool is a lone .md; a folder tool is tool.md plus the code it
   // runs, so anything is allowed one level down inside a tool's own folder.
-  if (kind === "tools" && !norm.endsWith(".md") && !norm.includes("/")) {
+  // (A flat tool's .graphql documents sit beside it in tools/, FOL-679.)
+  if (kind === "tools" && !norm.endsWith(".md") && !/\.(graphql|gql)$/i.test(norm) && !norm.includes("/")) {
     throw new Error("a tool is a .md definition, or a folder holding tool.md and its code");
   }
   return norm;
@@ -548,10 +550,22 @@ export function moveToLibrary(
     }
     if (content.length > MAX_EDITABLE_FILE) throw refusal(`${from} is too large for the library (over ${Math.round(MAX_EDITABLE_FILE / 1024)} KB); nothing was moved`, 409);
     if (to.endsWith(".md")) {
+      let data: Record<string, unknown>;
       try {
-        matter(content);
+        data = matter(content).data as Record<string, unknown>;
       } catch {
         throw refusal(`${from} has frontmatter that does not parse; fix it first — nothing was moved`, 409);
+      }
+      // A flat GraphQL tool that names .graphql files beside it would arrive
+      // in the library without them, its operations resolving against
+      // whatever the library's tools/ holds (FOL-679). Read from the very
+      // bytes that are moved.
+      if (kind === "tools" && !stat.isDirectory() && isGraphqlTool(data)) {
+        const ops = data.operations;
+        const list = Array.isArray(ops) ? ops : ops && typeof ops === "object" ? Object.values(ops) : [ops];
+        if (list.some((o) => typeof o === "string" && isGraphqlFileRef(o))) {
+          throw refusal(`${unit} names .graphql files beside it — make it a folder tool (tools/<name>/tool.md with its documents) and move the folder; nothing was moved`, 409);
+        }
       }
     }
     files.push({ from, to, replaces: libraryFileExists(tenant, kind as LibraryKind, to), content });
