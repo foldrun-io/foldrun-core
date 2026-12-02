@@ -106,6 +106,7 @@ import {
   listAgents,
   isOneSegment,
   stoppedByText,
+  addStepTraffic,
 } from "./store.ts";
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
@@ -4467,6 +4468,10 @@ async function runStepBody(
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         try {
           out = await runIsolated(a);
+          // Its bytes, now: whatever this go leads to next (a retry in a
+          // fresh sandbox, a re-run on full, a throw in the clean-up), what
+          // it moved is counted once, here (Codex, 3 Dec 2026).
+          addStepTraffic(step, out.res);
           // The check's word that the run must end, on the record before any
           // clean-up can fail or the worker can die (no go follows one).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
@@ -6503,6 +6508,7 @@ function driveRunInner(
             costUsd: null,
             attempts: 0,
             tries: undefined,
+            traffic: undefined,
           }));
           run.steps.splice(at + 1, 0, ...instances);
           ordered = orderedGroups();

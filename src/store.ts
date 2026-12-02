@@ -3906,6 +3906,26 @@ export interface StepRecord {
     rxBytes: number | null;
     txBytes: number | null;
   } | null;
+  /** Bytes every sandbox of this step received and sent, all its goes
+   *  together: a retry in a fresh sandbox, a lost browser pod's slim go, a
+   *  retry: attempt, each loop cycle (3 Dec 2026). `actual` is the last
+   *  sandbox's alone. Added as each sandbox returns; a re-run starts afresh.
+   *  Absent before 3 Dec 2026: read `actual` then (stepTraffic). */
+  traffic?: { rxBytes: number; txBytes: number } | null;
+}
+
+/** What a step moved each way: every sandbox's (traffic), or for a record
+ *  from before that was kept, its last sandbox's (actual). */
+export function stepTraffic(s: Pick<StepRecord, "traffic" | "actual">): { rxBytes: number; txBytes: number } {
+  if (s.traffic) return s.traffic;
+  return { rxBytes: s.actual?.rxBytes ?? 0, txBytes: s.actual?.txBytes ?? 0 };
+}
+
+/** Add one sandbox's counters to its step's running total. */
+export function addStepTraffic(s: Pick<StepRecord, "traffic">, res: { rxBytes?: number | null; txBytes?: number | null } | null | undefined): void {
+  if (!res || (res.rxBytes == null && res.txBytes == null)) return;
+  const t = s.traffic ?? { rxBytes: 0, txBytes: 0 };
+  s.traffic = { rxBytes: t.rxBytes + (res.rxBytes ?? 0), txBytes: t.txBytes + (res.txBytes ?? 0) };
 }
 
 /** A run's prices as they stood when it was admitted: the operator
@@ -4917,8 +4937,9 @@ export function runMeter(run: RunRecord): {
     const secs = s.computeSecs ?? 0;
     computeSecs += secs;
     if (s.size === "small") smallSecs += secs;
-    netInBytes += s.actual?.rxBytes ?? 0;
-    netOutBytes += s.actual?.txBytes ?? 0;
+    const t = stepTraffic(s);
+    netInBytes += t.rxBytes;
+    netOutBytes += t.txBytes;
   }
   return { tokenCostUsd, steps, computeSecs, smallSecs, netBytes: netInBytes + netOutBytes, netInBytes, netOutBytes };
 }
