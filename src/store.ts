@@ -54,7 +54,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { ownToolNames, legacyUseNames, retiredToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
-import { reuseStepProblems } from "./step-reuse.ts";
+import { reuseStepProblems, reuseAgentProblem } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
@@ -1059,6 +1059,8 @@ export interface AgentInfo {
   /** Retired built-in names still in `tools:` (files, bash) — granted, but
    *  `check` says what to write instead. */
   retiredTools: string[];
+  /** FOL-668: why this agent cannot run a reuse: step, read from its frontmatter; null when it can. */
+  reuseProblem?: string | null;
   /** Colleagues this agent may consult mid-run (`agents:`) — each becomes a
    *  consult_<name> tool. The team's edges, as the author drew them. */
   consults: string[];
@@ -1703,6 +1705,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         ownTools: ownToolNames(data),
         legacyUse: legacyUseNames(data),
         retiredTools: retiredToolNames(data),
+        reuseProblem: reuseAgentProblem(data),
         consults: refNames(data.agents),
         subagents: refNames(data.subagents),
         ...(data.sandbox === "own" ? { sandbox: "own" as const } : {}),
