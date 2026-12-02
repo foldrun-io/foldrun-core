@@ -3871,17 +3871,20 @@ async function runStepBody(
           budgetUsd: stepBudgetUsd,
         },
         manifest: manifest.entries,
-        runtime: { ...reuseImages(), size: String(size), executor: isolation ?? "process", resources: { cpus: limits.cpus ?? null, memory: limits.memory ?? null, disk: limits.disk ?? null } },
+        runtime: { ...reuseImages(), size: String(size), executor: isolation ?? "process", resources: { cpus: limits.cpus ?? null, memory: limits.memory ?? null, disk: limits.disk ?? classDisk(size) } },
         checks: { verify: step.verify ?? null, output: step.output ?? null, schema: resolvedSchema },
       });
       const pin = { key, files: manifest.entries.map((e) => ({ path: e.path, bytes: manifest.contents.get(e.path)!, mtimeMs: e.mtimeMs })) };
+      if (manifest.problem) pin.files = pin.files.filter((f) => f.bytes !== undefined);
       // Re-attaching to a pinned sandbox a previous driver started: it stays pinned (nothing applied back, a retry is
       // staged from the pin), but it works on files this lookup did not see then, so it is neither looked up nor
       // kept (Codex FOL-668 r2).
       if (reattached) {
         step.reuseSpoiled = "it re-attached to a sandbox started before a restart";
         push("info", `reuse: not used — ${step.reuseSpoiled}; its answer is not kept`);
-        return step.pinnedRun && !manifest.problem ? pin : null;
+        // Pinned even when the files are no longer pinnable now: what resolved is staged for a retry, never the whole
+        // workspace, and nothing is applied back. That retry's answer is not kept (Codex r3).
+        return step.pinnedRun ? { key, files: pin.files.filter((f) => f.bytes !== undefined) } : null;
       }
       step.pinnedRun = true;
       push("info", `reuse: ${manifest.entries.length} file${manifest.entries.length === 1 ? "" : "s"} pinned, key ${key.slice(0, 12)}`);
