@@ -34,18 +34,6 @@ export interface ProtectedResourceMetadata {
   resource_name?: string;
 }
 
-/** The canonical resource identifier for an MCP server URL (RFC 8707 §2,
- *  MCP authorization "Canonical Server URI"): scheme and host lower case, no
- *  fragment, no trailing slash on the path unless the path is only "/". The
- *  query is kept: it can name the resource. */
-export function canonicalResource(url: string): string {
-  const u = new URL(url);
-  u.hash = "";
-  const path = u.pathname === "/" ? "" : u.pathname.replace(/\/+$/, "");
-  // URL already lower-cases the scheme and host and drops a default port.
-  return `${u.protocol}//${u.host}${path}${u.search}`;
-}
-
 /** One exact host a connection can be bound to: a domain name (or an IPv4
  *  address), never a wildcard or an IPv6 literal. */
 export function exactHost(hostname: string): boolean {
@@ -83,16 +71,6 @@ export function mcpServerUrlProblem(url: string): string | null {
   // an IPv6 address could never be bound, so it is refused before anything.
   if (!exactHost(u.hostname)) return "the MCP server's address must be on one domain name, not an IPv6 address or a wildcard";
   return null;
-}
-
-/** RFC 9728 §3.1: where the metadata may be, in the order to try. */
-export function protectedResourceUrls(serverUrl: string): string[] {
-  const u = new URL(serverUrl);
-  const path = u.pathname.replace(/\/+$/, "");
-  return [...new Set([
-    ...(path ? [`${u.origin}/.well-known/oauth-protected-resource${path}`] : []),
-    `${u.origin}/.well-known/oauth-protected-resource`,
-  ])];
 }
 
 const TOKEN = "[A-Za-z0-9!#$%&'*+.^_`|~-]+";
@@ -253,7 +231,7 @@ export async function fetchProtectedResource(
       throw new Error(`the metadata at ${clip(url)} is for ${clip(metadata.resource)}, not ${clip(expect)} — refused (RFC 9728 §3.3)`);
     }
     if (!Array.isArray(metadata.authorization_servers) || !metadata.authorization_servers.some((s) => typeof s === "string")) {
-      throw new Error(`the metadata at ${url} names no authorization server — this server does not sign in with OAuth`);
+      throw new Error(`the metadata at ${clip(url)} names no authorization server — this server does not sign in with OAuth`);
     }
     return { url, metadata, ...(scope ? { scope } : {}) };
   }
@@ -382,7 +360,7 @@ export async function registerMcpClient(
   const doc = (await readJson(res)) as { client_id?: unknown; client_secret?: unknown; error?: unknown; error_description?: unknown } | null;
   if (!res.ok || !doc || typeof doc.client_id !== "string" || !doc.client_id) {
     const why = doc && typeof doc.error_description === "string" ? doc.error_description : doc && typeof doc.error === "string" ? doc.error : "no client_id in the reply";
-    throw new Error(`the authorization server refused to register foldrun (${res.status}): ${why}`);
+    throw new Error(`the authorization server refused to register foldrun (${res.status}): ${clip(why)}`);
   }
   return { client_id: doc.client_id, ...(typeof doc.client_secret === "string" && doc.client_secret ? { client_secret: doc.client_secret } : {}) };
 }

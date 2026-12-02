@@ -9,10 +9,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   bearerChallenge,
-  canonicalResource,
   discoverMcpSignIn,
   fetchProtectedResource,
-  protectedResourceUrls,
   registerMcpClient,
   clientMetadataDocument,
   mcpServerUrlProblem,
@@ -42,19 +40,12 @@ const AS = {
   authorization_response_iss_parameter_supported: true,
 };
 
-test("canonical resource and the URL check", () => {
-  assert.equal(canonicalResource("HTTPS://MCP.Example.com:443/mcp/#x"), "https://mcp.example.com/mcp");
-  assert.equal(canonicalResource("https://mcp.example.com/"), "https://mcp.example.com");
-  assert.equal(canonicalResource("https://mcp.example.com/mcp?team=1"), "https://mcp.example.com/mcp?team=1");
+test("the URL check", () => {
   assert.match(mcpServerUrlProblem("http://mcp.example.com/mcp")!, /https/);
   assert.match(mcpServerUrlProblem("not a url")!, /URL/);
   assert.notEqual(mcpServerUrlProblem("https://u:p@mcp.example.com/mcp"), null);
   assert.match(mcpServerUrlProblem("https://[2001:db8::1]/mcp")!, /IPv6/);
   assert.equal(mcpServerUrlProblem("https://mcp.example.com/mcp"), null);
-  assert.deepEqual(protectedResourceUrls("https://mcp.example.com/v1/mcp/"), [
-    "https://mcp.example.com/.well-known/oauth-protected-resource/v1/mcp",
-    "https://mcp.example.com/.well-known/oauth-protected-resource",
-  ]);
 });
 
 test("a Bearer challenge's parameters, quoted or not, and another scheme's skipped", () => {
