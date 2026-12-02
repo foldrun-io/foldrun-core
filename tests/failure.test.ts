@@ -266,3 +266,32 @@ test("stepFailure: a security stop says only the fixed sentence, on the step and
   assert.equal(attemptFailure(step, 0)?.kind, "security");
   assert.doesNotMatch(attemptFailure(step, 0)!.reason, /found|scan/);
 });
+
+test("each try is read from its own events; the last does not inherit an earlier try's refusal (FOL-657, Codex)", () => {
+  const host = "api.example.com";
+  const at = (iso: string, type: "error" | "info", text: string) => ({ t: iso, type, text });
+  const s = step({
+    events: [
+      at("2026-11-05T00:00:10Z", "info", `${refusalText({ level: "trusted" } as never, host)} Refused.`),
+      at("2026-11-05T00:00:20Z", "error", "script exited (code 1)"),
+      at("2026-11-05T00:01:10Z", "error", "script exited (code 1)"),
+    ],
+    tries: [
+      { n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: "script exited (code 1)" },
+      { n: 2, status: "failed", startedAt: "2026-11-05T00:01:00Z", finishedAt: "2026-11-05T00:01:20Z", error: "script exited (code 1)" },
+    ] as never,
+  });
+  assert.equal(attemptFailure(s, 0)!.kind, "network", "try 1 was refused a site");
+  assert.notEqual(attemptFailure(s, 1)!.kind, "network", "try 2 was not");
+  assert.equal(stepFailure(s)!.kind, attemptFailure(s, 1)!.kind, "the step fails for its last try's reason");
+});
+
+test("a try's full last error is read, not the 500-character excerpt on the record (FOL-657, Codex)", () => {
+  const long = `${"x".repeat(600)} OOMKilled`;
+  const s = step({
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: long }],
+    tries: [{ n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: long.slice(0, 500) }] as never,
+  });
+  assert.equal(stepFailure(s)!.kind, "memory");
+  assert.equal(attemptFailure(s, 0)!.kind, "memory");
+});
