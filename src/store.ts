@@ -4616,7 +4616,9 @@ export function summarizeRun(run: RunRecord): RunSummary {
       const last = s.events.filter((e) => e.type === "error").at(-1)?.text;
       // A failed step's: its last try's own error (FOL-657), as stepFailure reads it.
       const error = s.status === "failed" ? lastTryError(s) : run.status === "failed" && last !== undefined && /^over budget/.test(last) ? last : undefined;
-      const failureFacts = s.status === "failed" ? failureFactsOf(lastTryScope(s)) : undefined;
+      const scopedFacts = s.status === "failed" ? failureFactsOf(lastTryScope(s)) : undefined;
+      // Cut at 500 below: the whole error is explained now, and kept with the facts.
+      const failureFacts = s.status === "failed" && error && error.length > 500 ? { ...scopedFacts, explained: explainFailure(error, lastTryScope(s)) } : scopedFacts;
       return {
         agent: s.agent,
         group: s.group,

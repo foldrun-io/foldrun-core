@@ -361,3 +361,13 @@ test("Codex round 3 (FOL-657): the runs index reads the last try's error; a stor
   assert.equal(stepFailure(bare)!.kind, "timeout");
   assert.equal(attemptFailure(bare, 0)!.kind, "timeout");
 });
+
+test("the runs index keeps the explanation of a long error whose cause is past its 500-character excerpt (FOL-657, Codex)", () => {
+  const long = `${"x".repeat(600)} OOMKilled`;
+  const s = step({
+    events: [{ t: "2026-11-05T00:00:20Z", type: "error", text: long }],
+    tries: [{ n: 1, status: "failed", startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:00:30Z", error: long.slice(0, 500) }] as never,
+  });
+  assert.equal(runFailure(run(s))!.kind, "memory");
+  assert.equal(runFailure(runFromSummary(summarizeRun(run(s))))!.kind, "memory");
+});

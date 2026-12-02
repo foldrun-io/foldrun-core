@@ -94,6 +94,10 @@ export interface FailureFacts {
   security?: true;
   /** Its error was a failed check's (verify:, output: json, schema:). */
   check?: true;
+  /** The explanation of its whole error, when the row keeps only the first
+   *  500 characters of it (FOL-657): the words that say why may be past the
+   *  cut ("… OOMKilled"), so the excerpt is not classified again. */
+  explained?: FailureExplained;
 }
 
 /** As much of a step as this reads. */
@@ -242,6 +246,7 @@ export const NO_PLAN = /^no plan: this platform runs every model call on its own
 export function explainFailure(reason: string, step?: FailedStepLike | null): FailureExplained {
   const facts = step?.failureFacts;
   const text = String(reason ?? "");
+  if (facts?.explained) return facts.explained;
 
   // A security control — only the flag a host-side writer sets
   // (securityStopEvent), never words that could come from the step itself.
