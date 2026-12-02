@@ -336,3 +336,46 @@ test("no egress lease: a site-bound provider: token is withheld from the model's
   assert.ok(!r.crossed.includes(value), "never in the sandbox");
   assert.match(r.events, /provider: PIN bound to sites, and this step has no egress proxy/);
 });
+
+test("inheritCeiling: composed tokens keep every source's ceiling; a name holding another credential is never inherited into (fix-secret-binding-3, Codex)", async () => {
+  const { inheritCeiling, capGrantSites, addGrant } = await import("../src/egress.ts");
+  const fresh = () => ({ secrets: {} } as unknown as import("../src/egress.ts").EgressGrant);
+  // Composed around a bound value: its sites.
+  let g = fresh();
+  capGrantSites(g, { PIN: ["llm.acme.test"] });
+  assert.equal(inheritCeiling(g, { PIN: "abcd1234" }, "prefix-abcd1234", "MK"), true);
+  addGrant(g, "MK", "prefix-abcd1234", "llm.acme.test");
+  assert.equal((g.secrets.MK as { https?: boolean }).https, true);
+  // Two sources with no common site: refused.
+  g = fresh();
+  capGrantSites(g, { A: ["a.example"], B: ["b.example"] });
+  assert.equal(inheritCeiling(g, { A: "aaaa1111", B: "bbbb2222" }, "aaaa1111:bbbb2222", "MK"), false);
+  // The name already holds another bound credential (a vault secret by that
+  // name, at the CRM): a new value never inherits a ceiling there.
+  g = fresh();
+  capGrantSites(g, { MK: ["crm.example"], TOK: ["llm.acme.test"] });
+  addGrant(g, "MK", "crm-value-1234", "crm.example");
+  assert.equal(inheritCeiling(g, { TOK: "llm-token-5678" }, "llm-token-5678", "MK"), false);
+  assert.deepEqual(g.secrets.MK!.hosts, ["crm.example"]);
+  assert.equal(g.secrets.MK!.value, "crm-value-1234", "the CRM never gets the LLM token");
+});
+
+test("a provider: token composed around a bound value keeps its sites (fix-secret-binding-3, Codex)", async () => {
+  const value = ["bound", "pin", "15"].join("-");
+  const r = await isolatedRun(PROVIDER("sk-${PIN}"), { proxy: true, secrets: { PIN: value }, sites: { PIN: ["crm.example"] } });
+  assert.ok(!r.crossed.includes(value));
+  assert.equal(Object.values(r.granted).find((g) => g.hosts.includes("llm.acme.test")), undefined, JSON.stringify(r.granted));
+});
+
+test("a short bound value in a provider header never rewrites the header's name (fix-secret-binding-3, Codex)", async () => {
+  const token = ["plain", "model", "token", "16"].join("-");
+  const r = await isolatedRun(PROVIDER("${TOK}", "${PIN}"), { proxy: true, secrets: { TOK: token, PIN: "pin" }, sites: { PIN: ["llm.acme.test"] } });
+  assert.match(r.crossed, /x-pin: \$\{PIN\}/, "the name stays x-pin, the value is ${PIN}");
+});
+
+test("a provider base URL with no host never carries a bound token into a leased sandbox (fix-secret-binding-3, Codex)", async () => {
+  const value = ["bound", "provider", "token", "17"].join("-");
+  const md = `---\nname: a\ndescription: x\nprovider:\n  name: acme-llm\n  base_url: /v1\n  token: \${PIN}\n---\n\nWork.\n`;
+  const r = await isolatedRun(md, { proxy: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
+  assert.ok(!r.crossed.includes(value), "never in the sandbox");
+});

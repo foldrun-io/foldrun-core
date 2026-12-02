@@ -286,28 +286,48 @@ export function proxyModelEnv(
   for (const key of credentialKeys) {
     const value = env[key];
     if (typeof value === "string" && value.length) {
-      inheritCeiling(grant, knownSecrets, value, name);
-      grantModelKey(grant, name, value, host);
+      if (inheritCeiling(grant, knownSecrets, value, name)) grantModelKey(grant, name, value, host);
+      else refuseGrant(grant, name, host);
       out[key] = `\${${name}}`;
     }
   }
   if (typeof env.ANTHROPIC_CUSTOM_HEADERS === "string") {
-    out.ANTHROPIC_CUSTOM_HEADERS = unsubstitute(env.ANTHROPIC_CUSTOM_HEADERS, knownSecrets, host, grant);
+    // One "Name: value" per line: only the values are searched, so a short
+    // bound value never rewrites a header's name.
+    out.ANTHROPIC_CUSTOM_HEADERS = env.ANTHROPIC_CUSTOM_HEADERS.split("\n")
+      .map((line) => {
+        const at = line.indexOf(":");
+        return at < 0 ? line : `${line.slice(0, at + 1)}${unsubstitute(line.slice(at + 1), knownSecrets, host, grant)}`;
+      })
+      .join("\n");
   }
   return out;
 }
 
 /** A model credential granted under its own name (FOLDRUN_MODEL_KEY) whose
- *  value came from a site-bound vault secret keeps that secret's ceiling —
- *  its sites and https only — instead of shedding it with the name. */
-export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, string>, value: string, name: string): void {
+ *  value came from site-bound vault secrets — the whole token, or a token
+ *  composed around them (`prefix-${PIN}`) — keeps their ceiling: the sites
+ *  every one of them allows, https only. False when it may not be granted:
+ *  its sources allow no common site, or the name already holds another
+ *  credential with another ceiling or hosts (a vault secret by that name),
+ *  which a new value must never inherit (Codex, fix-secret-binding-3). */
+export function inheritCeiling(grant: EgressGrant, knownSecrets: Record<string, string>, value: string, name: string): boolean {
   const cap = CEILINGS.get(grant) ?? {};
-  for (const [source, v] of Object.entries(knownSecrets)) {
-    if (v === value && cap[source]?.length) {
-      capGrantSites(grant, { [name]: cap[source]! });
-      return;
-    }
+  const lists = Object.entries(knownSecrets).filter(([source, v]) => v.length > 0 && value.includes(v) && cap[source]?.length).map(([source]) => cap[source]!);
+  const prior = grant.secrets[name];
+  const priorCap = cap[name];
+  if (!lists.length) {
+    // Nothing bound in it: a name another bound credential holds is not reused.
+    return !(priorCap && prior && prior.value !== value);
   }
+  const sites = lists.reduce((acc, l) => acc.filter((x) => l.includes(x)));
+  if (!sites.length) return false;
+  if (prior && prior.value !== value) {
+    const same = priorCap && priorCap.length === sites.length && priorCap.every((x) => sites.includes(x));
+    if (!same || prior.hosts.some((h) => !sites.some((site) => siteCovers(site, h)))) return false;
+  }
+  capGrantSites(grant, { [name]: sites });
+  return true;
 }
 
 /** Grant a model credential under `name`: the platform's key when `value`
@@ -386,6 +406,13 @@ export function capGrantSites(grant: EgressGrant, sites: Record<string, string[]
   const cap = { ...(CEILINGS.get(grant) ?? {}) };
   for (const [name, list] of Object.entries(sites)) if (list.length) cap[name] = [...list];
   CEILINGS.set(grant, cap);
+}
+
+/** Record a grant refused outright (a model key that may not inherit). */
+export function refuseGrant(grant: EgressGrant, name: string, host: string): void {
+  const refused = REFUSED.get(grant) ?? [];
+  if (!refused.some((r) => r.name === name && r.host === host)) refused.push({ name, host: host.toLowerCase() });
+  REFUSED.set(grant, refused);
 }
 
 /** What addGrant refused because a secret's sites do not cover the host. */

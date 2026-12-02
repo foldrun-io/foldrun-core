@@ -29,7 +29,7 @@ import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvNa
 import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
-import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -4073,25 +4073,61 @@ async function runStepBody(
       const providerSites = secretSites(tenant, Object.keys(providerSecrets), path.basename(workspaceRootOf(agentDir)));
       capGrantSites(grant, providerSites);
       const providerBound = Object.keys(providerSites).filter((n) => (providerSites[n]?.length ?? 0) > 0 && n in providerSecrets);
+      // Only where a credential sits — the key variables, a header's value —
+      // never a base URL, a model id or a header's name (a short value would
+      // rewrite them).
       const withholdIn = (text: string) =>
         providerBound.reduce((t, n) => (providerSecrets[n] ? t.split(providerSecrets[n]!).join(`\${${n}}`) : t), text);
+      const MODEL_CREDENTIAL_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+      const withholdEnv = <T extends Record<string, string | undefined>>(env: T): T =>
+        Object.fromEntries(
+          Object.entries(env).map(([k, v]) => [
+            k,
+            typeof v !== "string"
+              ? v
+              : MODEL_CREDENTIAL_KEYS.includes(k)
+                ? withholdIn(v)
+                : k === "ANTHROPIC_CUSTOM_HEADERS"
+                  ? v.split("\n").map((line) => (line.indexOf(":") < 0 ? line : `${line.slice(0, line.indexOf(":") + 1)}${withholdIn(line.slice(line.indexOf(":") + 1))}`)).join("\n")
+                  : v,
+          ]),
+        ) as T;
+      const withholdSpec = (spec: TranslatorSpec): TranslatorSpec => ({
+        ...spec,
+        upstreamKey: withholdIn(spec.upstreamKey),
+        headers: Object.fromEntries(Object.entries(spec.headers ?? {}).map(([k, v]) => [k, withholdIn(v)])),
+      });
       if (!lease && providerBound.length) {
         push("error", `provider: ${providerBound.join(", ")} bound to sites, and this step has no egress proxy to fill ${providerBound.length === 1 ? "it" : "them"} — withheld from the model's environment`);
       }
-      const proxied = <T extends Record<string, string | undefined>>(env: T, name: string): T =>
-        lease
-          ? (proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T)
-          : providerBound.length
-            ? (Object.fromEntries(Object.entries(env).map(([k, v]) => [k, typeof v === "string" ? withholdIn(v) : v])) as T)
-            : env;
-      const proxiedTranslator = (spec: TranslatorSpec | null, name: string): TranslatorSpec | null => {
-        if (spec && !lease && providerBound.length) {
-          return { ...spec, upstreamKey: withholdIn(spec.upstreamKey), headers: Object.fromEntries(Object.entries(spec.headers ?? {}).map(([k, v]) => [k, withholdIn(v)])) };
+      // A base URL with no host gets no grant: proxyModelEnv returns the env
+      // as it was, so a bound value is withheld from it there too.
+      // A model key refused its grant says why on the run, not only as the
+      // provider's 401 later (Codex, fix-secret-binding-3).
+      const toldModelRefusal = new Set<string>();
+      const tellModelRefusals = (name: string) => {
+        for (const r of grantRefusals(grant)) {
+          if (r.name !== name || toldModelRefusal.has(`${r.name} ${r.host}`)) continue;
+          toldModelRefusal.add(`${r.name} ${r.host}`);
+          push("error", `provider: the model key is bound to other sites (or its name holds another credential) — not filled for ${r.host}`);
         }
+      };
+      const proxied = <T extends Record<string, string | undefined>>(env: T, name: string): T => {
+        if (!lease) return providerBound.length ? withholdEnv(env) : env;
+        const out = withholdEnv(proxyModelEnv(env, lease.url, grant, providerSecrets, name) as T);
+        tellModelRefusals(name);
+        return out;
+      };
+      const proxiedTranslator = (spec: TranslatorSpec | null, name: string): TranslatorSpec | null => {
+        if (spec && !lease && providerBound.length) return withholdSpec(spec);
         if (!spec || !lease) return spec;
         const host = hostOf(spec.upstreamBase);
-        if (!host) return spec;
-        inheritCeiling(grant, providerSecrets, spec.upstreamKey, name);
+        if (!host) return providerBound.length ? withholdSpec(spec) : spec;
+        if (!inheritCeiling(grant, providerSecrets, spec.upstreamKey, name)) {
+          refuseGrant(grant, name, host);
+          tellModelRefusals(name);
+          return { ...withholdSpec(spec), egress: lease.url, upstreamKey: `\${${name}}` };
+        }
         grantModelKey(grant, name, spec.upstreamKey, host);
         return {
           ...spec,
