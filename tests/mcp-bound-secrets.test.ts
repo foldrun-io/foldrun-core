@@ -292,3 +292,12 @@ test("an A2A remote's own token, bound to sites, is granted https only like any 
   assert.deepEqual(r.granted.TOK?.hosts, ["agent.bound.example"], r.events.slice(0, 400));
   assert.equal((r.granted.TOK as { https?: boolean } | undefined)?.https, true);
 });
+
+test("a remote MCP server with no absolute URL that names a site-bound secret is refused before anything crosses (Codex, fix-secret-binding-2)", async () => {
+  const value = ["bound", "relative", "url", "4"].join("-");
+  const r = await isolatedRun(
+    "---\nname: a\ndescription: x\nsecrets: [PIN]\nmcpServers:\n  crm:\n    url: /mcp\n    headers:\n      authorization: Bearer ${PIN}\n---\n\nWork.\n",
+    { proxy: true, secrets: { PIN: value }, sites: { PIN: ["mcp.crm.example"] } },
+  );
+  assert.ok(!r.crossed.includes(value), "the bound value never crosses");
+});

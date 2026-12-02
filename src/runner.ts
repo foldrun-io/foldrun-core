@@ -168,7 +168,19 @@ export function unbindMcpHeaders(
     }
     const host = hostOf(server.url);
     const tpl = MCP_TEMPLATES.get(server);
-    if (host && tpl) {
+    // No host to bind to (a relative or broken URL): its config already
+    // holds what liveMcpServers filled. One that names a bound secret is
+    // refused here, before it is put in the sandbox's input (Codex).
+    if (!host) {
+      const names = tpl ? [...placeholderNames(tpl.url), ...Object.values(tpl.headers).flatMap(placeholderNames)] : [];
+      const carried = JSON.stringify(server);
+      if (names.some((n) => n in known) || Object.values(known).some((v) => v.length >= 4 && carried.includes(v))) {
+        throw new Error(`MCP server ${name}: its url is not an absolute https URL, and it names a secret bound to sites — refused, nothing put in the sandbox`);
+      }
+      out[name] = server;
+      continue;
+    }
+    if (tpl) {
       // From the server's own text, not by finding values in it (FOL-160,
       // Codex): a bound name stays ${NAME} — granted to this host for the
       // proxy to fill — however short its value; every other name is filled
@@ -194,13 +206,11 @@ export function unbindMcpHeaders(
       continue;
     }
     // A config made elsewhere (no template): put each bound value back by value.
-    out[name] = host
-      ? {
-          ...server,
-          url: unsubstitute(server.url, known, host, grant),
-          ...(server.headers ? { headers: Object.fromEntries(Object.entries(server.headers).map(([k, v]) => [k, unsubstitute(v, known, host, grant)])) } : {}),
-        }
-      : server;
+    out[name] = {
+      ...server,
+      url: unsubstitute(server.url, known, host, grant),
+      ...(server.headers ? { headers: Object.fromEntries(Object.entries(server.headers).map(([k, v]) => [k, unsubstitute(v, known, host, grant)])) } : {}),
+    };
   }
   return out;
 }
