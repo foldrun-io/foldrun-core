@@ -5,6 +5,9 @@
 // read-only checker over declared files, in a sandbox. Everything here is pure: no file, store or clock is read
 // except where a function takes it as an argument, so each rule has a unit test of its own.
 
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { FlowStep } from "./store.ts";
 import { builtinToolNames, linkedToolNames, TOOL_MAP } from "./tool-names.ts";
 
@@ -112,3 +115,139 @@ export function effectiveReuseProblem(v: EffectiveReuseView): string | null {
   return null;
 }
 
+// ── the manifest: what the step can see, pinned once ─────────────────────────
+
+/** One file the step may read: its path relative to the workspace (or `library/…`), its bytes' SHA-256 and its
+ *  mtime. mtime is in the key on purpose: a step that runs `ls -l`-like reasoning over Glob output could answer
+ *  differently for the same bytes, and a touched file missing a reuse costs one model call, never a wrong answer. */
+export interface ManifestEntry {
+  path: string;
+  sha256: string;
+  mtimeMs: number;
+  size: number;
+}
+
+/** The most files and bytes one manifest may pin. Past either, the step runs fresh and is not kept. */
+export const MANIFEST_MAX_FILES = 2_000;
+export const MANIFEST_MAX_BYTES = 64 * 1024 * 1024;
+
+export interface ManifestResult {
+  entries: ManifestEntry[];
+  /** Why no manifest could be made (too many files, a link out of the tree), or null. */
+  problem: string | null;
+}
+
+/** Resolve `inputs:` globs plus the step's own source paths under `root` into a sorted manifest. Symlinks are
+ *  refused, not followed: a link could point outside what the key covers. Reads files; reads no clock. */
+export function resolveManifest(
+  root: string,
+  globs: string[],
+  sources: string[],
+  io: { list: (root: string) => string[]; stat: (p: string) => { mtimeMs: number; size: number; isFile: boolean; isLink: boolean } | null; read: (p: string) => Buffer; match: (glob: string) => (rel: string) => boolean },
+): ManifestResult {
+  const want = new Set<string>();
+  if (globs.length) {
+    const tests = globs.map((g) => io.match(g));
+    for (const rel of io.list(root)) if (tests.some((t) => t(rel))) want.add(rel);
+  }
+  for (const s of sources) want.add(s);
+  const entries: ManifestEntry[] = [];
+  let bytes = 0;
+  for (const rel of [...want].sort()) {
+    if (entries.length >= MANIFEST_MAX_FILES) return { entries: [], problem: `inputs: name more than ${MANIFEST_MAX_FILES} files` };
+    const abs = `${root}/${rel}`;
+    const st = io.stat(abs);
+    if (!st) continue; // a source that does not exist (no skills/) pins as absent: absent is part of the set
+    if (st.isLink) return { entries: [], problem: `${rel} is a symbolic link; a reused step's files are pinned by their bytes` };
+    if (!st.isFile) continue;
+    bytes += st.size;
+    if (bytes > MANIFEST_MAX_BYTES) return { entries: [], problem: `inputs: name more than ${MANIFEST_MAX_BYTES / 1024 / 1024} MB` };
+    entries.push({ path: rel, sha256: crypto.createHash("sha256").update(io.read(abs)).digest("hex"), mtimeMs: Math.trunc(st.mtimeMs), size: st.size });
+  }
+  return { entries, problem: null };
+}
+
+// ── the key ───────────────────────────────────────────────────────────────────
+
+/** Everything an answer depends on. Two steps with equal parts were given exactly the same thing. */
+export interface ReuseKeyParts {
+  tenant: string;
+  workspace: string;
+  agent: string;
+  /** The whole system text, with the clock line written as the project's date and timezone. */
+  system: string;
+  /** The final user prompt, as the sandbox receives it. */
+  prompt: string;
+  route: { provider: string | null; model: string; translator: string | null; effort: string | null; maxOutputTokens: number | null; maxTurns: number | null; limits: Record<string, number> };
+  manifest: ManifestEntry[];
+  runtime: { image: string; size: string };
+  checks: { verify: string | null; output: string | null; schema: unknown };
+}
+
+/** JSON with keys sorted at every depth, so the same parts always hash the same. */
+export function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v ?? null);
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
+}
+
+export function reuseKey(parts: ReuseKeyParts): string {
+  return crypto.createHash("sha256").update(`foldrun-reuse:${REUSE_KEY_VERSION}\n${canonicalJson(parts)}`).digest("hex");
+}
+
+export function digestOf(text: string): string {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+// ── what is kept ──────────────────────────────────────────────────────────────
+
+/** One kept answer. The evidence is checked again on every hit: the source run, its attempt and the reply's
+ *  digest must still say what this entry says. */
+export interface ReuseEntry {
+  key: string;
+  run: string;
+  step: number;
+  attempt: string;
+  at: string;
+  result: string;
+  resultDigest: string;
+  data?: unknown;
+}
+
+/** Can this kept entry stand for a step starting at `now`? */
+export function entryUsable(e: ReuseEntry, key: string, now: number): string | null {
+  if (e.key !== key) return "another key";
+  if (digestOf(e.result) !== e.resultDigest) return "the kept reply does not match its digest";
+  const at = Date.parse(e.at);
+  if (!Number.isFinite(at) || now - at > REUSE_MAX_AGE_MS || at > now + 60_000) return "older than 7 days";
+  return null;
+}
+
+/** resolveManifest's io over the real filesystem. `list` walks without following links, skipping the folders a
+ *  step never reads as input (runs/, the platform's own). */
+export function fsManifestIo(match: (glob: string) => (rel: string) => boolean) {
+  const SKIP = new Set(["runs", "node_modules", ".git"]);
+  return {
+    match,
+    list(root: string): string[] {
+      const out: string[] = [];
+      const walk = (dir: string, rel: string) => {
+        let names: fs.Dirent[];
+        try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const d of names) {
+          if (out.length > MANIFEST_MAX_FILES * 20) return;
+          const r = rel ? `${rel}/${d.name}` : d.name;
+          if (d.isDirectory()) { if (!(rel === "" && SKIP.has(d.name))) walk(path.join(dir, d.name), r); }
+          else out.push(r); // files and links: a link is refused by stat below when it matches
+        }
+      };
+      walk(root, "");
+      return out;
+    },
+    stat(p: string) {
+      try { const st = fs.lstatSync(p); return { mtimeMs: st.mtimeMs, size: st.size, isFile: st.isFile(), isLink: st.isSymbolicLink() }; } catch { return null; }
+    },
+    read: (p: string) => fs.readFileSync(p),
+  };
+}

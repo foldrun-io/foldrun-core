@@ -186,3 +186,60 @@ test("context: inputs on a command step: no previous file and no stdin either", 
     assert.equal(a.commandFiles?.previous, undefined);
   });
 });
+
+// ── key and manifest ───────────────────────────────────────────────────────
+
+import { resolveManifest, fsManifestIo, reuseKey, canonicalJson, entryUsable, digestOf, REUSE_MAX_AGE_MS, type ReuseKeyParts } from "../src/step-reuse.ts";
+import { globMatcher } from "../src/engine-tools.ts";
+
+const parts = (over: Partial<ReuseKeyParts> = {}): ReuseKeyParts => ({
+  tenant: "acme", workspace: "desk", agent: "checker", system: "S", prompt: "P",
+  route: { provider: null, model: "m", translator: null, effort: null, maxOutputTokens: null, maxTurns: null, limits: {} },
+  manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 1, size: 1 }], runtime: { image: "i", size: "small" },
+  checks: { verify: null, output: null, schema: null }, ...over,
+});
+
+test("the key is canonical, and every part moves it", () => {
+  assert.equal(canonicalJson({ b: 1, a: { d: 2, c: [3, { f: 1, e: 0 }] } }), '{"a":{"c":[3,{"e":0,"f":1}],"d":2},"b":1}');
+  const k = reuseKey(parts());
+  assert.equal(k, reuseKey(parts()));
+  assert.match(k, /^[0-9a-f]{64}$/);
+  const moved = [
+    parts({ tenant: "other" }), parts({ workspace: "w2" }), parts({ agent: "a2" }), parts({ system: "S2" }), parts({ prompt: "P2" }),
+    parts({ route: { ...parts().route, model: "m2" } }), parts({ route: { ...parts().route, limits: { calls: 3 } } }),
+    parts({ manifest: [{ path: "storage/a.md", sha256: "y", mtimeMs: 1, size: 1 }] }),
+    parts({ manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 2, size: 1 }] }),
+    parts({ runtime: { image: "i2", size: "small" } }), parts({ checks: { verify: "contains: x", output: null, schema: null } }),
+  ];
+  for (const p of moved) assert.notEqual(reuseKey(p), k, JSON.stringify(p));
+});
+
+test("the manifest pins matched inputs and the step's sources, sorted, and refuses a link", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-manifest-"));
+  try {
+    const w = (rel: string, t: string) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), t); };
+    w("storage/site/pricing/index.html", "<h1>Pricing</h1>");
+    w("storage/site/pricing/plans.json", "{}");
+    w("storage/site/about/index.html", "about");
+    w("agents/checker/agent.md", "agent");
+    w("runs/r1.json", "{}");
+    const io = fsManifestIo(globMatcher);
+    const m = resolveManifest(root, ["storage/site/pricing/**"], ["agents/checker/agent.md", "AGENTS.md"], io);
+    assert.equal(m.problem, null);
+    assert.deepEqual(m.entries.map((e) => e.path), ["agents/checker/agent.md", "storage/site/pricing/index.html", "storage/site/pricing/plans.json"]);
+    assert.match(m.entries[1]!.sha256, /^[0-9a-f]{64}$/);
+    fs.symlinkSync("/etc/hosts", path.join(root, "storage/site/pricing/link.html"));
+    assert.match(resolveManifest(root, ["storage/site/pricing/**"], [], io).problem ?? "", /symbolic link/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a kept entry is used only for its key, with an intact reply, within 7 days", () => {
+  const now = Date.parse("2026-12-03T00:00:00Z");
+  const e = { key: "k", run: "r", step: 1, attempt: "a", at: new Date(now - 3600_000).toISOString(), result: "PASS", resultDigest: digestOf("PASS") };
+  assert.equal(entryUsable(e, "k", now), null);
+  assert.equal(entryUsable(e, "other", now), "another key");
+  assert.match(entryUsable({ ...e, result: "FAIL" }, "k", now) ?? "", /digest/);
+  assert.match(entryUsable({ ...e, at: new Date(now - REUSE_MAX_AGE_MS - 1).toISOString() }, "k", now) ?? "", /7 days/);
+});
