@@ -490,6 +490,9 @@ Indented under a step, any of:
 | \`each: items\` | run once per element of the previous step's JSON array |
 | \`parallel: 3\` | how many \`each:\` instances run at once — default all |
 | \`max_turns: 20\` | the most model turns before the step is stopped, beside \`budget:\` and \`timeout:\` |
+| \`inputs: workspace/storage/site/**\` | the project files the step works from, named in its prompt |
+| \`context: inputs\` | hand the step its instruction and its \`inputs:\` only, not the earlier steps' results |
+| \`reuse: true\` | a read-only checker given exactly the same as an earlier run takes that answer: nothing runs, nothing is charged |
 | \`limits: {web.search: 10}\` | this step's call limits, over the agent's key by key |
 
 ## Writing an agent
