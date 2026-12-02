@@ -133,6 +133,21 @@ export const OAUTH_CAPABILITIES: OAuthCapability[] = [
     proof: [core("tests/oauth-dpop-mtls.test.ts", "tls_client_auth (RFC 8705)"), platform("tests/egress-dpop.test.ts", "a certificate-authenticated connection gives its certificate"), platform(KC, "mutual TLS (RFC 8705)"), cli("tests/cli-connect.test.ts", "--token-auth mtls stores the certificate")],
   },
   {
+    id: "client.protected-resource-metadata", role: "client", title: "An MCP server's sign-in found from its URL", spec: "RFC 9728, MCP authorization",
+    status: "supported", note: "Connections → MCP server, or `foldrun connect NAME --mcp <url>`: the 401's `resource_metadata`, else the well-known places, path (and query) first; a document naming any other resource is refused, and the authorization server must list PKCE S256 and send `iss` (RFC 9207).",
+    proof: [core("tests/oauth-mcp.test.ts", "the 401's resource_metadata is read first"), core("tests/oauth-mcp.test.ts", "metadata for another resource is refused"), platform("tests/oauth-mcp-connect.test.ts", "from the URL alone"), web("tests/oauth-mcp-route.test.ts", "POST { mcp }: discovered, registered"), cli("tests/cli-parity-dashboard.test.ts", "connect --mcp")],
+  },
+  {
+    id: "client.dynamic-registration", role: "client", title: "foldrun registers itself with the server", spec: "RFC 7591, client ID metadata documents",
+    status: "supported", note: "This install's client ID metadata document (`/v1/oauth/client-metadata`) when the server takes one, else dynamic registration as a public client with this install's callback, else a client id you give.",
+    proof: [core("tests/oauth-mcp.test.ts", "registration (RFC 7591)"), platform("tests/oauth-mcp-connect.test.ts", "a server that takes metadata documents"), platform("tests/oauth-mcp-connect.test.ts", "no way to register"), web("tests/oauth-mcp-route.test.ts", "GET /v1/oauth/client-metadata")],
+  },
+  {
+    id: "client.resource-indicators", role: "client", title: "Tokens for one resource", spec: "RFC 8707",
+    status: "supported", note: "An app saved for an MCP server sends `resource` on the authorize, token and every refresh request; the connection is bound to the server's host, so the token never enters a sandbox.",
+    proof: [platform("tests/oauth-mcp-connect.test.ts", "consented with PKCE and resource, stored bound to the server's host")],
+  },
+  {
     id: "client.ciba", role: "client", title: "Client-initiated backchannel authentication", spec: "OpenID CIBA",
     status: "not-needed", note: "No provider an agent needs uses it.",
   },

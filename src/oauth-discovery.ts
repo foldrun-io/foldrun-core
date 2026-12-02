@@ -28,6 +28,11 @@ export interface OAuthServerMetadata {
   dpop_signing_alg_values_supported?: string[];
   scopes_supported?: string[];
   jwks_uri?: string;
+  /** RFC 7591: where a client may register itself (oauth-mcp.ts). */
+  registration_endpoint?: string;
+  /** The server takes a URL as client_id, read from that URL (client ID
+   *  metadata documents; oauth-mcp.ts). */
+  client_id_metadata_document_supported?: boolean;
 }
 
 /** A discovered server, as the fields a saved app and an oauth2 secret take. */
