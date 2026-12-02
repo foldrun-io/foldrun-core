@@ -2754,6 +2754,12 @@ async function runStepBody(
    *  never resolved for [[links]] (it is other runs' words). */
   conversation?: string,
 ) {
+  // FOL-668: `context: inputs` — one meaning on every path (the model's prompt, a command step's files and stdin):
+  // the earlier steps' results and data are not handed on.
+  if (step.context === "inputs") {
+    context = null;
+    priorData = undefined;
+  }
   // Secret values are injected into scripts as environment variables and
   // substituted into API headers, so a model that reads one back — from a
   // script that prints it, an API error that echoes it, or its own `env` —
@@ -3521,6 +3527,10 @@ async function runStepBody(
     }
     if (conversation) prompt = `${conversation}\n\n${prompt}`;
     if (context) prompt += `\n\n<previous_step_results>\n${context.slice(0, CONTEXT_CHARS)}\n</previous_step_results>`;
+    // FOL-668: the files the step's inputs: names (with context: inputs, all it is handed beside its instruction).
+    if (step.inputs?.length) {
+      prompt += `\n\n<inputs>\nThe project files this step works from (read them with your tools):\n${step.inputs.map((p) => `workspace/${p}`).join("\n")}\n</inputs>`;
+    }
     if (priorData !== undefined) {
       // The value itself, beside the prose that mentioned it. This is the
       // lossless half of a handoff: a URL step 1 returned reaches step 3 as
@@ -5942,6 +5952,9 @@ export function buildFlowRun(
       timeout: s.timeout,
       verify: s.verify,
       ...(s.run !== undefined ? { run: s.run } : {}),
+      ...(s.context ? { context: s.context } : {}),
+      ...(s.reuse ? { reuse: true } : {}),
+      ...(s.inputs ? { inputs: s.inputs } : {}),
       loop: s.loop,
       until: s.until,
       loopRemaining: s.loop,

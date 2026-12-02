@@ -42,6 +42,7 @@ import { lintFlow, regexProblem } from "./flow-lint.ts";
 import { parseEval } from "./evals.ts";
 import { refNames } from "./refs.ts";
 import { secondModelProblems } from "./tool-names.ts";
+import { reuseAgentProblem } from "./step-reuse.ts";
 import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
 import matter, { configMatter } from "./matter.ts";
 import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
@@ -451,6 +452,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
   // Agents that grant one of them.
   const outwardAgents: string[] = [];
   const agentNames: string[] = [];
+  const reuseAgents: Record<string, string | null> = {};
   const out: (DeployIssue & { kind?: string })[] = [];
   if (!files.some((f) => /^agents\/[^/]+\/agent\.md$/.test(f.path)) && !files.some((f) => /^\.(claude|agents)\/agents\/[^/]+\.md$/.test(f.path))) {
     out.push({ where: "agents/", message: "no agents yet — add one (agents/<name>/agent.md), or import one from another project" });
@@ -465,6 +467,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     agentNames.push(m[1]);
     const data = front(f.content);
     if (refNames(data.tools).some((t: string) => outwardTools.has(t))) outwardAgents.push(m[1]);
+    reuseAgents[m[1]] = reuseAgentProblem(data);
     for (const w of webWarnings(data, { chrome, chromium })) out.push({ where: f.path, message: w });
     // tools: [debate, review] and second_model: (FOL-418) — warnings, a new rule.
     for (const w of secondModelProblems(data)) out.push({ where: f.path, message: w });
@@ -495,13 +498,14 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
       }
     }
   }
-  if (!outwardAgents.length) return out;
   for (const f of files) {
     if (!/^flows\/[^/]+\.md$/.test(f.path)) continue;
     let flow;
     try { flow = parseFlow(path.basename(f.path), f.content); } catch { continue; }
-    for (const w of lintFlow(flow, { agents: agentNames, outwardAgents })) {
+    if (!outwardAgents.length && !flow.steps.some((s) => s.reuse)) continue;
+    for (const w of lintFlow(flow, { agents: agentNames, outwardAgents, reuseAgents })) {
       if (w.kind === "outward") out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "outward" });
+      else if (w.message.startsWith("reuse: —") && w.message.includes(" cannot run a reused step: ")) out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "reuse" });
     }
   }
   return out;

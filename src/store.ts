@@ -54,6 +54,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { ownToolNames, legacyUseNames, retiredToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
+import { reuseStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
@@ -1234,6 +1235,17 @@ export interface FlowStep {
    *  environment (sandbox, runtime, secrets, network, hooks). Kept exactly as written: never unquoted, never
    *  filled with an input, the previous result or an item — those reach the command as files and stdin. */
   run?: string;
+  /** `context:` (FOL-668) — `all` (the default) hands the step the earlier steps' results and data; `inputs`
+   *  hands it only its instruction and the files its `inputs:` names, never <previous_step_results> or
+   *  <previous_step_data>. */
+  context?: "all" | "inputs";
+  /** `reuse: true` (FOL-668) — when everything this step is given matches a step that already passed (within
+   *  7 days, same project), its stored answer is used: no model call, no sandbox, no charge. Read-only
+   *  checkers only: `stepReuseProblems` lists what makes a step ineligible. */
+  reuse?: boolean;
+  /** `inputs:` (FOL-668) — the project files the step reads, as globs relative to the workspace (written
+   *  `workspace/…`, kept here without that prefix). `inputs: none` is []. */
+  inputs?: string[];
   /** Overrides the agent's own model for this step only. */
   model?: string;
   /** Overrides the agent's own effort for this step only — the expensive
@@ -1743,8 +1755,8 @@ const OPTION_RE = /^(\s+)([a-z_-]+):(.*)$/;
  *  swallowed as an unknown option, silently, along with any typo of a real
  *  key. The consistency suite reads this list against the docs. */
 export const STEP_OPTION_KEYS: ReadonlySet<string> = new Set([
-  "approve", "ask", "case", "delegate", "each", "effort", "else", "limits", "loop", "max", "max_output_tokens", "max_turns", "model",
-  "on-fail", "onfail", "output", "parallel", "preview", "retry", "run", "schema", "timeout", "until", "verify", "wait", "when",
+  "approve", "ask", "case", "context", "delegate", "each", "effort", "else", "inputs", "limits", "loop", "max", "max_output_tokens", "max_turns", "model",
+  "on-fail", "onfail", "output", "parallel", "preview", "retry", "reuse", "run", "schema", "timeout", "until", "verify", "wait", "when",
 ]);
 
 /** A line that opens a markdown block rather than continuing a sentence:
@@ -2066,6 +2078,24 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         if (!command) (step.problems ??= []).push("run: — the command is empty");
         step.run = command;
       }
+      else if (key === "context") {
+        if (value === "all" || value === "inputs") step.context = value;
+        else problem("all (the default) or inputs");
+      }
+      else if (key === "reuse") {
+        if (/^(true|yes)$/i.test(value)) step.reuse = true;
+        else if (!/^(false|no)$/i.test(value)) problem("true or false");
+      }
+      else if (key === "inputs") {
+        if (/^none$/i.test(value)) step.inputs = [];
+        else {
+          const list = value.split(",").map((p) => p.trim()).filter(Boolean);
+          const bad = list.filter((p) => !p.startsWith("workspace/") || p.split("/").some((part) => part === ".." || part === "."));
+          if (!list.length) problem("a list of workspace/… paths or globs, or none");
+          else if (bad.length) problem(`each entry is a path in the project written workspace/…, with no . or .. part (${bad.join(", ")})`);
+          step.inputs = list.filter((p) => !bad.includes(p)).map((p) => p.slice("workspace/".length)).filter(Boolean);
+        }
+      }
       else if (key === "output") {
         if (/^json$/i.test(value)) step.output = "json";
         else problem("the only shape is json");
@@ -2141,6 +2171,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
   }
   endBlock();
   for (const step of steps) for (const p of runStepProblems(step)) (step.problems ??= []).push(p);
+  for (const step of steps) for (const p of reuseStepProblems(step)) (step.problems ??= []).push(p);
   // A frontmatter enum written with a typo — `overlap: que` — read as null
   // and ran with the silent default. flows.md promises otherwise ("a value
   // the option cannot read is a check error, never a guess"); make it true
@@ -3676,6 +3707,15 @@ export interface StepRecord {
   verify?: string;
   /** `run:` (FOL-667), snapshotted when the run is made: this step runs the command, not the agent's model. */
   run?: string;
+  /** `context:`, `reuse:` and `inputs:` (FOL-668), snapshotted when the run is made. */
+  context?: "all" | "inputs";
+  reuse?: boolean;
+  inputs?: string[];
+  /** FOL-668: this step's answer was taken from an earlier run whose step was given exactly the same — no
+   *  model call, no sandbox, no charge. Skipped by every meter, as `carriedFrom` is. */
+  reusedFrom?: { run: string; step: number; attempt?: string; at: string };
+  /** FOL-668: the step already had its one chance to reuse in this run (a loop rewind must run it for real). */
+  reuseTried?: boolean;
   /** Attempts made so far, for the run trace. */
   attempts?: number;
   /**
