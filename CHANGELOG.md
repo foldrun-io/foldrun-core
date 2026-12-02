@@ -13,6 +13,15 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [37.2.0] — 2026-12-02
+
+### New in the public API
+
+- `liveMcpServers` from `@foldrun/core`
+- `isRecipeValue` from `@foldrun/core`
+
+- fix(mcp): an MCP server gets the live token, never a stored secret recipe ([2844189](https://github.com/foldrun-io/foldrun-core/commit/2844189))
+
 ## [37.1.1] — 2026-12-02
 
 - fix(runner): a dependency floor in the runner's own package.json (FOL-670) (#262) ([fd3f68a](https://github.com/foldrun-io/foldrun-core/commit/fd3f68a))
