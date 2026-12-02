@@ -2232,6 +2232,10 @@ export interface RunInContainerArgs {
      *  trusted address to wall the sandbox to (the step's env is not: a
      *  declared secret may shadow HTTPS_PROXY). */
     proxy?: string | null;
+    /** FOL-695: the run was started with its own hosts — the sandbox is
+     *  walled to the proxy whatever its level, and a resumed one that is not
+     *  is stopped, never run on. */
+    held?: true;
   };
   emit: (type: "text" | "tool" | "info" | "error", text: string, extra?: EventExtra) => void;
   /** The run this step belongs to. Stamped on the sandbox as a label so a

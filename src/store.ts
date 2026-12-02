@@ -4068,6 +4068,10 @@ export interface RunRecord {
    *  id the partner maps (customer.ts). Limits, blocks and the provider's
    *  end-user id follow it. Set when the run is made, carried on a re-run. */
   customer?: string;
+  /** FOL-695: the hosts the run was started with — every step's network is
+   *  narrowed to them (egress.ts EgressGrant.runAllow). `[]`: no host. Set
+   *  when the run is made, carried on a re-run; never widened. */
+  allowedHosts?: string[];
   /** FOL-595: the member who pays for this run — their user id in the
    *  account (users.id, never an email: emails change). Fixed when the run
    *  is admitted: the person who started it, in the browser or with their
@@ -4546,6 +4550,8 @@ export interface RunSummary {
   checkpoint?: true;
   /** RunRecord.customer (FOL-168). */
   customer?: string;
+  /** RunRecord.allowedHosts (FOL-695). */
+  allowedHosts?: string[];
   steps: RunSummaryStep[];
 }
 
@@ -4608,6 +4614,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
     ...(run.context ? { context: run.context } : {}),
     ...(isCheckpointRun(run) ? { checkpoint: true as const } : {}),
     ...(run.customer ? { customer: run.customer } : {}),
+    ...(run.allowedHosts ? { allowedHosts: run.allowedHosts } : {}),
     awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event"),
     steps: run.steps.map((s) => {
       // A failed step's last error — and, on a run that failed between

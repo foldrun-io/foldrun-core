@@ -111,7 +111,7 @@ import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
 import { loadCatalog, checkModel, clampEffort, catalogCost, costOf, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
 import { resolveSecrets, getSecret, materializeSecrets, isRecipeValue, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
-import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV } from "./network.ts";
+import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV, normalRunHosts, runHostAllows, RUN_HOSTS_UNHELD } from "./network.ts";
 import { BROWSER_CONFINED_ENV, VENDOR_DOOR_ENV, VENDOR_DOOR_HOSTS, browseNetworkLine, browseVerdict, vendorDoorFor } from "./browse-egress.ts";
 import { SEARCH_DOOR_ENV, searchDoorWanted, searchProvided } from "./search-egress.ts";
 import { materializeFileSecrets, cleanupFileSecrets } from "./secret-files.ts";
@@ -3027,7 +3027,27 @@ async function runStepBody(
     // assembled, because assembling it is synchronous and the document has
     // to be on disk by then. Failures are lines in the trace, not a failed
     // step: the generic HTTP tool still works without the typed ones.
-    for (const w of await prefetchOpenApi(tenant, openApiSources(agentDir, tenant))) push("error", `openapi: ${w}`);
+    // FOL-695: the hosts the run was started with. Read before anything
+    // here reaches out (the openapi: fetch below, a remote's card check), so
+    // none of it goes past the list; and refused at once where this install
+    // cannot hold a step to it — never run wider than asked.
+    const runHosts = runId ? readRun(tenant, path.basename(workspaceRootOf(agentDir)), runId)?.allowedHosts : undefined;
+    if (runHosts) {
+      const iso = process.env.FOLDRUN_RUN_ISOLATION;
+      if (!isolatedRun() || !iso || platform.holdsRunHosts?.(iso) !== true) {
+        push("error", RUN_HOSTS_UNHELD);
+        step.status = "failed";
+        step.finishedAt = new Date().toISOString();
+        save();
+        return;
+      }
+      push("info", `network: this run was started with its own hosts — ${runHosts.length ? runHosts.join(", ") : "none"}; every connection this step opens is held to them, whatever else allows it`);
+    }
+    // A held run fetches no openapi: URL from here (Codex r1: a redirect
+    // could lead off the list); a copy fetched earlier is used as it is.
+    const openApiAll = openApiSources(agentDir, tenant);
+    if (runHosts && openApiAll.length) push("info", `openapi: ${openApiAll.join(", ")} not fetched for a run held to its own hosts — a copy fetched earlier is used, if there is one`);
+    else for (const w of await prefetchOpenApi(tenant, openApiAll)) push("error", `openapi: ${w}`);
     const {
       front, clockEnv, clock, systemPrompt: contextPrompt, promptForSecond, promptLayers, allowed, disabled, apiTools, scriptTools,
       secretEnv, secretScopes, missingSecrets, missingTools, runtime,
@@ -3115,7 +3135,9 @@ async function runStepBody(
     // remotes: — the credentials only they use, made live apart and never
     // merged into liveSecrets, which the scripts' and the sandbox's
     // environments are built from.
-    const remoteLive = await materializeSecrets(remoteSecretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
+    // FOL-695: a held run's outside agents are withheld (below), so their
+    // own credentials are not made live — no token endpoint is asked.
+    const remoteLive = runHosts ? {} : await materializeSecrets(remoteSecretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
     const remoteValue = (name: string): string | undefined => remoteLive[name] ?? liveSecrets[name];
     redactions = redactionsFor({ ...liveSecrets, ...remoteLive, ...providerSecrets, ...providerEnv });
 
@@ -3130,7 +3152,10 @@ async function runStepBody(
     // untrusted fetches are guarded (platform.ts checkUntrustedUrl). A card a
     // hosted install would not call is not called from its sandbox either.
     const cardProblems = new Map<string, string>();
-    for (const r of remotes) {
+    // FOL-695: an outside agent makes calls of its own that no list here
+    // holds — withheld from a run that named its hosts, card not checked.
+    if (runHosts) for (const r of remotes) cardProblems.set(r.name, "this run was started with its own hosts, and an outside agent's own calls are not held to them");
+    for (const r of runHosts ? [] : remotes) {
       const why = await platform.checkUntrustedUrl(r.card);
       if (why) {
         cardProblems.set(r.name, why);
@@ -3833,6 +3858,19 @@ async function runStepBody(
         ],
       });
       grant.network = { level: network.level, hosts: network.hosts };
+      // FOL-695: the run's own hosts, a second gate the proxy holds before
+      // anything else lets a connection out (a secret's hosts included). A
+      // secret is also sent to no host off the list, so even a proxy that did
+      // not know the gate would not fill one there.
+      if (runHosts) {
+        grant.runAllow = [...runHosts];
+        grant.purpose = "run-hosts";
+        for (const g of Object.values(grant.secrets)) {
+          if (g.supply) continue;
+          g.hosts = g.hosts.filter((h) => runHostAllows(runHosts, h) || (!h.includes(":") && runHosts.some((r) => siteCovers(h, r))))
+            .flatMap((h) => (h.startsWith("*.") ? runHosts.filter((r) => siteCovers(h, r)) : [h]));
+        }
+      }
       // network_enforce: true at the account or the workspace asks the proxy
       // to refuse; the proxy adds the install's own switch and has the last
       // word (egress-proxy.ts), so false here never loosens anything.
@@ -3898,13 +3936,30 @@ async function runStepBody(
       const browses = scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
       const browse = browses && lease?.proxy
         ? browseVerdict({
-            level: network.level,
-            enforce: lease.enforce === true,
+            // FOL-695: a run held to its hosts browses as an enforced list does.
+            level: runHosts && network.level === "open" ? "trusted" : network.level,
+            enforce: lease.enforce === true || !!runHosts,
             vendor: clockEnv.FOLDRUN_BROWSER_VENDOR,
-            confines: !!isolation && platform.confinesBrowsing?.(isolation) === true,
+            // A run held to its hosts asked for the wall itself: it holds its
+            // browser wherever the step is walled, whatever the browse switch.
+            confines: !!isolation && (runHosts ? platform.holdsRunHosts?.(isolation) === true : platform.confinesBrowsing?.(isolation) === true),
             door: !!grant.vendorDoor,
           })
         : null;
+      if (lease && runHosts && browses && browse?.kind !== "hosted") {
+        push("error", "browse: refused before it connected — this run was started with its own hosts, and only foldrun's own browser inside this step's sandbox is held to them. Drop browse: <vendor> from the agent's web: block, or start the run without allowedHosts.");
+        await lease.release();
+        step.status = "failed";
+        save();
+        return;
+      }
+      if (runHosts && (!lease?.proxy || !lease.ca)) {
+        push("error", RUN_HOSTS_UNHELD);
+        await lease?.release();
+        step.status = "failed";
+        save();
+        return;
+      }
       if (lease && browse?.kind === "refuse") {
         push("info", networkLine(network, true));
         push("error", browse.message);
@@ -3949,14 +4004,15 @@ async function runStepBody(
       const forward = lease?.proxy && (!browses || browse?.kind === "hosted" || browse?.kind === "vendor") ? lease : null;
       // A browsing step on an install with the door says whether it is held
       // to its list, and which tier its browser falls in (browse-egress.ts).
-      push("info", browse ? browseNetworkLine(network, clockEnv.FOLDRUN_BROWSER_VENDOR, { hosted: browse.kind === "hosted", vendorDoor: browse.kind === "vendor" }) : networkLine(network, forward ? forward.enforce === true : null));
+      push("info", browse ? browseNetworkLine(network, clockEnv.FOLDRUN_BROWSER_VENDOR, { hosted: browse.kind === "hosted", vendorDoor: browse.kind === "vendor" }) : networkLine(network, forward ? forward.enforce === true || !!runHosts : null));
       // Web search under a held list (FOL-128, search-egress.ts): the
       // account's engine through the proxy's search door, for the actions
       // our engine answers — decided here, from this step's own config and
       // the lease's effective enforce, and carried on the grant, which the
       // pod cannot write. Only where the executor walls such a step (the
       // others reach the engine directly). Off a held list: nothing here.
-      const searchDoor = forward && !!isolation && platform.wallsRestricted?.(isolation) === true
+      // A held run has no search door at all (FOL-695): not decided, not said.
+      const searchDoor = forward && !runHosts && !!isolation && platform.wallsRestricted?.(isolation) === true
         ? searchDoorWanted({
             level: network.level,
             defaults: network.defaults,
@@ -3967,6 +4023,8 @@ async function runStepBody(
             limits: stepLimits,
           })
         : { door: null };
+      // FOL-695: a search sends the query's words to an engine the run did
+      // not name — no search door for a run held to its hosts.
       if (searchDoor.door) grant.search = searchDoor.door;
       else delete grant.search;
       if (searchDoor.line) push("info", searchDoor.line);
@@ -4345,7 +4403,9 @@ async function runStepBody(
             // leaf on any host a secret is granted to — an api tool's, a web
             // provider's — not only a bound site, so it is handed the CA
             // whenever the step has one: the web tool trusts it for Chromium.
-            ...(forward?.ca && (bound.length || (browse?.kind === "hosted" && Object.keys(grant.secrets).length)) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
+            // FOL-695: a run held to its hosts has TLS ended at the proxy for
+            // every host, so its sandbox trusts the proxy's CA whatever it binds.
+            ...(forward?.ca && (runHosts || bound.length || (browse?.kind === "hosted" && Object.keys(grant.secrets).length)) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
             ...clockEnv,
             // Who is running: the in-process path stamps scripts with these
             // host-side, but a container rebuilds its tools from its own
@@ -4373,7 +4433,8 @@ async function runStepBody(
         // The proxy's address goes along from the lease itself, for an executor
         // that walls the sandbox to it (Docker, FOL-215): not from the env,
         // where a declared secret may shadow HTTPS_PROXY.
-        network: { level: network.level, enforced: forward?.enforce === true, proxy: forward?.proxy ?? null },
+        // FOL-695: a run held to its hosts is walled whatever its own level.
+        network: { level: network.level, enforced: forward?.enforce === true || !!runHosts, proxy: forward?.proxy ?? null, ...(runHosts ? { held: true as const } : {}) },
         // A test run's state/ and storage/ changes come out under the run.
         divert: testRun && runId ? divertFor(runId) : undefined,
         // Read at copy-out: what the host handed back into the sandbox.
@@ -5682,6 +5743,8 @@ export function buildFlowRun(
   /** FOL-595: the member who pays for it (a user id; RunRecord.payer).
    *  Its own trailing argument, so the signature only widened. */
   payer?: string,
+  /** FOL-695: RunRecord.allowedHosts. */
+  allowedHosts?: string[],
 ): RunRecord {
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
@@ -5702,6 +5765,8 @@ export function buildFlowRun(
     ...(a2a ? { trigger: "a2a" as const, a2a: { task: a2a.task, key: a2a.key } } : {}),
     ...(snapshot ? { snapshot: { id: snapshot } } : {}),
     ...(request ? { request } : {}),
+    // FOL-695: [] is a list (no host), kept as one; absent is none.
+    ...(allowedHosts !== undefined ? { allowedHosts: normalRunHosts(allowedHosts) } : {}),
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: steps.map((s) => ({
@@ -5805,8 +5870,11 @@ export function createFlowRun(
   /** FOL-595: the member who pays for it (a user id; RunRecord.payer).
    *  Its own trailing argument, so the signature only widened. */
   payer?: string,
+  /** FOL-695: the hosts the run was started with (RunRecord.allowedHosts),
+   *  already checked (runHostsProblem). Its own trailing argument. */
+  allowedHosts?: string[],
 ): RunRecord {
-  const run = buildFlowRun(tenant, workspace, steps, flowName, status, tags, startedBy, opts, a2a, snapshot, conversation, inputs, customer, sessionMessages, id, request, payer);
+  const run = buildFlowRun(tenant, workspace, steps, flowName, status, tags, startedBy, opts, a2a, snapshot, conversation, inputs, customer, sessionMessages, id, request, payer, allowedHosts);
   writeRun(tenant, workspace, run);
 
   // Start every run from an empty outputs/ for each agent it will touch.

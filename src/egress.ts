@@ -160,7 +160,18 @@ export interface EgressGrant {
    *  (the /e/ door, live frames, identity, operator, search, text, browse),
    *  never on a copy that may reach private addresses, and not after
    *  `expiresAt`. A purpose the proxy does not know opens nothing. */
-  purpose?: "browse-job";
+  /** "run-hosts" (FOL-695): an ordinary step's lease, held to `runAllow`.
+   *  Set for this reason alone: a proxy from before held runs knows no such
+   *  purpose and opens nothing for it — a rollout fails closed, never runs a
+   *  held step through a proxy that would ignore its list (Codex r2). */
+  purpose?: "browse-job" | "run-hosts";
+  /** FOL-695: the hosts the run was started with (`allowedHosts`), exact
+   *  names. Present (even `[]`): every connection this lease opens must be to
+   *  one of them, refused otherwise whatever `network`, `enforce` or a
+   *  secret's hosts say — the platform's own model call alone excepted. The
+   *  proxy terminates TLS for each, so the name inside the tunnel is held
+   *  too. Written by the worker; a step cannot change it. */
+  runAllow?: string[];
   /** With `purpose`: the absolute end of the lease (ms since the epoch),
    *  never renewed. Required with a purpose: one without is refused. */
   expiresAt?: number;
