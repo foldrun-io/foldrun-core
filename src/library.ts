@@ -529,20 +529,6 @@ export function moveToLibrary(
         .sort()
     : [unit];
   if (!members.length) throw refusal(`${unit} is empty — nothing to move`, 400);
-  // A flat GraphQL tool that names .graphql files beside it would arrive in
-  // the library without them (FOL-679, Codex r3): moved alone, its operations
-  // would resolve against whatever the library's tools/ holds.
-  if (kind === "tools" && !stat.isDirectory() && unit.endsWith(".md")) {
-    let data: Record<string, unknown> = {};
-    try {
-      data = matter(fs.readFileSync(full, "utf8")).data as Record<string, unknown>;
-    } catch {
-      /* the frontmatter check below says so */
-    }
-    const ops = data.operations;
-    const refs = isGraphqlTool(data) && (Array.isArray(ops) ? ops : ops && typeof ops === "object" ? Object.values(ops) : [ops]).some((o) => typeof o === "string" && isGraphqlFileRef(o));
-    if (refs) throw refusal(`${unit} names .graphql files beside it — make it a folder tool (tools/<name>/tool.md with its documents) and move the folder; nothing was moved`, 409);
-  }
 
   const files: { from: string; to: string; replaces: boolean; content: string }[] = [];
   const cannot: string[] = [];
@@ -564,10 +550,22 @@ export function moveToLibrary(
     }
     if (content.length > MAX_EDITABLE_FILE) throw refusal(`${from} is too large for the library (over ${Math.round(MAX_EDITABLE_FILE / 1024)} KB); nothing was moved`, 409);
     if (to.endsWith(".md")) {
+      let data: Record<string, unknown>;
       try {
-        matter(content);
+        data = matter(content).data as Record<string, unknown>;
       } catch {
         throw refusal(`${from} has frontmatter that does not parse; fix it first — nothing was moved`, 409);
+      }
+      // A flat GraphQL tool that names .graphql files beside it would arrive
+      // in the library without them, its operations resolving against
+      // whatever the library's tools/ holds (FOL-679). Read from the very
+      // bytes that are moved.
+      if (kind === "tools" && !stat.isDirectory() && isGraphqlTool(data)) {
+        const ops = data.operations;
+        const list = Array.isArray(ops) ? ops : ops && typeof ops === "object" ? Object.values(ops) : [ops];
+        if (list.some((o) => typeof o === "string" && isGraphqlFileRef(o))) {
+          throw refusal(`${unit} names .graphql files beside it — make it a folder tool (tools/<name>/tool.md with its documents) and move the folder; nothing was moved`, 409);
+        }
       }
     }
     files.push({ from, to, replaces: libraryFileExists(tenant, kind as LibraryKind, to), content });

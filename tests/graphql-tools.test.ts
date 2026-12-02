@@ -709,3 +709,29 @@ test("tool test: with introspection off, an empty data object is no proof the en
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("tool test: a token endpoint that echoes the refresh token in its error gets it masked", async () => {
+  const tokens = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const sent = new URLSearchParams(raw).get("refresh_token");
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_grant", error_description: `refresh token ${sent} is revoked` }));
+    });
+  });
+  await new Promise<void>((r) => tokens.listen(0, "127.0.0.1", r));
+  try {
+    const tokenUrl = `http://127.0.0.1:${(tokens.address() as { port: number }).port}/token`;
+    await withWorkspace({ "tools/gh.md": `---\ntransport: graphql\nname: gh\nurl: https://x.test/graphql\nheaders:\n  Authorization: Bearer \${GH_OAUTH}\n---\n` }, async () => {
+      const { setOAuth2Secret } = await import("../src/secrets.ts");
+      setOAuth2Secret("acme", "GH_OAUTH", { token_url: tokenUrl, client_id: "client-id-x", refresh_token: "refresh-echo-0123456789" });
+      const r = await testTool("acme", "desk", workspaceTools("acme", "desk").gh!);
+      assert.equal(r.ok, false);
+      assert.match(r.summary, /could not be refreshed/);
+      assert.doesNotMatch(r.detail, /refresh-echo-0123456789/, r.detail);
+    });
+  } finally {
+    await new Promise<void>((r) => tokens.close(() => r()));
+  }
+});

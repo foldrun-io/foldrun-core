@@ -19,7 +19,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { resolveSecrets, materializeSecrets, secretSites } from "./secrets.ts";
+import { resolveSecrets, materializeSecrets, secretSites, isRecipeValue } from "./secrets.ts";
 import { siteCovers } from "./network.ts";
 import { listAgents, workspaceDir, type ToolDef } from "./store.ts";
 import { libraryDir } from "./library.ts";
@@ -652,6 +652,25 @@ function pickOperation(
   return { op, variables };
 }
 
+/** Every string of 8 characters or more inside a recipe's JSON. */
+function recipeStrings(value: string): string[] {
+  const at = value.indexOf(" ");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value.slice(at + 1));
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  const walk = (v: unknown) => {
+    if (typeof v === "string") {
+      if (v.trim().length >= 8) out.push(v);
+    } else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x);
+  };
+  walk(parsed);
+  return out;
+}
+
 /** `data.__typename` of a `{ __typename }` answer: the proof the endpoint
  *  answered GraphQL, not a page or an empty object. */
 function typenameOf(text: string): string | null {
@@ -675,7 +694,15 @@ function boundOverPlainHttp(bound: Record<string, string[]>, url: URL): string[]
 /** What came back, with every secret the tool was sent masked: an endpoint
  *  that echoes a header must not hand the key to whoever pressed Test. */
 function scrubber(env: Record<string, string>, names: readonly string[]): (text: string) => string {
-  const red = redactionsFor(Object.fromEntries(names.filter((n) => n in env).map((n) => [n, env[n]])));
+  const values: Record<string, string> = {};
+  for (const n of names.filter((n) => n in env)) {
+    values[n] = env[n];
+    // A stored recipe (@oauth2 {…}: a refresh token, a client secret) is
+    // masked field by field too: a token endpoint's error may echo one of
+    // them alone (Codex r4).
+    if (isRecipeValue(env[n])) recipeStrings(env[n]).forEach((v, i) => (values[`${n}#${i}`] = v));
+  }
+  const red = redactionsFor(values).map(([v, name]) => [v, name.replace(/#\d+$/, "")] as [string, string]);
   return (text) => (red.length ? scrubWith(red, text) : text);
 }
 
@@ -784,7 +811,7 @@ async function testGraphql(
     // will not (a GraphQL error answer, not a refused request).
     if (errored && label === "schema" && answer.status < 500 && answer.status !== 401 && answer.status !== 403 && firstError(answer.text)) {
       const probe = await send(JSON.stringify({ query: "query { __typename }" }));
-      if (probe.ok && typenameOf(probe.text) !== null) {
+      if (probe.ok && !notGraphqlAnswer(probe.text) && typenameOf(probe.text) !== null) {
         return {
           ok: missing.length === 0,
           transport,
