@@ -4919,8 +4919,10 @@ async function runStepBody(
         await serving?.close();
         serving = null;
         await lease.release();
-        // After release: the receipt outlives the lease, and the relays the
-        // release closed have flushed what they moved.
+        // After release: the receipt outlives the lease. Relays the release
+        // closed on this process have sent their last checkpoint (the read
+        // waits for those); one on another proxy replica may land later,
+        // until settlement (traffic plan) makes the figure final.
         await readProxyTraffic();
       }
       // Nothing a test run left in storage/public/ reached storage/, so
