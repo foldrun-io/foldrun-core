@@ -44,8 +44,10 @@ export type Edition = "self-hosted" | "hosted";
  *  one does not become a run. `detail` is what the sender and the log are
  *  told, because a silent drop reads exactly like a broken hook. */
 export type TriggerAdmission =
-  | { admit: true }
-  | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "paused" | "halted" | "debounced" | "filtered"; detail: string; firesAt?: number };
+  /** `claim`: with an idempotency key, the claim's token — the id to give
+   *  the run, and to hand back to settleTrigger / rollbackTrigger. */
+  | { admit: true; claim?: string }
+  | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "paused" | "halted" | "debounced" | "filtered" | "in-progress" | "fenced"; detail: string; firesAt?: number };
 
 export interface PlatformHooks {
   /** Is this a hosted install? The ONE question every commercial surface —
@@ -143,8 +145,15 @@ export interface PlatformHooks {
     /** `fields`: what the flow's `filter:` is matched against — a webhook's
      *  JSON, an email, a chained run, a storage event. Absent: no filter
      *  applies (a schedule has nothing to match). */
-    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown },
+    /** `fence`: asked just before the gate writes anything that would make
+     *  a run later (a debounced burst) — false and nothing is written
+     *  (`fenced`). For a held trigger connection's holder (FOL-686). */
+    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown; fence?: () => boolean },
   ): Promise<TriggerAdmission>;
+  /** An admitted delivery's run was made: its idempotency claim is marked
+   *  done with that run, so it never lapses into a free key while the run
+   *  exists. Optional: the default gate records nothing. */
+  settleTrigger?(tenant: string, workspace: string, flow: FlowInfo, opts: { deliveryKey?: string | null; runId: string; claim?: string }): Promise<void>;
   /** An admitted trigger whose start then threw. Undoes what admitTrigger
    *  recorded — the delivery as seen, the throttle window — so the sender's
    *  retry is a fresh event rather than a "duplicate" of a run that never
@@ -155,7 +164,11 @@ export interface PlatformHooks {
     flow: FlowInfo,
     /** `code`: the refusal's own code, when it had one — `waiting_cap`
      *  is logged as `queue-full` rather than `failed`. */
-    opts?: { deliveryKey?: string | null; reason?: string; code?: string },
+    /** `runId`: the start failed after its run was made (queue.ts
+     *  runOfFailedStart) — the delivery stays handled, marked with that run,
+     *  so a redelivery cannot start a second one. `claim`: the token the
+     *  admission returned — only that start's claim is settled or released. */
+    opts?: { deliveryKey?: string | null; reason?: string; code?: string; runId?: string; claim?: string },
   ): Promise<void>;
   /** Step executors by FOLDRUN_RUN_ISOLATION value, beyond the `container`
    *  one core ships. The platform adds `k8s`. */
