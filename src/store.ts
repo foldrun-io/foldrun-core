@@ -4472,6 +4472,11 @@ export interface RunRecord {
    *  first id, kept across rotations) that asked. A correlation only — the
    *  protocol's own state lives in the platform's a2a_tasks. */
   a2a?: { task: string; key: string };
+  /** FOL-729: the flow's `model:` (or a caller's override) the run was
+   *  started with, kept so a job lined up again without one (boot recovery,
+   *  a stranded start, a resume after a gate) drives it the same way. Set
+   *  when the run is made, never after. */
+  modelOverride?: string;
   /** FOL-482: the id the caller gave this start before sending it (a cloud
    *  turn or cloud job): one start per id in a project, so a retry after a
    *  lost answer gets this run back. Set when the run is made, never after. */
