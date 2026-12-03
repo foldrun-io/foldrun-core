@@ -3554,15 +3554,10 @@ async function runStepBody(
     // What actually goes on the wire: a tier the gateway remapped is sent
     // as the gateway's id, and that id — not our tier word — is what the
     // catalogue can have an opinion about.
-    // A re-attached sandbox is still on the model it was funded for and
-    // started with, whatever this worker's own map says now (FOL-713 B3b,
-    // Codex on B3b-2 r17): priced as what it sends.
-    const fundedWire = reattaching && step.executionId ? step.executionModel?.split("|")[1] : undefined;
     const wireModel =
-      fundedWire ||
-      ({ haiku: rideEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL,
+      { haiku: rideEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL,
         sonnet: rideEnv.ANTHROPIC_DEFAULT_SONNET_MODEL,
-        opus: rideEnv.ANTHROPIC_DEFAULT_OPUS_MODEL }[model] ?? model);
+        opus: rideEnv.ANTHROPIC_DEFAULT_OPUS_MODEL }[model] ?? model;
     // foldrun's door is answered by the egress proxy alone, never from here:
     // no catalogue to fetch — the name's own price below.
     if (rideEnv.ANTHROPIC_BASE_URL && !translator && !isSupplyDoor(rideEnv.ANTHROPIC_BASE_URL)) {
@@ -5302,8 +5297,6 @@ async function runStepBody(
           // full re-run.
           step.podLostTry = {
             status: "lost",
-            // Priced at the model it sent (wireModel: a re-attached sandbox's
-            // funded one; Codex on B3b-2 r16–r17).
             costUsd: repriced(catalog, wireModel, first.usage ?? null, first.costUsd, push, first.turnsCostUsd),
             tokens: tokensOf(first.usage),
             ...(typeof first.turns === "number" ? { turns: first.turns } : {}),
@@ -5321,9 +5314,9 @@ async function runStepBody(
             ...(step.executionModel?.split("|")[1] ? { wire: step.executionModel.split("|")[1] } : {}),
             // The size this go held: this attempt's (the record's says the
             // last attempt's until the full go returns; Codex on B3b-2 r16).
-            // A re-attached slim pod held what its own driver reserved when
-            // it started (step.holding), not what this one would now.
-            ...(step.executionId && (reattaching && step.holding ? step.holding : held) ? { reserved: { ...((reattaching && step.holding) || held)! } } : {}),
+            // The size this attempt held (as the full go's row records it;
+            // a re-attach across a size change is amendment 17c, B3b-4).
+            ...(step.executionId && held ? { reserved: { ...held } } : {}),
             ...(step.executionId && step.trafficMark
               ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
               : {}),
