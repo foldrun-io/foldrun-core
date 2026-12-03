@@ -360,10 +360,13 @@ test("a gated command step with ask: is refused, and never handed to on-fail: wi
   };
   const files = { ...AGENT, "agents/fixer/agent.md": "---\nname: fixer\ndescription: fixes\n---\n\nFix.\n" };
   await withWs("fake", fake, files, async () => {
-    const run = startFlowRun("acme", "desk", [step({ approve: true, ask: "which branch?", onFail: "fixer" })], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
-    assert.equal(done?.status, "failed");
-    assert.ok(!ran.includes("agents/fixer"), `the rescuer never ran: ${JSON.stringify(ran)}`);
-    assert.ok(done!.steps[0]!.events.some((e) => /needs an approval it never got/.test(e.text)), JSON.stringify(done!.steps[0]!.events.map((e) => e.text)));
+    // With approve: and ask:, and with ask: alone (Codex r2): a question nobody answered is a gate too.
+    for (const gate of [{ approve: true, ask: "which branch?" }, { ask: "which branch?" }]) {
+      const run = startFlowRun("acme", "desk", [step({ ...gate, onFail: "fixer" })], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.status, "failed");
+      assert.ok(!ran.includes("agents/fixer"), `the rescuer never ran: ${JSON.stringify(ran)}`);
+      assert.ok(done!.steps[0]!.events.some((e) => /needs an approval, answer or event it never got/.test(e.text)), JSON.stringify(done!.steps[0]!.events.map((e) => e.text)));
+    }
   });
 });

@@ -7959,11 +7959,11 @@ function driveRunInner(
           // (Codex r6). The attempt is the launch's own mark; with none, nothing on the record is this attempt's.
           // A gated step nobody released is never handed on: the rescuer would do the job without the approval
           // (a command step with approve: and ask: is refused before it parks — Codex r1, FOL-708).
-          if (step.approve && !step.approvedAt) {
+          if ((step.approve || step.ask || step.waitFor === "event") && !step.approvedAt) {
             step.events.push({
               t: new Date().toISOString(),
               type: "info",
-              text: `not handing to [[${step.onFail}]] (on-fail): this step needs an approval it never got`,
+              text: `not handing to [[${step.onFail}]] (on-fail): this step needs an approval, answer or event it never got`,
             });
             save();
             return;
