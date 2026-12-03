@@ -6015,14 +6015,14 @@ function jsonItems(data: unknown, step: StepRecord, take: number): string[] {
   return list.slice(0, take).map((v) => (typeof v === "string" ? v : JSON.stringify(v)));
 }
 
-/** The same elements as jsonItems, each as JSON whatever its type (FOL-708). */
-function jsonItemsTyped(data: unknown): string[] | null {
+/** The same elements as jsonItems, each as JSON whatever its type, the first `take` only (FOL-708). */
+function jsonItemsTyped(data: unknown, take: number): string[] | null {
   let list: unknown[] | null = Array.isArray(data) ? data : null;
   if (!list && data && typeof data === "object") {
     const arrays = Object.values(data as Record<string, unknown>).filter((v) => Array.isArray(v));
     if (arrays.length === 1) list = arrays[0] as unknown[];
   }
-  return list ? list.map((v) => JSON.stringify(v) ?? "null") : null;
+  return list ? list.slice(0, take).map((v) => JSON.stringify(v) ?? "null") : null;
 }
 
 function csvItems(workspaceDir: string, step: StepRecord, take: number): string[] {
@@ -6985,7 +6985,7 @@ function driveRunInner(
               (dropped ? ` (more items existed — capped at ${cap})` : ""),
           });
           const at = run.steps.indexOf(step);
-          const typed = step.each === "items" ? jsonItemsTyped(ctxData) : null;
+          const typed = step.each === "items" && step.run !== undefined ? jsonItemsTyped(ctxData, used.length) : null;
           const instances: StepRecord[] = used.map((item, i) => ({
             ...step,
             each: undefined,
@@ -7804,7 +7804,7 @@ function driveRunInner(
                   step.events.push({
                     t: new Date().toISOString(),
                     type: "info",
-                    text: `not retried — it was refused before it ran, and another attempt is refused the same way (${attempts - attempt} left unused)`,
+                    text: `not retried — it was refused before it ran, and a refusal is not retried (${attempts - attempt} left unused)`,
                   });
                   save();
                   break;
@@ -7957,6 +7957,17 @@ function driveRunInner(
           // Handed over only on proof: this attempt's command is recorded as started and failed, or as never
           // started. Anything else — a missed start line, an exit that never came back — may have done its work
           // (Codex r6). The attempt is the launch's own mark; with none, nothing on the record is this attempt's.
+          // A gated step nobody released is never handed on: the rescuer would do the job without the approval
+          // (a command step with approve: and ask: is refused before it parks — Codex r1, FOL-708).
+          if (step.approve && !step.approvedAt) {
+            step.events.push({
+              t: new Date().toISOString(),
+              type: "info",
+              text: `not handing to [[${step.onFail}]] (on-fail): this step needs an approval it never got`,
+            });
+            save();
+            return;
+          }
           if (step.run !== undefined && !commandRescueSafe(step.events.slice(commandAttemptFrom(step, step.events.length)))) {
             step.events.push({
               t: new Date().toISOString(),

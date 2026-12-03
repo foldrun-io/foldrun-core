@@ -351,3 +351,19 @@ test("each: items gives a command the element as JSON too, and the step's words 
   assert.deepEqual(cmd.map((a) => a.input.commandFiles?.item_json).sort(), ["\"42\"", "42"]);
   assert.ok(cmd.every((a) => a.input.commandFiles?.task === "Check each one."), JSON.stringify(cmd.map((a) => a.input.commandFiles)));
 });
+
+test("a gated command step with ask: is refused, and never handed to on-fail: without its approval (Codex r1)", async () => {
+  const ran: string[] = [];
+  const fake: Fake = async (args) => {
+    ran.push(args.input.agentRel);
+    return ok("done");
+  };
+  const files = { ...AGENT, "agents/fixer/agent.md": "---\nname: fixer\ndescription: fixes\n---\n\nFix.\n" };
+  await withWs("fake", fake, files, async () => {
+    const run = startFlowRun("acme", "desk", [step({ approve: true, ask: "which branch?", onFail: "fixer" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.ok(!ran.includes("agents/fixer"), `the rescuer never ran: ${JSON.stringify(ran)}`);
+    assert.ok(done!.steps[0]!.events.some((e) => /needs an approval it never got/.test(e.text)), JSON.stringify(done!.steps[0]!.events.map((e) => e.text)));
+  });
+});
