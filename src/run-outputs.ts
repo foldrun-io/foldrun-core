@@ -65,7 +65,7 @@ import { opsError } from "./ops-log.ts";
 import { localDisk } from "./mirror-base.ts";
 import { refusalText } from "./run-output-refusal.ts";
 export { refusalText };
-import { isOneSegment, listRunOutputsOnVolume, registerRunRemovedHook, runOutputPathOnVolume, type RefusedOutput, type RunOutputFile } from "./store.ts";
+import { isAgentName, listRunOutputsOnVolume, runOutputArchiveDir, registerRunRemovedHook, runOutputPathOnVolume, type RefusedOutput, type RunOutputFile } from "./store.ts";
 
 // ----------------------------------------------------------- the record store
 
@@ -96,10 +96,33 @@ export interface RunOutputStore {
   bytes?(tenant: string, workspace: string): number;
 }
 
+/** An account, project or run id as the store's folders take it. Never an
+ *  agent's name: that is agentName below (FOL-552). */
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,120}$/;
 function safeName(v: string, what: string): string {
   if (!SAFE.test(v)) throw new Error(`illegal ${what}: ${v}`);
   return v;
+}
+
+/** An agent's name, by the one rule every agent folder is held to (store.ts
+ *  isAgentName): `_reviewer`, `code_reviewer`, `my agent` are agents and keep
+ *  their outputs. A path (`..`, `a/b`, a NUL, empty) is refused. FOL-552: the
+ *  store refused any name outside SAFE, so on a pod-local worker such an
+ *  agent's outputs, a snapshot run's patch included, were lost. */
+function agentName(v: unknown): string {
+  if (!isAgentName(v)) throw new Error(`illegal agent: ${JSON.stringify(v)}`);
+  return v;
+}
+
+/** The file one agent's record is kept in, in the local store: a hash of the
+ *  name, whatever the name is, so what a file system does to a name (its
+ *  length, case folding, Unicode normalisation, a leading dot) can neither
+ *  refuse it nor make two agents one file. The record inside names the agent;
+ *  a record is found by what it says, never by its file's name (a store
+ *  written before FOL-552 named it `<agent>.json`, and on a case-folding disk
+ *  `writer.json` IS `Writer.json`). */
+export function runOutputRecordFile(agent: string): string {
+  return `~${crypto.createHash("sha256").update(agentName(agent), "utf8").digest("hex")}.json`;
 }
 
 /*
@@ -112,47 +135,87 @@ function safeName(v: string, what: string): string {
  */
 
 /** Where the volume keeps one run's outputs of one agent, when the store is
- *  off. The agent is checked as its folder is (isOneSegment): `_reviewer` is
- *  an agent; the store's stricter names are the store's own. */
+ *  off. The agent is checked as its folder is (isAgentName), as the store
+ *  checks it. */
 export function runOutputsVolumeDir(workspaceRoot: string, runId: string, agent: string): string {
-  if (!isOneSegment(agent)) throw new Error(`illegal agent: ${agent}`);
-  return path.join(workspaceRoot, "runs", safeName(runId, "run"), "outputs", agent);
+  return path.join(workspaceRoot, "runs", safeName(runId, "run"), "outputs", agentName(agent));
 }
 
-/** Files under <data>/.run-outputs/<tenant>/<workspace>/<run>/<agent>.json.
+/** Write a file whole or not at all. */
+function writeWhole(file: string, body: string): void {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, body);
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+/** Files under <data>/.run-outputs/<tenant>/<workspace>/<run>/<hash>.json.
  *  For an install that has a blob store but no database (and for the tests):
  *  the database one is platform's run-outputs-pg.ts. */
 export function localRunOutputStore(root: string = path.join(dataRoot(), ".run-outputs")): RunOutputStore {
   const dir = (t: string, w: string, r: string) => path.join(root, safeName(t, "tenant"), safeName(w, "workspace"), safeName(r, "run"));
-  const readDir = (d: string): RunOutputRecord[] => {
-    if (!fs.existsSync(d)) return [];
-    const out: RunOutputRecord[] = [];
-    for (const f of fs.readdirSync(d)) {
+  /** Each record with the file (as the folder names it) it was read from.
+   *  A file that cannot be READ throws (a clear that saw nothing must not pass
+   *  for done); one that is not JSON is a torn write, not a record. */
+  const filesIn = (d: string): { file: string; rec: RunOutputRecord }[] => {
+    let names: string[];
+    try {
+      names = fs.readdirSync(d);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
+    const out: { file: string; rec: RunOutputRecord }[] = [];
+    for (const f of names) {
       if (!f.endsWith(".json")) continue;
+      let body: string;
       try {
-        out.push(JSON.parse(fs.readFileSync(path.join(d, f), "utf8")) as RunOutputRecord);
+        body = fs.readFileSync(path.join(d, f), "utf8");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue; // dropped since the listing
+        throw err;
+      }
+      try {
+        out.push({ file: path.join(d, f), rec: JSON.parse(body) as RunOutputRecord });
       } catch {
         // a torn write is not a record
       }
     }
     return out;
   };
-  const allIn = (base: string): RunOutputRecord[] => (fs.existsSync(base) ? fs.readdirSync(base).flatMap((r) => readDir(path.join(base, r))) : []);
+  /** One record per agent: where a write stopped between its new file and
+   *  removing the legacy one, the new file (runOutputRecordFile) is the record. */
+  const readDir = (d: string): RunOutputRecord[] => {
+    const by = new Map<string, { file: string; rec: RunOutputRecord }>();
+    for (const x of filesIn(d)) {
+      const had = by.get(x.rec.agent);
+      if (!had || (isAgentName(x.rec.agent) && path.basename(x.file) === runOutputRecordFile(x.rec.agent))) by.set(x.rec.agent, x);
+    }
+    return [...by.values()].map((x) => x.rec);
+  };
+  const runsIn = (base: string): string[] => (fs.existsSync(base) ? fs.readdirSync(base).map((r) => path.join(base, r)) : []);
+  const allIn = (base: string): RunOutputRecord[] => runsIn(base).flatMap(readDir);
+  /** Every record FILE, duplicates included: what a drop removes, it answers
+   *  (each holds a pin to let go of, even a legacy twin — Codex). */
+  const physicalIn = (base: string): RunOutputRecord[] => runsIn(base).flatMap((r) => filesIn(r).map((x) => x.rec));
   return {
     kind: "local",
     async put(rec) {
       const d = dir(rec.tenant, rec.workspace, rec.runId);
       fs.mkdirSync(d, { recursive: true });
-      const file = path.join(d, `${safeName(rec.agent, "agent")}.json`);
-      let prev: RunOutputRecord | null = null;
-      try {
-        prev = JSON.parse(fs.readFileSync(file, "utf8")) as RunOutputRecord;
-      } catch {
-        // none
-      }
-      const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(rec));
-      fs.renameSync(tmp, file);
+      const file = path.join(d, runOutputRecordFile(rec.agent));
+      const mine = filesIn(d).filter((x) => x.rec.agent === rec.agent);
+      const prev = mine.find((x) => x.file === file)?.rec ?? mine[0]?.rec ?? null;
+      writeWhole(file, JSON.stringify(rec));
+      // The record this one replaces under its pre-FOL-552 name (`<agent>.json`,
+      // which never folds to a `~<hash>` name) goes: the caller releases its
+      // pin. A legacy twin left by a write that stopped part way is NOT the one
+      // replaced: it stays, so a drop still answers it and lets its pin go.
+      for (const x of mine) if (x.file !== file && x.rec === prev) fs.rmSync(x.file, { force: true });
       return prev;
     },
     async list(t, w, r) {
@@ -161,21 +224,22 @@ export function localRunOutputStore(root: string = path.join(dataRoot(), ".run-o
     async drop({ tenant, workspace, runId, agent }) {
       safeName(tenant, "tenant");
       if (agent !== undefined) {
-        // One agent's record of one run: its file alone.
+        // One agent's record of one run: the files that say they are its own,
+        // and only those (a name the disk folds to another agent's is not).
         if (!workspace || !runId) throw new Error("dropping one agent's outputs needs its workspace and run");
-        const file = path.join(dir(tenant, workspace, runId), `${safeName(agent, "agent")}.json`);
-        const had = readDir(dir(tenant, workspace, runId)).filter((r) => r.agent === agent);
-        fs.rmSync(file, { force: true });
-        return had;
+        agentName(agent);
+        const mine = filesIn(dir(tenant, workspace, runId)).filter((x) => x.rec.agent === agent);
+        for (const x of mine) fs.rmSync(x.file, { force: true });
+        return mine.map((x) => x.rec);
       }
       if (workspace && runId) {
         const d = dir(tenant, workspace, runId);
-        const had = readDir(d);
+        const had = filesIn(d).map((x) => x.rec);
         fs.rmSync(d, { recursive: true, force: true });
         return had;
       }
       const base = workspace ? path.join(root, tenant, safeName(workspace, "workspace")) : path.join(root, tenant);
-      const had = workspace ? allIn(base) : fs.existsSync(base) ? fs.readdirSync(base).flatMap((w) => allIn(path.join(base, w))) : [];
+      const had = workspace ? physicalIn(base) : runsIn(base).flatMap(physicalIn);
       fs.rmSync(base, { recursive: true, force: true });
       return had;
     },
@@ -186,14 +250,20 @@ export function localRunOutputStore(root: string = path.join(dataRoot(), ".run-o
     async move(t, from, to) {
       const a = path.join(root, safeName(t, "tenant"), safeName(from, "workspace"));
       const b = path.join(root, t, safeName(to, "workspace"));
-      fs.rmSync(b, { recursive: true, force: true });
-      if (!fs.existsSync(a)) return;
-      fs.renameSync(a, b);
-      for (const rec of allIn(b)) {
-        rec.workspace = to;
-        const f = path.join(b, rec.runId, `${rec.agent}.json`);
-        fs.writeFileSync(f, JSON.stringify(rec));
+      if (!fs.existsSync(a)) {
+        fs.rmSync(b, { recursive: true, force: true });
+        return;
       }
+      // Each record is rewritten whole, in the file it was read from, BEFORE
+      // the folder moves: a write that fails is thrown with every record
+      // still under `from`, so the caller's retry finds them there (a record
+      // saying `to` early is harmless: nothing reads its workspace field).
+      for (const r of runsIn(a)) {
+        if (!fs.statSync(r).isDirectory()) continue;
+        for (const x of filesIn(r)) writeWhole(x.file, JSON.stringify({ ...x.rec, workspace: to }));
+      }
+      fs.rmSync(b, { recursive: true, force: true });
+      fs.renameSync(a, b);
     },
   };
 }
@@ -310,7 +380,7 @@ export async function publishRunOutputs(
   agent: string,
   dir: string,
 ): Promise<PublishedOutputs> {
-  safeName(agent, "agent");
+  agentName(agent);
   const fileMax = b.fileMaxBytes();
   const fileCap = fileMax > 0 ? Math.min(fileMax, HARD_OUTPUT_FILE_BYTES) : HARD_OUTPUT_FILE_BYTES;
   const runMax = b.runMaxBytes();
@@ -566,7 +636,7 @@ export interface OpenedOutput {
 /** One archived output, or null when the name escapes the archive or names
  *  nothing — the API serves only what this returns. */
 export async function openRunOutput(tenant: string, workspace: string, runId: string, agent: string, rel: string): Promise<OpenedOutput | null> {
-  if (!agent || !rel || agent.includes("/") || agent.includes("\\") || agent.startsWith(".")) return null;
+  if (!isAgentName(agent) || !rel) return null;
   const rec = (await recordsOf(tenant, workspace, runId)).find((r) => r.agent === agent);
   if (rec && OUT.backend) {
     const m = await loadManifest(readDeps(OUT.backend), tenant, rec.manifest);
@@ -645,10 +715,13 @@ export async function dropRunOutputs(tenant: string, workspace: string, runId: s
  *  attempt starts from none (FOL-496), so an earlier attempt's patch is never
  *  what the run returns. The volume copy goes too. */
 export async function dropRunAgentOutputs(tenant: string, workspace: string, workspaceRoot: string, runId: string, agent: string): Promise<void> {
-  fs.rmSync(runOutputsVolumeDir(workspaceRoot, runId, agent), { recursive: true, force: true });
+  runOutputsVolumeDir(workspaceRoot, runId, agent); // refuses what is not an agent's name
+  // Only the folder that is exactly this agent's (runOutputArchiveDir): on a
+  // case-folding disk `writer` must not take `Writer`'s, and no link is followed.
+  const kept = runOutputArchiveDir(workspaceRoot, runId, agent);
+  if (kept) fs.rmSync(kept, { recursive: true, force: true });
   const b = OUT.backend;
-  // A name the store refuses was never kept there.
-  if (!b || !SAFE.test(agent)) return;
+  if (!b) return;
   await releaseRecords(b, await b.store.drop({ tenant, workspace, runId, agent }));
 }
 

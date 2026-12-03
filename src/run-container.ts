@@ -341,7 +341,9 @@ const DENY_BACK_NODE_MODULES = /(^|\/)node_modules(\/|$)/;
 /** Should this container-side path be applied back to the host workspace? */
 export function allowedBack(rel: string): boolean {
   const norm = rel.replaceAll("\\", "/");
-  if (norm.includes("..")) return false;
+  // A `..` SEGMENT climbs; `a..b` is a name (an agent `_review..v2` lost every
+  // output when any `..` was refused — FOL-552).
+  if (norm.split("/").includes("..")) return false;
   if (isPlatformPath(norm)) return false;
   if (DENY_BACK.some((d) => norm === d.replace(/\/$/, "") || norm.startsWith(d))) return false;
   if (DENY_BACK_RE.test(norm)) return false;
