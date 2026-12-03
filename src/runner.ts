@@ -3839,7 +3839,7 @@ async function runStepBody(
       const no = await fund(step, { resolved: model, wire, supply: secondSupply === fallbackEnv ? "own" : "operator" });
       if (no) push("info", `not retried on the fallback provider — ${no}`);
       // Funded: the go below runs on it, and is not asked again.
-      else if (!step.subagentOf && step.executionModel) step.executionModel = `${model}|${wire}`;
+      else if (step.executionModel) step.executionModel = `${model}|${wire}`;
       return !no;
     };
     const fallbackSupply: StepSupply = secondSupply === fallbackEnv ? "own" : "operator";
@@ -3859,8 +3859,9 @@ async function runStepBody(
         push("info", `not run on ${wire} — ${no}`);
         return no;
       }
-      // A delegated job's model is its own; the step's funded model moves only for the step itself.
-      if (!step.subagentOf) step.executionModel = key;
+      // What this record's goes are now funded for (a delegated job keeps
+      // its own, apart from its parent's).
+      step.executionModel = key;
       return null;
     };
     // Where this step stands on a second supply, for the refusal sentence.
@@ -8089,8 +8090,10 @@ function driveRunInner(
                 save();
                 return { status: "failed", result: `${child.agent} was not started: ${no}`, wrote: [] };
               }
-              // The model it was funded for is the one it runs.
+              // The model it was funded for is the one it runs, and what its
+              // further goes are checked against.
               child.executionRun = run.id;
+              child.executionModel = modelKey(asked);
               if (asked?.own) child.executionAgentModel = asked.own;
               else delete child.executionAgentModel;
             }
