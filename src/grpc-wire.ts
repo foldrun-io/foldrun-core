@@ -497,11 +497,23 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
     stream.on("trailers", (t) => {
       trailers = plainHeaders(t);
     });
+    // The outcome is read once the stream has closed, when its reset code
+    // (if any) is known: Node emits end before close (Codex r8).
+    let ended = false;
     stream.on("end", () => {
+      ended = true;
+    });
+    const decide = () => {
       // A partial message then a failing status: the status is the outcome
       // (the egress relay ends a failed upstream that way, Codex r7).
       const early = trailers["grpc-status"] === undefined ? null : statusOf(trailers["grpc-status"]);
       if ((head || have) && early !== null && early !== 0) return finish(early, decodeGrpcMessage(trailers["grpc-message"]), { fromServer: true });
+      // A reset with no status of the server's: CANCEL is CANCELLED, any
+      // other code UNAVAILABLE — not a framing or trailer fault (Codex r8).
+      const rst = stream?.rstCode ?? 0;
+      if (early === null && rst !== 0 && trailers["grpc-status"] === undefined) {
+        return finish(rst === http2.constants.NGHTTP2_CANCEL ? 1 : 14, `the server reset the stream (HTTP/2 code ${rst}) before its final status`);
+      }
       if (head || have) return finish(13, "the answer ended inside a message");
       // The final status is in the trailers: one in the first headers of an
       // answer that went on to send data is not the call's outcome.
@@ -513,8 +525,9 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
       if (code === null) return finish(13, `grpc-status ${JSON.stringify(status)} is not a status`);
       if (opts.unary && code === 0 && messages.length === 0) return finish(13, "a unary method answered OK with no message");
       finish(code, decodeGrpcMessage(trailers["grpc-status"] !== undefined ? trailers["grpc-message"] : headers["grpc-message"]), { fromServer: true });
-    });
+    };
     stream.on("close", () => {
+      if (!settled && ended) return decide();
       if (!settled) finish(14, `the stream closed (HTTP/2 code ${stream?.rstCode ?? "?"}) before the call finished`);
     });
     stream.on("error", (err) => finish(14, `the stream failed: ${err.message}`));
