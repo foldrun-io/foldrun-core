@@ -2651,8 +2651,11 @@ export function recordAttempt(
   // From the step's figure when this attempt began (its mark), so bytes an
   // older row never counted (one from before the field) stay off it.
   const mark = step.trafficMark;
-  const rx = Math.max(0, (step.traffic?.rxBytes ?? 0) - (mark ? mark.rxBytes : [...kept, ...lost].reduce((n, t) => n + (t.rxBytes ?? 0), 0)));
-  const tx = Math.max(0, (step.traffic?.txBytes ?? 0) - (mark ? mark.txBytes : [...kept, ...lost].reduce((n, t) => n + (t.txBytes ?? 0), 0)));
+  // A lost slim go's own bytes are its row's (it says them): not the full go's too.
+  const lostRx = lost.reduce((n, t) => n + (t.rxBytes ?? 0), 0);
+  const lostTx = lost.reduce((n, t) => n + (t.txBytes ?? 0), 0);
+  const rx = Math.max(0, (step.traffic?.rxBytes ?? 0) - (mark ? mark.rxBytes + lostRx : [...kept, ...lost].reduce((n, t) => n + (t.rxBytes ?? 0), 0)));
+  const tx = Math.max(0, (step.traffic?.txBytes ?? 0) - (mark ? mark.txBytes + lostTx : [...kept, ...lost].reduce((n, t) => n + (t.txBytes ?? 0), 0)));
   const row: StepAttempt = {
     ...numbered(),
     status,
@@ -5304,9 +5307,15 @@ async function runStepBody(
             browserPod: browserPodLine(first.browserPod!),
             ...(step.meteredAtDoor ? { meteredAtDoor: true } : {}),
             // Whose key and which model the slim go rode: the full go after
-            // it may ride another (FOL-713 B3b, Codex on B3b-2 round 13).
+            // it may ride another (FOL-713 B3b, Codex on B3b-2 round 13);
+            // the size it held and the bytes it moved, so it is metered in
+            // full while the full go is asked (round 15).
             ...(step.supply ? { supply: step.supply } : {}),
             ...(step.executionModel?.split("|")[1] ? { wire: step.executionModel.split("|")[1] } : {}),
+            ...(step.executionId && step.reserved ? { reserved: { ...step.reserved } } : {}),
+            ...(step.executionId && step.trafficMark
+              ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
+              : {}),
           };
           const again = { ...lastArgs, input: { ...lastArgs.input, image: "full" as const }, resume: null };
           // A fresh pod on the same args: its meter is theirs.

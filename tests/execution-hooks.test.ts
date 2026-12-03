@@ -774,3 +774,16 @@ test("an execution's meter counts a lost slim go still waiting for the full go's
   assert.equal(m.tokenCostUsd, 1);
   assert.equal(m.computeSecs, 2);
 });
+
+// FOL-713 B3b-2 (Codex r15): a lost slim go carries its size and bytes; the full go's row counts only the rest.
+test("a lost slim go's bytes and size are its own; the full go's row counts what came after", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, attempts: 1,
+    executionId: "x-1", supply: "operator", reserved: { cpus: 4, memGiB: 8 }, traffic: { rxBytes: 150, txBytes: 0 }, trafficMark: { rxBytes: 0, txBytes: 0 },
+    podLostTry: { status: "lost", costUsd: 0, tokens: null, computeSecs: 10, finishedAt: "", supply: "operator", reserved: { cpus: 2, memGiB: 2 }, rxBytes: 100, txBytes: 0 },
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  billingOn(() => recordAttempt(s, 1, "completed", new Date().toISOString(), 0));
+  const [lost, full] = s.tries!;
+  assert.deepEqual([lost.rxBytes, lost.reserved?.cpus], [100, 2]);
+  assert.equal(full.rxBytes, 50);
+});
