@@ -721,3 +721,70 @@ test("a restart fails the sub-agent step with its calls' tokens and cost on the 
     assert.equal(billedTokenCost(cut), 0);
   });
 });
+
+test("FOL-661: model: [a, b] runs each attempt on its own model, the last repeating; the wait says which comes next", async () => {
+  const seen: string[] = [];
+  const fake: Fake = async (args) => {
+    seen.push(args.input.model);
+    return seen.length < 3 ? { status: "failed", result: null, costUsd: null, reason: "tests failed" } : { status: "completed", result: "done", costUsd: 0 };
+  };
+  await withFake(fake, false, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 2, model: "claude-haiku-5-5", models: ["claude-haiku-5-5", "claude-sonnet-5-5"] })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.deepEqual(seen, ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"], "attempt 1 cheap, then the next model, the last repeating");
+    const waits = done!.steps[0].events.filter((e) => /retrying in \d+s/.test(e.text)).map((e) => e.text);
+    assert.match(waits[0], /on model: claude-sonnet-5-5/);
+    assert.doesNotMatch(waits[1], /on model:/, "no note when the model does not change");
+    assert.equal(done!.steps[0].model, "claude-sonnet-5-5", "the record names the model the last attempt ran on");
+    assert.deepEqual(done!.steps[0].tries?.map((t) => t.model), ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"]);
+  });
+});
+
+test("FOL-661: a first attempt that succeeds never reaches the bigger model", async () => {
+  const seen: string[] = [];
+  const fake: Fake = async (args) => (seen.push(args.input.model), { status: "completed", result: "done", costUsd: 0 });
+  await withFake(fake, false, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1, model: "claude-haiku-5-5", models: ["claude-haiku-5-5", "claude-opus-5-5"] })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.deepEqual(seen, ["claude-haiku-5-5"]);
+  });
+});
+
+test("FOL-661: a retry refused before it runs records nothing of its own — the earlier attempt's spend is not counted twice", async () => {
+  let calls = 0;
+  await withFake(async (args) => {
+    calls++;
+    // Attempt 1 spends, fails, and leaves attempt 2 a reason to be refused before any executor.
+    void args;
+    registerPlatform({ platformKeyAllowed: () => false }); // attempt 2 is refused: no model key
+    return { status: "failed", result: null, costUsd: 1.25, reason: "tests failed" };
+  }, false, async () => {
+    const allowed = platform.platformKeyAllowed;
+    try {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1, model: "claude-haiku-5-5", models: ["claude-haiku-5-5", "claude-sonnet-5-5"] })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    const s = done!.steps[0];
+    assert.equal(calls, 1, "attempt 2 never reached the executor");
+    assert.equal(s.tries?.length, 2);
+    assert.equal(s.tries?.[1]?.costUsd, 0, JSON.stringify(s.tries));
+    assert.equal(s.costUsd, 1.25, "the step's total is attempt 1's alone");
+    assert.equal(s.model, "claude-haiku-5-5", "a refused retry leaves the step naming the model that last ran");
+    assert.deepEqual(s.tries?.map((t) => t.model), ["claude-haiku-5-5", undefined], "each row names the model it ran on; the refused one none");
+    } finally {
+      registerPlatform({ platformKeyAllowed: allowed });
+    }
+  });
+});
+
+test("FOL-661: two attempts that cost the same are both counted", async () => {
+  await withFake(async () => ({ status: "failed", result: null, costUsd: 1.25, reason: "tests failed" }), false, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1, model: "claude-haiku-5-5", models: ["claude-haiku-5-5", "claude-sonnet-5-5"] })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const s = done!.steps[0];
+    assert.deepEqual(s.tries?.map((t) => t.costUsd), [1.25, 1.25]);
+    assert.equal(s.costUsd, 2.5);
+  });
+});

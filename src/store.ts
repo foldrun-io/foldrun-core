@@ -1314,6 +1314,9 @@ export interface FlowStep {
   inputs?: string[];
   /** Overrides the agent's own model for this step only. */
   model?: string;
+  /** `model: [fast, default, max]` (FOL-661): one model per attempt — attempt n runs on entry n, the last entry
+   *  repeats. `model` holds the first. Start a step cheap and move up only after a failed try, or make try 3 cheaper. */
+  models?: string[];
   /** Overrides the agent's own effort for this step only — the expensive
    *  step in an otherwise cheap flow is exactly what this is for. */
   effort?: string;
@@ -2170,7 +2173,23 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         if (/^json$/i.test(value)) step.output = "json";
         else problem("the only shape is json");
       }
-      else if (key === "model") step.model = value;
+      else if (key === "model") {
+        // A list (FOL-661): one model per attempt. Never sent on as a model id when it does not read.
+        if (/^\[/.test(value)) {
+          const inner = /^\[(.*)\]$/.exec(value)?.[1];
+          const list = inner === undefined ? [] : inner.split(",").map((m) => unquote(m.trim()));
+          if (inner === undefined || !list.length || list.some((m) => !m || /[\s[\]"']/.test(m))) problem("one model, or a list of them, one per attempt: [fast, default, max]");
+          else {
+            step.model = list[0];
+            // A later model: line replaces an earlier one, list and all (Codex r2).
+            if (list.length > 1) step.models = list;
+            else delete step.models;
+          }
+        } else {
+          step.model = value;
+          delete step.models;
+        }
+      }
       else if (key === "effort") step.effort = value;
       else if (key === "loop") {
         const n = parseCount(value, 1, 5);
@@ -3669,6 +3688,10 @@ export interface StepMessage {
 
 /** One attempt of a step — see StepRecord.tries. */
 export interface StepAttempt {
+  /** The provider this attempt's calls went to (FOL-661: a retry on another model may use another). */
+  provider?: string;
+  /** The model this attempt ran on (FOL-661); absent on one refused before it ran, and on rows from before. */
+  model?: string;
   /** Which try, 1-based, in the order they ran: a retry is the next try,
    *  and so is the full re-run after a slim go the browser pod was lost
    *  under. Equal to the step's attempt (`attempts` at the time) unless
@@ -3795,6 +3818,9 @@ export interface StepRecord {
    *  time rather than stored resolved, so a record stays readable as
    *  what its author wrote. */
   model?: string;
+  /** `model: [a, b, …]` (FOL-661): the model for each attempt, the last repeating. `model` is set to the one the
+   *  current attempt runs on, so everything that reads it (routing, the judge, reuse, a rescue) follows it. */
+  models?: string[];
   effort?: string;
   approve?: boolean;
   when?: string;
@@ -5123,6 +5149,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
 function searchFacts(s: StepRecord): { tools?: string[]; toolErrors?: number; model?: string } {
   const tools = new Set<string>();
   let errors = 0;
+  const ranOn = [...new Set((s.tries ?? []).map((t) => t.model).filter((m): m is string => !!m))];
   for (const e of s.events) {
     if (e.type !== "tool") continue;
     if (e.ms == null) tools.add(e.text);
@@ -5132,6 +5159,8 @@ function searchFacts(s: StepRecord): { tools?: string[]; toolErrors?: number; mo
     ...(tools.size ? { tools: [...tools].slice(0, 40) } : {}),
     ...(errors ? { toolErrors: errors } : {}),
     ...(s.model ? { model: s.model } : {}),
+    // Every model its attempts ran on, when more than the one it names (FOL-661), so a filter finds the run by any.
+    ...(ranOn.length > 1 || (ranOn.length === 1 && ranOn[0] !== s.model) ? { ranModels: ranOn } : {}),
   };
 }
 

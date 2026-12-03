@@ -419,15 +419,19 @@ export function lintFlowModels(
     if (step.subflow) return; // the subflow's own lint covers its steps
     const agent = byName.get(step.agent);
     if (!agent?.usesTools) return;
-    const model = wire(step.model ?? flow.model ?? agent.model);
-    const verdict = checkModel(catalog, model, { tools: true });
-    if (!verdict.ok) {
-      warnings.push({
-        step: i,
-        line: step.line,
-        message: `"${step.agent}" would run on ${model}, which cannot call tools`,
-        detail: verdict.reason!,
-      });
+    // Every model the step may run on: a list (FOL-661) names one per attempt.
+    // Only the entries an attempt can reach: retry: n gives n + 1 attempts.
+    const reach = step.models?.length ? step.models.slice(0, (step.retry ?? 0) + 1) : [step.model ?? flow.model ?? agent.model];
+    for (const model of new Set(reach.map(wire))) {
+      const verdict = checkModel(catalog, model, { tools: true });
+      if (!verdict.ok) {
+        warnings.push({
+          step: i,
+          line: step.line,
+          message: `"${step.agent}" would run on ${model}, which cannot call tools`,
+          detail: verdict.reason!,
+        });
+      }
     }
   });
   return warnings;
