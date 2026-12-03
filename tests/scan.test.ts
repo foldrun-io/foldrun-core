@@ -452,16 +452,19 @@ test("config/ask-paid-wait: each use of a long-ask agent without a step ask: is 
     { path: "agents/asksfirst/agent.md", content: "---\nname: asksfirst\ntools: [{ask: ask}]\nask: { timeout: 4h }\n---\nNot granted.\n" },
     { path: "agents/noask/agent.md", content: "---\nname: noask\ntools: [read]\nask: { timeout: 4h }\n---\nNo ask tool.\n" },
     { path: "agents/chooser/agent.md", content: "---\nname: chooser\ntools: [read]\n---\nPicks.\n" },
+    { path: "agents/rescuer/agent.md", content: "---\nname: rescuer\ntools: [ask]\nask: { timeout: 1h }\n---\nFixes.\n" },
+    { path: "agents/rescuer2/agent.md", content: "---\nname: rescuer2\ntools: [ask]\nask: { timeout: 1h }\n---\nFixes too.\n" },
     {
       path: "flows/f.md",
-      content: "---\ntrigger: manual\n---\n1. [[long]] — go\n   ask: which region?\n2. [[long]] — go on\n   timeout: 600\n3. [[short]] — quick\n4. [[chooser]] — pick one\n   ask: which?\n   delegate: [[long]], [[short]]\n5. [[long]] — a command\n   run: npm test\n6. [[flow:g]] — sub\n",
+      content: "---\ntrigger: manual\n---\n1. [[long]] — go\n   ask: which region?\n   on-fail: [[rescuer]]\n2. [[long]] — go on\n   timeout: 600\n   on-fail: [[rescuer2]]\n3. [[short]] — quick\n4. [[chooser]] — pick one\n   ask: which?\n   timeout: 600\n   delegate: [[long]], [[short]]\n5. [[long]] — a command\n   run: npm test\n6. [[flow:g]] — sub\n",
     },
     { path: "flows/g.md", content: "---\ntrigger: flow\nafter: f\n---\n1. [[plain]] — plain\n" },
   ];
   const found = scanFiles(files).filter((f) => f.rule === "config/ask-paid-wait");
-  assert.deepEqual(found.map((f) => `${f.file}:${f.line}`).sort(), ["agents/alone/agent.md:4", "flows/f.md:6", "flows/f.md:9"]);
+  assert.deepEqual(found.map((f) => `${f.file}:${f.line}`).sort(), ["agents/alone/agent.md:4", "flows/f.md:11", "flows/f.md:7", "flows/f.md:7"]);
   assert.ok(found.every((f) => f.level === "warn"));
-  const step2 = found.find((f) => f.line === 6)!;
-  assert.match(step2.message, /\[\[long\]\] has ask: \{timeout: 120m\}.* up to 10 min a step/, "the real ceiling: the step's timeout:");
-  assert.match(found.find((f) => f.line === 9)!.message, /delegate: pick of step chooser.* up to 30 min a step/, "a pick is not covered by the chooser's ask:");
+  const step2 = found.find((f) => f.line === 7 && f.message.startsWith("[[long]]"))!;
+  assert.match(step2.message, /\[\[long\]\] has ask: \{timeout: 120m\}.* one question up to 10 min and all of a step's waits up to 10 min/, "the real ceiling: the step's timeout:");
+  assert.match(found.find((f) => f.line === 7 && f.message.includes("on-fail"))!.message, /\[\[rescuer2\]\] \(on-fail: of step long\).* up to 10 min/, "an ungated step's rescuer, with its timeout; the gated step's rescuer is not warned");
+  assert.match(found.find((f) => f.line === 11)!.message, /delegate: pick of step chooser.* one question up to 30 min and all of a step's waits up to 30 min/, "a pick is not covered by the chooser's ask:");
 });

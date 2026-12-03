@@ -1191,8 +1191,8 @@ export const PER_FILE_RULE = 100;
  * config/ask-paid-wait (FOL-698): an agent granted the built-in `ask` (as the runner grants it: not a `[[link]]`, not
  * `{ask: ask}`) with an `ask: {timeout}` over the default 30 minutes, run without a question asked first. Every minute
  * ask_person waits is paid sandbox time; a step's `ask:` parks the run for free. Each use is judged on its own (Codex
- * review): a model step of a flow without `ask:` (said on the step's line), a `delegate:` pick (a fresh step the
- * chooser's gate does not cover), and an agent no flow step runs (said on its `ask:` line, since it runs alone).
+ * review): a model step of a flow without `ask:` (said on the step's line), its `on-fail:` rescuer (gated as the step
+ * is), a `delegate:` pick (a fresh step the chooser's gate does not cover), and an agent no flow step runs (said on its `ask:` line, since it runs alone).
  * Subflow wrappers and `run:` command steps make no model calls and are skipped.
  */
 function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): void {
@@ -1206,7 +1206,7 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
       file,
       line,
       `config/ask-paid-wait ${file} ${key}`,
-      `${who} has ask: {timeout: ${mins(askSec)}m} and no question asked before it starts: while ask_person waits the sandbox is charged, up to ${mins(Math.min(askSec, paidWaitAllowanceSec(stepTimeout)))} min a step (the step's timeout: or 30 min) — put a question known before the work on the flow step as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-step.`,
+      `${who} has ask: {timeout: ${mins(askSec)}m} and no question asked before it starts: while ask_person waits the sandbox is charged, one question up to ${mins(Math.min(askSec, paidWaitAllowanceSec(stepTimeout)))} min and all of a step's waits up to ${mins(paidWaitAllowanceSec(stepTimeout))} min (its timeout: or 30 min) — put a question known before the work on the flow step as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-step.`,
     );
   const used = new Set<string>();
   for (const fl of flows) {
@@ -1218,14 +1218,17 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
     }
     for (const st of steps) {
       if (st.subflow || st.run) continue;
-      const uses: Array<{ agent: string; gated: boolean; how: string }> = [{ agent: st.agent, gated: Boolean(st.ask), how: "" }];
-      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of step ${st.agent})` });
+      // A rescuer takes the step over with its question, answer and timeout (runner: rescue); a delegate pick is a
+      // fresh step with neither the chooser's gate nor its timeout.
+      const uses: Array<{ agent: string | undefined; gated: boolean; how: string; timeout: number | undefined }> = [{ agent: st.agent, gated: Boolean(st.ask), how: "", timeout: st.timeout }];
+      if (st.onFail) uses.push({ agent: st.onFail, gated: Boolean(st.ask), how: ` (on-fail: of step ${st.agent})`, timeout: st.timeout });
+      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of step ${st.agent})`, timeout: undefined });
       for (const u of uses) {
         if (!u.agent) continue;
         used.add(u.agent);
         const a = long.get(u.agent);
         if (!a || u.gated) continue;
-        say(fl.file, st.line, `${st.line ?? 0} ${u.agent}`, `[[${u.agent}]]${u.how}`, askTimeoutSec(a.data), st.timeout);
+        say(fl.file, st.line, `${st.line ?? 0} ${u.agent}`, `[[${u.agent}]]${u.how}`, askTimeoutSec(a.data), u.timeout);
       }
     }
   }
