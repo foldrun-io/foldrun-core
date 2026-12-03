@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.1.1] — 2026-12-03
+
+- docs(oauth): the capability note names the Connected AI apps page that exists today (unblocks web #110) ([72f2a97](https://github.com/foldrun-io/foldrun-core/commit/72f2a97))
+
 ## [40.1.0] — 2026-12-03
 
 - fix(test-mode): a test run's sandbox trusts the egress CA, so the proxy can read its every tunnel ([9179360](https://github.com/foldrun-io/foldrun-core/commit/9179360))
