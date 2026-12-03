@@ -442,17 +442,26 @@ test("config/own-model-key: where own keys are off, every provider: (an agent's,
   assert.equal(scanFiles(files).filter((f) => f.rule === "config/own-model-key").length, 0, "offline: the CLI knows no platform's switch");
 });
 
-test("config/ask-paid-wait: a long ask_person wait with no step ask: is warned on the agent's ask: line (FOL-698)", () => {
+test("config/ask-paid-wait: each use of a long-ask agent without a step ask: is warned, where it runs (FOL-698, Codex review)", () => {
   const files = [
-    { path: "agents/long/agent.md", content: "---\nname: long\ntools: [read, ask]\nask:\n  timeout: 2h\n---\nAsk when stuck.\n" },
+    { path: "agents/long/agent.md", content: "---\nname: long\ntools:\n  - read\n  - ask\nask:\n  timeout: 2h\n---\nAsk when stuck.\n" },
     { path: "agents/short/agent.md", content: "---\nname: short\ntools: [read, ask]\nask: { timeout: 10m }\n---\nQuick.\n" },
     { path: "agents/plain/agent.md", content: "---\nname: plain\ntools: [read, ask]\n---\nDefault 30 min.\n" },
-    { path: "agents/gated/agent.md", content: "---\nname: gated\ntools: [ask]\nask: { timeout: 4h }\n---\nAsked before.\n" },
+    { path: "agents/alone/agent.md", content: "---\nname: alone\ntools: [ask]\nask: { timeout: 4h }\n---\nRun by itself.\n" },
+    { path: "agents/linked/agent.md", content: "---\nname: linked\ntools: [\"[[ask]]\"]\nask: { timeout: 4h }\n---\nMy own ask tool.\n" },
+    { path: "agents/asksfirst/agent.md", content: "---\nname: asksfirst\ntools: [{ask: ask}]\nask: { timeout: 4h }\n---\nNot granted.\n" },
     { path: "agents/noask/agent.md", content: "---\nname: noask\ntools: [read]\nask: { timeout: 4h }\n---\nNo ask tool.\n" },
-    { path: "flows/f.md", content: "---\ntrigger: manual\n---\n1. [[gated]] — go\n   ask: which region?\n2. [[long]] — go on\n" },
+    { path: "agents/chooser/agent.md", content: "---\nname: chooser\ntools: [read]\n---\nPicks.\n" },
+    {
+      path: "flows/f.md",
+      content: "---\ntrigger: manual\n---\n1. [[long]] — go\n   ask: which region?\n2. [[long]] — go on\n   timeout: 600\n3. [[short]] — quick\n4. [[chooser]] — pick one\n   ask: which?\n   delegate: [[long]], [[short]]\n5. [[long]] — a command\n   run: npm test\n6. [[flow:g]] — sub\n",
+    },
+    { path: "flows/g.md", content: "---\ntrigger: flow\nafter: f\n---\n1. [[plain]] — plain\n" },
   ];
   const found = scanFiles(files).filter((f) => f.rule === "config/ask-paid-wait");
-  assert.deepEqual(found.map((f) => `${f.file}:${f.line}`), ["agents/long/agent.md:4"]);
-  assert.equal(found[0]!.level, "warn");
-  assert.match(found[0]!.message, /up to 120 min .* `ask:`/);
+  assert.deepEqual(found.map((f) => `${f.file}:${f.line}`).sort(), ["agents/alone/agent.md:4", "flows/f.md:6", "flows/f.md:9"]);
+  assert.ok(found.every((f) => f.level === "warn"));
+  const step2 = found.find((f) => f.line === 6)!;
+  assert.match(step2.message, /\[\[long\]\] has ask: \{timeout: 120m\}.* up to 10 min a step/, "the real ceiling: the step's timeout:");
+  assert.match(found.find((f) => f.line === 9)!.message, /delegate: pick of step chooser.* up to 30 min a step/, "a pick is not covered by the chooser's ask:");
 });

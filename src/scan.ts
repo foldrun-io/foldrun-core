@@ -37,7 +37,8 @@ import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
-import { ASK_DEFAULT_SEC, askTimeoutSec } from "./ask-timeout.ts";
+import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
+import { builtinToolNames } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 
@@ -1187,31 +1188,50 @@ export const PER_FILE_RULE = 100;
  * PER_FILE_RULE times in one file.
  */
 /**
- * config/ask-paid-wait (FOL-698): an agent granted `ask` whose `ask: {timeout}` is longer than the default 30 minutes,
- * run by no flow step that asks before it (`ask:`). Every minute ask_person waits is paid sandbox time; a step's
- * `ask:` parks the run for free. Said on the agent's `ask:` line (or its `tools:` line).
+ * config/ask-paid-wait (FOL-698): an agent granted the built-in `ask` (as the runner grants it: not a `[[link]]`, not
+ * `{ask: ask}`) with an `ask: {timeout}` over the default 30 minutes, run without a question asked first. Every minute
+ * ask_person waits is paid sandbox time; a step's `ask:` parks the run for free. Each use is judged on its own (Codex
+ * review): a model step of a flow without `ask:` (said on the step's line), a `delegate:` pick (a fresh step the
+ * chooser's gate does not cover), and an agent no flow step runs (said on its `ask:` line, since it runs alone).
+ * Subflow wrappers and `run:` command steps make no model calls and are skipped.
  */
 function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): void {
-  const long = agents.filter((a) => refNames(a.data.tools).includes("ask") && askTimeoutSec(a.data) > ASK_DEFAULT_SEC);
-  if (!long.length) return;
-  const asksBefore = new Set<string>();
+  const long = new Map<string, AgentFacts>();
+  for (const a of agents) if (builtinToolNames(a.data.tools, true).includes("ask") && askTimeoutSec(a.data) > ASK_DEFAULT_SEC) long.set(a.name, a);
+  if (!long.size) return;
+  const mins = (sec: number) => Math.round(sec / 60);
+  const say = (file: string, line: number | undefined, key: string, who: string, askSec: number, stepTimeout: number | undefined) =>
+    push(
+      "config/ask-paid-wait",
+      file,
+      line,
+      `config/ask-paid-wait ${file} ${key}`,
+      `${who} has ask: {timeout: ${mins(askSec)}m} and no question asked before it starts: while ask_person waits the sandbox is charged, up to ${mins(Math.min(askSec, paidWaitAllowanceSec(stepTimeout)))} min a step (the step's timeout: or 30 min) — put a question known before the work on the flow step as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-step.`,
+    );
+  const used = new Set<string>();
   for (const fl of flows) {
+    let steps: FlowStep[];
     try {
-      for (const st of parseFlow(fl.file, fl.content).steps ?? []) if (st.ask && st.agent) asksBefore.add(st.agent);
+      steps = parseFlow(fl.file, fl.content).steps ?? [];
     } catch {
       continue;
     }
+    for (const st of steps) {
+      if (st.subflow || st.run) continue;
+      const uses: Array<{ agent: string; gated: boolean; how: string }> = [{ agent: st.agent, gated: Boolean(st.ask), how: "" }];
+      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of step ${st.agent})` });
+      for (const u of uses) {
+        if (!u.agent) continue;
+        used.add(u.agent);
+        const a = long.get(u.agent);
+        if (!a || u.gated) continue;
+        say(fl.file, st.line, `${st.line ?? 0} ${u.agent}`, `[[${u.agent}]]${u.how}`, askTimeoutSec(a.data), st.timeout);
+      }
+    }
   }
-  for (const a of long) {
-    if (asksBefore.has(a.name)) continue;
-    const wait = Math.round(askTimeoutSec(a.data) / 60);
-    push(
-      "config/ask-paid-wait",
-      a.file,
-      keyLine(a.lines, "ask") ?? keyLine(a.lines, "tools"),
-      `config/ask-paid-wait ${a.file}`,
-      `ask_person may wait up to ${wait} min for an answer, and the sandbox is charged while it waits — put a question known before the work on the flow step as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-step.`,
-    );
+  for (const a of long.values()) {
+    if (used.has(a.name)) continue;
+    say(a.file, keyLine(a.lines, "ask") ?? keyLine(a.lines, "tools"), "agent", a.name, askTimeoutSec(a.data), undefined);
   }
 }
 
