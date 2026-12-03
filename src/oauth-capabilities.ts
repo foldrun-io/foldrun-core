@@ -151,7 +151,7 @@ export const OAUTH_CAPABILITIES: OAuthCapability[] = [
     id: "client.ciba", role: "client", title: "Client-initiated backchannel authentication", spec: "OpenID CIBA",
     status: "not-needed", note: "No provider an agent needs uses it.",
   },
-  // ------------------------------------------------------------ server (/v1/mcp)
+  // ------------------------------------------------------------ server (/v1/mcp and the REST API)
   {
     id: "server.authorization-code-pkce", role: "server", title: "Authorization code with PKCE (S256)", spec: "OAuth 2.1, MCP authorization",
     status: "supported", note: "How claude.ai and other AI apps sign in to /v1/mcp.",
@@ -179,8 +179,8 @@ export const OAUTH_CAPABILITIES: OAuthCapability[] = [
   },
   {
     id: "server.resource-indicators", role: "server", title: "Resource indicators", spec: "RFC 8707",
-    status: "supported", note: "Tokens are bound to /v1/mcp.",
-    proof: [web("tests/mcp-oauth.test.ts", "the access token opens /v1/mcp and its tools")],
+    status: "supported", note: "Two resources, one server: /v1/mcp and the REST API (/v1). A token opens only the one it was issued for; one `resource` per request.",
+    proof: [web("tests/mcp-oauth.test.ts", "the access token opens /v1/mcp and its tools"), web("tests/oauth-app.test.ts", "the code is bound to its resource"), web("tests/oauth-app.test.ts", "an AI app's /v1/mcp token still opens /v1/mcp only")],
   },
   {
     id: "server.iss-parameter", role: "server", title: "Issuer in the authorization response", spec: "RFC 9207",
@@ -191,6 +191,11 @@ export const OAUTH_CAPABILITIES: OAuthCapability[] = [
     id: "server.revocation", role: "server", title: "Revocation endpoint", spec: "RFC 7009",
     status: "supported", note: "`POST /v1/mcp/oauth/revoke`: an app ends its own connection.",
     proof: [web("tests/mcp-oauth.test.ts", "revocation (RFC 7009): advertised")],
+  },
+  {
+    id: "server.rest-api-apps", role: "server", title: "OAuth apps for the REST API, with scopes", spec: "OAuth 2.1, RFC 6749 §3.3, RFC 6750 §3.1",
+    status: "supported", note: "A third-party app calls /v1 as the person who approved it, with the scopes they ticked (`account:read`, `workspaces:read`, `runs:read`, `storage:read`, `workspaces:write`, `flows:run`, `storage:write`), never above their role or outside their projects. `fapp_at_` / `fapp_rt_` tokens, checked again at every call; Settings → API keys → Connected apps, or `foldrun mcp connections <id>`, inspects and ends it.",
+    proof: [web("tests/oauth-app.test.ts", "end to end: authorize → consent → token → call /v1 → refresh → revoke"), web("tests/oauth-app.test.ts", "never more than the person"), web("tests/oauth-app-scopes.test.ts", "nothing a person keeps for themselves is ever opened to an app"), cli("tests/cli-mcp.test.ts", "mcp connections <id> inspects one")],
   },
   {
     id: "server.client-credentials", role: "server", title: "Client credentials for machine clients", spec: "RFC 6749 §4.4",
