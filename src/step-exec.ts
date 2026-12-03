@@ -108,7 +108,7 @@ export interface ExecOptions {
   commandStdin?: string;
   /** Text a model step reads in its prompt, handed to a command as files (never spliced into it): each is written
    *  to a folder of this attempt's own outside the workspace, its path in FOLDRUN_<NAME>_FILE, removed after. */
-  commandFiles?: { previous?: string; item?: string; event?: string };
+  commandFiles?: { previous?: string; item?: string; item_json?: string; event?: string; task?: string };
   /** The command runs only where this is set: the sandbox's own driver (run-container.ts) says it is in one.
    *  Anything else calling executeStep with a command (a host process) is refused, never spawned (Codex r1). */
   commandInSandbox?: boolean;

@@ -63,7 +63,7 @@ export interface ContainerStepInput {
   /** run: (FOL-667) — run this command in place of the model; its stdin and input files beside it. */
   command?: string;
   commandStdin?: string;
-  commandFiles?: { previous?: string; item?: string; event?: string };
+  commandFiles?: { previous?: string; item?: string; item_json?: string; event?: string; task?: string };
   /** Env variable names that hold the step's secrets (names, never values). */
   commandSecretNames?: string[];
   /** A person approved this step before it ran: its file tools may write

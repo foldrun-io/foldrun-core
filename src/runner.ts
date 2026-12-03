@@ -3288,7 +3288,8 @@ async function runStepBody(
         push("error", `run: ${why} — the command did not run`, { commandNotRun: true });
         step.status = "failed";
         save();
-        return;
+        // Every reason above holds on the next attempt too: retry: would record the same refusal (FOL-708).
+        return { actedThenFailedCheck: false, refusedBeforeRun: true as const };
       }
     }
     if (!commandStep && !onSupply && [...Object.values(providerEnv), ...Object.values(fallbackEnv ?? {})].some((v) => typeof v === "string" && v.includes("foldrun-supply:"))) {
@@ -4083,13 +4084,15 @@ async function runStepBody(
         workspace: readAgentsMd(workspaceRootOf(agentDir))?.data?.network,
         agent: front.network,
         readsWeb,
+        // A command step gets none of the agent's tools, so none of their hosts: no HTTP tool's base, MCP server,
+        // remote card or script site (FOL-708). Its own secrets' sites stay: the command uses those.
         implied: [
-          ...apiSpecs.map((a) => hostOf(a.base)).filter((h): h is string => !!h),
-          ...Object.values(mcpServers).map((m) => ("url" in m && typeof m.url === "string" ? hostOf(m.url) : null)).filter((h): h is string => !!h),
+          ...(commandStep ? [] : apiSpecs).map((a) => hostOf(a.base)).filter((h): h is string => !!h),
+          ...(commandStep ? [] : Object.values(mcpServers)).map((m) => ("url" in m && typeof m.url === "string" ? hostOf(m.url) : null)).filter((h): h is string => !!h),
           ...Object.values(grant.secrets).flatMap((g) => g.hosts),
           ...Object.values(boundSites).flat(),
           // remotes: each card's own host — never one its card names.
-          ...remoteNetworkHosts(stepRemotes),
+          ...remoteNetworkHosts(commandStep ? [] : stepRemotes),
           // A granted script tool's own `network:` — the sites its program
           // reaches (a gallery `docs` tool reaching context7.com).
           // A command step's sandbox gets no tool, so no tool's hosts (FOL-667, Codex r5).
@@ -4637,6 +4640,10 @@ async function runStepBody(
                   ...(context ? { previous: context } : {}),
                   // Present even when empty or falsy text: an empty item or body is still what arrived (Codex r1).
                   ...(step.item !== undefined && step.item !== null ? { item: step.item } : {}),
+                  // each: items — the element as JSON, so a string "42" and the number 42 stay apart (FOL-708).
+                  ...(step.itemJson !== undefined ? { item_json: step.itemJson } : {}),
+                  // The step's own words (and a run's task: appended to the first step's): for a command that reads them.
+                  ...(step.instruction?.trim() ? { task: step.instruction } : {}),
                   ...(step.eventPayload !== undefined && step.eventPayload !== null ? { event: step.eventPayload } : {}),
                 },
               }
@@ -6008,6 +6015,16 @@ function jsonItems(data: unknown, step: StepRecord, take: number): string[] {
   return list.slice(0, take).map((v) => (typeof v === "string" ? v : JSON.stringify(v)));
 }
 
+/** The same elements as jsonItems, each as JSON whatever its type, the first `take` only (FOL-708). */
+function jsonItemsTyped(data: unknown, take: number): string[] | null {
+  let list: unknown[] | null = Array.isArray(data) ? data : null;
+  if (!list && data && typeof data === "object") {
+    const arrays = Object.values(data as Record<string, unknown>).filter((v) => Array.isArray(v));
+    if (arrays.length === 1) list = arrays[0] as unknown[];
+  }
+  return list ? list.slice(0, take).map((v) => JSON.stringify(v) ?? "null") : null;
+}
+
 function csvItems(workspaceDir: string, step: StepRecord, take: number): string[] {
   const raw = step.eachPath ?? "";
   if (!raw) {
@@ -6968,12 +6985,14 @@ function driveRunInner(
               (dropped ? ` (more items existed — capped at ${cap})` : ""),
           });
           const at = run.steps.indexOf(step);
-          const instances: StepRecord[] = used.map((item) => ({
+          const typed = step.each === "items" && step.run !== undefined ? jsonItemsTyped(ctxData, used.length) : null;
+          const instances: StepRecord[] = used.map((item, i) => ({
             ...step,
             each: undefined,
             max: undefined,
             skipReason: undefined,
             item,
+            ...(typed?.[i] !== undefined ? { itemJson: typed[i] } : {}),
             status: "pending",
             events: [],
             result: null,
@@ -7140,6 +7159,15 @@ function driveRunInner(
         // already answered. Filtering on status alone asked again.
         // `wait: event` parks in the same place: the gate is the same, the
         // key is held by a machine. A person can still release it by hand.
+        // A command step with ask: never parks: ask: cannot go with run:, and the step is refused when it starts,
+        // not after a person was made to answer a question nothing would read (FOL-708).
+        // Refused here, before it starts: entering the step would already refresh credentials and fetch documents
+        // with nobody's approval (Codex final review, FOL-708).
+        for (const s of freshGroup) {
+          if (s.status !== "pending" || s.run === undefined || s.ask === undefined || s.approvedAt) continue;
+          s.status = "failed";
+          s.events.push({ t: new Date().toISOString(), type: "error", text: "run: ask: cannot go with run: (the answer would go to a model) — the command did not run", commandNotRun: true });
+        }
         const needsApproval = freshGroup.filter(
           (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt,
         );
@@ -7778,6 +7806,16 @@ function driveRunInner(
                   break;
                 }
                 if (outcome !== "failed" || attempt === attempts) break;
+                // Refused before anything ran, for a reason the next attempt shares (a command step's own rules).
+                if (verdict?.refusedBeforeRun) {
+                  step.events.push({
+                    t: new Date().toISOString(),
+                    type: "info",
+                    text: `not retried — it was refused before it ran, and a refusal is not retried (${attempts - attempt} left unused)`,
+                  });
+                  save();
+                  break;
+                }
                 // An outward step whose tools ran and whose check then failed
                 // is not retried: the check cannot say the send did not
                 // happen, and a retry would do it twice.
@@ -7926,6 +7964,17 @@ function driveRunInner(
           // Handed over only on proof: this attempt's command is recorded as started and failed, or as never
           // started. Anything else — a missed start line, an exit that never came back — may have done its work
           // (Codex r6). The attempt is the launch's own mark; with none, nothing on the record is this attempt's.
+          // A gated step nobody released is never handed on: the rescuer would do the job without the approval
+          // (a command step with approve: and ask: is refused before it parks — Codex r1, FOL-708).
+          if ((step.approve || step.ask || step.waitFor === "event") && !step.approvedAt) {
+            step.events.push({
+              t: new Date().toISOString(),
+              type: "info",
+              text: `not handing to [[${step.onFail}]] (on-fail): this step needs an approval, answer or event it never got`,
+            });
+            save();
+            return;
+          }
           if (step.run !== undefined && !commandRescueSafe(step.events.slice(commandAttemptFrom(step, step.events.length)))) {
             step.events.push({
               t: new Date().toISOString(),
