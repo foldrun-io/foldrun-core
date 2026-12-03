@@ -3,7 +3,7 @@
 // fail without failing the flow. A direct agent run is a one-step ad-hoc
 // flow, so there is a single execution path.
 
-import { adoptClaimedBudgetAnswers, recoverBudgetAnswers } from "./budget-answer.ts";
+import { recoverBudgetAnswers, showClaimedBudgetAnswers } from "./budget-answer.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
@@ -5603,6 +5603,9 @@ async function waitForDecision(
     if (!latest) return false;
     const stillWaiting = indexes.some((i) => latest.steps[i]?.status === "awaiting-approval");
     if (!stillWaiting) return true;
+    // FOL-669: a budget answer claimed and not shown (its writer died after
+    // the claim) is shown from here, so this poll never waits on it for ever.
+    await showClaimedBudgetAnswers(tenant, workspace, latest);
   }
 }
 
@@ -6649,7 +6652,11 @@ function driveRunInner(
       // FOL-669: a budget gate's answer is its claim (budget-answer.ts). One
       // the record does not show — an older copy was written over it — is
       // laid on before the run goes on.
-      if (await adoptClaimedBudgetAnswers(tenant, workspace, run)) save();
+      if (await showClaimedBudgetAnswers(tenant, workspace, run)) {
+        // Shown by a conditional write: the record is the truth now.
+        const fresh = readRun(tenant, workspace, run.id);
+        if (fresh) Object.assign(run, fresh);
+      }
       if (run.status !== "running") {
         run.status = "running";
         run.parkedAt = null;
@@ -7321,11 +7328,15 @@ function driveRunInner(
             // came first, or was read before it). Its claim is: read it
             // after the park, so either this sees it or the answer sees
             // parkedAt and lines the run up itself.
-            if (await adoptClaimedBudgetAnswers(tenant, workspace, run)) save();
-            // Enqueue on what was written, not on which read noticed the
-            // answer: a gate answered by the preview save left nothing for
-            // adoptDecisions to find, and the run waited for reconcile.
-            if (run.steps.every((s) => s.status !== "awaiting-approval")) {
+            // Shown by a conditional write (a stop written meanwhile stands),
+            // which lines the run up itself when nothing still asks.
+            await showClaimedBudgetAnswers(tenant, workspace, run);
+            // Enqueue on what is on the record, not on which read noticed
+            // the answer: a gate answered by the preview save left nothing
+            // for adoptDecisions to find, and the run waited for reconcile.
+            // A stopped run is not lined up (and the queue drops one anyway).
+            const after = readRun(tenant, workspace, run.id);
+            if (after && !after.stopRequested && after.status !== "failed" && after.status !== "completed" && after.steps.every((s) => s.status !== "awaiting-approval")) {
               await platform.enqueueResume(tenant, workspace, run.id);
             }
             return;

@@ -141,14 +141,18 @@ export function applyBudgetAnswer(run: RunRecord, a: BudgetAnswer): number[] {
   return held.map(({ i }) => i);
 }
 
-/** Lay every claimed answer on the run's open gates (a driver picking the
- *  run up, a park that may have raced an answer). True when one was laid. */
-export async function adoptClaimedBudgetAnswers(tenant: string, workspace: string, run: RunRecord): Promise<boolean> {
+/**
+ * Show every claimed answer for the run's open gates on its record — each
+ * through layBudgetAnswer's conditional write, never a save from memory, so
+ * a stop written meanwhile stands. True when one was shown; the caller then
+ * reads the run again (the record is the truth, not its copy).
+ */
+export async function showClaimedBudgetAnswers(tenant: string, workspace: string, run: RunRecord): Promise<boolean> {
   const gates = new Set(run.steps.filter((s) => budgetGateOpen(s)).map((s) => s.budgetGate!.id));
   let any = false;
   for (const g of gates) {
     const a = await storedBudgetAnswer(tenant, workspace, run.id, g);
-    if (a && applyBudgetAnswer(run, a).length) any = true;
+    if (a && (await layBudgetAnswer(tenant, workspace, run.id, a)).steps.length) any = true;
   }
   return any;
 }
@@ -170,9 +174,14 @@ export async function layBudgetAnswer(
     const got = await readRunStamped(tenant, workspace, runId);
     if (!got) return { run: null, steps: [], shown: [], stopped: false };
     const run = got.run;
+    const shownOf = () => run.steps.map((s, n) => ({ s, n })).filter(({ s }) => s.budgetGate?.id === a.gate && s.budgetGate?.answer === a.id).map(({ n }) => n);
+    // Already shown (a driver laid it on, and may have finished the run
+    // since): this answer held, whatever the run did after it.
+    const already = shownOf();
+    if (already.length) return { run, steps: [], shown: already, stopped: false };
     if (run.stopRequested || run.status === "completed" || run.status === "failed") return { run, steps: [], shown: [], stopped: true };
     const steps = applyBudgetAnswer(run, a);
-    const shown = run.steps.map((s, n) => ({ s, n })).filter(({ s }) => s.budgetGate?.id === a.gate && s.budgetGate?.answer === a.id).map(({ n }) => n);
+    const shown = shownOf();
     if (steps.length === 0) return { run, steps, shown, stopped: false };
     if (!(await writeRunIfUnchanged(tenant, workspace, run, got.stamp))) continue;
     // The parked run's driver gave its slot back: line it up again — to go

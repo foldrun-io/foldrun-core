@@ -12,7 +12,7 @@ import path from "node:path";
 import { startFlowRun, adoptBudgetAnswers } from "../src/runner.ts";
 import { decideApproval } from "../src/approvals.ts";
 import { parseFlow, readRun, readRunStamped, writeRun, writeRunIfUnchanged, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
-import { adoptClaimedBudgetAnswers, applyBudgetAnswer, claimBudgetAnswer, layBudgetAnswer, recoverBudgetAnswers, CLAIM_RECOVER_AFTER_MS } from "../src/budget-answer.ts";
+import { showClaimedBudgetAnswers, applyBudgetAnswer, claimBudgetAnswer, layBudgetAnswer, recoverBudgetAnswers, CLAIM_RECOVER_AFTER_MS } from "../src/budget-answer.ts";
 import { raisedBudget, effectiveBudget, budgetAmountProblem, budgetTokenSpend, budgetReached } from "../src/run-budget.ts";
 
 const T = "acme";
@@ -328,16 +328,18 @@ test("a claimed answer the record lost is laid on when the run is picked up", ()
         { agent: "c", instruction: "three", status: "awaiting-approval", events: [], budgetGate: { id: "bg-claim", at, spentUsd: 1.2, ceilingUsd: 1, steps: 1 } },
       ],
     } as unknown as RunRecord;
-    assert.equal(await adoptClaimedBudgetAnswers(T, W, rec), false, "nothing claimed, nothing laid on");
+    writeRun(T, W, rec);
+    assert.equal(await showClaimedBudgetAnswers(T, W, rec), false, "nothing claimed, nothing laid on");
     const won = await claimBudgetAnswer(T, W, rec.id, { gate: "bg-claim", id: "ba-1", decision: "reject", who: "ana@example.com", byText: "by a human", at });
     assert.equal(won.id, "ba-1");
     const lost = await claimBudgetAnswer(T, W, rec.id, { gate: "bg-claim", id: "ba-2", decision: "approve", raisedTo: 9, who: "bo@example.com", byText: "by a human", at });
     assert.equal(lost.id, "ba-1", "the first claim holds; the second is told so");
-    assert.equal(await adoptClaimedBudgetAnswers(T, W, rec), true);
-    assert.equal(rec.steps[1].status, "skipped");
-    assert.equal(rec.budgetStop?.by, "ana@example.com");
-    assert.equal(rec.approveBy, null);
-    assert.equal(rec.budgetUsd, 1);
+    assert.equal(await showClaimedBudgetAnswers(T, W, rec), true);
+    const shown = readRun(T, W, rec.id)!;
+    assert.equal(shown.steps[1].status, "skipped");
+    assert.equal(shown.budgetStop?.by, "ana@example.com");
+    assert.equal(shown.approveBy, null);
+    assert.equal(shown.budgetUsd, 1);
   }));
 
 test("spend that adds up to the budget exactly is at it: $0.70 + $0.10 against $0.80 asks", () =>
@@ -402,4 +404,23 @@ test("a claim whose writer died before the write is shown by the sweep, once it 
     const r = readRun(T, W, "run-r5-b")!;
     assert.equal(r.steps[1].status, "skipped");
     assert.equal(r.budgetStop?.by, "ana");
+  }));
+
+test("files: every writer takes the run's write lock, so a stop cannot land between a conditional write's check and its rename", () =>
+  withDesk(COSTS, THREE, async () => {
+    const at = new Date().toISOString();
+    writeRun(T, W, parkedRecord("run-r6", at));
+    const read = (await readRunStamped(T, W, "run-r6"))!;
+    const lock = path.join(process.env.FOLDRUN_DATA!, T, "workspaces", W, "runs", "run-r6.json.lock");
+    // Someone holds the lock: the conditional write waits for it.
+    fs.writeFileSync(lock, "");
+    applyBudgetAnswer(read.run, { gate: "bg-r5", id: "ba-l", decision: "approve", who: "ana", byText: "by a human", at });
+    const pending = writeRunIfUnchanged(T, W, read.run, read.stamp);
+    await new Promise((r) => setTimeout(r, 30));
+    // The holder lets go and a stop is written at once, under the same lock.
+    fs.rmSync(lock);
+    writeRun(T, W, { ...read.run, status: "failed", stopRequested: true } as RunRecord);
+    assert.equal(await pending, false, "the conditional write sees the stop under the lock and writes nothing");
+    assert.equal(readRun(T, W, "run-r6")!.stopRequested, true);
+    assert.equal(fs.existsSync(lock), false, "no lock is left behind");
   }));

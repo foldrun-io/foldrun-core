@@ -4624,6 +4624,60 @@ export function writeRun(tenant: string, workspace: string, run: RunRecord) {
     port.runPut(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status));
     return;
   }
+  // Every file writer takes the run's write lock (FOL-669): a conditional
+  // write (writeRunIfUnchanged) compares and renames under it, so no other
+  // write — a stop above all — can land between its check and its rename.
+  const lock = takeRunLockSync(p);
+  try {
+    writeRunFile(p, run);
+  } finally {
+    releaseRunLock(lock);
+  }
+}
+
+const runLockOf = (p: string) => `${p}.lock`;
+const LOCK_STALE_MS = 10_000;
+const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Try once; a lock its holder left behind past LOCK_STALE_MS is taken over. */
+function tryRunLock(lock: string): boolean {
+  try {
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.closeSync(fs.openSync(lock, "wx", 0o600));
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    try {
+      if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.rmSync(lock, { force: true });
+    } catch {
+      // gone meanwhile
+    }
+    return false;
+  }
+}
+
+function takeRunLockSync(p: string): string {
+  const lock = runLockOf(p);
+  // A holder keeps it for one stat and one rename: a few milliseconds.
+  for (let i = 0; !tryRunLock(lock); i++) {
+    if (i > 2_000) throw new Error(`run record ${path.basename(p)} stayed locked`);
+    sleepSync(2);
+  }
+  return lock;
+}
+
+async function takeRunLock(p: string): Promise<string> {
+  const lock = runLockOf(p);
+  for (let i = 0; !tryRunLock(lock); i++) {
+    if (i > 2_000) throw new Error(`run record ${path.basename(p)} stayed locked`);
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  return lock;
+}
+
+const releaseRunLock = (lock: string) => fs.rmSync(lock, { force: true });
+
+function writeRunFile(p: string, run: RunRecord) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   // Atomic write — runs are re-read while running (dashboard polls, CLI
   // tails), and a plain writeFileSync can be caught half-written.
@@ -4683,23 +4737,7 @@ export async function writeRunIfUnchanged(tenant: string, workspace: string, run
     return true;
   }
   const p = runFilePath(tenant, workspace, run.id);
-  const lock = `${p}.cas`;
-  for (let i = 0; ; i++) {
-    try {
-      fs.closeSync(fs.openSync(lock, "wx", 0o600));
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      // A holder that died leaves its lock: past ten seconds it is taken over.
-      try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) fs.rmSync(lock, { force: true });
-      } catch {
-        // gone meanwhile
-      }
-      if (i > 200) return false;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  }
+  const lock = await takeRunLock(p);
   try {
     let now: string | null = null;
     try {
@@ -4708,10 +4746,10 @@ export async function writeRunIfUnchanged(tenant: string, workspace: string, run
       now = null;
     }
     if (now !== stamp) return false;
-    writeRun(tenant, workspace, run);
+    writeRunFile(p, run);
     return true;
   } finally {
-    fs.rmSync(lock, { force: true });
+    releaseRunLock(lock);
   }
 }
 
