@@ -5443,6 +5443,16 @@ export function runComputeMeter(run: RunRecord): {
   return { coreSecs, gibSecs, diskGibSecs, busyCpuSecs, flatSecs };
 }
 
+/** The meter a run's own ledger line is priced on (FOL-660): the run meter
+ *  and the hold+work compute meter together. Settlement charges it, and the
+ *  run's estimate prices the same one, so the two never count different
+ *  things. Model calls metered at foldrun's door are not in it (their rows
+ *  are billed apart); tokens of an attempt on the operator's key that the
+ *  door did not meter are. */
+export function runListMeter(run: RunRecord): ReturnType<typeof runMeter> & { compute: ReturnType<typeof runComputeMeter> } {
+  return { ...runMeter(run), compute: runComputeMeter(run) };
+}
+
 export function runDurationSecs(run: RunRecord): number | null {
   if (!run.finishedAt) return null;
   return (new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime()) / 1000;
