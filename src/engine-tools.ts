@@ -27,7 +27,7 @@ import { Worker } from "node:worker_threads";
 import { randomBytes } from "node:crypto";
 import { LAUNCHER } from "./local-sandbox.ts";
 import { symbols } from "./lsp.ts";
-import { CHECK_MAX_BYTES, CHECK_MS, checkerFor, guardChange, readBounded, type CheckOptions } from "./edit-check.ts";
+import { CHECK_MAX_BYTES, CHECK_MS, CHECK_MS_WALLED, checkerFor, guardChange, readBounded, type CheckOptions } from "./edit-check.ts";
 
 export interface ToolContext {
   /** Relative paths resolve here: the agent's directory. */
@@ -106,6 +106,11 @@ export interface BgJob {
   told?: Set<string>;
   /** Whether its record was already waited for after it ended. */
   settled?: boolean;
+}
+
+/** How long one syntax check may take: longer inside the walls, where each check spawns a sandboxed process (FOL-715). */
+function checkMs(ctx: ToolContext): number {
+  return ctx.sandbox ? CHECK_MS_WALLED : CHECK_MS;
 }
 
 /** How Edit and Write check a change's syntax here: Python through the walls when they are up. */
@@ -600,10 +605,10 @@ const write: EngineTool = {
         const no = { unreadable: true as const };
         if (!ctx.sandbox) return readBounded(file) ?? no;
         // Inside the walls the read runs there, and stops past the cap whatever the file has become.
-        const r = await runInside(ctx, `exec /usr/bin/head -c ${CHECK_MAX_BYTES + 1} -- ${shq(file)}`, "", CHECK_MS);
+        const r = await runInside(ctx, `exec /usr/bin/head -c ${CHECK_MAX_BYTES + 1} -- ${shq(file)}`, "", CHECK_MS_WALLED);
         return r.code !== 0 || r.out.length > CHECK_MAX_BYTES ? no : r.out.toString("utf8");
       };
-      const g = await guardChange(file, beforeOf, content, checkOptions(ctx));
+      const g = await guardChange(file, beforeOf, content, checkOptions(ctx), checkMs(ctx));
       if ("refuse" in g) return fail(g.refuse);
       note = g.note;
       // While it was checked: stopped, or the file came, went or changed — nothing is written (Codex).
@@ -713,7 +718,7 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
   if (input.allow_syntax_errors !== true) {
     for (const p of plan) {
       if (!checkerFor(p.file)) continue;
-      const g = await guardChange(p.file, p.before, p.after, checkOptions(ctx));
+      const g = await guardChange(p.file, p.before, p.after, checkOptions(ctx), checkMs(ctx));
       if ("refuse" in g) return fail(`nothing was changed: ${g.refuse}`);
       if (g.note) notes.push(g.note);
       if (ctx.signal.aborted) return fail("nothing was changed: the step was stopped");
@@ -843,7 +848,7 @@ const edit: EngineTool = {
     // The syntax guard (FOL-292): an edit that would make a file that parses stop parsing is refused.
     let note: string | null = null;
     if (input.allow_syntax_errors !== true && checkerFor(file)) {
-      const g = await guardChange(file, before, after, checkOptions(ctx));
+      const g = await guardChange(file, before, after, checkOptions(ctx), checkMs(ctx));
       if ("refuse" in g) return fail(g.refuse);
       note = g.note;
       if (ctx.signal.aborted) return fail(`${file} was not changed: the step was stopped`);
