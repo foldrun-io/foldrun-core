@@ -331,17 +331,19 @@ test("a command step with ask: and approve: is refused at the gate: it never par
   let called = 0;
   const fake: Fake = async () => (called++, ok("x"));
   await withWs("fake", fake, AGENT, async () => {
-    const run = startFlowRun("acme", "desk", [step({ ask: "which branch?", approve: true })], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
-    assert.equal(done?.status, "failed");
-    const ev = done!.steps[0]!.events.map((e) => e.text);
-    assert.ok(!ev.some((t) => /waiting for/.test(t)), JSON.stringify(ev));
-    assert.ok(ev.some((t) => /ask:.*the command did not run/.test(t)), JSON.stringify(ev));
-    // Never started: no start time, no credential asked for, not even the step's clock line.
-    const st = done!.steps[0]! as unknown as Record<string, unknown>;
-    assert.equal(st.startedAt, undefined, "the step never started");
-    assert.equal(st.credential, undefined, "no credential was asked for");
-    assert.ok(!ev.some((t) => /^clock:/.test(t)), JSON.stringify(ev));
+    for (const ask of ["which branch?", ""]) {
+      const run = startFlowRun("acme", "desk", [step({ ask, approve: true })], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.status, "failed", `ask: ${JSON.stringify(ask)}`);
+      const ev = done!.steps[0]!.events.map((e) => e.text);
+      assert.ok(!ev.some((t) => /waiting for/.test(t)), JSON.stringify(ev));
+      assert.ok(ev.some((t) => /ask:.*the command did not run/.test(t)), JSON.stringify(ev));
+      // Never started: no start time, no credential asked for, not even the step's clock line.
+      const st = done!.steps[0]! as unknown as Record<string, unknown>;
+      assert.equal(st.startedAt, undefined, "the step never started");
+      assert.equal(st.credential, undefined, "no credential was asked for");
+      assert.ok(!ev.some((t) => /^clock:/.test(t)), JSON.stringify(ev));
+    }
   });
   assert.equal(called, 0);
 });
