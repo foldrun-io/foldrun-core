@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [39.1.0] — 2026-12-03
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+- docs(oauth): capability row for OAuth apps on the REST API (FOL-682) (#294) ([6df145a](https://github.com/foldrun-io/foldrun-core/commit/6df145a))
+- fix(runner): say what the post-release receipt read covers (Codex) ([bd970de](https://github.com/foldrun-io/foldrun-core/commit/bd970de))
+- feat(runner): a step's traffic receipt at the egress proxy, read as a shadow meter ([c4855c3](https://github.com/foldrun-io/foldrun-core/commit/c4855c3))
+
 ## [39.0.0] — 2026-12-02
 
 ### Breaking changes
