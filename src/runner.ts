@@ -2642,7 +2642,11 @@ export function recordAttempt(
   // step's traffic less what earlier rows already account for): a platform
   // bills each execution by its own rows (FOL-713 B3b).
   // Only for a billed execution: a record with none is exactly as before.
-  const billed = billedOn ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}) } : {};
+  // ...and the model id its go was funded for as sent (a tier's wire id, a
+  // delegated job's own), so the platform judges each attempt by what it
+  // actually sent, never by the tier word (FOL-713 B3b).
+  const fundedWire = step.executionModel?.split("|")[1];
+  const billed = billedOn ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}), ...(fundedWire ? { wire: fundedWire } : {}) } : {};
   const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed }] : [];
   // From the step's figure when this attempt began (its mark), so bytes an
   // older row never counted (one from before the field) stay off it.
@@ -7329,7 +7333,7 @@ function driveRunInner(
           if (!owner || owner.executionRun !== run.id) return null;
           let no: string | null;
           try {
-            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, ...(m.firstGo ? { firstGo: true } : { modelChange: true }), supply: m.supply });
+            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, ...(m.firstGo ? { firstGo: true } : { modelChange: true }), supply: m.supply, ...(s.subagentOf && s.delegation ? { delegation: s.delegation } : {}) });
           } catch (err) {
             no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
           }
@@ -8102,7 +8106,7 @@ function driveRunInner(
               const asked = modelFor(child);
               let no: string | null;
               try {
-                no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(parent), executionId: parent.executionId!, agent: child.agent, model: asked?.resolved, wireModel: asked?.wire, resume: true, modelChange: true });
+                no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(parent), executionId: parent.executionId!, agent: child.agent, model: asked?.resolved, wireModel: asked?.wire, resume: true, modelChange: true, ...(child.delegation ? { delegation: child.delegation } : {}) });
               } catch (err) {
                 no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
               }

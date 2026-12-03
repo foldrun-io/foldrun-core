@@ -3769,6 +3769,8 @@ export interface StepAttempt {
   /** The step execution this try belongs to (FOL-713 B3b): the id a
    *  platform funds and closes. Absent on rows from before. */
   execution?: string;
+  /** FOL-713 B3b: the model id the attempt's go was funded for, as sent. */
+  wire?: string;
   /** What this try's sandbox was given (the step's `reserved` then): a
    *  retry may run at another size, and each try is billed at its own. */
   reserved?: { cpus: number; memGiB: number; diskGiB?: number } | null;

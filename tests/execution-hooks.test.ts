@@ -682,3 +682,19 @@ test("a retry approved for another model without a payer still says whose key it
     }
   });
 });
+
+// FOL-713 B3b-2 (Codex r6): a billed try row says the model id its go was funded for, as sent.
+test("a billed try row carries the wire id its go was funded for, not only the tier word", async () => {
+  const prev = process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+  process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "sent-as-this";
+  try {
+    await withHooks(async () => ok(), () => null, async () => {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done!.steps[0].tries?.[0]?.wire, "sent-as-this");
+    });
+  } finally {
+    if (prev === undefined) delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+    else process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = prev;
+  }
+});
