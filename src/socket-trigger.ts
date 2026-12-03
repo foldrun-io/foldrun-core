@@ -46,6 +46,10 @@ export const SOCKET_TRIGGER_LIMITS = {
   /** Messages one connection may receive in a minute, started or not;
    *  past it the connection is closed and reopened after the backoff. */
   messagesPerMinute: 600,
+  /** Messages admitted and waiting to become runs, one at a time per flow;
+   *  past it a message is written down as throttled — never an unbounded
+   *  queue. */
+  pendingDeliveries: 20,
   /** `send:` — at most this many messages, each at most sendBytes. */
   sendMessages: 10,
   sendBytes: 16 * 1024,
