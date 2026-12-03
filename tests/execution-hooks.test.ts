@@ -698,3 +698,25 @@ test("a billed try row carries the wire id its go was funded for, not only the t
     else process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = prev;
   }
 });
+
+// FOL-713 B3b-2 (Codex r8): what may pay a go can change between attempts (a plan changed in a backoff).
+test("every attempt's first go is asked, even on the same model and key", async () => {
+  let n = 0;
+  await withHooks(async () => (++n === 1 ? bad() : ok()), () => null, async () => {
+    const before = platform.stepAdmit;
+    let asked = 0;
+    registerPlatform({
+      stepAdmit: async (a) => {
+        if (a.firstGo) asked += 1;
+        return null;
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+      await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(asked, 2, "one per attempt");
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
+});

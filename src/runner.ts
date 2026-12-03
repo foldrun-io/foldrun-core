@@ -3865,7 +3865,7 @@ async function runStepBody(
     // that is not the one the execution was funded for (a worker whose map
     // differs from the admitting one's, a fallback's own map), it is a model
     // change, asked before the go starts (FOL-713 B3b). Null: may start.
-    const goRefused = async (env: Record<string, string | undefined>, supplyOfGo: StepSupply): Promise<string | null> => {
+    const goRefused = async (env: Record<string, string | undefined>, supplyOfGo: StepSupply, attemptFirst = false): Promise<string | null> => {
       const fund = runId ? fundGoes.get(runId) : undefined;
       if (!fund || !step.executionModel) return null;
       const tier = ({ haiku: "HAIKU", sonnet: "SONNET", opus: "OPUS" } as Record<string, string>)[model];
@@ -3875,9 +3875,11 @@ async function runStepBody(
       // known, so an execution's first go always says which one it rides
       // (the platform confirms or tops up, amendment 19); a later go on
       // another (the account's own key gone from the file, say) is asked too.
-      if (key === step.executionModel && supplyOfGo === step.executionSupply) return null;
-      // The same model, its supply not yet said: a confirmation, not a change.
-      const firstGo = key === step.executionModel && step.executionSupply === undefined;
+      // The first go of each attempt is always asked: what may pay it can
+      // have changed since the last (a plan changed during a backoff).
+      if (!attemptFirst && key === step.executionModel && supplyOfGo === step.executionSupply) return null;
+      // The same model, its supply not yet said (or re-said): a confirmation, not a change.
+      const firstGo = key === step.executionModel && (step.executionSupply === undefined || supplyOfGo === step.executionSupply);
       const no = await fund(step, { resolved: model, wire, supply: supplyOfGo, firstGo });
       if (no) {
         push("info", `not run on ${wire} — ${no}`);
@@ -5004,7 +5006,7 @@ async function runStepBody(
           const goSupply: StepSupply = (a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK] ? fallbackSupply : primarySupply;
           // A further go on a model nobody funded does not start (the first
           // go was admitted by the driver; a re-attach runs what it began).
-          if (await goRefused(a.env as Record<string, string | undefined>, goSupply)) {
+          if (await goRefused(a.env as Record<string, string | undefined>, goSupply, !lastOut)) {
             // Nothing ran: the go before stands, or — an attempt's first —
             // the attempt is refused before it ran (no usage of its own).
             if (!lastOut) {
@@ -5640,7 +5642,7 @@ async function runStepBody(
             return lastLocal;
           }
           const goSupply: StepSupply = modelEnv === secondSupply ? fallbackSupply : primarySupply;
-          if (await goRefused(modelEnv, goSupply)) {
+          if (await goRefused(modelEnv, goSupply, !lastLocal)) {
             if (lastLocal) return lastLocal;
             const refused: ExecOutcome = { status: "failed", result: null, conclusion: null, costUsd: 0, usage: null };
             return refused;
