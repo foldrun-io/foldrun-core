@@ -13,6 +13,30 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [42.1.0] — 2026-12-03
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowStep` from `@foldrun/core`
+- `StepAttempt` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `RunRecord` from `@foldrun/core`
+- `recordAttempt` from `@foldrun/core`
+
+### New in the public API
+
+- `isAgentName` from `@foldrun/core`
+- `runOutputArchiveDir` from `@foldrun/core`
+- `RUN_FEATURES` from `@foldrun/core`
+- `unknownRunNeeds` from `@foldrun/core`
+- `runNeedsOf` from `@foldrun/core`
+
+- fix(run outputs): one agent-name rule for the store, volume and download (FOL-552) ([a7e0d0a](https://github.com/foldrun-io/foldrun-core/commit/a7e0d0a))
+- feat(runs): model: [a, b] — one model per attempt, the last repeating (FOL-661) ([c7df387](https://github.com/foldrun-io/foldrun-core/commit/c7df387))
+- feat(runs): a worker refuses a run feature it does not know (FOL-703) ([1f1d63a](https://github.com/foldrun-io/foldrun-core/commit/1f1d63a))
+
 ## [42.0.0] — 2026-12-03
 
 ### Breaking changes
