@@ -138,12 +138,21 @@ export function decodeGrpcMessage(raw: string | undefined): string {
  *  a domain (`.svc` and `svc` both cover `a.svc`), an address exactly. */
 export function noProxyCovers(noProxy: string | undefined, host: string): boolean {
   if (!noProxy) return false;
-  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  // IPv6 compared in one spelling ([0:0:0:0:0:0:0:1] is ::1).
+  const v6 = (x: string): string => {
+    if (!net.isIPv6(x)) return x;
+    try {
+      return new URL(`http://[${x}]/`).hostname.replace(/^\[|\]$/g, "");
+    } catch {
+      return x;
+    }
+  };
+  const h = v6(host.toLowerCase().replace(/^\[|\]$/g, ""));
   for (const raw of noProxy.split(/[,\s]+/)) {
     // [v6]:port, [v6], a bare v6 address (kept whole), or name[:port].
     const t = raw.trim().toLowerCase();
     const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(t);
-    const e = bracketed ? bracketed[1]! : net.isIPv6(t) ? t : t.replace(/:\d+$/, "");
+    const e = v6(bracketed ? bracketed[1]! : net.isIPv6(t) ? t : t.replace(/:\d+$/, ""));
     if (!e) continue;
     if (e === "*") return true;
     const d = e.replace(/^\*?\./, "");

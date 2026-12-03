@@ -900,3 +900,27 @@ test("proto: [] is a problem, not reflection; NO_PROXY reads IPv6; a queued buck
   assert.ok(Date.now() - t0 < 150, `gave up after ${Date.now() - t0} ms`);
   await first;
 });
+
+// ---- Codex round 6 (FOL-680) ----------------------------------------------
+
+test("import option: read and checked, its services never offered; a quoted look-alike is not an import", () => {
+  const files: Record<string, string> = {
+    "main.proto": `edition = "2024"; package app; import option "opts.proto"; option java_package = " import option 'fake.proto';"; message M {} service Main { rpc Get (M) returns (M); }`,
+    "opts.proto": `syntax = "proto3"; package lib; message T {} service Support { rpc Test (T) returns (T); }`,
+  };
+  const read = (rel: string) => (rel in files ? { text: files[rel]! } : { error: `${rel}: not found` });
+  const spec = grpcFromTool({ transport: "grpc", target: "a:1", proto: "main.proto" }, read)!;
+  assert.deepEqual(spec.protos.map((d) => [d.from, !!d.optionOnly, !!d.error]), [["main.proto", false, false], ["opts.proto", true, false]]);
+  const got = resolveGrpc(spec);
+  assert.ok(!got.methods.some((m) => m.service === "lib.Support"), JSON.stringify(got.methods.map((m) => m.service)));
+});
+
+test("two methods flattening to one tool name: nothing is offered; IPv6 NO_PROXY in any spelling; empty proto: checked", () => {
+  const p = `syntax = "proto3"; package a.b; message M {} service S { rpc Get (M) returns (M); }`;
+  const q = `syntax = "proto3"; package a_b; message M {} service S { rpc Get (M) returns (M); }`;
+  const files: Record<string, string> = { "p.proto": p, "q.proto": q };
+  const got = resolveGrpc(grpcFromTool({ transport: "grpc", target: "a:1", proto: ["p.proto", "q.proto"] }, (rel) => ({ text: files[rel]! }))!);
+  assert.equal(got.methods.length, 0);
+  assert.equal(noProxyCovers("[0:0:0:0:0:0:0:1]", "::1"), true);
+  assert.ok(grpcToolProblems({ transport: "grpc", target: "a:1", proto: null, reflection: true }).length > 0);
+});

@@ -52,6 +52,9 @@ export interface GrpcDocument {
   from: string;
   text?: string;
   error?: string;
+  /** Reached only by Edition 2024's `import option`: checked to parse, but
+   *  its services are never offered (Codex r6). */
+  optionOnly?: boolean;
 }
 
 /** One method a typed tool calls. Plain JSON: it crosses into the run
@@ -106,6 +109,8 @@ export const MAX_MAX_MESSAGES = 1000;
 export const DEFAULT_GRPC_TIMEOUT_S = 60;
 /** The most services a reflection read describes. */
 const MAX_REFLECTED_SERVICES = 30;
+const fmtBudget = (ms: number): string => (ms < 1000 ? `${Math.round(ms)} ms` : `${Number((ms / 1000).toFixed(1))}s`);
+
 /** Well-known types whose ProtoJSON is not an object of their fields. */
 const SPECIAL_JSON = new Set([
   "google.protobuf.Any", "google.protobuf.Timestamp", "google.protobuf.Duration", "google.protobuf.FieldMask",
@@ -183,16 +188,45 @@ export function targetBase(t: GrpcTarget): string {
 const strings = (v: unknown): string[] =>
   (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean);
 
+/** Edition 2024's top-level `import option "x.proto";`, which the parser
+ *  takes but does not list: read by protobufjs's tokenizer, so a string or
+ *  a comment that only looks like one is not (Codex r5/r6). */
+function optionImportsOf(text: string): string[] {
+  const out: string[] = [];
+  try {
+    const t = protobufLib().tokenize(text, true);
+    let depth = 0;
+    const toks: string[] = [];
+    for (let tok = t.next(); tok !== null; tok = t.next()) {
+      if (tok === '"' || tok === "'") {
+        // quote, the string's text, quote: one token, never read as code.
+        const body = t.next();
+        t.next();
+        toks.push(`\u0000${body ?? ""}`);
+        continue;
+      }
+      toks.push(tok);
+    }
+    for (let i = 0; i < toks.length; i++) {
+      const tok = toks[i]!;
+      if (tok === "{") depth++;
+      else if (tok === "}") depth--;
+      else if (depth === 0 && tok === "import" && toks[i + 1] === "option" && toks[i + 2]?.startsWith("\u0000") && toks[i - 1] !== "=" ) {
+        if (i === 0 || toks[i - 1] === ";" || toks[i - 1] === "}") out.push(toks[i + 2]!.slice(1));
+      }
+    }
+  } catch {
+    // a file that does not tokenize is said by resolveGrpc
+  }
+  return out;
+}
+
 /** The files a .proto imports, as the parser reads them; a light read of
  *  its `import` lines when it does not parse (resolveGrpc says why then). */
 function importsOf(text: string): string[] {
   try {
     const parsed = protobufLib().parse(text, { keepCase: true, alternateCommentMode: true }) as { imports?: string[]; weakImports?: string[] };
-    // Edition 2024's `import option "x.proto";` the parser takes but does
-    // not list: read too, so a missing one is said (Codex r5).
-    const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-    const options = [...code.matchAll(/(?:^|[;}\s])import\s+option\s+["']([^"']+)["']\s*;/g)].map((m) => m[1]!);
-    return [...(parsed.imports ?? []), ...(parsed.weakImports ?? []), ...options];
+    return [...(parsed.imports ?? []), ...(parsed.weakImports ?? [])];
   } catch {
     // fall through to the light read
   }
@@ -229,17 +263,21 @@ export function grpcFromTool(
   const listed = has("services") || has("methods");
   const protos: GrpcDocument[] = [];
   const seen = new Set<string>();
-  const queue: string[] = [];
+  // Each file with whether it is reached by an ordinary import (or named):
+  // one reached only by `import option` is read and checked, never offered.
+  const queue: { name: string; ordinary: boolean }[] = [];
+  const ordinary = new Set<string>();
   const named = Array.isArray(data.proto) ? data.proto : data.proto === undefined || data.proto === null ? [] : [data.proto];
   for (const [i, item] of named.entries()) {
     if (typeof item !== "string" || !isProtoFileRef(item)) {
       protos.push({ from: `proto entry ${i + 1}`, error: "is not a .proto file name beside the tool file" });
       continue;
     }
-    queue.push(item.trim());
+    queue.push({ name: item.trim(), ordinary: true });
   }
   while (queue.length) {
-    const name = queue.shift()!;
+    const { name, ordinary: plain } = queue.shift()!;
+    if (plain) ordinary.add(name);
     if (seen.has(name)) continue;
     seen.add(name);
     // Carried by protobufjs itself (any, duration, timestamp, empty, struct,
@@ -259,10 +297,12 @@ export function grpcFromTool(
       continue;
     }
     protos.push({ from: name, text: got.text });
-    for (const imp of importsOf(got.text)) if (!seen.has(imp)) queue.push(imp);
+    for (const imp of importsOf(got.text)) queue.push({ name: imp, ordinary: plain });
+    for (const imp of optionImportsOf(got.text)) queue.push({ name: imp, ordinary: false });
   }
   // proto: written, but naming only files protobufjs carries itself: there
   // is no service in them, and it is not a request to ask the server either.
+  for (const d of protos) if (d.text !== undefined && !ordinary.has(d.from)) d.optionOnly = true;
   // proto: written but empty is not a request to ask the server either.
   if (has("proto") && !named.length) protos.push({ from: "proto", error: "is empty — name the .proto files, or leave proto: out to use reflection: true" });
   else if (named.length && !protos.length) protos.push({ from: "proto", error: "names only google/protobuf files, which hold no service to call" });
@@ -407,8 +447,10 @@ export function methodsOfRoot(
   for (const { m, label } of labelled) {
     const name = toolName(seen.get(label)! > 1 ? `${m.service.replace(/\./g, "_")}_${m.name}` : label);
     if (taken.has(name)) {
-      problems.push(`${m.service}/${m.name}: its tool name ${name} is another method's too — left out`);
-      continue;
+      // One name for two methods: the tool fails closed, whole, as when it
+      // meets another tool's name (api-tools.ts).
+      problems.push(`${m.service}/${m.name}: its tool name ${name} is another method's too — no method is offered until one is renamed or left off methods:`);
+      return { methods: [], problems };
     }
     taken.add(name);
     methods.push({ ...m, tool: name });
@@ -437,6 +479,16 @@ export function resolveGrpc(
   const root = new P.Root();
   const added = new Set<string>();
   for (const doc of texts) {
+    if (doc.optionOnly) {
+      // Checked to parse, in a root of its own: its services are not offered.
+      try {
+        P.parse(doc.text!, new P.Root(), { keepCase: true, alternateCommentMode: true });
+      } catch (err) {
+        problems.push(`${doc.from}: ${(err as Error).message.split("\n")[0]}`);
+        return { methods: [], problems: [...problems, "a .proto file does not parse, so no method is offered until it does"] };
+      }
+      continue;
+    }
     for (const imp of importsOf(doc.text!)) {
       if (!/^google\/protobuf\//.test(imp) || added.has(imp)) continue;
       const json = commonJsonSafe(imp) ? commonJson(imp) : null;
@@ -491,7 +543,8 @@ export function grpcToolProblems(
     out.push(`target: ${String(data.target)} is not a host:port (or https://host:port)`);
     return out;
   }
-  const hasProto = data.proto !== undefined && data.proto !== null;
+  // Written at all, even empty: as grpcFromTool reads it.
+  const hasProto = Object.prototype.hasOwnProperty.call(data, "proto");
   if (!hasProto && !spec.reflection) out.push("neither proto: nor reflection: true — the tool has no methods; name the .proto files beside it, or let the server describe itself");
   if (hasProto && spec.reflection) out.push("proto: and reflection: true — the .proto files are used, and the server is not asked");
   if (hasProto) {
@@ -656,7 +709,7 @@ async function reflect(call: Caller, request: Record<string, unknown>, memo: { p
   const P = protobufLib();
   for (const pkg of memo.pkg ? [memo.pkg] : ["grpc.reflection.v1", "grpc.reflection.v1alpha"]) {
     const left = memo.deadline - Date.now();
-    if (left <= 0) return { error: `reflection: the server took longer than ${Math.round((memo.budget ?? REFLECTION_DEADLINE_MS) / 1000)}s in all to describe itself`, code: 4 };
+    if (left <= 0) return { error: `reflection: the server took longer than ${fmtBudget(memo.budget ?? REFLECTION_DEADLINE_MS)} in all to describe itself`, code: 4 };
     const root = P.parse(REFLECTION_PROTO(pkg), { keepCase: true }).root;
     const Req = root.lookupType(`${pkg}.ServerReflectionRequest`);
     const Res = root.lookupType(`${pkg}.ServerReflectionResponse`);

@@ -115,11 +115,18 @@ export class TokenBucket {
       deadline === undefined
         ? null
         : new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              expired = true;
-              reject(new BucketExpired());
-            }, Math.max(0, deadline - Date.now()));
-            timer.unref?.();
+            // Node's timers hold at most ~24.8 days: a later deadline is
+            // waited on in steps, rechecked each time (Codex r6).
+            const arm = () => {
+              const left = deadline - Date.now();
+              timer = setTimeout(() => {
+                if (deadline - Date.now() > 0) return arm();
+                expired = true;
+                reject(new BucketExpired());
+              }, Math.min(Math.max(0, left), 2_147_483_647));
+              timer.unref?.();
+            };
+            arm();
           });
     const turn = this.chain.then(async () => {
       for (;;) {
