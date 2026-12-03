@@ -3880,6 +3880,9 @@ export interface StepRecord {
   attemptPendingSolo?: boolean;
   /** The agent-file model this execution was funded for: runStep runs it. */
   executionAgentModel?: string;
+  /** The model an admission asked for, saved with its intent (a replay on
+   *  another model is a model change). */
+  executionIntentModel?: string;
   /** The executions this run made of the step (executionRun's run). */
   executionsHere?: string[];
   /** The pending attempt that wrote usage of its own (crash recovery). */

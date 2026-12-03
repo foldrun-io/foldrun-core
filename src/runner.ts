@@ -7352,18 +7352,25 @@ function driveRunInner(
           delete step.executionEnded;
           delete step.executionAdmitted;
           delete step.executionModel;
+          delete step.executionIntentModel;
           delete step.billingRefusedHere;
         }
-        // The intent is on the record before anything is funded: a driver
-        // that dies here admits this same execution again, never a second.
-        save();
         const id = step.executionId!;
         const listedModel = listed ?? (step.models?.length ? step.models[Math.min(startAttemptOf(step), step.models.length) - 1] : undefined);
         const model = modelFor(step, listedModel);
+        // A replay of an admission a lost driver asked for (same id, never
+        // recorded as admitted): the platform may already have funded it, for
+        // the model asked then. Another model now is a model change.
+        const replayChanged = !resume && !!step.executionIntentModel && step.executionIntentModel !== modelKey(model);
+        // The intent is on the record before anything is funded — with the
+        // model it asks for: a driver that dies here admits this same
+        // execution again, never a second.
+        if (!step.executionIntentModel || replayChanged) step.executionIntentModel = modelKey(model);
+        save();
         // Resumed onto another model than it was admitted for (a driver lost
         // in the backoff before a `model: [a, b]` retry): that is a model
         // change, refusable like the live one.
-        const modelChange = resume && !liveSandbox(step) && modelKey(model) !== step.executionModel;
+        const modelChange = (resume && !liveSandbox(step) && modelKey(model) !== step.executionModel) || replayChanged;
         let no: string | null = null;
         if (platform.stepAdmit) {
           try {
