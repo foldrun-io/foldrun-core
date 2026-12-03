@@ -183,6 +183,23 @@ test("a check that runs out of time lets the change through, said not checked", 
   assert.equal((await checkText("x.json", "{", { programs: false, ms: 0 })).kind, "unchecked", "no time left: unchecked, never refused");
 });
 
+test("FOL-715: a slow first check leaves the old text its own time, and an old text never checked is not called broken", async () => {
+  // Under load each sandboxed check is slow: the new text's check uses most of the deadline.
+  const slowThenFine = (delay: number) => async (_p: string, args: string[], text: string, ms: number) => {
+    await new Promise((r) => setTimeout(r, Math.min(delay, ms)));
+    if (delay > ms) return { code: null, out: "", timedOut: true };
+    return text === "b" ? { code: 1, out: "SyntaxError: bad", timedOut: false } : { code: 0, out: "", timedOut: false };
+  };
+  const g = await guardChange("x.cjs", "a", "b", { programs: false, runNode: slowThenFine(200) }, 300);
+  assert.ok("refuse" in g, JSON.stringify(g));
+  // The old text's check runs out of time too: not checked, never "still does not parse".
+  let n = 0;
+  const firstFailsThenHangs = async (_p: string, _a: string[], _t: string, ms: number) =>
+    n++ === 0 ? { code: 1, out: "SyntaxError: bad", timedOut: false } : (await new Promise((r) => setTimeout(r, ms)), { code: null, out: "", timedOut: true });
+  const h = await guardChange("x.cjs", "a", "b", { programs: false, runNode: firstFailsThenHangs }, 50);
+  assert.deepEqual(h, { note: "syntax not checked against the file as it was: the check took too long" });
+});
+
 test("stopped, or the file changed, while the change was checked: nothing is written", async () => {
   const { dir, ctx, stop, done } = setup();
   try {

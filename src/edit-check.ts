@@ -20,6 +20,9 @@ import { spawn } from "node:child_process";
 
 /** How long the checks of one change may take together, both texts. */
 export const CHECK_MS = 3000;
+/** Inside the local walls every check spawns a sandboxed process (FOL-715): slow on a busy machine, so it gets longer.
+ *  A check that runs out of time only lets the write through, said not checked — never a refusal. */
+export const CHECK_MS_WALLED = 10_000;
 /** Larger texts are not checked. */
 export const CHECK_MAX_BYTES = 1_000_000;
 
@@ -291,7 +294,7 @@ export type Guard = { refuse: string } | { note: string | null };
 /**
  * Whether a change may be written: refused only when it turns a file that parses (or a new file) into one that does
  * not — a file already broken may be repaired step by step, though a parser names only its first error (Codex).
- * Both checks share one deadline.
+ * Each check has its own deadline (FOL-715).
  */
 export async function guardChange(
   file: string,
@@ -302,7 +305,6 @@ export async function guardChange(
   o: Omit<CheckOptions, "ms">,
   ms = CHECK_MS,
 ): Promise<Guard> {
-  const until = Date.now() + ms;
   const now = await checkText(file, after, { ...o, ms });
   if (now.kind === "ok") return { note: null };
   if (now.kind === "unchecked") return { note: checkerFor(file) === "py" && !o.programs ? null : `syntax not checked: ${now.why}` };
@@ -310,7 +312,10 @@ export async function guardChange(
   if (got !== null && typeof got === "object") return { note: `syntax not checked against the file as it was: it could not be read` };
   const before = got;
   if (before !== null) {
-    const was = await checkText(file, before, { ...o, ms: until - Date.now() });
+    // The old text gets its own time (FOL-715): on a busy machine the sandboxed first check can use most of the
+    // deadline, and a check that never ran must not read as a file that was already broken.
+    const was = await checkText(file, before, { ...o, ms });
+    if (was.kind === "unchecked") return { note: `syntax not checked against the file as it was: ${was.why}` };
     if (was.kind !== "ok") return { note: `it still does not parse: ${now.errors[0]}` };
   }
   return {
