@@ -763,6 +763,7 @@ test("the wire: an undefined compression flag, grpc-web, and a header status wit
     assert.equal((await call("/flag")).code, 13);
     const web = await call("/web");
     assert.notEqual(web.fromServer, true, "grpc-web is not gRPC");
+    assert.notEqual(web.code, 0, "and is not an OK");
     const noTrailers = await call("/early");
     assert.equal(noTrailers.code, 13);
     assert.match(noTrailers.message, /no grpc-status in its trailers/);
@@ -800,4 +801,51 @@ test("in a run container the step's own model key never fills a tool's metadata;
   } finally {
     await srv.close();
   }
+});
+
+// ---- Codex round 3 (FOL-680) ----------------------------------------------
+
+test("a unary trailers-only OK with no message fails; a proxy that hangs up before CONNECT's answer is said at once", async () => {
+  const http2 = await import("node:http2");
+  const srv = http2.createServer();
+  srv.on("stream", (stream) => stream.respond({ ":status": 200, "content-type": "application/grpc", "grpc-status": "0" }, { endStream: true }));
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const hangup = net.createServer((s) => s.once("data", () => s.end()));
+  await new Promise<void>((r) => hangup.listen(0, "127.0.0.1", () => r()));
+  try {
+    const got = await grpcCall({ host: "127.0.0.1", port: (srv.address() as { port: number }).port, plaintext: true }, { proxy: null }, { path: "/a/b", requests: [Buffer.alloc(0)], metadata: {}, timeoutMs: 2000, maxMessages: 1, unary: true });
+    assert.equal(got.code, 13);
+    const t0 = Date.now();
+    await assert.rejects(tunnel(`http://127.0.0.1:${(hangup.address() as { port: number }).port}`, "x.example", 443, 5000), /closed the connection before it opened a tunnel/);
+    assert.ok(Date.now() - t0 < 2000, "not left to the deadline");
+  } finally {
+    srv.close();
+    hangup.close();
+  }
+});
+
+test("a .proto that does not parse offers nothing; a well-known type as the whole request is left out", () => {
+  const broken = `syntax = "proto3"; package p; message M {} service S { rpc Get (M) returns (M); } !!!`;
+  const one = resolveGrpc(grpcFromTool({ transport: "grpc", target: "a:1", proto: ["x.proto"] }, () => ({ text: broken }))!);
+  assert.equal(one.methods.length, 0);
+  assert.ok(one.problems.some((p) => /does not parse/.test(p)), one.problems.join("\n"));
+  const wk = `syntax = "proto3"; package p; import "google/protobuf/timestamp.proto"; import "google/protobuf/empty.proto"; message M {}
+service S { rpc At (google.protobuf.Timestamp) returns (M); rpc Ping (google.protobuf.Empty) returns (M); }`;
+  const two = resolveGrpc(grpcFromTool({ transport: "grpc", target: "a:1", proto: ["x.proto"] }, () => ({ text: wk }))!);
+  assert.deepEqual(two.methods.map((m) => m.name), ["Ping"]);
+  assert.ok(two.problems.some((p) => /At takes google\.protobuf\.Timestamp as its whole request/.test(p)), two.problems.join("\n"));
+});
+
+test("two gRPC tools whose names meet are not registered twice", () => {
+  const p1 = `syntax = "proto3"; package a; message M {} service S { rpc admin_list (M) returns (M); }`;
+  const p2 = `syntax = "proto3"; package b; message M {} service S { rpc list (M) returns (M); }`;
+  const mk = (name: string, proto: string) => {
+    const def = parseToolDef({ transport: "grpc", name, description: "d", target: "a.example:443", proto: "x.proto" }, name, "", () => ({ text: proto }));
+    return (def as { spec: ApiSpec }).spec;
+  };
+  const apis = attachGrpc([mk("crm", p1), mk("crm_admin", p2)], typedToolName).specs;
+  const built = buildApiTools("", apis, undefined, { env: {}, missing: [] });
+  assert.deepEqual(built.toolNames, ["mcp__foldrun_apis__crm_admin_list"]);
+  assert.equal(built.owners.mcp__foldrun_apis__crm_admin_list, "crm");
+  assert.match(built.promptLines.join("\n"), /not offered: another tool has that name/);
 });

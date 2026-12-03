@@ -695,8 +695,16 @@ export function buildApiTools(
         tool,
       );
       for (const t of built.tools) {
-        tools.push(t.def);
         const sdkName = `mcp__foldrun_apis__${t.name}`;
+        // A name another tool of this step already has (crm's admin_list and
+        // crm_admin's list are both crm_admin_list): left out, said, never
+        // registered twice or counted under the wrong owner.
+        if (owners[sdkName] !== undefined) {
+          log.push(`gRPC ${api.name}: ${t.name} is already a tool of ${owners[sdkName]} — left out`);
+          promptLines.push(`  - \`${t.name}\` of ${api.name} is not offered: another tool has that name`);
+          continue;
+        }
+        tools.push(t.def);
         toolNames.push(sdkName);
         owners[sdkName] = api.name;
         methods[sdkName] = t.method;
@@ -709,8 +717,16 @@ export function buildApiTools(
     if (api.graphql) {
       const built = graphqlTools(api as ApiSpec & { graphql: GraphqlSpec }, env, bucket, log, keepIn, scope);
       for (const t of built.tools) {
-        tools.push(t.def);
         const sdkName = `mcp__foldrun_apis__${t.name}`;
+        // A name another tool of this step already has (crm's admin_list and
+        // crm_admin's list are both crm_admin_list): left out, said, never
+        // registered twice or counted under the wrong owner.
+        if (owners[sdkName] !== undefined) {
+          log.push(`gRPC ${api.name}: ${t.name} is already a tool of ${owners[sdkName]} — left out`);
+          promptLines.push(`  - \`${t.name}\` of ${api.name} is not offered: another tool has that name`);
+          continue;
+        }
+        tools.push(t.def);
         toolNames.push(sdkName);
         owners[sdkName] = api.name;
         methods[sdkName] = t.method;

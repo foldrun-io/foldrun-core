@@ -344,6 +344,14 @@ export function methodsOfRoot(
         problems.push(`${service}/${m.name}: ${(err as Error).message}`);
         continue;
       }
+      // A well-known type as the whole request (Timestamp, Struct, a
+      // wrapper…) has its own JSON form, not an object of its fields: a tool
+      // whose arguments are its fields could never be called.
+      const reqName = fullName(m.resolvedRequestType!);
+      if (/^google\.protobuf\./.test(reqName) && reqName !== "google.protobuf.Empty") {
+        problems.push(`${service}/${m.name} takes ${reqName} as its whole request — not offered yet (wrap it in a message of your own)`);
+        continue;
+      }
       if (picked.length >= MAX_GRPC_METHODS) {
         problems.push(`${service}/${m.name} is past the first ${MAX_GRPC_METHODS} methods — left out`);
         continue;
@@ -397,6 +405,9 @@ export function resolveGrpc(
   const problems: string[] = [];
   for (const doc of spec.protos) if (doc.error || doc.text === undefined) problems.push(`${doc.from}: ${(doc.error ?? "no text").replace(`${doc.from}: `, "")}`);
   const texts = spec.protos.filter((d) => d.text !== undefined);
+  // A listed or imported file that cannot be read: what the rest declares
+  // may lean on it, so nothing is offered (fails closed, said once).
+  if (problems.length) return { methods: [], problems: texts.length ? [...problems, "a .proto file could not be read, so no method is offered until it can"] : problems };
   if (!texts.length) return { methods: [], problems };
   const P = protobufLib();
   const root = new P.Root();
@@ -414,6 +425,9 @@ export function resolveGrpc(
       P.parse(doc.text!, root, { keepCase: true, alternateCommentMode: true });
     } catch (err) {
       problems.push(`${doc.from}: ${(err as Error).message.split("\n")[0]}`);
+      // What a failed parse got as far as is in the root already: a file
+      // that does not parse offers nothing, and neither does the tool.
+      return { methods: [], problems: [...problems, "a .proto file does not parse, so no method is offered until it does"] };
     }
   }
   const { methods, problems: more } = methodsOfRoot(root, spec, toolName);
@@ -648,9 +662,11 @@ async function reflect(call: Caller, request: Record<string, unknown>, memo: { p
 export async function reflectRoot(
   call: Caller,
   spec: Pick<GrpcSpec, "listed" | "services" | "methods">,
+  /** The caller's own budget for the whole discovery, if shorter. */
+  budgetMs = REFLECTION_DEADLINE_MS,
 ): Promise<{ root: Protobuf.Root } | { error: string; code?: number }> {
   const P = protobufLib();
-  const memo: { pkg?: string; deadline: number } = { deadline: Date.now() + REFLECTION_DEADLINE_MS };
+  const memo: { pkg?: string; deadline: number } = { deadline: Date.now() + Math.min(budgetMs, REFLECTION_DEADLINE_MS) };
   const listed = await reflect(call, { list_services: "" }, memo);
   if ("error" in listed) return listed;
   const names = ((listed.answer.list_services_response as { service?: { name?: string }[] } | undefined)?.service ?? [])
@@ -818,9 +834,19 @@ async function callOnce(
   }
   // One clock for the whole call: what the rate bucket takes counts against it.
   const deadline = opts.deadline ?? Date.now() + (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000;
-  const waited = await ctx.take();
-  if (deadline - Date.now() <= 0) return { refused: "its deadline passed while it waited for the rate limit — nothing was sent" };
+  // The rate bucket is waited on only until the deadline: a call that would
+  // start after it is given up, never started late.
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => resolve("late"), Math.max(0, deadline - Date.now()));
+    timer.unref?.();
+  });
+  const took = await Promise.race([ctx.take(), late]);
+  clearTimeout(timer);
+  if (took === "late" || deadline - Date.now() <= 0) return { refused: "its deadline passed while it waited for the rate limit — nothing was sent" };
+  const waited = took;
   const all = await ctx.live();
+  if (deadline - Date.now() <= 0) return { refused: "its deadline passed while its credentials were made ready — nothing was sent" };
   // Only the names the tool file uses, never a route variable, and in a run
   // container never the step's own model credentials (they are in the
   // process environment; a secret declared under such a name crosses as
@@ -951,16 +977,15 @@ export function grpcTools(
   const reflected = async (): Promise<{ root: Protobuf.Root; methods: GrpcMethod[]; problems: string[] } | { error: string }> => {
     if (read) return read;
     const caller: Caller = async (path, request, max, timeoutMs) => {
-      // Reflection's own clock (the time left of its one deadline), or the
-      // tool's, whichever ends first — counted from before the rate bucket.
-      const own = Date.now() + (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000;
-      const got = await callOnce(ctx, path, [request], max, { deadline: timeoutMs ? Math.min(own, Date.now() + timeoutMs) : own });
+      // What is left of the one discovery deadline (reflectRoot's, set from
+      // the tool's timeout), counted from before the rate bucket.
+      const got = await callOnce(ctx, path, [request], max, { deadline: Date.now() + (timeoutMs ?? (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000) });
       if ("refused" in got) return { code: 7, message: got.refused, messages: [], httpStatus: 0, headers: {}, trailers: {}, truncated: false, unsent: true };
       return got.result;
     };
     let got: Awaited<ReturnType<typeof reflectRoot>>;
     try {
-      got = await reflectRoot(caller, grpc);
+      got = await reflectRoot(caller, grpc, (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000);
     } catch (err) {
       got = { error: `reflection: ${(err as Error).message.slice(0, 300)}` };
     }

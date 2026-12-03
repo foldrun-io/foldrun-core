@@ -213,13 +213,22 @@ export function tunnel(proxyUrl: string, host: string, port: number, timeoutMs: 
         return fail(new Error(`the egress proxy refused ${host}:${port}: ${said || line}`));
       }
       socket.off("data", onData);
+      socket.removeAllListeners("end");
+      socket.removeAllListeners("close");
       settled = true;
       clearTimeout(timer);
       const rest = head.subarray(end + 4);
       if (rest.length) socket.unshift(rest);
       resolve(socket);
     };
+    // A proxy that hangs up before it answers is an answer too, now.
+    const onEnd = () => {
+      const said = head.toString("utf8").split("\r\n")[0]?.slice(0, 200);
+      fail(new Error(`the egress proxy closed the connection before it opened a tunnel to ${host}:${port}${said ? ` (${said})` : ""}`));
+    };
     socket.on("data", onData);
+    socket.once("end", onEnd);
+    socket.once("close", onEnd);
   });
 }
 
@@ -433,10 +442,11 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
       const grpcType = GRPC_TYPE.test(type);
       // A trailers-only answer: the headers end the stream and carry the status.
       const endsHere = ((flags ?? 0) & http2.constants.NGHTTP2_FLAG_END_STREAM) !== 0 || stream?.endAfterHeaders === true;
-      if (endsHere && headers["grpc-status"] !== undefined) {
+      if (endsHere && headers["grpc-status"] !== undefined && httpStatus === 200 && grpcType) {
         const code = statusOf(headers["grpc-status"]);
         if (code === null) return finish(13, `grpc-status ${JSON.stringify(headers["grpc-status"])} is not a status`);
-        return finish(code, decodeGrpcMessage(headers["grpc-message"]), grpcType && httpStatus === 200 ? { fromServer: true } : {});
+        if (opts.unary && code === 0) return finish(13, "a unary method answered OK with no message");
+        return finish(code, decodeGrpcMessage(headers["grpc-message"]), { fromServer: true });
       }
       if (httpStatus !== 200) {
         // HTTP's status mapped as gRPC's spec maps it (http-grpc-status-mapping.md).

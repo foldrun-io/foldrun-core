@@ -4427,7 +4427,10 @@ async function runStepBody(
         headers: Object.fromEntries(
           Object.entries(api.headers).map(([k, v]) => [
             k,
-            v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, name) => apiValues[name] ?? whole),
+            // FOL-680: a gRPC tool's metadata never takes a stored recipe (an
+            // exported client certificate with its key): the name stays, and
+            // the tool refuses it, saying why.
+            v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, name) => (api.grpc && typeof apiValues[name] === "string" && isRecipeValue(apiValues[name]) ? whole : apiValues[name] ?? whole)),
           ]),
         ),
       }));
