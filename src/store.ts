@@ -212,7 +212,24 @@ export function assertSafeName(name: string, kind: string) {
  * reached another account's agent.
  */
 export function isOneSegment(name: unknown): name is string {
-  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
+  // A lone UTF-16 surrogate is no name a folder can have: it is written as
+  // U+FFFD, so it would be another name's twin, and encodeURIComponent throws
+  // on it (FOL-552, Codex).
+  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name) && !/\p{Cs}/u.test(name);
+}
+
+/**
+ * THE rule for an agent's name (FOL-552), wherever one becomes a folder, a
+ * record, a file name or a download's `?agent=`: an agent is a folder under
+ * agents/, so its name is one segment (isOneSegment) — `_reviewer`,
+ * `code_reviewer`, `my agent`, `résumé` are agents. The run outputs store,
+ * the volume copy, the download and the backfill all ask this, never a
+ * stricter pattern of their own: one that refused a legal agent lost that
+ * agent's outputs on a pod-local worker. Where a name becomes a file name in
+ * a store it is encoded there (run-outputs.ts), never narrowed.
+ */
+export function isAgentName(name: unknown): name is string {
+  return isOneSegment(name);
 }
 
 export function workspaceDir(tenant: string, workspace: string) {
@@ -1315,6 +1332,9 @@ export interface FlowStep {
   inputs?: string[];
   /** Overrides the agent's own model for this step only. */
   model?: string;
+  /** `model: [fast, default, max]` (FOL-661): one model per attempt — attempt n runs on entry n, the last entry
+   *  repeats. `model` holds the first. Start a step cheap and move up only after a failed try, or make try 3 cheaper. */
+  models?: string[];
   /** Overrides the agent's own effort for this step only — the expensive
    *  step in an otherwise cheap flow is exactly what this is for. */
   effort?: string;
@@ -2174,7 +2194,23 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         if (/^json$/i.test(value)) step.output = "json";
         else problem("the only shape is json");
       }
-      else if (key === "model") step.model = value;
+      else if (key === "model") {
+        // A list (FOL-661): one model per attempt. Never sent on as a model id when it does not read.
+        if (/^\[/.test(value)) {
+          const inner = /^\[(.*)\]$/.exec(value)?.[1];
+          const list = inner === undefined ? [] : inner.split(",").map((m) => unquote(m.trim()));
+          if (inner === undefined || !list.length || list.some((m) => !m || /[\s[\]"']/.test(m))) problem("one model, or a list of them, one per attempt: [fast, default, max]");
+          else {
+            step.model = list[0];
+            // A later model: line replaces an earlier one, list and all (Codex r2).
+            if (list.length > 1) step.models = list;
+            else delete step.models;
+          }
+        } else {
+          step.model = value;
+          delete step.models;
+        }
+      }
       else if (key === "effort") step.effort = value;
       else if (key === "loop") {
         const n = parseCount(value, 1, 5);
@@ -3694,6 +3730,10 @@ export interface StepMessage {
 
 /** One attempt of a step — see StepRecord.tries. */
 export interface StepAttempt {
+  /** The provider this attempt's calls went to (FOL-661: a retry on another model may use another). */
+  provider?: string;
+  /** The model this attempt ran on (FOL-661); absent on one refused before it ran, and on rows from before. */
+  model?: string;
   /** Which try, 1-based, in the order they ran: a retry is the next try,
    *  and so is the full re-run after a slim go the browser pod was lost
    *  under. Equal to the step's attempt (`attempts` at the time) unless
@@ -3820,6 +3860,9 @@ export interface StepRecord {
    *  time rather than stored resolved, so a record stays readable as
    *  what its author wrote. */
   model?: string;
+  /** `model: [a, b, …]` (FOL-661): the model for each attempt, the last repeating. `model` is set to the one the
+   *  current attempt runs on, so everything that reads it (routing, the judge, reuse, a rescue) follows it. */
+  models?: string[];
   effort?: string;
   approve?: boolean;
   when?: string;
@@ -4396,6 +4439,13 @@ export interface RunRecord {
    *  narrowed to them (egress.ts EgressGrant.runAllow). `[]`: no host. Set
    *  when the run is made, carried on a re-run; never widened. */
   allowedHosts?: string[];
+  /** FOL-703: the run features a worker must know to drive this run
+   *  (runner.ts RUN_FEATURES), set when the record is built from what the
+   *  run carries ("run-hosts" for allowedHosts). A worker that finds one it
+   *  does not know fails the run before any step starts, never runs it as if
+   *  the field were not there. A worker from before this field reads nothing
+   *  here: a feature that needs one more release keeps its console switch. */
+  needs?: string[];
   /** FOL-595: the member who pays for this run — their user id in the
    *  account (users.id, never an email: emails change). Fixed when the run
    *  is admitted: the person who started it, in the browser or with their
@@ -4591,13 +4641,42 @@ export function runOutputPathOnVolume(
   agent: string,
   rel: string,
 ): string | null {
-  if (!agent || !rel || agent.includes("/") || agent.includes("\\") || agent.startsWith(".")) return null;
-  const root = path.resolve(workspaceDir(tenant, workspace), "runs", runId, "outputs", agent);
+  if (!rel) return null;
+  const root = runOutputArchiveDir(workspaceDir(tenant, workspace), runId, agent);
+  if (!root) return null;
   const full = path.resolve(root, rel);
   if (full !== root && !full.startsWith(root + path.sep)) return null;
   if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return null;
   if (!landsInside(workspaceDir(tenant, workspace), full)) return null;
+  // Inside THIS agent's archive, not only the project: no folder in it leads
+  // out of it (FOL-552, Codex: a linked folder in an old archive served
+  // another folder of the project).
+  if (!landsInside(root, full)) return null;
   return full;
+}
+
+/**
+ * One agent's archive of one run on the volume, or null when there is none
+ * that is exactly it: the folder named EXACTLY `agent` (a case-folding or
+ * normalising disk would answer `writer` with `Writer`'s), reached from the
+ * project with no link on the way (runs/, the run, outputs/, the agent's
+ * folder). Reads and the fresh attempt's clear go through it (FOL-552).
+ */
+export function runOutputArchiveDir(workspaceRoot: string, runId: string, agent: string): string | null {
+  if (!isAgentName(agent) || !isOneSegment(runId)) return null;
+  const outputs = path.resolve(workspaceRoot, "runs", runId, "outputs");
+  const root = path.join(outputs, agent);
+  try {
+    if (!fs.readdirSync(outputs).includes(agent)) return null;
+    if (fs.realpathSync(root) !== path.join(fs.realpathSync(workspaceRoot), "runs", runId, "outputs", agent)) return null;
+    return fs.lstatSync(root).isDirectory() ? root : null;
+  } catch (err) {
+    // Not there is none; a disk that cannot answer is thrown (a clear that
+    // could not look must not pass for done — Codex).
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
+  }
 }
 
 export function readRun(tenant: string, workspace: string, runId: string): RunRecord | null {
@@ -5148,6 +5227,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
 function searchFacts(s: StepRecord): { tools?: string[]; toolErrors?: number; model?: string } {
   const tools = new Set<string>();
   let errors = 0;
+  const ranOn = [...new Set((s.tries ?? []).map((t) => t.model).filter((m): m is string => !!m))];
   for (const e of s.events) {
     if (e.type !== "tool") continue;
     if (e.ms == null) tools.add(e.text);
@@ -5157,6 +5237,8 @@ function searchFacts(s: StepRecord): { tools?: string[]; toolErrors?: number; mo
     ...(tools.size ? { tools: [...tools].slice(0, 40) } : {}),
     ...(errors ? { toolErrors: errors } : {}),
     ...(s.model ? { model: s.model } : {}),
+    // Every model its attempts ran on, when more than the one it names (FOL-661), so a filter finds the run by any.
+    ...(ranOn.length > 1 || (ranOn.length === 1 && ranOn[0] !== s.model) ? { ranModels: ranOn } : {}),
   };
 }
 

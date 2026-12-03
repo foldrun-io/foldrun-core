@@ -1329,19 +1329,20 @@ function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullab
       const from = st.effort != null ? "step" : info.effort != null ? "flow" : "agent";
       const effort = resolveEffort(from === "step" ? st.effort : from === "flow" ? info.effort : agent?.raw);
       if (!effort) return;
-      const model = st.model ?? info.model ?? agent?.model ?? "default";
+      // Every model an attempt can reach: `model: [a, b]` (FOL-661) names one per attempt, retry: n gives n + 1.
+      const models = st.models?.length ? st.models.slice(0, (st.retry ?? 0) + 1) : [st.model ?? info.model ?? agent?.model ?? "default"];
       if (from === "step") {
         // The step's own `effort:` line, within this step's lines.
         const from = st.line ?? 1;
         const to = steps[i + 1]?.line ?? fl.lines.length + 1;
         let at: number | undefined;
         for (let n = from; n < to; n++) if (/^\s+effort\s*:/.test(fl.lines[n - 1] ?? "")) at = n;
-        say(fl.file, at ?? st.line, effort, model, ` (step ${st.agent})`);
+        for (const model of models) say(fl.file, at ?? st.line, effort, model, ` (step ${st.agent})`);
       } else if (from === "flow") {
-        say(fl.file, flowEffortLine, effort, model, ` (the flow's, on step ${st.agent})`);
+        for (const model of models) say(fl.file, flowEffortLine, effort, model, ` (the flow's, on step ${st.agent})`);
       } else if (st.model || info.model) {
         // The agent's own effort, on a model this flow chose for it.
-        say(fl.file, st.line, effort, model, ` (${st.agent}'s own, on this step's model)`);
+        for (const model of models) say(fl.file, st.line, effort, model, ` (${st.agent}'s own, on this step's model)`);
       }
     });
   }
@@ -1391,16 +1392,17 @@ function scanOutputs(agents: AgentFacts[], flows: FlowFacts[], ceilingOf: NonNul
       const from = st.maxOutputTokens != null ? "step" : info.maxOutputTokens != null ? "flow" : "agent";
       const n = from === "step" ? st.maxOutputTokens : from === "flow" ? info.maxOutputTokens : parseMaxOutputTokens(agent?.raw);
       if (!n) return;
-      const model = st.model ?? info.model ?? agent?.model ?? "default";
+      // Every model an attempt can reach: `model: [a, b]` (FOL-661) names one per attempt, retry: n gives n + 1.
+      const models = st.models?.length ? st.models.slice(0, (st.retry ?? 0) + 1) : [st.model ?? info.model ?? agent?.model ?? "default"];
       if (from === "step") {
         const to = steps[i + 1]?.line ?? fl.lines.length + 1;
         let at: number | undefined;
         for (let k = st.line ?? 1; k < to; k++) if (/^\s+max_output_tokens\s*:/.test(fl.lines[k - 1] ?? "")) at = k;
-        say(fl.file, at ?? st.line, n, model, ` (step ${st.agent})`);
+        for (const model of models) say(fl.file, at ?? st.line, n, model, ` (step ${st.agent})`);
       } else if (from === "flow") {
-        say(fl.file, flowLine, n, model, ` (the flow's, on step ${st.agent})`);
+        for (const model of models) say(fl.file, flowLine, n, model, ` (the flow's, on step ${st.agent})`);
       } else if (st.model || info.model) {
-        say(fl.file, st.line, n, model, ` (${st.agent}'s own, on this step's model)`);
+        for (const model of models) say(fl.file, st.line, n, model, ` (${st.agent}'s own, on this step's model)`);
       }
     });
   }

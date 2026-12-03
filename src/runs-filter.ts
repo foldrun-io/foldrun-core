@@ -61,6 +61,10 @@ export const isEmptyFilter = (f: RunFilter) => Object.keys(f).length === 0;
 type FilterableStep = {
   agent: string;
   model?: string;
+  /** The models its attempts ran on (FOL-661 `model: [a, b]`): the index's list, a whole record's rows. Never
+   *  the step's configured list (`models`), which names models no attempt may have reached. */
+  ranModels?: string[];
+  tries?: { model?: string }[] | null;
   tools?: string[];
   toolErrors?: number;
   /** A whole record has events instead of the index's tools/toolErrors. */
@@ -93,7 +97,8 @@ export function matchesRunFilter(run: FilterableRun, f: RunFilter, now = Date.no
   if (f.tool && !steps.some((s) => (s.tools ?? []).some((t) => t.toLowerCase().includes(f.tool!)))) return false;
   if (f.toolError !== undefined && steps.some((s) => (s.toolErrors ?? 0) > 0) !== f.toolError) return false;
   if (f.agent && !steps.some((s) => s.agent === f.agent)) return false;
-  if (f.model && !steps.some((s) => (s.model ?? "").toLowerCase().includes(f.model!))) return false;
+  const ranOn = (s: FilterableStep) => [s.model ?? "", ...(s.ranModels ?? []), ...(s.tries ?? []).map((t) => t.model ?? "")];
+  if (f.model && !steps.some((s) => ranOn(s).some((m) => m.toLowerCase().includes(f.model!)))) return false;
   if (f.minTokens !== undefined && steps.reduce((n, s) => n + (s.tokens?.input ?? 0), 0) < f.minTokens) return false;
   if (f.minSecs !== undefined) {
     const secs = ((run.finishedAt ? Date.parse(run.finishedAt) : now) - Date.parse(run.startedAt)) / 1000;

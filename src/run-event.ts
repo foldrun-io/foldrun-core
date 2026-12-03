@@ -154,7 +154,19 @@ function originOf(step: StepRecord): { ms: number; exact: boolean } | null {
 
 /** The step's own model: its first call's, else what the step asked for. */
 function modelOf(step: StepRecord): string | null {
-  const call = step.calls?.find((c) => typeof c.model === "string" && c.model);
+  // The last attempt's first call: its timings are the ones on the step, and with `model: [a, b]` (FOL-661) an
+  // earlier attempt may have run on another model. A call from the first attempt carries no attempt number.
+  const last = step.attempts ?? 1;
+  // At or after this attempt started: a loop cycle starts its attempts at 1 again, and an earlier cycle's
+  // attempt 1 is not this one's.
+  const since = step.tryStartedAt ?? "";
+  // A step on one model keeps its first call's, as before.
+  const call = step.models?.length
+    ? step.calls?.find((c) => typeof c.model === "string" && c.model && (c.attempt ?? 1) === last && c.at >= since)
+    : step.calls?.find((c) => typeof c.model === "string" && c.model);
+  // With a list, the last attempt made no call: the timings on the step may be an earlier attempt's (one refused
+  // before it ran replaces none), so name no model rather than one that may not have run.
+  if (!call && step.models?.length) return null;
   return call?.model ?? (typeof step.model === "string" && step.model ? step.model : null);
 }
 

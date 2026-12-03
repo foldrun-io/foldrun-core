@@ -177,3 +177,47 @@ test("the step line still parses every shape it did", () => {
   );
   assert.equal(f.steps[3].retry, 2);
 });
+
+test("FOL-661: model: takes one model, or a list of them, one per attempt; a list that does not read is a problem, never a model id", () => {
+  const one = flow("1. [[a]] — go\n   model: max\n").steps[0]!;
+  assert.equal(one.model, "max");
+  assert.equal(one.models, undefined);
+  const list = flow("1. [[a]] — go\n   retry: 2\n   model: [fast, default, \"openai/gpt-5.5\"]\n").steps[0]!;
+  assert.equal(list.model, "fast", "the first attempt's");
+  assert.deepEqual(list.models, ["fast", "default", "openai/gpt-5.5"]);
+  assert.equal(list.problems, undefined);
+  const single = flow("1. [[a]] — go\n   model: [default]\n").steps[0]!;
+  assert.equal(single.model, "default");
+  assert.equal(single.models, undefined, "a list of one is that model");
+  for (const bad of ["[fast, default", "[]", "[fast, ]", "[fast default]", "[fast, \"default]"]) {
+    const s = flow(`1. [[a]] — go\n   model: ${bad}\n`).steps[0]!;
+    assert.ok(s.problems?.some((p) => /one per attempt/.test(p)), `${bad}: ${JSON.stringify(s.problems)}`);
+    assert.equal(s.model, undefined, `${bad} is not sent on as a model`);
+  }
+});
+
+test("FOL-661: the model lint checks every model a list names, not only the first attempt's", async () => {
+  const { lintFlowModels } = await import("../src/catalog.ts");
+  const m = (id: string, tools: boolean) => ({ id, name: id, contextLength: null, promptPrice: 0, completionPrice: 0, tools, reasoning: null, efforts: null });
+  const catalog = { baseUrl: "https://x", fetchedAt: new Date().toISOString(), models: [m("tooly/a", true), m("plain/b", false)] };
+  const f = flow("1. [[a]] — go\n   retry: 1\n   model: [tooly/a, plain/b]\n");
+  assert.equal(lintFlowModels(flow("1. [[a]] — go\n   model: [tooly/a, plain/b]\n"), [{ name: "a", model: "tooly/a", usesTools: true }], catalog).length, 0, "no retry: the second entry is never reached");
+  const warnings = lintFlowModels(f, [{ name: "a", model: "tooly/a", usesTools: true }], catalog);
+  assert.equal(warnings.length, 1, JSON.stringify(warnings));
+  assert.match(warnings[0]!.message, /plain\/b, which cannot call tools/);
+});
+
+test("FOL-661: a later model: line replaces an earlier list", () => {
+  const s = flow("1. [[a]] — go\n   model: [max, default]\n   model: fast\n").steps[0]!;
+  assert.equal(s.model, "fast");
+  assert.equal(s.models, undefined);
+});
+
+test("FOL-661: a run filter by model finds a step by any model its attempts ran on", async () => {
+  const { matchesRunFilter } = await import("../src/runs-filter.ts");
+  const indexed = { steps: [{ agent: "a", model: "claude-sonnet-5-5", ranModels: ["claude-haiku-5-5", "claude-sonnet-5-5"] }] };
+  assert.equal(matchesRunFilter(indexed as never, { model: "haiku" }), true);
+  assert.equal(matchesRunFilter(indexed as never, { model: "opus" }), false);
+  const record = { steps: [{ agent: "a", model: "claude-haiku-5-5", models: ["claude-haiku-5-5", "claude-opus-5-5"], tries: [{ model: "claude-haiku-5-5" }] }] };
+  assert.equal(matchesRunFilter(record as never, { model: "opus" }), false, "a configured model no attempt reached is not matched");
+});

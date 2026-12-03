@@ -229,20 +229,20 @@ test("FOL-496: the local store drops one agent's record of a run and leaves the 
   }
 });
 
-test("FOL-496: an agent named as its folder may be (_reviewer) runs on a sent folder; the store, which never kept such a name, is not asked", async () => {
+test("FOL-496/FOL-552: an agent named as its folder may be (_reviewer) runs on a sent folder; its earlier attempt is cleared from the store like any agent's", async () => {
   await withWorkspace("able", {
     able: async (): Promise<ContainerStepOutcome> => ({ status: "completed", result: "done", costUsd: 0, applied: [] }),
   }, async (ws) => {
     fs.mkdirSync(path.join(ws, "agents/_reviewer"), { recursive: true });
     fs.writeFileSync(path.join(ws, "agents/_reviewer/agent.md"), "---\nname: _reviewer\ndescription: reviews\n---\n\nReview.\n");
-    let asked = 0;
-    setRunOutputsBackend({ blobs: fsBlobStore(path.join(ws, "..", "objects")), store: { ...localRunOutputStore(path.join(ws, "..", "records")), drop: async () => { asked++; return []; } }, enabled: () => true, fileMaxBytes: () => 0, runMaxBytes: () => 0 });
+    const asked: (string | undefined)[] = [];
+    setRunOutputsBackend({ blobs: fsBlobStore(path.join(ws, "..", "objects")), store: { ...localRunOutputStore(path.join(ws, "..", "records")), drop: async (scope) => { asked.push(scope.agent); return []; } }, enabled: () => true, fileMaxBytes: () => 0, runMaxBytes: () => 0 });
     try {
       const run = createFlowRun("acme", "desk", [{ agent: "_reviewer", instruction: "look", group: 1, optional: false }], "adhoc:_reviewer", "running", [], null, {}, undefined, SNAP);
       await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
       const done = readRun("acme", "desk", run.id)!;
       assert.equal(done.status, "completed", JSON.stringify(done.steps[0].events.slice(-3)));
-      assert.equal(asked, 0);
+      assert.deepEqual(asked, ["_reviewer"], "the store keeps such a name now (FOL-552), so its earlier attempt is dropped there too");
     } finally {
       setRunOutputsBackend(null);
     }
