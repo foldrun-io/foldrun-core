@@ -39,6 +39,18 @@ export interface RecordsPortAsync {
    *  step-state.ts is the only caller. */
   stepGet?(tenant: string, workspace: string, runId: string, kind: string, ref: string): Promise<unknown | undefined>;
   stepPut?(tenant: string, workspace: string, runId: string, kind: string, ref: string, data: unknown): Promise<void>;
+  /** Store `data` under the key only when nothing is there yet, and return
+   *  what is stored after: `data` when this call won, else the earlier
+   *  value. One winner across processes (a budget gate's one answer,
+   *  FOL-669). Optional: without it the claim is a file. */
+  /** A run with the stamp it was read at (microseconds of its last write),
+   *  in one read — what runPutIf compares (FOL-669). */
+  runGetStamped?(tenant: string, workspace: string, id: string): Promise<{ run: RunRecord; stamp: string } | null>;
+  /** Write the run only while it is still at `stamp`; false: someone wrote
+   *  since, nothing was written (FOL-669, a budget answer never undoes a
+   *  stop that landed in between). */
+  runPutIf?(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean, stamp: string): Promise<boolean>;
+  stepClaim?(tenant: string, workspace: string, runId: string, kind: string, ref: string, data: unknown): Promise<unknown>;
   /** Every row of one kind for a run (test writes: one row per file). Optional. */
   stepList?(tenant: string, workspace: string, runId: string, kind: string): Promise<{ ref: string; data: unknown }[]>;
   /** `ref` null: every ref of the kind. */

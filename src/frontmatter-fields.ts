@@ -178,7 +178,7 @@ const FLOW: FieldSpec[] = [
   { key: "disable_after", type: ["number", "string"], help: "switch the flow off after this many failures in a row" },
   { key: "pause_when", type: "string", help: "a marker that pauses the flow when a run's result says it" },
   { key: "approvers", type: ["list", "string"], help: "who may approve its gates" },
-  { key: "budget", type: ["number", "string"], help: "USD per run" },
+  { key: "budget", type: ["number", "string"], help: "USD per run: once a run has spent it, it asks before it starts the next step (continue once, with more, or stop); a step already started finishes" },
   { key: "compute", type: "object", help: "{vcpu, memory, disk} one run's steps may hold together at once — only narrows the project's and account's" },
   { key: "live", type: "boolean", help: "true: steps may act for real in a test run" },
   { key: "a2a", type: "object", help: "serve this flow to outside agents over A2A 1.0 — {publish: true, name?, description?, examples?, public_card?, input?, accept_risk?: [agent]}; changing it needs workspace:manage" },

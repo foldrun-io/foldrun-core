@@ -3,6 +3,7 @@
 // fail without failing the flow. A direct agent run is a one-step ad-hoc
 // flow, so there is a single execution path.
 
+import { recoverBudgetAnswers, showClaimedBudgetAnswers } from "./budget-answer.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
@@ -17,7 +18,8 @@ import os from "node:os";
 import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
 import {
-  knownPrice, executeStep, extractJson, stepCeiling, stepCeilingFor, type EventExtra } from "./step-exec.ts";
+  knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra } from "./step-exec.ts";
+import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL } from "./browser-pod.ts";
@@ -5601,6 +5603,9 @@ async function waitForDecision(
     if (!latest) return false;
     const stillWaiting = indexes.some((i) => latest.steps[i]?.status === "awaiting-approval");
     if (!stillWaiting) return true;
+    // FOL-669: a budget answer claimed and not shown (its writer died after
+    // the claim) is shown from here, so this poll never waits on it for ever.
+    await showClaimedBudgetAnswers(tenant, workspace, latest);
   }
 }
 
@@ -6152,6 +6157,9 @@ export function buildFlowRun(
   payer?: string,
   /** FOL-695: RunRecord.allowedHosts. */
   allowedHosts?: string[],
+  /** FOL-669: this start's own ceiling, USD, over the flow's `budget:`;
+   *  null: none for this run. Absent: the flow's, read when first driven. */
+  budget?: number | null,
 ): RunRecord {
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
@@ -6175,6 +6183,9 @@ export function buildFlowRun(
     ...(request ? { request } : {}),
     // FOL-695: [] is a list (no host), kept as one; absent is none.
     ...(allowedHosts !== undefined ? { allowedHosts: normalRunHosts(allowedHosts) } : {}),
+    // FOL-669: on the record from its first write, so the first drive does
+    // not stamp the flow's over it.
+    ...(budget !== undefined ? { budgetUsd: budget, budgetFrom: "run" as const, budgetAsked: budget } : {}),
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: steps.map((s) => ({
@@ -6285,8 +6296,11 @@ export function createFlowRun(
   /** FOL-695: the hosts the run was started with (RunRecord.allowedHosts),
    *  already checked (runHostsProblem). Its own trailing argument. */
   allowedHosts?: string[],
+  /** FOL-669: this start's own ceiling (RunRecord.budgetUsd); its own
+   *  trailing argument. */
+  budget?: number | null,
 ): RunRecord {
-  const run = buildFlowRun(tenant, workspace, steps, flowName, status, tags, startedBy, opts, a2a, snapshot, conversation, inputs, customer, sessionMessages, id, request, payer, allowedHosts);
+  const run = buildFlowRun(tenant, workspace, steps, flowName, status, tags, startedBy, opts, a2a, snapshot, conversation, inputs, customer, sessionMessages, id, request, payer, allowedHosts, budget);
   writeRun(tenant, workspace, run);
 
   // Start every run from an empty outputs/ for each agent it will touch.
@@ -6322,8 +6336,11 @@ export function startFlowRun(
   effortOverride?: string | null,
   startedBy: string | null = null,
   opts: { test?: boolean; fresh?: boolean } = {},
+  /** FOL-669: this run's own budget, over the flow's (RunRecord.budgetUsd);
+   *  null: none. Its own trailing argument. */
+  budget?: number | null,
 ): RunRecord {
-  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts);
+  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget);
   void driveRun(tenant, workspace, run, modelOverride, tags, { effortOverride });
   return run;
 }
@@ -6400,9 +6417,50 @@ export function adoptDecisions(run: RunRecord, disk: RunRecord | null): boolean 
     s.events = d.events;
     if (d.approvedAt) s.approvedAt = d.approvedAt;
     if (d.approvalNote) s.approvalNote = d.approvalNote;
+    // FOL-669: a budget gate's answer (and a stop's skip) landed meanwhile.
+    if (d.budgetGate) s.budgetGate = d.budgetGate;
+    if (d.skipReason) s.skipReason = d.skipReason;
     any = true;
   });
+  if (disk.budgetStop && !run.budgetStop) run.budgetStop = disk.budgetStop;
+  const b = effectiveBudget(run);
+  if (b !== null && (run.budgetUsd ?? 0) < b) run.budgetUsd = b;
   return any;
+}
+
+/** The budget-gate half of adoptDecisions, for every save while a budget
+ *  gate is open (FOL-669): only steps of an open gate whose stored copy
+ *  carries the same gate answered, or skipped by a stop. */
+export function adoptBudgetAnswers(run: RunRecord, disk: RunRecord): void {
+  run.steps.forEach((s, i) => {
+    const d = disk.steps[i];
+    if (!d || s.status !== "awaiting-approval" || !s.budgetGate || s.budgetGate.answeredAt) return;
+    if (d.budgetGate?.id !== s.budgetGate.id || d.status === "awaiting-approval") return;
+    s.status = d.status;
+    s.events = d.events;
+    s.budgetGate = d.budgetGate;
+    if (d.skipReason) s.skipReason = d.skipReason;
+  });
+  if (disk.budgetStop && !run.budgetStop) run.budgetStop = disk.budgetStop;
+  const b = effectiveBudget(run);
+  if (b !== null && (run.budgetUsd ?? 0) < b) run.budgetUsd = b;
+  if (run.steps.every((s) => s.status !== "awaiting-approval")) run.approveBy = null;
+}
+
+/**
+ * A stop at a budget gate (FOL-669), finished by whichever drive sees it:
+ * every step not yet run is skipped — none is failed, so no on-fail: and no
+ * retry — and the run fails with the budget's reason (runFailure reads
+ * `budgetStop` first).
+ */
+export function finishBudgetStop(run: RunRecord): void {
+  for (const s of run.steps) {
+    if (s.status === "pending" || s.status === "awaiting-approval") {
+      s.status = "skipped";
+      s.skipReason ??= "stopped at the budget gate";
+    }
+  }
+  run.status = "failed";
 }
 
 async function harvestQuietly(tenant: string, workspace: string, run: RunRecord): Promise<void> {
@@ -6488,6 +6546,12 @@ function driveRunInner(
    */
   const save = () => {
     const disk = run.stopRequested ? null : readRun(tenant, workspace, run.id);
+    // The budget answers the record has shown are kept, whatever this copy
+    // knew: an answer's writer reads them (FOL-669, Codex r8).
+    if (disk?.budgetAnswers?.length) run.budgetAnswers = [...new Set([...(run.budgetAnswers ?? []), ...disk.budgetAnswers])].slice(-50);
+    // FOL-669: an answer at a budget gate (a raise, once, a stop) that
+    // landed since this copy was read is kept, never written over.
+    if (disk && run.steps.some((s) => s.status === "awaiting-approval" && s.budgetGate && !s.budgetGate.answeredAt)) adoptBudgetAnswers(run, disk);
     if (disk?.stopRequested) {
       run.stopRequested = true;
       // Who stopped it (an A2A caller's cancel, say) travels with the flag.
@@ -6588,6 +6652,14 @@ function driveRunInner(
       // /source makes one too. A re-run comes through here as well.
       run.drivenAt ??= new Date().toISOString();
       if (run.revision === undefined) run.revision = await latestRevisionId(tenant, workspace);
+      // FOL-669: a budget gate's answer is its claim (budget-answer.ts). One
+      // the record does not show — an older copy was written over it — is
+      // laid on before the run goes on.
+      if (await showClaimedBudgetAnswers(tenant, workspace, run)) {
+        // Shown by a conditional write: the record is the truth now.
+        const fresh = readRun(tenant, workspace, run.id);
+        if (fresh) Object.assign(run, fresh);
+      }
       if (run.status !== "running") {
         run.status = "running";
         run.parkedAt = null;
@@ -6866,11 +6938,18 @@ function driveRunInner(
       }
 
       // budget: — the flow's own per-run cap, stamped on the record the first
-      // time it is driven. Between groups, not mid-step: a step in flight is
-      // money already committed, and stopping it half-way keeps the cost
-      // and loses the work.
+      // time it is driven (unless the start set its own, FOL-669). Checked
+      // between groups, never mid-step: a step in flight is money already
+      // committed, and stopping it half-way keeps the cost and loses the work.
       if (run.budgetUsd === undefined) {
         run.budgetUsd = readFlow(tenant, workspace, run.flow)?.budget ?? null;
+        if (run.budgetUsd !== null) run.budgetFrom = "flow";
+        save();
+      }
+      // A raise answered while no driver held the run is on its gate: the
+      // budget is never lower than the latest raise (FOL-669).
+      if (run.budgetUsd !== effectiveBudget(run) && effectiveBudget(run) !== null) {
+        run.budgetUsd = effectiveBudget(run);
         save();
       }
       // compute: — the flow's run pool, stamped the same way: the cap a run
@@ -6888,24 +6967,10 @@ function driveRunInner(
         context = contextBefore(gi);
         ctxData = dataBefore(gi);
 
-        // What the run has spent, not just what its tokens cost: on an
-        // install that prices sandbox seconds, a step that called no model
-        // still spent money, and a cap that ignored it capped nothing.
-        if (run.budgetUsd && platform.runSpend(run) >= run.budgetUsd && group.some((s) => s.status === "pending")) {
-          const spent = platform.runSpend(run);
-          const last = run.steps.findLast((s) => s.status === "completed" || s.status === "failed") ?? run.steps[0];
-          last?.events.push({
-            t: new Date().toISOString(),
-            type: "error",
-            text: `over budget — $${spent.toFixed(4)} spent of the flow's $${run.budgetUsd.toFixed(2)} (budget: in the flow file); the remaining steps were not run`,
-          });
-          for (const s of run.steps) {
-            if (s.status === "pending") {
-              s.status = "skipped";
-              s.skipReason = "over budget";
-            }
-          }
-          run.status = "failed";
+        // A stop at a budget gate (FOL-669) is terminal, whoever drives the
+        // run next: nothing more is launched or rescued, the run fails.
+        if (run.budgetStop) {
+          finishBudgetStop(run);
           save();
           break;
         }
@@ -7168,11 +7233,38 @@ function driveRunInner(
           s.status = "failed";
           s.events.push({ t: new Date().toISOString(), type: "error", text: "run: ask: cannot go with run: (the answer would go to a model) — the command did not run", commandNotRun: true });
         }
-        const needsApproval = freshGroup.filter(
+        // FOL-669: the run's budget is a checkpoint before the group starts.
+        // When the run has spent it, the group's fresh work waits at ONE
+        // budget gate — alone, so money and an ordinary gate are two
+        // questions — and the run parks as at an approval gate. Fresh work:
+        // pending, not a spliced rescue, not one re-attaching to a live
+        // sandbox, not one already let through. (A `delegate:` chooser's
+        // `delegated` flag is about its picks, not its own work: a loop that
+        // winds it back makes it fresh work again, held like any.)
+        const budgetNow = effectiveBudget(run);
+        const budgetHeld =
+          budgetNow !== null
+            ? freshGroup.filter((s) => s.status === "pending" && !isSplicedRecord(s) && !s.sandbox && !s.budgetGate?.answeredAt)
+            : [];
+        const spentNow = budgetHeld.length ? runBudgetSpent(run) : 0;
+        const holdForBudget = budgetHeld.length > 0 && budgetNow !== null && budgetReached(spentNow, budgetNow);
+        // The budget gate opens alone; the ordinary gate waits for its answer.
+        const ordinaryGate = freshGroup.filter(
           (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt,
         );
+        const needsApproval = holdForBudget ? budgetHeld : ordinaryGate;
+        if (holdForBudget) {
+          // The console's credits rate rides on the gate, so every surface shows it alike.
+          const rate = creditsRate();
+          const gate = { id: newBudgetGateId(), at: new Date().toISOString(), spentUsd: toCents(spentNow), ceilingUsd: budgetNow!, steps: budgetHeld.length, ...(rate !== null ? { creditsPerUsd: rate } : {}) };
+          for (const step of budgetHeld) {
+            step.status = "awaiting-approval";
+            step.budgetGate = { ...gate };
+            step.events.push({ t: gate.at, type: "info", text: budgetPauseText(spentNow, budgetNow!, budgetHeld.length, rate) });
+          }
+        }
         if (needsApproval.length) {
-          for (const step of needsApproval) {
+          for (const step of holdForBudget ? [] : needsApproval) {
             step.status = "awaiting-approval";
             const t = new Date().toISOString();
             step.events.push({
@@ -7201,7 +7293,7 @@ function driveRunInner(
           // a deadline already in the past expires a gate the moment it
           // opens. Null when this gate has none.
           run.approveBy =
-            within && needsApproval.some((s) => s.waitFor !== "event")
+            within && (holdForBudget || needsApproval.some((s) => s.waitFor !== "event"))
               ? new Date(Date.now() + within * 1000).toISOString()
               : null;
           save();
@@ -7227,14 +7319,27 @@ function driveRunInner(
             // would erase it. That was a lost approval and a run that waited
             // forever (2026-09-06, approved two seconds after it parked).
             // Take what landed, then do the enqueue the API would have done.
-            const decided = adoptDecisions(run, readRun(tenant, workspace, run.id));
+            adoptDecisions(run, readRun(tenant, workspace, run.id));
             // Hand the slot back. The approval API sees parkedAt and
             // re-enqueues; re-entering this loop skips finished groups and
             // lands back here with the decision already on the record.
             run.parkedAt = new Date().toISOString();
             parked = true;
             save();
-            if (decided && run.steps.every((s) => s.status !== "awaiting-approval")) {
+            // FOL-669: a budget answer claimed before this park was written
+            // may not be on what was just written (the answer's own write
+            // came first, or was read before it). Its claim is: read it
+            // after the park, so either this sees it or the answer sees
+            // parkedAt and lines the run up itself.
+            // Shown by a conditional write (a stop written meanwhile stands),
+            // which lines the run up itself when nothing still asks.
+            await showClaimedBudgetAnswers(tenant, workspace, run);
+            // Enqueue on what is on the record, not on which read noticed
+            // the answer: a gate answered by the preview save left nothing
+            // for adoptDecisions to find, and the run waited for reconcile.
+            // A stopped run is not lined up (and the queue drops one anyway).
+            const after = readRun(tenant, workspace, run.id);
+            if (after && !after.stopRequested && after.status !== "failed" && after.status !== "completed" && after.steps.every((s) => s.status !== "awaiting-approval")) {
               await platform.enqueueResume(tenant, workspace, run.id);
             }
             return;
@@ -7257,10 +7362,24 @@ function driveRunInner(
               run.steps[i].approvedAt = s.approvedAt;
               run.steps[i].approvalNote = s.approvalNote;
               run.steps[i].eventPayload = s.eventPayload;
+              // FOL-669: the budget gate's answer, and a stop's reason.
+              run.steps[i].budgetGate = s.budgetGate;
+              run.steps[i].skipReason = s.skipReason;
             });
+            if (latest.budgetStop) run.budgetStop = latest.budgetStop;
+            if (effectiveBudget(run) !== null && run.budgetUsd !== effectiveBudget(run)) run.budgetUsd = effectiveBudget(run);
           }
           run.status = "running";
           save();
+          // A budget gate answered: a stop ends the run; a continue comes
+          // back to this group's top, so an ordinary gate of the group is
+          // asked next as its own question (FOL-669).
+          if (run.budgetStop) {
+            finishBudgetStop(run);
+            save();
+            break;
+          }
+          if (holdForBudget) continue;
           if (freshGroup.every((s) => s.status !== "pending")) {
             // everything in this group was rejected
             if (runEndedByCheck(freshGroup) || freshGroup.some((s) => s.status === "failed" && !s.optional && !s.carriedFrom && !isSplicedRecord(s))) {
@@ -7367,10 +7486,9 @@ function driveRunInner(
           // what every step and job running now holds — the parent's own
           // ceiling included. ceilingFor's equal share would hand the job a
           // second copy of an allowance its parent already holds.
-          const held = [...reserved.values()].reduce((a, b) => a + b, 0);
-          const flowLeft = run.budgetUsd && run.budgetUsd > 0 ? Math.max(0, run.budgetUsd - platform.runSpend(run) - held) : null;
+          // The run's budget gives a delegated job no share either (FOL-669).
           const ceiling = stepCeilingFor(
-            flowLeft,
+            null,
             agentBudgets.get(agent),
             run.steps
               .filter((s) => s.agent === agent)
@@ -7495,9 +7613,11 @@ function driveRunInner(
         // attempt, not once before the loop — a retry's share is what is left
         // after the failed attempt spent, and the step's own figure already
         // carries that spend (it is the sum of its tries).
+        // The run's budget gives no step a share (FOL-669): it is a
+        // checkpoint between groups, never a ceiling a step stops at.
         const ceilingFor = (step: StepRecord) =>
           stepCeilingFor(
-            stepCeiling(run.budgetUsd, platform.runSpend(run), launching.length),
+            null,
             agentBudgets.get(step.agent),
             run.steps
               .filter((s) => s.agent === step.agent)
@@ -8242,6 +8362,9 @@ function driveRunInner(
                 delete s.reusedFrom;
                 s.reuseTried = true;
               }
+              // A budget gate's yes was for that go of the group: the wound-
+              // back group is fresh work, asked again if over (FOL-669).
+              delete s.budgetGate;
             }
             groupResults[gi] = null;
             groupResults[gi - 1] = null;
@@ -8283,6 +8406,16 @@ function driveRunInner(
 
       if (run.status === "running") run.status = "completed";
       for (const s of run.steps) if (s.status === "pending") s.status = "skipped";
+      // FOL-669: the budget is a checkpoint before a group, so the last group
+      // can cross it with nothing after it to hold. Said, not hidden.
+      const endBudget = effectiveBudget(run);
+      if (endBudget !== null && run.status === "completed" && !run.budgetStop) {
+        const spentAtEnd = runBudgetSpent(run);
+        const lastRan = run.steps.findLast((s) => s.status === "completed");
+        if (Math.round(spentAtEnd * 1e6) > Math.round(endBudget * 1e6) && lastRan) { // micro-dollars, as budgetReached
+          lastRan.events.push({ t: new Date().toISOString(), type: "info", text: `the run finished over its budget: ${usd(spentAtEnd)} of ${usd(endBudget)} — its last group crossed it, with no step after it to ask before` });
+        }
+      }
     } catch (err) {
       run.status = "failed";
       const text = err instanceof Error ? err.message : String(err);
@@ -8533,7 +8666,20 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
       // rescues it: this status is exempt from being closed, by design.
       if (summary.status === "awaiting-approval") {
         const stillAsking = summary.steps.some((s) => s.status === "awaiting-approval");
-        const answered = summary.steps.some((s) => s.approvedAt && s.status === "pending");
+        // FOL-669: a budget gate's answer counts the same — a continue left
+        // pending, or a stop whose held steps were skipped.
+        const answered = summary.steps.some((s) => (s.approvedAt || s.budgetGate?.answeredAt) && s.status === "pending") || !!summary.budgetStop;
+        // FOL-669: a budget answer claimed and never shown (its writer died
+        // between the two) refuses every later answer: show it and line the
+        // run up. Async, beside the sweep; the claim's age keeps it off a
+        // writer still at work.
+        if (stillAsking && summary.steps.some((s) => budgetGateOpen(s))) {
+          const ws = workspace.name;
+          void (async () => {
+            const parkedRun = readRun(tenant, ws, summary.id);
+            if (parkedRun) await recoverBudgetAnswers(tenant, ws, parkedRun, now);
+          })().catch((err) => opsError("reconcile.budget_answer_failed", err, { tenant, workspace: ws, runId: summary.id }));
+        }
         if (stillAsking || !answered) continue;
 
         const run = readRun(tenant, workspace.name, summary.id);

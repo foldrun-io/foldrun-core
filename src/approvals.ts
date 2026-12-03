@@ -14,6 +14,8 @@ import crypto from "node:crypto";
 import { readRun, writeRunAsync, readFlow, mayApprove, type FlowInfo, type RunRecord } from "./store.ts";
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
+import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
+import { claimBudgetAnswer, layBudgetAnswer, newBudgetAnswerId, type BudgetAnswer } from "./budget-answer.ts";
 
 export interface ApprovalDecision {
   decision: "approve" | "reject";
@@ -44,6 +46,20 @@ export interface ApprovalDecision {
    * them. See readApproveLink.
    */
   link?: string;
+  /**
+   * FOL-669: the budget gate this decision answers (BudgetGate.id). A budget
+   * gate is decided only by naming it — an answer meant for one opening never
+   * lands on another (the ordinary gate that opens after it, a later budget
+   * gate) — and a decision that does not name one never decides it.
+   */
+  gate?: string;
+  /** FOL-669: with `gate` and approve, continue with this many USD more:
+   *  the budget becomes max(spent at the gate, budget) + raise. Absent:
+   *  continue once. */
+  raise?: number;
+  /** FOL-669: who decided, by name, for the budget gate's record (the
+   *  signed-in person, the key). */
+  who?: string;
 }
 
 // ----------------------------------------------------------------- links
@@ -230,15 +246,24 @@ export async function decideApproval(
     allowed = check.steps;
     d = { ...d, actor: check.approver ? { email: check.approver, role: null } : null };
   }
-  assertMayDecide(tenant, workspace, run, d);
+  // FOL-669: a budget gate is its own question, answered only by naming it.
+  if (d.gate !== undefined || d.raise !== undefined) return decideBudget(tenant, workspace, run, d, allowed);
 
   // With no step named, a decision is for the gates waiting on a person: a
   // `wait: event` step waits on its event, and is approved by its payload or
   // rejected by name (5 Nov 2026: an unnamed reject failed it too).
+  // A step held by an open budget gate is never decided here (FOL-669).
   const waiting = run.steps
     .map((s, i) => ({ s, i }))
-    .filter(({ s, i }) => s.status === "awaiting-approval" && (d.step === undefined ? s.waitFor !== "event" : d.step === i) && (allowed === null || allowed.includes(i)));
-  if (waiting.length === 0) throw new ApprovalError("nothing is awaiting approval", 409);
+    .filter(({ s, i }) => s.status === "awaiting-approval" && !budgetGateOpen(s) && (d.step === undefined ? s.waitFor !== "event" : d.step === i) && (allowed === null || allowed.includes(i)));
+  if (waiting.length === 0) {
+    const held = run.steps.find((s) => budgetGateOpen(s))?.budgetGate;
+    throw new ApprovalError(
+      held ? `the run is waiting at a budget gate — answer it by naming it (gate: "${held.id}"), with raise: <usd> to continue with more, or decision "reject" to stop` : "nothing is awaiting approval",
+      409,
+    );
+  }
+  assertMayDecide(tenant, workspace, run, d);
 
   const note = typeof d.note === "string" ? d.note.trim() : "";
   const reason = (typeof d.reason === "string" ? d.reason.trim() : "") || note;
@@ -290,6 +315,59 @@ export async function decideApproval(
 }
 
 /**
+ * Answer a budget gate (FOL-669): every step it holds at once — one raise,
+ * one "once", one stop — and only while that opening is the one waiting.
+ */
+async function decideBudget(
+  tenant: string,
+  workspace: string,
+  run: RunRecord,
+  d: ApprovalDecision,
+  allowed: number[] | null,
+): Promise<{ run: RunRecord; steps: number[] }> {
+  // A link decides a step it was minted for, never a gate (the mail for a
+  // budget gate carries none); an event delivery names no gate either.
+  if (allowed !== null) throw new ApprovalError("an emailed link does not answer a budget gate — open the run page, or `foldrun approve <run-id> --raise <usd>`", 409);
+  if (typeof d.gate !== "string" || !d.gate) throw new ApprovalError("raise answers a budget gate — name it with gate", 400);
+  if (d.raise !== undefined) {
+    if (d.decision !== "approve") throw new ApprovalError("raise goes with approve — a reject stops the run", 400);
+    const problem = budgetAmountProblem(d.raise, "raise");
+    if (problem) throw new ApprovalError(problem, 400);
+  }
+  const held = run.steps.map((s, i) => ({ s, i })).filter(({ s }) => budgetGateOpen(s) && s.budgetGate!.id === d.gate);
+  if (held.length === 0) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
+  if (d.step !== undefined && !held.some(({ i }) => i === d.step)) throw new ApprovalError(`step ${d.step} is not held by that budget gate`, 409);
+  const gate = held[0].s.budgetGate!;
+  const raisedTo = d.decision === "approve" && d.raise !== undefined ? raisedBudget(gate, d.raise) : undefined;
+  if (raisedTo !== undefined && raisedTo > BUDGET_MAX_USD) throw new ApprovalError(`the budget would be ${usd(raisedTo)}, past the most a run may have (${usd(BUDGET_MAX_USD)})`, 400);
+  // The starter's own cap: no second person needed. A flow's approvers: still holds.
+  assertMayDecide(tenant, workspace, run, d, { budget: true });
+
+  const note = (typeof d.reason === "string" && d.reason.trim()) || (typeof d.note === "string" ? d.note.trim() : "");
+  const mine: BudgetAnswer = {
+    gate: d.gate,
+    id: newBudgetAnswerId(),
+    decision: d.decision,
+    ...(raisedTo !== undefined ? { raisedTo } : {}),
+    who: (d.who ?? "").trim() || d.by,
+    byText: d.by,
+    ...(note ? { note } : {}),
+    at: new Date().toISOString(),
+  };
+  // One answer per gate, across every process (budget-answer.ts): the claim
+  // decides, the record shows it. A loser writes nothing — a stop the person
+  // was told about is never undone by an approval that raced it.
+  const won = await claimBudgetAnswer(tenant, workspace, run.id, mine);
+  if (won.id !== mine.id) throw new ApprovalError("that budget gate was already answered", 409);
+  // Shown on the record only over the copy it was laid on: a stop (or
+  // anything else) written in between is read again, never written over.
+  const laid = await layBudgetAnswer(tenant, workspace, run.id, mine);
+  if (laid.stopped) throw new ApprovalError("the run was stopped — its budget gate no longer waits", 409);
+  if (!laid.run || (laid.steps.length === 0 && laid.shown.length === 0 && !laid.held)) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
+  return { run: laid.run, steps: laid.steps.length ? laid.steps : laid.shown };
+}
+
+/**
  * The two rules a person's decision has to pass. A token-bearing door — the
  * emailed link, an external event — carries no actor and is not checked
  * here: possession of a token derived from the run is its own authority,
@@ -298,13 +376,14 @@ export async function decideApproval(
  * Throws 403, which the routes surface verbatim: a refusal that does not say
  * which rule refused sends someone to the wrong settings page.
  */
-function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: ApprovalDecision): void {
+function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: ApprovalDecision, kind: { budget?: boolean } = {}): void {
   if (!d.actor) return;
   const email = (d.actor.email ?? "").trim().toLowerCase();
   // Rejecting your own run is always allowed: stopping something you started
   // needs no second opinion, and the gate's whole purpose is that it does
-  // not proceed. Only approval needs someone else.
-  if (d.decision === "approve" && email && run.startedBy && run.startedBy === email) {
+  // not proceed. Only approval needs someone else — except at a budget gate
+  // (FOL-669), the starter's own cap on their own run.
+  if (d.decision === "approve" && !kind.budget && email && run.startedBy && run.startedBy === email) {
     throw new ApprovalError(
       "you started this run — an approval gate asks a second person, so someone else has to answer it",
       403,
@@ -341,6 +420,23 @@ export async function expireStaleGate(
   if (now < new Date(run.approveBy).getTime()) return false;
   // A step waiting on `wait: event` is not waiting on a person and is not
   // this deadline's business.
+  // A budget gate (FOL-669) expires as a stop, by the id this read saw: a
+  // gate answered and another opened since is not this deadline's.
+  const budget = run.steps.find((s) => budgetGateOpen(s))?.budgetGate;
+  if (budget) {
+    try {
+      await decideApproval(tenant, workspace, run.id, {
+        decision: "reject",
+        gate: budget.id,
+        by: "automatically — nobody answered in time",
+        reason: `no decision within the flow's approve_within: (due ${run.approveBy})`,
+      });
+    } catch (err) {
+      if ((err as { status?: number }).status === 409) return false;
+      throw err;
+    }
+    return true;
+  }
   if (!run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event")) return false;
   await decideApproval(tenant, workspace, run.id, {
     decision: "reject",
@@ -400,7 +496,7 @@ export function eventGatesFor(
   const parks = (i: number) => (run.steps[i]?.events ?? []).filter((e) => e?.text?.startsWith(EVENT_WAIT_LINE));
   const waiting = (i: number) => {
     const s = run.steps[i];
-    return !!s && s.status === "awaiting-approval" && s.waitFor === "event";
+    return !!s && s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s);
   };
   if (step !== null) {
     const lines = parks(step);
@@ -429,7 +525,7 @@ export async function deliverEvent(
   if (!run) throw new ApprovalError("run not found", 404);
   const waiting = run.steps
     .map((s, i) => ({ s, i }))
-    .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor === "event" && (opts.step === undefined || opts.step === i));
+    .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s) && (opts.step === undefined || opts.step === i));
   if (waiting.length === 0) {
     throw new ApprovalError(opts.step === undefined ? "this run is not waiting for an event" : `step ${opts.step} is not waiting for an event`, 409);
   }

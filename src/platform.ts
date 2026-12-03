@@ -97,6 +97,24 @@ export interface PlatformHooks {
    */
   runSpend(run: RunRecord): number;
   /**
+   * FOL-669: what a run has spent, for its `budget:` gate — payer-independent.
+   * `runSpend` is the bill, which leaves out calls foldrun's gateway meters
+   * itself and an account's own key; a budget the person set over "AI per
+   * build" counts them all: every step's tokens at the list price whoever
+   * pays (`costUsd`), its second model (`sideCostUsd`), and compute and
+   * traffic as the bill prices them, each once.
+   *
+   * Default: absent — run-budget.ts counts the steps' tokens and second
+   * models, the whole spend where compute is not priced.
+   */
+  budgetSpend?(run: RunRecord): number;
+  /**
+   * FOL-669 / credits display (owner, 3 Dec 2026): how many credits one USD
+   * shows as — the console's `billing.credits_per_usd`. Null or absent:
+   * amounts show in dollars. Figures stay USD inside; only words convert.
+   */
+  creditsPerUsd?(): number | null;
+  /**
    * What a token of `model` costs on the platform's own price list (the
    * operator's console settings), per token, or null when the list does not
    * name it. Asked for a step on the platform's credential, which has no
