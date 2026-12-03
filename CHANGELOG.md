@@ -13,6 +13,21 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.2.0] — 2026-12-03
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `ApiSpec` from `@foldrun/core`
+- `PlatformHooks` from `@foldrun/core`
+
+### New in the public API
+
+- `grpcToolStarter` from `@foldrun/core/kinds`
+
+- feat(tools): gRPC as a tool — transport: grpc, .proto or reflection, fail-closed allowlist (FOL-680) (#305) ([e5347fa](https://github.com/foldrun-io/foldrun-core/commit/e5347fa))
+
 ## [40.1.2] — 2026-12-03
 
 - Revert "docs(oauth): the capability note names the Connected AI apps page that exists today (unblocks web #110)" (#303) ([611356c](https://github.com/foldrun-io/foldrun-core/commit/611356c))
