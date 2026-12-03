@@ -117,6 +117,7 @@ const TRANSPORTS: Completion[] = [
   { label: "script", hint: "an executable — needs run:" },
   { label: "mcp", hint: "an MCP server — needs command: or url:" },
   { label: "graphql", hint: "a GraphQL API — needs url:" },
+  { label: "websocket", hint: "a WebSocket — needs url: (ws:// or wss://)" },
 ];
 
 
@@ -176,7 +177,7 @@ const FIELDS: Record<string, Completion[]> = {
   tool: [
     { label: "name", insert: "name: " },
     { label: "description", insert: "description: " },
-    { label: "transport", insert: "transport: http", hint: "http | script | mcp | graphql" },
+    { label: "transport", insert: "transport: http", hint: "http | script | mcp | graphql | websocket" },
     { label: "base", insert: "base: https://", hint: "http tools" },
     { label: "methods", insert: "methods: [GET]" },
     {
@@ -212,11 +213,17 @@ const FIELDS: Record<string, Completion[]> = {
     },
     { label: "mutations", insert: "mutations: true", hint: "graphql: the generic query tool may send mutations" },
     { label: "persisted", insert: "persisted: apq", hint: "graphql: Automatic Persisted Queries" },
+    {
+      label: "websocket",
+      insert: "transport: websocket\nurl: wss://stream.example.com\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
+      hint: "a WebSocket: a send and a read tool on one socket for the step",
+    },
+    { label: "protocols", insert: "protocols: [v1.json]", hint: "websocket: subprotocols to offer" },
     { label: "query", insert: "query:\n  key: ${API_KEY}" },
     { label: "run", insert: "run: workspace/scripts/", hint: "script tools" },
     { label: "args", insert: "args:\n  name: what it is" },
     { label: "command", insert: "command: npx", hint: "mcp over stdio" },
-    { label: "url", insert: "url: https://", hint: "mcp over http, or a graphql endpoint" },
+    { label: "url", insert: "url: https://", hint: "mcp over http, a graphql endpoint, or a websocket address (wss://)" },
   ],
   flow: [
     { label: "name", insert: "name: " },

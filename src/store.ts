@@ -74,6 +74,7 @@ import {
 } from "./okf.ts";
 import { readTransport, KINDS } from "./kinds.ts";
 import { graphqlFromTool, graphqlFileReader, type GraphqlSpec } from "./graphql-tools.ts";
+import { websocketFromTool, type WebsocketSpec } from "./websocket-spec.ts";
 import { providerPreset, looksOpenAiShaped, PROTECTED_PARAMS, type WireFormat, type AuthShape } from "./providers.ts";
 import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
@@ -765,6 +766,51 @@ export function parseToolDef(
     const guide = toolGuide(body);
     return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), graphql: graphqlFromTool(data, readFile) } };
   }
+  // `transport: websocket` (FOL-681): an HTTP tool to every reader of a def
+  // (secrets, egress grant for the URL's host, rate, timeout, limits), its
+  // address the socket's own and nothing appended to it.
+  if (typeof data.transport === "string" && data.transport.trim().toLowerCase() === "websocket") {
+    const url = typeof data.url === "string" ? data.url.trim() : "";
+    // A tool that cannot be used is built refused, exposing nothing — never
+    // a send tool granted anyway (methods: [GET] meant as "read only", Codex
+    // r8), never dropped so that an account tool of the same name answers
+    // instead (Codex r9, r10). `foldrun check` names it (config/websocket).
+    const foreign = ["base", "methods", "openapi", "operations"].filter((k) => data[k] !== undefined);
+    // The whole address, as it will be opened (a port past 65535, or 0, is
+    // no address): checked here so a tool that cannot open grants nothing
+    // (Codex r11). One still naming a platform variable is said at run time.
+    const expanded = expandPlatformVars(url);
+    const unusable = (() => {
+      if (/\$\{[A-Z_]+\}/.test(expanded)) return false;
+      try {
+        const u = new URL(expanded);
+        return u.port === "0" || !u.hostname;
+      } catch {
+        return true;
+      }
+    })();
+    const badUrl = !/^wss?:\/\//i.test(url) ? (url ? "url: is not a ws:// or wss:// address" : "url: is missing — a WebSocket tool needs url: wss://…") : unusable ? "url: is not an address a socket can open" : null;
+    const refused =
+      badUrl ?? (foreign.length ? `${foreign.map((k) => `${k}:`).join(", ")} ${foreign.length === 1 ? "is" : "are"} an HTTP tool's, not read by a WebSocket tool — remove ${foreign.length === 1 ? "it" : "them"}` : undefined);
+    const [api] = parseApis([{ ...data, name, base: badUrl ? "wss://refused.invalid" : url, methods: ["GET"], openapi: undefined, operations: undefined }]);
+    if (!api) return null;
+    // The address as written: parseApis trims a trailing slash, which a
+    // server may route on (as the GraphQL endpoint, Codex r8 of FOL-679).
+    api.base = expandPlatformVars(url);
+    const guide = toolGuide(body);
+    const websocket = websocketFromTool(data);
+    if (refused) {
+      // Refused, it grants the step nothing either: no secret is resolved
+      // for it and no host joins the network list (Codex r10).
+      websocket.refused = refused;
+      websocket.secrets = [];
+      websocket.headers = {};
+      api.base = "";
+      api.headers = {};
+      api.query = {};
+    }
+    return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), websocket } };
+  }
   if (kind === "mcp") {
     const command = typeof data.command === "string" ? data.command : undefined;
     const url = typeof data.url === "string" ? data.url : undefined;
@@ -1027,6 +1073,9 @@ export interface ApiSpec {
   /** `transport: graphql` — the endpoint is `base`; this is the rest
    *  (graphql-tools.ts). Absent on every plain HTTP API. */
   graphql?: GraphqlSpec;
+  /** `transport: websocket` — the socket's address is `base`, kept exactly
+   *  as written; this is the rest (websocket-tools.ts). */
+  websocket?: WebsocketSpec;
 }
 
 export interface AgentInfo {

@@ -28,7 +28,7 @@
 // So the asymmetry is not an oversight. Ours was redundant; OKF's carries
 // information nothing else has.
 //
-// Tools declare `transport:` (http | script | mcp | graphql) — how the tool reaches the
+// Tools declare `transport:` (http | script | mcp | graphql | websocket) — how the tool reaches the
 // thing it calls, which is a different question from what the file is. A
 // legacy `type: http` is still read as a transport; see readTransport below.
 //
@@ -557,6 +557,41 @@ headers:
 ---
 
 The API's queries reach the agent that opts in with:
+
+\`\`\`yaml
+tools: [${name}]
+\`\`\`
+`,
+    },
+  ];
+}
+
+/**
+ * A new WebSocket tool (`transport: websocket`, FOL-681), one flat file like
+ * a GraphQL tool's, and for the same reason beside toolStarter: to every
+ * reader of a definition it is an HTTP tool.
+ */
+export function websocketToolStarter(name: string): { file: string; content: string }[] {
+  // The tools' names, as parseApis makes them (a dash is not one MCP takes).
+  const id = name.replace(/[^a-zA-Z0-9_]/g, "_");
+  return [
+    {
+      file: `tools/${name}.md`,
+      content: `---
+transport: websocket
+name: ${name}
+description: What this stream carries, and when an agent should reach for it.
+url: wss://stream.example.com/v1
+headers:
+  Authorization: Bearer \${${envName(name)}_TOKEN}
+# protocols: [v1.json]   # subprotocols to offer, if the server asks for one
+# timeout: 30            # the most one call waits for a reply, in seconds
+---
+
+The agent that opts in gets \`${id}_send\` (send a message, optionally
+waiting for a reply that matches) and \`${id}_read\` (what arrived since the
+last read). The socket opens at the first call and closes when the step ends.
+Secrets go in headers: or query:, over wss:// only — never in a message.
 
 \`\`\`yaml
 tools: [${name}]

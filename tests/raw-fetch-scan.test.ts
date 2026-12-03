@@ -33,6 +33,7 @@ const ALLOWED: Record<string, { count: number; why: string }> = {
   "storage.ts": { count: 2, why: "S3: FOLDRUN_S3_ENDPOINT and the AWS container-credential endpoint, both operator env" },
   "proxy-fetch.ts": { count: 3, why: "not a fetch: the name of the fetch it builds (comments and its signature) — every request it makes goes over node's http to the local sandbox's site proxy, which decides by the sandbox's list (FOL-222)" },
   "mail.ts": { count: 1, why: "Resend, a fixed host (api.resend.com)" },
+  "websocket-client.ts": { count: 2, why: "a WebSocket tool's CONNECT to the step's egress proxy (HTTPS_PROXY, the sandbox's own door), and the opening handshake written on a socket the caller already opened — through that proxy, or a platform's connectUntrusted, which refuses inward addresses at connect time (FOL-681); never a connection it dials itself" },
   "untrusted-fetch.ts": { count: 1, why: "a laptop's own client-certificate request (mutual TLS) through node's https — only when no platform guards fetches; a platform's fetchUntrusted presents the certificate itself" },
 };
 

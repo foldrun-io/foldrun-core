@@ -122,6 +122,7 @@ import { buildA2ATools } from "./a2a-tools.ts";
 import { parseRemotes, remoteSecretNames, remoteGrantHost, remoteNetworkHosts, remotesPromptLines, A2A_TOOLS, type RemoteSpec } from "./a2a-remotes.ts";
 import { attachOperations, prefetchOpenApi } from "./openapi.ts";
 import { attachGraphql } from "./graphql-tools.ts";
+import { hasWebsocketTool } from "./websocket-spec.ts";
 import { buildSearchTools, buildHistoryTools, buildDeskTools, digestRuns, type SearchRoot, type RunDigest } from "./context-tools.ts";
 import { startTranslator, translatorSpecFor, type TranslatorSpec } from "./translator.ts";
 import { providerPreset } from "./providers.ts";
@@ -2786,6 +2787,8 @@ async function runStepBody(
   let installDir: string | null = null;
   /** tools: [symbols] in process: its servers' folder goes with the step (finally). */
   let disposeSymbols: (() => void) | null = null;
+  /** A WebSocket tool's socket ends with the step, however it ended (FOL-681). */
+  let closeApiTools: (() => void) | null = null;
   let disposeRuntime: (() => void) | undefined;
   /** The delegate door served for this step (sandbox: own sub-agents), held
    *  here so the finally can close it however the step ends. */
@@ -3084,6 +3087,8 @@ async function runStepBody(
       supply,
       modelRoute,
     } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, step.model ?? modelOverride ?? null, bareStep);
+    closeApiTools = apiTools.close;
+    apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this step holds no tools — it only writes the summary");
     disposeRuntime = runtime.dispose;
     canActOutward = outward;
@@ -4407,6 +4412,9 @@ async function runStepBody(
       const sandboxEnvSecrets = declaredEnv(sandboxSecrets, isProxyEnvName);
       const substitutedApis = apiSpecs.map((api) => ({
         ...api,
+        // A WebSocket tool fills its own names in the sandbox: only those the
+        // step was granted, never another value its environment holds (Codex r10).
+        ...(api.websocket ? { websocket: { ...api.websocket, granted: api.websocket.secrets.filter((n) => declared.includes(n)) } } : {}),
         headers: Object.fromEntries(
           Object.entries(api.headers).map(([k, v]) => [
             k,
@@ -4688,7 +4696,10 @@ async function runStepBody(
             // whenever the step has one: the web tool trusts it for Chromium.
             // FOL-695: a run held to its hosts has TLS ended at the proxy for
             // every host, so its sandbox trusts the proxy's CA whatever it binds.
-            ...(forward?.ca && (runHosts || bound.length || (browse?.kind === "hosted" && Object.keys(grant.secrets).length)) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
+            // FOL-681: a WebSocket tool opens through the forward door, which
+            // ends TLS for any host a secret is granted to — its own, or one
+            // an HTTP tool's secret is granted to.
+            ...(forward?.ca && (runHosts || bound.length || (browse?.kind === "hosted" && Object.keys(grant.secrets).length) || (!commandStep && hasWebsocketTool(apiSpecs) && Object.keys(grant.secrets).length > 0)) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
             ...clockEnv,
             // Who is running: the in-process path stamps scripts with these
             // host-side, but a container rebuilds its tools from its own
@@ -5470,6 +5481,7 @@ async function runStepBody(
       }
     }
     disposeSymbols?.();
+    closeApiTools?.();
     try {
       cleanupFileSecrets(fileDir);
       if (installDir) fs.rmSync(installDir, { recursive: true, force: true });

@@ -38,6 +38,7 @@ import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
+import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 
 export type ScanLevel = "error" | "warn" | "info";
 export type ScanCategory = "secret" | "security" | "content" | "supply-chain" | "config";
@@ -330,6 +331,17 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "parse, a `.graphql` file that is not beside the tool file, an operation with no name, a subscription or a fragment from " +
       "another document is left out — and a list that resolves nothing leaves the tool with no tools at all (it fails closed, " +
       "it never falls back to the generic query tool). No `url:` gives it nowhere to send.",
+  },
+  {
+    id: "config/websocket",
+    category: "config",
+    level: "warn",
+    title: "A WebSocket tool that will not open, or would send a secret in clear",
+    help:
+      "A `transport: websocket` tool opens one socket at `url:`, a ws:// or wss:// address. A secret is filled in `headers:` or " +
+      "`query:` (the egress proxy fills it in the opening request, for a secret bound to the site) and goes only over wss:// — " +
+      "never over plain ws://, and never written into `url:` itself, where nothing fills it. `protocols:` are subprotocol names " +
+      "(letters, digits and -._~). A tool with any of these problems gives its agent a tool that refuses to open.",
   },
   {
     id: "config/invalid-frontmatter",
@@ -1388,6 +1400,13 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       toolDefs.set(f.path, { data, lines });
       // A GraphQL tool's operations, parsed as the runtime will (FOL-679),
       // its .graphql files read from beside it in this same set of files.
+      // A WebSocket tool's address and secrets, read as the runtime will (FOL-681).
+      if (isWebsocketTool(data)) {
+        for (const p of websocketToolProblems(data)) {
+          const key = /^url:|needs url:|not a WebSocket address/.test(p) ? "url" : /^protocols:/.test(p) ? "protocols" : /plain ws:/.test(p) ? "headers" : "transport";
+          push("config/websocket", f.path, keyLine(lines, key) ?? keyLine(lines, "transport"), `config/websocket ${p}`, p);
+        }
+      }
       if (isGraphqlTool(data)) {
         const at = keyLine(lines, "operations") ?? keyLine(lines, "transport");
         for (const p of graphqlToolProblems(data, graphqlListReader(files, f.path))) {

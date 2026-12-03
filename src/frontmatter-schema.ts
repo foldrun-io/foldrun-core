@@ -71,7 +71,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     a2a: a2aPublishProblem,
   },
   "tool": {
-    transport: (v) => (["http", "script", "mcp", "graphql"].includes(String(v).toLowerCase()) ? null : `"${String(v)}" is not a transport — http, script, mcp or graphql`),
+    transport: (v) => (["http", "script", "mcp", "graphql", "websocket"].includes(String(v).toLowerCase()) ? null : `"${String(v)}" is not a transport — http, script, mcp, graphql or websocket`),
     methods: methodsProblem,
     rate: (v) => (parseRate(v) ? null : `"${shown(v)}" is not a rate — N/s, N/minute, N/hour, or a number per second, above 0`),
     secrets: modelSecretCollision,
