@@ -1193,7 +1193,7 @@ export const PER_FILE_RULE = 100;
  * ask_person waits is paid sandbox time; a step's `ask:` parks the run for free. Each use is judged on its own (Codex
  * review): a model step of a flow without `ask:` (said on the step's line), its `on-fail:` rescuer (gated as the step
  * is), a `delegate:` pick (a fresh step the chooser's gate does not cover), and an agent no flow step runs (said on its `ask:` line, since it runs alone).
- * Subflow wrappers and `run:` command steps make no model calls and are skipped.
+ * Subflow wrappers and `run:` commands make no model calls and are skipped (a command's rescuer is not).
  */
 function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): void {
   const long = new Map<string, AgentFacts>();
@@ -1217,18 +1217,19 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
       continue;
     }
     for (const st of steps) {
-      if (st.subflow || st.run) continue;
+      if (st.subflow) continue;
       // A rescuer takes the step over with its question, answer and timeout (runner: rescue); a delegate pick is a
       // fresh step with neither the chooser's gate nor its timeout.
-      const uses: Array<{ agent: string | undefined; gated: boolean; how: string; timeout: number | undefined }> = [{ agent: st.agent, gated: Boolean(st.ask), how: "", timeout: st.timeout }];
-      if (st.onFail) uses.push({ agent: st.onFail, gated: Boolean(st.ask), how: ` (on-fail: of step ${st.agent})`, timeout: st.timeout });
-      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of step ${st.agent})`, timeout: undefined });
+      // A `run:` command makes no model call itself, but its rescuer is a model step.
+      const uses: Array<{ agent: string | undefined; gated: boolean; how: string; role: string; timeout: number | undefined }> = st.run ? [] : [{ agent: st.agent, gated: Boolean(st.ask), how: "", role: "step", timeout: st.timeout }];
+      if (st.onFail) uses.push({ agent: st.onFail, gated: Boolean(st.ask), how: ` (on-fail: of step ${st.agent})`, role: "on-fail", timeout: st.timeout });
+      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of step ${st.agent})`, role: "delegate", timeout: undefined });
       for (const u of uses) {
         if (!u.agent) continue;
         used.add(u.agent);
         const a = long.get(u.agent);
         if (!a || u.gated) continue;
-        say(fl.file, st.line, `${st.line ?? 0} ${u.agent}`, `[[${u.agent}]]${u.how}`, askTimeoutSec(a.data), u.timeout);
+        say(fl.file, st.line, `${st.line ?? 0} ${u.role} ${u.agent}`, `[[${u.agent}]]${u.how}`, askTimeoutSec(a.data), u.timeout);
       }
     }
   }

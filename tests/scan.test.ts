@@ -456,15 +456,17 @@ test("config/ask-paid-wait: each use of a long-ask agent without a step ask: is 
     { path: "agents/rescuer2/agent.md", content: "---\nname: rescuer2\ntools: [ask]\nask: { timeout: 1h }\n---\nFixes too.\n" },
     {
       path: "flows/f.md",
-      content: "---\ntrigger: manual\n---\n1. [[long]] — go\n   ask: which region?\n   on-fail: [[rescuer]]\n2. [[long]] — go on\n   timeout: 600\n   on-fail: [[rescuer2]]\n3. [[short]] — quick\n4. [[chooser]] — pick one\n   ask: which?\n   timeout: 600\n   delegate: [[long]], [[short]]\n5. [[long]] — a command\n   run: npm test\n6. [[flow:g]] — sub\n",
+      content: "---\ntrigger: manual\n---\n1. [[long]] — go\n   ask: which region?\n   on-fail: [[rescuer]]\n2. [[long]] — go on\n   timeout: 600\n   on-fail: [[rescuer2]]\n   delegate: [[rescuer2]]\n3. [[short]] — quick\n4. [[chooser]] — pick one\n   ask: which?\n   timeout: 600\n   delegate: [[long]], [[short]]\n5. [[long]] — a command\n   run: npm test\n   on-fail: [[rescuer]]\n6. [[flow:g]] — sub\n",
     },
     { path: "flows/g.md", content: "---\ntrigger: flow\nafter: f\n---\n1. [[plain]] — plain\n" },
   ];
   const found = scanFiles(files).filter((f) => f.rule === "config/ask-paid-wait");
-  assert.deepEqual(found.map((f) => `${f.file}:${f.line}`).sort(), ["agents/alone/agent.md:4", "flows/f.md:11", "flows/f.md:7", "flows/f.md:7"]);
+  assert.deepEqual(found.map((f) => `${f.file}:${f.line}`).sort(), ["agents/alone/agent.md:4", "flows/f.md:12", "flows/f.md:16", "flows/f.md:7", "flows/f.md:7", "flows/f.md:7"]);
   assert.ok(found.every((f) => f.level === "warn"));
+  assert.equal(new Set(found.map((f) => f.fingerprint)).size, found.length, "each use its own fingerprint, so a baseline of one does not hide another");
+  assert.match(found.find((f) => f.line === 16)!.message, /\[\[rescuer\]\] \(on-fail: of step long\)/, "a command's rescuer is a model step, ungated");
   const step2 = found.find((f) => f.line === 7 && f.message.startsWith("[[long]]"))!;
   assert.match(step2.message, /\[\[long\]\] has ask: \{timeout: 120m\}.* one question up to 10 min and all of a step's waits up to 10 min/, "the real ceiling: the step's timeout:");
   assert.match(found.find((f) => f.line === 7 && f.message.includes("on-fail"))!.message, /\[\[rescuer2\]\] \(on-fail: of step long\).* up to 10 min/, "an ungated step's rescuer, with its timeout; the gated step's rescuer is not warned");
-  assert.match(found.find((f) => f.line === 11)!.message, /delegate: pick of step chooser.* one question up to 30 min and all of a step's waits up to 30 min/, "a pick is not covered by the chooser's ask:");
+  assert.match(found.find((f) => f.line === 12)!.message, /delegate: pick of step chooser.* one question up to 30 min and all of a step's waits up to 30 min/, "a pick is not covered by the chooser's ask:");
 });
