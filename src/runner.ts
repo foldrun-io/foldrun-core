@@ -2504,12 +2504,27 @@ export function repriced(
  *
  * Does nothing when the attempt already has its row in `tries`, or made no calls.
  */
+/** Steps whose current attempt wrote its own usage (cost, tokens, turns, compute). An attempt refused before it
+ *  ran writes none, and its row must then be empty rather than a copy of the earlier attempts' totals (FOL-661,
+ *  Codex r3/r4: an explicit mark, since two attempts may honestly cost the same). */
+const attemptUsageWritten = new WeakSet<StepRecord>();
+/** Steps whose current attempt reached an executor or the model: one refused before that did not run, and the
+ *  step goes on naming the model that last ran (FOL-661). */
+const attemptRan = new WeakSet<StepRecord>();
+
+/** A listed step's model when its current attempt did not run (refused, or parked for room): the one the last
+ *  attempt that ran was on, else the list's first, which is what the step names before anything has run. */
+const lastRanModel = (step: StepRecord): string | undefined =>
+  step.models?.length ? (step.tries?.findLast((t) => t.model)?.model ?? step.models[0]) : step.model;
+
 export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) => TokenPrice | null): void {
   const attempt = step.attempts ?? 1;
   if ((step.tries ?? []).some((t) => (t.attempt ?? t.n) === attempt)) return;
   const calls = (step.calls ?? []).filter((c) => (c.attempt ?? 1) === attempt);
   if (!calls.length) return;
   const seen = sumTokens(calls.map((c) => c.tokens));
+  attemptUsageWritten.add(step);
+  attemptRan.add(step);
   step.tokens = step.tokens ? sumTokens([step.tokens, seen]) : seen;
   if (!step.meteredAtDoor) return;
   let usd = 0;
@@ -2542,6 +2557,8 @@ export function recordAttempt(
   /** The attempt re-attached to a sandbox a previous driver left: same
    *  attempt, so its row is replaced rather than repeated. */
   reattach = false,
+  /** The model this attempt ran on (FOL-661); none for one refused before it ran. */
+  model?: string,
 ) {
   const tries = step.tries ?? [];
   const lastError = step.events
@@ -2567,7 +2584,10 @@ export function recordAttempt(
   };
   // A slim go the browser pod was lost under, before this attempt re-ran
   // on the full image: its own row, first (runStep set it aside).
-  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}) }] : [];
+  // Which provider this attempt's calls went to: a later attempt may change it (`model: [a, b]`, FOL-661).
+  // A provider's name, never a URL's scheme (an unnamed block's credential line is its base_url).
+  const provider = step.supplyProvider ?? /^provider:\s*([a-z0-9_.-]+)(?![a-z0-9_.-]|:)/i.exec(step.credential ?? "")?.[1]?.toLowerCase();
+  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) }] : [];
   const row: StepAttempt = {
     ...numbered(),
     status,
@@ -2576,6 +2596,8 @@ export function recordAttempt(
     ...(typeof step.turns === "number" ? { turns: step.turns } : {}),
     computeSecs: step.computeSecs ?? null,
     ...(step.supply ? { supply: step.supply } : {}),
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
     ...(step.meteredAtDoor ? { meteredAtDoor: true } : {}),
     startedAt: step.podLostTry?.finishedAt ?? startedAt,
     finishedAt: step.finishedAt ?? new Date().toISOString(),
@@ -2991,6 +3013,8 @@ async function runStepBody(
     const turns = body.split(/\n===\n/);
     step.result = turns.join("\n").trim() + (step.item ? ` [item: ${step.item}]` : "");
     step.conclusion = turns.length > 1 ? turns.at(-1)!.trim() : null;
+    attemptUsageWritten.add(step);
+    attemptRan.add(step);
     step.costUsd = priced ? Number(priced[1]) : 0;
     // The stub honours the output contract too, so fan-out over data and
     // the failure of a step that returned no JSON are testable at no cost.
@@ -4845,6 +4869,7 @@ async function runStepBody(
         // save an index short of it (Codex review).
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         try {
+          attemptRan.add(step); // reached the executor (FOL-661)
           out = await runIsolated(a);
           // Its bytes, now: whatever this go leads to next (a retry in a
           // fresh sandbox, a re-run on full, a throw in the clean-up), what
@@ -5164,6 +5189,7 @@ async function runStepBody(
         else if (outcome.outputsRefused?.length || outcome.pinnedChanged) step.reuseSpoiled = "it changed or tried to write files";
         else if (step.attemptId) step.reuseEvidence = { key: reusePin.key, attempt: step.attemptId, digest: answerDigest({ result: step.result, conclusion: step.conclusion ?? null, data: step.data, hasData: outcome.data !== undefined }) };
       }
+      attemptUsageWritten.add(step);
       step.costUsd = repriced(catalog, wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = Math.max(outcome.sideCostUsd ?? 0, doorSideUsd);
@@ -5408,6 +5434,7 @@ async function runStepBody(
           nextAttemptId();
           // Its own count of questions, like its own clock (FOL-654).
           askTools?.newTry();
+          attemptRan.add(step); // reached the model (FOL-661)
           const out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv);
           // On the record before the clean-up below can fail (FOL-450).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
@@ -5480,6 +5507,7 @@ async function runStepBody(
       // A consult's spend belongs to the step that asked.
       const consultCost = consultTools.drainCost();
       const stepCost = repriced(catalog, wireModel, outcome.usage, outcome.costUsd, push, outcome.turnsCostUsd);
+      attemptUsageWritten.add(step);
       step.costUsd = stepCost === null && consultCost === 0 ? null : (stepCost ?? 0) + consultCost;
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = outcome.sideCostUsd ?? 0; // in-process: no door, the tools count it themselves
@@ -6218,6 +6246,7 @@ export function buildFlowRun(
       group: s.group ?? 1,
       optional: s.optional ?? false,
       model: s.model,
+      ...(s.models ? { models: s.models } : {}),
       effort: s.effort,
       // The flow's default snapshotted here, as a step's own options are:
       // what the run started with is what it runs with. A step from a
@@ -7876,6 +7905,10 @@ function driveRunInner(
                   save();
                   return;
                 }
+                // `model: [a, b, …]` (FOL-661): this attempt's model, the last entry repeating — set once the attempt
+                // is going ahead (a refused one leaves the record and a rescue on the model that last ran), before
+                // anything reads it, so routing, the judge, reuse and a rescue all follow this attempt.
+                if (step.models?.length) step.model = step.models[Math.min(attempt, step.models.length) - 1];
                 // Re-attaching to a sandbox is the same attempt, so its row
                 // is replaced; anything else is a new row, a loop cycle's
                 // re-run included.
@@ -7899,6 +7932,11 @@ function driveRunInner(
                 step.status = "running";
                 if (ceiling.ceilingUsd !== null) reserved.set(step, ceiling.ceilingUsd);
                 save();
+                // Whether this attempt writes usage of its own: one refused before it ran (its model cannot call tools,
+                // say — FOL-661 lists make that reachable on a retry) writes none, and must not record the earlier
+                // attempts' totals again as its own (Codex r3–r5).
+                attemptUsageWritten.delete(step);
+                attemptRan.delete(step);
                 const verdict = await runStep(
                   path.join(pDir, "agents", step.agent),
                   tenant,
@@ -7931,6 +7969,8 @@ function driveRunInner(
                 // group is done (below) and this attempt starts again later.
                 if (verdict?.deferred) {
                   step.resumeAttempt = attempt;
+                  // Parked before it ran: name the model that last ran until it does (the loop sets this attempt's again).
+                  step.model = lastRanModel(step);
                   save();
                   return;
                 }
@@ -7963,7 +8003,29 @@ function driveRunInner(
                 // Its questions die with the attempt (FOL-655): a retry asks
                 // afresh, and nobody should answer one no step will read.
                 await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step));
-                recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach);
+                // Every attempt, the first too: a rerun keeps the source step's figures with its rows cleared (Codex r14).
+                if (!attemptUsageWritten.has(step)) {
+                  // Wrote nothing: this attempt is what its own row already said (a re-attach that failed early),
+                  // else nothing — never the earlier attempts' totals again.
+                  // Only the tail row, the one recordAttempt replaces: an earlier loop cycle's row of the same number is not it.
+                  const tail = step.tries?.at(-1);
+                  const own = reattach && tail && (tail.attempt ?? tail.n) === attempt && tail.status !== "lost" ? tail : undefined;
+                  // Nothing known, written as before any attempt ran: no figures; after earlier rows, zero.
+                  const none = step.tries?.length ? 0 : null;
+                  step.costUsd = own ? own.costUsd : none;
+                  step.tokens = own ? own.tokens : null;
+                  step.computeSecs = own ? own.computeSecs : none;
+                  step.turns = own ? own.turns : (none ?? undefined);
+                }
+                // The model this attempt ran on, on its row; one refused before it ran names none, and the step goes
+                // on naming the model that last ran — the record, the run event and a rescue take it (Codex r10–r11).
+                const tailRow = step.tries?.at(-1);
+                // A re-attach ran by definition: its sandbox was this attempt's, on the model the record named then.
+                const ranOn = reattach
+                  ? (tailRow && (tailRow.attempt ?? tailRow.n) === attempt ? tailRow.model : undefined) ?? step.model
+                  : attemptRan.has(step) ? step.model : undefined;
+                if (!ranOn) step.model = lastRanModel(step);
+                recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach, ranOn);
                 save();
                 // A stop destroys the step's sandbox, which reads here as a
                 // failed attempt. stopRun writes "stopped by a person" onto
@@ -8058,11 +8120,15 @@ function driveRunInner(
                   }
                 }
                 const waitMs = Math.round(Math.min(retryBaseMs() * 16, retryBaseMs() * 2 ** (attempt - 1)) * (0.75 + Math.random() * 0.5));
+                // The next attempt's model, when the step lists one per attempt and it changes (FOL-661).
+                const nextModel = step.models?.length ? step.models[Math.min(attempt + 1, step.models.length) - 1] : undefined;
+                // Said only when the model really changes: `fast` and the id it stands for are one model.
+                const modelNote = nextModel && resolveModel(nextModel) !== resolveModel(step.model ?? "") ? ` on model: ${nextModel}` : "";
                 step.status = "pending";
                 step.events.push({
                   t: new Date().toISOString(),
                   type: "info",
-                  text: `attempt ${attempt} failed — retrying in ${Math.round(waitMs / 1000)}s${sizeNote} (${attempts - attempt} left)`,
+                  text: `attempt ${attempt} failed — retrying in ${Math.round(waitMs / 1000)}s${sizeNote}${modelNote} (${attempts - attempt} left)`,
                 });
                 save();
                 const until = Date.now() + waitMs;

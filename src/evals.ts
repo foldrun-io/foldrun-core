@@ -803,7 +803,7 @@ export async function runEval(
     // A step forced onto the comparison's model: step-level, so it wins.
     const force = <S extends FlowStep>(st: S): S =>
       opts.model && (!opts.agent || st.agent === opts.agent)
-        ? { ...st, model: opts.model, ...(opts.effort ? { effort: opts.effort } : {}) }
+        ? { ...st, model: opts.model, models: undefined, ...(opts.effort ? { effort: opts.effort } : {}) }
         : st;
 
     try {

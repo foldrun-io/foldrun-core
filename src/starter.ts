@@ -472,7 +472,7 @@ Indented under a step, any of:
 | \`verify: <shell>\` | the step fails unless the command exits 0; the reply is in \`$FOLDRUN_REPLY_FILE\`, this attempt's id in \`$FOLDRUN_STEP_ATTEMPT_ID\` (stamp proof with it: a retry must not pass on an earlier attempt's); one line written to \`$FOLDRUN_FAIL_RUN_FILE\` with a non-zero exit ends the whole run, no retry or rescue |
 | \`verify: judge: <claim>\` | a model grades the claim against the output |
 | \`verify: contains:\` / \`not-contains:\` / \`matches:\` / \`file:\` | the cheap checks, no shell |
-| \`model:\` / \`effort:\` | override the flow's default for this step |
+| \`model:\` / \`effort:\` | override the flow's default for this step; \`model: [fast, default]\` is one per attempt (cheap first, the bigger one only after a failed try) |
 | \`max_output_tokens:\` | the longest one reply may be, in tokens, for this step |
 | \`loop: 3\` / \`until: <condition>\` | repeat until it holds, at most 5 |
 | \`each: lines\` | run once per line of the previous result |
