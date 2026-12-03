@@ -17,7 +17,7 @@ import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
-type Calls = { admit: { step: number; id: string; resume: boolean; model?: string; modelChange?: boolean; agent: string }[]; attempted: { step: number; id: string }[]; closed: { step: number; id: string; status: string }[] };
+type Calls = { admit: { step: number; id: string; resume: boolean; model?: string; wireModel?: string; modelChange?: boolean; agent: string }[]; attempted: { step: number; id: string }[]; closed: { step: number; id: string; status: string }[] };
 
 async function withHooks(fake: Fake, refuse: (step: number, admits: number, model?: string) => string | null, body: (calls: Calls) => Promise<void>, hooks = true) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-exec-"));
@@ -32,7 +32,7 @@ async function withHooks(fake: Fake, refuse: (step: number, admits: number, mode
       ? {
           isolation: { fake },
           stepAdmit: async (a) => {
-            calls.admit.push({ step: a.step, id: a.executionId, resume: a.resume, model: a.model, modelChange: a.modelChange, agent: a.agent });
+            calls.admit.push({ step: a.step, id: a.executionId, resume: a.resume, model: a.model, wireModel: a.wireModel, modelChange: a.modelChange, agent: a.agent });
             return a.resume && !a.modelChange ? null : refuse(a.step, calls.admit.filter((c) => !c.resume || c.modelChange).length, a.model);
           },
           stepAttempted: async (a) => void calls.attempted.push({ step: a.step, id: a.executionId }),
@@ -227,7 +227,8 @@ test("admission names the model as sent on the wire: a tier the gateway maps is 
     await withHooks(async () => ok(), () => null, async (calls) => {
       const run = startFlowRun("acme", "desk", [step({ model: "max" })], "f");
       await waitForRun("acme", "desk", run.id, 20_000);
-      assert.equal(calls.admit[0].model, "claude-fable-5-2");
+      assert.equal(calls.admit[0].wireModel, "claude-fable-5-2");
+      assert.equal(calls.admit[0].model, "opus", "the resolved tier too, for a supply's own table");
     });
   } finally {
     if (before === undefined) delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
@@ -268,4 +269,30 @@ test("a carried step that ran again in this run is metered under its new executi
   assert.equal(m.computeSecs, 4);
   assert.equal(m.netInBytes, 7);
   assert.equal(executionMeter(run, undefined).steps, 0, "never also as untagged");
+});
+
+// Codex round 3 on B3b-1: each test below fails on fde5124.
+
+test("without billing hooks no execution is made: no id, no tags, nothing admitted or closed on the record", async () => {
+  let n = 0;
+  await withHooks(async () => (++n === 1 ? bad() : ok()), () => null, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    const s = done!.steps[0];
+    assert.equal(s.executionId, undefined);
+    assert.equal(s.executionAdmitted, undefined);
+    assert.equal(s.executionClosed, undefined);
+    assert.ok(s.tries!.every((t) => t.execution === undefined));
+  }, false);
+});
+
+test("a re-attach never pops an untagged row of an earlier loop cycle", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.2, attempts: 1, executionId: "x-2",
+    tries: [{ n: 1, status: "completed", costUsd: 0.1, tokens: null, computeSecs: 1, startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "" }],
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  recordAttempt(s, 1, "completed", "2026-12-02T00:00:00.000Z", 0, true);
+  assert.equal(s.tries!.length, 2, "cycle 1's row kept");
+  assert.equal(s.tries![1].execution, "x-2");
 });

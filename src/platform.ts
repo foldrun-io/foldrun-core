@@ -103,12 +103,14 @@ export interface PlatformHooks {
    * execution before its first attempt (`resume: false`), again when a
    * later driver resumes it (`resume: true`: never refused for the resume)
    * and before an attempt on another model (`modelChange: true`: a refusal
-   * ends it, as a start's does). `model` is the one it will run on. `executionId` is on the step's
+   * ends it, as a start's does). `model` is the one it will run on as the
+   * runner resolved it (a tier word or an id: a platform supply maps a tier
+   * by its own table); `wireModel` the host's own mapping of it. `executionId` is on the step's
    * record, saved, before this is asked. Null: go. A string: refused — the
    * step fails not started with it, and the run starts nothing new.
    * Optional: without it every execution goes.
    */
-  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; resume: boolean; modelChange?: boolean }): Promise<string | null>;
+  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean }): Promise<string | null>;
   /** FOL-713 B3b: an attempt of the execution ended and its try row is on
    *  the record (a retry may follow). Optional. */
   stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;
