@@ -847,7 +847,7 @@ test("two gRPC tools whose names meet are not registered twice", () => {
   const built = buildApiTools("", apis, undefined, { env: {}, missing: [] });
   assert.deepEqual(built.toolNames, ["mcp__foldrun_apis__crm_admin_list"]);
   assert.equal(built.owners.mcp__foldrun_apis__crm_admin_list, "crm");
-  assert.match(built.promptLines.join("\n"), /not offered: another tool has that name/);
+  assert.match(built.promptLines.join("\n"), /crm_admin\*\* — not offered/);
 });
 
 // ---- Codex round 4 (FOL-680) ----------------------------------------------
@@ -880,4 +880,23 @@ test("a rate-bucket turn given up at its deadline takes no token", async () => {
   const t0 = Date.now();
   await assert.rejects(b.take(Date.now() + 50));
   assert.ok(Date.now() - t0 < 1000);
+});
+
+// ---- Codex round 5 (FOL-680) ----------------------------------------------
+
+test("proto: [] is a problem, not reflection; NO_PROXY reads IPv6; a queued bucket caller gives up on time", async () => {
+  const empty = grpcFromTool({ transport: "grpc", target: "a:1", proto: [], reflection: true }, () => ({ text: "" }))!;
+  assert.ok(empty.protos.some((d) => d.error && /is empty/.test(d.error)));
+  assert.equal(noProxyCovers("[::1]", "::1"), true);
+  assert.equal(noProxyCovers("[::1]:443", "[::1]"), true);
+  assert.equal(noProxyCovers("::1", "::1"), true);
+  assert.equal(noProxyCovers("::1", "::2"), false);
+  const { TokenBucket } = await import("../src/api-tools.ts");
+  const b = new TokenBucket(1, 5); // one token, back in 200 ms
+  await b.take();
+  const first = b.take(); // waits ~200 ms for a refill
+  const t0 = Date.now();
+  await assert.rejects(b.take(Date.now() + 25));
+  assert.ok(Date.now() - t0 < 150, `gave up after ${Date.now() - t0} ms`);
+  await first;
 });

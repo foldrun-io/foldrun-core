@@ -106,9 +106,24 @@ export class TokenBucket {
    *  takes no token, so it never delays the calls behind it (FOL-680). */
   take(deadline?: number): Promise<number> {
     const started = Date.now();
+    // The deadline runs from now, not from this caller's turn: a caller
+    // queued behind another is given up on time, and its turn, when it
+    // comes, takes nothing (Codex r5).
+    let expired = false;
+    let timer: NodeJS.Timeout | undefined;
+    const gaveUp =
+      deadline === undefined
+        ? null
+        : new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              expired = true;
+              reject(new BucketExpired());
+            }, Math.max(0, deadline - Date.now()));
+            timer.unref?.();
+          });
     const turn = this.chain.then(async () => {
       for (;;) {
-        if (deadline !== undefined && Date.now() >= deadline) throw new BucketExpired();
+        if (expired || (deadline !== undefined && Date.now() >= deadline)) throw new BucketExpired();
         this.refill();
         if (this.tokens >= 1) {
           this.tokens -= 1;
@@ -122,7 +137,10 @@ export class TokenBucket {
     // The queue must survive one caller's failure (there is none today, but
     // a rejected link would freeze every later call behind it).
     this.chain = turn.catch(() => {});
-    return turn.then(() => Date.now() - started);
+    const waited = turn.then(() => Date.now() - started);
+    if (!gaveUp) return waited;
+    gaveUp.catch(() => {});
+    return Promise.race([waited, gaveUp]).finally(() => clearTimeout(timer));
   }
 }
 
@@ -727,16 +745,34 @@ export function buildApiTools(
         z,
         tool,
       );
-      const lost = built.tools.filter((t) => !register(t.name, t.def, api.name, t.method)).map((t) => t.name);
-      promptLines.push(...withoutLost(built.promptLines, lost, api.name));
+      // Its tools refer to each other (a list tool names its call tool) and
+      // its prompt lines describe them together: one taken name, and none of
+      // this API's tools is offered, said once (Codex r5).
+      const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined || built.tools.filter((u) => u.name === t.name).length > 1);
+      if (taken.length) {
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
+        continue;
+      }
+      for (const t of built.tools) register(t.name, t.def, api.name, t.method);
+      promptLines.push(...built.promptLines);
       continue;
     }
 
     // `transport: graphql`: one endpoint, its own tool shapes.
     if (api.graphql) {
       const built = graphqlTools(api as ApiSpec & { graphql: GraphqlSpec }, env, bucket, log, keepIn, scope);
-      const lost = built.tools.filter((t) => !register(t.name, t.def, api.name, t.method)).map((t) => t.name);
-      promptLines.push(...withoutLost(built.promptLines, lost, api.name));
+      // Its tools refer to each other (a list tool names its call tool) and
+      // its prompt lines describe them together: one taken name, and none of
+      // this API's tools is offered, said once (Codex r5).
+      const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined || built.tools.filter((u) => u.name === t.name).length > 1);
+      if (taken.length) {
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
+        continue;
+      }
+      for (const t of built.tools) register(t.name, t.def, api.name, t.method);
+      promptLines.push(...built.promptLines);
       continue;
     }
 

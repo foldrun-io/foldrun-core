@@ -188,14 +188,18 @@ const strings = (v: unknown): string[] =>
 function importsOf(text: string): string[] {
   try {
     const parsed = protobufLib().parse(text, { keepCase: true, alternateCommentMode: true }) as { imports?: string[]; weakImports?: string[] };
-    return [...(parsed.imports ?? []), ...(parsed.weakImports ?? [])];
+    // Edition 2024's `import option "x.proto";` the parser takes but does
+    // not list: read too, so a missing one is said (Codex r5).
+    const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    const options = [...code.matchAll(/(?:^|[;}\s])import\s+option\s+["']([^"']+)["']\s*;/g)].map((m) => m[1]!);
+    return [...(parsed.imports ?? []), ...(parsed.weakImports ?? []), ...options];
   } catch {
     // fall through to the light read
   }
   const out: string[] = [];
   // Comments out first, so a commented-out import is not read.
   const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-  for (const m of code.matchAll(/(?:^|[;}\s])import\s+(?:weak\s+|public\s+)?["']([^"']+)["']\s*;/g)) out.push(m[1]!);
+  for (const m of code.matchAll(/(?:^|[;}\s])import\s+(?:weak\s+|public\s+|option\s+)?["']([^"']+)["']\s*;/g)) out.push(m[1]!);
   return out;
 }
 
@@ -259,7 +263,9 @@ export function grpcFromTool(
   }
   // proto: written, but naming only files protobufjs carries itself: there
   // is no service in them, and it is not a request to ask the server either.
-  if (named.length && !protos.length) protos.push({ from: "proto", error: "names only google/protobuf files, which hold no service to call" });
+  // proto: written but empty is not a request to ask the server either.
+  if (has("proto") && !named.length) protos.push({ from: "proto", error: "is empty — name the .proto files, or leave proto: out to use reflection: true" });
+  else if (named.length && !protos.length) protos.push({ from: "proto", error: "names only google/protobuf files, which hold no service to call" });
   const max = Number(data.max_messages);
   return {
     target,
@@ -646,11 +652,11 @@ message ErrorResponse { int32 error_code = 1; string error_message = 2; }
 type Caller = (path: string, request: Buffer, maxMessages: number, timeoutMs?: number) => Promise<CallResult>;
 
 /** One reflection exchange, v1 first and v1alpha when the server has only that. */
-async function reflect(call: Caller, request: Record<string, unknown>, memo: { pkg?: string; deadline: number }): Promise<{ answer: Record<string, unknown> } | { error: string; code?: number }> {
+async function reflect(call: Caller, request: Record<string, unknown>, memo: { pkg?: string; deadline: number; budget?: number }): Promise<{ answer: Record<string, unknown> } | { error: string; code?: number }> {
   const P = protobufLib();
   for (const pkg of memo.pkg ? [memo.pkg] : ["grpc.reflection.v1", "grpc.reflection.v1alpha"]) {
     const left = memo.deadline - Date.now();
-    if (left <= 0) return { error: `reflection: the server took longer than ${REFLECTION_DEADLINE_MS / 1000}s in all to describe itself`, code: 4 };
+    if (left <= 0) return { error: `reflection: the server took longer than ${Math.round((memo.budget ?? REFLECTION_DEADLINE_MS) / 1000)}s in all to describe itself`, code: 4 };
     const root = P.parse(REFLECTION_PROTO(pkg), { keepCase: true }).root;
     const Req = root.lookupType(`${pkg}.ServerReflectionRequest`);
     const Res = root.lookupType(`${pkg}.ServerReflectionResponse`);
@@ -684,7 +690,8 @@ export async function reflectRoot(
   budgetMs = REFLECTION_DEADLINE_MS,
 ): Promise<{ root: Protobuf.Root } | { error: string; code?: number }> {
   const P = protobufLib();
-  const memo: { pkg?: string; deadline: number } = { deadline: Date.now() + Math.min(budgetMs, REFLECTION_DEADLINE_MS) };
+  const budget = Math.min(budgetMs, REFLECTION_DEADLINE_MS);
+  const memo: { pkg?: string; deadline: number; budget: number } = { deadline: Date.now() + budget, budget };
   const listed = await reflect(call, { list_services: "" }, memo);
   if ("error" in listed) return listed;
   const names = ((listed.answer.list_services_response as { service?: { name?: string }[] } | undefined)?.service ?? [])
