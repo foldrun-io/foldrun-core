@@ -326,3 +326,28 @@ test("a command step with ask: is refused at once, never parked for an answer no
   });
   assert.equal(called, 0);
 });
+
+test("each: items gives a command the element as JSON too, and the step's words as a task file", async () => {
+  const seen: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    seen.push(args);
+    if (args.input.command) {
+      args.emit("info", "run: x", { commandStarted: true });
+      args.emit("info", "run: the command exited 0", { exitCode: 0 });
+      return ok("ok");
+    }
+    return { ...ok('["42", 42]'), data: ["42", 42] } as never;
+  };
+  const files = { ...AGENT, "agents/lister/agent.md": "---\nname: lister\ndescription: lists\n---\n\nList.\n" };
+  await withWs("fake", fake, files, async () => {
+    const run = startFlowRun("acme", "desk", [
+      { agent: "lister", instruction: "List.", group: 1, optional: false, output: "json" },
+      { ...step({ instruction: "Check each one." }), group: 2, each: "items" },
+    ] as never, "f");
+    await waitForRun("acme", "desk", run.id, 20_000);
+  });
+  const cmd = seen.filter((a) => a.input.command);
+  assert.equal(cmd.length, 2, JSON.stringify(seen.map((a) => a.input.agentRel)));
+  assert.deepEqual(cmd.map((a) => a.input.commandFiles?.item_json).sort(), ["\"42\"", "42"]);
+  assert.ok(cmd.every((a) => a.input.commandFiles?.task === "Check each one."), JSON.stringify(cmd.map((a) => a.input.commandFiles)));
+});

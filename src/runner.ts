@@ -4640,6 +4640,10 @@ async function runStepBody(
                   ...(context ? { previous: context } : {}),
                   // Present even when empty or falsy text: an empty item or body is still what arrived (Codex r1).
                   ...(step.item !== undefined && step.item !== null ? { item: step.item } : {}),
+                  // each: items — the element as JSON, so a string "42" and the number 42 stay apart (FOL-708).
+                  ...(step.itemJson !== undefined ? { item_json: step.itemJson } : {}),
+                  // The step's own words (and a run's task: appended to the first step's): for a command that reads them.
+                  ...(step.instruction?.trim() ? { task: step.instruction } : {}),
                   ...(step.eventPayload !== undefined && step.eventPayload !== null ? { event: step.eventPayload } : {}),
                 },
               }
@@ -6011,6 +6015,16 @@ function jsonItems(data: unknown, step: StepRecord, take: number): string[] {
   return list.slice(0, take).map((v) => (typeof v === "string" ? v : JSON.stringify(v)));
 }
 
+/** The same elements as jsonItems, each as JSON whatever its type (FOL-708). */
+function jsonItemsTyped(data: unknown): string[] | null {
+  let list: unknown[] | null = Array.isArray(data) ? data : null;
+  if (!list && data && typeof data === "object") {
+    const arrays = Object.values(data as Record<string, unknown>).filter((v) => Array.isArray(v));
+    if (arrays.length === 1) list = arrays[0] as unknown[];
+  }
+  return list ? list.map((v) => JSON.stringify(v) ?? "null") : null;
+}
+
 function csvItems(workspaceDir: string, step: StepRecord, take: number): string[] {
   const raw = step.eachPath ?? "";
   if (!raw) {
@@ -6971,12 +6985,14 @@ function driveRunInner(
               (dropped ? ` (more items existed — capped at ${cap})` : ""),
           });
           const at = run.steps.indexOf(step);
-          const instances: StepRecord[] = used.map((item) => ({
+          const typed = step.each === "items" ? jsonItemsTyped(ctxData) : null;
+          const instances: StepRecord[] = used.map((item, i) => ({
             ...step,
             each: undefined,
             max: undefined,
             skipReason: undefined,
             item,
+            ...(typed?.[i] !== undefined ? { itemJson: typed[i] } : {}),
             status: "pending",
             events: [],
             result: null,

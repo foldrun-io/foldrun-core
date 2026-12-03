@@ -3895,6 +3895,9 @@ export interface StepRecord {
   /** Set on the instances a fan-out step expanded into: the item this one
    *  works on. The template step itself becomes status "expanded". */
   item?: string;
+  /** `each: items` only: the element as JSON, always — `item` is a string element as it is, so "42" and 42
+   *  read alike there (a command step's FOLDRUN_ITEM_JSON_FILE, FOL-708). */
+  itemJson?: string;
   /** Carried from the flow — see FlowStep for each. */
   onFail?: string;
   waitSecs?: number;
