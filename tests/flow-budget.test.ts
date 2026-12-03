@@ -9,12 +9,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
-import { parseFlow, listAgents, type FlowStep } from "../src/store.ts";
+import { decideApproval } from "../src/approvals.ts";
+import { parseFlow, listAgents, readRun, type FlowStep } from "../src/store.ts";
 
 async function withStubbedRun(
   agents: Record<string, string>,
   flowFile: string,
-  body: (run: NonNullable<Awaited<ReturnType<typeof waitForRun>>["run"]>) => void,
+  body: (run: NonNullable<Awaited<ReturnType<typeof waitForRun>>["run"]>) => void | Promise<void>,
   /** Extra frontmatter lines per agent — `budget: 0.5` and the like. */
   agentFront: Record<string, string> = {},
 ) {
@@ -38,7 +39,7 @@ async function withStubbedRun(
     const run = startFlowRun("acme", "desk", flow.steps as FlowStep[], flow.name);
     const { run: finished } = await waitForRun("acme", "desk", run.id, 30_000);
     assert.ok(finished);
-    body(finished);
+    await body(finished);
   } finally {
     if (prevData === undefined) delete process.env.FOLDRUN_DATA;
     else process.env.FOLDRUN_DATA = prevData;
@@ -54,19 +55,23 @@ test("budget: parses as a positive number, else null", () => {
   assert.equal(parseFlow("f.md", "1. [[a]] — x\n").budget, null);
 });
 
-test("the group that crosses the cap is the last one that runs", () =>
+test("the group that crosses the cap finishes, and the next one waits at a budget gate (FOL-669)", () =>
   withStubbedRun(
     { a: "cost: 0.60\nfirst", b: "cost: 0.60\nsecond", c: "third" },
     "---\nname: capped\nbudget: 1\n---\n1. [[a]] — one\n2. [[b]] — two\n3. [[c]] — three\n",
-    (run) => {
+    async (run) => {
+      // waitForRun returns at the gate: the run is paused, not failed.
       assert.equal(run.budgetUsd, 1);
-      assert.equal(run.status, "failed");
+      assert.equal(run.status, "awaiting-approval");
       const [a, b, c] = run.steps;
       assert.equal(a.status, "completed");
       assert.equal(b.status, "completed");
-      assert.equal(c.status, "skipped");
-      assert.equal(c.skipReason, "over budget");
-      assert.ok(b.events.some((e) => /over budget/.test(e.text)));
+      assert.equal(c.status, "awaiting-approval");
+      assert.ok(c.budgetGate);
+      // Its answers are tested in run-budget-gate.test.ts; stop it here.
+      await decideApproval("acme", "desk", run.id, { decision: "reject", gate: c.budgetGate!.id, by: "by a test" });
+      for (let i = 0; i < 100 && readRun("acme", "desk", run.id)?.status !== "failed"; i++) await new Promise((r) => setTimeout(r, 100));
+      assert.equal(readRun("acme", "desk", run.id)?.status, "failed");
     },
   ));
 

@@ -21,7 +21,7 @@ import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-contai
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
 
-async function withFake(fake: Fake, flowFile: string | null, body: () => Promise<void>) {
+async function withFake(fake: Fake, flowFile: string | null, body: () => Promise<void>, agentBudget?: number) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-tries-"));
   const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION, base: process.env.FOLDRUN_RETRY_BASE_MS };
   process.env.FOLDRUN_DATA = root;
@@ -37,6 +37,7 @@ async function withFake(fake: Fake, flowFile: string | null, body: () => Promise
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
     fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ndescription: works\n---\n\nWork.\n");
     if (flowFile) fs.writeFileSync(path.join(ws, "flows/f.md"), flowFile);
+    if (agentBudget) fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), `---\nname: worker\ndescription: works\nbudget: ${agentBudget}\n---\n\nWork.\n`);
     await body();
   } finally {
     registerPlatform({ isolation: prevIso });
@@ -102,14 +103,15 @@ test("a retry's ceiling is what is left after the failed attempt spent", async (
     if (calls === 1) return { status: "failed", result: null, costUsd: 0.04, reason: "Evicted" };
     return { status: "completed", result: "done", costUsd: 0.005 };
   };
-  await withFake(fake, "---\nname: f\nbudget: 0.05\n---\n\n1. [[worker]] — work\n   retry: 1\n", async () => {
+  // The agent's own budget: (a flow's budget: gives a step no ceiling since FOL-669).
+  await withFake(fake, "---\nname: f\n---\n\n1. [[worker]] — work\n   retry: 1\n", async () => {
     const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "completed");
     assert.equal(ceilings.length, 2);
     assert.ok(Math.abs(ceilings[0]! - 0.05) < 1e-9, `the first attempt had the whole share: ${ceilings[0]}`);
     assert.ok(Math.abs(ceilings[1]! - 0.01) < 1e-9, `the retry had what was left, not the share again: ${ceilings[1]}`);
-  });
+  }, 0.05);
 });
 
 test("nothing left after a failed attempt means no retry, said on the record", async () => {
@@ -118,7 +120,7 @@ test("nothing left after a failed attempt means no retry, said on the record", a
     calls += 1;
     return { status: "failed", result: null, costUsd: 0.05, reason: "Evicted" };
   };
-  await withFake(fake, "---\nname: f\nbudget: 0.05\n---\n\n1. [[worker]] — work\n   retry: 2\n", async () => {
+  await withFake(fake, "---\nname: f\n---\n\n1. [[worker]] — work\n   retry: 2\n", async () => {
     const run = startFlowRun("acme", "desk", [step({ retry: 2 })], "f");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "failed");
@@ -126,7 +128,7 @@ test("nothing left after a failed attempt means no retry, said on the record", a
     const s = done!.steps[0];
     assert.equal(s.tries?.length, 1);
     assert.ok(s.events.some((e) => /over budget — nothing left to spend for attempt 2/.test(e.text)), s.events.map((e) => e.text).join(" | "));
-  });
+  }, 0.05);
 });
 
 test("a person's stop mid-step is said on the step, and the step is not retried", async () => {

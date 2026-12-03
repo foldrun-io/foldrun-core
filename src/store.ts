@@ -1454,9 +1454,12 @@ export interface FlowInfo {
   priority: "high" | "normal" | "low" | null;
   /** The most one run of this flow may spend, in USD. A literal, never an
    *  expression — the cap is readable off the file, which is the property
-   *  the whole grammar exists to keep. Checked between groups: the group
-   *  that crosses it is the last one that runs. Null: no cap of its own
-   *  (the workspace's monthly `budget:` still applies). */
+   *  the whole grammar exists to keep. Checked between groups (FOL-669):
+   *  when the run has spent it, the next group's steps wait at a budget
+   *  gate for a person to continue (once, or with more) or stop. Never a
+   *  share per step and never a stop mid-turn. A start may set its own
+   *  (`budget` on POST …/flows/<f>/run). Null: no cap of its own (the
+   *  workspace's monthly `budget:` still applies). */
   budget: number | null;
   /** What is wrong with the `budget:` line, or null. */
   budgetProblem: string | null;
@@ -3751,6 +3754,31 @@ export function isSplicedRecord(step: { rescueOf?: string; subagentOf?: string; 
  *  its workspace's, its account's, or the node's budget for runs. */
 export type RoomLevel = "run" | "workspace" | "account" | "node";
 
+/** FOL-669: a run's budget pausing one step before it starts (StepRecord.budgetGate). */
+export interface BudgetGate {
+  /** The gate's id: one per group held together, the same on each of its
+   *  steps. A decision names it (`gate` on POST …/approve), so an answer
+   *  given to one opening never lands on another. */
+  id: string;
+  /** When the gate opened. */
+  at: string;
+  /** How many steps it holds (and a continue releases). */
+  steps: number;
+  /** What the run had spent (platform.runSpend) when it opened, USD. */
+  spentUsd: number;
+  /** The run's ceiling then, USD. */
+  ceilingUsd: number;
+  /** The console's credits-per-USD when it opened, for every surface to
+   *  show the gate in credits (and read a typed raise back); absent: dollars. */
+  creditsPerUsd?: number;
+  /** When a person said continue. */
+  answeredAt?: string;
+  /** Who, as the decision reads ("by a human", "in the terminal"). */
+  by?: string;
+  /** The ceiling a raise set, USD; absent: continue once. */
+  raisedTo?: number;
+}
+
 export interface StepRecord {
   agent: string;
   instruction: string;
@@ -3939,6 +3967,13 @@ export interface StepRecord {
    *  as operator guidance. This turns the gate from a yes/no button into a
    *  place to steer: "approve, but skip the Sydney batch". */
   approvalNote?: string;
+  /** FOL-669: the run's budget held this step before it started — the run
+   *  had spent `spentUsd` against its `ceilingUsd` (RunRecord.budgetUsd)
+   *  when the gate opened at `at`. Its answer is kept apart from an
+   *  `approve:` gate's (`approvedAt`): a step that is both is asked twice.
+   *  `answeredAt` set: continue was chosen; `raisedTo` set: the ceiling
+   *  became that many USD, absent: once. A stop fails the step instead. */
+  budgetGate?: BudgetGate;
   status:
     | "pending"
     | "awaiting-approval"
@@ -4231,6 +4266,17 @@ export interface RunRecord {
    *  a run was held to is on its record rather than read from a file that
    *  may since have changed. Null: none. */
   budgetUsd?: number | null;
+  /** FOL-669: where `budgetUsd` came from — the flow's `budget:` ("flow"),
+   *  or the start's own `budget` ("run", POST …/flows/<f>/run, `--budget`).
+   *  A raise at a budget gate moves `budgetUsd` and keeps this. */
+  budgetFrom?: "flow" | "run";
+  /** FOL-669: what the start asked for (`budget` on POST …/flows/<f>/run):
+   *  an amount, or null for none. Never moved by a raise — an idempotent
+   *  retry is compared against it. Absent: the start said nothing. */
+  budgetAsked?: number | null;
+  /** FOL-669: a person (or `approve_within:`) stopped the run at a budget
+   *  gate. Terminal: the runner launches and rescues nothing after it. */
+  budgetStop?: { at: string; by: string; spentUsd: number; ceilingUsd: number };
   /** The flow's `compute:` when this run was first driven — what its steps
    *  may hold together at once, its own pool (27 Oct 2026). Null: none. */
   compute?: { vcpu?: number; memGiB?: number; diskGiB?: number } | null;
@@ -4756,6 +4802,8 @@ export interface RunSummaryStep {
   instruction?: string;
   /** When a parked step last spoke — the moment the banner sorts by. */
   waitingSince?: string;
+  /** FOL-669: the run's budget is what holds it (StepRecord.budgetGate). */
+  budgetGate?: BudgetGate;
   /** For search (FOL-72 step 9): the tools it called, how many of its calls
    *  errored, and its model. Absent on rows written before 19 Oct 2026. */
   tools?: string[];
@@ -4862,7 +4910,8 @@ export function summarizeRun(run: RunRecord): RunSummary {
     ...(isCheckpointRun(run) ? { checkpoint: true as const } : {}),
     ...(run.customer ? { customer: run.customer } : {}),
     ...(run.allowedHosts ? { allowedHosts: run.allowedHosts } : {}),
-    awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event"),
+    // A budget gate (FOL-669) is a person's question whatever else the step says.
+    awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && (s.waitFor !== "event" || (!!s.budgetGate && !s.budgetGate.answeredAt))),
     steps: run.steps.map((s) => {
       // A failed step's last error — and, on a run that failed between
       // groups, the budget's error the runner wrote onto the step before
@@ -4886,6 +4935,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
         ...(s.item ? { item: s.item } : {}),
         ...(s.waitFor ? { waitFor: s.waitFor } : {}),
         ...(s.ask ? { ask: s.ask } : {}),
+        ...(s.budgetGate ? { budgetGate: s.budgetGate } : {}),
         ...(s.status === "awaiting-approval" ? { instruction: s.instruction, waitingSince: s.events.at(-1)?.t ?? run.startedAt } : {}),
         ...(s.startedAt ? { startedAt: s.startedAt } : {}),
         ...(s.finishedAt ? { finishedAt: s.finishedAt } : {}),
@@ -5233,6 +5283,13 @@ export function runDurationSecs(run: RunRecord): number | null {
  */
 export function runFailure(run: RunRecord): RunFailure | null {
   if (run.status !== "failed") return null;
+  // A stop at a budget gate (FOL-669) is why the run ended, whatever failed
+  // before it (an optional step's failure did not end it).
+  if (run.budgetStop) {
+    const holder = run.steps.find((s) => s.events.some((e) => e.type === "error" && /^over budget/.test(e.text)));
+    const text = holder?.events.filter((e) => e.type === "error" && /^over budget/.test(e.text)).at(-1)?.text ?? `over budget — $${run.budgetStop.spentUsd.toFixed(2)} spent of the run's $${run.budgetStop.ceilingUsd.toFixed(2)} budget; stopped at the budget gate ${run.budgetStop.by}`;
+    return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason: text, ...explainFailure(text, null) };
+  }
   const step = run.steps.find((s) => s.status === "failed");
   if (!step) {
     // A run can fail with no failed step: a budget hit or a stop between

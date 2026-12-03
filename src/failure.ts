@@ -320,6 +320,10 @@ export function explainFailure(reason: string, step?: FailedStepLike | null): Fa
   const direct = refusedHost(text);
   if (direct) return networkRefusal(direct, false);
 
+  // A stop at a run's budget gate (FOL-669): a person chose it, nothing to wait for.
+  if (/^over budget .*stopped at the budget gate/.test(text)) {
+    return { class: "policy_denied", kind: "budget", message: firstSentence(text), fix: "Run it again with a larger budget (the flow's budget:, or --budget / budget on the start), or continue with more at the gate next time." };
+  }
   if (/^over budget|is at its budget/.test(text)) {
     return { class: "policy_denied", kind: "budget", message: firstSentence(text), fix: "Raise the budget: it names, or wait for its period to reset." };
   }

@@ -419,6 +419,10 @@ export function priceTurn(u: Record<string, number | undefined>, price: TokenPri
  * Each step launched together gets an equal share of what is left of the
  * run's budget: the shares sum to the remainder, so a group cannot end
  * over the cap however many steps it fans out to. No budget, no ceiling.
+ *
+ * @deprecated FOL-669: the runner no longer gives a step a share of the
+ * run's budget (the even split starved the last steps, 21 Sep 2026); a
+ * run's budget is a gate between groups (run-budget.ts).
  */
 export function stepCeiling(budgetUsd: number | null | undefined, spentUsd: number, launching: number): number | null {
   if (!budgetUsd || budgetUsd <= 0) return null;

@@ -31,6 +31,7 @@
 // that works is the quiet kind of good news, and a channel that pings on
 // every success gets muted, which un-pings the failures too.
 
+import { formatMoney, usdToCredits } from "./credits.ts";
 import { standardHeaders } from "./standard-webhooks.ts";
 import { WEBHOOK_EVENT_NAMES } from "./webhook-events.ts";
 import { opsLog, opsError } from "./ops-log.ts";
@@ -499,6 +500,9 @@ export function approvalLinks(
   const links: StepLinks[] = [];
   run.steps.forEach((s, i) => {
     if (s.status !== "awaiting-approval" || s.waitFor === "event") return;
+    // A budget gate (FOL-669) is answered on the run page, the API or the
+    // CLI by naming it; a link decides a step, and gets none.
+    if (s.budgetGate && !s.budgetGate.answeredAt) return;
     const approveUrl = `${base}${approveLinkPath(tenant, workspace, run.id, { step: i, expiresAt, approver })}`;
     links.push({ step: i, agent: s.agent, approveUrl, rejectUrl: `${approveUrl}&decision=reject` });
   });
@@ -728,14 +732,19 @@ export async function sendRunNotification(
   // A park on `wait: event` is not a question for the reader: the message
   // says what the run is waiting for, so nobody hunts for a button that
   // the outside world is meant to press.
-  const onEvent = waitingSteps.length > 0 && waitingSteps.every((s) => s.waitFor === "event");
+  // FOL-669: a budget gate holds the run — a person's question, whatever
+  // the steps it holds also say (`wait: event`).
+  const budgetGate = waitingSteps.find((s) => s.budgetGate && !s.budgetGate.answeredAt)?.budgetGate ?? null;
+  const onEvent = !budgetGate && waitingSteps.length > 0 && waitingSteps.every((s) => s.waitFor === "event");
   const headline = blocked
     ? `⛔ ${run.flow} blocked`
     : run.status === "completed"
       ? `✓ ${run.flow} completed`
       : run.status === "failed"
         ? `✗ ${run.flow} failed${failed.length ? ` at ${failed.join(", ")}` : ""}`
-        : onEvent
+        : budgetGate
+          ? `⏸ ${run.flow} has spent ${formatMoney(budgetGate.spentUsd, budgetGate.creditsPerUsd)} of its ${formatMoney(budgetGate.ceilingUsd, budgetGate.creditsPerUsd)} budget — continue or stop?`
+          : onEvent
           ? `⏳ ${run.flow} is waiting for an external event${waiting.length ? ` (${waiting.join(", ")})` : ""}`
           : `⏸ ${run.flow} is waiting for your approval${waiting.length ? ` (${waiting.join(", ")})` : ""}`;
 
@@ -771,6 +780,9 @@ export async function sendRunNotification(
     costUsd: runCost(run),
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
+    // FOL-669: why it waits, and the figures — answered with POST
+    // …/runs/<id>/approve {gate, raise?} or `foldrun approve <id> --raise`.
+    ...(budgetGate ? { reason: "budget", budget: { gate: budgetGate.id, spentUsd: budgetGate.spentUsd, ceilingUsd: budgetGate.ceilingUsd, steps: budgetGate.steps, ...(budgetGate.creditsPerUsd ? { creditsPerUsd: budgetGate.creditsPerUsd, spentCredits: usdToCredits(budgetGate.spentUsd, budgetGate.creditsPerUsd), budgetCredits: usdToCredits(budgetGate.ceilingUsd, budgetGate.creditsPerUsd) } : {}) } } : {}),
   };
 
   // The account's subscriptions (FOL-683) get the body without approve and
@@ -823,6 +835,7 @@ export async function sendRunNotification(
             `${headline}\n` +
             (summary ? `\n${summary}\n` : soFar ? `\n${soFar}\n` : "") +
             (asks.length ? `\n${asks.map((a) => `Question: ${a}`).join("\n")}\n` : "") +
+            (budgetGate ? `\nThe run asks before it starts its next ${budgetGate.steps === 1 ? "step" : `${budgetGate.steps} steps`}. Continue (once, or with more) or stop on the run's page, or: foldrun approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · foldrun approve ${run.id} (once) · foldrun reject ${run.id}\n` : "") +
             `\nworkspace: ${workspace}\nrun: ${run.id}\nflow: ${run.flow}\n` +
             `cost: $${runCost(run).toFixed(4)}\nstarted: ${run.startedAt}\nfinished: ${run.finishedAt ?? "-"}\n` +
             (links

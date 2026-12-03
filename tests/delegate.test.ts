@@ -437,7 +437,7 @@ test("the run's summary is the flow's last step, never an appended job's reply",
   });
 });
 
-test("a flow budget: a job gets only what the running steps do not hold", async () => {
+test("a flow budget gives a job no share: it is a checkpoint between groups (FOL-669)", async () => {
   let serve: Serve | null = null;
   let got: DelegationResult | null = null;
   const fake: Fake = async (args) => {
@@ -450,10 +450,9 @@ test("a flow budget: a job gets only what the running steps do not hold", async 
     run.budgetUsd = 1;
     writeRun("acme", "desk", run);
     await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
-    // The one step of the group holds the whole remaining flow budget, so
-    // there is nothing left for its job: refused, not a second allowance.
-    assert.equal(got!.status, "failed");
-    assert.match(got!.result, /over budget/);
+    // The run's budget is asked about before a group, never split into a
+    // step's or a job's ceiling: the job runs (it was refused before).
+    assert.equal(got!.status, "completed");
   });
 });
 
