@@ -110,23 +110,31 @@ test("a broken archive is refused, not half-read: not gzip, a bad checksum, not 
 });
 
 test("unpacking grows linearly with the file count (the clash check is not quadratic)", () => {
-  // Measured against itself, not a clock: a busy machine (five suites at once) slows both sizes alike, and a
-  // fixed 1.5 s limit failed there while the code was fine. 10x the files is ~10-25x the time when linear (fixed costs weigh more at 2,000) and
-  // ~100x when quadratic; the best of three of each takes out a pause.
+  // Measured against itself, not a clock: a busy machine slows both sizes alike, and a fixed 1.5 s limit failed
+  // there while the code was fine. 10x the files measured 27-42x the time on a laptop short of memory (garbage
+  // collection grows with it) and would be ~100x if the clash check were quadratic, so 60x is the line.
+  // Both archives are built and unpacked once before any timing, and the sizes are timed in alternating pairs:
+  // a burst of load lands on one pair, and the median of the pairs' ratios leaves it out (Codex).
   const archiveOf = (n: number) => packSnapshot(Array.from({ length: n }, (_, i) => ({ path: `d${i % 50}/f${i}.txt`, mode: 0o644, content: Buffer.from("x") }))).archive;
-  const best = (archive: Buffer, n: number) => {
-    let low = Infinity;
-    for (let r = 0; r < 3; r++) {
-      const t0 = performance.now();
-      const out = unpackSnapshot(archive);
-      low = Math.min(low, performance.now() - t0);
-      assert.equal(out.entries.length, n);
-    }
-    return low;
+  const sizes = [2_000, 20_000] as const;
+  const archives = sizes.map(archiveOf);
+  const time = (k: 0 | 1) => {
+    const t0 = performance.now();
+    const out = unpackSnapshot(archives[k]!);
+    const ms = performance.now() - t0;
+    assert.equal(out.entries.length, sizes[k]);
+    return ms;
   };
-  const small = best(archiveOf(2_000), 2_000);
-  const large = best(archiveOf(20_000), 20_000);
-  assert.ok(large < Math.max(small, 1) * 50, `2,000 files ${small.toFixed(1)} ms, 20,000 files ${large.toFixed(1)} ms`);
+  time(0);
+  time(1);
+  const ratios: number[] = [];
+  for (let r = 0; r < 5; r++) {
+    const [small, large] = r % 2 ? [time(0), time(1)] : ((l) => [time(0), l])(time(1));
+    ratios.push(large / Math.max(small, 0.5));
+  }
+  ratios.sort((a, b) => a - b);
+  const median = ratios[2]!;
+  assert.ok(median < 60, `20,000 files took ${median.toFixed(1)}x 2,000 files (pairs: ${ratios.map((x) => x.toFixed(1)).join(", ")})`);
 });
 
 test("clashes are found whatever the case, and the writer refuses what the reader would (Codex)", () => {
