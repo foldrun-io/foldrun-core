@@ -2553,6 +2553,8 @@ export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) 
  *  retries (a busy provider, a dropped connection, a rotated credential)
  *  start no further sandbox once a sibling's funding was refused. */
 const refusedRuns = new Set<string>();
+/** Marks a go's args as the second supply's (its row's supply). */
+const ON_FALLBACK = Symbol("foldrun.onFallback");
 /** A billed run's funding of a further go inside a step on another supply
  *  or model (a fallback), by run id: the driver's admission (FOL-713 B3b). */
 const fundGoes = new Map<string, (step: StepRecord, model: { resolved: string; wire: string; supply: StepSupply }) => Promise<string | null>>();
@@ -3350,7 +3352,8 @@ async function runStepBody(
     const reattaching = Boolean(step.sandbox);
     // Its supply likewise: a live go re-attached to (a fallback's on the
     // account's own key, say) is still on the supply it started on.
-    if (!reattaching || !step.supply) step.supply = onSupply ? "foldrun" : primaryOnPlatform ? "operator" : "own";
+    const primarySupply: StepSupply = onSupply ? "foldrun" : primaryOnPlatform ? "operator" : "own";
+    if (!reattaching || !step.supply) step.supply = primarySupply;
     if (!reattaching) delete step.meteredAtDoor;
     if (onSupply) step.supplyProvider = supply.provider;
     else delete step.supplyProvider;
@@ -4947,6 +4950,9 @@ async function runStepBody(
           return stand;
         }
         firstGo = false;
+        // A fresh go is on the supply its args carry (a retry after a
+        // re-attached fallback is back on the primary); a re-attach keeps it.
+        if (!a.resume) step.supply = (a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK] ? fallbackSupply : primarySupply;
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
         if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
@@ -5148,7 +5154,6 @@ async function runStepBody(
           `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this step on the fallback provider`,
         );
         const supplyBefore = step.supply;
-        step.supply = fallbackSupply;
         const first = outcome.timing;
         const firstSide = outcome.sideCostUsd;
         const fallbackName = `${MODEL_KEY_NAME}_FALLBACK`;
@@ -5166,6 +5171,7 @@ async function runStepBody(
         }
         if (reusePin) step.reuseSpoiled = "the fallback provider answered";
         const fallbackArgs = {
+          [ON_FALLBACK]: true,
           ...retryArgs,
           input: {
             ...retryArgs.input,
@@ -5563,6 +5569,7 @@ async function runStepBody(
             push("info", "not run again — the run's funding was refused");
             return lastLocal;
           }
+          step.supply = modelEnv === secondSupply ? fallbackSupply : primarySupply;
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
           nextAttemptId();
@@ -5639,7 +5646,6 @@ async function runStepBody(
         );
         supplyState = "exhausted";
         const supplyBefore = step.supply;
-        step.supply = fallbackSupply;
         const before = lastLocal;
         outcome = await attemptThrough(secondSupply, fallbackEnv && secondSupply === fallbackEnv ? fallbackTranslator : null);
         if (outcome === before) step.supply = supplyBefore;
