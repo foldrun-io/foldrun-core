@@ -3838,9 +3838,31 @@ async function runStepBody(
       const wire = (tier && secondSupply[`ANTHROPIC_DEFAULT_${tier}_MODEL`]) || model;
       const no = await fund(step, { resolved: model, wire, supply: secondSupply === fallbackEnv ? "own" : "operator" });
       if (no) push("info", `not retried on the fallback provider — ${no}`);
+      // Funded: the go below runs on it, and is not asked again.
+      else if (!step.subagentOf && step.executionModel) step.executionModel = `${model}|${wire}`;
       return !no;
     };
     const fallbackSupply: StepSupply = secondSupply === fallbackEnv ? "own" : "operator";
+    // Every fresh go sends a model: the one its env maps this tier to. When
+    // that is not the one the execution was funded for (a worker whose map
+    // differs from the admitting one's, a fallback's own map), it is a model
+    // change, asked before the go starts (FOL-713 B3b). Null: may start.
+    const goRefused = async (env: Record<string, string | undefined>, supplyOfGo: StepSupply): Promise<string | null> => {
+      const fund = runId ? fundGoes.get(runId) : undefined;
+      if (!fund || !step.executionModel) return null;
+      const tier = ({ haiku: "HAIKU", sonnet: "SONNET", opus: "OPUS" } as Record<string, string>)[model];
+      const wire = (tier && env[`ANTHROPIC_DEFAULT_${tier}_MODEL`]) || model;
+      const key = `${model}|${wire}`;
+      if (key === step.executionModel) return null;
+      const no = await fund(step, { resolved: model, wire, supply: supplyOfGo });
+      if (no) {
+        push("info", `not run on ${wire} — ${no}`);
+        return no;
+      }
+      // A delegated job's model is its own; the step's funded model moves only for the step itself.
+      if (!step.subagentOf) step.executionModel = key;
+      return null;
+    };
     // Where this step stands on a second supply, for the refusal sentence.
     // It starts as the truth before anything has run and becomes
     // "exhausted" the moment the fallback has had its turn — the owner is
@@ -4952,7 +4974,19 @@ async function runStepBody(
         firstGo = false;
         // A fresh go is on the supply its args carry (a retry after a
         // re-attached fallback is back on the primary); a re-attach keeps it.
-        if (!a.resume) step.supply = (a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK] ? fallbackSupply : primarySupply;
+        if (!a.resume) {
+          const goSupply: StepSupply = (a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK] ? fallbackSupply : primarySupply;
+          // A further go on a model nobody funded does not start (the first
+          // go was admitted by the driver; a re-attach runs what it began).
+          if (lastOut && (await goRefused(a.env as Record<string, string | undefined>, goSupply))) {
+            if (lastDoor) step.meteredAtDoor = true;
+            else delete step.meteredAtDoor;
+            const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
+            goesNotStarted.add(stand);
+            return stand;
+          }
+          step.supply = goSupply;
+        }
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
         if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
@@ -5569,7 +5603,9 @@ async function runStepBody(
             push("info", "not run again — the run's funding was refused");
             return lastLocal;
           }
-          step.supply = modelEnv === secondSupply ? fallbackSupply : primarySupply;
+          const goSupply: StepSupply = modelEnv === secondSupply ? fallbackSupply : primarySupply;
+          if (lastLocal && (await goRefused(modelEnv, goSupply))) return lastLocal;
+          step.supply = goSupply;
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
           nextAttemptId();

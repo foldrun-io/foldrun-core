@@ -600,3 +600,34 @@ test("a fallback on another supply is funded like a model change; refused, it ne
     }
   }
 });
+
+// Codex round 11 on B3b-1: fails on a75e4be.
+test("a fresh go whose worker maps the tier to another model is asked for first; refused, it never starts", async () => {
+  const prev = process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+  process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "covered-model";
+  const sent: string[] = [];
+  const fake: Fake = async (a) => {
+    sent.push(a.env.ANTHROPIC_DEFAULT_SONNET_MODEL ?? "?");
+    // The worker's map changes under the step (a replacement worker's config).
+    process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "bought-only-model";
+    a.emit("error", "API Error: 529 Overloaded");
+    return bad();
+  };
+  try {
+    await withHooks(fake, () => null, async () => {
+      const before = platform.stepAdmit;
+      registerPlatform({ stepAdmit: async (a) => (a.wireModel === "bought-only-model" ? "no bought credit" : null) });
+      try {
+        const run = startFlowRun("acme", "desk", [step()], "f");
+        const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+        assert.ok(!sent.includes("bought-only-model"), `never sent unfunded (sent: ${sent.join(", ")})`);
+        assert.match(done!.billingRefused ?? "", /no bought credit/);
+      } finally {
+        registerPlatform({ stepAdmit: before });
+      }
+    });
+  } finally {
+    if (prev === undefined) delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+    else process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = prev;
+  }
+});
