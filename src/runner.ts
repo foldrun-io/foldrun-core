@@ -4898,6 +4898,7 @@ async function runStepBody(
       // The last go that ran: what a go not started stands on (FOL-713 B3b).
       let lastOut: Awaited<ReturnType<typeof runIsolated>> | undefined;
       const goesNotStarted = new WeakSet<object>();
+      let lastDoor = false;
       const runTracked = async (a: typeof firstArgs) => {
         // The work starting over in a fresh sandbox (another model supply,
         // a lost browser pod, a size up) is another attempt to whatever
@@ -4907,12 +4908,21 @@ async function runStepBody(
         // is never handed a reference an earlier go's checkpoint left, which
         // would be the sandbox that just ended.
         if (!firstGo && a.resume) a = { ...a, resume: null };
+        // A test run's earlier diverted writes, brought back if this worker
+        // does not have them (another worker, a restart: FOL-126).
+        // Not caught: a step must not run without what earlier steps wrote, nor
+        // save an index short of it (Codex review). Before the gate below: its
+        // wait is the last before the sandbox starts.
+        const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         // One gate for every further go, whichever retry asked, after all its
         // waits: a sibling's refused funding starts no further sandbox. The
         // go that ran stands, its timing and side cost given back to the
-        // caller's withEarlierTiming as it would merge them.
+        // caller's withEarlierTiming as it would merge them, and the record
+        // as that go left it (a fallback's args reset the door flag).
         if (!firstGo && lastOut && runRefused(runId)) {
           push("info", "not run again — the run's funding was refused");
+          if (lastDoor) step.meteredAtDoor = true;
+          else delete step.meteredAtDoor;
           const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
           goesNotStarted.add(stand);
           return stand;
@@ -4940,11 +4950,6 @@ async function runStepBody(
           save();
         }
         let out: Awaited<ReturnType<typeof runIsolated>> | undefined;
-        // A test run's earlier diverted writes, brought back if this worker
-        // does not have them (another worker, a restart: FOL-126).
-        // Not caught: a step must not run without what earlier steps wrote, nor
-        // save an index short of it (Codex review).
-        const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         try {
           attemptRan.add(step); // reached the executor (FOL-661)
           out = await runIsolated(a);
@@ -4965,6 +4970,7 @@ async function runStepBody(
           // release).
           await readProxyTraffic();
           lastOut = out;
+          lastDoor = !!step.meteredAtDoor;
           return out;
         } finally {
           // Saved now: the clean-up after an attempt (the log drain, the
@@ -5212,6 +5218,7 @@ async function runStepBody(
           if (goesNotStarted.has(outcome)) {
             // Refused before the full go: the slim go is the attempt, as it was.
             delete step.podLostTry;
+            step.browserPod = first.browserPod ? { ...first.browserPod } : null;
             step.image = first.image ?? { variant: "slim", why: "not run again — the run's funding was refused" };
             outcome = first;
           }
@@ -5521,10 +5528,6 @@ async function runStepBody(
       // The last go that ran, and the one gate every further go passes (FOL-713 B3b, as runTracked).
       let lastLocal: Awaited<ReturnType<typeof attemptInProcess>> | undefined;
       const attemptThrough = async (modelEnv: Record<string, string | undefined>, spec: TranslatorSpec | null): Promise<Awaited<ReturnType<typeof attemptInProcess>>> => {
-        if (lastLocal && runRefused(runId)) {
-          push("info", "not run again — the run's funding was refused");
-          return lastLocal;
-        }
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         const before = testRun ? snapshotDivertedDirs(workspaceRoot) : null;
         // What earlier steps of this test run wrote, laid over the real files
@@ -5533,6 +5536,11 @@ async function runStepBody(
           before && runId && overlayTestWrites(workspaceRoot, divertFor(runId).to).length ? snapshotDivertedDirs(workspaceRoot) : before;
         const t = spec ? await startTranslator(spec) : null;
         try {
+          // The gate, after every wait (the translator's start included).
+          if (lastLocal && runRefused(runId)) {
+            push("info", "not run again — the run's funding was refused");
+            return lastLocal;
+          }
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
           nextAttemptId();
@@ -7239,7 +7247,11 @@ function driveRunInner(
           return run.billingRefused;
         }
         if (!resume && !ownExecution(step)) {
+          // Every execution this run made of the step (a loop's cycles of a
+          // carried step included): its meter counts their rows.
+          step.executionsHere = step.executionRun === run.id ? [...(step.executionsHere ?? [])] : [];
           step.executionId = `x-${crypto.randomBytes(8).toString("hex")}`;
+          step.executionsHere.push(step.executionId);
           step.executionRun = run.id;
           delete step.executionClosed;
           delete step.executionEnded;
@@ -7352,7 +7364,7 @@ function driveRunInner(
       }
       // An attempt that ended (its step terminal on the record) with its try
       // row never written: written now, before anything is admitted or closed.
-      for (const s of run.steps) {
+      for (const s of billingHooks() ? run.steps : []) {
         if (s.attemptPending === undefined || inFlight(s)) continue;
         // A kept answer stood in: nothing ran, no row (as live).
         if (s.reusedFrom) {
@@ -7960,19 +7972,26 @@ function driveRunInner(
             child.executionId = parent.executionId;
             // A re-attached job started on funding already given: driven on.
             if (platform.stepAdmit && !child.sandbox) {
+              // Read once: what is asked for is what the job runs (pinned below).
+              const asked = modelFor(child);
               let no: string | null;
               try {
-                no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(parent), executionId: parent.executionId!, agent: child.agent, model: modelFor(child)?.resolved, wireModel: modelFor(child)?.wire, resume: true, modelChange: true });
+                no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(parent), executionId: parent.executionId!, agent: child.agent, model: asked?.resolved, wireModel: asked?.wire, resume: true, modelChange: true });
               } catch (err) {
                 no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
               }
-              // A sibling refused while this top-up was out: not started either.
-              if (!no && run.billingRefused && !child.sandbox) no = run.billingRefused;
-              if (no) {
-                // Refused like a start: the run starts nothing new, and the
-                // step that asked ends with it.
-                refuseRun(no, parent);
-                parent.billingRefusedHere = true;
+              // Its own refusal ends the run; one decided meanwhile (a
+              // sibling's refusal, a stop, a check that ended the run) only
+              // keeps this job from starting.
+              const meanwhile = no ? null : run.billingRefused ?? (run.stopRequested ? `run stopped by ${stoppedByText(run)}` : runEndedByCheck(run.steps));
+              if (no || meanwhile) {
+                if (no) {
+                  // Refused like a start: the run starts nothing new, and the
+                  // step that asked ends with it.
+                  refuseRun(no, parent);
+                  parent.billingRefusedHere = true;
+                }
+                no ??= meanwhile!;
                 clearInterval(watch);
                 reserved.delete(child);
                 child.status = "failed";
@@ -7982,6 +8001,10 @@ function driveRunInner(
                 save();
                 return { status: "failed", result: `${child.agent} was not started: ${no}`, wrote: [] };
               }
+              // The model it was funded for is the one it runs.
+              child.executionRun = run.id;
+              if (asked?.own) child.executionAgentModel = asked.own;
+              else delete child.executionAgentModel;
             }
           }
           const childReattach = !!child.sandbox && !!child.tryStartedAt;

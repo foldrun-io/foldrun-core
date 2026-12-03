@@ -3880,6 +3880,8 @@ export interface StepRecord {
   attemptPendingSolo?: boolean;
   /** The agent-file model this execution was funded for: runStep runs it. */
   executionAgentModel?: string;
+  /** The executions this run made of the step (executionRun's run). */
+  executionsHere?: string[];
   /** The pending attempt that wrote usage of its own (crash recovery). */
   attemptUsageOf?: number;
   /** The step's traffic when the pending attempt began: its row's bytes are
@@ -5626,7 +5628,7 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
     // ran again here (a rewind) has its new rows under this run's ids.
     if ((s.carriedFrom || s.reusedFrom) && execution === undefined) continue;
     // A carried step's source rows name its source run's executions.
-    const mine = (t: { execution?: string }) => !s.carriedFrom || (t.execution === s.executionId && s.executionRun === run.id);
+    const mine = (t: { execution?: string }) => !s.carriedFrom || (s.executionRun === run.id && !!t.execution && (s.executionsHere ?? [s.executionId]).includes(t.execution));
     const tries = (s.tries ?? []).filter((t) => t.execution === execution && mine(t));
     if (execution === undefined && !s.tries?.some((t) => t.execution !== undefined)) {
       // A step none of whose rows is tagged (from before the field): its
@@ -5692,7 +5694,7 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
 export function runExecutions(run: RunRecord): string[] {
   const seen: string[] = [];
   for (const s of run.steps)
-    for (const t of s.tries ?? []) if (t.execution && !seen.includes(t.execution) && (!s.carriedFrom || (t.execution === s.executionId && s.executionRun === run.id))) seen.push(t.execution);
+    for (const t of s.tries ?? []) if (t.execution && !seen.includes(t.execution) && (!s.carriedFrom || (s.executionRun === run.id && (s.executionsHere ?? [s.executionId]).includes(t.execution)))) seen.push(t.execution);
   return seen;
 }
 

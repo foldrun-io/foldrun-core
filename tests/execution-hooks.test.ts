@@ -547,3 +547,17 @@ test("a model-change admission records and runs the model it asked for, not one 
     }
   });
 });
+
+// Codex round 7 on B3b-1: fails on 8e890ab.
+test("a carried step that ran twice in this run keeps both executions' rows, never its source's", () => {
+  const row = (execution: string, cost: number) => ({ n: 1, status: "completed", costUsd: cost, tokens: null, computeSecs: 1, startedAt: "", finishedAt: "", execution });
+  const run = {
+    id: "run-new",
+    steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.5, attempts: 1, carriedFrom: "run-old",
+      executionId: "x2", executionRun: "run-new", executionsHere: ["x1", "x2"],
+      tries: [row("x-old", 0.3), row("x1", 0.42), row("x2", 0.08)] }],
+  } as unknown as RunRecord;
+  assert.deepEqual(runExecutions(run), ["x1", "x2"]);
+  assert.equal(executionMeter(run, "x1").steps, 1);
+  assert.equal(executionMeter(run, "x-old").steps, 0);
+});
