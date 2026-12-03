@@ -100,14 +100,15 @@ export interface PlatformHooks {
   runSpend(run: RunRecord): number;
   /**
    * FOL-713 B3b: fund a step execution before it starts. Asked once per
-   * execution before its first attempt (`resume: false`), again when it is
-   * resumed by a later driver or a retry changes its model (`resume: true`,
-   * never refused for the resume alone). `executionId` is on the step's
+   * execution before its first attempt (`resume: false`), again when a
+   * later driver resumes it (`resume: true`: never refused for the resume)
+   * and before an attempt on another model (`modelChange: true`: a refusal
+   * ends it, as a start's does). `model` is the one it will run on. `executionId` is on the step's
    * record, saved, before this is asked. Null: go. A string: refused — the
    * step fails not started with it, and the run starts nothing new.
    * Optional: without it every execution goes.
    */
-  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; resume: boolean }): Promise<string | null>;
+  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; resume: boolean; modelChange?: boolean }): Promise<string | null>;
   /** FOL-713 B3b: an attempt of the execution ended and its try row is on
    *  the record (a retry may follow). Optional. */
   stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;

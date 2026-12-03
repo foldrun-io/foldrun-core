@@ -3863,6 +3863,20 @@ export interface StepRecord {
   executionId?: string;
   /** The execution the platform has closed (its close hook returned). */
   executionClosed?: string;
+  /** The execution the platform admitted (its admit hook said go): one
+   *  with an id but not this is admitted again, never assumed funded. */
+  executionAdmitted?: string;
+  /** The execution that ended while its close could not be made: never
+   *  resumed by a later launch, which closes it first. */
+  executionEnded?: string;
+  /** The model the execution was last admitted for (a retry on another
+   *  asks again). */
+  executionModel?: string;
+  /** The attempt running now whose row is not on the record yet: a driver
+   *  that dies after the step's figures were saved writes it on resume. */
+  attemptPending?: number;
+  /** This step's own admission was refused (FOL-713 B3b). */
+  billingRefusedHere?: boolean;
   agent: string;
   instruction: string;
   /** Questions the agent asked a person mid-step (tools: [ask]), newest
@@ -5596,6 +5610,22 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
   for (const s of run.steps) {
     if (s.carriedFrom || s.reusedFrom) continue;
     const tries = (s.tries ?? []).filter((t) => t.execution === execution);
+    if (execution === undefined && !s.tries?.length) {
+      // A step with no rows at all (before rows were kept): its own
+      // figures, exactly as runListMeter bills it (Codex on B3b-1).
+      const one = runListMeter({ ...run, steps: [s] });
+      steps += one.steps;
+      tokenCostUsd += one.tokenCostUsd;
+      computeSecs += one.computeSecs;
+      smallSecs += one.smallSecs;
+      netInBytes += one.netInBytes;
+      netOutBytes += one.netOutBytes;
+      coreSecs += one.compute.coreSecs;
+      gibSecs += one.compute.gibSecs;
+      diskGibSecs += one.compute.diskGibSecs;
+      flatSecs += one.compute.flatSecs;
+      continue;
+    }
     if (execution === undefined) {
       // Untagged: the step's bytes no tagged try accounts for (a row from
       // before the field kept its traffic on the step only).
@@ -5665,6 +5695,12 @@ export function runFailure(run: RunRecord): RunFailure | null {
     const holder = run.steps.find((s) => s.events.some((e) => e.type === "error" && /^over budget/.test(e.text)));
     const text = holder?.events.filter((e) => e.type === "error" && /^over budget/.test(e.text)).at(-1)?.text ?? `over budget — $${run.budgetStop.spentUsd.toFixed(2)} spent of the run's $${run.budgetStop.ceilingUsd.toFixed(2)} budget; stopped at the budget gate ${run.budgetStop.by}`;
     return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason: text, ...explainFailure(text, null) };
+  }
+  // Refused funding (FOL-713 B3b) is why it ended, whatever an earlier step did.
+  if (run.billingRefused) {
+    const holder = run.steps.find((s) => s.billingRefusedHere) ?? run.steps.find((s) => s.status === "failed");
+    const reason = `not started — ${run.billingRefused}`;
+    return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason, ...explainFailure(reason, null) };
   }
   const step = run.steps.find((s) => s.status === "failed");
   if (!step) {

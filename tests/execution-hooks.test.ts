@@ -11,14 +11,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
-import { executionMeter, runExecutions, runListMeter, type FlowStep, type RunRecord } from "../src/store.ts";
+import { executionMeter, runExecutions, runFailure, runListMeter, type FlowStep, type RunRecord } from "../src/store.ts";
+import { resolveModel } from "../src/model-names.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
-type Calls = { admit: { step: number; id: string; resume: boolean; model?: string }[]; attempted: { step: number; id: string }[]; closed: { step: number; id: string; status: string }[] };
+type Calls = { admit: { step: number; id: string; resume: boolean; model?: string; modelChange?: boolean; agent: string }[]; attempted: { step: number; id: string }[]; closed: { step: number; id: string; status: string }[] };
 
-async function withHooks(fake: Fake, refuse: (step: number, admits: number) => string | null, body: (calls: Calls) => Promise<void>) {
+async function withHooks(fake: Fake, refuse: (step: number, admits: number, model?: string) => string | null, body: (calls: Calls) => Promise<void>, hooks = true) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-exec-"));
   const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION, base: process.env.FOLDRUN_RETRY_BASE_MS };
   process.env.FOLDRUN_DATA = root;
@@ -26,20 +27,24 @@ async function withHooks(fake: Fake, refuse: (step: number, admits: number) => s
   process.env.FOLDRUN_RETRY_BASE_MS = "20";
   const before = { isolation: platform.isolation, stepAdmit: platform.stepAdmit, stepAttempted: platform.stepAttempted, stepClosed: platform.stepClosed };
   const calls: Calls = { admit: [], attempted: [], closed: [] };
-  registerPlatform({
-    isolation: { fake },
-    stepAdmit: async (a) => {
-      calls.admit.push({ step: a.step, id: a.executionId, resume: a.resume, model: a.model });
-      return a.resume ? null : refuse(a.step, calls.admit.filter((c) => !c.resume).length);
-    },
-    stepAttempted: async (a) => void calls.attempted.push({ step: a.step, id: a.executionId }),
-    stepClosed: async (a) => void calls.closed.push({ step: a.step, id: a.executionId, status: a.run.steps[a.step].status }),
-  });
+  registerPlatform(
+    hooks
+      ? {
+          isolation: { fake },
+          stepAdmit: async (a) => {
+            calls.admit.push({ step: a.step, id: a.executionId, resume: a.resume, model: a.model, modelChange: a.modelChange, agent: a.agent });
+            return a.resume && !a.modelChange ? null : refuse(a.step, calls.admit.filter((c) => !c.resume || c.modelChange).length, a.model);
+          },
+          stepAttempted: async (a) => void calls.attempted.push({ step: a.step, id: a.executionId }),
+          stepClosed: async (a) => void calls.closed.push({ step: a.step, id: a.executionId, status: a.run.steps[a.step].status }),
+        }
+      : { isolation: { fake }, stepAdmit: undefined, stepAttempted: undefined, stepClosed: undefined },
+  );
   try {
     const ws = path.join(root, "acme/workspaces/desk");
-    for (const a of ["worker", "fixer"]) {
+    for (const a of ["worker", "fixer", "pricey"]) {
       fs.mkdirSync(path.join(ws, "agents", a), { recursive: true });
-      fs.writeFileSync(path.join(ws, "agents", a, "agent.md"), `---\nname: ${a}\ndescription: works\n---\n\nWork.\n`);
+      fs.writeFileSync(path.join(ws, "agents", a, "agent.md"), `---\nname: ${a}\ndescription: works\n${a === "pricey" ? "model: max\n" : ""}---\n\nWork.\n`);
     }
     fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
     fs.mkdirSync(path.join(ws, "flows"), { recursive: true });
@@ -147,4 +152,68 @@ test("an execution's meter bills each try at the size it ran at, and its own byt
   const untagged = executionMeter(run, undefined);
   assert.equal(untagged.netInBytes, 0, "no bytes left for untagged rows");
   assert.equal(untagged.steps, 0);
+});
+
+// Codex on B3b-1: each test below fails on 6eb52f7.
+
+test("without billing hooks a rescue's record is exactly as before: no try row of its own", async () => {
+  let n = 0;
+  await withHooks(async () => (++n === 1 ? bad() : ok(0.05)), () => null, async () => {
+    const run = startFlowRun("acme", "desk", [step({ onFail: "fixer" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    const rescue = done!.steps.find((s) => s.rescueOf === "worker")!;
+    assert.equal(rescue.tries?.length ?? 0, 0, "no row added when nothing bills by rows");
+  }, false);
+});
+
+test("admission is asked for the model the step will run on: the agent's own when the step names none", async () => {
+  await withHooks(async () => ok(), () => null, async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ agent: "pricey" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.equal(calls.admit[0].model, resolveModel("max"));
+  });
+});
+
+test("a retry on another model is admitted again; refused, the run ends refused, said as the reason", async () => {
+  await withHooks(async () => bad(), (_s, admits, model) => (admits === 2 && model === resolveModel("max") ? "Max models are paid from bought credit only" : null), async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] }), step({ group: 2 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    const change = calls.admit.find((c) => c.modelChange);
+    assert.ok(change, "re-admitted for the second model");
+    assert.equal(change!.model, resolveModel("max"));
+    assert.equal(done!.steps[0].tries?.length, 1, "the second attempt never ran");
+    assert.match(done!.billingRefused ?? "", /bought credit only/);
+    assert.equal(done!.steps[1].status === "completed", false);
+    assert.match(runFailure(done!)?.reason ?? "", /not started — Max models/);
+  });
+});
+
+test("a refused sibling in a parallel group ends the run; the other finishes and is closed", async () => {
+  await withHooks(async () => ok(), (stepIndex) => (stepIndex === 1 ? "no credit" : null), async (calls) => {
+    const run = startFlowRun("acme", "desk", [step(), step(), step({ group: 2 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.equal(done!.steps[0].status, "completed");
+    assert.equal(done!.steps[1].status, "failed");
+    assert.notEqual(done!.steps[2].status, "completed");
+    assert.deepEqual(calls.closed.map((c) => c.step), [0]);
+    assert.match(runFailure(done!)?.reason ?? "", /not started — no credit/);
+  });
+});
+
+test("the untagged meter bills a step with no rows at all from its own figures, as runListMeter does", () => {
+  const run = {
+    steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.4, computeSecs: 30, attempts: 1, traffic: { rxBytes: 50, txBytes: 5 } }],
+  } as unknown as RunRecord;
+  const whole = runListMeter(run);
+  const m = executionMeter(run, undefined);
+  assert.equal(m.tokenCostUsd, whole.tokenCostUsd);
+  assert.ok(m.tokenCostUsd > 0);
+  assert.equal(m.computeSecs, whole.computeSecs);
+  assert.equal(m.compute.flatSecs + m.compute.coreSecs, whole.compute.flatSecs + whole.compute.coreSecs);
+  assert.equal(m.netInBytes, 50);
+  assert.equal(m.steps, 1);
 });
