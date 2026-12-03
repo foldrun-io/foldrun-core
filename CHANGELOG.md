@@ -13,6 +13,27 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.4.0] — 2026-12-03
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `A2AEndpoint` from `@foldrun/core/a2a-client`
+
+### New in the public API
+
+- `A2AStreamEvent` from `@foldrun/core/a2a-client`
+- `MAX_STREAM_BYTES` from `@foldrun/core/a2a-client`
+- `STREAM_IDLE_MS` from `@foldrun/core/a2a-client`
+- `validateStreamEvent` from `@foldrun/core/a2a-client`
+- `applyStreamEvent` from `@foldrun/core/a2a-client`
+- `streamRpc` from `@foldrun/core/a2a-client`
+- `streamMessage` from `@foldrun/core/a2a-client`
+- `subscribeTask` from `@foldrun/core/a2a-client`
+
+- feat(a2a): streaming client and the doors conformance list (FOL-684, FOL-225) (#311) ([1746ea7](https://github.com/foldrun-io/foldrun-core/commit/1746ea7))
+
 ## [40.3.0] — 2026-12-03
 
 ### Widened in the public API
