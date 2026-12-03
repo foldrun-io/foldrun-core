@@ -105,6 +105,10 @@ export interface ScanOptions {
    *  one is config/own-model-key, an error, so the deploy is refused.
    *  Absent (the CLI offline, a laptop): yes. */
   ownModelKeys?: boolean;
+  /** Is a held connection (`trigger: websocket`, FOL-686) priced on this
+   *  platform? False: each such flow is config/socket-not-priced. Absent
+   *  (the CLI offline, a laptop, an install without billing): yes. */
+  socketTriggerPriced?: boolean;
 }
 
 export const OWASP_URL = "https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026";
@@ -407,6 +411,17 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "This platform's admin turned own model keys off (setting models.byok), so every model call goes through foldrun's models. " +
       "An agent's or a project's `provider:` block names an endpoint and key of its own, which would run unmetered. Remove the " +
       "block: the agent then runs on the account's choice in Settings → Models.",
+  },
+  {
+    id: "config/socket-not-priced",
+    category: "config",
+    level: "warn",
+    title: "A trigger: websocket flow on a platform that has not priced a held connection",
+    help:
+      "A `trigger: websocket` flow asks the platform to hold a connection open for it, all day: an always-on worker, priced per " +
+      "connection-hour in the platform's console. Until the operator sets that price the trigger is not for sale here: the flow " +
+      "deploys, but its connection is not opened and no message starts a run. The flow's page says so too. Run it by hand, on a " +
+      "schedule or from a webhook meanwhile.",
   },
   {
     id: "config/output-fitted",
@@ -1518,6 +1533,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       push("config/own-model-key", file, lineOf(content), `config/own-model-key ${file}`, "provider: names a model endpoint of its own, and this platform runs every model call on its own models (own keys are off) — remove it; the agent runs on the account's choice in Settings → Models.");
     for (const a of agents) if (a.data.provider) say(a.file, files.find((f) => f.path === a.file)?.content ?? "");
     if (workspaceMd && ownWorkspaceProvider) say(workspaceMd.path, workspaceMd.content);
+  }
+  if (options.socketTriggerPriced === false) {
+    for (const fl of flows) {
+      const data = frontOf(fl.content, fl.file);
+      if (data?.trigger !== "websocket") continue;
+      push("config/socket-not-priced", fl.file, keyLine(fl.lines, "trigger") ?? 1, `config/socket-not-priced ${fl.file}`,
+        "trigger: websocket — this platform has not priced a held connection yet, so it is not for sale here: the flow deploys, but its connection is not opened and no message starts a run.");
+    }
   }
   scanAskWaits(agents, flows, push);
   if (options.effortRunsAs && !ownWorkspaceProvider) scanEfforts(agents, flows, options.effortRunsAs, push);

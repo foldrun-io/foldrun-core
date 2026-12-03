@@ -56,6 +56,7 @@ import { ownToolNames, legacyUseNames, retiredToolNames } from "./tool-names.ts"
 import { refNames } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
+import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "./socket-trigger.ts";
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
 import { parseBudget, budgetProblem } from "./budget.ts";
@@ -1466,6 +1467,9 @@ export interface FlowInfo {
   /** `compute:` — what one run's steps may hold together at once (27 Oct
    *  2026); null is no cap of its own. Copied onto each run as it starts. */
   compute?: { vcpu?: number; memGiB?: number; diskGiB?: number } | null;
+  /** `trigger: websocket` (FOL-686): the connection the platform holds for
+   *  this flow — a WebSocket, or an event stream (`protocol: sse`). */
+  socket?: SocketTriggerSpec;
   /** `trigger: flow` — start when this other flow of the workspace finishes,
    *  with `on:` saying which endings count. The finished run's summary and
    *  result become this run's task. */
@@ -2259,6 +2263,10 @@ export function parseFlow(file: string, raw: string): FlowInfo {
   badEnum("on", data.on, ["completed", "failed", "blocked", "any"]);
   badEnum("signature", data.signature, ["github", "stripe", "slack", "hmac", "standard"]);
   for (const p of checkFilter(data.filter)) frontProblems.push(p);
+  // trigger: websocket (FOL-686): its address, headers, query and send:, as
+  // the platform will open them; a problem refuses the deploy.
+  for (const p of socketTriggerProblems(data)) frontProblems.push(p);
+  const socket = socketTriggerOf(data);
 
   steps.sort((a, b) => a.group - b.group);
   return {
@@ -2298,6 +2306,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     ...(refNames(data.hooks).length ? { hooks: refNames(data.hooks) } : {}),
     path: typeof data.path === "string" ? data.path.trim().replace(/^\/+/, "") : null,
     filter: data.filter === undefined || data.filter === null ? null : data.filter,
+    ...(socket ? { socket } : {}),
     // A header name is case-insensitive on the wire; a JSON field is not.
     // `body:eventId` lower-cased to `body:eventid` matched nothing, and a
     // dedupe that matches nothing admits everything.

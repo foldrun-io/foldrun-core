@@ -408,6 +408,18 @@ export function deployWarnings(files: DeployFile[]): DeployIssue[] {
   return [...structuralWarnings(files), ...scanned];
 }
 
+/** trigger: websocket flows on a platform that has not priced a held
+ *  connection (FOL-686): the deploy goes ahead and says plainly that their
+ *  connection will not be opened. Nothing where it is priced, or on an
+ *  install that charges nothing. */
+export function socketPriceWarnings(files: DeployFile[]): DeployIssue[] {
+  if (platform.socketTriggerPriced?.() ?? true) return [];
+  return scanFiles(files, { only: ["config/socket-not-priced"], socketTriggerPriced: false }).map((f) => ({
+    where: `${f.file}${f.line ? `:${f.line}` : ""}`,
+    message: `${f.message} [${f.rule}]`,
+  }));
+}
+
 /**
  * Everything the platform can say about a workspace's files, as findings
  * with rule ids: what a deploy refuses (errors), what it warns about, and the
@@ -803,7 +815,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
     // scanned with what the Checks page passes too: the account's network:
     // and the library's outward tools (Codex review).
     issues: [...deployIssues(files), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
-    warnings: deployWarnings(files),
+    warnings: [...deployWarnings(files), ...socketPriceWarnings(files)],
     blockedBy: runsInFlight(tenant, workspace),
   };
 }

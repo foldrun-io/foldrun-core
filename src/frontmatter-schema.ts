@@ -58,7 +58,9 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max`),
     max_output_tokens: maxOutputProblem,
     at: (v) => (parseInstant(v) ? null : `"${String(v)}" is not an ISO 8601 instant — a once flow with it never fires`),
-    url: (v) => (/^https?:\/\//i.test(String(v)) ? null : `"${String(v)}" is not an http(s) URL`),
+    // ws(s):// for trigger: websocket (FOL-686); which scheme fits which
+    // trigger is the trigger's own check (flow-lint, socketTriggerProblems).
+    url: (v) => (/^(https?|wss?):\/\//i.test(String(v)) ? null : `"${String(v)}" is not an http(s) or ws(s) URL`),
     every: DURATION(1, 30 * 86400, "1s to 30 days"),
     debounce: DURATION(1, 30 * 86400, "1s to 30 days"),
     throttle: DURATION(1, 30 * 86400, "1s to 30 days"),

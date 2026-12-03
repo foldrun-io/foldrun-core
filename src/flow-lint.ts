@@ -257,7 +257,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
     warnings.push({ step: null, message: `signature: ${flow.signature} needs \`signing_secret: \${NAME}\``, detail: "Every delivery will be refused until the secret is named and set in Settings → Secrets." });
   }
   if (flow.filter != null && !(FILTERABLE_TRIGGERS as readonly string[]).includes(flow.trigger)) {
-    warnings.push({ step: null, message: `filter: only applies to a webhook, email, flow or storage trigger`, detail: `trigger: ${flow.trigger} delivers no payload to match, so the filter does nothing here.` });
+    warnings.push({ step: null, message: `filter: only applies to a webhook, email, flow, storage or websocket trigger`, detail: `trigger: ${flow.trigger} delivers no payload to match, so the filter does nothing here.` });
   }
   if (flow.signature && flow.trigger !== "webhook") {
     warnings.push({ step: null, message: "signature: only applies to trigger: webhook", detail: "Inbox and other triggers do not carry a provider signature; the line does nothing here." });

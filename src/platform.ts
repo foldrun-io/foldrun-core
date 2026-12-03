@@ -212,6 +212,11 @@ export interface PlatformHooks {
    *  key is never used, and a step whose files name a provider: is refused
    *  before it starts. Absent: yes — a laptop runs on what it is given. */
   ownModelKeys?(tenant: string): boolean;
+  /** trigger: websocket (FOL-686): is a held connection for sale here? The
+   *  operator prices it per connection-hour in the console; unset, a deploy
+   *  is told (config/socket-not-priced) and the connection is not opened.
+   *  Absent: yes — a laptop or an install without billing charges nothing. */
+  socketTriggerPriced?(): boolean;
   /** foldrun's models (3 Nov 2026): whether this account chose to run on
    *  the platform's own key for a provider, and whether it can now. Asked
    *  only where no provider: block of the account's own says otherwise.
