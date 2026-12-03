@@ -13,6 +13,44 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [43.1.0] — 2026-12-03
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepAttempt` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `RunRecord` from `@foldrun/core`
+- `recordAttempt` from `@foldrun/core`
+- `PlatformHooks` from `@foldrun/core`
+
+### New in the public API
+
+- `executionMeter` from `@foldrun/core`
+- `runExecutions` from `@foldrun/core`
+- `startAttemptOf` from `@foldrun/core`
+
+- fix(runner): B3b-1 Codex round 18 — an approval that names no payer clears the recorded one; the next go confirms it (FOL-713) ([56b8385](https://github.com/foldrun-io/foldrun-core/commit/56b8385))
+- fix(runner): B3b-1 Codex round 17 — an execution's first go says whose key it rides (firstGo), refusable (FOL-713) ([54bdf24](https://github.com/foldrun-io/foldrun-core/commit/54bdf24))
+- fix(runner): B3b-1 Codex round 16 — who pays is part of a go's funding: every fresh go, an attempt's first included, is asked when its supply or model differs (FOL-713) ([3a28af2](https://github.com/foldrun-io/foldrun-core/commit/3a28af2))
+- fix(runner): B3b-1 Codex round 15 — an admission's intent saves the model it asks for; a replay on another model is a model change (FOL-713) ([a76b488](https://github.com/foldrun-io/foldrun-core/commit/a76b488))
+- fix(runner): B3b-1 Codex round 14 — admission's live sandbox is dispatch's: this worker's isolation kind, resumable (FOL-713) ([d78d949](https://github.com/foldrun-io/foldrun-core/commit/d78d949))
+- fix(runner): B3b-1 Codex round 13 — only a sandbox this worker can resume is live at admission (FOL-713) ([ff09e93](https://github.com/foldrun-io/foldrun-core/commit/ff09e93))
+- fix(runner): B3b-1 Codex round 12 — a delegated job records the model it was funded for, so its further goes are checked (FOL-713) ([02c1a3f](https://github.com/foldrun-io/foldrun-core/commit/02c1a3f))
+- fix(runner): B3b-1 Codex round 11 — a fresh go on a model its execution was not funded for is asked for first (FOL-713) ([1c5946d](https://github.com/foldrun-io/foldrun-core/commit/1c5946d))
+- fix(runner): B3b-1 Codex round 10 — every fresh go records the supply its args carry (FOL-713) ([c8659e9](https://github.com/foldrun-io/foldrun-core/commit/c8659e9))
+- fix(runner): B3b-1 Codex round 9 — a delegated job's fallback funded on its parent's execution, a re-attach keeps its supply, registrations cleared on every driver exit (FOL-713) ([aeafb1f](https://github.com/foldrun-io/foldrun-core/commit/aeafb1f))
+- fix(runner): B3b-1 Codex round 8 — a fallback funded like a model change, its row on its own supply, a lost go's bytes kept (FOL-713) ([58b89af](https://github.com/foldrun-io/foldrun-core/commit/58b89af))
+- fix(runner): B3b-1 Codex round 7 — gates after every wait, the record as the last go left it, delegated jobs pinned and stopped by an ended run, every execution of a carried step, no recovery without hooks (FOL-713) ([b70893f](https://github.com/foldrun-io/foldrun-core/commit/b70893f))
+- fix(runner): B3b-1 Codex round 6 — one gate for every further go, the funded model pinned for runStep, model-change admission read once and re-checked, rerun copies never closed, refusal reason paired, carried rows excluded (FOL-713) ([cc8656b](https://github.com/foldrun-io/foldrun-core/commit/cc8656b))
+- fix(runner): B3b-1 Codex round 5 — check-ended guard at admission, re-admit any changed model, live sandbox never a change, retries decided after their wait keep the go's usage, hook-free redrive unchanged (FOL-713) ([a0c7354](https://github.com/foldrun-io/foldrun-core/commit/a0c7354))
+- fix(runner): B3b-1 Codex round 4 — model pair for changes, fresh agent model, every in-step go stops on refusal, re-attached jobs driven on, closes awaited, no billing fields without an execution (FOL-713) ([fea4f70](https://github.com/foldrun-io/foldrun-core/commit/fea4f70))
+- fix(runner): B3b-1 Codex round 3 — no executions without hooks, resumed model change refusable, in-step retries stop on refusal, single close, upgrade-safe rows (FOL-713) ([c460187](https://github.com/foldrun-io/foldrun-core/commit/c460187))
+- fix(runner): B3b-1 Codex round 2 — live executions closed only by their launch, wire model at admission, refusal stops children and resumes, crash rows owed for rescues and jobs, traffic by mark, legacy and carried meters (FOL-713) ([1acb1de](https://github.com/foldrun-io/foldrun-core/commit/1acb1de))
+- fix(runner): B3b-1 Codex round 1 — resolved admission model, re-admit on model change, refusal ends the run, rows owed on resume, no rows without hooks (FOL-713) ([914a1c1](https://github.com/foldrun-io/foldrun-core/commit/914a1c1))
+- feat(runner): step executions — admit, attempted and closed hooks, tagged try rows, executionMeter (FOL-713 B3b-1) ([7430c62](https://github.com/foldrun-io/foldrun-core/commit/7430c62))
+
 ## [43.0.0] — 2026-12-03
 
 ### Breaking changes
