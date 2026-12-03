@@ -720,3 +720,33 @@ test("every attempt's first go is asked, even on the same model and key", async 
     }
   });
 });
+
+// FOL-713 B3b-2 (Codex r9): a retry inside one attempt (a busy provider) is a fresh go: asked too.
+test("a busy provider's retry inside one attempt is asked before it starts", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    if (++n === 1) {
+      a.emit("error", "API Error: 529 Overloaded");
+      return bad(0);
+    }
+    return ok();
+  };
+  await withHooks(fake, () => null, async () => {
+    const before = platform.stepAdmit;
+    let asked = 0;
+    registerPlatform({
+      stepAdmit: async (a) => {
+        if (a.firstGo || a.modelChange) asked += 1;
+        return null;
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      await waitForRun("acme", "desk", run.id, 30_000);
+      assert.equal(n, 2, "two goes in one attempt");
+      assert.equal(asked, 2, "each asked");
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
+});

@@ -3875,9 +3875,9 @@ async function runStepBody(
       // known, so an execution's first go always says which one it rides
       // (the platform confirms or tops up, amendment 19); a later go on
       // another (the account's own key gone from the file, say) is asked too.
-      // The first go of each attempt is always asked: what may pay it can
-      // have changed since the last (a plan changed during a backoff).
-      if (!attemptFirst && key === step.executionModel && supplyOfGo === step.executionSupply) return null;
+      // Every fresh go is asked: what may pay it can have changed since the
+      // last (a plan changed during a backoff, between attempts or inside one).
+      void attemptFirst;
       // The same model, its supply not yet said (or re-said): a confirmation, not a change.
       const firstGo = key === step.executionModel && (step.executionSupply === undefined || supplyOfGo === step.executionSupply);
       const no = await fund(step, { resolved: model, wire, supply: supplyOfGo, firstGo });
