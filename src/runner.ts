@@ -5297,7 +5297,9 @@ async function runStepBody(
           // full re-run.
           step.podLostTry = {
             status: "lost",
-            costUsd: repriced(catalog, wireModel, first.usage ?? null, first.costUsd, push, first.turnsCostUsd),
+            // Priced at the model it sent (a re-attached sandbox's, which
+            // the worker's own map may not name now: Codex on B3b-2 r16).
+            costUsd: repriced(catalog, step.executionModel?.split("|")[1] || wireModel, first.usage ?? null, first.costUsd, push, first.turnsCostUsd),
             tokens: tokensOf(first.usage),
             ...(typeof first.turns === "number" ? { turns: first.turns } : {}),
             computeSecs: first.timing ? Math.round(first.timing.totalMs) / 1000 : null,
@@ -5312,7 +5314,9 @@ async function runStepBody(
             // full while the full go is asked (round 15).
             ...(step.supply ? { supply: step.supply } : {}),
             ...(step.executionModel?.split("|")[1] ? { wire: step.executionModel.split("|")[1] } : {}),
-            ...(step.executionId && step.reserved ? { reserved: { ...step.reserved } } : {}),
+            // The size this go held: this attempt's (the record's says the
+            // last attempt's until the full go returns; Codex on B3b-2 r16).
+            ...(step.executionId && held ? { reserved: { ...held } } : {}),
             ...(step.executionId && step.trafficMark
               ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
               : {}),
