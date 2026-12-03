@@ -2557,7 +2557,7 @@ const refusedRuns = new Set<string>();
 const ON_FALLBACK = Symbol("foldrun.onFallback");
 /** A billed run's funding of a further go inside a step on another supply
  *  or model (a fallback), by run id: the driver's admission (FOL-713 B3b). */
-const fundGoes = new Map<string, (step: StepRecord, model: { resolved: string; wire: string; supply: StepSupply }) => Promise<string | null>>();
+const fundGoes = new Map<string, (step: StepRecord, model: { resolved: string; wire: string; supply: StepSupply; firstGo?: boolean }) => Promise<string | null>>();
 /** The step's bytes so far, as addStepTraffic counts them (an older record
  *  kept them on `actual` only). */
 const trafficNow = (s: StepRecord) =>
@@ -3856,11 +3856,14 @@ async function runStepBody(
       const tier = ({ haiku: "HAIKU", sonnet: "SONNET", opus: "OPUS" } as Record<string, string>)[model];
       const wire = (tier && env[`ANTHROPIC_DEFAULT_${tier}_MODEL`]) || model;
       const key = `${model}|${wire}`;
-      // Who pays is part of it: the first go records its supply; a later go
-      // on another (the account's own key gone from the file, say) is asked.
-      step.executionSupply ??= supplyOfGo;
+      // Who pays is part of it. Admission is asked before the supply is
+      // known, so an execution's first go always says which one it rides
+      // (the platform confirms or tops up, amendment 19); a later go on
+      // another (the account's own key gone from the file, say) is asked too.
       if (key === step.executionModel && supplyOfGo === step.executionSupply) return null;
-      const no = await fund(step, { resolved: model, wire, supply: supplyOfGo });
+      // The same model, its supply not yet said: a confirmation, not a change.
+      const firstGo = key === step.executionModel && step.executionSupply === undefined;
+      const no = await fund(step, { resolved: model, wire, supply: supplyOfGo, firstGo });
       if (no) {
         push("info", `not run on ${wire} — ${no}`);
         return no;
@@ -7326,7 +7329,7 @@ function driveRunInner(
           if (!owner || owner.executionRun !== run.id) return null;
           let no: string | null;
           try {
-            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, modelChange: true, supply: m.supply });
+            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, ...(m.firstGo ? { firstGo: true } : { modelChange: true }), supply: m.supply });
           } catch (err) {
             no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
           }

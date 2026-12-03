@@ -116,7 +116,8 @@ test("two steps are two executions; a refusal fails the step not started and the
     assert.equal(calls.admit.filter((c) => !c.resume).length, 2, "the third step was never admitted");
     assert.deepEqual(calls.closed.map((c) => c.step), [0], "a refused execution has nothing to close");
     assert.match(done!.billingRefused ?? "", /plan's credit/);
-    assert.notEqual(calls.admit[0].id, calls.admit[1].id);
+    const firsts = calls.admit.filter((c) => !c.resume);
+    assert.notEqual(firsts[0].id, firsts[1].id);
   });
 });
 
@@ -630,4 +631,31 @@ test("a fresh go whose worker maps the tier to another model is asked for first;
     if (prev === undefined) delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
     else process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = prev;
   }
+});
+
+// Codex round 17 on B3b-1: fails on 2c6821e.
+test("an execution's first go says whose key it rides; refused, the go never starts", async () => {
+  let ran = 0;
+  await withHooks(async () => {
+    ran += 1;
+    return ok();
+  }, () => null, async () => {
+    const before = platform.stepAdmit;
+    const asked: { firstGo?: boolean; supply?: string }[] = [];
+    registerPlatform({
+      stepAdmit: async (a) => {
+        asked.push({ firstGo: a.firstGo, supply: a.supply });
+        return a.firstGo && a.supply === "operator" ? "the operator's key is not funded for this account" : null;
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.ok(asked.some((x) => x.firstGo && x.supply === "operator"), "the first go said its supply");
+      assert.equal(ran, 0, "refused before it ran");
+      assert.match(done!.billingRefused ?? "", /not funded/);
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
 });
