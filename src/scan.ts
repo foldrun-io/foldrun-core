@@ -37,6 +37,7 @@ import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
+import { ASK_DEFAULT_SEC, askTimeoutSec } from "./ask-timeout.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 
@@ -371,6 +372,18 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "Each model takes its own effort levels: GPT-6 and Claude take all five, Gemini stops at high, Kimi has low, high and max. " +
       "The step still runs, at the nearest level the model has, and the step's log says so. Write the level it has, or choose " +
       "a provider whose model has the one you want (Settings → Models).",
+  },
+  {
+    // FOL-698 (owner, 3 Dec 2026: steer to the step's ask:, which parks for free).
+    id: "config/ask-paid-wait",
+    category: "config",
+    level: "warn",
+    title: "An agent that may wait long for a person in its sandbox, where a step ask: would wait for free",
+    help:
+      "While ask_person waits for an answer the step's sandbox stays up and is charged, for up to the step's `timeout:` (or 30 " +
+      "minutes) in all. A question you know before the work starts goes on the flow step instead, as `ask: <question>`: the run " +
+      "parks with no sandbox until it is answered, costs nothing while it waits, and the answer reaches the step's prompt. Keep " +
+      "`ask` in tools for the rare question that only comes up halfway through, with a short `ask: {timeout}`.",
   },
   {
     id: "config/own-model-key",
@@ -1174,6 +1187,35 @@ export const PER_FILE_RULE = 100;
  * PER_FILE_RULE times in one file.
  */
 /**
+ * config/ask-paid-wait (FOL-698): an agent granted `ask` whose `ask: {timeout}` is longer than the default 30 minutes,
+ * run by no flow step that asks before it (`ask:`). Every minute ask_person waits is paid sandbox time; a step's
+ * `ask:` parks the run for free. Said on the agent's `ask:` line (or its `tools:` line).
+ */
+function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): void {
+  const long = agents.filter((a) => refNames(a.data.tools).includes("ask") && askTimeoutSec(a.data) > ASK_DEFAULT_SEC);
+  if (!long.length) return;
+  const asksBefore = new Set<string>();
+  for (const fl of flows) {
+    try {
+      for (const st of parseFlow(fl.file, fl.content).steps ?? []) if (st.ask && st.agent) asksBefore.add(st.agent);
+    } catch {
+      continue;
+    }
+  }
+  for (const a of long) {
+    if (asksBefore.has(a.name)) continue;
+    const wait = Math.round(askTimeoutSec(a.data) / 60);
+    push(
+      "config/ask-paid-wait",
+      a.file,
+      keyLine(a.lines, "ask") ?? keyLine(a.lines, "tools"),
+      `config/ask-paid-wait ${a.file}`,
+      `ask_person may wait up to ${wait} min for an answer, and the sandbox is charged while it waits — put a question known before the work on the flow step as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-step.`,
+    );
+  }
+}
+
+/**
  * An `effort:` the model a step will run on does not have: warned, not
  * refused — the step runs at the nearest level, and a file stays valid when
  * the account changes provider. Agents' own effort, a flow's default and a
@@ -1433,6 +1475,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     for (const a of agents) if (a.data.provider) say(a.file, files.find((f) => f.path === a.file)?.content ?? "");
     if (workspaceMd && ownWorkspaceProvider) say(workspaceMd.path, workspaceMd.content);
   }
+  scanAskWaits(agents, flows, push);
   if (options.effortRunsAs && !ownWorkspaceProvider) scanEfforts(agents, flows, options.effortRunsAs, push);
   if (options.outputCeiling && !ownWorkspaceProvider) scanOutputs(agents, flows, options.outputCeiling, push);
   for (const m of more.values()) {

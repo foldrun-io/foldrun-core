@@ -441,3 +441,18 @@ test("config/own-model-key: where own keys are off, every provider: (an agent's,
   assert.equal(scanFiles(files, { ownModelKeys: true }).filter((f) => f.rule === "config/own-model-key").length, 0);
   assert.equal(scanFiles(files).filter((f) => f.rule === "config/own-model-key").length, 0, "offline: the CLI knows no platform's switch");
 });
+
+test("config/ask-paid-wait: a long ask_person wait with no step ask: is warned on the agent's ask: line (FOL-698)", () => {
+  const files = [
+    { path: "agents/long/agent.md", content: "---\nname: long\ntools: [read, ask]\nask:\n  timeout: 2h\n---\nAsk when stuck.\n" },
+    { path: "agents/short/agent.md", content: "---\nname: short\ntools: [read, ask]\nask: { timeout: 10m }\n---\nQuick.\n" },
+    { path: "agents/plain/agent.md", content: "---\nname: plain\ntools: [read, ask]\n---\nDefault 30 min.\n" },
+    { path: "agents/gated/agent.md", content: "---\nname: gated\ntools: [ask]\nask: { timeout: 4h }\n---\nAsked before.\n" },
+    { path: "agents/noask/agent.md", content: "---\nname: noask\ntools: [read]\nask: { timeout: 4h }\n---\nNo ask tool.\n" },
+    { path: "flows/f.md", content: "---\ntrigger: manual\n---\n1. [[gated]] — go\n   ask: which region?\n2. [[long]] — go on\n" },
+  ];
+  const found = scanFiles(files).filter((f) => f.rule === "config/ask-paid-wait");
+  assert.deepEqual(found.map((f) => `${f.file}:${f.line}`), ["agents/long/agent.md:4"]);
+  assert.equal(found[0]!.level, "warn");
+  assert.match(found[0]!.message, /up to 120 min .* `ask:`/);
+});

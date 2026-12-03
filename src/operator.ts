@@ -43,6 +43,8 @@ import { z } from "zod";
 import type { EventExtra } from "./step-exec.ts";
 import type { StepMessage, StepQuestion } from "./store.ts";
 import { setLongTimeout } from "./long-timeout.ts";
+// In a module of their own so `foldrun check`'s scanner reads an ask timeout without loading the Agent SDK (FOL-698).
+export { ASK_DEFAULT_SEC, ASK_MAX_SEC, askTimeoutSec, parseDuration } from "./ask-timeout.ts";
 
 /** What a trace event carries when a person was involved. */
 export type OperatorEvent =
@@ -138,7 +140,6 @@ export const ANSWER_MAX = 4_000;
 export const MESSAGE_MAX = 4_000;
 /** One long-poll round trip — under any proxy's idle cut-off. */
 export const POLL_MS = 25_000;
-export const ASK_DEFAULT_SEC = 30 * 60;
 
 /** How many questions one try of a step may put to a person (FOL-654). Per
  *  try, like `timeout:` and the outer deadlines it widens: each try is its
@@ -217,7 +218,6 @@ export class PersonWaits {
     return () => this.subs.delete(f);
   }
 }
-export const ASK_MAX_SEC = 24 * 60 * 60;
 
 /** `http://w:8090/e/<lease>` → the proxy's origin and the lease token. */
 export function operatorEndpoint(egress: string | undefined | null): { base: string; token: string } | null {
@@ -391,22 +391,6 @@ export function localPeerBus() {
   };
 }
 
-/** `ask: {timeout: 2h}` in an agent's frontmatter → seconds, clamped. */
-export function askTimeoutSec(front: Record<string, unknown>): number {
-  const raw = (front.ask as { timeout?: unknown } | undefined)?.timeout;
-  const sec = parseDuration(raw);
-  return sec === null ? ASK_DEFAULT_SEC : Math.min(Math.max(sec, 30), ASK_MAX_SEC);
-}
-
-/** "90s", "30m", "2h", "1d" or a number of seconds; null when unreadable. */
-export function parseDuration(raw: unknown): number | null {
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
-  if (typeof raw !== "string") return null;
-  const m = raw.trim().match(/^(\d+(?:\.\d+)?)\s*(s|m|h|d)?$/i);
-  if (!m) return null;
-  const mult = { s: 1, m: 60, h: 3600, d: 86400 }[(m[2] ?? "s").toLowerCase() as "s" | "m" | "h" | "d"];
-  return Math.round(Number(m[1]) * mult);
-}
 
 /** A terminal (or other local) answer, given up on after `timeoutSec`: the
  *  prompt is told to stop through its signal, and a prompt that ignores it
@@ -485,7 +469,7 @@ export function buildAskTool(opts: {
   const leftNow = () => leftMs - (pending > 0 ? now() - pendingSince : 0);
   const ask = tool(
     "ask_person",
-    "Ask the person running this desk a question and wait for their answer. Use it for a decision you cannot make safely yourself — not for information you can look up. Give a short list of options when the answer is one of a few choices. Returns the answer, or says nobody answered in time.",
+    "Ask the person running this desk a question and wait for their answer. Use it for a decision you cannot make safely yourself that came up during the work — not for information you can look up. The sandbox is charged while you wait, so ask once, with everything you need. Give a short list of options when the answer is one of a few choices. Returns the answer, or says nobody answered in time.",
     {
       question: z.string().describe("The complete, self-contained question — the person has not read your work"),
       options: z.array(z.string()).optional().describe("Up to 10 short choices, when the answer is one of them"),
@@ -715,7 +699,7 @@ export function peersPromptLine(siblings: PeerInfo[]): string {
 
 /** The line the system prompt gets for it. */
 export function askPromptLine(timeoutSec: number): string {
-  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait (the wait does not use up its time limit, but the sandbox keeps billing, so all the waits of a step, retries included, share one allowance: its time limit, or 30 min without one); if nobody answers, you are told so. At most ${ASK_PER_STEP} questions in one try of the step: ask for everything you need at once.`;
+  return `\`ask_person\` asks the person running this desk and waits for the answer (up to ${fmtWait(timeoutSec)}). Use it for a decision you cannot make safely yourself — not for something you can look up. The step is held while you wait (the wait does not use up its time limit, but the sandbox keeps billing, so all the waits of a step, retries included, share one allowance: its time limit, or 30 min without one); if nobody answers, you are told so. At most ${ASK_PER_STEP} questions in one try of the step: ask for everything you need at once. If a question could have been asked before the step started, say so in your reply: the flow can ask it up front with the step's \`ask:\`, which waits for free.`;
 }
 
 const fmtWait = (sec: number) => (sec >= 3600 ? `${Math.round(sec / 360) / 10} h` : `${Math.round(sec / 60)} min`);
