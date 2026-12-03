@@ -1885,15 +1885,22 @@ export function parseWait(value: string): number | undefined {
 }
 
 /** The one duration grammar every key shares — `wait:`, `timeout:`, the
- *  flow's `throttle:`/`debounce:`/`sla:` — as whole seconds, at least 1.
+ *  flow's `throttle:`/`debounce:`/`sla:` — as whole seconds, at least 1
+ *  (a positive duration under a second is one second).
  *  Undefined for anything that is not one: the caller says what the key
  *  was, because "not a duration" is only useful with the line it names. */
 export function parseDuration(value: string): number | undefined {
   const m = value.trim().match(/^(\d+(?:\.\d+)?)\s*([smhd]?)$/i);
   if (!m) return undefined;
   const mult = { "": 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2].toLowerCase() as "" | "s" | "m" | "h" | "d"];
-  const secs = Math.round(Number(m[1]) * mult);
-  return secs > 0 ? secs : undefined;
+  return wholeSeconds(Number(m[1]) * mult);
+}
+
+/** Seconds as the platform keeps them: whole, and a positive duration under
+ *  a second is one second, never zero (FOL-729: `debounce: 0.1` was read as
+ *  0 by the parser and as a debounce by check). */
+function wholeSeconds(secs: number): number | undefined {
+  return Number.isFinite(secs) && secs > 0 ? Math.max(1, Math.round(secs)) : undefined;
 }
 
 /** `timeout:` — the same units `wait:` takes, and no ceiling: the platform
@@ -2423,7 +2430,10 @@ function idempotencyName(raw: string): string | null {
  *  Shares parseWait's units and its thirty-day ceiling, so every duration in
  *  the format is written and bounded the same way. */
 function durationOf(raw: unknown): number | null {
-  if (typeof raw === "number") return raw > 0 ? Math.min(Math.round(raw), 30 * 86400) : null;
+  if (typeof raw === "number") {
+    const secs = wholeSeconds(raw);
+    return secs === undefined ? null : Math.min(secs, 30 * 86400);
+  }
   if (typeof raw !== "string") return null;
   return parseWait(raw) ?? null;
 }
