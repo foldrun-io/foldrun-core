@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.3.0] — 2026-12-03
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+- fix(flows): an empty ask: on a command step is refused at the gate too (FOL-708, Codex final review) ([309e85b](https://github.com/foldrun-io/foldrun-core/commit/309e85b))
+- fix(flows): a command step with ask: and approve: is refused at the gate, before it starts (FOL-708, Codex final review) ([09ef94d](https://github.com/foldrun-io/foldrun-core/commit/09ef94d))
+- fix(flows): no rescue for any gate never released — ask: and wait: event too (FOL-708, Codex r2) ([5042cc7](https://github.com/foldrun-io/foldrun-core/commit/5042cc7))
+- fix(flows): an unapproved gated step is never handed to on-fail:; typed items only for the kept command instances; refusal wording (FOL-708, Codex r1) ([8c0b623](https://github.com/foldrun-io/foldrun-core/commit/8c0b623))
+- feat(flows): a command step gets FOLDRUN_ITEM_JSON_FILE for each: items and FOLDRUN_TASK_FILE with its words (FOL-708) ([c5e1dba](https://github.com/foldrun-io/foldrun-core/commit/c5e1dba))
+- fix(flows): a command step with ask: is refused at once, never parked (FOL-708) ([279a6d1](https://github.com/foldrun-io/foldrun-core/commit/279a6d1))
+- fix(flows): a command step's network takes no unused tool's host; a refusal before it ran is not retried (FOL-708) ([7f5990d](https://github.com/foldrun-io/foldrun-core/commit/7f5990d))
+
 ## [40.2.1] — 2026-12-03
 
 - fix(edit-check): a syntax check that runs out of time is said not checked, and checks inside the walls get 10 s (FOL-715) ([6fe8833](https://github.com/foldrun-io/foldrun-core/commit/6fe8833))
