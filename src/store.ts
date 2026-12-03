@@ -3838,7 +3838,7 @@ export interface StepRecord {
    *  run — after a deploy rolled the last one, or it crashed — needs to
    *  re-attach and carry on rather than run the step again. Cleared when
    *  the step settles. */
-  sandbox?: { kind: string; ref: string; consumed: number; since: string } | null;
+  sandbox?: { kind: string; ref: string; consumed: number; since: string; /** what `consumed` counts: "seq" the driver's line numbers (FOL-717), "line" or unsaid the log's lines */ cursor?: "line" | "seq" } | null;
   /** A size class a retry moved the step up to (an evicted or OOM-killed
    *  attempt), overriding the agent's own `size:` for the attempts after. */
   sizeUp?: "large" | "heavy";

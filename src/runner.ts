@@ -4764,13 +4764,13 @@ async function runStepBody(
         // Resume: a sandbox a previous driver left running, recorded on the
         // step. Consumed once — a fresh attempt after this one (a retry, a
         // fallback) starts its own sandbox.
-        resume: step.sandbox && step.sandbox.kind === isolation ? { ref: step.sandbox.ref, consumed: step.sandbox.consumed } : null,
+        resume: step.sandbox && step.sandbox.kind === isolation ? { ref: step.sandbox.ref, consumed: step.sandbox.consumed, ...(step.sandbox.cursor ? { cursor: step.sandbox.cursor } : {}) } : null,
         // Checkpoint: where the executor is, on the record, so a driver
         // that inherits this run can attach where this one left off. The
         // executor calls it before applying each line; the line's own emit
         // saves the record, so this only updates the fields.
-        checkpoint: (ref: string, consumed: number) => {
-          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString() };
+        checkpoint: (ref: string, consumed: number, cursor?: "line" | "seq") => {
+          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), ...(cursor ? { cursor } : {}) };
           // With the sandbox, the id it was started with: what a driver that
           // inherits this run keeps when it re-attaches.
           if (sandboxGoId) step.attemptId = sandboxGoId;
