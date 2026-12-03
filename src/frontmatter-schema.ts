@@ -4,7 +4,7 @@
 
 import { FRONTMATTER, JOBS, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 import { jobFold } from "./matter.ts";
-import { resolveEffort, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, parseMaxOutputTokens, MAX_OUTPUT_TOKENS_CAP } from "./store.ts";
+import { resolveEffort, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, parseMaxOutputTokens, MAX_OUTPUT_TOKENS_CAP, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
 import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
 import { SECRET_NAME } from "./secrets.ts";
@@ -86,7 +86,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
 
 export interface FieldProblem {
   key: string;
-  rule: "config/unknown-field" | "config/wrong-type" | "config/invalid-value" | "config/missing-field" | "config/conflict" | "config/misplaced" | "config/cron-never-fires" | "secret/signing-secret-value";
+  rule: "config/unknown-field" | "config/wrong-type" | "config/invalid-value" | "config/missing-field" | "config/conflict" | "config/misplaced" | "config/cron-never-fires" | "config/idempotency-with-debounce" | "secret/signing-secret-value";
   level: "error" | "warn" | "info";
   message: string;
 }
@@ -197,6 +197,10 @@ export function frontmatterProblems(
     if (cron && !cronCanFire(cron)) {
       out.push({ key: "schedule", rule: "config/cron-never-fires", level: "warn", message: `\`schedule: "${data.schedule}"\` names a day no month it allows has — the flow never fires. Pick a day every named month has, or add a weekday` });
     }
+  }
+  // A flow that dedupes deliveries and debounces them (FOL-686): refused.
+  if (kind === "flow" && debouncesKeyedDeliveries(data)) {
+    out.push({ key: "debounce", rule: "config/idempotency-with-debounce", level: "error", message: KEYED_DEBOUNCE_PROBLEM });
   }
   // A signing secret is the NAME of a vault entry (30 Oct 2026): a flow's
   // `signing_secret:` and notify's `signing_secret:` are looked up with

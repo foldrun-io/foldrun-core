@@ -606,7 +606,8 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
   // written both at the top and in its block, or in another job's block, is
   // a setting that does not do what the file says — a guardrail under
   // governance: guards nothing — so the deploy refuses it as check does
-  // (config/conflict, config/misplaced; Codex debate, 21 Oct 2026).
+  // (config/conflict, config/misplaced; Codex debate, 21 Oct 2026). A flow
+  // that dedupes and debounces is refused the same way (FOL-686).
   for (const f of files) {
     const kind = schemaKindOf(f.path);
     if (kind !== "agent" && kind !== "flow" && kind !== "agents-md") continue;
@@ -618,7 +619,7 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
       continue; // unparseable frontmatter is its own report
     }
     for (const p of frontmatterProblems(kind, front, () => null)) {
-      if (p.level === "error" && (p.rule === "config/conflict" || p.rule === "config/misplaced")) at(f.path, `${p.message} [${p.rule}]`);
+      if (p.level === "error" && (p.rule === "config/conflict" || p.rule === "config/misplaced" || p.rule === "config/idempotency-with-debounce")) at(f.path, `${p.message} [${p.rule}]`);
     }
   }
 

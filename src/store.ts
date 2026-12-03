@@ -2355,6 +2355,22 @@ export function parseSchemaText(text: string): { schema: Record<string, unknown>
  * every GitHub delivery carries that id (FOL-94). Any `idempotency:` the
  * file sets wins; `none` (or `false`, `off`) turns dedupe off.
  */
+/**
+ * A flow that both dedupes deliveries (`idempotency:`, or a GitHub-signed
+ * webhook's default) and debounces them (`debounce:`). Refused by check, the
+ * deploy and the trigger gate alike (FOL-686, config/idempotency-with-debounce):
+ * a delivery folded into a burst has no run of its own to be its claim, and
+ * every way of remembering it beside the run left a case where it ran twice
+ * or never.
+ */
+export function debouncesKeyedDeliveries(data: { idempotency?: unknown; trigger?: unknown; signature?: unknown; debounce?: unknown }): boolean {
+  return idempotencyOf(data.idempotency, data.trigger, data.signature) !== null && durationOf(data.debounce) !== null;
+}
+
+/** The sentence every surface says for config/idempotency-with-debounce. */
+export const KEYED_DEBOUNCE_PROBLEM =
+  "`idempotency:` and `debounce:` cannot be combined — a delivery folded into a burst has no run of its own to dedupe on. Drop `debounce:` (each delivery runs once), or set `idempotency: none` to debounce (a GitHub-signed webhook dedupes on x-github-delivery unless told so)";
+
 function idempotencyOf(raw: unknown, trigger: unknown, signature: unknown): string | null {
   if (raw === false || (typeof raw === "string" && /^(none|off|false)$/i.test(raw.trim()))) return null;
   if (typeof raw === "string") return idempotencyName(raw);

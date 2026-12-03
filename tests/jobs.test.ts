@@ -255,3 +255,18 @@ test("a block that merges another map (<<:) refuses a key it may bring in", asyn
   const { setNetworkSetting } = await import("../src/network.ts");
   assert.throws(() => setNetworkSetting("---\nbase: &policy {network: none}\nguardrail:\n  <<: *policy\n---\n", { level: "trusted" }), /not written one key per line/);
 });
+
+test("a flow that dedupes and debounces is a config/idempotency-with-debounce error, and the deploy refuses it (FOL-686)", async () => {
+  const { deployIssues } = await import("../src/deploy.ts");
+  const flowFile = (front: string) => ({ path: "flows/orders.md", content: `---\n${front}\n---\n\n1. [[a]] — go\n` });
+  const both = flowFile("trigger: webhook\nidempotency: x-delivery\ndebounce: 2m");
+  assert.ok(scanFiles([both]).some((f) => f.rule === "config/idempotency-with-debounce" && f.level === "error"));
+  assert.ok(deployIssues([both]).some((i) => i.message.includes("[config/idempotency-with-debounce]")));
+  // In the guardrail block, and a GitHub-signed webhook's default key, alike.
+  assert.ok(scanFiles([flowFile("trigger: webhook\nidempotency: x-delivery\nguardrail:\n  debounce: 2m")]).some((f) => f.rule === "config/idempotency-with-debounce"));
+  assert.ok(scanFiles([flowFile("trigger: webhook\nsignature: github\ndebounce: 2m")]).some((f) => f.rule === "config/idempotency-with-debounce"));
+  for (const ok of ["trigger: webhook\nsignature: github\nidempotency: none\ndebounce: 2m", "trigger: webhook\nidempotency: x-delivery", "trigger: webhook\ndebounce: 2m"]) {
+    assert.deepEqual(scanFiles([flowFile(ok)]).filter((f) => f.rule === "config/idempotency-with-debounce"), [], ok);
+    assert.deepEqual(deployIssues([flowFile(ok)]).filter((i) => i.message.includes("idempotency-with-debounce")), [], ok);
+  }
+});

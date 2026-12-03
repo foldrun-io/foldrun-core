@@ -319,6 +319,17 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "quietly ignored, so the file is refused until one is removed.",
   },
   {
+    id: "config/idempotency-with-debounce",
+    category: "config",
+    level: "error",
+    title: "A flow that dedupes deliveries and debounces them",
+    help:
+      "`idempotency:` makes each delivery one run, found again by its id; `debounce:` folds a burst of deliveries into one run. " +
+      "Together a folded delivery has no run of its own to be found by, so the platform cannot promise either. Drop `debounce:`, " +
+      "or set `idempotency: none` (a GitHub-signed webhook dedupes on x-github-delivery unless it says so). The deploy refuses " +
+      "the flow, and the trigger gate refuses its deliveries.",
+  },
+  {
     id: "config/misplaced",
     category: "config",
     level: "error",
