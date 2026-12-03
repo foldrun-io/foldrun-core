@@ -7254,6 +7254,10 @@ function driveRunInner(
       }
 
       const billingHooks = () => !!(platform.stepAdmit || platform.stepAttempted || platform.stepClosed);
+      // A sandbox this worker can pick up again: only that is "live" — a
+      // saved reference an executor of another kind cannot resume starts a
+      // fresh go, which is funded like any (Codex on B3b-1 r13).
+      const liveSandbox = (s: StepRecord) => !!s.sandbox && platform.sandboxResumable(s.sandbox.kind);
       function executionOpen(s: StepRecord): boolean {
         return !!s.executionId && s.executionClosed !== s.executionId && s.executionEnded !== s.executionId;
       }
@@ -7326,7 +7330,7 @@ function driveRunInner(
         const resume = ownExecution(step) && step.executionAdmitted === step.executionId;
         // Refused while it waited (a backoff, room): only a live sandbox
         // is picked up again; nothing new starts on it.
-        if (resume && run.billingRefused && !step.sandbox) {
+        if (resume && run.billingRefused && !liveSandbox(step)) {
           notStarted(step, run.billingRefused);
           await closeExecution(step);
           return run.billingRefused;
@@ -7357,7 +7361,7 @@ function driveRunInner(
         // Resumed onto another model than it was admitted for (a driver lost
         // in the backoff before a `model: [a, b]` retry): that is a model
         // change, refusable like the live one.
-        const modelChange = resume && !step.sandbox && modelKey(model) !== step.executionModel;
+        const modelChange = resume && !liveSandbox(step) && modelKey(model) !== step.executionModel;
         let no: string | null = null;
         if (platform.stepAdmit) {
           try {
@@ -7383,7 +7387,7 @@ function driveRunInner(
         }
         step.executionAdmitted = id;
         // A live sandbox runs on what it started with: its record stands.
-        if (!(resume && step.sandbox)) {
+        if (!(resume && liveSandbox(step))) {
           step.executionModel = modelKey(model);
           if (model?.own) step.executionAgentModel = model.own;
           else delete step.executionAgentModel;
@@ -7394,7 +7398,7 @@ function driveRunInner(
         // A resume with no sandbox to pick up starts afresh: the same.
         // A sibling's check may have ended the run meanwhile too: the attempt
         // loop's own check ran before this admission was asked.
-        if ((!resume || !step.sandbox) && (run.stopRequested || run.billingRefused || runEndedByCheck(run.steps))) {
+        if ((!resume || !liveSandbox(step)) && (run.stopRequested || run.billingRefused || runEndedByCheck(run.steps))) {
           if (!run.stopRequested && !run.billingRefused) {
             step.status = "skipped";
             step.skipReason = "run ended by a check";
@@ -8417,7 +8421,7 @@ function driveRunInner(
                   // Read once: what is asked for is what is recorded and run
                   // (the funded agent model is pinned for runStep). A live
                   // sandbox re-attached runs on what it started with.
-                  const asked = step.sandbox ? undefined : modelFor(step, next);
+                  const asked = liveSandbox(step) ? undefined : modelFor(step, next);
                   if (asked && modelKey(asked) !== step.executionModel) {
                     // Another model may be paid another way (FOL-713 B3b): asked before it runs.
                     let no: string | null = null;
