@@ -2525,6 +2525,7 @@ export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) 
   if (!calls.length) return;
   const seen = sumTokens(calls.map((c) => c.tokens));
   attemptUsageWritten.add(step);
+    if (step.attemptPending !== undefined) step.attemptUsageOf = step.attemptPending;
   attemptRan.add(step);
   step.tokens = step.tokens ? sumTokens([step.tokens, seen]) : seen;
   if (!step.meteredAtDoor) return;
@@ -2548,6 +2549,22 @@ export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) 
  * step used to carry only its last attempt's cost, so a `retry: 2` step
  * could spend three shares while reporting one.
  */
+/** The attempt a launch of this step starts on: a re-attach stays on the
+ *  attempt that started it, a step sent back for room resumes its attempt,
+ *  one interrupted in its backoff takes the next; else 1. Admission asks
+ *  for this attempt's model (FOL-713 B3b). */
+export function startAttemptOf(step: StepRecord): number {
+  const attempts = (step.retry ?? 0) + 1;
+  const interruptedInBackoff = !step.sandbox && !!step.attempts && /retrying in \d+s/.test(step.events[step.events.length - 1]?.text ?? "");
+  return step.sandbox
+    ? Math.max(1, step.attempts ?? 1)
+    : step.resumeAttempt
+      ? Math.min(attempts, step.resumeAttempt)
+      : interruptedInBackoff
+        ? Math.min(attempts, step.attempts! + 1)
+        : 1;
+}
+
 export function recordAttempt(
   step: StepRecord,
   /** The step's attempt (`attempts`) these rows belong to. */
@@ -2603,8 +2620,11 @@ export function recordAttempt(
     ...(step.reserved ? { reserved: { ...step.reserved } } : {}),
   };
   const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed }] : [];
-  const rx = Math.max(0, (step.traffic?.rxBytes ?? 0) - [...kept, ...lost].reduce((n, t) => n + (t.rxBytes ?? 0), 0));
-  const tx = Math.max(0, (step.traffic?.txBytes ?? 0) - [...kept, ...lost].reduce((n, t) => n + (t.txBytes ?? 0), 0));
+  // From the step's figure when this attempt began (its mark), so bytes an
+  // older row never counted (one from before the field) stay off it.
+  const mark = step.trafficMark;
+  const rx = Math.max(0, (step.traffic?.rxBytes ?? 0) - (mark ? mark.rxBytes : [...kept, ...lost].reduce((n, t) => n + (t.rxBytes ?? 0), 0)));
+  const tx = Math.max(0, (step.traffic?.txBytes ?? 0) - (mark ? mark.txBytes : [...kept, ...lost].reduce((n, t) => n + (t.txBytes ?? 0), 0)));
   const row: StepAttempt = {
     ...numbered(),
     status,
@@ -2627,6 +2647,9 @@ export function recordAttempt(
   delete step.podLostTry;
   step.tries = [...kept, ...lost, row];
   delete step.attemptPending;
+  delete step.attemptPendingSolo;
+  delete step.attemptUsageOf;
+  delete step.trafficMark;
   if (!retotal) return;
   const totals = sumAttempts(step.tries);
   step.costUsd = totals.costUsd;
@@ -3035,6 +3058,7 @@ async function runStepBody(
     step.result = turns.join("\n").trim() + (step.item ? ` [item: ${step.item}]` : "");
     step.conclusion = turns.length > 1 ? turns.at(-1)!.trim() : null;
     attemptUsageWritten.add(step);
+    if (step.attemptPending !== undefined) step.attemptUsageOf = step.attemptPending;
     attemptRan.add(step);
     step.costUsd = priced ? Number(priced[1]) : 0;
     // The stub honours the output contract too, so fan-out over data and
@@ -5211,6 +5235,7 @@ async function runStepBody(
         else if (step.attemptId) step.reuseEvidence = { key: reusePin.key, attempt: step.attemptId, digest: answerDigest({ result: step.result, conclusion: step.conclusion ?? null, data: step.data, hasData: outcome.data !== undefined }) };
       }
       attemptUsageWritten.add(step);
+    if (step.attemptPending !== undefined) step.attemptUsageOf = step.attemptPending;
       step.costUsd = repriced(catalog, wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = Math.max(outcome.sideCostUsd ?? 0, doorSideUsd);
@@ -5529,6 +5554,7 @@ async function runStepBody(
       const consultCost = consultTools.drainCost();
       const stepCost = repriced(catalog, wireModel, outcome.usage, outcome.costUsd, push, outcome.turnsCostUsd);
       attemptUsageWritten.add(step);
+    if (step.attemptPending !== undefined) step.attemptUsageOf = step.attemptPending;
       step.costUsd = stepCost === null && consultCost === 0 ? null : (stepCost ?? 0) + consultCost;
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = outcome.sideCostUsd ?? 0; // in-process: no door, the tools count it themselves
@@ -7095,33 +7121,53 @@ function driveRunInner(
       }
       // The model a launch will run on, as runStep resolves it (step, then
       // flow, then the agent's own), for the platform to fund it right.
+      // As sent on the wire: a tier the platform's gateway maps (opus to
+      // its own id) is asked for under that id, as runStep sends it.
       const agentModels = new Map(listAgents(tenant, workspace).map((a) => [a.name, a.model]));
-      const modelFor = (s: StepRecord, listed?: string) => resolveModel(listed ?? s.model ?? modelOverride ?? agentModels.get(s.agent) ?? "") || undefined;
+      const modelFor = (s: StepRecord, listed?: string): string | undefined => {
+        const m = resolveModel(listed ?? s.model ?? modelOverride ?? agentModels.get(s.agent) ?? "");
+        return ({ haiku: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, sonnet: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL, opus: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL } as Record<string, string | undefined>)[m] || m || undefined;
+      };
+      // The launches this driver has under way: their executions are theirs
+      // to close, never another admission's.
+      const underWay = new Set<StepRecord>();
+      // An execution of THIS run (a re-run copies the record it starts from).
+      const ownExecution = (s: StepRecord) => executionOpen(s) && s.executionRun === run.id;
       // Null: it may run. A string: refused (the step is failed not started).
       async function admitExecution(step: StepRecord, listed?: string): Promise<string | null> {
         // Closes that could not be made before (FOL-713 B3b): made now,
         // before anything new is funded, so their spend counts first.
         if (step.executionId && step.executionEnded === step.executionId && step.executionClosed !== step.executionId) await closeExecution(step, true);
-        for (const o of run.steps) if (o !== step && executionOpen(o) && !inFlight(o)) await closeExecution(o);
+        // A delegated job shares its parent's execution: never closed on its own.
+        for (const o of run.steps) if (o !== step && !o.subagentOf && !underWay.has(o) && ownExecution(o) && !inFlight(o)) await closeExecution(o);
         // Resumed only when it was admitted: an id saved by a driver that
         // died before its admission came back is admitted again (refusable).
-        const resume = executionOpen(step) && step.executionAdmitted === step.executionId;
+        const resume = ownExecution(step) && step.executionAdmitted === step.executionId;
+        // Refused while it waited (a backoff, room): only a live sandbox
+        // is picked up again; nothing new starts on it.
+        if (resume && run.billingRefused && !step.sandbox) {
+          notStarted(step, run.billingRefused);
+          await closeExecution(step);
+          return run.billingRefused;
+        }
         if (!resume && run.billingRefused) {
           notStarted(step, run.billingRefused);
           return run.billingRefused;
         }
-        if (!resume && !executionOpen(step)) {
+        if (!resume && !ownExecution(step)) {
           step.executionId = `x-${crypto.randomBytes(8).toString("hex")}`;
+          step.executionRun = run.id;
           delete step.executionClosed;
           delete step.executionEnded;
           delete step.executionAdmitted;
           delete step.executionModel;
+          delete step.billingRefusedHere;
         }
         // The intent is on the record before anything is funded: a driver
         // that dies here admits this same execution again, never a second.
         save();
         const id = step.executionId!;
-        const model = modelFor(step, listed ?? step.models?.[Math.max(0, (step.resumeAttempt ?? step.attempts ?? 1) - 1)] ?? step.models?.[0]);
+        const model = modelFor(step, listed ?? (step.models?.length ? step.models[Math.min(startAttemptOf(step), step.models.length) - 1] : undefined));
         let no: string | null = null;
         if (platform.stepAdmit) {
           try {
@@ -7186,9 +7232,18 @@ function driveRunInner(
       for (const s of run.steps) {
         if (s.attemptPending === undefined || inFlight(s)) continue;
         const tail = s.tries?.at(-1);
-        const same = !!tail && (tail.attempt ?? tail.n) === s.attemptPending && tail.status !== "lost";
+        const same = !!tail && (tail.attempt ?? tail.n) === s.attemptPending && tail.status !== "lost" && (!s.executionId || !tail.execution || tail.execution === s.executionId);
+        // The step's own attempt that wrote no usage (refused before it ran):
+        // its figures are the earlier attempts', never this one's (as live).
+        if (!s.attemptPendingSolo && s.attemptUsageOf !== s.attemptPending) {
+          const none = s.tries?.length ? 0 : null;
+          s.costUsd = same ? tail!.costUsd : none;
+          s.tokens = same ? tail!.tokens : null;
+          s.computeSecs = same ? tail!.computeSecs : none;
+          s.turns = same ? tail!.turns : (none ?? undefined);
+        }
         const ended: string = s.status;
-        recordAttempt(s, s.attemptPending, ended === "completed" ? "completed" : "failed", s.tryStartedAt ?? new Date().toISOString(), typeof s.tryEventsFrom === "number" && s.tryEventsFrom <= s.events.length ? s.tryEventsFrom : s.events.length, same, s.model);
+        recordAttempt(s, s.attemptPending, ended === "completed" ? "completed" : "failed", s.tryStartedAt ?? new Date().toISOString(), typeof s.tryEventsFrom === "number" && s.tryEventsFrom <= s.events.length ? s.tryEventsFrom : s.events.length, same, s.model, !s.attemptPendingSolo);
         save();
       }
       let gi = 0;
@@ -7757,7 +7812,17 @@ function driveRunInner(
           // Its usage is its parent's execution's (FOL-713 B3b): one try row,
           // tagged with it, after the parent's execution is topped up for the
           // child's own model (a refusal: the job never starts).
-          const billedChild = billingHooks() && !!parent.executionId && executionOpen(parent);
+          const billedChild = billingHooks() && !!parent.executionId && ownExecution(parent);
+          if (billedChild && run.billingRefused) {
+            clearInterval(watch);
+            reserved.delete(child);
+            child.status = "failed";
+            child.events.push({ t: new Date().toISOString(), type: "error", text: `not started — ${run.billingRefused}` });
+            entry.status = "failed";
+            entry.ms = Date.now() - started;
+            save();
+            return { status: "failed", result: `${child.agent} was not started: ${run.billingRefused}`, wrote: [] };
+          }
           if (billedChild) {
             child.executionId = parent.executionId;
             if (platform.stepAdmit) {
@@ -7768,6 +7833,10 @@ function driveRunInner(
                 no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
               }
               if (no) {
+                // Refused like a start: the run starts nothing new, and the
+                // step that asked ends with it.
+                run.billingRefused = no;
+                parent.billingRefusedHere = true;
                 clearInterval(watch);
                 reserved.delete(child);
                 child.status = "failed";
@@ -7784,6 +7853,12 @@ function driveRunInner(
           const childEventsFrom = childReattach && typeof child.tryEventsFrom === "number" && child.tryEventsFrom <= child.events.length ? child.tryEventsFrom : child.events.length;
           child.tryStartedAt = childStartedAt;
           child.tryEventsFrom = childEventsFrom;
+          if (billedChild) {
+            child.attemptPending = 1;
+            child.attemptPendingSolo = true;
+            if (!childReattach || !child.trafficMark) child.trafficMark = { rxBytes: child.traffic?.rxBytes ?? 0, txBytes: child.traffic?.txBytes ?? 0 };
+            save();
+          }
           try {
             await runStep(
               dir, tenant, child, null, save, modelOverride, tags, effortOverride, run.id, undefined,
@@ -8038,11 +8113,16 @@ function driveRunInner(
         // stepClosed). An execution still open — a re-attach, a room
         // deferral, an interrupted backoff — is resumed, not started anew.
         async function launchStep(step: StepRecord) {
-          if (await admitExecution(step)) return;
+          underWay.add(step);
           try {
-            await launchStepBody(step);
+            if (await admitExecution(step)) return;
+            try {
+              await launchStepBody(step);
+            } finally {
+              await closeExecution(step);
+            }
           } finally {
-            await closeExecution(step);
+            underWay.delete(step);
           }
         }
         async function launchStepBody(step: StepRecord) {
@@ -8055,16 +8135,8 @@ function driveRunInner(
               // A step re-attaching to its sandbox is still on the attempt
               // that started it; a step re-run after a backoff picks up the
               // count it left. Only a step nobody has touched starts at 1.
-              const interruptedInBackoff =
-                !step.sandbox && !!step.attempts && /retrying in \d+s/.test(step.events[step.events.length - 1]?.text ?? "");
               // A step that went back to the queue for room resumes the attempt it was on.
-              const from = step.sandbox
-                ? Math.max(1, step.attempts ?? 1)
-                : step.resumeAttempt
-                  ? Math.min(attempts, step.resumeAttempt)
-                  : interruptedInBackoff
-                    ? Math.min(attempts, step.attempts! + 1)
-                    : 1;
+              const from = startAttemptOf(step);
               for (let attempt = from; attempt <= attempts; attempt++) {
                 const ceiling = ceilingFor(step);
                 // Nothing left is a refusal, not "no ceiling": a zero passed
@@ -8108,6 +8180,12 @@ function driveRunInner(
                       return;
                     }
                     step.executionModel = modelFor(step, next);
+                    if (run.billingRefused || run.stopRequested) {
+                      step.status = "failed";
+                      step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${run.billingRefused ?? `run stopped by ${stoppedByText(run)}`}` });
+                      save();
+                      return;
+                    }
                   }
                 }
                 if (step.models?.length) step.model = step.models[Math.min(attempt, step.models.length) - 1];
@@ -8136,7 +8214,10 @@ function driveRunInner(
                 // Billed: this attempt's row is owed until it is written, so a
                 // driver that dies between the end and the row writes it on
                 // resume (FOL-713 B3b; Codex on B3b-1).
-                if (billingHooks() && step.executionId) step.attemptPending = attempt;
+                if (billingHooks() && step.executionId) {
+                  step.attemptPending = attempt;
+                  if (!reattach || !step.trafficMark) step.trafficMark = { rxBytes: step.traffic?.rxBytes ?? 0, txBytes: step.traffic?.txBytes ?? 0 };
+                }
                 save();
                 // Whether this attempt writes usage of its own: one refused before it ran (its model cannot call tools,
                 // say — FOL-661 lists make that reachable on a retry) writes none, and must not record the earlier
@@ -8217,7 +8298,7 @@ function driveRunInner(
                   // else nothing — never the earlier attempts' totals again.
                   // Only the tail row, the one recordAttempt replaces: an earlier loop cycle's row of the same number is not it.
                   const tail = step.tries?.at(-1);
-                  const own = reattach && tail && (tail.attempt ?? tail.n) === attempt && tail.status !== "lost" ? tail : undefined;
+                  const own = reattach && tail && (tail.attempt ?? tail.n) === attempt && tail.status !== "lost" && (!step.executionId || !tail.execution || tail.execution === step.executionId) ? tail : undefined;
                   // Nothing known, written as before any attempt ran: no figures; after earlier rows, zero.
                   const none = step.tries?.length ? 0 : null;
                   step.costUsd = own ? own.costUsd : none;
@@ -8384,7 +8465,7 @@ function driveRunInner(
         }
         // Funding refused in this group (FOL-713 B3b): nothing waits for room
         // either; a deferred step's execution is closed, the run ends.
-        const refusedHere = launching.some((s) => s.billingRefusedHere);
+        const refusedHere = !!run.billingRefused;
         if (refusedHere) {
           for (const s of launching) {
             if (s.status !== "pending" || s.sandbox) continue;
@@ -8597,12 +8678,27 @@ function driveRunInner(
         // runs, its attempt on the record as a try row, closed after.
         // Admitted before it is marked running: a refused rescue never ran.
         async function rescueExecution(rec: StepRecord, reattach: boolean, start: () => void, go: () => Promise<unknown>): Promise<void> {
+          underWay.add(rec);
+          try {
+            await rescueExecutionBody(rec, reattach, start, go);
+          } finally {
+            underWay.delete(rec);
+          }
+        }
+        async function rescueExecutionBody(rec: StepRecord, reattach: boolean, start: () => void, go: () => Promise<unknown>): Promise<void> {
           if (await admitExecution(rec)) return;
           start();
           const startedAt = reattach && rec.tryStartedAt ? rec.tryStartedAt : new Date().toISOString();
           const eventsBefore = reattach && typeof rec.tryEventsFrom === "number" && rec.tryEventsFrom <= rec.events.length ? rec.tryEventsFrom : rec.events.length;
           rec.tryStartedAt = startedAt;
           rec.tryEventsFrom = eventsBefore;
+          // Its row is owed from here: a driver lost before it is written writes it on resume.
+          if (billingHooks()) {
+            rec.attemptPending = Math.max(1, rec.attempts ?? 1);
+            rec.attemptPendingSolo = true;
+            if (!reattach || !rec.trafficMark) rec.trafficMark = { rxBytes: rec.traffic?.rxBytes ?? 0, txBytes: rec.traffic?.txBytes ?? 0 };
+            save();
+          }
           try {
             try {
               await go();
@@ -8665,7 +8761,8 @@ function driveRunInner(
         // first, and a later group's verdict is that group's to act on, once
         // its steps that were still running have been re-attached to.
         const ender = freshGroup.find((s) => !!s.failRun && s.status === "failed" && !isSplicedRecord(s));
-        if (requiredFailed || ender || freshGroup.some((s) => s.billingRefusedHere)) {
+        const groupRefused = run.steps.some((s) => s.billingRefusedHere && s.executionRun === run.id && (freshGroup.includes(s) || (isSplicedRecord(s) && s.group === freshGroup[0]?.group)));
+        if (requiredFailed || ender || groupRefused) {
           if (ender) {
             ender.events.push({ t: new Date().toISOString(), type: "error", text: `the run ends here: ${ender.failRun}` });
             save();
@@ -8812,7 +8909,7 @@ function driveRunInner(
       for (const s of run.steps) if (s.status === "pending") s.status = "skipped";
       // Every execution still open is over now (a room-deferred one whose
       // group a check ended, say): closed, so nothing stays funded.
-      for (const s of run.steps) if (s.executionId && s.executionClosed !== s.executionId && !inFlight(s)) await closeExecution(s, true);
+      for (const s of run.steps) if (!s.subagentOf && s.executionId && s.executionRun === run.id && s.executionClosed !== s.executionId && !inFlight(s)) await closeExecution(s, true);
       // FOL-669: the budget is a checkpoint before a group, so the last group
       // can cross it with nothing after it to hold. Said, not hidden.
       const endBudget = effectiveBudget(run);

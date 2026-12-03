@@ -3875,6 +3875,16 @@ export interface StepRecord {
   /** The attempt running now whose row is not on the record yet: a driver
    *  that dies after the step's figures were saved writes it on resume. */
   attemptPending?: number;
+  /** The pending row is a rescue's or a delegated job's: written without
+   *  re-totalling the step. */
+  attemptPendingSolo?: boolean;
+  /** The pending attempt that wrote usage of its own (crash recovery). */
+  attemptUsageOf?: number;
+  /** The step's traffic when the pending attempt began: its row's bytes are
+   *  what came after. */
+  trafficMark?: { rxBytes: number; txBytes: number };
+  /** The run the execution was admitted in: a re-run's copy is never resumed. */
+  executionRun?: string;
   /** This step's own admission was refused (FOL-713 B3b). */
   billingRefusedHere?: boolean;
   agent: string;
@@ -5608,11 +5618,13 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
   let steps = 0, computeSecs = 0, smallSecs = 0, netInBytes = 0, netOutBytes = 0, tokenCostUsd = 0;
   let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, flatSecs = 0;
   for (const s of run.steps) {
-    if (s.carriedFrom || s.reusedFrom) continue;
+    // Carried or reused: its rows are another run's. A carried step that
+    // ran again here (a rewind) has its new rows under this run's ids.
+    if ((s.carriedFrom || s.reusedFrom) && execution === undefined) continue;
     const tries = (s.tries ?? []).filter((t) => t.execution === execution);
-    if (execution === undefined && !s.tries?.length) {
-      // A step with no rows at all (before rows were kept): its own
-      // figures, exactly as runListMeter bills it (Codex on B3b-1).
+    if (execution === undefined && !s.tries?.some((t) => t.execution !== undefined)) {
+      // A step none of whose rows is tagged (from before the field): its
+      // own figures, exactly as runListMeter bills it (Codex on B3b-1).
       const one = runListMeter({ ...run, steps: [s] });
       steps += one.steps;
       tokenCostUsd += one.tokenCostUsd;

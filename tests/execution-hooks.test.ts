@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startFlowRun, waitForRun } from "../src/runner.ts";
+import { recordAttempt, startFlowRun, waitForRun } from "../src/runner.ts";
 import { executionMeter, runExecutions, runFailure, runListMeter, type FlowStep, type RunRecord } from "../src/store.ts";
 import { resolveModel } from "../src/model-names.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
@@ -216,4 +216,56 @@ test("the untagged meter bills a step with no rows at all from its own figures, 
   assert.equal(m.compute.flatSecs + m.compute.coreSecs, whole.compute.flatSecs + whole.compute.coreSecs);
   assert.equal(m.netInBytes, 50);
   assert.equal(m.steps, 1);
+});
+
+// Codex round 2 on B3b-1: each test below fails on 5cf1f42.
+
+test("admission names the model as sent on the wire: a tier the gateway maps is asked under the mapped id", async () => {
+  const before = process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
+  process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-fable-5-2";
+  try {
+    await withHooks(async () => ok(), () => null, async (calls) => {
+      const run = startFlowRun("acme", "desk", [step({ model: "max" })], "f");
+      await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(calls.admit[0].model, "claude-fable-5-2");
+    });
+  } finally {
+    if (before === undefined) delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
+    else process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = before;
+  }
+});
+
+test("the untagged meter bills a legacy row with no seconds at its step's seconds and size, as runListMeter does", () => {
+  const run = {
+    steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, computeSecs: 30, attempts: 1, reserved: { cpus: 2, memGiB: 4 },
+      tries: [{ n: 1, status: "completed", costUsd: 0, tokens: null, computeSecs: null, startedAt: "", finishedAt: "" }] }],
+  } as unknown as RunRecord;
+  const whole = runListMeter(run);
+  const m = executionMeter(run, undefined);
+  assert.ok(whole.compute.coreSecs > 0);
+  assert.equal(m.compute.coreSecs, whole.compute.coreSecs);
+  assert.equal(m.compute.gibSecs, whole.compute.gibSecs);
+});
+
+test("a try's bytes are what came after its attempt began, never an older row's that counted none", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, attempts: 2, executionId: "x-new",
+    traffic: { rxBytes: 120, txBytes: 0 },
+    trafficMark: { rxBytes: 100, txBytes: 0 },
+    tries: [{ n: 1, status: "failed", costUsd: 0, tokens: null, computeSecs: 1, startedAt: "", finishedAt: "" }],
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  recordAttempt(s, 2, "completed", new Date().toISOString(), 0, false, undefined, false);
+  assert.equal(s.tries!.at(-1)!.rxBytes, 20);
+});
+
+test("a carried step that ran again in this run is metered under its new execution", () => {
+  const run = {
+    steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.1, attempts: 1, carriedFrom: "run-old", executionId: "x-2",
+      tries: [{ n: 1, status: "completed", costUsd: 0.1, tokens: null, computeSecs: 4, startedAt: "", finishedAt: "", execution: "x-2", rxBytes: 7, txBytes: 0 }] }],
+  } as unknown as RunRecord;
+  const m = executionMeter(run, "x-2");
+  assert.equal(m.steps, 1);
+  assert.equal(m.computeSecs, 4);
+  assert.equal(m.netInBytes, 7);
+  assert.equal(executionMeter(run, undefined).steps, 0, "never also as untagged");
 });
