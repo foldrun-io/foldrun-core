@@ -4699,7 +4699,10 @@ async function runStepBody(
             // FOL-681: a WebSocket tool opens through the forward door, which
             // ends TLS for any host a secret is granted to — its own, or one
             // an HTTP tool's secret is granted to.
-            ...(forward?.ca && (runHosts || bound.length || (browse?.kind === "hosted" && Object.keys(grant.secrets).length) || (!commandStep && hasWebsocketTool(apiSpecs) && Object.keys(grant.secrets).length > 0)) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
+            // A test run's every tunnel is read by the proxy, which holds
+            // each request to the test rules (Codex, 3 Dec 2026): its
+            // clients need the CA for any HTTPS read at all.
+            ...(forward?.ca && (runHosts || bound.length || testRun || (browse?.kind === "hosted" && Object.keys(grant.secrets).length) || (!commandStep && hasWebsocketTool(apiSpecs) && Object.keys(grant.secrets).length > 0)) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
             ...clockEnv,
             // Who is running: the in-process path stamps scripts with these
             // host-side, but a container rebuilds its tools from its own
