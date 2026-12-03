@@ -1050,3 +1050,21 @@ test("the runner's own package.json sets dependency floors before core is instal
   const json = df.slice(set).match(/overrides=(\{[^']*\})'/)?.[1];
   assert.equal(JSON.parse(json ?? "null")["cross-spawn"], "^7.1.0");
 });
+
+test("FOL-717: the driver numbers every event and its done line, marks not; the number is transport, never on what is handed on", async () => {
+  const { DRIVER, parseDriverLine, parseDriverRecord, driverSeqOf } = await import("../src/run-container.ts");
+  // One counter for both writers; e stays first (a cut done line is known by its {"e":"done" start).
+  assert.match(DRIVER, /let seq = 0;/);
+  assert.match(DRIVER, /JSON\.stringify\(\{ e: "event", type, text, \.\.\.extra, n: \+\+seq \}\)/);
+  assert.match(DRIVER, /const line = JSON\.stringify\(\{ \.\.\.outcome, n: \+\+seq \}\);/);
+  assert.doesNotMatch(DRIVER, /e: "mark"[^\n]*n: \+\+seq/);
+  const ev = JSON.stringify({ e: "event", type: "info", text: "hi", exitCode: 0, n: 7 });
+  assert.equal(parseDriverRecord(ev)?.n, 7);
+  assert.equal((parseDriverLine(ev) as { n?: number }).n, undefined);
+  const done = JSON.stringify({ e: "done", status: "completed", result: "ok", costUsd: 1, n: 8 });
+  assert.equal(parseDriverRecord(done)?.n, 8);
+  assert.equal((parseDriverLine(done) as { n?: number }).n, undefined);
+  // A driver from before the numbers, and a number that is not one, both read as no number.
+  assert.equal(parseDriverRecord(JSON.stringify({ e: "event", type: "info", text: "old" }))?.n, undefined);
+  for (const bad of [0, -1, 1.5, "3", Number.MAX_SAFE_INTEGER + 1, null]) assert.equal(driverSeqOf(bad), undefined, String(bad));
+});

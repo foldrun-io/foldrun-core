@@ -923,8 +923,12 @@ mark("driver");
 // the write cut a long done line on 26 Nov 2026 (FOL-374): a finished job
 // was marked failed. The platform reads the file when the line is cut.
 const DONE_FILE = "/opt/runner/job/done.json";
+// Every event and the done line carry n, 1, 2, 3… in the order written (marks do not): the platform applies each
+// once by it, so a log the cluster rotated (a new file starting at line 1) cannot make it skip or repeat one (FOL-717).
+let seq = 0;
 const finishWith = (outcome) => {
-  const line = JSON.stringify(outcome);
+  // e stays first: a cut done line is known by its {"e":"done" start.
+  const line = JSON.stringify({ ...outcome, n: ++seq });
   // A stdout that never drains must not hold the step forever.
   const stuck = setTimeout(() => process.exit(0), 30000);
   // A fresh name, made exclusively: the step's own commands can write this
@@ -945,7 +949,7 @@ const emit = (type, text, extra) => {
   // The model's first text or tool call is where start-up ends and the
   // step's own work begins — runtime and tool lines before it are set-up.
   if (!modelSpoke && (type === "text" || type === "tool")) { modelSpoke = true; mark("model"); }
-  process.stdout.write(JSON.stringify({ e: "event", type, text, ...extra }) + "\\n");
+  process.stdout.write(JSON.stringify({ e: "event", type, text, ...extra, n: ++seq }) + "\\n");
 };
 // What this sandbox actually touched, read at the last moment from the
 // kernel's own books: cgroup v2 for CPU busy-time and peak memory,
@@ -1933,6 +1937,23 @@ export function parseDriverLine(
   /** The step's declared remotes: a2a_send's display names one of these or none. */
   declared: DisplayDeclared = {},
 ): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
+  const out = parseDriverRecord(line, declared);
+  if (out) delete (out as { n?: number }).n;
+  return out;
+}
+
+/** A driver line's sequence number (FOL-717): a positive safe integer, or undefined (a driver from before it, or
+ *  not a valid number — which never counts as one). */
+export function driverSeqOf(n: unknown): number | undefined {
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+/** parseDriverLine with the line's sequence number kept as `n` (FOL-717): what an executor that dedupes by it reads.
+ *  `n` is transport, not part of the event or the outcome — strip it before handing either on. */
+export function parseDriverRecord(
+  line: string,
+  declared: DisplayDeclared = {},
+): ({ e: "event"; type: "text" | "tool" | "info" | "error"; text: string; n?: number; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true }) | ({ e: "done"; n?: number } & ContainerStepOutcome) | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith("{")) return null;
   try {
@@ -1942,6 +1963,7 @@ export function parseDriverLine(
         e: "event",
         type: parsed.type,
         text: parsed.text,
+        ...(driverSeqOf(parsed.n) ? { n: driverSeqOf(parsed.n)! } : {}),
         ...(typeof parsed.call === "string" ? { call: parsed.call } : {}),
         ...(typeof parsed.ms === "number" ? { ms: parsed.ms } : {}),
         ...(parsed.err === true ? { err: true } : {}),
@@ -1965,6 +1987,7 @@ export function parseDriverLine(
     if (parsed.e === "done") {
       return {
         e: "done",
+        ...(driverSeqOf(parsed.n) ? { n: driverSeqOf(parsed.n)! } : {}),
         status: parsed.status === "completed" ? "completed" : "failed",
         result: typeof parsed.result === "string" ? parsed.result : null,
         conclusion: typeof parsed.conclusion === "string" ? parsed.conclusion : null,
@@ -2319,11 +2342,12 @@ export interface RunInContainerArgs {
    *  one: its handle, and how many output lines that driver had applied.
    *  The executor replays nothing before `consumed`, and reads the step's
    *  files back from the sandbox's own copy-in snapshot. */
-  resume?: { ref: string; consumed: number } | null;
+  /** `cursor`: what `consumed` counts — "seq" the driver's line numbers (FOL-717), "line" or unsaid the log's lines. */
+  resume?: { ref: string; consumed: number; cursor?: "line" | "seq" } | null;
   /** Called by an executor that can be resumed: when its sandbox exists
    *  (consumed 0), and before each output line it applies. The runner
    *  records these on the step, so the next driver knows where to attach. */
-  checkpoint?: (ref: string, consumed: number) => void;
+  checkpoint?: (ref: string, consumed: number, cursor?: "line" | "seq") => void;
   /** The wait for room (27 Oct 2026), for an executor with a room gate.
    *  `since`: when this step first found none, carried across re-drives —
    *  its place in line. `waiting` is called when it finds none (and again
