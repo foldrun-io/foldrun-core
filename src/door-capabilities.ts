@@ -56,12 +56,11 @@ export const DOORS: Door[] = [
   { id: "a2a", title: "A2A", where: "`/a2a/<account>/<ws>/flows/<flow>`, an A2A key", spec: "A2A 1.0 (JSON-RPC binding)", note: "For other agents. Serves flows published with `a2a:`." },
   { id: "webhook", title: "Webhook", where: "`POST /v1/hooks/<account>/<ws>/<flow>`, the flow's hook token", spec: "Standard Webhooks (signatures), HTTP", note: "For a system that sends events: GitHub, Stripe, a form. A flow with `trigger: webhook`." },
   { id: "email", title: "Email", where: "`POST /v1/inbox/<account>/<ws>/<flow>` from a mail provider's inbound parse, the flow's token", spec: "JSON or inbound-parse form", note: "A flow with `trigger: email`." },
-  { id: "socket", title: "Run socket", where: "one WebSocket per caller", spec: "WebSocket (RFC 6455)", note: "Planned (FOL-687): start, follow, answer and approve over one live connection." },
+  { id: "socket", title: "Run socket", where: "`/v1/workspaces/<ws>/socket` (subprotocol `foldrun.runs.v1`), an API key or an OAuth app's token", spec: "WebSocket (RFC 6455)", note: "For a program that keeps one connection open: start, follow, answer, approve and stop runs over it; each frame is the REST route it names, with that route's checks." },
   { id: "messages", title: "`/v1/messages`", where: "`POST /v1/messages`, an API key", spec: "Anthropic Messages API", note: "A model door, not an agent door (owner, 2 Dec 2026): an agent run is long, may wait on a person and runs tools in a sandbox, which one model reply cannot say honestly. Call agents through REST, MCP or A2A." },
 ];
 
 const NOT_AN_AGENT_DOOR = "`/v1/messages` is a model door: it answers one model call, never an agent or a flow run.";
-const SOCKET_PLANNED = "Planned (FOL-687), built on its own branch and not merged yet.";
 const FLOW_ONLY = (door: string) => `${door} starts a flow. To run one agent this way, give it a one-step flow (\`1. [[agent]] — …\`).`;
 
 export const DOOR_CAPABILITIES: DoorCapability[] = [
@@ -191,11 +190,31 @@ export const DOOR_CAPABILITIES: DoorCapability[] = [
     proof: [web("tests/doors.test.ts", "the same message id twice is one run")],
   },
   // ------------------------------------------------------- run socket (FOL-687)
-  { door: "socket", aspect: "start", flows: "planned", agents: "planned", note: SOCKET_PLANNED },
-  { door: "socket", aspect: "stream", flows: "planned", agents: "planned", note: SOCKET_PLANNED },
-  { door: "socket", aspect: "result", flows: "planned", agents: "planned", note: SOCKET_PLANNED },
-  { door: "socket", aspect: "cancel", flows: "planned", agents: "planned", note: SOCKET_PLANNED },
-  { door: "socket", aspect: "idempotency", flows: "planned", agents: "planned", note: SOCKET_PLANNED },
+  {
+    door: "socket", aspect: "start", flows: "supported", agents: "supported",
+    note: "A `start` frame names a flow or an agent; it is the REST run route, and the run is followed at once.",
+    proof: [web("tests/run-socket.test.ts", "start takes a flow or agent name as the REST route does (spaces, any script), and never a path"), web("tests/run-socket-e2e.test.ts", "start over the socket: the route's answer comes back, the run is followed to its end")],
+  },
+  {
+    door: "socket", aspect: "stream", flows: "supported", agents: "supported",
+    note: "A `follow` frame sends the run's events as they happen; `after` picks up from the last cursor after a reconnect.",
+    proof: [web("tests/run-socket.test.ts", "a follow that is refused answers as the stream route did; one that ends without done is reopened from its cursor")],
+  },
+  {
+    door: "socket", aspect: "result", flows: "supported", agents: "supported",
+    note: "The followed run ends with `done`; a `get` frame reads the run's record at any time.",
+    proof: [web("tests/run-socket.test.ts", "approve, answer and get pass the route's status and body through unchanged; a refusal keeps its Retry-After")],
+  },
+  {
+    door: "socket", aspect: "cancel", flows: "supported", agents: "supported",
+    note: "A `stop` frame stops the run, as `POST …/runs/<id>/stop` does.",
+    proof: [web("tests/run-socket-e2e.test.ts", "a parked run: follow it, approve its gate, a wrong answer is the route's refusal, stop ends the follow")],
+  },
+  {
+    door: "socket", aspect: "idempotency", flows: "supported", agents: "supported",
+    note: "Every frame that changes something carries an `idempotencyKey`, sent as the route's `Idempotency-Key`: the same start twice is one run.",
+    proof: [web("tests/run-socket.test.ts", "start is the flow's run route (body, Idempotency-Key, forwarding headers, never the cookie), then followed until done")],
+  },
   // --------------------------------------------------------- /v1/messages
   { door: "messages", aspect: "start", flows: "not-applicable", agents: "not-applicable", note: NOT_AN_AGENT_DOOR },
   { door: "messages", aspect: "stream", flows: "not-applicable", agents: "not-applicable", note: NOT_AN_AGENT_DOOR },
