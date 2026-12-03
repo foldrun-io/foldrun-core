@@ -70,3 +70,23 @@ test("a pre-3-Dec step retried by a go that read no counters keeps its measured 
   addStepTraffic(carried, { rxBytes: 5, txBytes: 6 }, "go-2");
   assert.deepEqual([carried.traffic?.rxBytes, carried.traffic?.txBytes], [5, 6], "the source run's bytes are not added");
 });
+
+// FOL-660: the run line and the run's estimate price one meter. Door-metered
+// tokens are billed by the door's rows, so the meter leaves them out; an
+// operator attempt the door did not meter stays in, with its reserved compute.
+test("runListMeter is the run meter plus the hold+work compute meter, door tokens left to the door", async () => {
+  const { runListMeter, runMeter, runComputeMeter } = await import("../src/store.ts");
+  const s = (o: Record<string, unknown>) => ({ agent: "a", instruction: "", group: 1, optional: false, events: [], status: "completed", ...o });
+  const run = {
+    id: "r", flow: "f", status: "completed", startedAt: "", steps: [
+      s({ costUsd: 5, supply: "operator", meteredAtDoor: true, computeSecs: 100, reserved: { cpus: 2, memGiB: 4 } }),
+      s({ costUsd: 0.5, supply: "operator", computeSecs: 10 }),
+      s({ costUsd: 9, supply: "own", computeSecs: 20, reserved: { cpus: 1, memGiB: 2 } }),
+    ],
+  } as never;
+  const m = runListMeter(run);
+  assert.deepEqual({ ...m, compute: undefined }, { ...runMeter(run), compute: undefined });
+  assert.deepEqual(m.compute, runComputeMeter(run));
+  assert.equal(m.tokenCostUsd, 0.5, "only the operator attempt the door did not meter");
+  assert.equal(m.compute.coreSecs, 220);
+});
