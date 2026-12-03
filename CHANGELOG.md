@@ -13,6 +13,65 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [41.0.0] — 2026-12-03
+
+### Breaking changes
+
+- a flow's budget: no longer fails the run at the group that (eccac25)
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+- `RunRecord` from `@foldrun/core`
+- `RunSummaryStep` from `@foldrun/core`
+- `buildFlowRun` from `@foldrun/core`
+- `createFlowRun` from `@foldrun/core`
+- `startFlowRun` from `@foldrun/core`
+- `PlatformHooks` from `@foldrun/core`
+- `ApprovalDecision` from `@foldrun/core`
+
+### New in the public API
+
+- `BudgetGate` from `@foldrun/core`
+- `readRunStamped` from `@foldrun/core`
+- `writeRunIfUnchanged` from `@foldrun/core`
+- `adoptBudgetAnswers` from `@foldrun/core`
+- `finishBudgetStop` from `@foldrun/core`
+- `BUDGET_MAX_USD` from `@foldrun/core`
+- `toCents` from `@foldrun/core`
+- `budgetAmountProblem` from `@foldrun/core`
+- `budgetTokenSpend` from `@foldrun/core`
+- `budgetReached` from `@foldrun/core`
+- `runBudgetSpent` from `@foldrun/core`
+- `effectiveBudget` from `@foldrun/core`
+- `raisedBudget` from `@foldrun/core`
+- `budgetGateOpen` from `@foldrun/core`
+- `creditsRate` from `@foldrun/core`
+- `usd` from `@foldrun/core`
+- `budgetPauseText` from `@foldrun/core`
+- `budgetStopText` from `@foldrun/core`
+- `newBudgetGateId` from `@foldrun/core`
+- `creditsRateOf` from `@foldrun/core`
+- `usdToCredits` from `@foldrun/core`
+- `creditsToUsd` from `@foldrun/core`
+- `formatMoney` from `@foldrun/core`
+
+- test(snapshot): no timeout that cannot fire; stop on the warm-up pair when it is far past the line (Codex) ([4acd57f](https://github.com/foldrun-io/foldrun-core/commit/4acd57f))
+- test(snapshot): 2,000 against 100,000 files, line at 500x — a quadratic clash check (~2,500x) fails it, which 10x did not (Codex) ([b60b6eb](https://github.com/foldrun-io/foldrun-core/commit/b60b6eb))
+- test(snapshot): build and warm both archives first, time them in alternating pairs, take the median ratio (Codex) ([b1357b1](https://github.com/foldrun-io/foldrun-core/commit/b1357b1))
+- test(snapshot): measure unpack growth against itself, not a 1.5 s clock that failed under load ([ff28ac2](https://github.com/foldrun-io/foldrun-core/commit/ff28ac2))
+- fix(store): a stale run lock is moved aside by inode, never unlinked by path (FOL-669, Codex r8) ([6542f1b](https://github.com/foldrun-io/foldrun-core/commit/6542f1b))
+- fix(store): the run lock is held in one synchronous turn, by token (FOL-669, Codex r7) ([62160c9](https://github.com/foldrun-io/foldrun-core/commit/62160c9))
+- fix(runner): every budget-claim path writes conditionally; file writers share the run lock (FOL-669, Codex r6) ([ebb9745](https://github.com/foldrun-io/foldrun-core/commit/ebb9745))
+- fix(runner): a budget answer is written only over the copy it read; the sweep shows a stranded claim (FOL-669, Codex r5) ([269d144](https://github.com/foldrun-io/foldrun-core/commit/269d144))
+- fix(runner): one answer per budget gate; exact budget crossing; park enqueue (FOL-669, Codex r4) ([1ce55fa](https://github.com/foldrun-io/foldrun-core/commit/1ce55fa))
+
+### runner
+
+- a run's budget pauses and asks before the next group (FOL-669) ([eccac25](https://github.com/foldrun-io/foldrun-core/commit/eccac25))
+
 ## [40.5.0] — 2026-12-03
 
 - feat(doors): the run socket is supported — start, follow, result, stop and idempotency for flows and agents (FOL-687, FOL-684) (#313) ([a803cde](https://github.com/foldrun-io/foldrun-core/commit/a803cde))
