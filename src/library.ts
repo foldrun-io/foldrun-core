@@ -17,6 +17,7 @@ import path from "node:path";
 import { dataRoot, singleWorkspace, singleAccountRoot, MAX_EDITABLE_FILE } from "./paths.ts";
 import matter from "./matter.ts";
 import { isGraphqlFileRef, isGraphqlTool } from "./graphql-tools.ts";
+import { isGrpcTool, isProtoFileRef } from "./grpc-tools.ts";
 import { KINDS } from "./kinds.ts";
 import { recordRevision, registerTreeReader } from "./history.ts";
 import {
@@ -60,7 +61,7 @@ export function libraryDir(tenant: string, kind?: LibraryKind) {
     : path.join(dataRoot(), tenant, "library");
 }
 
-const TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|txt|json|ya?ml|toml)$/i;
+const TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
 
 function assertLibraryPath(kind: LibraryKind, rel: string) {
   const norm = path.normalize(rel);
@@ -70,7 +71,8 @@ function assertLibraryPath(kind: LibraryKind, rel: string) {
   // A flat tool is a lone .md; a folder tool is tool.md plus the code it
   // runs, so anything is allowed one level down inside a tool's own folder.
   // (A flat tool's .graphql documents sit beside it in tools/, FOL-679.)
-  if (kind === "tools" && !norm.endsWith(".md") && !/\.(graphql|gql)$/i.test(norm) && !norm.includes("/")) {
+  // (A flat tool's .proto files likewise, FOL-680.)
+  if (kind === "tools" && !norm.endsWith(".md") && !/\.(graphql|gql|proto)$/i.test(norm) && !norm.includes("/")) {
     throw new Error("a tool is a .md definition, or a folder holding tool.md and its code");
   }
   return norm;
@@ -565,6 +567,13 @@ export function moveToLibrary(
         const list = Array.isArray(ops) ? ops : ops && typeof ops === "object" ? Object.values(ops) : [ops];
         if (list.some((o) => typeof o === "string" && isGraphqlFileRef(o))) {
           throw refusal(`${unit} names .graphql files beside it — make it a folder tool (tools/<name>/tool.md with its documents) and move the folder; nothing was moved`, 409);
+        }
+      }
+      // The same for a flat gRPC tool's .proto files (FOL-680).
+      if (kind === "tools" && !stat.isDirectory() && isGrpcTool(data)) {
+        const list = Array.isArray(data.proto) ? data.proto : [data.proto];
+        if (list.some((o) => typeof o === "string" && isProtoFileRef(o))) {
+          throw refusal(`${unit} names .proto files beside it — make it a folder tool (tools/<name>/tool.md with its .proto files) and move the folder; nothing was moved`, 409);
         }
       }
     }

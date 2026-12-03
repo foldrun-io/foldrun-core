@@ -75,6 +75,7 @@ import {
 import { readTransport, KINDS } from "./kinds.ts";
 import { graphqlFromTool, graphqlFileReader, type GraphqlSpec } from "./graphql-tools.ts";
 import { websocketFromTool, type WebsocketSpec } from "./websocket-spec.ts";
+import { grpcFromTool, isGrpcTool, targetBase, type GrpcSpec } from "./grpc-tools.ts";
 import { providerPreset, looksOpenAiShaped, PROTECTED_PARAMS, type WireFormat, type AuthShape } from "./providers.ts";
 import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
@@ -752,6 +753,17 @@ export function parseToolDef(
         ? "script"
         : "http");
 
+  // `transport: grpc` (FOL-680): an ApiSpec too, its base the target as a
+  // URL (https://host[:port]) so the egress grant, network: and limits:
+  // read it as they read any API; its .proto files read from beside it.
+  if (isGrpcTool(data)) {
+    const grpc = grpcFromTool(data, readFile);
+    if (!grpc) return null;
+    const [api] = parseApis([{ ...data, name, base: targetBase(grpc.target), methods: ["POST"], openapi: undefined, operations: undefined, query: undefined }]);
+    if (!api) return null;
+    const guide = toolGuide(body);
+    return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), grpc } };
+  }
   if (graphql) {
     const url = typeof data.url === "string" ? data.url.trim() : "";
     if (!url) return null;
@@ -1076,6 +1088,9 @@ export interface ApiSpec {
   /** `transport: websocket` — the socket's address is `base`, kept exactly
    *  as written; this is the rest (websocket-tools.ts). */
   websocket?: WebsocketSpec;
+  /** `transport: grpc` — the target is `base` (https://host[:port]); this is
+   *  the rest (grpc-tools.ts). Absent on every other API. */
+  grpc?: GrpcSpec;
 }
 
 export interface AgentInfo {
@@ -2798,7 +2813,7 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
 // csv/tsv: a desk's registers and ledgers (who was emailed, what was
 // posted) are tables, and refusing them meant a register could be neither
 // seeded nor read through the door — only rewritten by a run (2026-09-15).
-const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|graphql|gql|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
+const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
 
 /**
  * May this path be edited — and therefore, must it be listed?

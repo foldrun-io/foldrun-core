@@ -74,10 +74,14 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "graphql": "17.1.0",
     "gray-matter": "^4.0.3",
+    "protobufjs": "8.8.1",
     "quickjs-emscripten-core": "0.32.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@grpc/grpc-js": "1.14.7",
+    "@grpc/proto-loader": "0.8.1",
+    "@grpc/reflection": "1.0.4",
     "@types/node": "^26",
     "@types/ws": "8.18.2",
     "graphql-http": "1.23.1",

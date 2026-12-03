@@ -317,6 +317,16 @@ export interface PlatformHooks {
    * Absent: a laptop, which connects directly.
    */
   connectUntrusted?(url: string, opts: { timeoutMs: number; bound: boolean }): Promise<import("node:net").Socket>;
+
+  /**
+   * A TCP connection to a host and port a tenant chose — a gRPC tool's
+   * target, when the host tier (the tool tester) calls it rather than a
+   * sandbox (FOL-680). The platform resolves the name and refuses private
+   * and cluster addresses, as fetchUntrusted does; `bound` (a secret will
+   * ride the connection) refuses loopback too. Optional: absent is a laptop,
+   * which connects straight, unless it guards untrusted fetches.
+   */
+  openTcpUntrusted?(host: string, port: number, opts: { timeoutMs: number; bound: boolean }): Promise<import("node:net").Socket>;
   /**
    * Hand a notify: webhook to whatever delivers it. The platform records
    * the delivery, makes the first attempt now and retries on a backoff from

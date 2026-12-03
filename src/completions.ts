@@ -118,6 +118,7 @@ const TRANSPORTS: Completion[] = [
   { label: "mcp", hint: "an MCP server — needs command: or url:" },
   { label: "graphql", hint: "a GraphQL API — needs url:" },
   { label: "websocket", hint: "a WebSocket — needs url: (ws:// or wss://)" },
+  { label: "grpc", hint: "a gRPC service — needs target: and proto: (or reflection: true)" },
 ];
 
 
@@ -177,7 +178,7 @@ const FIELDS: Record<string, Completion[]> = {
   tool: [
     { label: "name", insert: "name: " },
     { label: "description", insert: "description: " },
-    { label: "transport", insert: "transport: http", hint: "http | script | mcp | graphql | websocket" },
+    { label: "transport", insert: "transport: http", hint: "http | script | mcp | graphql | websocket | grpc" },
     { label: "base", insert: "base: https://", hint: "http tools" },
     { label: "methods", insert: "methods: [GET]" },
     {
@@ -219,6 +220,18 @@ const FIELDS: Record<string, Completion[]> = {
       hint: "a WebSocket: a send and a read tool on one socket for the step",
     },
     { label: "protocols", insert: "protocols: [v1.json]", hint: "websocket: subprotocols to offer" },
+    },
+    {
+      label: "grpc",
+      insert: "transport: grpc\ntarget: api.example.com:443\nproto: [service.proto]\nheaders:\n  authorization: Bearer ${TOKEN_NAME}",
+      hint: "a gRPC service: each method in its .proto a tool",
+    },
+    { label: "target", insert: "target: api.example.com:443", hint: "grpc: the server's host:port" },
+    { label: "proto", insert: "proto: [service.proto]", hint: "grpc: .proto files beside the tool file" },
+    { label: "reflection", insert: "reflection: true", hint: "grpc: ask the server what it offers" },
+    { label: "services", insert: "services: [Service]", hint: "grpc: only these services" },
+    { label: "plaintext", insert: "plaintext: true", hint: "grpc: HTTP/2 without TLS" },
+    { label: "max_messages", insert: "max_messages: 100", hint: "grpc: a server stream is read up to this many messages" },
     { label: "query", insert: "query:\n  key: ${API_KEY}" },
     { label: "run", insert: "run: workspace/scripts/", hint: "script tools" },
     { label: "args", insert: "args:\n  name: what it is" },

@@ -26,7 +26,7 @@ import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-
 import type { ApiSpec } from "./store.ts";
 import { previewOrKeep, RESULT_KEEP_CHARS, type KeepIn } from "./tool-output.ts";
 import type { OperationSpec } from "./openapi.ts";
-import { resolveSecrets, materializeCurrent } from "./secrets.ts";
+import { resolveSecrets, materializeCurrent, secretSites } from "./secrets.ts";
 import {
   checkQueryDocument,
   failedAnswer,
@@ -40,6 +40,7 @@ import {
 } from "./graphql-tools.ts";
 import { websocketTools, type WebsocketSpec } from "./websocket-tools.ts";
 import { shownAddress } from "./websocket-spec.ts";
+import { grpcTools } from "./grpc-tools.ts";
 
 /** Whose vault the secrets came from, on a host step: the account (and
  *  workspace) they are made live in. Null inside a sandbox, where the values
@@ -661,6 +662,38 @@ export function buildApiTools(
       );
       closers.push(built.close);
       testSetters.push(built.setTestRun);
+      for (const t of built.tools) {
+        tools.push(t.def);
+        const sdkName = `mcp__foldrun_apis__${t.name}`;
+        toolNames.push(sdkName);
+        owners[sdkName] = api.name;
+        methods[sdkName] = t.method;
+      }
+      promptLines.push(...built.promptLines);
+      continue;
+    }
+
+    // `transport: grpc` (FOL-680): HTTP/2, its own wire and tool shapes; the
+    // rate bucket, secrets, keep-in and tool names are the HTTP tools' own.
+    if (api.grpc) {
+      const built = grpcTools(
+        {
+          api,
+          grpc: api.grpc,
+          env,
+          live: () => materializeCurrent(env, scope),
+          take: () => (bucket ? bucket.take() : Promise.resolve(0)),
+          log,
+          rateSentence: rateSentence(api),
+          toolName: (m) => typedToolName(api.name, m),
+          keep: (text, label) => previewOrKeep(text, keepIn, label),
+          // On a host the vault's values are filled here: each bound one
+          // goes only to its sites (in a sandbox the proxy holds that rule).
+          ...(scope ? { bound: secretSites(scope.tenant, secretsUsedByApi(api), scope.workspace) } : {}),
+        },
+        z,
+        tool,
+      );
       for (const t of built.tools) {
         tools.push(t.def);
         const sdkName = `mcp__foldrun_apis__${t.name}`;
