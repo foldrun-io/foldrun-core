@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
 import {
-  knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra, type ExecOutcome } from "./step-exec.ts";
+  knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra } from "./step-exec.ts";
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
@@ -2599,11 +2599,14 @@ export function recordAttempt(
     .at(-1)?.text;
   // Re-attached: the same attempt, so its rows — the last one, and the lost
   // slim go before it — are replaced, not repeated.
+  // A billed execution: one admitted while billing hooks are registered
+  // (a record redriven without them is written as before, FOL-713 B3b).
+  const billedOn = !!step.executionId && !!(platform.stepAdmit || platform.stepAttempted || platform.stepClosed);
   const kept = [...tries];
   const attemptOf = (t: StepAttempt) => t.attempt ?? t.n;
   // Only this execution's: a loop's earlier cycle ended on the same attempt
   // number, and its row is another execution's (FOL-713 B3b).
-  const sameRun = (t: StepAttempt) => attemptOf(t) === attempt && (!step.executionId || t.execution === step.executionId || (!t.execution && t.startedAt === startedAt));
+  const sameRun = (t: StepAttempt) => attemptOf(t) === attempt && (!billedOn || t.execution === step.executionId || (!t.execution && t.startedAt === startedAt));
   if (reattach && kept.length && sameRun(kept.at(-1)!)) {
     kept.pop();
     if (kept.length && sameRun(kept.at(-1)!) && kept.at(-1)!.status === "lost") kept.pop();
@@ -2626,7 +2629,7 @@ export function recordAttempt(
   // step's traffic less what earlier rows already account for): a platform
   // bills each execution by its own rows (FOL-713 B3b).
   // Only for a billed execution: a record with none is exactly as before.
-  const billed = step.executionId ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}) } : {};
+  const billed = billedOn ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}) } : {};
   const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed }] : [];
   // From the step's figure when this attempt began (its mark), so bytes an
   // older row never counted (one from before the field) stay off it.
@@ -2650,7 +2653,7 @@ export function recordAttempt(
     ...(step.image?.variant ? { image: step.image.variant } : {}),
     ...(step.browserPod ? { browserPod: browserPodLine(step.browserPod) } : {}),
     ...billed,
-    ...(step.executionId && step.traffic ? { rxBytes: rx, txBytes: tx } : {}),
+    ...(billedOn && step.traffic ? { rxBytes: rx, txBytes: tx } : {}),
   };
   delete step.podLostTry;
   step.tries = [...kept, ...lost, row];
@@ -4893,13 +4896,6 @@ async function runStepBody(
         // is never handed a reference an earlier go's checkpoint left, which
         // would be the sandbox that just ended.
         if (!firstGo && a.resume) a = { ...a, resume: null };
-        // A sibling's funding was refused (FOL-713 B3b): no further go starts
-        // a sandbox, whichever retry asked for it.
-        if (!firstGo && runRefused(runId)) {
-          push("info", "not run again — the run's funding was refused");
-          const refused: Awaited<ReturnType<typeof runIsolated>> = { status: "failed", result: null, reason: "the run's funding was refused", costUsd: 0, usage: null };
-          return refused;
-        }
         firstGo = false;
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
@@ -5004,7 +5000,11 @@ async function runStepBody(
       if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid()) {
         push("info", `the model credential was refused mid-step — waiting for the refreshed one`);
         const rotated = await awaitRotatedCredential(credentialUsed);
-        if (rotated) {
+        // Each retry below is decided after its last wait: a sibling's
+        // refused funding (FOL-713 B3b) starts no further go, and the go that
+        // ran keeps its own outcome and usage.
+        if (rotated && runRefused(runId)) push("info", "not run again — the run's funding was refused");
+        else if (rotated) {
           push("info", "the credential rotated under this step; retrying on the new one");
           credentialUsed = rotated;
           lastRefusal = "";
@@ -5025,7 +5025,10 @@ async function runStepBody(
         const wait = backoffMs(n, lastRefusal);
         push("info", `provider busy (${lastRefusal.slice(0, 60)}) — waiting ${(wait / 1000).toFixed(1)}s, attempt ${n} of ${OVERLOAD_RETRIES}`);
         await sleep(wait);
-        if (runRefused(runId)) break;
+        if (runRefused(runId)) {
+          push("info", "not run again — the run's funding was refused");
+          break;
+        }
         // Judged fresh: the next attempt's own failure decides what happens
         // next, not the one that sent us here.
         lastRefusal = "";
@@ -5050,6 +5053,10 @@ async function runStepBody(
         const wait = Math.round(retryBaseMs() * 2 * n);
         push("info", `the model connection dropped (${lastDrop.slice(0, 80)}) — the platform's side, not the step's; running the step again in ${Math.round(wait / 1000)}s (${n} of ${DROP_RETRIES})`);
         await sleep(wait);
+        if (runRefused(runId)) {
+          push("info", "not run again — the run's funding was refused");
+          break;
+        }
         lastDrop = "";
         lastRefusal = "";
         attemptFrom = step.events.length;
@@ -5088,7 +5095,7 @@ async function runStepBody(
       // whole contract is that re-driving is safe. A declared fallback
       // replaces the provider block's env wholesale, so the spread order in
       // isolatedArgs (providerEnv last) has to be overridden here.
-      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !stopForPaid()) {
+      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid()) {
         push(
           "info",
           `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this step on the fallback provider`,
@@ -5147,7 +5154,8 @@ async function runStepBody(
       }
       if (!commandStep && outcome.status === "failed" && !outcome.failRun && outcome.browserPod?.lost) {
         const decision = podLossDecision(outcome.browserPod);
-        if (decision.rerun) {
+        if (decision.rerun && runRefused(runId)) push("info", "not run again on the full image — the run's funding was refused");
+        else if (decision.rerun) {
           push("info", decision.note);
           const first = outcome;
           // The slim go is a try of its own on the record — image slim,
@@ -5482,15 +5490,7 @@ async function runStepBody(
       // storage/: the step writes them for real, because there is no
       // sandbox to write instead, and afterwards what changed is moved
       // under the run and the originals come back.
-      let firstThrough = true;
       const attemptThrough = async (modelEnv: Record<string, string | undefined>, spec: TranslatorSpec | null) => {
-        // As runTracked: no further go once the run's funding was refused.
-        if (!firstThrough && runRefused(runId)) {
-          push("info", "not run again — the run's funding was refused");
-          const refused: ExecOutcome = { status: "failed", result: null, conclusion: null, costUsd: 0, usage: null };
-          return refused;
-        }
-        firstThrough = false;
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         const before = testRun ? snapshotDivertedDirs(workspaceRoot) : null;
         // What earlier steps of this test run wrote, laid over the real files
@@ -5539,7 +5539,11 @@ async function runStepBody(
       if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid()) {
         push("info", `the model credential was refused mid-step — waiting for the refreshed one`);
         const rotated = await awaitRotatedCredential(credentialUsed);
-        if (rotated) {
+        // Each retry below is decided after its last wait: a sibling's
+        // refused funding (FOL-713 B3b) starts no further go, and the go that
+        // ran keeps its own outcome and usage.
+        if (rotated && runRefused(runId)) push("info", "not run again — the run's funding was refused");
+        else if (rotated) {
           push("info", "the credential rotated under this step; retrying on the new one");
           credentialUsed = rotated;
           lastRefusal = "";
@@ -5554,12 +5558,16 @@ async function runStepBody(
         const wait = backoffMs(n, lastRefusal);
         push("info", `provider busy (${lastRefusal.slice(0, 60)}) — waiting ${(wait / 1000).toFixed(1)}s, attempt ${n} of ${OVERLOAD_RETRIES}`);
         await sleep(wait);
+        if (runRefused(runId)) {
+          push("info", "not run again — the run's funding was refused");
+          break;
+        }
         lastRefusal = "";
         outcome = await attemptThrough(localModelEnv, translator);
       }
       // Same rule as the isolated path: one retry, on a refusal, on the
       // declared or platform second supply.
-      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !stopForPaid()) {
+      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid()) {
         push(
           "info",
           `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this step on the fallback provider`,
@@ -7211,7 +7219,7 @@ function driveRunInner(
         // Resumed onto another model than it was admitted for (a driver lost
         // in the backoff before a `model: [a, b]` retry): that is a model
         // change, refusable like the live one.
-        const modelChange = resume && modelKey(model) !== step.executionModel;
+        const modelChange = resume && !step.sandbox && modelKey(model) !== step.executionModel;
         let no: string | null = null;
         if (platform.stepAdmit) {
           try {
@@ -7241,17 +7249,22 @@ function driveRunInner(
         // Decided while the admission was out: a stop, or a sibling's
         // refusal. Nothing starts; what was funded is closed (at nothing).
         // A resume with no sandbox to pick up starts afresh: the same.
-        // (A sibling's check that ended the run is caught by the attempt loop
-        // before any sandbox starts: no case here.)
-        if ((!resume || !step.sandbox) && (run.stopRequested || run.billingRefused)) {
-          if (run.stopRequested) {
+        // A sibling's check may have ended the run meanwhile too: the attempt
+        // loop's own check ran before this admission was asked.
+        if ((!resume || !step.sandbox) && (run.stopRequested || run.billingRefused || runEndedByCheck(run.steps))) {
+          if (!run.stopRequested && !run.billingRefused) {
+            step.status = "skipped";
+            step.skipReason = "run ended by a check";
+            step.events.push({ t: new Date().toISOString(), type: "info", text: "a step's verify: ended the run while this step was being admitted — skipped" });
+            save();
+          } else if (run.stopRequested) {
             step.status = "skipped";
             step.skipReason = "run stopped";
             step.events.push({ t: new Date().toISOString(), type: "info", text: `run stopped by ${stoppedByText(run)} while this step was being admitted — skipped` });
             save();
           } else notStarted(step, run.billingRefused!);
           await closeExecution(step);
-          return run.billingRefused ?? "run stopped";
+          return run.billingRefused ?? (run.stopRequested ? "run stopped" : "run ended by a check");
         }
         return null;
       }
@@ -8240,8 +8253,10 @@ function driveRunInner(
                 // `model: [a, b, …]` (FOL-661): this attempt's model, the last entry repeating — set once the attempt
                 // is going ahead (a refused one leaves the record and a rescue on the model that last ran), before
                 // anything reads it, so routing, the judge, reuse and a rescue all follow this attempt.
-                if (step.models?.length && platform.stepAdmit && step.executionId) {
-                  const next = step.models[Math.min(attempt, step.models.length) - 1];
+                if (platform.stepAdmit && step.executionId) {
+                  // The attempt's model: its listed one, else what the step, flow
+                  // or agent file says now (an edit between tries is a change too).
+                  const next = step.models?.length ? step.models[Math.min(attempt, step.models.length) - 1] : undefined;
                   if (modelKey(modelFor(step, next)) !== step.executionModel) {
                     // Another model may be paid another way (FOL-713 B3b): asked before it runs.
                     let no: string | null = null;
@@ -8255,7 +8270,7 @@ function driveRunInner(
                       step.status = "failed";
                       step.billingRefusedHere = true;
                       refuseRun(no);
-                      step.events.push({ t: new Date().toISOString(), type: "error", text: `not run on model: ${next} — ${no}` });
+                      step.events.push({ t: new Date().toISOString(), type: "error", text: `not run on model: ${next ?? modelFor(step)?.resolved} — ${no}` });
                       save();
                       return;
                     }

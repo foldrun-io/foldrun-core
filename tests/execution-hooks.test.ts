@@ -60,6 +60,17 @@ async function withHooks(fake: Fake, refuse: (step: number, admits: number, mode
   }
 }
 
+/** A billed record: some hook registered while recordAttempt runs. */
+function billingOn(fn: () => void): void {
+  const before = platform.stepClosed;
+  registerPlatform({ stepClosed: async () => undefined });
+  try {
+    fn();
+  } finally {
+    registerPlatform({ stepClosed: before });
+  }
+}
+
 const step = (extra: Partial<FlowStep> = {}): FlowStep => ({ agent: "worker", instruction: "work", group: 1, optional: false, ...extra });
 const ok = (cost = 0.02): ContainerStepOutcome => ({ status: "completed", result: "done", costUsd: cost, usage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 2000 } });
 const bad = (cost = 0.01): ContainerStepOutcome => ({ status: "failed", result: "no", costUsd: cost, usage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, reason: "boom", timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 1000 } });
@@ -255,7 +266,7 @@ test("a try's bytes are what came after its attempt began, never an older row's 
     trafficMark: { rxBytes: 100, txBytes: 0 },
     tries: [{ n: 1, status: "failed", costUsd: 0, tokens: null, computeSecs: 1, startedAt: "", finishedAt: "" }],
   } as unknown as Parameters<typeof recordAttempt>[0];
-  recordAttempt(s, 2, "completed", new Date().toISOString(), 0, false, undefined, false);
+  billingOn(() => recordAttempt(s, 2, "completed", new Date().toISOString(), 0, false, undefined, false));
   assert.equal(s.tries!.at(-1)!.rxBytes, 20);
 });
 
@@ -292,7 +303,7 @@ test("a re-attach never pops an untagged row of an earlier loop cycle", () => {
     agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.2, attempts: 1, executionId: "x-2",
     tries: [{ n: 1, status: "completed", costUsd: 0.1, tokens: null, computeSecs: 1, startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "" }],
   } as unknown as Parameters<typeof recordAttempt>[0];
-  recordAttempt(s, 1, "completed", "2026-12-02T00:00:00.000Z", 0, true);
+  billingOn(() => recordAttempt(s, 1, "completed", "2026-12-02T00:00:00.000Z", 0, true));
   assert.equal(s.tries!.length, 2, "cycle 1's row kept");
   assert.equal(s.tries![1].execution, "x-2");
 });
@@ -335,7 +346,7 @@ test("admission reads the agent's model as it is when the step starts, not when 
   });
 });
 
-// Regression only: Codex r4 said this started; it passes on f148a23 too (the attempt loop's own check).
+// Codex r4/r5: two different agents, so no prompt-cache gate holds the second before admission.
 test("a step whose admission was out when a sibling's check ended the run does not start", async () => {
   let ran = 0;
   let release!: () => void;
@@ -357,7 +368,7 @@ test("a step whose admission was out when a sibling's check ended the run does n
       stepAttempted: async () => release(),
     });
     try {
-      const run = startFlowRun("acme", "desk", [step(), step()], "f");
+      const run = startFlowRun("acme", "desk", [step(), step({ agent: "fixer" })], "f");
       const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
       assert.equal(ran, 1, "only the first step ran");
       assert.equal(done!.steps[1].status, "skipped");
@@ -377,4 +388,43 @@ test("without an execution a try row carries no billing fields: no size, no byte
   assert.equal(row.reserved, undefined);
   assert.equal(row.rxBytes, undefined);
   assert.equal(row.txBytes, undefined);
+});
+
+// Codex round 5 on B3b-1: each test below fails on 751033d.
+
+test("a retry whose agent's model changed since the last try is admitted again, with no model list", async () => {
+  let n = 0;
+  const fake: Fake = async () => {
+    if (++n === 1) {
+      const file = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md");
+      fs.writeFileSync(file, "---\nname: worker\ndescription: works\nmodel: max\n---\n\nWork.\n");
+      return bad();
+    }
+    return ok();
+  };
+  await withHooks(fake, (_s, _a, model) => (model === "opus" ? "bought credit only" : null), async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.ok(calls.admit.some((c) => c.modelChange && c.model === "opus"));
+    assert.equal(n, 1, "the opus try never ran");
+    assert.equal(done?.status, "failed");
+  });
+});
+
+test("a record redriven with no hooks registered gains no billing fields, whatever id it kept", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, attempts: 1, executionId: "x-old",
+    reserved: { cpus: 2, memGiB: 4 }, traffic: { rxBytes: 10, txBytes: 1 },
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  recordAttempt(s, 1, "completed", new Date().toISOString(), 0);
+  const row = s.tries![0];
+  assert.equal(row.execution, undefined);
+  assert.equal(row.reserved, undefined);
+  assert.equal(row.rxBytes, undefined);
+});
+
+test("the untagged meter keeps a legacy step's busy CPU seconds, as runListMeter does", () => {
+  const run = { steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, computeSecs: 10, actual: { busyCpuSecs: 7 } }] } as unknown as RunRecord;
+  assert.equal(executionMeter(run, undefined).compute.busyCpuSecs, runListMeter(run).compute.busyCpuSecs);
+  assert.equal(runListMeter(run).compute.busyCpuSecs, 7);
 });

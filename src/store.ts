@@ -5616,7 +5616,7 @@ export function runListMeter(run: RunRecord): ReturnType<typeof runMeter> & { co
  */
 export function executionMeter(run: RunRecord, execution: string | undefined): ReturnType<typeof runListMeter> {
   let steps = 0, computeSecs = 0, smallSecs = 0, netInBytes = 0, netOutBytes = 0, tokenCostUsd = 0;
-  let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, flatSecs = 0;
+  let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, flatSecs = 0, busyCpuSecs = 0;
   for (const s of run.steps) {
     // Carried or reused: its rows are another run's. A carried step that
     // ran again here (a rewind) has its new rows under this run's ids.
@@ -5636,6 +5636,7 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
       gibSecs += one.compute.gibSecs;
       diskGibSecs += one.compute.diskGibSecs;
       flatSecs += one.compute.flatSecs;
+      busyCpuSecs += one.compute.busyCpuSecs;
       continue;
     }
     if (execution === undefined) {
@@ -5677,7 +5678,7 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
     netBytes: netInBytes + netOutBytes,
     netInBytes,
     netOutBytes,
-    compute: { coreSecs, gibSecs, diskGibSecs, busyCpuSecs: 0, flatSecs },
+    compute: { coreSecs, gibSecs, diskGibSecs, busyCpuSecs, flatSecs },
   };
 }
 
