@@ -7161,8 +7161,15 @@ function driveRunInner(
         // key is held by a machine. A person can still release it by hand.
         // A command step with ask: never parks: ask: cannot go with run:, and the step is refused when it starts,
         // not after a person was made to answer a question nothing would read (FOL-708).
+        // Refused here, before it starts: entering the step would already refresh credentials and fetch documents
+        // with nobody's approval (Codex final review, FOL-708).
+        for (const s of freshGroup) {
+          if (s.status !== "pending" || s.run === undefined || !s.ask || s.approvedAt) continue;
+          s.status = "failed";
+          s.events.push({ t: new Date().toISOString(), type: "error", text: "run: ask: cannot go with run: (the answer would go to a model) — the command did not run", commandNotRun: true });
+        }
         const needsApproval = freshGroup.filter(
-          (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt && !(s.run !== undefined && s.ask),
+          (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt,
         );
         if (needsApproval.length) {
           for (const step of needsApproval) {
