@@ -213,8 +213,8 @@ export function tunnel(proxyUrl: string, host: string, port: number, timeoutMs: 
         return fail(new Error(`the egress proxy refused ${host}:${port}: ${said || line}`));
       }
       socket.off("data", onData);
-      socket.removeAllListeners("end");
-      socket.removeAllListeners("close");
+      socket.off("end", onEnd);
+      socket.off("close", onEnd);
       settled = true;
       clearTimeout(timer);
       const rest = head.subarray(end + 4);

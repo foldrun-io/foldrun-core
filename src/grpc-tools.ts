@@ -106,6 +106,14 @@ export const MAX_MAX_MESSAGES = 1000;
 export const DEFAULT_GRPC_TIMEOUT_S = 60;
 /** The most services a reflection read describes. */
 const MAX_REFLECTED_SERVICES = 30;
+/** Well-known types whose ProtoJSON is not an object of their fields. */
+const SPECIAL_JSON = new Set([
+  "google.protobuf.Any", "google.protobuf.Timestamp", "google.protobuf.Duration", "google.protobuf.FieldMask",
+  "google.protobuf.Struct", "google.protobuf.Value", "google.protobuf.ListValue", "google.protobuf.NullValue",
+  "google.protobuf.DoubleValue", "google.protobuf.FloatValue", "google.protobuf.Int64Value", "google.protobuf.UInt64Value",
+  "google.protobuf.Int32Value", "google.protobuf.UInt32Value", "google.protobuf.BoolValue", "google.protobuf.StringValue", "google.protobuf.BytesValue",
+]);
+
 /** Reflection as a whole: one deadline for every exchange, and the most its
  *  descriptors may be together (bytes, files), so one discovery is bounded. */
 const REFLECTION_DEADLINE_MS = 60_000;
@@ -175,8 +183,15 @@ export function targetBase(t: GrpcTarget): string {
 const strings = (v: unknown): string[] =>
   (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean);
 
-/** `import "x.proto";` lines of a file (a light read: the parser reads the rest). */
+/** The files a .proto imports, as the parser reads them; a light read of
+ *  its `import` lines when it does not parse (resolveGrpc says why then). */
 function importsOf(text: string): string[] {
+  try {
+    const parsed = protobufLib().parse(text, { keepCase: true, alternateCommentMode: true }) as { imports?: string[]; weakImports?: string[] };
+    return [...(parsed.imports ?? []), ...(parsed.weakImports ?? [])];
+  } catch {
+    // fall through to the light read
+  }
   const out: string[] = [];
   // Comments out first, so a commented-out import is not read.
   const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
@@ -242,6 +257,9 @@ export function grpcFromTool(
     protos.push({ from: name, text: got.text });
     for (const imp of importsOf(got.text)) if (!seen.has(imp)) queue.push(imp);
   }
+  // proto: written, but naming only files protobufjs carries itself: there
+  // is no service in them, and it is not a request to ask the server either.
+  if (named.length && !protos.length) protos.push({ from: "proto", error: "names only google/protobuf files, which hold no service to call" });
   const max = Number(data.max_messages);
   return {
     target,
@@ -348,7 +366,7 @@ export function methodsOfRoot(
       // wrapper…) has its own JSON form, not an object of its fields: a tool
       // whose arguments are its fields could never be called.
       const reqName = fullName(m.resolvedRequestType!);
-      if (/^google\.protobuf\./.test(reqName) && reqName !== "google.protobuf.Empty") {
+      if (SPECIAL_JSON.has(reqName)) {
         problems.push(`${service}/${m.name} takes ${reqName} as its whole request — not offered yet (wrap it in a message of your own)`);
         continue;
       }
@@ -721,8 +739,9 @@ export interface GrpcToolContext {
   env: Record<string, string>;
   /** The secrets as they are now, live (an oauth2 recipe made a token). */
   live: () => Promise<Record<string, string>>;
-  /** The per-step rate bucket; resolves with the milliseconds waited. */
-  take: () => Promise<number>;
+  /** The per-step rate bucket; resolves with the milliseconds waited, or
+   *  rejects (no token taken) when the turn could not start by `deadline`. */
+  take: (deadline?: number) => Promise<number>;
   log: string[];
   rateSentence: string;
   toolName: (method: string) => string;
@@ -834,17 +853,15 @@ async function callOnce(
   }
   // One clock for the whole call: what the rate bucket takes counts against it.
   const deadline = opts.deadline ?? Date.now() + (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000;
-  // The rate bucket is waited on only until the deadline: a call that would
-  // start after it is given up, never started late.
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => resolve("late"), Math.max(0, deadline - Date.now()));
-    timer.unref?.();
-  });
-  const took = await Promise.race([ctx.take(), late]);
-  clearTimeout(timer);
-  if (took === "late" || deadline - Date.now() <= 0) return { refused: "its deadline passed while it waited for the rate limit — nothing was sent" };
-  const waited = took;
+  // The rate bucket is waited on only until the deadline: a turn that could
+  // not start by then is given up and takes no token (api-tools.ts).
+  let waited: number;
+  try {
+    waited = await ctx.take(deadline);
+  } catch {
+    return { refused: "its deadline would pass before the rate limit let it start — nothing was sent" };
+  }
+  if (deadline - Date.now() <= 0) return { refused: "its deadline passed while it waited for the rate limit — nothing was sent" };
   const all = await ctx.live();
   if (deadline - Date.now() <= 0) return { refused: "its deadline passed while its credentials were made ready — nothing was sent" };
   // Only the names the tool file uses, never a route variable, and in a run

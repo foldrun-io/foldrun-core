@@ -101,7 +101,7 @@ export async function testGrpc(
   if ("error" in dial) return fail(dial.error);
   const where = `${host}:${grpc.target.port}`;
   const call = (path: string, request: Buffer, maxMessages: number, timeoutMs = TIMEOUT_MS, unary = false): Promise<CallResult> =>
-    grpcCall(grpc.target, dial, { path, requests: [request], metadata, timeoutMs: Math.min(timeoutMs, TIMEOUT_MS), maxMessages, ...(unary ? { unary: true } : {}) });
+    grpcCall(grpc.target, dial, { path, requests: [request], metadata, timeoutMs: Math.min(timeoutMs, TIMEOUT_MS, (api.timeout ?? 60) * 1000), maxMessages, ...(unary ? { unary: true } : {}) });
   const withMissing = (s: string) => (missing.length ? `${s}, but sent without ${missing.join(", ")}` : s);
   const statusLine = (path: string, got: CallResult) =>
     `${path} → ${codeName(got.code)}${got.message ? `: ${got.message}` : ""}`;
@@ -118,7 +118,9 @@ export async function testGrpc(
     root = rootOf(resolved.descriptor ?? {});
   } else if (grpc.reflection) {
     try {
-      const got = await reflectRoot(call, grpc);
+      // One deadline for the whole discovery: the tool's timeout, or the
+      // test's own, whichever is shorter.
+      const got = await reflectRoot(call, grpc, Math.min(TIMEOUT_MS, (api.timeout ?? 60) * 1000));
       if ("error" in got) return fail(scrub(withMissing(got.error)));
       root = got.root;
       const picked = methodsOfRoot(root, grpc, (m) => m);

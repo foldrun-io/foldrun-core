@@ -849,3 +849,35 @@ test("two gRPC tools whose names meet are not registered twice", () => {
   assert.equal(built.owners.mcp__foldrun_apis__crm_admin_list, "crm");
   assert.match(built.promptLines.join("\n"), /not offered: another tool has that name/);
 });
+
+// ---- Codex round 4 (FOL-680) ----------------------------------------------
+
+test("proto: naming only built-in files is not a request for reflection; adjacent imports are both read", () => {
+  const only = grpcFromTool({ transport: "grpc", target: "a:1", proto: "google/protobuf/empty.proto", reflection: true }, () => ({ text: "" }))!;
+  assert.ok(only.protos.some((d) => d.error), "a problem, not an empty list");
+  assert.equal(resolveGrpc(only).methods.length, 0);
+  const files: Record<string, string> = {
+    "x.proto": `syntax = "proto3"; package p; import "a.proto";import "missing.proto"; service S { rpc Get (A) returns (A); }`,
+    "a.proto": `syntax = "proto3"; package p; message A {}`,
+  };
+  const spec = grpcFromTool({ transport: "grpc", target: "a:1", proto: "x.proto" }, (rel) => (rel in files ? { text: files[rel]! } : { error: `${rel}: not found` }))!;
+  assert.ok(spec.protos.some((d) => d.from === "missing.proto" && d.error));
+  assert.equal(resolveGrpc(spec).methods.length, 0);
+});
+
+test("a google.protobuf.* message that is an ordinary object is offered", () => {
+  const p = `syntax = "proto3"; package google.protobuf.compiler; message Req { string x = 1; } service S { rpc Gen (Req) returns (Req); }`;
+  const got = resolveGrpc(grpcFromTool({ transport: "grpc", target: "a:1", proto: "x.proto" }, () => ({ text: p }))!);
+  assert.deepEqual(got.methods.map((m) => m.name), ["Gen"]);
+});
+
+test("a rate-bucket turn given up at its deadline takes no token", async () => {
+  const { TokenBucket } = await import("../src/api-tools.ts");
+  const b = new TokenBucket(1, 1 / 3600);
+  await b.take();
+  await assert.rejects(b.take(Date.now() + 50));
+  // the next caller is not held behind a spent token: still one per hour, so it also gives up at its own deadline, quickly
+  const t0 = Date.now();
+  await assert.rejects(b.take(Date.now() + 50));
+  assert.ok(Date.now() - t0 < 1000);
+});
