@@ -13,6 +13,48 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.0.0] — 2026-12-03
+
+### Breaking changes
+
+- `buildFlowRun` from `@foldrun/core` — parameter 8 changed
+- `createFlowRun` from `@foldrun/core` — parameter 8 changed
+- `startFlowRun` from `@foldrun/core` — parameter 9 changed
+- `PlatformHooks` from `@foldrun/core` — enqueueFlowRun changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `ApiSpec` from `@foldrun/core`
+- `AgentInfo` from `@foldrun/core`
+- `FlowStep` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `RunRecord` from `@foldrun/core`
+- `KnownNames` from `@foldrun/core`
+
+### New in the public API
+
+- `splitInputs` from `@foldrun/core`
+- `inputPathProblem` from `@foldrun/core`
+- `keepReuseAnswers` from `@foldrun/core`
+- `websocketToolStarter` from `@foldrun/core/kinds`
+
+- fix(flows): a chooser that picked nobody says so on its record (FOL-668, Codex r6) ([a46ea21](https://github.com/foldrun-io/foldrun-core/commit/a46ea21))
+- fix(flows): pinned is one attempt's; only a re-attaching driver inherits it (FOL-668, Codex r4) ([4112314](https://github.com/foldrun-io/foldrun-core/commit/4112314))
+- fix(flows): a re-attached pinned step stays pinned whatever the files; key the class disk (FOL-668, Codex r3) ([dae460e](https://github.com/foldrun-io/foldrun-core/commit/dae460e))
+- fix(flows): reuse after Codex round 2 (FOL-668) ([b7e17e0](https://github.com/foldrun-io/foldrun-core/commit/b7e17e0))
+- fix(flows): reuse and context: inputs after Codex round 1 (FOL-668) ([59795eb](https://github.com/foldrun-io/foldrun-core/commit/59795eb))
+- feat(flows): each listed agent says why it cannot run a reuse: step (FOL-668) ([d3e2711](https://github.com/foldrun-io/foldrun-core/commit/d3e2711))
+- docs(flows): reuse:, inputs: and context: in SPEC.md and the starter CLAUDE.md (FOL-668) ([66348e3](https://github.com/foldrun-io/foldrun-core/commit/66348e3))
+- feat(flows): reuse: steps take a kept answer when given exactly the same (FOL-668) ([acd64c4](https://github.com/foldrun-io/foldrun-core/commit/acd64c4))
+- feat(flows): the reuse key, the input manifest and the kept-entry checks (FOL-668) ([d320328](https://github.com/foldrun-io/foldrun-core/commit/d320328))
+- feat(flows): reuse:, inputs: and context: step options, their checks, and context: inputs in what a step is handed (FOL-668) ([77ff25c](https://github.com/foldrun-io/foldrun-core/commit/77ff25c))
+
+### feat
+
+- WebSocket tools, transport: websocket (FOL-681) (#297) ([fbf90dc](https://github.com/foldrun-io/foldrun-core/commit/fbf90dc))
+
 ## [39.1.0] — 2026-12-03
 
 ### Widened in the public API
