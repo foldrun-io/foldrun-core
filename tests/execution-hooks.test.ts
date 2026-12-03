@@ -296,3 +296,85 @@ test("a re-attach never pops an untagged row of an earlier loop cycle", () => {
   assert.equal(s.tries!.length, 2, "cycle 1's row kept");
   assert.equal(s.tries![1].execution, "x-2");
 });
+
+// Codex round 4 on B3b-1: each test below fails on f148a23.
+
+test("a tier change the host maps to one id is still a model change: admitted again", async () => {
+  const before = { h: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, o: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL };
+  process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "same-model";
+  process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = "same-model";
+  try {
+    await withHooks(async () => bad(), () => null, async (calls) => {
+      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] })], "f");
+      await waitForRun("acme", "desk", run.id, 20_000);
+      const change = calls.admit.find((c) => c.modelChange);
+      assert.ok(change, "the max attempt was admitted");
+      assert.equal(change!.model, "opus");
+    });
+  } finally {
+    for (const [k, v] of [["ANTHROPIC_DEFAULT_HAIKU_MODEL", before.h], ["ANTHROPIC_DEFAULT_OPUS_MODEL", before.o]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("admission reads the agent's model as it is when the step starts, not when the run began", async () => {
+  let n = 0;
+  const fake: Fake = async () => {
+    if (++n === 1) {
+      const file = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/pricey/agent.md");
+      fs.writeFileSync(file, "---\nname: pricey\ndescription: works\nmodel: fast\n---\n\nWork.\n");
+    }
+    return ok();
+  };
+  await withHooks(fake, () => null, async (calls) => {
+    const run = startFlowRun("acme", "desk", [step(), step({ agent: "pricey", group: 2 })], "f");
+    await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(calls.admit.find((c) => c.step === 1)?.model, "haiku");
+  });
+});
+
+// Regression only: Codex r4 said this started; it passes on f148a23 too (the attempt loop's own check).
+test("a step whose admission was out when a sibling's check ended the run does not start", async () => {
+  let ran = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const fake: Fake = async () => {
+    ran += 1;
+    return { ...bad(), failRun: "the check said stop" };
+  };
+  const root = { calls: 0 };
+  await withHooks(fake, () => null, async () => {
+    const before = platform.stepAdmit;
+    const after = platform.stepAttempted;
+    registerPlatform({
+      stepAdmit: async (a) => {
+        root.calls += 1;
+        if (a.step === 1 && !a.resume) await gate;
+        return null;
+      },
+      stepAttempted: async () => release(),
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step(), step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(ran, 1, "only the first step ran");
+      assert.equal(done!.steps[1].status, "skipped");
+    } finally {
+      registerPlatform({ stepAdmit: before, stepAttempted: after });
+    }
+  });
+});
+
+test("without an execution a try row carries no billing fields: no size, no bytes", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, attempts: 1,
+    reserved: { cpus: 2, memGiB: 4 }, traffic: { rxBytes: 10, txBytes: 1 },
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  recordAttempt(s, 1, "completed", new Date().toISOString(), 0);
+  const row = s.tries![0];
+  assert.equal(row.reserved, undefined);
+  assert.equal(row.rxBytes, undefined);
+  assert.equal(row.txBytes, undefined);
+});
