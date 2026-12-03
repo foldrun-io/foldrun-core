@@ -41,6 +41,7 @@ import {
 import type { ApiSpec } from "./store.ts";
 import type { WebsocketSpec } from "./websocket-spec.ts";
 import { platform, guardsUntrustedUrls } from "./platform.ts";
+import type { GrpcSpec } from "./grpc-tools.ts";
 
 export interface ToolTestResult {
   ok: boolean;
@@ -107,7 +108,9 @@ export interface ToolTestInput {
   /** script: values for the tool's declared `args:`; graphql: the
    *  operation's variables, each read as its declared type. */
   args?: Record<string, string>;
-  /** graphql: which named query to run (a mutation is never run here).
+  /** grpc: which method to call (`Service/Method`), and only one its
+   *  .proto marks a read; `args` are its request's fields.
+   *  graphql: which named query to run (a mutation is never run here).
    *  Without it, the first query whose required variables are given; a
    *  tool with no `operations:` reads the schema instead. */
   operation?: string;
@@ -154,6 +157,11 @@ export async function testTool(
 
   if (def.kind === "http" && def.spec.graphql) {
     return done(await testGraphql(tenant, workspace, def.spec as ApiSpec & { graphql: GraphqlSpec }, input));
+  }
+  // A gRPC tool (FOL-680): grpc-test.ts.
+  if (def.kind === "http" && def.spec.grpc) {
+    const { testGrpc } = await import("./grpc-test.ts");
+    return done(await testGrpc(tenant, workspace, def.spec as ApiSpec & { grpc: GrpcSpec }, input, { liveSecrets, scrubber }));
   }
 
   if (def.kind === "http") {

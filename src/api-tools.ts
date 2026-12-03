@@ -26,7 +26,7 @@ import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-
 import type { ApiSpec } from "./store.ts";
 import { previewOrKeep, RESULT_KEEP_CHARS, type KeepIn } from "./tool-output.ts";
 import type { OperationSpec } from "./openapi.ts";
-import { resolveSecrets, materializeCurrent } from "./secrets.ts";
+import { resolveSecrets, materializeCurrent, secretSites } from "./secrets.ts";
 import {
   checkQueryDocument,
   failedAnswer,
@@ -40,6 +40,7 @@ import {
 } from "./graphql-tools.ts";
 import { websocketTools, type WebsocketSpec } from "./websocket-tools.ts";
 import { shownAddress } from "./websocket-spec.ts";
+import { grpcTools } from "./grpc-tools.ts";
 
 /** Whose vault the secrets came from, on a host step: the account (and
  *  workspace) they are made live in. Null inside a sandbox, where the values
@@ -74,6 +75,13 @@ export function secretsUsedByApi(api: ApiSpec): string[] {
  * when a token is available, in arrival order — a caller never learns "no",
  * only "not yet". Lives as long as the tool set does, which is one step.
  */
+/** A rate-bucket turn given up at its caller's deadline: no token taken. */
+export class BucketExpired extends Error {
+  constructor() {
+    super("the call's deadline would pass before the rate limit lets it start");
+  }
+}
+
 export class TokenBucket {
   private readonly count: number;
   private readonly perSec: number;
@@ -93,24 +101,53 @@ export class TokenBucket {
     this.last = now;
   }
 
-  /** Resolves with the milliseconds waited. */
-  take(): Promise<number> {
+  /** Resolves with the milliseconds waited. With a `deadline` (epoch ms),
+   *  a turn that could not start by then rejects with BucketExpired and
+   *  takes no token, so it never delays the calls behind it (FOL-680). */
+  take(deadline?: number): Promise<number> {
     const started = Date.now();
+    // The deadline runs from now, not from this caller's turn: a caller
+    // queued behind another is given up on time, and its turn, when it
+    // comes, takes nothing (Codex r5).
+    let expired = false;
+    let timer: NodeJS.Timeout | undefined;
+    const gaveUp =
+      deadline === undefined
+        ? null
+        : new Promise<never>((_, reject) => {
+            // Node's timers hold at most ~24.8 days: a later deadline is
+            // waited on in steps, rechecked each time (Codex r6).
+            const arm = () => {
+              const left = deadline - Date.now();
+              timer = setTimeout(() => {
+                if (deadline - Date.now() > 0) return arm();
+                expired = true;
+                reject(new BucketExpired());
+              }, Math.min(Math.max(0, left), 2_147_483_647));
+              timer.unref?.();
+            };
+            arm();
+          });
     const turn = this.chain.then(async () => {
       for (;;) {
+        if (expired || (deadline !== undefined && Date.now() >= deadline)) throw new BucketExpired();
         this.refill();
         if (this.tokens >= 1) {
           this.tokens -= 1;
           return;
         }
         const wait = Math.ceil(((1 - this.tokens) / this.perSec) * 1000);
+        if (deadline !== undefined && Date.now() + wait > deadline) throw new BucketExpired();
         await new Promise((r) => setTimeout(r, Math.max(1, wait)));
       }
     });
     // The queue must survive one caller's failure (there is none today, but
     // a rejected link would freeze every later call behind it).
     this.chain = turn.catch(() => {});
-    return turn.then(() => Date.now() - started);
+    const waited = turn.then(() => Date.now() - started);
+    if (!gaveUp) return waited;
+    gaveUp.catch(() => {});
+    return Promise.race([waited, gaveUp]).finally(() => clearTimeout(timer));
   }
 }
 
@@ -609,6 +646,28 @@ export function buildApiTools(
   const toolNames: string[] = [];
   const owners: Record<string, string> = {};
   const methods: Record<string, string> = {};
+  // One door for every tool of the step: a name another tool already has
+  // (crm's admin_list and crm_admin's list are both crm_admin_list) is left
+  // out and said, never registered twice — the SDK refuses the whole server
+  // then — nor counted under the wrong owner (FOL-680, Codex r3/r4).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the SDK types its own list this way
+  const register = (name: string, def: SdkMcpToolDefinition<any>, owner: string, method?: string): boolean => {
+    const sdkName = `mcp__foldrun_apis__${name}`;
+    if (owners[sdkName] !== undefined) {
+      log.push(`${owner}: ${name} is already a tool of ${owners[sdkName]} — left out`);
+      return false;
+    }
+    tools.push(def);
+    toolNames.push(sdkName);
+    owners[sdkName] = owner;
+    if (method) methods[sdkName] = method;
+    return true;
+  };
+  /** A tool's prompt lines without the tools it lost, and a line saying so. */
+  const withoutLost = (lines: string[], lost: string[], owner: string): string[] =>
+    lost.length
+      ? [...lines.filter((l) => !lost.some((n) => l.includes(`\`${n}\``))), `  - ${lost.map((n) => `\`${n}\``).join(", ")} of ${owner} ${lost.length === 1 ? "is" : "are"} not offered: another tool has that name`]
+      : lines;
   const promptLines: string[] = [];
   const closers: (() => void)[] = [];
   const testSetters: ((on: boolean) => void)[] = [];
@@ -661,13 +720,50 @@ export function buildApiTools(
       );
       closers.push(built.close);
       testSetters.push(built.setTestRun);
-      for (const t of built.tools) {
-        tools.push(t.def);
-        const sdkName = `mcp__foldrun_apis__${t.name}`;
-        toolNames.push(sdkName);
-        owners[sdkName] = api.name;
-        methods[sdkName] = t.method;
+      // Its send and read go together, through the step's one name check
+      // (FOL-680): a taken name leaves the whole tool out, said once.
+      const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined);
+      if (taken.length) {
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
+        continue;
       }
+      for (const t of built.tools) register(t.name, t.def, api.name, t.method);
+      promptLines.push(...built.promptLines);
+      continue;
+    }
+
+    // `transport: grpc` (FOL-680): HTTP/2, its own wire and tool shapes; the
+    // rate bucket, secrets, keep-in and tool names are the HTTP tools' own.
+    if (api.grpc) {
+      const built = grpcTools(
+        {
+          api,
+          grpc: api.grpc,
+          env,
+          live: () => materializeCurrent(env, scope),
+          take: (deadline) => (bucket ? bucket.take(deadline) : Promise.resolve(0)),
+          log,
+          rateSentence: rateSentence(api),
+          toolName: (m) => typedToolName(api.name, m),
+          keep: (text, label) => previewOrKeep(text, keepIn, label),
+          // On a host the vault's values are filled here: each bound one
+          // goes only to its sites (in a sandbox the proxy holds that rule).
+          ...(scope ? { bound: secretSites(scope.tenant, secretsUsedByApi(api), scope.workspace) } : {}),
+        },
+        z,
+        tool,
+      );
+      // Its tools refer to each other (a list tool names its call tool) and
+      // its prompt lines describe them together: one taken name, and none of
+      // this API's tools is offered, said once (Codex r5).
+      const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined || built.tools.filter((u) => u.name === t.name).length > 1);
+      if (taken.length) {
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
+        continue;
+      }
+      for (const t of built.tools) register(t.name, t.def, api.name, t.method);
       promptLines.push(...built.promptLines);
       continue;
     }
@@ -675,51 +771,48 @@ export function buildApiTools(
     // `transport: graphql`: one endpoint, its own tool shapes.
     if (api.graphql) {
       const built = graphqlTools(api as ApiSpec & { graphql: GraphqlSpec }, env, bucket, log, keepIn, scope);
-      for (const t of built.tools) {
-        tools.push(t.def);
-        const sdkName = `mcp__foldrun_apis__${t.name}`;
-        toolNames.push(sdkName);
-        owners[sdkName] = api.name;
-        methods[sdkName] = t.method;
+      // Its tools refer to each other (a list tool names its call tool) and
+      // its prompt lines describe them together: one taken name, and none of
+      // this API's tools is offered, said once (Codex r5).
+      const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined || built.tools.filter((u) => u.name === t.name).length > 1);
+      if (taken.length) {
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
+        continue;
       }
+      for (const t of built.tools) register(t.name, t.def, api.name, t.method);
       promptLines.push(...built.promptLines);
       continue;
     }
 
-    const typedNames: string[] = [];
-    for (const op of ops) {
-      tools.push(typedTool(api, op, env, bucket, log, keepIn, scope));
-      typedNames.push(typedToolName(api.name, op.id));
-      methods[`mcp__foldrun_apis__${typedToolName(api.name, op.id)}`] = String(op.method ?? "").toUpperCase();
-    }
-    if (withGeneric) tools.push(genericTool(api, env, bucket, log, keepIn, scope));
-
-    const names = [...typedNames, ...(withGeneric ? [`call_${api.name}`] : [])];
-    for (const n of names) {
-      toolNames.push(`mcp__foldrun_apis__${n}`);
-      owners[`mcp__foldrun_apis__${n}`] = api.name;
-    }
+    const accepted = ops.filter((op) => register(typedToolName(api.name, op.id), typedTool(api, op, env, bucket, log, keepIn, scope), api.name, String(op.method ?? "").toUpperCase()));
+    const lostOps = ops.filter((op) => !accepted.includes(op)).map((op) => typedToolName(api.name, op.id));
+    const genericOk = withGeneric && register(`call_${api.name}`, genericTool(api, env, bucket, log, keepIn, scope), api.name);
+    const lost = [...lostOps, ...(withGeneric && !genericOk ? [`call_${api.name}`] : [])];
 
     const rateLine = api.rate ? ` Rate limit ${api.rate.count}/${Math.round(api.rate.count / api.rate.perSec)}s — over it, calls wait.` : "";
     if (ops.length) {
-      const listed = ops.slice(0, PROMPT_LIST_CAP).map((op) => `  - \`${typedToolName(api.name, op.id)}\` — ${op.summary}`);
-      const more = ops.length > PROMPT_LIST_CAP ? [`  - …and ${ops.length - PROMPT_LIST_CAP} more`] : [];
+      const listed = accepted.slice(0, PROMPT_LIST_CAP).map((op) => `  - \`${typedToolName(api.name, op.id)}\` — ${op.summary}`);
+      const more = accepted.length > PROMPT_LIST_CAP ? [`  - …and ${accepted.length - PROMPT_LIST_CAP} more`] : [];
       promptLines.push(
         `- **${api.name}** — ${api.description} Base URL \`${api.base}\`. ` +
-          `${ops.length} typed tool${ops.length === 1 ? "" : "s"}` +
-          (withGeneric ? `, plus \`call_${api.name}\` for anything they do not cover` : "") +
+          `${accepted.length} typed tool${accepted.length === 1 ? "" : "s"}` +
+          (genericOk ? `, plus \`call_${api.name}\` for anything they do not cover` : "") +
           `. Credentials are injected for you.${rateLine}`,
         ...listed,
         ...more,
         // Typed-only (an `operations:` allowlist) has no generic tool whose
         // description could carry the guide, so it rides here.
         ...(!withGeneric && api.guide ? [`  How to use it (from its tool.md):\n${api.guide}`] : []),
+        ...withoutLost([], lost, api.name),
       );
-    } else {
+    } else if (genericOk) {
       promptLines.push(
         `- **${api.name}** — call with the \`call_${api.name}\` tool. ${api.description} ` +
           `Base URL \`${api.base}\`; allowed methods ${api.methods.join(", ")}. Credentials are injected for you.${rateLine}`,
       );
+    } else {
+      promptLines.push(`- **${api.name}** — not offered: another tool has the name \`call_${api.name}\``);
     }
   }
 

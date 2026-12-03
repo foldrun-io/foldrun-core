@@ -117,12 +117,13 @@ import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers
 import { BROWSER_CONFINED_ENV, VENDOR_DOOR_ENV, VENDOR_DOOR_HOSTS, browseNetworkLine, browseVerdict, vendorDoorFor } from "./browse-egress.ts";
 import { SEARCH_DOOR_ENV, searchDoorWanted, searchProvided } from "./search-egress.ts";
 import { materializeFileSecrets, cleanupFileSecrets } from "./secret-files.ts";
-import { buildApiTools, secretsUsedByApi } from "./api-tools.ts";
+import { buildApiTools, secretsUsedByApi, typedToolName } from "./api-tools.ts";
 import { buildA2ATools } from "./a2a-tools.ts";
 import { parseRemotes, remoteSecretNames, remoteGrantHost, remoteNetworkHosts, remotesPromptLines, A2A_TOOLS, type RemoteSpec } from "./a2a-remotes.ts";
 import { attachOperations, prefetchOpenApi } from "./openapi.ts";
 import { attachGraphql } from "./graphql-tools.ts";
 import { hasWebsocketTool } from "./websocket-spec.ts";
+import { attachGrpc } from "./grpc-tools.ts";
 import { buildSearchTools, buildHistoryTools, buildDeskTools, digestRuns, type SearchRoot, type RunDigest } from "./context-tools.ts";
 import { startTranslator, translatorSpecFor, type TranslatorSpec } from "./translator.ts";
 import { providerPreset } from "./providers.ts";
@@ -1610,8 +1611,10 @@ export function agentContext(
   const attached = attachOperations(apis, tenant, path.resolve(agentDir, "..", ".."));
   // A GraphQL tool's documents → its named operations, host-side too (FOL-679).
   const attachedGraphql = attachGraphql(attached.specs);
-  const apiWarnings = [...attached.warnings, ...attachedGraphql.warnings];
-  apis.splice(0, apis.length, ...attachedGraphql.specs);
+  // A gRPC tool's .proto files → its methods, host-side too (FOL-680).
+  const attachedGrpc = attachGrpc(attachedGraphql.specs, typedToolName);
+  const apiWarnings = [...attached.warnings, ...attachedGraphql.warnings, ...attachedGrpc.warnings];
+  apis.splice(0, apis.length, ...attachedGrpc.specs);
   // A long tool result is kept in a file only for an agent that can read it
   // back (tool-output.ts). The grants are settled further down, after the
   // tools are built, so the tools ask when they are called.
@@ -3357,8 +3360,8 @@ async function runStepBody(
     // A level that wrote a language nobody can read was skipped, not obeyed.
     for (const l of language.lines) push("info", l);
     for (const l of region.lines) push("info", l);
-    // A GraphQL tool's warnings say "graphql <tool>:" themselves.
-    for (const w of apiWarnings) push("error", w.startsWith("graphql ") ? w : `openapi: ${w}`);
+    // A GraphQL or gRPC tool's warnings say "graphql <tool>:" / "grpc <tool>:" themselves.
+    for (const w of apiWarnings) push("error", w.startsWith("graphql ") || w.startsWith("grpc ") ? w : `openapi: ${w}`);
     if (formatWarning) push("error", formatWarning);
     if (legacyUse.length) push("error", legacyUseError(legacyUse));
     for (const t of retiredTools) push("error", retiredToolError(t));
@@ -4275,6 +4278,12 @@ async function runStepBody(
       else delete grant.search;
       if (searchDoor.line) push("info", searchDoor.line);
       const bound = forward ? Object.keys(boundSites).filter((name) => name in liveSecrets) : [];
+      const grpcIntercepted = !!forward && !commandStep && apiSpecs.some((a) => {
+        // The proxy's own test (egress-proxy.ts grantedHost): a granted host
+        // exactly, or a bound site covering it.
+        const h = a.grpc ? hostOf(a.base) : null;
+        return !!h && Object.values(grant.secrets).some((g) => g.hosts.some((x) => x.toLowerCase() === h.toLowerCase() || (!x.includes(":") && siteCovers(x, h))));
+      });
       // No forward door (no proxy on this install, or an open browsing step):
       // nothing can fill a bound secret on the way out, and putting it in the
       // sandbox would undo its binding. Withheld — the sandbox has its name
@@ -4418,7 +4427,10 @@ async function runStepBody(
         headers: Object.fromEntries(
           Object.entries(api.headers).map(([k, v]) => [
             k,
-            v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, name) => apiValues[name] ?? whole),
+            // FOL-680: a gRPC tool's metadata never takes a stored recipe (an
+            // exported client certificate with its key): the name stays, and
+            // the tool refuses it, saying why.
+            v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, name) => (api.grpc && typeof apiValues[name] === "string" && isRecipeValue(apiValues[name]) ? whole : apiValues[name] ?? whole)),
           ]),
         ),
       }));
@@ -4702,7 +4714,7 @@ async function runStepBody(
             // A test run's every tunnel is read by the proxy, which holds
             // each request to the test rules (Codex, 3 Dec 2026): its
             // clients need the CA for any HTTPS read at all.
-            ...(forward?.ca && (runHosts || bound.length || testRun || (browse?.kind === "hosted" && Object.keys(grant.secrets).length) || (!commandStep && hasWebsocketTool(apiSpecs) && Object.keys(grant.secrets).length > 0)) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
+            ...(forward?.ca && (runHosts || bound.length || testRun || (browse?.kind === "hosted" && Object.keys(grant.secrets).length) || (!commandStep && hasWebsocketTool(apiSpecs) && Object.keys(grant.secrets).length > 0) || grpcIntercepted) ? { [EGRESS_CA_ENV]: Buffer.from(forward.ca).toString("base64") } : {}),
             ...clockEnv,
             // Who is running: the in-process path stamps scripts with these
             // host-side, but a container rebuilds its tools from its own

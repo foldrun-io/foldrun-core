@@ -28,7 +28,7 @@
 // So the asymmetry is not an oversight. Ours was redundant; OKF's carries
 // information nothing else has.
 //
-// Tools declare `transport:` (http | script | mcp | graphql | websocket) — how the tool reaches the
+// Tools declare `transport:` (http | script | mcp | graphql | websocket | grpc) — how the tool reaches the
 // thing it calls, which is a different question from what the file is. A
 // legacy `type: http` is still read as a transport; see readTransport below.
 //
@@ -596,6 +596,61 @@ Secrets go in headers: or query:, over wss:// only — never in a message.
 \`\`\`yaml
 tools: [${name}]
 \`\`\`
+`,
+    },
+  ];
+}
+
+/**
+ * A new gRPC tool (`transport: grpc`, FOL-680): a folder, its tool.md beside
+ * the .proto it names, since the .proto files are read from the tool's own
+ * folder and a flat tool would share tools/ with every other. Its own
+ * function, as graphqlToolStarter is.
+ */
+export function grpcToolStarter(name: string): { file: string; content: string }[] {
+  return [
+    {
+      file: `tools/${name}/tool.md`,
+      content: `---
+transport: grpc
+name: ${name}
+description: What this service does, and when an agent should reach for it.
+target: api.example.com:443   # host:port; TLS unless plaintext: true
+proto: [${name}.proto]        # beside this file: each unary or server-streaming
+                              # method becomes a tool. Or reflection: true
+headers:                      # metadata on every call
+  authorization: Bearer \${${envName(name)}_TOKEN}
+# methods: [Example/Get]      # only these (or services: [Example]); absent: all
+---
+
+The service's methods reach the agent that opts in with:
+
+\`\`\`yaml
+tools: [${name}]
+\`\`\`
+`,
+    },
+    {
+      file: `tools/${name}/${name}.proto`,
+      content: `syntax = "proto3";
+
+package ${name.replace(/[^a-zA-Z0-9_]/g, "_")}.v1;
+
+service Example {
+  // Reads one item. Marked a read, so the Test button may call it.
+  rpc Get (GetRequest) returns (Item) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message GetRequest {
+  string id = 1;
+}
+
+message Item {
+  string id = 1;
+  string name = 2;
+}
 `,
     },
   ];

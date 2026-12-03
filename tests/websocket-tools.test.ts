@@ -89,7 +89,7 @@ test("check: config/websocket names the line; the schema takes the transport and
   const clean = scanFiles([{ path: "tools/feed.md", content: file.replace("ws://", "wss://") }]);
   assert.equal(clean.filter((f) => f.rule === "config/websocket").length, 0);
   assert.deepEqual(frontmatterProblems("tool", { transport: "websocket", name: "f", url: "wss://x", protocols: ["v1"], timeout: 20 }), []);
-  assert.match(JSON.stringify(frontmatterProblems("tool", { transport: "websockets" })), /not a transport — http, script, mcp, graphql or websocket/);
+  assert.match(JSON.stringify(frontmatterProblems("tool", { transport: "websockets" })), /not a transport — http, script, mcp, graphql, websocket or grpc/);
 });
 
 test("the starter is a tool file that parses, with no problem the check would raise", () => {

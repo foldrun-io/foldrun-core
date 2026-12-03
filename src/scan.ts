@@ -41,6 +41,7 @@ import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-time
 import { builtinToolNames } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
+import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
 
 export type ScanLevel = "error" | "warn" | "info";
 export type ScanCategory = "secret" | "security" | "content" | "supply-chain" | "config";
@@ -344,6 +345,17 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "`query:` (the egress proxy fills it in the opening request, for a secret bound to the site) and goes only over wss:// — " +
       "never over plain ws://, and never written into `url:` itself, where nothing fills it. `protocols:` are subprotocol names " +
       "(letters, digits and -._~). A tool with any of these problems gives its agent a tool that refuses to open.",
+  },
+  {
+    id: "config/grpc-proto",
+    category: "config",
+    level: "warn",
+    title: "A gRPC tool whose methods do not all become tools",
+    help:
+      "A `transport: grpc` tool turns each unary or server-streaming method in its `.proto` files into a tool. A `.proto` that " +
+      "does not parse or is not beside the tool file, an import that is not there, a client- or bidirectional-streaming method, " +
+      "or a `services:`/`methods:` entry that names nothing is left out — and a list that resolves nothing leaves the tool with no " +
+      "tools at all (it fails closed). No `target:`, or neither `proto:` nor `reflection: true`, gives it nothing to call.",
   },
   {
     id: "config/invalid-frontmatter",
@@ -1477,6 +1489,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
         const at = keyLine(lines, "operations") ?? keyLine(lines, "transport");
         for (const p of graphqlToolProblems(data, graphqlListReader(files, f.path))) {
           push("config/graphql-operations", f.path, /needs url:/.test(p) ? keyLine(lines, "transport") : at, `config/graphql-operations ${p}`, p);
+        }
+      }
+      // A gRPC tool's .proto files, parsed as the runtime will (FOL-680).
+      if (isGrpcTool(data)) {
+        const keyOf = (p: string) => (/^(transport|target): |needs target:|not a host:port/.test(p) ? "target" : /^max_messages/.test(p) ? "max_messages" : /^(services|methods): /.test(p) ? (p.startsWith("services") ? "services" : "methods") : /list leaves no method/.test(p) ? (keyLine(lines, "methods") ? "methods" : "services") : "proto");
+        for (const p of grpcToolProblems(data, graphqlListReader(files, f.path))) {
+          const at = keyLine(lines, keyOf(p)) ?? keyLine(lines, "transport");
+          push("config/grpc-proto", f.path, at, `config/grpc-proto ${p}`, p);
         }
       }
     }

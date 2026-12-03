@@ -187,18 +187,20 @@ const FLOW: FieldSpec[] = [
 const TOOL: FieldSpec[] = [
   { key: "name", type: "string", help: "defaults to the file or folder name" },
   { key: "description", type: "string", help: "what it does — the model chooses by it" },
-  { key: "transport", type: "string", values: ["http", "script", "mcp", "graphql", "websocket"], help: "http | script | mcp | graphql | websocket" },
+  { key: "transport", type: "string", values: ["http", "script", "mcp", "graphql", "websocket",
+    "grpc",
+  ], help: "http | script | mcp | graphql | websocket | grpc" },
   { key: "type", type: "string", legacy: true, help: "older spelling of transport" },
   { key: "outward", type: "boolean", help: "true: it changes something outside the project" },
   { key: "base", type: "string", help: "http: the API's base URL" },
-  { key: "headers", type: "object", help: "http, mcp, graphql or websocket: request headers (a WebSocket's opening request); ${SECRET} is filled server-side" },
+  { key: "headers", type: "object", help: "http, mcp, graphql, websocket or grpc: request headers (a WebSocket's opening request; grpc: metadata); ${SECRET} is filled server-side" },
   { key: "query", type: "object", help: "http or websocket: query parameters on every call (a WebSocket's address); ${SECRET} is filled server-side" },
-  { key: "methods", type: ["list", "string"], help: "http: GET, POST, PUT, PATCH, DELETE" },
+  { key: "methods", type: ["list", "string"], help: "http: GET, POST, PUT, PATCH, DELETE; grpc: the methods to offer — Service/Method" },
   { key: "openapi", type: "string", help: "http: an OpenAPI document for the operations" },
   { key: "operations", type: ["list", "object"], help: "http: which operations to offer; graphql: named queries and mutations, each a tool — inline documents or .graphql files beside the tool file" },
   { key: "mutations", type: "boolean", help: "graphql: true lets the generic query tool send mutations — read-only without it" },
   { key: "persisted", type: "string", values: ["apq"], help: "graphql: apq — send each query's hash first, the document only when the server asks (Automatic Persisted Queries)" },
-  { key: "rate", type: ["string", "number"], help: "http, graphql or websocket: N/s, N/minute, N/hour, or a number per second (a WebSocket's sends)" },
+  { key: "rate", type: ["string", "number"], help: "http, graphql, websocket or grpc: N/s, N/minute, N/hour, or a number per second (a WebSocket's sends)" },
   { key: "timeout", type: ["number", "string"], help: "seconds one call may take (websocket: the most one call waits for a reply, at most 120)" },
   { key: "run", type: "string", help: "script: the program, relative to the tool" },
   { key: "args", type: ["object", "list"], help: "script: its arguments, name → what it is; mcp: the command's arguments" },
@@ -213,6 +215,13 @@ const TOOL: FieldSpec[] = [
   { key: "url", type: "string", help: "mcp: a server over http; graphql: the endpoint every operation is sent to; websocket: the ws:// or wss:// address the socket opens" },
   { key: "protocols", type: ["list", "string"], help: "websocket: the subprotocols to offer (Sec-WebSocket-Protocol), in order" },
   { key: "guide", type: "string", legacy: true, help: "ignored — the guide is the body" },
+  // `transport: grpc` (FOL-680).
+  { key: "target", type: "string", help: "grpc: the server — host:port (443 when no port), or https://host:port" },
+  { key: "proto", type: ["list", "string"], help: "grpc: .proto files beside the tool file; each unary or server-streaming method becomes a tool" },
+  { key: "reflection", type: "boolean", help: "grpc: true — no .proto; ask the server what it offers (gRPC server reflection)" },
+  { key: "services", type: ["list", "string"], help: "grpc: only these services' methods — present but empty offers none" },
+  { key: "plaintext", type: "boolean", help: "grpc: true — HTTP/2 without TLS (h2c); a bound secret is never sent this way" },
+  { key: "max_messages", type: "number", help: "grpc: the most messages a server stream is read for, 1 to 1000 (default 100)" },
 ];
 
 const SKILL: FieldSpec[] = [

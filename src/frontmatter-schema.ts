@@ -71,7 +71,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     a2a: a2aPublishProblem,
   },
   "tool": {
-    transport: (v) => (["http", "script", "mcp", "graphql", "websocket"].includes(String(v).toLowerCase()) ? null : `"${String(v)}" is not a transport — http, script, mcp, graphql or websocket`),
+    transport: (v) => (["http", "script", "mcp", "graphql", "websocket", "grpc"].includes(String(v).toLowerCase()) ? null : `"${String(v)}" is not a transport — http, script, mcp, graphql, websocket or grpc`),
     methods: methodsProblem,
     rate: (v) => (parseRate(v) ? null : `"${shown(v)}" is not a rate — N/s, N/minute, N/hour, or a number per second, above 0`),
     secrets: modelSecretCollision,
@@ -142,7 +142,8 @@ export function frontmatterProblems(
     // A block holding only misplaced keys is reported above, key by key.
     if (JOBS.some((j) => j.name === key) && value && typeof value === "object" && !Array.isArray(value)) continue;
     const spec = fields.find((f) => f.key === key);
-    const check = CHECKS[kind]?.[key];
+    // A gRPC tool's `methods:` names Service/Method, not HTTP verbs (FOL-680).
+    const check = kind === "tool" && key === "methods" && isGrpcData(data) ? grpcMethodsProblem : CHECKS[kind]?.[key];
     if (!spec) {
       const meant = near(key, known);
       const home = belongsIn(key, kind);
@@ -233,6 +234,16 @@ function askProblem(v: unknown): string | null {
 }
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+const isGrpcData = (data: Record<string, unknown>) => typeof data.transport === "string" && data.transport.trim().toLowerCase() === "grpc";
+
+/** A gRPC tool's `methods:` entry: `Method`, `Service/Method`,
+ *  `pkg.Service/Method` or `pkg.Service.Method`. */
+function grpcMethodsProblem(v: unknown): string | null {
+  const list = Array.isArray(v) ? v.map(String) : String(v).split(",");
+  const bad = list.map((m) => m.trim()).filter((m) => m && !/^\/?[A-Za-z_][\w.]*(\/[A-Za-z_]\w*)?$/.test(m));
+  return bad.length ? `${bad.join(", ")} — not a gRPC method; write Service/Method` : null;
+}
+
 function methodsProblem(v: unknown): string | null {
   const list = Array.isArray(v) ? v.map(String) : String(v).split(",");
   const bad = list.map((m) => m.trim()).filter((m) => m && !METHODS.includes(m.toUpperCase()));
