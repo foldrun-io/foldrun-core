@@ -363,7 +363,7 @@ async function decideBudget(
   // anything else) written in between is read again, never written over.
   const laid = await layBudgetAnswer(tenant, workspace, run.id, mine);
   if (laid.stopped) throw new ApprovalError("the run was stopped — its budget gate no longer waits", 409);
-  if (!laid.run || (laid.steps.length === 0 && laid.shown.length === 0)) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
+  if (!laid.run || (laid.steps.length === 0 && laid.shown.length === 0 && !laid.held)) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
   return { run: laid.run, steps: laid.steps.length ? laid.steps : laid.shown };
 }
 

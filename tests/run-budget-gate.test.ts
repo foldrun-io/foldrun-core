@@ -424,3 +424,36 @@ test("files: every writer takes the run's write lock, so a stop cannot land betw
     assert.equal(readRun(T, W, "run-r6")!.stopRequested, true);
     assert.equal(fs.existsSync(lock), false, "no lock is left behind");
   }));
+
+test("files: the conditional write never holds the lock across an await, and never frees another holder's lock (Codex r7)", () =>
+  withDesk(COSTS, THREE, async () => {
+    const at = new Date().toISOString();
+    writeRun(T, W, parkedRecord("run-r7", at));
+    const read = (await readRunStamped(T, W, "run-r7"))!;
+    const started = Date.now();
+    const pending = writeRunIfUnchanged(T, W, read.run, read.stamp);
+    // A synchronous writer in the same turn does not wait on it.
+    writeRun(T, W, { ...read.run, tags: ["after"] } as RunRecord);
+    assert.equal(await pending, true, "it compared and wrote in the turn it was called");
+    assert.ok(Date.now() - started < 1_000, "nobody spun on a lock its holder could not release");
+    assert.deepEqual(readRun(T, W, "run-r7")!.tags, ["after"]);
+    // A lock someone else holds is waited for, and left in place: only its holder frees it.
+    const lock = path.join(process.env.FOLDRUN_DATA!, T, "workspaces", W, "runs", "run-r7.json.lock");
+    fs.writeFileSync(lock, "someone-else");
+    const again = (await readRunStamped(T, W, "run-r7"))!;
+    const waiting = writeRunIfUnchanged(T, W, again.run, again.stamp);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fs.readFileSync(lock, "utf8"), "someone-else");
+    fs.rmSync(lock);
+    assert.equal(await waiting, true);
+  }));
+
+test("an answer a loop wound back is still reported as held, not as a stopped run (Codex r7)", () =>
+  withDesk(COSTS, THREE, async () => {
+    const at = new Date().toISOString();
+    // Shown, ran, wound back: the gate is gone from the step, the answer id is on the run.
+    writeRun(T, W, { ...parkedRecord("run-r7b", at), status: "running", parkedAt: null, budgetAnswers: ["ba-w"], steps: parkedRecord("run-r7b", at).steps.map((s) => ({ ...s, status: "pending", budgetGate: undefined })) } as RunRecord);
+    const laid = await layBudgetAnswer(T, W, "run-r7b", { gate: "bg-r5", id: "ba-w", decision: "approve", who: "ana", byText: "by a human", at });
+    assert.equal(laid.held, true);
+    assert.equal(laid.stopped, false);
+  }));

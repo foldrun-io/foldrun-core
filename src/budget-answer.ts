@@ -113,6 +113,7 @@ export function applyBudgetAnswer(run: RunRecord, a: BudgetAnswer): number[] {
   if (held.length === 0) return [];
   const gate = held[0].s.budgetGate!;
   const rate = gate.creditsPerUsd ?? null;
+  run.budgetAnswers = [...(run.budgetAnswers ?? []).filter((x) => x !== a.id), a.id].slice(-50);
   if (a.decision === "approve") {
     for (const { s } of held) {
       s.status = "pending";
@@ -169,7 +170,7 @@ export async function layBudgetAnswer(
   workspace: string,
   runId: string,
   a: BudgetAnswer,
-): Promise<{ run: RunRecord | null; steps: number[]; shown: number[]; stopped: boolean }> {
+): Promise<{ run: RunRecord | null; steps: number[]; shown: number[]; held?: boolean; stopped: boolean }> {
   for (let i = 0; i < 20; i++) {
     const got = await readRunStamped(tenant, workspace, runId);
     if (!got) return { run: null, steps: [], shown: [], stopped: false };
@@ -178,7 +179,7 @@ export async function layBudgetAnswer(
     // Already shown (a driver laid it on, and may have finished the run
     // since): this answer held, whatever the run did after it.
     const already = shownOf();
-    if (already.length) return { run, steps: [], shown: already, stopped: false };
+    if (already.length || run.budgetAnswers?.includes(a.id)) return { run, steps: [], shown: already.length ? already : [], held: true, stopped: false };
     if (run.stopRequested || run.status === "completed" || run.status === "failed") return { run, steps: [], shown: [], stopped: true };
     const steps = applyBudgetAnswer(run, a);
     const shown = shownOf();

@@ -4279,6 +4279,10 @@ export interface RunRecord {
   /** FOL-669: a person (or `approve_within:`) stopped the run at a budget
    *  gate. Terminal: the runner launches and rescues nothing after it. */
   budgetStop?: { at: string; by: string; spentUsd: number; ceilingUsd: number };
+  /** The budget answers this run has shown (budget-answer.ts ids): kept when
+   *  a loop winds a gate's group back, so the answer's writer can tell its
+   *  answer held from a run stopped before it was shown (FOL-669). */
+  budgetAnswers?: string[];
   /** The flow's `compute:` when this run was first driven — what its steps
    *  may hold together at once, its own pool (27 Oct 2026). Null: none. */
   compute?: { vcpu?: number; memGiB?: number; diskGiB?: number } | null;
@@ -4627,11 +4631,11 @@ export function writeRun(tenant: string, workspace: string, run: RunRecord) {
   // Every file writer takes the run's write lock (FOL-669): a conditional
   // write (writeRunIfUnchanged) compares and renames under it, so no other
   // write — a stop above all — can land between its check and its rename.
-  const lock = takeRunLockSync(p);
+  const held = takeRunLockSync(p);
   try {
     writeRunFile(p, run);
   } finally {
-    releaseRunLock(lock);
+    releaseRunLock(held);
   }
 }
 
@@ -4639,11 +4643,13 @@ const runLockOf = (p: string) => `${p}.lock`;
 const LOCK_STALE_MS = 10_000;
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Try once; a lock its holder left behind past LOCK_STALE_MS is taken over. */
-function tryRunLock(lock: string): boolean {
+/** Try once; a lock its holder left behind past LOCK_STALE_MS is taken
+ *  over. The lock file holds its holder's token: a holder releases only
+ *  its own lock, and checks it still holds it before it replaces a record. */
+function tryRunLock(lock: string, token: string): boolean {
   try {
     fs.mkdirSync(path.dirname(lock), { recursive: true });
-    fs.closeSync(fs.openSync(lock, "wx", 0o600));
+    fs.writeFileSync(lock, token, { flag: "wx", mode: 0o600 });
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
@@ -4656,26 +4662,34 @@ function tryRunLock(lock: string): boolean {
   }
 }
 
-function takeRunLockSync(p: string): string {
+const newLockToken = () => `${process.pid}.${randomBytes(8).toString("hex")}`;
+
+/** Every holder keeps the lock for one synchronous turn — a stat, a write
+ *  and a rename, milliseconds — and never across an await, so no writer in
+ *  the same process can wait on a holder that cannot run. */
+function takeRunLockSync(p: string): { lock: string; token: string } {
   const lock = runLockOf(p);
-  // A holder keeps it for one stat and one rename: a few milliseconds.
-  for (let i = 0; !tryRunLock(lock); i++) {
+  const token = newLockToken();
+  for (let i = 0; !tryRunLock(lock, token); i++) {
     if (i > 2_000) throw new Error(`run record ${path.basename(p)} stayed locked`);
     sleepSync(2);
   }
-  return lock;
+  return { lock, token };
 }
 
-async function takeRunLock(p: string): Promise<string> {
-  const lock = runLockOf(p);
-  for (let i = 0; !tryRunLock(lock); i++) {
-    if (i > 2_000) throw new Error(`run record ${path.basename(p)} stayed locked`);
-    await new Promise((r) => setTimeout(r, 2));
+/** Still ours? A holder stalled past LOCK_STALE_MS may have been taken over. */
+const holdsRunLock = (h: { lock: string; token: string }): boolean => {
+  try {
+    return fs.readFileSync(h.lock, "utf8") === h.token;
+  } catch {
+    return false;
   }
-  return lock;
-}
+};
 
-const releaseRunLock = (lock: string) => fs.rmSync(lock, { force: true });
+/** Release only our own lock, never a successor's. */
+const releaseRunLock = (h: { lock: string; token: string }) => {
+  if (holdsRunLock(h)) fs.rmSync(h.lock, { force: true });
+};
 
 function writeRunFile(p: string, run: RunRecord) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -4737,19 +4751,28 @@ export async function writeRunIfUnchanged(tenant: string, workspace: string, run
     return true;
   }
   const p = runFilePath(tenant, workspace, run.id);
-  const lock = await takeRunLock(p);
-  try {
-    let now: string | null = null;
-    try {
-      now = fileStamp(fs.statSync(p));
-    } catch {
-      now = null;
+  const held = { lock: runLockOf(p), token: newLockToken() };
+  for (let i = 0; ; i++) {
+    // Taken, compared, written and released in one synchronous turn: the
+    // lock is never held across an await (a writeRun in this process
+    // waiting on it would block the turn that releases it).
+    if (tryRunLock(held.lock, held.token)) {
+      try {
+        let now: string | null = null;
+        try {
+          now = fileStamp(fs.statSync(p));
+        } catch {
+          now = null;
+        }
+        if (now !== stamp || !holdsRunLock(held)) return false;
+        writeRunFile(p, run);
+        return true;
+      } finally {
+        releaseRunLock(held);
+      }
     }
-    if (now !== stamp) return false;
-    writeRunFile(p, run);
-    return true;
-  } finally {
-    releaseRunLock(lock);
+    if (i > 2_000) throw new Error(`run record ${path.basename(p)} stayed locked`);
+    await new Promise((r) => setTimeout(r, 2));
   }
 }
 
