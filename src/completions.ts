@@ -220,7 +220,6 @@ const FIELDS: Record<string, Completion[]> = {
       hint: "a WebSocket: a send and a read tool on one socket for the step",
     },
     { label: "protocols", insert: "protocols: [v1.json]", hint: "websocket: subprotocols to offer" },
-    },
     {
       label: "grpc",
       insert: "transport: grpc\ntarget: api.example.com:443\nproto: [service.proto]\nheaders:\n  authorization: Bearer ${TOKEN_NAME}",

@@ -720,13 +720,15 @@ export function buildApiTools(
       );
       closers.push(built.close);
       testSetters.push(built.setTestRun);
-      for (const t of built.tools) {
-        tools.push(t.def);
-        const sdkName = `mcp__foldrun_apis__${t.name}`;
-        toolNames.push(sdkName);
-        owners[sdkName] = api.name;
-        methods[sdkName] = t.method;
+      // Its send and read go together, through the step's one name check
+      // (FOL-680): a taken name leaves the whole tool out, said once.
+      const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined);
+      if (taken.length) {
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
+        continue;
       }
+      for (const t of built.tools) register(t.name, t.def, api.name, t.method);
       promptLines.push(...built.promptLines);
       continue;
     }

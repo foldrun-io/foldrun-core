@@ -959,3 +959,14 @@ test("a partial message then a failing status: the status is the outcome", async
   }
 });
 
+
+test("a WebSocket tool whose send or read name a gRPC tool already has is left out whole (rebase onto FOL-681)", () => {
+  const proto = `syntax = "proto3"; package p; message M {} service S { rpc send (M) returns (M); }`;
+  const g = (parseToolDef({ transport: "grpc", name: "feed", description: "d", target: "a.example:443", proto: "x.proto" }, "feed", "", () => ({ text: proto })) as { spec: ApiSpec }).spec;
+  const w = (parseToolDef({ transport: "websocket", name: "feed", description: "d", url: "wss://a.example/s" }, "feed", "") as { spec: ApiSpec }).spec;
+  const apis = attachGrpc([g, w], typedToolName).specs;
+  const built = buildApiTools("", apis, undefined, { env: {}, missing: [] });
+  assert.deepEqual(built.toolNames, ["mcp__foldrun_apis__feed_send"]);
+  assert.match(built.promptLines.join("\n"), /feed\*\* — not offered/);
+  for (const c of built.closers ?? []) void c();
+});
