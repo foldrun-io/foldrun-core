@@ -659,3 +659,26 @@ test("an execution's first go says whose key it rides; refused, the go never sta
     }
   });
 });
+
+// Codex round 18 on B3b-1: fails on 53d4a26.
+test("a retry approved for another model without a payer still says whose key it rides before it runs", async () => {
+  const sent: string[] = [];
+  await withHooks(async (a) => {
+    sent.push(a.input.model);
+    return bad();
+  }, () => null, async () => {
+    const before = platform.stepAdmit;
+    registerPlatform({
+      // max is fine in principle, but not on the operator's key.
+      stepAdmit: async (a) => (a.firstGo && a.model === "opus" && a.supply === "operator" ? "max is not funded on the operator's key" : null),
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] })], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.deepEqual(sent, ["haiku"], "the max retry never ran");
+      assert.match(done!.billingRefused ?? "", /operator's key/);
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
+});

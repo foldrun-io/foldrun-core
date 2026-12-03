@@ -7420,6 +7420,8 @@ function driveRunInner(
         // A live sandbox runs on what it started with: its record stands.
         if (!(resume && liveSandbox(step))) {
           step.executionModel = modelKey(model);
+          // Approved without a payer: the next go says whose key it rides.
+          delete step.executionSupply;
           if (model?.own) step.executionAgentModel = model.own;
           else delete step.executionAgentModel;
         }
@@ -8129,6 +8131,7 @@ function driveRunInner(
               // further goes are checked against.
               child.executionRun = run.id;
               child.executionModel = modelKey(asked);
+              delete child.executionSupply;
               if (asked?.own) child.executionAgentModel = asked.own;
               else delete child.executionAgentModel;
             }
@@ -8471,6 +8474,8 @@ function driveRunInner(
                       return;
                     }
                     step.executionModel = modelKey(asked);
+                    // Approved without a payer: the next go says whose key it rides.
+                    delete step.executionSupply;
                     if (asked.own) step.executionAgentModel = asked.own;
                     else delete step.executionAgentModel;
                     save();
