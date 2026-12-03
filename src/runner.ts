@@ -7056,6 +7056,13 @@ function driveRunInner(
         step.sandbox = null;
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
+        // A billed job ends with a row of its own, even one that never ran:
+        // the platform counts a job over by it, and releases what it held
+        // for it (FOL-713 B3b, Codex on B3b-2 round 12). One already owed by
+        // a lost driver is written by the resume sweep below instead.
+        if (step.executionId && step.attemptPending === undefined && (platform.stepAdmit || platform.stepAttempted || platform.stepClosed) && !(step.tries ?? []).some((t) => t.execution === step.executionId)) {
+          recordAttempt(step, 1, "failed", step.tryStartedAt ?? new Date().toISOString(), typeof step.tryEventsFrom === "number" && step.tryEventsFrom <= step.events.length ? step.tryEventsFrom : step.events.length, false, step.model, false);
+        }
         void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         const entry = asker?.delegations?.find((d) => d.id === step.delegation);
         if (entry && entry.status === "running") entry.status = "failed";
