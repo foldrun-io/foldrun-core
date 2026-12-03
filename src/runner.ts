@@ -2647,7 +2647,7 @@ export function recordAttempt(
   // actually sent, never by the tier word (FOL-713 B3b).
   const fundedWire = step.executionModel?.split("|")[1];
   const billed = billedOn ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}), ...(fundedWire ? { wire: fundedWire } : {}) } : {};
-  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed }] : [];
+  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed, ...step.podLostTry }] : [];
   // From the step's figure when this attempt began (its mark), so bytes an
   // older row never counted (one from before the field) stay off it.
   const mark = step.trafficMark;
@@ -5303,6 +5303,10 @@ async function runStepBody(
             image: "slim",
             browserPod: browserPodLine(first.browserPod!),
             ...(step.meteredAtDoor ? { meteredAtDoor: true } : {}),
+            // Whose key and which model the slim go rode: the full go after
+            // it may ride another (FOL-713 B3b, Codex on B3b-2 round 13).
+            ...(step.supply ? { supply: step.supply } : {}),
+            ...(step.executionModel?.split("|")[1] ? { wire: step.executionModel.split("|")[1] } : {}),
           };
           const again = { ...lastArgs, input: { ...lastArgs.input, image: "full" as const }, resume: null };
           // A fresh pod on the same args: its meter is theirs.

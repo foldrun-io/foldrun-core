@@ -750,3 +750,16 @@ test("a busy provider's retry inside one attempt is asked before it starts", asy
     }
   });
 });
+
+// FOL-713 B3b-2 (Codex r13): a lost slim go's row keeps whose key and which model it rode.
+test("a lost slim go's row keeps its own supply and wire, not the full go's after it", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.05, attempts: 1,
+    executionId: "x-1", supply: "operator", executionModel: "sonnet|op-model",
+    podLostTry: { status: "lost", costUsd: 0.25, tokens: null, computeSecs: 1, finishedAt: "", supply: "own", wire: "own-model" },
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  billingOn(() => recordAttempt(s, 1, "completed", new Date().toISOString(), 0));
+  const [lost, full] = s.tries!;
+  assert.deepEqual([lost.supply, lost.wire], ["own", "own-model"]);
+  assert.deepEqual([full.supply, full.wire], ["operator", "op-model"]);
+});
