@@ -37,6 +37,8 @@ import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
+import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
+import { builtinToolNames } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 
@@ -371,6 +373,18 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "Each model takes its own effort levels: GPT-6 and Claude take all five, Gemini stops at high, Kimi has low, high and max. " +
       "The step still runs, at the nearest level the model has, and the step's log says so. Write the level it has, or choose " +
       "a provider whose model has the one you want (Settings → Models).",
+  },
+  {
+    // FOL-698 (owner, 3 Dec 2026: steer to the step's ask:, which parks for free).
+    id: "config/ask-paid-wait",
+    category: "config",
+    level: "warn",
+    title: "An agent that may wait long for a person in its sandbox, where a step ask: would wait for free",
+    help:
+      "While ask_person waits for an answer the step's sandbox stays up and is charged, for up to the step's `timeout:` (or 30 " +
+      "minutes) in all. A question you know before the work starts goes on the flow step instead, as `ask: <question>`: the run " +
+      "parks with no sandbox until it is answered, costs nothing while it waits, and the answer reaches the step's prompt. Keep " +
+      "`ask` in tools for the rare question that only comes up halfway through, with a short `ask: {timeout}`.",
   },
   {
     id: "config/own-model-key",
@@ -1174,6 +1188,58 @@ export const PER_FILE_RULE = 100;
  * PER_FILE_RULE times in one file.
  */
 /**
+ * config/ask-paid-wait (FOL-698): an agent granted the built-in `ask` (as the runner grants it: not a `[[link]]`, not
+ * `{ask: ask}`) with an `ask: {timeout}` over the default 30 minutes, run without a question asked first. Every minute
+ * ask_person waits is paid sandbox time; a step's `ask:` parks the run for free. Each use is judged on its own (Codex
+ * review): a model step of a flow without `ask:` (said on the step's line), its `on-fail:` rescuer (gated as the step
+ * is), a `delegate:` pick (a fresh step the chooser's gate does not cover), and an agent no flow step runs (said on its `ask:` line, since it runs alone).
+ * Subflow wrappers and `run:` commands make no model calls and are skipped (a command's rescuer is not).
+ */
+function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): void {
+  const long = new Map<string, AgentFacts>();
+  for (const a of agents) if (builtinToolNames(a.data.tools, true).includes("ask") && askTimeoutSec(a.data) > ASK_DEFAULT_SEC) long.set(a.name, a);
+  if (!long.size) return;
+  const mins = (sec: number) => Math.round(sec / 60);
+  const say = (file: string, line: number | undefined, key: string, who: string, askSec: number, stepTimeout: number | undefined) =>
+    push(
+      "config/ask-paid-wait",
+      file,
+      line,
+      `config/ask-paid-wait ${file} ${key}`,
+      `${who} has ask: {timeout: ${mins(askSec)}m} and no question asked before it starts: while ask_person waits the sandbox is charged, one question up to ${mins(Math.min(askSec, paidWaitAllowanceSec(stepTimeout)))} min and all of a step's waits up to ${mins(paidWaitAllowanceSec(stepTimeout))} min (its timeout: or 30 min) — put a question known before the work on the flow step as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-step.`,
+    );
+  const used = new Set<string>();
+  for (const fl of flows) {
+    let steps: FlowStep[];
+    try {
+      steps = parseFlow(fl.file, fl.content).steps ?? [];
+    } catch {
+      continue;
+    }
+    for (const st of steps) {
+      if (st.subflow) continue;
+      // A rescuer takes the step over with its question, answer and timeout (runner: rescue); a delegate pick is a
+      // fresh step with neither the chooser's gate nor its timeout.
+      // A `run:` command makes no model call itself, but its rescuer is a model step.
+      const uses: Array<{ agent: string | undefined; gated: boolean; how: string; role: string; timeout: number | undefined }> = st.run ? [] : [{ agent: st.agent, gated: Boolean(st.ask), how: "", role: "step", timeout: st.timeout }];
+      if (st.onFail) uses.push({ agent: st.onFail, gated: Boolean(st.ask), how: ` (on-fail: of step ${st.agent})`, role: "on-fail", timeout: st.timeout });
+      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of step ${st.agent})`, role: "delegate", timeout: undefined });
+      for (const u of uses) {
+        if (!u.agent) continue;
+        used.add(u.agent);
+        const a = long.get(u.agent);
+        if (!a || u.gated) continue;
+        say(fl.file, st.line, `${st.line ?? 0} ${u.role} ${u.agent}`, `[[${u.agent}]]${u.how}`, askTimeoutSec(a.data), u.timeout);
+      }
+    }
+  }
+  for (const a of long.values()) {
+    if (used.has(a.name)) continue;
+    say(a.file, keyLine(a.lines, "ask") ?? keyLine(a.lines, "tools"), "agent", a.name, askTimeoutSec(a.data), undefined);
+  }
+}
+
+/**
  * An `effort:` the model a step will run on does not have: warned, not
  * refused — the step runs at the nearest level, and a file stays valid when
  * the account changes provider. Agents' own effort, a flow's default and a
@@ -1433,6 +1499,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     for (const a of agents) if (a.data.provider) say(a.file, files.find((f) => f.path === a.file)?.content ?? "");
     if (workspaceMd && ownWorkspaceProvider) say(workspaceMd.path, workspaceMd.content);
   }
+  scanAskWaits(agents, flows, push);
   if (options.effortRunsAs && !ownWorkspaceProvider) scanEfforts(agents, flows, options.effortRunsAs, push);
   if (options.outputCeiling && !ownWorkspaceProvider) scanOutputs(agents, flows, options.outputCeiling, push);
   for (const m of more.values()) {

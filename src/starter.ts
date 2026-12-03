@@ -481,7 +481,7 @@ Indented under a step, any of:
 | \`on-fail: [[agent]]\` | who handles it when this step fails |
 | \`wait: 30m\` | pause before running — \`90s\`, \`30m\`, \`4h\`, \`3d\` |
 | \`wait: event\` | hold until something POSTs the run's event URL; the body reaches the step |
-| \`ask: <question>\` | ask a human, use the answer |
+| \`ask: <question>\` | ask a human, use the answer — the run parks with no sandbox, free while it waits; prefer it to an agent's mid-step \`ask_person\` (paid wait) |
 | \`preview: draft/*.mdx\` | what the approval box shows — paths under \`storage/\`, globs allowed |
 | \`delegate: [[a]], [[b]]\` | hand the step to whichever fits, up to 5 |
 | \`run: npm test\` | run this command in the agent's sandbox instead of the model; exit 0 passes (inputs as files: \`$FOLDRUN_PREVIOUS_FILE\`, \`$FOLDRUN_ITEM_FILE\`) |
@@ -510,7 +510,7 @@ effort: low                 # how hard to think about it
 size: large                 # small | large | heavy — the sandbox it rents
 media: text                 # text | as-is — an image handed to it: read into text (no image tokens) or looked at itself
 resources: { memory: 4Gi }  # optional: cpu, memory, disk in numbers, over the size class
-tools: [web, read, ask, peers, text, my-folder-tool]  # built-ins and your own tools/, one list; \`ask\` lets it ask you mid-step, \`peers\` lets it message the steps running beside it, \`text\` reads images, PDFs, office files and recordings as text, \`docs\` reads a library's current docs, \`video\` renders Remotion video
+tools: [web, read, ask, peers, text, my-folder-tool]  # built-ins and your own tools/, one list; \`ask\` lets it ask you mid-step (its sandbox is charged while it waits: a question known before the step goes in the flow as \`ask:\`), \`peers\` lets it message the steps running beside it, \`text\` reads images, PDFs, office files and recordings as text, \`docs\` reads a library's current docs, \`video\` renders Remotion video
 second_model: openai/gpt-5.5  # with tools: [debate, review]: another provider's model argues an idea or reviews code, in foldrun code and cloud steps; only what the agent sends it leaves
 disallowedTools: [Bash]     # subtract from what it would otherwise have
 skills: [house-style]       # from skills/, the library, or the platform's gallery (modern-website, xlsx, pdf, data-analysis, … — \`foldrun gallery\` lists them; by name only)
