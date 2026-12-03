@@ -1,0 +1,150 @@
+// FOL-713 B3b: every launch of a step is one execution a platform funds
+// before it starts (stepAdmit) and closes once it is over (stepClosed), with
+// each attempt's try row tagged with it, so the platform bills an execution
+// by its own rows (executionMeter).
+//
+//   node --test tests/execution-hooks.test.ts
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { startFlowRun, waitForRun } from "../src/runner.ts";
+import { executionMeter, runExecutions, runListMeter, type FlowStep, type RunRecord } from "../src/store.ts";
+import { registerPlatform, platform } from "../src/platform.ts";
+import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
+
+type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
+type Calls = { admit: { step: number; id: string; resume: boolean; model?: string }[]; attempted: { step: number; id: string }[]; closed: { step: number; id: string; status: string }[] };
+
+async function withHooks(fake: Fake, refuse: (step: number, admits: number) => string | null, body: (calls: Calls) => Promise<void>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-exec-"));
+  const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION, base: process.env.FOLDRUN_RETRY_BASE_MS };
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_RUN_ISOLATION = "fake";
+  process.env.FOLDRUN_RETRY_BASE_MS = "20";
+  const before = { isolation: platform.isolation, stepAdmit: platform.stepAdmit, stepAttempted: platform.stepAttempted, stepClosed: platform.stepClosed };
+  const calls: Calls = { admit: [], attempted: [], closed: [] };
+  registerPlatform({
+    isolation: { fake },
+    stepAdmit: async (a) => {
+      calls.admit.push({ step: a.step, id: a.executionId, resume: a.resume, model: a.model });
+      return a.resume ? null : refuse(a.step, calls.admit.filter((c) => !c.resume).length);
+    },
+    stepAttempted: async (a) => void calls.attempted.push({ step: a.step, id: a.executionId }),
+    stepClosed: async (a) => void calls.closed.push({ step: a.step, id: a.executionId, status: a.run.steps[a.step].status }),
+  });
+  try {
+    const ws = path.join(root, "acme/workspaces/desk");
+    for (const a of ["worker", "fixer"]) {
+      fs.mkdirSync(path.join(ws, "agents", a), { recursive: true });
+      fs.writeFileSync(path.join(ws, "agents", a, "agent.md"), `---\nname: ${a}\ndescription: works\n---\n\nWork.\n`);
+    }
+    fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
+    fs.mkdirSync(path.join(ws, "flows"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+    await body(calls);
+  } finally {
+    registerPlatform(before);
+    for (const [k, v] of [["FOLDRUN_DATA", prev.data], ["FOLDRUN_RUN_ISOLATION", prev.iso], ["FOLDRUN_RETRY_BASE_MS", prev.base]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const step = (extra: Partial<FlowStep> = {}): FlowStep => ({ agent: "worker", instruction: "work", group: 1, optional: false, ...extra });
+const ok = (cost = 0.02): ContainerStepOutcome => ({ status: "completed", result: "done", costUsd: cost, usage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 2000 } });
+const bad = (cost = 0.01): ContainerStepOutcome => ({ status: "failed", result: "no", costUsd: cost, usage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, reason: "boom", timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 1000 } });
+
+test("a retried step is ONE execution: admitted once, each attempt reported, closed once, every try row tagged", async () => {
+  let n = 0;
+  await withHooks(async () => (++n === 1 ? bad() : ok()), () => null, async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 2 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    const s = done!.steps[0];
+    assert.equal(calls.admit.filter((c) => !c.resume).length, 1);
+    assert.equal(calls.attempted.length, 2, "both attempts reported");
+    assert.equal(calls.closed.length, 1);
+    assert.equal(calls.closed[0].status, "completed", "closed once it is over");
+    const id = calls.admit[0].id;
+    assert.match(id, /^x-[0-9a-f]{16}$/);
+    assert.equal(s.executionId, id);
+    assert.equal(s.executionClosed, id);
+    assert.deepEqual(s.tries!.map((t) => t.execution), [id, id]);
+    // The execution's meter is its rows: both attempts' tokens.
+    // One execution holding every try: its meter is the run's own.
+    const whole = runListMeter(done!);
+    const mine = executionMeter(done!, id);
+    assert.equal(mine.tokenCostUsd, whole.tokenCostUsd);
+    assert.equal(mine.computeSecs, whole.computeSecs);
+    assert.equal(mine.compute.flatSecs + mine.compute.coreSecs, whole.compute.flatSecs + whole.compute.coreSecs);
+    assert.equal(mine.netInBytes, whole.netInBytes);
+    assert.deepEqual(runExecutions(done!), [id]);
+  });
+});
+
+test("two steps are two executions; a refusal fails the step not started and the run starts nothing after it", async () => {
+  await withHooks(async () => ok(), (stepIndex) => (stepIndex === 1 ? "your plan's credit renews on 1 Jan · turn on pay as you go or top up" : null), async (calls) => {
+    const run = startFlowRun("acme", "desk", [step(), step({ group: 2 }), step({ group: 3 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.equal(done!.steps[0].status, "completed");
+    assert.equal(done!.steps[1].status, "failed");
+    assert.match(done!.steps[1].events.at(-1)?.text ?? "", /not started — your plan's credit renews/);
+    assert.equal(done!.steps[1].tries?.length ?? 0, 0, "nothing ran");
+    assert.equal(done!.steps[2].status === "completed", false, "no later group");
+    assert.equal(calls.admit.filter((c) => !c.resume).length, 2, "the third step was never admitted");
+    assert.deepEqual(calls.closed.map((c) => c.step), [0], "a refused execution has nothing to close");
+    assert.match(done!.billingRefused ?? "", /plan's credit/);
+    assert.notEqual(calls.admit[0].id, calls.admit[1].id);
+  });
+});
+
+test("an on-fail rescue is its own execution with its own try row; a refusal also stops the rescue", async () => {
+  let n = 0;
+  await withHooks(async () => (++n === 1 ? bad() : ok()), () => null, async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ onFail: "fixer" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed", "rescued");
+    const rescue = done!.steps.find((s) => s.rescueOf === "worker")!;
+    assert.ok(rescue.executionId && rescue.executionId !== done!.steps[0].executionId);
+    assert.equal(rescue.tries?.length, 1);
+    assert.equal(rescue.tries![0].execution, rescue.executionId);
+    assert.equal(calls.closed.length, 2);
+  });
+  await withHooks(async () => bad(), (_s, admits) => (admits === 2 ? "refused" : null), async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ onFail: "fixer" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    const rescue = done!.steps.find((s) => s.rescueOf === "worker");
+    assert.ok(!rescue || !rescue.tries?.length, "the rescue did not run");
+    assert.equal(calls.admit.filter((c) => !c.resume).length, 2);
+  });
+});
+
+test("an execution's meter bills each try at the size it ran at, and its own bytes", () => {
+  const run = {
+    steps: [
+      {
+        agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, attempts: 2,
+        traffic: { rxBytes: 300, txBytes: 30 },
+        tries: [
+          { n: 1, status: "failed", costUsd: 0, tokens: null, computeSecs: 10, startedAt: "", finishedAt: "", execution: "x-1", reserved: { cpus: 1, memGiB: 2 }, rxBytes: 100, txBytes: 10 },
+          { n: 2, status: "completed", costUsd: 0, tokens: null, computeSecs: 5, startedAt: "", finishedAt: "", execution: "x-1", reserved: { cpus: 2, memGiB: 4 }, rxBytes: 200, txBytes: 20 },
+        ],
+      },
+    ],
+  } as unknown as RunRecord;
+  const m = executionMeter(run, "x-1");
+  assert.equal(m.compute.coreSecs, 10 * 1 + 5 * 2);
+  assert.equal(m.compute.gibSecs, 10 * 2 + 5 * 4);
+  assert.equal(m.netInBytes, 300);
+  assert.equal(m.netOutBytes, 30);
+  const untagged = executionMeter(run, undefined);
+  assert.equal(untagged.netInBytes, 0, "no bytes left for untagged rows");
+  assert.equal(untagged.steps, 0);
+});

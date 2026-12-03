@@ -99,6 +99,23 @@ export interface PlatformHooks {
    */
   runSpend(run: RunRecord): number;
   /**
+   * FOL-713 B3b: fund a step execution before it starts. Asked once per
+   * execution before its first attempt (`resume: false`), again when it is
+   * resumed by a later driver or a retry changes its model (`resume: true`,
+   * never refused for the resume alone). `executionId` is on the step's
+   * record, saved, before this is asked. Null: go. A string: refused — the
+   * step fails not started with it, and the run starts nothing new.
+   * Optional: without it every execution goes.
+   */
+  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; resume: boolean }): Promise<string | null>;
+  /** FOL-713 B3b: an attempt of the execution ended and its try row is on
+   *  the record (a retry may follow). Optional. */
+  stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;
+  /** FOL-713 B3b: the execution is over — every way a launched step ends.
+   *  Asked once; the record says so after it returns (`executionClosed`).
+   *  A throw leaves it to be closed again later. Optional. */
+  stepClosed?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;
+  /**
    * FOL-669: what a run has spent, for its `budget:` gate — payer-independent.
    * `runSpend` is the bill, which leaves out calls foldrun's gateway meters
    * itself and an account's own key; a budget the person set over "AI per

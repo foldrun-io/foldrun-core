@@ -3766,6 +3766,15 @@ export interface StepAttempt {
    *  the re-run on full, or why it was not re-run. */
   image?: "full" | "slim";
   browserPod?: string;
+  /** The step execution this try belongs to (FOL-713 B3b): the id a
+   *  platform funds and closes. Absent on rows from before. */
+  execution?: string;
+  /** What this try's sandbox was given (the step's `reserved` then): a
+   *  retry may run at another size, and each try is billed at its own. */
+  reserved?: { cpus: number; memGiB: number; diskGiB?: number } | null;
+  /** Bytes this try's sandbox moved (its share of the step's `traffic`). */
+  rxBytes?: number;
+  txBytes?: number;
 }
 
 /** The step's totals across its attempts, from the rows. Null where no
@@ -3847,6 +3856,13 @@ export interface BudgetGate {
 }
 
 export interface StepRecord {
+  /** The step execution running now or last (FOL-713 B3b): one admitted
+   *  run of the step, kept through a re-attach, a room deferral and an
+   *  interrupted backoff; new for a fresh start, a loop's next cycle and a
+   *  rerun. A platform funds it before it starts and closes it after. */
+  executionId?: string;
+  /** The execution the platform has closed (its close hook returned). */
+  executionClosed?: string;
   agent: string;
   instruction: string;
   /** Questions the agent asked a person mid-step (tools: [ask]), newest
@@ -4277,6 +4293,12 @@ export interface RefusedOutput {
 }
 
 export interface RunRecord {
+  /** A platform refused to fund a step (FOL-713 B3b): nothing new starts —
+   *  no next group, rescue, retry or fan-out copy — and the run fails with
+   *  this text once the steps already started finish. */
+  billingRefused?: string;
+  /** The platform's admission hold this run was started on. */
+  reservationId?: string;
   id: string;
   flow: string; // flow name, or "adhoc:<agent>" for direct agent runs
   /** Tags supplied when the run started — skills can require one. */
@@ -5558,6 +5580,70 @@ export function runComputeMeter(run: RunRecord): {
  *  door did not meter are. */
 export function runListMeter(run: RunRecord): ReturnType<typeof runMeter> & { compute: ReturnType<typeof runComputeMeter> } {
   return { ...runMeter(run), compute: runComputeMeter(run) };
+}
+
+/**
+ * One step execution's meter (FOL-713 B3b), in runListMeter's shape: the
+ * try rows tagged with it, each billed by its own supply, size and
+ * traffic, as the run meter bills an attempt. A delegated child's tries
+ * carry its parent's execution, so they count here too. `execution`
+ * undefined: the rows tagged with none (from before the field), billed at
+ * their step's figures as runListMeter bills them.
+ */
+export function executionMeter(run: RunRecord, execution: string | undefined): ReturnType<typeof runListMeter> {
+  let steps = 0, computeSecs = 0, smallSecs = 0, netInBytes = 0, netOutBytes = 0, tokenCostUsd = 0;
+  let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, flatSecs = 0;
+  for (const s of run.steps) {
+    if (s.carriedFrom || s.reusedFrom) continue;
+    const tries = (s.tries ?? []).filter((t) => t.execution === execution);
+    if (execution === undefined) {
+      // Untagged: the step's bytes no tagged try accounts for (a row from
+      // before the field kept its traffic on the step only).
+      const all = s.traffic ?? (s.actual ? { rxBytes: s.actual.rxBytes ?? 0, txBytes: s.actual.txBytes ?? 0 } : null);
+      const tagged = (s.tries ?? []).filter((t) => t.execution !== undefined);
+      if (all) {
+        netInBytes += Math.max(0, all.rxBytes - tagged.reduce((n, t) => n + (t.rxBytes ?? 0), 0));
+        netOutBytes += Math.max(0, all.txBytes - tagged.reduce((n, t) => n + (t.txBytes ?? 0), 0));
+      }
+    }
+    if (!tries.length) continue;
+    steps += 1;
+    tokenCostUsd += billedTokenCost({ ...s, tries, costUsd: tries.reduce((n, t) => n + (t.costUsd ?? 0), 0) });
+    for (const t of tries) {
+      const secs = t.computeSecs ?? 0;
+      computeSecs += secs;
+      if (s.size === "small") smallSecs += secs;
+      if (execution !== undefined) {
+        netInBytes += t.rxBytes ?? 0;
+        netOutBytes += t.txBytes ?? 0;
+      }
+      const r = t.reserved ?? (execution === undefined ? s.reserved : null);
+      if (secs > 0) {
+        if (r) {
+          coreSecs += secs * r.cpus;
+          gibSecs += secs * r.memGiB;
+          diskGibSecs += secs * (r.diskGiB ?? 0);
+        } else flatSecs += secs;
+      }
+    }
+  }
+  return {
+    tokenCostUsd,
+    steps,
+    computeSecs,
+    smallSecs,
+    netBytes: netInBytes + netOutBytes,
+    netInBytes,
+    netOutBytes,
+    compute: { coreSecs, gibSecs, diskGibSecs, busyCpuSecs: 0, flatSecs },
+  };
+}
+
+/** The executions a run's tries name, in the order they first ran. */
+export function runExecutions(run: RunRecord): string[] {
+  const seen: string[] = [];
+  for (const s of run.steps) for (const t of s.tries ?? []) if (t.execution && !seen.includes(t.execution)) seen.push(t.execution);
+  return seen;
 }
 
 export function runDurationSecs(run: RunRecord): number | null {

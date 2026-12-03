@@ -2588,7 +2588,16 @@ export function recordAttempt(
   // Which provider this attempt's calls went to: a later attempt may change it (`model: [a, b]`, FOL-661).
   // A provider's name, never a URL's scheme (an unnamed block's credential line is its base_url).
   const provider = step.supplyProvider ?? /^provider:\s*([a-z0-9_.-]+)(?![a-z0-9_.-]|:)/i.exec(step.credential ?? "")?.[1]?.toLowerCase();
-  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) }] : [];
+  // The execution and the size each row ran at, and this try's bytes (the
+  // step's traffic less what earlier rows already account for): a platform
+  // bills each execution by its own rows (FOL-713 B3b).
+  const billed = {
+    ...(step.executionId ? { execution: step.executionId } : {}),
+    ...(step.reserved ? { reserved: { ...step.reserved } } : {}),
+  };
+  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed }] : [];
+  const rx = Math.max(0, (step.traffic?.rxBytes ?? 0) - [...kept, ...lost].reduce((n, t) => n + (t.rxBytes ?? 0), 0));
+  const tx = Math.max(0, (step.traffic?.txBytes ?? 0) - [...kept, ...lost].reduce((n, t) => n + (t.txBytes ?? 0), 0));
   const row: StepAttempt = {
     ...numbered(),
     status,
@@ -2605,6 +2614,8 @@ export function recordAttempt(
     ...(status === "failed" && lastError ? { error: lastError.slice(0, 500) } : {}),
     ...(step.image?.variant ? { image: step.image.variant } : {}),
     ...(step.browserPod ? { browserPod: browserPodLine(step.browserPod) } : {}),
+    ...billed,
+    ...(step.traffic ? { rxBytes: rx, txBytes: tx } : {}),
   };
   delete step.podLostTry;
   step.tries = [...kept, ...lost, row];
@@ -7626,6 +7637,10 @@ function driveRunInner(
             }
           }, 2_000);
           watch.unref?.();
+          // Its usage is its parent's execution's (FOL-713 B3b): one try row, tagged with it.
+          if (parent.executionId) child.executionId = parent.executionId;
+          const childStartedAt = new Date().toISOString();
+          const childEventsFrom = child.events.length;
           try {
             await runStep(
               dir, tenant, child, null, save, modelOverride, tags, effortOverride, run.id, undefined,
@@ -7644,6 +7659,11 @@ function driveRunInner(
           } finally {
             clearInterval(watch);
             reserved.delete(child);
+          }
+          if (child.executionId) {
+            const childOutcome: string = child.status;
+            recordAttempt(child, 1, childOutcome === "completed" ? "completed" : "failed", childStartedAt, childEventsFrom, false, child.model);
+            save();
           }
           // A job cancelled mid-question leaves none open (FOL-655).
           await closeAttemptQuestions(child, tenant, run.id, run.steps.indexOf(child));
@@ -7869,7 +7889,74 @@ function driveRunInner(
               }
             }),
         );
+        // FOL-713 B3b: every launch of a step is one execution a platform
+        // funds before it starts and closes once it is over (stepAdmit,
+        // stepClosed). An execution still open — a re-attach, a room
+        // deferral, an interrupted backoff — is resumed, not started anew.
+        function executionOpen(s: StepRecord): boolean {
+          return !!s.executionId && s.executionClosed !== s.executionId;
+        }
+        function notStarted(s: StepRecord, why: string): void {
+          s.status = "failed";
+          s.events.push({ t: new Date().toISOString(), type: "error", text: `not started — ${why}` });
+          save();
+        }
+        // Null: it may run. A string: refused (the step is failed not started).
+        async function admitExecution(step: StepRecord, model?: string): Promise<string | null> {
+          const resume = executionOpen(step);
+          if (!resume && run.billingRefused) {
+            notStarted(step, run.billingRefused);
+            return run.billingRefused;
+          }
+          if (!resume) {
+            step.executionId = `x-${crypto.randomBytes(8).toString("hex")}`;
+            delete step.executionClosed;
+          }
+          // The intent is on the record before anything is funded: a driver
+          // that dies here resumes this execution, never a second one.
+          save();
+          if (!platform.stepAdmit) return null;
+          let no: string | null;
+          try {
+            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId!, agent: step.agent, model: model ?? step.models?.[0] ?? step.model, resume });
+          } catch (err) {
+            no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)}) — run it again in a moment`;
+          }
+          // A resumed execution already ran on its funding: never stopped for the resume.
+          if (!no || resume) return null;
+          step.executionClosed = step.executionId;
+          run.billingRefused = no;
+          notStarted(step, no);
+          return no;
+        }
+        async function attemptedExecution(step: StepRecord): Promise<void> {
+          if (!step.executionId || !platform.stepAttempted) return;
+          await platform.stepAttempted({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId }).catch(() => undefined);
+        }
+        async function closeExecution(step: StepRecord): Promise<void> {
+          if (!executionOpen(step)) return;
+          // Sent back for room, or a driver still on it: not over.
+          if (step.status === "pending" || step.status === "running") return;
+          if (platform.stepClosed) {
+            try {
+              await platform.stepClosed({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId! });
+            } catch {
+              // Left open: the next driver or the run's settlement closes it.
+              return;
+            }
+          }
+          step.executionClosed = step.executionId;
+          save();
+        }
         async function launchStep(step: StepRecord) {
+          if (await admitExecution(step)) return;
+          try {
+            await launchStepBody(step);
+          } finally {
+            await closeExecution(step);
+          }
+        }
+        async function launchStepBody(step: StepRecord) {
               // A re-run copies the record it starts from, and with it a
               // word an earlier run's check left: not this run's. (A step
               // whose check spoke in THIS run is failed on resume, above,
@@ -7912,6 +7999,24 @@ function driveRunInner(
                 // `model: [a, b, …]` (FOL-661): this attempt's model, the last entry repeating — set once the attempt
                 // is going ahead (a refused one leaves the record and a rescue on the model that last ran), before
                 // anything reads it, so routing, the judge, reuse and a rescue all follow this attempt.
+                if (attempt > from && step.models?.length && platform.stepAdmit && step.executionId) {
+                  const next = step.models[Math.min(attempt, step.models.length) - 1];
+                  if (resolveModel(next) !== resolveModel(lastRanModel(step) ?? "")) {
+                    // Another model may be paid another way (FOL-713 B3b): asked before it runs.
+                    let no: string | null = null;
+                    try {
+                      no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId, agent: step.agent, model: next, resume: true });
+                    } catch (err) {
+                      no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
+                    }
+                    if (no) {
+                      step.status = "failed";
+                      step.events.push({ t: new Date().toISOString(), type: "error", text: `not retried on model: ${next} — ${no}` });
+                      save();
+                      return;
+                    }
+                  }
+                }
                 if (step.models?.length) step.model = step.models[Math.min(attempt, step.models.length) - 1];
                 // Re-attaching to a sandbox is the same attempt, so its row
                 // is replaced; anything else is a new row, a loop cycle's
@@ -8031,6 +8136,7 @@ function driveRunInner(
                 if (!ranOn) step.model = lastRanModel(step);
                 recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach, ranOn);
                 save();
+                await attemptedExecution(step);
                 // A stop destroys the step's sandbox, which reads here as a
                 // failed attempt. stopRun writes "stopped by a person" onto
                 // this step in the record, and the save() above writes this
@@ -8093,6 +8199,12 @@ function driveRunInner(
                 // stop that lands while the outward check was being written.
                 save();
                 if (run.stopRequested) break;
+                // The run's funding was refused (FOL-713 B3b): nothing new starts, a retry included.
+                if (run.billingRefused) {
+                  step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${run.billingRefused}` });
+                  save();
+                  break;
+                }
                 // A spent usage window resets in hours or days, never within
                 // the retry waits below: another attempt is refused the same
                 // way (abandon-desk's collector ran twice on 23 Oct 2026).
@@ -8289,7 +8401,7 @@ function driveRunInner(
             resumed.attempts = Math.max(1, resumed.attempts ?? 0);
             resumed.status = "running";
             save();
-            await runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed));
+            await rescueExecution(resumed, true, () => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed)));
             await closeAttemptQuestions(resumed, tenant, run.id, run.steps.indexOf(resumed));
             settleRescue(step, resumed);
             return;
@@ -8355,10 +8467,28 @@ function driveRunInner(
           rescue.attempts = 1;
           rescue.status = "running";
           save();
-          await runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue));
+          await rescueExecution(rescue, false, () => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue)));
           await closeAttemptQuestions(rescue, tenant, run.id, run.steps.indexOf(rescue));
           settleRescue(step, rescue);
         };
+        // A rescue is its own execution (FOL-713 B3b): funded before it
+        // runs, its attempt on the record as a try row, closed after.
+        async function rescueExecution(rec: StepRecord, reattach: boolean, go: () => Promise<unknown>): Promise<void> {
+          if (await admitExecution(rec)) return;
+          const startedAt = reattach && rec.tryStartedAt ? rec.tryStartedAt : new Date().toISOString();
+          const eventsBefore = reattach && typeof rec.tryEventsFrom === "number" && rec.tryEventsFrom <= rec.events.length ? rec.tryEventsFrom : rec.events.length;
+          rec.tryStartedAt = startedAt;
+          rec.tryEventsFrom = eventsBefore;
+          try {
+            await go();
+            const outcome: string = rec.status;
+            recordAttempt(rec, Math.max(1, rec.attempts ?? 1), outcome === "completed" ? "completed" : "failed", startedAt, eventsBefore, reattach, rec.model);
+            save();
+            await attemptedExecution(rec);
+          } finally {
+            await closeExecution(rec);
+          }
+        }
         // What a rescue's end means for the step it took over.
         const settleRescue = (step: StepRecord, rescue: StepRecord): void => {
           // runStep mutates rescue.status; widen past TS's "running" narrowing.
@@ -8385,7 +8515,7 @@ function driveRunInner(
           save();
         };
         for (const step of freshGroup) {
-          if (run.stopRequested) break;
+          if (run.stopRequested || run.billingRefused) break;
           if (step.status !== "failed" || !step.onFail) continue;
           await rescueStep(step);
         }
@@ -8402,7 +8532,7 @@ function driveRunInner(
         // first, and a later group's verdict is that group's to act on, once
         // its steps that were still running have been re-attached to.
         const ender = freshGroup.find((s) => !!s.failRun && s.status === "failed" && !isSplicedRecord(s));
-        if (requiredFailed || ender) {
+        if (requiredFailed || ender || run.billingRefused) {
           if (ender) {
             ender.events.push({ t: new Date().toISOString(), type: "error", text: `the run ends here: ${ender.failRun}` });
             save();
