@@ -457,3 +457,28 @@ test("an answer a loop wound back is still reported as held, not as a stopped ru
     assert.equal(laid.held, true);
     assert.equal(laid.stopped, false);
   }));
+
+test("the answer ids a run showed survive the driver's later saves (Codex r8)", () =>
+  withDesk(COSTS, THREE, async (start) => {
+    const run = start();
+    const r = await until(parked, run.id);
+    await decideApproval(T, W, run.id, { decision: "approve", gate: r.steps[2].budgetGate!.id, by: "by a human" });
+    const end = await until(done, run.id);
+    assert.equal(end.status, "completed");
+    assert.equal(end.budgetAnswers?.length, 1, "kept through every save after the answer");
+    assert.equal(end.budgetAnswers![0], end.steps[2].budgetGate!.answer);
+  }));
+
+test("files: a lock its holder left behind is taken over; a fresh one is not", () =>
+  withDesk(COSTS, THREE, async () => {
+    const at = new Date().toISOString();
+    writeRun(T, W, parkedRecord("run-r8", at));
+    const lock = path.join(process.env.FOLDRUN_DATA!, T, "workspaces", W, "runs", "run-r8.json.lock");
+    fs.writeFileSync(lock, "dead-holder");
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock, old, old);
+    writeRun(T, W, { ...readRun(T, W, "run-r8")!, tags: ["after-crash"] } as RunRecord);
+    assert.deepEqual(readRun(T, W, "run-r8")!.tags, ["after-crash"]);
+    assert.equal(fs.existsSync(lock), false);
+    assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((f) => f.includes(".stale")), [], "nothing moved aside is left");
+  }));

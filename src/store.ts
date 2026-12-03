@@ -4653,12 +4653,42 @@ function tryRunLock(lock: string, token: string): boolean {
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    try {
-      if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.rmSync(lock, { force: true });
-    } catch {
-      // gone meanwhile
-    }
+    takeOverStaleLock(lock, token);
     return false;
+  }
+}
+
+/**
+ * A lock left past LOCK_STALE_MS by a holder that died is moved aside, never
+ * unlinked by path: two processes recovering the same stale lock would
+ * otherwise let the second unlink the lock a fresh writer had just taken.
+ * The move is checked by inode; a fresh lock moved by mistake is linked
+ * straight back (link refuses a path already taken).
+ */
+function takeOverStaleLock(lock: string, token: string): void {
+  let seen: fs.Stats;
+  try {
+    seen = fs.statSync(lock);
+  } catch {
+    return;
+  }
+  if (Date.now() - seen.mtimeMs <= LOCK_STALE_MS) return;
+  const grave = `${lock}.${token}.stale`;
+  try {
+    fs.renameSync(lock, grave);
+  } catch {
+    return; // someone else moved it first
+  }
+  try {
+    if (fs.statSync(grave).ino !== seen.ino) {
+      try {
+        fs.linkSync(grave, lock);
+      } catch {
+        // the path was taken again meanwhile: that holder's lock stands
+      }
+    }
+  } finally {
+    fs.rmSync(grave, { force: true });
   }
 }
 
@@ -4691,13 +4721,20 @@ const releaseRunLock = (h: { lock: string; token: string }) => {
   if (holdsRunLock(h)) fs.rmSync(h.lock, { force: true });
 };
 
-function writeRunFile(p: string, run: RunRecord) {
+/** Write the record by rename. `stillMine`, when given, is asked last,
+ *  after the bytes are down and just before the rename: false leaves the
+ *  record as it was and answers false. */
+function writeRunFile(p: string, run: RunRecord, stillMine?: () => boolean): boolean {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   // Atomic write — runs are re-read while running (dashboard polls, CLI
   // tails), and a plain writeFileSync can be caught half-written.
   const tmp = `${p}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify(run, null, 2));
+    if (stillMine && !stillMine()) {
+      fs.rmSync(tmp, { force: true });
+      return false;
+    }
     fs.renameSync(tmp, p);
   } catch (err) {
     try {
@@ -4708,6 +4745,7 @@ function writeRunFile(p: string, run: RunRecord) {
     throw err;
   }
   noteRunWritten(path.dirname(p), run, p);
+  return true;
 }
 
 /** A run and the stamp it was read at, for writeRunIfUnchanged (FOL-669). */
@@ -4764,9 +4802,8 @@ export async function writeRunIfUnchanged(tenant: string, workspace: string, run
         } catch {
           now = null;
         }
-        if (now !== stamp || !holdsRunLock(held)) return false;
-        writeRunFile(p, run);
-        return true;
+        if (now !== stamp) return false;
+        return writeRunFile(p, run, () => holdsRunLock(held));
       } finally {
         releaseRunLock(held);
       }

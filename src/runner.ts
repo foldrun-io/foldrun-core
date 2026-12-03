@@ -6546,6 +6546,9 @@ function driveRunInner(
    */
   const save = () => {
     const disk = run.stopRequested ? null : readRun(tenant, workspace, run.id);
+    // The budget answers the record has shown are kept, whatever this copy
+    // knew: an answer's writer reads them (FOL-669, Codex r8).
+    if (disk?.budgetAnswers?.length) run.budgetAnswers = [...new Set([...(run.budgetAnswers ?? []), ...disk.budgetAnswers])].slice(-50);
     // FOL-669: an answer at a budget gate (a raise, once, a stop) that
     // landed since this copy was read is kept, never written over.
     if (disk && run.steps.some((s) => s.status === "awaiting-approval" && s.budgetGate && !s.budgetGate.answeredAt)) adoptBudgetAnswers(run, disk);
