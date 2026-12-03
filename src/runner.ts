@@ -3835,6 +3835,13 @@ async function runStepBody(
     // map): a billed execution asks for it before it runs (FOL-713 B3b),
     // and its row says whose it was — the account's own key for a declared
     // fallback, the operator's for the platform's.
+    let fundedBefore: { model: string | undefined; supply: StepRecord["executionSupply"] } | null = null;
+    const unfundFallback = () => {
+      if (!fundedBefore) return;
+      step.executionModel = fundedBefore.model;
+      step.executionSupply = fundedBefore.supply;
+      fundedBefore = null;
+    };
     const fallbackFunded = async (): Promise<boolean> => {
       const fund = runId ? fundGoes.get(runId) : undefined;
       if (!fund || !secondSupply) return true;
@@ -3844,6 +3851,10 @@ async function runStepBody(
       if (no) push("info", `not retried on the fallback provider — ${no}`);
       // Funded: the go below runs on it, and is not asked again.
       else if (step.executionModel) {
+        // What the go before was funded for, kept until the fallback go
+        // starts: one that never does leaves the record as it was, so the
+        // primary's row says what the primary sent (Codex on B3b-2, r7).
+        fundedBefore = { model: step.executionModel, supply: step.executionSupply };
         step.executionModel = `${model}|${wire}`;
         step.executionSupply = fallbackSupply;
       }
@@ -5244,7 +5255,10 @@ async function runStepBody(
         await lease?.commit();
         supplyState = "exhausted";
         outcome = await runTracked(fallbackArgs);
-        if (goesNotStarted.has(outcome)) step.supply = supplyBefore;
+        if (goesNotStarted.has(outcome)) {
+          step.supply = supplyBefore;
+          unfundFallback();
+        }
         // Both attempts held sandboxes; the meter owes the sum. The first
         // try's pod ran, was billed for by the platform, and must not
         // vanish from the record because a second try replaced its outcome.
@@ -5710,7 +5724,10 @@ async function runStepBody(
         const supplyBefore = step.supply;
         const before = lastLocal;
         outcome = await attemptThrough(secondSupply, fallbackEnv && secondSupply === fallbackEnv ? fallbackTranslator : null);
-        if (outcome === before) step.supply = supplyBefore;
+        if (outcome === before) {
+          step.supply = supplyBefore;
+          unfundFallback();
+        }
       }
       keepFailRun(outcome);
       if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push);
