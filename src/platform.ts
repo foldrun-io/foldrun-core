@@ -99,6 +99,29 @@ export interface PlatformHooks {
    */
   runSpend(run: RunRecord): number;
   /**
+   * FOL-713 B3b: fund a step execution before it starts. Asked once per
+   * execution before its first attempt (`resume: false`), again when a
+   * later driver resumes it (`resume: true`: never refused for the resume)
+   * and before an attempt on another model (`modelChange: true`: a refusal
+   * ends it, as a start's does). `model` is the one it will run on as the
+   * runner resolved it (a tier word or an id: a platform supply maps a tier
+   * by its own table); `wireModel` the host's own mapping of it. `supply`
+   * is whose key a go rides: sent with `firstGo: true` once per execution,
+   * when its first go knows it (the same model — confirm or top up the
+   * payer), and with `modelChange` for a later go on another model or key. `executionId` is on the step's
+   * record, saved, before this is asked. Null: go. A string: refused — the
+   * step fails not started with it, and the run starts nothing new.
+   * Optional: without it every execution goes.
+   */
+  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean; firstGo?: boolean; supply?: "operator" | "own" | "foldrun" }): Promise<string | null>;
+  /** FOL-713 B3b: an attempt of the execution ended and its try row is on
+   *  the record (a retry may follow). Optional. */
+  stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;
+  /** FOL-713 B3b: the execution is over — every way a launched step ends.
+   *  Asked once; the record says so after it returns (`executionClosed`).
+   *  A throw leaves it to be closed again later. Optional. */
+  stepClosed?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;
+  /**
    * FOL-669: what a run has spent, for its `budget:` gate — payer-independent.
    * `runSpend` is the bill, which leaves out calls foldrun's gateway meters
    * itself and an account's own key; a budget the person set over "AI per

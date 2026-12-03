@@ -3766,6 +3766,15 @@ export interface StepAttempt {
    *  the re-run on full, or why it was not re-run. */
   image?: "full" | "slim";
   browserPod?: string;
+  /** The step execution this try belongs to (FOL-713 B3b): the id a
+   *  platform funds and closes. Absent on rows from before. */
+  execution?: string;
+  /** What this try's sandbox was given (the step's `reserved` then): a
+   *  retry may run at another size, and each try is billed at its own. */
+  reserved?: { cpus: number; memGiB: number; diskGiB?: number } | null;
+  /** Bytes this try's sandbox moved (its share of the step's `traffic`). */
+  rxBytes?: number;
+  txBytes?: number;
 }
 
 /** The step's totals across its attempts, from the rows. Null where no
@@ -3847,6 +3856,46 @@ export interface BudgetGate {
 }
 
 export interface StepRecord {
+  /** The step execution running now or last (FOL-713 B3b): one admitted
+   *  run of the step, kept through a re-attach, a room deferral and an
+   *  interrupted backoff; new for a fresh start, a loop's next cycle and a
+   *  rerun. A platform funds it before it starts and closes it after. */
+  executionId?: string;
+  /** The execution the platform has closed (its close hook returned). */
+  executionClosed?: string;
+  /** The execution the platform admitted (its admit hook said go): one
+   *  with an id but not this is admitted again, never assumed funded. */
+  executionAdmitted?: string;
+  /** The execution that ended while its close could not be made: never
+   *  resumed by a later launch, which closes it first. */
+  executionEnded?: string;
+  /** The model the execution was last admitted for (a retry on another
+   *  asks again). */
+  executionModel?: string;
+  /** The attempt running now whose row is not on the record yet: a driver
+   *  that dies after the step's figures were saved writes it on resume. */
+  attemptPending?: number;
+  /** The pending row is a rescue's or a delegated job's: written without
+   *  re-totalling the step. */
+  attemptPendingSolo?: boolean;
+  /** The agent-file model this execution was funded for: runStep runs it. */
+  executionAgentModel?: string;
+  /** The model an admission asked for, saved with its intent (a replay on
+   *  another model is a model change). */
+  executionIntentModel?: string;
+  /** The supply (whose key) the execution's goes were funded on. */
+  executionSupply?: "own" | "operator" | "foldrun";
+  /** The executions this run made of the step (executionRun's run). */
+  executionsHere?: string[];
+  /** The pending attempt that wrote usage of its own (crash recovery). */
+  attemptUsageOf?: number;
+  /** The step's traffic when the pending attempt began: its row's bytes are
+   *  what came after. */
+  trafficMark?: { rxBytes: number; txBytes: number };
+  /** The run the execution was admitted in: a re-run's copy is never resumed. */
+  executionRun?: string;
+  /** This step's own admission was refused (FOL-713 B3b). */
+  billingRefusedHere?: boolean;
   agent: string;
   instruction: string;
   /** Questions the agent asked a person mid-step (tools: [ask]), newest
@@ -4277,6 +4326,14 @@ export interface RefusedOutput {
 }
 
 export interface RunRecord {
+  /** A platform refused to fund a step (FOL-713 B3b): nothing new starts —
+   *  no next group, rescue, retry or fan-out copy — and the run fails with
+   *  this text once the steps already started finish. */
+  billingRefused?: string;
+  /** The agent whose step that refusal was (FOL-713 B3b). */
+  billingRefusedBy?: string;
+  /** The platform's admission hold this run was started on. */
+  reservationId?: string;
   id: string;
   flow: string; // flow name, or "adhoc:<agent>" for direct agent runs
   /** Tags supplied when the run started — skills can require one. */
@@ -5560,6 +5617,92 @@ export function runListMeter(run: RunRecord): ReturnType<typeof runMeter> & { co
   return { ...runMeter(run), compute: runComputeMeter(run) };
 }
 
+/**
+ * One step execution's meter (FOL-713 B3b), in runListMeter's shape: the
+ * try rows tagged with it, each billed by its own supply, size and
+ * traffic, as the run meter bills an attempt. A delegated child's tries
+ * carry its parent's execution, so they count here too. `execution`
+ * undefined: the rows tagged with none (from before the field), billed at
+ * their step's figures as runListMeter bills them.
+ */
+export function executionMeter(run: RunRecord, execution: string | undefined): ReturnType<typeof runListMeter> {
+  let steps = 0, computeSecs = 0, smallSecs = 0, netInBytes = 0, netOutBytes = 0, tokenCostUsd = 0;
+  let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, flatSecs = 0, busyCpuSecs = 0;
+  for (const s of run.steps) {
+    // Carried or reused: its rows are another run's. A carried step that
+    // ran again here (a rewind) has its new rows under this run's ids.
+    if ((s.carriedFrom || s.reusedFrom) && execution === undefined) continue;
+    // A carried step's source rows name its source run's executions.
+    const mine = (t: { execution?: string }) => !s.carriedFrom || (s.executionRun === run.id && !!t.execution && (s.executionsHere ?? [s.executionId]).includes(t.execution));
+    const tries = (s.tries ?? []).filter((t) => t.execution === execution && mine(t));
+    if (execution === undefined && !s.tries?.some((t) => t.execution !== undefined)) {
+      // A step none of whose rows is tagged (from before the field): its
+      // own figures, exactly as runListMeter bills it (Codex on B3b-1).
+      const one = runListMeter({ ...run, steps: [s] });
+      steps += one.steps;
+      tokenCostUsd += one.tokenCostUsd;
+      computeSecs += one.computeSecs;
+      smallSecs += one.smallSecs;
+      netInBytes += one.netInBytes;
+      netOutBytes += one.netOutBytes;
+      coreSecs += one.compute.coreSecs;
+      gibSecs += one.compute.gibSecs;
+      diskGibSecs += one.compute.diskGibSecs;
+      flatSecs += one.compute.flatSecs;
+      busyCpuSecs += one.compute.busyCpuSecs;
+      continue;
+    }
+    if (execution === undefined) {
+      // Untagged: the step's bytes no tagged try accounts for (a row from
+      // before the field kept its traffic on the step only).
+      const all = s.traffic ?? (s.actual ? { rxBytes: s.actual.rxBytes ?? 0, txBytes: s.actual.txBytes ?? 0 } : null);
+      const tagged = (s.tries ?? []).filter((t) => t.execution !== undefined);
+      if (all) {
+        netInBytes += Math.max(0, all.rxBytes - tagged.reduce((n, t) => n + (t.rxBytes ?? 0), 0));
+        netOutBytes += Math.max(0, all.txBytes - tagged.reduce((n, t) => n + (t.txBytes ?? 0), 0));
+      }
+    }
+    if (!tries.length) continue;
+    steps += 1;
+    tokenCostUsd += billedTokenCost({ ...s, tries, costUsd: tries.reduce((n, t) => n + (t.costUsd ?? 0), 0) });
+    for (const t of tries) {
+      const secs = t.computeSecs ?? 0;
+      computeSecs += secs;
+      if (s.size === "small") smallSecs += secs;
+      if (execution !== undefined) {
+        netInBytes += t.rxBytes ?? 0;
+        netOutBytes += t.txBytes ?? 0;
+      }
+      const r = t.reserved ?? (execution === undefined ? s.reserved : null);
+      if (secs > 0) {
+        if (r) {
+          coreSecs += secs * r.cpus;
+          gibSecs += secs * r.memGiB;
+          diskGibSecs += secs * (r.diskGiB ?? 0);
+        } else flatSecs += secs;
+      }
+    }
+  }
+  return {
+    tokenCostUsd,
+    steps,
+    computeSecs,
+    smallSecs,
+    netBytes: netInBytes + netOutBytes,
+    netInBytes,
+    netOutBytes,
+    compute: { coreSecs, gibSecs, diskGibSecs, busyCpuSecs, flatSecs },
+  };
+}
+
+/** The executions a run's tries name, in the order they first ran. */
+export function runExecutions(run: RunRecord): string[] {
+  const seen: string[] = [];
+  for (const s of run.steps)
+    for (const t of s.tries ?? []) if (t.execution && !seen.includes(t.execution) && (!s.carriedFrom || (s.executionRun === run.id && (s.executionsHere ?? [s.executionId]).includes(t.execution)))) seen.push(t.execution);
+  return seen;
+}
+
 export function runDurationSecs(run: RunRecord): number | null {
   if (!run.finishedAt) return null;
   return (new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime()) / 1000;
@@ -5579,6 +5722,13 @@ export function runFailure(run: RunRecord): RunFailure | null {
     const holder = run.steps.find((s) => s.events.some((e) => e.type === "error" && /^over budget/.test(e.text)));
     const text = holder?.events.filter((e) => e.type === "error" && /^over budget/.test(e.text)).at(-1)?.text ?? `over budget — $${run.budgetStop.spentUsd.toFixed(2)} spent of the run's $${run.budgetStop.ceilingUsd.toFixed(2)} budget; stopped at the budget gate ${run.budgetStop.by}`;
     return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason: text, ...explainFailure(text, null) };
+  }
+  // Refused funding (FOL-713 B3b) is why it ended, whatever an earlier step did.
+  if (run.billingRefused) {
+    // The step whose refusal the run carries (two parallel refusals: the last said).
+    const holder = (run.billingRefusedBy ? run.steps.find((s) => s.billingRefusedHere && s.agent === run.billingRefusedBy) : undefined) ?? run.steps.find((s) => s.billingRefusedHere) ?? run.steps.find((s) => s.status === "failed");
+    const reason = `not started — ${run.billingRefused}`;
+    return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason, ...explainFailure(reason, null) };
   }
   const step = run.steps.find((s) => s.status === "failed");
   if (!step) {
