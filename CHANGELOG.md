@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [41.1.0] — 2026-12-03
+
+### New in the public API
+
+- `runListMeter` from `@foldrun/core`
+
+- feat(store): runListMeter, the one meter a run line and its estimate price (FOL-660) ([7021cbe](https://github.com/foldrun-io/foldrun-core/commit/7021cbe))
+
 ## [41.0.0] — 2026-12-03
 
 ### Breaking changes
