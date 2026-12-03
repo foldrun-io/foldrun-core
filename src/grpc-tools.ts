@@ -43,6 +43,7 @@ import { isRecipeValue } from "./secrets.ts";
 import { siteCovers } from "./network.ts";
 import { EGRESS_ENV } from "./egress.ts";
 import { TEST_MODE_ENV } from "./test-mode.ts";
+import { isModelEnvName } from "./model-credential.ts";
 
 export type { GrpcTarget } from "./grpc-wire.ts";
 
@@ -359,11 +360,27 @@ export function methodsOfRoot(
   for (const m of picked) count.set(m.name, (count.get(m.name) ?? 0) + 1);
   const shortCount = new Map<string, number>();
   for (const m of picked) shortCount.set(`${shortOf(m.service)}_${m.name}`, (shortCount.get(`${shortOf(m.service)}_${m.name}`) ?? 0) + 1);
-  const methods = picked.map((m) => {
+  const labelled = picked.map((m) => {
     const short = `${shortOf(m.service)}_${m.name}`;
     const label = count.get(m.name)! === 1 ? m.name : shortCount.get(short)! === 1 ? short : `${m.service.replace(/\./g, "_")}_${m.name}`;
-    return { ...m, tool: toolName(label) };
+    return { m, label };
   });
+  // A short label can still meet another method's (A/Get's `A_Get` and
+  // C/A_Get's `A_Get`): every clash takes the full path, and one that still
+  // clashes is left out — two tools of one name would not load at all.
+  const seen = new Map<string, number>();
+  for (const { label } of labelled) seen.set(label, (seen.get(label) ?? 0) + 1);
+  const taken = new Set<string>();
+  const methods: GrpcMethod[] = [];
+  for (const { m, label } of labelled) {
+    const name = toolName(seen.get(label)! > 1 ? `${m.service.replace(/\./g, "_")}_${m.name}` : label);
+    if (taken.has(name)) {
+      problems.push(`${m.service}/${m.name}: its tool name ${name} is another method's too — left out`);
+      continue;
+    }
+    taken.add(name);
+    methods.push({ ...m, tool: name });
+  }
   return { methods, problems };
 }
 
@@ -405,8 +422,12 @@ export function resolveGrpc(
   let descriptor: Record<string, unknown> | undefined;
   try {
     descriptor = root.toJSON() as Record<string, unknown>;
+    // What the step rebuilds must resolve as a whole, or it would offer no
+    // tool while the prompt named them: fail closed here, said once.
+    rootOf(descriptor).resolveAll();
   } catch (err) {
-    problems.push(`the .proto files could not be carried to the step: ${(err as Error).message}`);
+    problems.push(`the .proto files do not resolve as a whole, so no method is offered: ${(err as Error).message.split("\n")[0]}`);
+    return { methods: [], problems };
   }
   return { methods, problems, ...(descriptor ? { descriptor } : {}) };
 }
@@ -602,11 +623,16 @@ async function reflect(call: Caller, request: Record<string, unknown>, memo: { p
     const Req = root.lookupType(`${pkg}.ServerReflectionRequest`);
     const Res = root.lookupType(`${pkg}.ServerReflectionResponse`);
     const got = await call(`/${pkg}.ServerReflection/ServerReflectionInfo`, Buffer.from(Req.encode(Req.fromObject(request)).finish()), 4, left);
-    if (got.code === 12 && !memo.pkg) continue; // UNIMPLEMENTED: try the older name
+    if (got.code === 12 && got.fromServer && !memo.pkg) continue; // the server's own UNIMPLEMENTED: try the older name
     if (got.code !== 0) return { error: `reflection: ${got.message || `status ${got.code}`}`, code: got.code };
     if (!got.messages.length) return { error: "reflection: the server answered nothing" };
     memo.pkg = pkg;
-    const answer = Res.toObject(Res.decode(got.messages[0]!), { bytes: Buffer as unknown as typeof String, defaults: false, arrays: true }) as Record<string, unknown>;
+    let answer: Record<string, unknown>;
+    try {
+      answer = Res.toObject(Res.decode(got.messages[0]!), { bytes: Buffer as unknown as typeof String, defaults: false, arrays: true }) as Record<string, unknown>;
+    } catch (err) {
+      return { error: `reflection: the server's answer does not decode: ${(err as Error).message.slice(0, 200)}` };
+    }
     const err = answer.error_response as { error_message?: string } | undefined;
     if (err) return { error: `reflection: ${err.error_message || "the server refused the question"}` };
     return { answer };
@@ -649,7 +675,12 @@ export async function reflectRoot(
       if (bytesSeen > MAX_REFLECTED_BYTES || files.size >= MAX_REFLECTED_FILES) {
         return { error: `reflection: the server's descriptors are more than ${MAX_REFLECTED_FILES} files or ${MAX_REFLECTED_BYTES / 1024 / 1024} MiB — name the services under services:, or its .proto files under proto:` };
       }
-      const fd = D.FileDescriptorProto.decode(bytes) as { name?: string };
+      let fd: { name?: string };
+      try {
+        fd = D.FileDescriptorProto.decode(bytes) as { name?: string };
+      } catch (err) {
+        return { error: `reflection: a descriptor from the server does not decode: ${(err as Error).message.slice(0, 200)}` };
+      }
       const key = fd.name || `file#${files.size}`;
       if (!files.has(key)) files.set(key, fd);
     }
@@ -732,6 +763,10 @@ export function dialerFor(env: Record<string, string | undefined>, target: GrpcT
   const sandboxed = !!env[EGRESS_ENV];
   const proxy = proxyFor(env, target.host);
   if (sandboxed && proxy) return { proxy };
+  // A step that has a forward proxy goes through it: NO_PROXY's internal
+  // names (.svc, .cluster.local) are the platform's, never a tool's way
+  // around the step's host checks.
+  if (sandboxed && (env.HTTPS_PROXY || env.https_proxy)) return { error: `${target.host} is on this step's NO_PROXY list, and a gRPC tool reaches only what the step's forward proxy lets it — nothing was sent` };
   if (platform.openTcpUntrusted) {
     const open = platform.openTcpUntrusted.bind(platform);
     return { proxy: null, tcp: (h, p, ms) => open(h, p, { timeoutMs: ms, bound }) };
@@ -770,7 +805,7 @@ async function callOnce(
   path: string,
   requests: Buffer[],
   maxMessages: number,
-  opts: { unary?: boolean; timeoutMs?: number } = {},
+  opts: { unary?: boolean; deadline?: number } = {},
 ): Promise<{ result: CallResult; waited: number } | { refused: string }> {
   const target = ctx.grpc.target;
   const names = namesIn(ctx.api.headers);
@@ -781,16 +816,23 @@ async function callOnce(
     if (!ctx.bound![n]!.some((site) => siteCovers(site, target.host))) return { refused: `${n} is bound to ${ctx.bound![n]!.join(", ")}, not ${target.host} — nothing was sent` };
     if (target.plaintext) return { refused: `${n} is bound to sites and goes only over TLS — this target is plaintext; nothing was sent` };
   }
+  // One clock for the whole call: what the rate bucket takes counts against it.
+  const deadline = opts.deadline ?? Date.now() + (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000;
   const waited = await ctx.take();
+  if (deadline - Date.now() <= 0) return { refused: "its deadline passed while it waited for the rate limit — nothing was sent" };
   const all = await ctx.live();
-  // Only the names the tool file uses, and never a route variable: a name
-  // the vault does not hold must not fill from the process environment.
-  const live = Object.fromEntries(names.filter((n) => !ROUTE_ENV.test(n) && typeof all[n] === "string").map((n) => [n, all[n]!]));
+  // Only the names the tool file uses, never a route variable, and in a run
+  // container never the step's own model credentials (they are in the
+  // process environment; a secret declared under such a name crosses as
+  // FOLDRUN_DECLARED_<NAME>, and only then is it the tool's).
+  const inContainer = ctx.bound === undefined && Object.keys(ctx.env).some((k) => k === EGRESS_ENV || k.startsWith("FOLDRUN_"));
+  const usable = (n: string) => !ROUTE_ENV.test(n) && typeof all[n] === "string" && !(inContainer && isModelEnvName(n) && ctx.env[`FOLDRUN_DECLARED_${n}`] === undefined);
+  const live = Object.fromEntries(names.filter(usable).map((n) => [n, all[n]!]));
   const dial = dialerFor(process.env, target, boundHere.length > 0);
   if ("error" in dial) return { refused: dial.error };
   const meta = metadataFor(ctx.api.headers, live, { proxy: !!dial.proxy, plaintext: target.plaintext });
   if ("error" in meta) return { refused: meta.error };
-  const timeoutMs = opts.timeoutMs ?? (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000;
+  const timeoutMs = Math.max(1, deadline - Date.now());
   const result = await grpcCall(target, dial, { path, requests, metadata: meta.metadata, timeoutMs, maxMessages, ...(opts.unary ? { unary: true } : {}) });
   return { result, waited };
 }
@@ -909,11 +951,19 @@ export function grpcTools(
   const reflected = async (): Promise<{ root: Protobuf.Root; methods: GrpcMethod[]; problems: string[] } | { error: string }> => {
     if (read) return read;
     const caller: Caller = async (path, request, max, timeoutMs) => {
-      const got = await callOnce(ctx, path, [request], max, timeoutMs ? { timeoutMs: Math.min(timeoutMs, (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000) } : {});
+      // Reflection's own clock (the time left of its one deadline), or the
+      // tool's, whichever ends first — counted from before the rate bucket.
+      const own = Date.now() + (ctx.api.timeout ?? DEFAULT_GRPC_TIMEOUT_S) * 1000;
+      const got = await callOnce(ctx, path, [request], max, { deadline: timeoutMs ? Math.min(own, Date.now() + timeoutMs) : own });
       if ("refused" in got) return { code: 7, message: got.refused, messages: [], httpStatus: 0, headers: {}, trailers: {}, truncated: false, unsent: true };
       return got.result;
     };
-    const got = await reflectRoot(caller, grpc);
+    let got: Awaited<ReturnType<typeof reflectRoot>>;
+    try {
+      got = await reflectRoot(caller, grpc);
+    } catch (err) {
+      got = { error: `reflection: ${(err as Error).message.slice(0, 300)}` };
+    }
     if ("error" in got) {
       log.push(`gRPC reflection → ${got.error}`);
       return got;
@@ -936,7 +986,7 @@ export function grpcTools(
         if ("error" in got) return text(got.error, true);
         const lines = got.methods.map((m) => {
           const input = got.root.lookupType(m.input);
-          return `${shortOf(m.service)}/${m.name}${m.serverStreaming ? " (server streaming)" : ""}${m.description ? ` — ${m.description}` : ""}\n  request ${m.input} { ${messageText(input)} }\n  answer ${m.output}`;
+          return `${m.service}/${m.name}${m.serverStreaming ? " (server streaming)" : ""}${m.description ? ` — ${m.description}` : ""}\n  request ${m.input} { ${messageText(input)} }\n  answer ${m.output}`;
         });
         const notes = got.problems.length ? `\n\nLeft out:\n${got.problems.map((p) => `- ${p}`).join("\n")}` : "";
         return text(ctx.keep(`${got.methods.length} method${got.methods.length === 1 ? "" : "s"} you may call:\n\n${lines.join("\n\n")}${notes}`, `${api.name}-methods`), false);

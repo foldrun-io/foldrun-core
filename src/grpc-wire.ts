@@ -226,6 +226,9 @@ export function tunnel(proxyUrl: string, host: string, port: number, timeoutMs: 
 /** The connection for one call: TCP (straight, guarded, or tunnelled), then
  *  TLS with ALPN h2 unless plaintext. */
 async function connection(target: GrpcTarget, dial: Dialer, timeoutMs: number): Promise<net.Socket> {
+  // One deadline for the whole connection: TCP (or the tunnel), then TLS
+  // with whatever is left of it.
+  const until = Date.now() + timeoutMs;
   const raw = dial.proxy
     ? await tunnel(dial.proxy, target.host, target.port, timeoutMs)
     : dial.tcp
@@ -246,17 +249,22 @@ async function connection(target: GrpcTarget, dial: Dialer, timeoutMs: number): 
           });
         });
   if (target.plaintext) return raw;
+  const tlsMs = Math.max(1, until - Date.now());
   return new Promise<net.Socket>((resolve, reject) => {
     const secure = tls.connect({
       socket: raw,
       ALPNProtocols: ["h2"],
       ...(dial.ca ? { ca: dial.ca } : {}),
+      // The certificate is checked against the target, never the socket's
+      // own host (through a tunnel that is the proxy); an address gets no
+      // SNI, as TLS forbids one.
+      host: target.host,
       ...(net.isIP(target.host) ? {} : { servername: target.host }),
     });
     const t = setTimeout(() => {
       secure.destroy();
       reject(new Error(`TLS with ${authority(target)} did not finish within ${Math.round(timeoutMs / 1000)}s`));
-    }, timeoutMs);
+    }, tlsMs);
     secure.once("secureConnect", () => {
       clearTimeout(t);
       // gRPC is HTTP/2 only: a server that did not choose h2 cannot answer it.
@@ -272,6 +280,15 @@ async function connection(target: GrpcTarget, dial: Dialer, timeoutMs: number): 
       reject(err);
     });
   });
+}
+
+/** gRPC's own media types (application/grpc, +proto, +json…), never
+ *  grpc-web, which is another protocol. */
+const GRPC_TYPE = /^application\/grpc(\+[a-z0-9.-]+)?\s*(;|$)/i;
+
+/** A grpc-status as a number: decimal digits only, never "" read as 0. */
+function statusOf(raw: string): number | null {
+  return /^\d{1,2}$/.test(raw.trim()) ? Number(raw.trim()) : null;
 }
 
 /** Lower-case names, repeated values joined, pseudo-headers left out. */
@@ -366,6 +383,10 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
       return finish(13, `the request could not be made: ${err instanceof Error ? err.message : String(err)}`, { unsent: true });
     }
     const onMessage = (flag: number, body: Buffer): boolean => {
+      if (flag !== 0 && flag !== 1) {
+        finish(13, `a message with compression flag ${flag}, which gRPC does not define`);
+        return false;
+      }
       let msg = body;
       if (flag & 1) {
         try {
@@ -403,24 +424,30 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
       }
       return true;
     };
-    stream.on("response", (h) => {
+    let sawData = false;
+    stream.on("response", (h, flags) => {
       httpStatus = Number(h[":status"] ?? 0);
       headers = plainHeaders(h);
       encoding = (headers["grpc-encoding"] || "identity").toLowerCase();
       const type = headers["content-type"] ?? "";
-      // A trailers-only answer carries the status in its headers.
-      if (headers["grpc-status"] !== undefined && (h as Record<string, unknown>)[":status"] !== undefined && stream?.endAfterHeaders) {
-        return finish(Number(headers["grpc-status"]), decodeGrpcMessage(headers["grpc-message"]), /^application\/grpc/i.test(type) ? { fromServer: true } : {});
+      const grpcType = GRPC_TYPE.test(type);
+      // A trailers-only answer: the headers end the stream and carry the status.
+      const endsHere = ((flags ?? 0) & http2.constants.NGHTTP2_FLAG_END_STREAM) !== 0 || stream?.endAfterHeaders === true;
+      if (endsHere && headers["grpc-status"] !== undefined) {
+        const code = statusOf(headers["grpc-status"]);
+        if (code === null) return finish(13, `grpc-status ${JSON.stringify(headers["grpc-status"])} is not a status`);
+        return finish(code, decodeGrpcMessage(headers["grpc-message"]), grpcType && httpStatus === 200 ? { fromServer: true } : {});
       }
       if (httpStatus !== 200) {
         // HTTP's status mapped as gRPC's spec maps it (http-grpc-status-mapping.md).
         const code = httpStatus === 400 ? 13 : httpStatus === 401 ? 16 : httpStatus === 403 ? 7 : httpStatus === 404 ? 12 : [429, 502, 503, 504].includes(httpStatus) ? 14 : 2;
         return finish(code, `HTTP ${httpStatus} from ${authority(target)} — not a gRPC answer`);
       }
-      if (!/^application\/grpc/i.test(type)) return finish(2, `the answer is ${type || "untyped"}, not application/grpc — is ${authority(target)} a gRPC server?`);
+      if (!grpcType) return finish(2, `the answer is ${type || "untyped"}, not application/grpc — is ${authority(target)} a gRPC server?`);
     });
     stream.on("data", (chunk: Buffer) => {
       if (settled) return;
+      if (chunk.length) sawData = true;
       chunks.push(chunk);
       have += chunk.length;
       for (;;) {
@@ -444,12 +471,16 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
     });
     stream.on("end", () => {
       if (head || have) return finish(13, "the answer ended inside a message");
-      const status = trailers["grpc-status"] ?? headers["grpc-status"];
-      if (status === undefined) return finish(13, "the answer carried no grpc-status — the server closed the stream without one");
-      const code = Number(status);
-      if (!Number.isInteger(code)) return finish(13, `grpc-status ${JSON.stringify(status)} is not a status`);
+      // The final status is in the trailers: one in the first headers of an
+      // answer that went on to send data is not the call's outcome.
+      // An answer that sent no data may be trailers-only even if the flag was
+      // not seen: its headers' status then stands.
+      const status = trailers["grpc-status"] ?? (!sawData && GRPC_TYPE.test(headers["content-type"] ?? "") ? headers["grpc-status"] : undefined);
+      if (status === undefined) return finish(13, "the answer carried no grpc-status in its trailers — the server closed the stream without one");
+      const code = statusOf(status);
+      if (code === null) return finish(13, `grpc-status ${JSON.stringify(status)} is not a status`);
       if (opts.unary && code === 0 && messages.length === 0) return finish(13, "a unary method answered OK with no message");
-      finish(code, decodeGrpcMessage(trailers["grpc-message"] ?? headers["grpc-message"]), { fromServer: true });
+      finish(code, decodeGrpcMessage(trailers["grpc-status"] !== undefined ? trailers["grpc-message"] : headers["grpc-message"]), { fromServer: true });
     });
     stream.on("close", () => {
       if (!settled) finish(14, `the stream closed (HTTP/2 code ${stream?.rstCode ?? "?"}) before the call finished`);

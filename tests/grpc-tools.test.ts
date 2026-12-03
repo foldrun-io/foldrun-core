@@ -28,6 +28,7 @@ import { ReflectionService } from "@grpc/reflection";
 import {
   attachGrpc,
   decodeAnswer,
+  dialerFor,
   grpcFromTool,
   grpcToolProblems,
   metadataFor,
@@ -713,5 +714,90 @@ test("tool test: a string field keeps its text; an HTML 404 does not pass as a g
   } finally {
     await srv.close();
     web.close();
+  }
+});
+
+// ---- Codex round 2 (FOL-680) ----------------------------------------------
+
+test("tool names never clash: A/Get, B/Get and C/A_Get each get their own", () => {
+  const proto = `syntax = "proto3"; package p; message M {}
+service A { rpc Get (M) returns (M); } service B { rpc Get (M) returns (M); } service C { rpc A_Get (M) returns (M); }`;
+  const spec = grpcFromTool({ transport: "grpc", target: "a:1", proto: ["x.proto"] }, (rel) => (rel === "x.proto" ? { text: proto } : { error: "no" }))!;
+  const { methods } = resolveGrpc(spec);
+  const names = methods.map((m) => m.tool);
+  assert.equal(new Set(names).size, names.length, names.join(", "));
+  assert.equal(methods.length, 3);
+});
+
+test("a .proto that does not resolve as a whole offers nothing, and says why", () => {
+  const proto = `syntax = "proto3"; package p; message M {} message Orphan { Missing x = 1; }
+service S { rpc Get (M) returns (M); }`;
+  const spec = grpcFromTool({ transport: "grpc", target: "a:1", proto: ["x.proto"] }, (rel) => (rel === "x.proto" ? { text: proto } : { error: "no" }))!;
+  const { methods, problems } = resolveGrpc(spec);
+  assert.equal(methods.length, 0);
+  assert.ok(problems.some((p) => /do not resolve as a whole/.test(p)), problems.join("\n"));
+});
+
+test("the wire: an undefined compression flag, grpc-web, and a header status with data but no trailers all fail", async () => {
+  const http2 = await import("node:http2");
+  const srv = http2.createServer();
+  srv.on("stream", (stream, headers) => {
+    const p = headers[":path"];
+    if (p === "/flag") {
+      stream.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true });
+      stream.on("wantTrailers", () => stream.sendTrailers({ "grpc-status": "0" }));
+      const f = frame(Buffer.from("a"));
+      f.writeUInt8(2, 0);
+      stream.end(f);
+    } else if (p === "/web") {
+      stream.respond({ ":status": 200, "content-type": "application/grpc-web+proto", "grpc-status": "0" }, { endStream: true });
+    } else {
+      stream.respond({ ":status": 200, "content-type": "application/grpc", "grpc-status": "0" });
+      stream.end(frame(Buffer.from("a")));
+    }
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const target = { host: "127.0.0.1", port: (srv.address() as { port: number }).port, plaintext: true };
+  try {
+    const call = (p: string) => grpcCall(target, { proxy: null }, { path: p, requests: [Buffer.alloc(0)], metadata: {}, timeoutMs: 2000, maxMessages: 1, unary: true });
+    assert.equal((await call("/flag")).code, 13);
+    const web = await call("/web");
+    assert.notEqual(web.fromServer, true, "grpc-web is not gRPC");
+    const noTrailers = await call("/early");
+    assert.equal(noTrailers.code, 13);
+    assert.match(noTrailers.message, /no grpc-status in its trailers/);
+  } finally {
+    srv.close();
+  }
+});
+
+test("a sandbox's route: through its forward proxy, never around it by NO_PROXY", () => {
+  const target = { host: "api.svc", port: 443, plaintext: false };
+  const env = { FOLDRUN_EGRESS: "http://egress", HTTPS_PROXY: "http://lease@proxy:3128", NO_PROXY: ".svc" };
+  assert.match((dialerFor(env, target, false) as { error: string }).error, /NO_PROXY/);
+  assert.deepEqual(dialerFor({ ...env, NO_PROXY: "" }, target, false), { proxy: "http://lease@proxy:3128" });
+});
+
+test("in a run container the step's own model key never fills a tool's metadata; a declared one does", async () => {
+  const dir = protoDir();
+  const srv = await startServer({ dir });
+  try {
+    const apis = grpcApi(dir, { target: `http://127.0.0.1:${srv.port}`, proto: "greeter.proto", headers: { authorization: "Bearer ${ANTHROPIC_API_KEY}" } });
+    const run = async (env: Record<string, string>) => {
+      const built = buildApiTools("", apis, undefined, { env, missing: [] });
+      const client = await connect(built.server!.instance as never);
+      const r = await client.callTool({ name: "greet_SayHello", arguments: { name: "a" } });
+      await client.close();
+      return r;
+    };
+    const runtime = await run({ FOLDRUN_RUN_ID: "r1", ANTHROPIC_API_KEY: "the-step-model-key" });
+    assert.equal(runtime.isError, true);
+    assert.doesNotMatch(text(runtime), /the-step-model-key/);
+    assert.equal(srv.hits.length, 0);
+    const declared = await run({ FOLDRUN_RUN_ID: "r1", ANTHROPIC_API_KEY: "declared-value", FOLDRUN_DECLARED_ANTHROPIC_API_KEY: "declared-value" });
+    assert.equal(declared.isError, false, text(declared));
+    assert.equal(srv.hits[0]!.auth, "Bearer declared-value");
+  } finally {
+    await srv.close();
   }
 });
