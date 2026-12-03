@@ -763,3 +763,14 @@ test("a lost slim go's row keeps its own supply and wire, not the full go's afte
   assert.deepEqual([lost.supply, lost.wire], ["own", "own-model"]);
   assert.deepEqual([full.supply, full.wire], ["operator", "op-model"]);
 });
+
+// FOL-713 B3b-2 (Codex r14): a lost slim go not yet written as a row is metered with its execution.
+test("an execution's meter counts a lost slim go still waiting for the full go's row", () => {
+  const run = {
+    steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "running", events: [], result: null, costUsd: 0, attempts: 1, executionId: "x-1",
+      tries: [], podLostTry: { status: "lost", costUsd: 1, tokens: null, computeSecs: 2, finishedAt: "", supply: "operator" } }],
+  } as unknown as RunRecord;
+  const m = executionMeter(run, "x-1");
+  assert.equal(m.tokenCostUsd, 1);
+  assert.equal(m.computeSecs, 2);
+});

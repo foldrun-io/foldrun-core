@@ -5636,7 +5636,7 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
     if ((s.carriedFrom || s.reusedFrom) && execution === undefined) continue;
     // A carried step's source rows name its source run's executions.
     const mine = (t: { execution?: string }) => !s.carriedFrom || (s.executionRun === run.id && !!t.execution && (s.executionsHere ?? [s.executionId]).includes(t.execution));
-    const tries = (s.tries ?? []).filter((t) => t.execution === execution && mine(t));
+    const tries = executionTries(s).filter((t) => t.execution === execution && mine(t));
     if (execution === undefined && !s.tries?.some((t) => t.execution !== undefined)) {
       // A step none of whose rows is tagged (from before the field): its
       // own figures, exactly as runListMeter bills it (Codex on B3b-1).
@@ -5698,6 +5698,17 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
 }
 
 /** The executions a run's tries name, in the order they first ran. */
+/**
+ * A step's try rows for billing (FOL-713 B3b): its rows, and a lost slim go
+ * not yet written as one (`podLostTry` waits for the full go's row) — what
+ * it spent is spent already, so funding sees it while the full go is asked.
+ */
+export function executionTries(s: Pick<StepRecord, "tries" | "podLostTry" | "executionId">): StepAttempt[] {
+  const tries = s.tries ?? [];
+  if (!s.podLostTry || !s.executionId) return tries;
+  return [...tries, { n: tries.length + 1, startedAt: "", ...s.podLostTry, execution: s.podLostTry.execution ?? s.executionId } as StepAttempt];
+}
+
 export function runExecutions(run: RunRecord): string[] {
   const seen: string[] = [];
   for (const s of run.steps)
