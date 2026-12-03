@@ -134,6 +134,12 @@ export function decodeGrpcMessage(raw: string | undefined): string {
   }
 }
 
+/** Node's timers hold at most 2^31-1 ms (~24.8 days); a longer one fires
+ *  at once. Held there: a call that long is cut at ~24.8 days (Codex r7). */
+export const timerMs = (ms: number): number => Math.min(Math.max(0, ms), 2_147_483_647);
+/** A duration as a sentence says it: ms under a second. */
+export const fmtMs = (ms: number): string => (ms < 1000 ? `${Math.round(ms)} ms` : `${Number((ms / 1000).toFixed(1))}s`);
+
 /** Does NO_PROXY keep `host` off the proxy? curl's reading: `*`, a name, or
  *  a domain (`.svc` and `svc` both cover `a.svc`), an address exactly. */
 export function noProxyCovers(noProxy: string | undefined, host: string): boolean {
@@ -195,7 +201,7 @@ export function tunnel(proxyUrl: string, host: string, port: number, timeoutMs: 
       return reject(new Error("the proxy address's credentials do not decode"));
     }
     const socket = net.connect({ host: p.hostname.replace(/^\[|\]$/g, ""), port: Number(p.port) || 80 });
-    const timer = setTimeout(() => fail(new Error(`the proxy did not open a tunnel to ${host}:${port} within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+    const timer = setTimeout(() => fail(new Error(`the proxy did not open a tunnel to ${host}:${port} within ${fmtMs(timeoutMs)}`)), timerMs(timeoutMs));
     let settled = false;
     const fail = (err: Error) => {
       if (settled) return;
@@ -258,8 +264,8 @@ async function connection(target: GrpcTarget, dial: Dialer, timeoutMs: number): 
           const s = net.connect({ host: target.host, port: target.port });
           const t = setTimeout(() => {
             s.destroy();
-            reject(new Error(`could not connect to ${authority(target)} within ${Math.round(timeoutMs / 1000)}s`));
-          }, timeoutMs);
+            reject(new Error(`could not connect to ${authority(target)} within ${fmtMs(timeoutMs)}`));
+          }, timerMs(timeoutMs));
           s.once("connect", () => {
             clearTimeout(t);
             resolve(s);
@@ -284,8 +290,8 @@ async function connection(target: GrpcTarget, dial: Dialer, timeoutMs: number): 
     });
     const t = setTimeout(() => {
       secure.destroy();
-      reject(new Error(`TLS with ${authority(target)} did not finish within ${Math.round(timeoutMs / 1000)}s`));
-    }, tlsMs);
+      reject(new Error(`TLS with ${authority(target)} did not finish within ${fmtMs(timeoutMs)}`));
+    }, timerMs(tlsMs));
     secure.once("secureConnect", () => {
       clearTimeout(t);
       // gRPC is HTTP/2 only: a server that did not choose h2 cannot answer it.
@@ -376,7 +382,7 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
       socket.destroy();
       resolve({ code, message, messages, httpStatus, headers, trailers, truncated, ...extra });
     };
-    const timer = setTimeout(() => finish(4, `no answer within ${Math.round(opts.timeoutMs / 1000)}s (the call's deadline)`), left());
+    const timer = setTimeout(() => finish(4, `no answer within ${fmtMs(opts.timeoutMs)} (the call's deadline)`), timerMs(left()));
     try {
       session = http2.connect(`${target.plaintext ? "http" : "https"}://${authority(target)}`, { createConnection: () => socket });
     } catch (err) {
@@ -492,6 +498,10 @@ export async function grpcCall(target: GrpcTarget, dial: Dialer, opts: CallOptio
       trailers = plainHeaders(t);
     });
     stream.on("end", () => {
+      // A partial message then a failing status: the status is the outcome
+      // (the egress relay ends a failed upstream that way, Codex r7).
+      const early = trailers["grpc-status"] === undefined ? null : statusOf(trailers["grpc-status"]);
+      if ((head || have) && early !== null && early !== 0) return finish(early, decodeGrpcMessage(trailers["grpc-message"]), { fromServer: true });
       if (head || have) return finish(13, "the answer ended inside a message");
       // The final status is in the trailers: one in the first headers of an
       // answer that went on to send data is not the call's outcome.

@@ -924,3 +924,37 @@ test("two methods flattening to one tool name: nothing is offered; IPv6 NO_PROXY
   assert.equal(noProxyCovers("[0:0:0:0:0:0:0:1]", "::1"), true);
   assert.ok(grpcToolProblems({ transport: "grpc", target: "a:1", proto: null, reflection: true }).length > 0);
 });
+
+// ---- Codex round 7 (FOL-680) ----------------------------------------------
+
+test("a file reached by import option and also ordinarily keeps its ordinary imports offered; adjacent strings join", () => {
+  const files: Record<string, string> = {
+    "main.proto": `edition = "2024"; package app; import option "sha" "red.proto"; import "bridge.proto"; message M {} service Main { rpc Get (M) returns (M); }`,
+    "bridge.proto": `syntax = "proto3"; package app; import "shared.proto";`,
+    "shared.proto": `syntax = "proto3"; package app; import "leaf.proto";`,
+    "leaf.proto": `syntax = "proto3"; package app; message L {} service Leaf { rpc Ping (L) returns (L); }`,
+  };
+  const spec = grpcFromTool({ transport: "grpc", target: "a:1", proto: "main.proto" }, (rel) => (rel in files ? { text: files[rel]! } : { error: `${rel}: not found` }))!;
+  assert.ok(!spec.protos.some((d) => d.error), JSON.stringify(spec.protos.map((d) => [d.from, d.error])));
+  assert.ok(spec.protos.every((d) => !d.optionOnly));
+  const got = resolveGrpc(spec);
+  assert.deepEqual(got.methods.map((m) => m.name).sort(), ["Get", "Ping"]);
+});
+
+test("a partial message then a failing status: the status is the outcome", async () => {
+  const http2 = await import("node:http2");
+  const srv = http2.createServer();
+  srv.on("stream", (stream) => {
+    stream.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true });
+    stream.on("wantTrailers", () => stream.sendTrailers({ "grpc-status": "14", "grpc-message": "egress%3A%20gone" }));
+    stream.end(Buffer.from([0, 0, 0, 0, 10, 1, 2]));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  try {
+    const got = await grpcCall({ host: "127.0.0.1", port: (srv.address() as { port: number }).port, plaintext: true }, { proxy: null }, { path: "/a/b", requests: [Buffer.alloc(0)], metadata: {}, timeoutMs: 30 * 24 * 3600 * 1000, maxMessages: 1, unary: true });
+    assert.equal(got.code, 14);
+    assert.match(got.message, /gone/);
+  } finally {
+    srv.close();
+  }
+});

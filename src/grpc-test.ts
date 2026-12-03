@@ -123,7 +123,7 @@ export async function testGrpc(
       const got = await reflectRoot(call, grpc, Math.min(TIMEOUT_MS, (api.timeout ?? 60) * 1000));
       if ("error" in got) return fail(scrub(withMissing(got.error)));
       root = got.root;
-      const picked = methodsOfRoot(root, grpc, (m) => m);
+      const picked = methodsOfRoot(root, grpc, (m) => m, { typed: false });
       methods = picked.methods;
       notes = picked.problems;
     } catch (err) {

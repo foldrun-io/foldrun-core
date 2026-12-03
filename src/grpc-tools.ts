@@ -199,10 +199,13 @@ function optionImportsOf(text: string): string[] {
     const toks: string[] = [];
     for (let tok = t.next(); tok !== null; tok = t.next()) {
       if (tok === '"' || tok === "'") {
-        // quote, the string's text, quote: one token, never read as code.
-        const body = t.next();
+        // quote, the string's text, quote: one token, never read as code;
+        // adjacent strings join, as protobufjs's readString does.
+        const body = t.next() ?? "";
         t.next();
-        toks.push(`\u0000${body ?? ""}`);
+        const prev = toks[toks.length - 1];
+        if (prev?.startsWith("\u0000")) toks[toks.length - 1] = prev + body;
+        else toks.push(`\u0000${body}`);
         continue;
       }
       toks.push(tok);
@@ -266,7 +269,10 @@ export function grpcFromTool(
   // Each file with whether it is reached by an ordinary import (or named):
   // one reached only by `import option` is read and checked, never offered.
   const queue: { name: string; ordinary: boolean }[] = [];
-  const ordinary = new Set<string>();
+  // Each file's ordinary imports: which files a run offers is worked out
+  // from these edges once every file is read (Codex r7).
+  const edges = new Map<string, string[]>();
+  const roots: string[] = [];
   const named = Array.isArray(data.proto) ? data.proto : data.proto === undefined || data.proto === null ? [] : [data.proto];
   for (const [i, item] of named.entries()) {
     if (typeof item !== "string" || !isProtoFileRef(item)) {
@@ -274,10 +280,10 @@ export function grpcFromTool(
       continue;
     }
     queue.push({ name: item.trim(), ordinary: true });
+    roots.push(item.trim());
   }
   while (queue.length) {
-    const { name, ordinary: plain } = queue.shift()!;
-    if (plain) ordinary.add(name);
+    const { name } = queue.shift()!;
     if (seen.has(name)) continue;
     seen.add(name);
     // Carried by protobufjs itself (any, duration, timestamp, empty, struct,
@@ -297,11 +303,21 @@ export function grpcFromTool(
       continue;
     }
     protos.push({ from: name, text: got.text });
-    for (const imp of importsOf(got.text)) queue.push({ name: imp, ordinary: plain });
+    const plainImports = importsOf(got.text);
+    edges.set(name, plainImports);
+    for (const imp of plainImports) queue.push({ name: imp, ordinary: true });
     for (const imp of optionImportsOf(got.text)) queue.push({ name: imp, ordinary: false });
   }
   // proto: written, but naming only files protobufjs carries itself: there
   // is no service in them, and it is not a request to ask the server either.
+  const ordinary = new Set<string>();
+  const walk = [...roots];
+  while (walk.length) {
+    const n = walk.pop()!;
+    if (ordinary.has(n)) continue;
+    ordinary.add(n);
+    walk.push(...(edges.get(n) ?? []));
+  }
   for (const d of protos) if (d.text !== undefined && !ordinary.has(d.from)) d.optionOnly = true;
   // proto: written but empty is not a request to ask the server either.
   if (has("proto") && !named.length) protos.push({ from: "proto", error: "is empty — name the .proto files, or leave proto: out to use reflection: true" });
@@ -389,6 +405,9 @@ export function methodsOfRoot(
   root: Protobuf.Root,
   spec: Pick<GrpcSpec, "listed" | "services" | "methods">,
   toolName: (method: string) => string,
+  /** Reflection calls by full path through one `_call` tool: flattened
+   *  names may meet there without harm (Codex r7). */
+  opts: { typed?: boolean } = { typed: true },
 ): { methods: GrpcMethod[]; problems: string[] } {
   const problems: string[] = [];
   const picked: Omit<GrpcMethod, "tool">[] = [];
@@ -446,7 +465,7 @@ export function methodsOfRoot(
   const methods: GrpcMethod[] = [];
   for (const { m, label } of labelled) {
     const name = toolName(seen.get(label)! > 1 ? `${m.service.replace(/\./g, "_")}_${m.name}` : label);
-    if (taken.has(name)) {
+    if (taken.has(name) && opts.typed !== false) {
       // One name for two methods: the tool fails closed, whole, as when it
       // meets another tool's name (api-tools.ts).
       problems.push(`${m.service}/${m.name}: its tool name ${name} is another method's too — no method is offered until one is renamed or left off methods:`);
@@ -1070,7 +1089,7 @@ export function grpcTools(
       log.push(`gRPC reflection → ${got.error}`);
       return got;
     }
-    const { methods, problems } = methodsOfRoot(got.root, grpc, (m) => m);
+    const { methods, problems } = methodsOfRoot(got.root, grpc, (m) => m, { typed: false });
     read = { root: got.root, methods, problems };
     log.push(`gRPC reflection → ${methods.length} methods`);
     return read;
