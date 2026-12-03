@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.2.1] — 2026-12-03
+
+- fix(edit-check): a syntax check that runs out of time is said not checked, and checks inside the walls get 10 s (FOL-715) ([6fe8833](https://github.com/foldrun-io/foldrun-core/commit/6fe8833))
+
 ## [40.2.0] — 2026-12-03
 
 ### Widened in the public API
