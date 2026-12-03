@@ -11,8 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import { startFlowRun, adoptBudgetAnswers } from "../src/runner.ts";
 import { decideApproval } from "../src/approvals.ts";
-import { parseFlow, readRun, writeRun, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
-import { adoptClaimedBudgetAnswers, claimBudgetAnswer } from "../src/budget-answer.ts";
+import { parseFlow, readRun, readRunStamped, writeRun, writeRunIfUnchanged, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
+import { adoptClaimedBudgetAnswers, applyBudgetAnswer, claimBudgetAnswer, layBudgetAnswer, recoverBudgetAnswers, CLAIM_RECOVER_AFTER_MS } from "../src/budget-answer.ts";
 import { raisedBudget, effectiveBudget, budgetAmountProblem, budgetTokenSpend, budgetReached } from "../src/run-budget.ts";
 
 const T = "acme";
@@ -354,3 +354,52 @@ test("spend that adds up to the budget exactly is at it: $0.70 + $0.10 against $
       await until(done, run.id);
     },
   ));
+
+// Codex round 5: the winning answer is written only over the copy it read.
+const parkedRecord = (id: string, at: string) =>
+  ({
+    id,
+    flow: "capped",
+    status: "awaiting-approval",
+    startedAt: at,
+    finishedAt: null,
+    parkedAt: at,
+    budgetUsd: 1,
+    steps: [
+      { agent: "a", instruction: "one", group: 1, status: "completed", costUsd: 1.2, events: [] },
+      { agent: "c", instruction: "three", group: 2, status: "awaiting-approval", events: [], budgetGate: { id: "bg-r5", at, spentUsd: 1.2, ceilingUsd: 1, steps: 1 } },
+    ],
+  }) as unknown as RunRecord;
+
+test("a stop written between a budget answer's read and its write stands: the stale copy is refused", () =>
+  withDesk(COSTS, THREE, async () => {
+    const at = new Date().toISOString();
+    writeRun(T, W, parkedRecord("run-r5-a", at));
+    const read = (await readRunStamped(T, W, "run-r5-a"))!;
+    // The person stops the whole run meanwhile.
+    writeRun(T, W, { ...read.run, status: "failed", stopRequested: true, parkedAt: null, steps: read.run.steps.map((s) => (s.status === "awaiting-approval" ? { ...s, status: "skipped", skipReason: "run stopped" } : s)) } as RunRecord);
+    applyBudgetAnswer(read.run, { gate: "bg-r5", id: "ba-x", decision: "approve", raisedTo: 9, who: "ana", byText: "by a human", at });
+    assert.equal(await writeRunIfUnchanged(T, W, read.run, read.stamp), false, "the approval's copy is older than the stop");
+    const now = readRun(T, W, "run-r5-a")!;
+    assert.equal(now.stopRequested, true);
+    assert.equal(now.steps[1].status, "skipped");
+    // And the answer itself, laid on the newest copy, sees the stop and writes nothing.
+    const laid = await layBudgetAnswer(T, W, "run-r5-a", { gate: "bg-r5", id: "ba-y", decision: "approve", who: "ana", byText: "by a human", at });
+    assert.equal(laid.stopped, true);
+    assert.equal(readRun(T, W, "run-r5-a")!.budgetUsd, 1);
+  }));
+
+test("a claim whose writer died before the write is shown by the sweep, once it is old enough", () =>
+  withDesk(COSTS, THREE, async () => {
+    const at = new Date().toISOString();
+    writeRun(T, W, parkedRecord("run-r5-b", at));
+    await claimBudgetAnswer(T, W, "run-r5-b", { gate: "bg-r5", id: "ba-z", decision: "reject", who: "ana", byText: "by a human", at });
+    // The record never got it: every later answer is refused...
+    await assert.rejects(decideApproval(T, W, "run-r5-b", { decision: "approve", gate: "bg-r5", by: "by a human" }), (e: { status?: number }) => e.status === 409);
+    // ...and the sweep shows it — not while its writer may still be at work.
+    assert.equal(await recoverBudgetAnswers(T, W, readRun(T, W, "run-r5-b")!, Date.parse(at) + 1_000), false);
+    assert.equal(await recoverBudgetAnswers(T, W, readRun(T, W, "run-r5-b")!, Date.parse(at) + CLAIM_RECOVER_AFTER_MS + 1), true);
+    const r = readRun(T, W, "run-r5-b")!;
+    assert.equal(r.steps[1].status, "skipped");
+    assert.equal(r.budgetStop?.by, "ana");
+  }));

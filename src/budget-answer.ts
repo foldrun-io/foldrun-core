@@ -19,7 +19,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { records } from "./records.ts";
-import { workspaceDir, type RunRecord } from "./store.ts";
+import { readRunStamped, workspaceDir, writeRunIfUnchanged, type RunRecord } from "./store.ts";
+import { platform } from "./platform.ts";
 import { budgetGateOpen, budgetStopText, usd } from "./run-budget.ts";
 
 /** The one answer a budget gate gets. */
@@ -148,6 +149,57 @@ export async function adoptClaimedBudgetAnswers(tenant: string, workspace: strin
   for (const g of gates) {
     const a = await storedBudgetAnswer(tenant, workspace, run.id, g);
     if (a && applyBudgetAnswer(run, a).length) any = true;
+  }
+  return any;
+}
+
+/**
+ * Show a claimed answer on the run record, written only over the copy it was
+ * laid on (writeRunIfUnchanged): a stop, a park or anything else written in
+ * between makes it read again and decide again, so it never puts back what
+ * another writer wrote — a run stopped meanwhile stays stopped. Lines the
+ * run up again when it was parked and nothing still asks.
+ */
+export async function layBudgetAnswer(
+  tenant: string,
+  workspace: string,
+  runId: string,
+  a: BudgetAnswer,
+): Promise<{ run: RunRecord | null; steps: number[]; shown: number[]; stopped: boolean }> {
+  for (let i = 0; i < 20; i++) {
+    const got = await readRunStamped(tenant, workspace, runId);
+    if (!got) return { run: null, steps: [], shown: [], stopped: false };
+    const run = got.run;
+    if (run.stopRequested || run.status === "completed" || run.status === "failed") return { run, steps: [], shown: [], stopped: true };
+    const steps = applyBudgetAnswer(run, a);
+    const shown = run.steps.map((s, n) => ({ s, n })).filter(({ s }) => s.budgetGate?.id === a.gate && s.budgetGate?.answer === a.id).map(({ n }) => n);
+    if (steps.length === 0) return { run, steps, shown, stopped: false };
+    if (!(await writeRunIfUnchanged(tenant, workspace, run, got.stamp))) continue;
+    // The parked run's driver gave its slot back: line it up again — to go
+    // on, or to finish the stop (it skips the rest and fails the run).
+    if (run.parkedAt && run.steps.every((s) => s.status !== "awaiting-approval")) await platform.enqueueResume(tenant, workspace, run.id);
+    return { run, steps, shown, stopped: false };
+  }
+  throw new Error("the run kept changing while its budget answer was written — try again");
+}
+
+/** How long a claim may sit unshown before the sweep shows it: its own
+ *  writer normally does within milliseconds. */
+export const CLAIM_RECOVER_AFTER_MS = 60_000;
+
+/**
+ * The sweep's half (reconcileRuns): a parked run whose budget gate has a
+ * claimed answer the record never showed — its writer died between the
+ * claim and the write — gets it shown and is lined up again. Without this
+ * the claim refused every later answer and the run waited for ever.
+ */
+export async function recoverBudgetAnswers(tenant: string, workspace: string, run: RunRecord, now = Date.now()): Promise<boolean> {
+  const gates = new Set(run.steps.filter((s) => budgetGateOpen(s)).map((s) => s.budgetGate!.id));
+  let any = false;
+  for (const g of gates) {
+    const a = await storedBudgetAnswer(tenant, workspace, run.id, g);
+    if (!a || now - Date.parse(a.at) < CLAIM_RECOVER_AFTER_MS) continue;
+    if ((await layBudgetAnswer(tenant, workspace, run.id, a)).steps.length) any = true;
   }
   return any;
 }

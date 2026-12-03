@@ -4642,6 +4642,79 @@ export function writeRun(tenant: string, workspace: string, run: RunRecord) {
   noteRunWritten(path.dirname(p), run, p);
 }
 
+/** A run and the stamp it was read at, for writeRunIfUnchanged (FOL-669). */
+export async function readRunStamped(tenant: string, workspace: string, runId: string): Promise<{ run: RunRecord; stamp: string } | null> {
+  const port = records(tenant, workspace);
+  if (port?.async?.runGetStamped) return port.async.runGetStamped(tenant, workspace, runId);
+  if (port) {
+    // An older port: the stamp first, then the record — a write between the
+    // two shows as a changed stamp at the write, never as a lost one.
+    const stamp = runStamp(tenant, workspace, runId);
+    const run = port.runGet(tenant, workspace, runId);
+    return run && stamp !== null ? { run, stamp } : null;
+  }
+  for (let i = 0; i < 5; i++) {
+    const p = runFilePath(tenant, workspace, runId);
+    try {
+      const before = fileStamp(fs.statSync(p));
+      const run = JSON.parse(fs.readFileSync(p, "utf8")) as RunRecord;
+      if (fileStamp(fs.statSync(p)) === before) return { run, stamp: before };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if ((e as NodeJS.ErrnoException).code !== "ESTALE" && (e as NodeJS.ErrnoException).errno !== -116) throw e;
+    }
+  }
+  return null;
+}
+
+/**
+ * Write the run only if nobody has written it since it was read at `stamp`
+ * (FOL-669). False: it changed — read it again and decide again. A database
+ * compares in the write itself; files compare under a lock file, which
+ * covers every writer that takes it (this one) and narrows the rest to the
+ * rename.
+ */
+export async function writeRunIfUnchanged(tenant: string, workspace: string, run: RunRecord, stamp: string): Promise<boolean> {
+  const port = records(tenant, workspace);
+  if (port?.async?.runPutIf) return port.async.runPutIf(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status), stamp);
+  if (port) {
+    if (runStamp(tenant, workspace, run.id) !== stamp) return false;
+    await writeRunAsync(tenant, workspace, run);
+    return true;
+  }
+  const p = runFilePath(tenant, workspace, run.id);
+  const lock = `${p}.cas`;
+  for (let i = 0; ; i++) {
+    try {
+      fs.closeSync(fs.openSync(lock, "wx", 0o600));
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      // A holder that died leaves its lock: past ten seconds it is taken over.
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) fs.rmSync(lock, { force: true });
+      } catch {
+        // gone meanwhile
+      }
+      if (i > 200) return false;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  try {
+    let now: string | null = null;
+    try {
+      now = fileStamp(fs.statSync(p));
+    } catch {
+      now = null;
+    }
+    if (now !== stamp) return false;
+    writeRun(tenant, workspace, run);
+    return true;
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}
+
 /** When a run's record last changed, as a string that differs whenever it
  *  does — what a poller compares instead of a file's stat. Null: no such run
  *  (or, for a file, gone for a moment — read to find out). */

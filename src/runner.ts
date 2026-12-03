@@ -3,7 +3,7 @@
 // fail without failing the flow. A direct agent run is a one-step ad-hoc
 // flow, so there is a single execution path.
 
-import { adoptClaimedBudgetAnswers } from "./budget-answer.ts";
+import { adoptClaimedBudgetAnswers, recoverBudgetAnswers } from "./budget-answer.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
@@ -19,7 +19,7 @@ import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
 import {
   knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra } from "./step-exec.ts";
-import { budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
+import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL } from "./browser-pod.ts";
@@ -8398,7 +8398,7 @@ function driveRunInner(
       if (endBudget !== null && run.status === "completed" && !run.budgetStop) {
         const spentAtEnd = runBudgetSpent(run);
         const lastRan = run.steps.findLast((s) => s.status === "completed");
-        if (spentAtEnd > endBudget && lastRan) {
+        if (Math.round(spentAtEnd * 1e6) > Math.round(endBudget * 1e6) && lastRan) { // micro-dollars, as budgetReached
           lastRan.events.push({ t: new Date().toISOString(), type: "info", text: `the run finished over its budget: ${usd(spentAtEnd)} of ${usd(endBudget)} — its last group crossed it, with no step after it to ask before` });
         }
       }
@@ -8655,6 +8655,17 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
         // FOL-669: a budget gate's answer counts the same — a continue left
         // pending, or a stop whose held steps were skipped.
         const answered = summary.steps.some((s) => (s.approvedAt || s.budgetGate?.answeredAt) && s.status === "pending") || !!summary.budgetStop;
+        // FOL-669: a budget answer claimed and never shown (its writer died
+        // between the two) refuses every later answer: show it and line the
+        // run up. Async, beside the sweep; the claim's age keeps it off a
+        // writer still at work.
+        if (stillAsking && summary.steps.some((s) => budgetGateOpen(s))) {
+          const ws = workspace.name;
+          void (async () => {
+            const parkedRun = readRun(tenant, ws, summary.id);
+            if (parkedRun) await recoverBudgetAnswers(tenant, ws, parkedRun, now);
+          })().catch((err) => opsError("reconcile.budget_answer_failed", err, { tenant, workspace: ws, runId: summary.id }));
+        }
         if (stillAsking || !answered) continue;
 
         const run = readRun(tenant, workspace.name, summary.id);

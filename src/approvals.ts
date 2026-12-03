@@ -15,7 +15,7 @@ import { readRun, writeRunAsync, readFlow, mayApprove, type FlowInfo, type RunRe
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
-import { applyBudgetAnswer, claimBudgetAnswer, newBudgetAnswerId, type BudgetAnswer } from "./budget-answer.ts";
+import { claimBudgetAnswer, layBudgetAnswer, newBudgetAnswerId, type BudgetAnswer } from "./budget-answer.ts";
 
 export interface ApprovalDecision {
   decision: "approve" | "reject";
@@ -359,21 +359,12 @@ async function decideBudget(
   // was told about is never undone by an approval that raced it.
   const won = await claimBudgetAnswer(tenant, workspace, run.id, mine);
   if (won.id !== mine.id) throw new ApprovalError("that budget gate was already answered", 409);
-  // Laid on the newest copy, so nothing written since is put back. A driver
-  // may have laid this very answer on already (it reads the claim): then
-  // there is nothing left to write.
-  const latest = readRun(tenant, workspace, run.id) ?? run;
-  const steps = applyBudgetAnswer(latest, mine);
-  const shown = latest.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.budgetGate?.id === d.gate && s.budgetGate?.answer === mine.id).map(({ i }) => i);
-  if (steps.length === 0 && shown.length === 0) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
-  run = latest;
-  if (steps.length) await writeRunAsync(tenant, workspace, run);
-  // The parked run's driver gave its slot back: line it up again — to go on,
-  // or to finish the stop (it skips the rest and fails the run).
-  if (run.parkedAt && run.steps.every((s) => s.status !== "awaiting-approval")) {
-    await platform.enqueueResume(tenant, workspace, run.id);
-  }
-  return { run, steps: steps.length ? steps : shown };
+  // Shown on the record only over the copy it was laid on: a stop (or
+  // anything else) written in between is read again, never written over.
+  const laid = await layBudgetAnswer(tenant, workspace, run.id, mine);
+  if (laid.stopped) throw new ApprovalError("the run was stopped — its budget gate no longer waits", 409);
+  if (!laid.run || (laid.steps.length === 0 && laid.shown.length === 0)) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
+  return { run: laid.run, steps: laid.steps.length ? laid.steps : laid.shown };
 }
 
 /**
