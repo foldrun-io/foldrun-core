@@ -6105,6 +6105,28 @@ export function readSchemaFile(workspaceRoot: string, rel: string): Record<strin
   return null;
 }
 
+/** FOL-703: the run features this runner knows how to hold (RunRecord.needs).
+ *  A feature that changes what a run may do, and that an older worker would
+ *  ignore and run wider, puts its name on the record when the record is
+ *  built (buildFlowRun) and its name here in the same release. */
+export const RUN_FEATURES: ReadonlySet<string> = new Set(["run-hosts"]);
+
+/** The features a run needs that this runner does not know — [] when none. */
+export function unknownRunNeeds(run: Pick<RunRecord, "needs">, known: ReadonlySet<string> = RUN_FEATURES): string[] {
+  const needs = run.needs;
+  // Anything but a list of names is a need nobody knows: refused, not read as none.
+  if (needs === undefined) return [];
+  if (!Array.isArray(needs)) return ["(unreadable)"];
+  return needs.filter((n) => typeof n !== "string" || !known.has(n)).map((n) => (typeof n === "string" ? n.slice(0, 64) : "(unreadable)"));
+}
+
+/** What a record carrying these fields needs of the worker that drives it,
+ *  with what an earlier record of it already needed (a rerun's source). */
+export function runNeedsOf(fields: { allowedHosts?: string[]; needs?: string[] }): string[] {
+  const own = fields.allowedHosts !== undefined ? ["run-hosts"] : [];
+  return [...new Set([...(Array.isArray(fields.needs) ? fields.needs : []), ...own])].sort();
+}
+
 /** A fresh run id, in the form every run has. */
 export function newRunId(): string {
   return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -6183,6 +6205,8 @@ export function buildFlowRun(
     ...(request ? { request } : {}),
     // FOL-695: [] is a list (no host), kept as one; absent is none.
     ...(allowedHosts !== undefined ? { allowedHosts: normalRunHosts(allowedHosts) } : {}),
+    // FOL-703: what a worker must know to drive it, from the fields above.
+    ...(runNeedsOf({ allowedHosts }).length ? { needs: runNeedsOf({ allowedHosts }) } : {}),
     // FOL-669: on the record from its first write, so the first drive does
     // not stamp the flow's over it.
     ...(budget !== undefined ? { budgetUsd: budget, budgetFrom: "run" as const, budgetAsked: budget } : {}),
@@ -6641,9 +6665,56 @@ function driveRunInner(
   // A parked run is paused, not finished — the completion bookkeeping in
   // `finally` (finishedAt, archive, memory stamps) must not touch it.
   let parked = false;
+  // FOL-703: refused by the needs gate — nothing ran, so nothing is archived,
+  // stamped or harvested under its id (another run's files would be).
+  let refusedBeforeStart = false;
 
   return (async () => {
     try {
+      // FOL-703: a run that needs a feature this worker does not know (a
+      // newer release's, RunRecord.needs) ends here, before any step starts
+      // or anything reaches out: run as if the field were not there, it could
+      // run wider than it was started to. Every door into a run comes here.
+      const unknownNeeds = unknownRunNeeds(run);
+      if (unknownNeeds.length) {
+        // Never driven before (drivenAt is set at the first pick-up, below):
+        // nothing of this run ran, so no outputs, memories or files are
+        // collected under its id — a re-run's carried steps were the source
+        // run's work (Codex r3). A run a newer driver already took part way
+        // (a rollback mid-run) keeps the normal end, so the work its finished
+        // steps did is kept (Codex r2).
+        refusedBeforeStart = !run.drivenAt;
+        const at = new Date().toISOString();
+        // A step a newer driver left running, or left pending to re-attach
+        // to its sandbox, may still have that sandbox: ended here, as
+        // reconcile ends an orphan's, and nobody will read an answer to its
+        // questions now (Codex r1, r2).
+        const live = run.steps.filter((s) => s.status === "running" || !!s.sandbox);
+        run.status = "failed";
+        run.parkedAt = null;
+        const text = `run refused before it started: it needs ${unknownNeeds.join(", ")}, which this worker's release does not hold — a newer worker runs it; start it again once every worker runs that release`;
+        const witness = run.steps.find((s) => s.status === "pending" || s.status === "awaiting-approval" || s.status === "running") ?? run.steps[0];
+        witness?.events.push({ t: at, type: "error", text });
+        for (const s of run.steps) {
+          if (s.status === "pending" || s.status === "awaiting-approval" || s.status === "running") {
+            const wasRunning = s.status === "running" || !!s.sandbox;
+            s.status = s === witness || wasRunning ? "failed" : "skipped";
+            if (s.status === "skipped") s.skipReason ??= "run refused before it started";
+            else s.finishedAt ??= at;
+          }
+        }
+        if (live.length) {
+          for (const s of live) void closeAttemptQuestions(s, tenant, run.id, run.steps.indexOf(s), s.attemptId ?? undefined);
+          try {
+            if (process.env.FOLDRUN_RUN_ISOLATION === "container") killRunSandboxes(run.id);
+            else platform.killRunSandboxes(run.id);
+          } catch {
+            // a sandbox we cannot reach must not keep the refusal from being written
+          }
+        }
+        // Saved once, by the bookkeeping in `finally` (finishedAt, summary).
+        return;
+      }
       // Entering the loop is what makes a run live, whatever state it was
       // saved in: `queued` from the queue, `awaiting-approval` from a park.
       // The first pick-up (FOL-54 step 4): startedAt to this is the time it
@@ -8452,45 +8523,49 @@ function driveRunInner(
         // A test run's headline says so wherever the headline goes — the
         // runs list, the history tool, a later run's recall.
         if (run.test && run.summary) run.summary = testHeadline(run.summary);
-        // Archive before the next run resets outputs/ — a failed run's
-        // artifacts are usually the most interesting ones, so this runs on
-        // failure too.
-        try {
-          stampMemories();
-          await archive();
-        } catch {
-          // never let bookkeeping fail a run that already finished
-        }
-        // FOL-668: kept answers — only now, and only those whose evidence still holds.
-        try {
-          await keepReuseAnswers(tenant, workspace, run);
-        } catch {
-          // a kept answer is a saving, never a reason a finished run fails
-        }
-        // Whatever the run left in storage/ becomes a stored file, stamped with
-        // the run and the agent that wrote it — which is what lets the
-        // dashboard answer "where did this PDF come from?" without a join
-        // table. On failure too: a failed run's half-written artifact is
-        // usually the one worth looking at.
-        try {
-          const { saved, errors } = await harvestFiles(
-            tenant,
-            workspace,
-            `run:${run.id}`,
-          );
-          const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
-          if (saved.length) {
-            last?.events.push({
-              t: new Date().toISOString(),
-              type: "info",
-              text: `files: saved ${saved.join(", ")}`,
-            });
+        // A run the needs gate refused ran nothing: no outputs, memories or
+        // files are collected under its id.
+        if (!refusedBeforeStart) {
+          // Archive before the next run resets outputs/ — a failed run's
+          // artifacts are usually the most interesting ones, so this runs on
+          // failure too.
+          try {
+            stampMemories();
+            await archive();
+          } catch {
+            // never let bookkeeping fail a run that already finished
           }
-          for (const e of errors) {
-            last?.events.push({ t: new Date().toISOString(), type: "error", text: `files: ${e}` });
+          // FOL-668: kept answers — only now, and only those whose evidence still holds.
+          try {
+            await keepReuseAnswers(tenant, workspace, run);
+          } catch {
+            // a kept answer is a saving, never a reason a finished run fails
           }
-        } catch {
-          // same rule as archive(): bookkeeping never fails a finished run
+          // Whatever the run left in storage/ becomes a stored file, stamped with
+          // the run and the agent that wrote it — which is what lets the
+          // dashboard answer "where did this PDF come from?" without a join
+          // table. On failure too: a failed run's half-written artifact is
+          // usually the one worth looking at.
+          try {
+            const { saved, errors } = await harvestFiles(
+              tenant,
+              workspace,
+              `run:${run.id}`,
+            );
+            const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
+            if (saved.length) {
+              last?.events.push({
+                t: new Date().toISOString(),
+                type: "info",
+                text: `files: saved ${saved.join(", ")}`,
+              });
+            }
+            for (const e of errors) {
+              last?.events.push({ t: new Date().toISOString(), type: "error", text: `files: ${e}` });
+            }
+          } catch {
+            // same rule as archive(): bookkeeping never fails a finished run
+          }
         }
         save();
       }

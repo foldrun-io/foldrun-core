@@ -4371,6 +4371,13 @@ export interface RunRecord {
    *  narrowed to them (egress.ts EgressGrant.runAllow). `[]`: no host. Set
    *  when the run is made, carried on a re-run; never widened. */
   allowedHosts?: string[];
+  /** FOL-703: the run features a worker must know to drive this run
+   *  (runner.ts RUN_FEATURES), set when the record is built from what the
+   *  run carries ("run-hosts" for allowedHosts). A worker that finds one it
+   *  does not know fails the run before any step starts, never runs it as if
+   *  the field were not there. A worker from before this field reads nothing
+   *  here: a feature that needs one more release keeps its console switch. */
+  needs?: string[];
   /** FOL-595: the member who pays for this run — their user id in the
    *  account (users.id, never an email: emails change). Fixed when the run
    *  is admitted: the person who started it, in the browser or with their
