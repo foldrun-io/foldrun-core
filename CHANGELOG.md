@@ -13,6 +13,33 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [43.0.0] — 2026-12-03
+
+### Breaking changes
+
+- a flow with signature: github and debounce: now fails (ef029f4)
+- `TriggerAdmission` from `@foldrun/core` — its declaration changed
+- `PlatformHooks` from `@foldrun/core` — admitTrigger changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowInfo` from `@foldrun/core`
+- `ScanOptions` from `@foldrun/core/scan`
+
+### New in the public API
+
+- `debouncesKeyedDeliveries` from `@foldrun/core`
+- `KEYED_DEBOUNCE_PROBLEM` from `@foldrun/core`
+- `socketPriceWarnings` from `@foldrun/core`
+
+- feat(check)!: idempotency: with debounce: is a check error (FOL-686) ([ef029f4](https://github.com/foldrun-io/foldrun-core/commit/ef029f4))
+- refactor(triggers): a keyed delivery's run is its claim (FOL-686, Codex r8) ([5ae9267](https://github.com/foldrun-io/foldrun-core/commit/5ae9267))
+- fix(triggers): a failed start that made its run keeps the delivery handled (FOL-686) ([c9ed6e3](https://github.com/foldrun-io/foldrun-core/commit/c9ed6e3))
+- fix(flows): a bound on messages waiting to become runs (Codex, FOL-686) ([4a26c7e](https://github.com/foldrun-io/foldrun-core/commit/4a26c7e))
+- feat(flows): trigger: websocket and protocol: sse — fields, checks, not-priced warning (FOL-686) ([a69a6c8](https://github.com/foldrun-io/foldrun-core/commit/a69a6c8))
+
 ## [42.1.0] — 2026-12-03
 
 ### Widened in the public API
