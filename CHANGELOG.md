@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.1.0] — 2026-12-03
+
+- fix(test-mode): a test run's sandbox trusts the egress CA, so the proxy can read its every tunnel ([9179360](https://github.com/foldrun-io/foldrun-core/commit/9179360))
+- fix(check): ask-paid-wait checks a command step's rescuer; one fingerprint per use (FOL-698, Codex r3) ([af4e24d](https://github.com/foldrun-io/foldrun-core/commit/af4e24d))
+- fix(check): ask-paid-wait counts on-fail rescuers, a pick's own timeout, the step-wide ceiling (FOL-698, Codex r2) ([632fb21](https://github.com/foldrun-io/foldrun-core/commit/632fb21))
+- fix(check): config/ask-paid-wait judges each use; runner's grant; the real wait ceiling; safer prompt (FOL-698, Codex) ([45dde26](https://github.com/foldrun-io/foldrun-core/commit/45dde26))
+- feat(check): config/ask-paid-wait — steer questions known before a step to its free ask: (FOL-698) ([3ac40f8](https://github.com/foldrun-io/foldrun-core/commit/3ac40f8))
+
 ## [40.0.0] — 2026-12-03
 
 ### Breaking changes
