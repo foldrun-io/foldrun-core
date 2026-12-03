@@ -2553,6 +2553,9 @@ export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) 
  *  retries (a busy provider, a dropped connection, a rotated credential)
  *  start no further sandbox once a sibling's funding was refused. */
 const refusedRuns = new Set<string>();
+/** A billed run's funding of a further go inside a step on another supply
+ *  or model (a fallback), by run id: the driver's admission (FOL-713 B3b). */
+const fundGoes = new Map<string, (step: StepRecord, model: { resolved: string; wire: string; supply: StepSupply }) => Promise<string | null>>();
 /** The step's bytes so far, as addStepTraffic counts them (an older record
  *  kept them on `actual` only). */
 const trafficNow = (s: StepRecord) =>
@@ -3819,6 +3822,20 @@ async function runStepBody(
     // fallback), else the platform's, and only for a step riding the
     // platform credential.
     const secondSupply = fallbackEnv ?? (Object.keys(providerEnv).length === 0 ? platformFallbackEnv() : null);
+    // The fallback is another supply, and maybe another model (its own tier
+    // map): a billed execution asks for it before it runs (FOL-713 B3b),
+    // and its row says whose it was — the account's own key for a declared
+    // fallback, the operator's for the platform's.
+    const fallbackFunded = async (): Promise<boolean> => {
+      const fund = runId ? fundGoes.get(runId) : undefined;
+      if (!fund || !secondSupply) return true;
+      const tier = ({ haiku: "HAIKU", sonnet: "SONNET", opus: "OPUS" } as Record<string, string>)[model];
+      const wire = (tier && secondSupply[`ANTHROPIC_DEFAULT_${tier}_MODEL`]) || model;
+      const no = await fund(step, { resolved: model, wire, supply: secondSupply === fallbackEnv ? "own" : "operator" });
+      if (no) push("info", `not retried on the fallback provider — ${no}`);
+      return !no;
+    };
+    const fallbackSupply: StepSupply = secondSupply === fallbackEnv ? "own" : "operator";
     // Where this step stands on a second supply, for the refusal sentence.
     // It starts as the truth before anything has run and becomes
     // "exhausted" the moment the fallback has had its turn — the owner is
@@ -5123,11 +5140,13 @@ async function runStepBody(
       // whole contract is that re-driving is safe. A declared fallback
       // replaces the provider block's env wholesale, so the spread order in
       // isolatedArgs (providerEnv last) has to be overridden here.
-      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid()) {
+      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && (await fallbackFunded())) {
         push(
           "info",
           `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this step on the fallback provider`,
         );
+        const supplyBefore = step.supply;
+        step.supply = fallbackSupply;
         const first = outcome.timing;
         const firstSide = outcome.sideCostUsd;
         const fallbackName = `${MODEL_KEY_NAME}_FALLBACK`;
@@ -5161,6 +5180,7 @@ async function runStepBody(
         await lease?.commit();
         supplyState = "exhausted";
         outcome = await runTracked(fallbackArgs);
+        if (goesNotStarted.has(outcome)) step.supply = supplyBefore;
         // Both attempts held sandboxes; the meter owes the sum. The first
         // try's pod ran, was billed for by the platform, and must not
         // vanish from the record because a second try replaced its outcome.
@@ -5610,13 +5630,17 @@ async function runStepBody(
       }
       // Same rule as the isolated path: one retry, on a refusal, on the
       // declared or platform second supply.
-      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid()) {
+      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && (await fallbackFunded())) {
         push(
           "info",
           `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this step on the fallback provider`,
         );
         supplyState = "exhausted";
+        const supplyBefore = step.supply;
+        step.supply = fallbackSupply;
+        const before = lastLocal;
         outcome = await attemptThrough(secondSupply, fallbackEnv && secondSupply === fallbackEnv ? fallbackTranslator : null);
+        if (outcome === before) step.supply = supplyBefore;
       }
       keepFailRun(outcome);
       if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push);
@@ -7224,6 +7248,23 @@ function driveRunInner(
         refusedRuns.add(run.id);
       }
       if (run.billingRefused) refusedRuns.add(run.id);
+      // A fallback inside a step is a model change, funded like one.
+      if (billingHooks())
+        fundGoes.set(run.id, async (s, m) => {
+          if (!platform.stepAdmit || !s.executionId || s.executionRun !== run.id || s.subagentOf) return null;
+          let no: string | null;
+          try {
+            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(s), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, modelChange: true, supply: m.supply });
+          } catch (err) {
+            no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
+          }
+          if (no) {
+            s.billingRefusedHere = true;
+            refuseRun(no, s);
+            save();
+          }
+          return no;
+        });
       async function admitExecution(step: StepRecord, listed?: string): Promise<string | null> {
         // No platform bills by executions: none is made, the record is as before.
         if (!billingHooks()) return null;
@@ -8385,8 +8426,12 @@ function driveRunInner(
                 // driver that dies between the end and the row writes it on
                 // resume (FOL-713 B3b; Codex on B3b-1).
                 if (billingHooks() && step.executionId) {
+                  // A go lost before its row was written (a driver gone, no
+                  // sandbox left to pick up): its bytes are this execution's
+                  // too, so the mark it started from stands.
+                  const lostGo = step.attemptPending !== undefined && !!step.trafficMark && step.executionRun === run.id;
                   step.attemptPending = attempt;
-                  if (!reattach || !step.trafficMark) step.trafficMark = trafficNow(step);
+                  if (!lostGo && (!reattach || !step.trafficMark)) step.trafficMark = trafficNow(step);
                 }
                 save();
                 // Whether this attempt writes usage of its own: one refused before it ran (its model cannot call tools,
@@ -9081,6 +9126,7 @@ function driveRunInner(
       // group a check ended, say): closed, so nothing stays funded.
       for (const s of run.steps) if (!s.subagentOf && s.executionId && s.executionRun === run.id && s.executionClosed !== s.executionId && !inFlight(s)) await closeExecution(s, true);
       refusedRuns.delete(run.id);
+      fundGoes.delete(run.id);
       // FOL-669: the budget is a checkpoint before a group, so the last group
       // can cross it with nothing after it to hold. Said, not hidden.
       const endBudget = effectiveBudget(run);

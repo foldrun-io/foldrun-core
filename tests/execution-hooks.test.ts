@@ -561,3 +561,42 @@ test("a carried step that ran twice in this run keeps both executions' rows, nev
   assert.equal(executionMeter(run, "x1").steps, 1);
   assert.equal(executionMeter(run, "x-old").steps, 0);
 });
+
+// Codex round 8 on B3b-1: fails on 9724207.
+test("a fallback on another supply is funded like a model change; refused, it never runs", async () => {
+  const env = { b: process.env.FOLDRUN_FALLBACK_BASE_URL, t: process.env.FOLDRUN_FALLBACK_TOKEN, m: process.env.FOLDRUN_FALLBACK_SONNET_MODEL };
+  process.env.FOLDRUN_FALLBACK_BASE_URL = "http://fallback.invalid";
+  process.env.FOLDRUN_FALLBACK_TOKEN = "t";
+  process.env.FOLDRUN_FALLBACK_SONNET_MODEL = "bought-only-model";
+  const seen: string[] = [];
+  const fake: Fake = async (a) => {
+    seen.push(a.env.ANTHROPIC_DEFAULT_SONNET_MODEL ?? "primary");
+    a.emit("error", "API Error: 402 credit balance is too low");
+    return bad();
+  };
+  try {
+    await withHooks(fake, (_s, _n, model) => null, async (calls) => {
+      const before = platform.stepAdmit;
+      registerPlatform({
+        stepAdmit: async (a) => {
+          calls.admit.push({ step: a.step, id: a.executionId, resume: a.resume, model: a.model, wireModel: a.wireModel, modelChange: a.modelChange, agent: a.agent });
+          return a.wireModel === "bought-only-model" ? "bought credit only" : null;
+        },
+      });
+      try {
+        const run = startFlowRun("acme", "desk", [step()], "f");
+        const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+        assert.ok(calls.admit.some((c) => c.modelChange && c.wireModel === "bought-only-model"), "the fallback was asked for");
+        assert.ok(!seen.includes("bought-only-model"), `the refused fallback never ran (ran: ${seen.join(", ")})`);
+        assert.match(done!.billingRefused ?? "", /bought credit only/);
+      } finally {
+        registerPlatform({ stepAdmit: before });
+      }
+    });
+  } finally {
+    for (const [k, v] of [["FOLDRUN_FALLBACK_BASE_URL", env.b], ["FOLDRUN_FALLBACK_TOKEN", env.t], ["FOLDRUN_FALLBACK_SONNET_MODEL", env.m]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});

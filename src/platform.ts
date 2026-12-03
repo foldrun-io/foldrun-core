@@ -105,12 +105,13 @@ export interface PlatformHooks {
    * and before an attempt on another model (`modelChange: true`: a refusal
    * ends it, as a start's does). `model` is the one it will run on as the
    * runner resolved it (a tier word or an id: a platform supply maps a tier
-   * by its own table); `wireModel` the host's own mapping of it. `executionId` is on the step's
+   * by its own table); `wireModel` the host's own mapping of it. `supply`
+   * is set for a fallback inside a step: whose key that go rides. `executionId` is on the step's
    * record, saved, before this is asked. Null: go. A string: refused — the
    * step fails not started with it, and the run starts nothing new.
    * Optional: without it every execution goes.
    */
-  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean }): Promise<string | null>;
+  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean; supply?: "operator" | "own" | "foldrun" }): Promise<string | null>;
   /** FOL-713 B3b: an attempt of the execution ended and its try row is on
    *  the record (a retry may follow). Optional. */
   stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;
