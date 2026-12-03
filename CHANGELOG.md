@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [42.0.0] — 2026-12-03
+
+### Breaking changes
+
+- `StepRecord` from `@foldrun/core` — sandbox changed
+
+- fix(driver): number every event and done line, so a rotated log can be read by number (FOL-717) ([8364d13](https://github.com/foldrun-io/foldrun-core/commit/8364d13))
+
 ## [41.1.0] — 2026-12-03
 
 ### New in the public API
