@@ -109,7 +109,7 @@ test("a broken archive is refused, not half-read: not gzip, a bad checksum, not 
   refused(zlib.gzipSync(Buffer.concat([raw("a", { content: Buffer.from("x") }), Buffer.alloc(1024, 0), Buffer.from("trailing")])), /after the end/);
 });
 
-test("unpacking grows linearly with the file count (the clash check is not quadratic)", { timeout: 120_000 }, () => {
+test("unpacking grows linearly with the file count (the clash check is not quadratic)", () => {
   // Measured against itself, not a clock, and far apart: 50x the files measured ~55x the time, and a quadratic
   // clash check would be ~2,500x, so 500x is the line. 10x (27-42x measured) let a quadratic check pass under
   // noise (Codex tried one: 42x). Both archives are built and unpacked once before any timing, the sizes are
@@ -126,8 +126,10 @@ test("unpacking grows linearly with the file count (the clash check is not quadr
     assert.equal(out.entries.length, sizes[k]);
     return ms;
   };
-  time(0);
-  time(1);
+  // The warm-up pair already says it when the unpack is far from linear: stop there, not after three more
+  // (a synchronous test cannot be cut off by a timeout — Codex).
+  const warm = time(1) / Math.max(time(0), 0.5);
+  assert.ok(warm < 2_000, `100,000 files took ${warm.toFixed(1)}x 2,000 files on the first pass`);
   const ratios: number[] = [];
   for (let r = 0; r < 3; r++) {
     const [small, large] = r % 2 ? [time(0), time(1)] : ((l) => [time(0), l])(time(1));
