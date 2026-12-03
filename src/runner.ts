@@ -7257,7 +7257,9 @@ function driveRunInner(
       // A sandbox this worker can pick up again: only that is "live" — a
       // saved reference an executor of another kind cannot resume starts a
       // fresh go, which is funded like any (Codex on B3b-1 r13).
-      const liveSandbox = (s: StepRecord) => !!s.sandbox && platform.sandboxResumable(s.sandbox.kind);
+      // The same rule dispatch resumes by (runStep: the saved kind is this
+      // worker's isolation), and one that can be resumed at all.
+      const liveSandbox = (s: StepRecord) => !!s.sandbox && s.sandbox.kind === process.env.FOLDRUN_RUN_ISOLATION && platform.sandboxResumable(s.sandbox.kind);
       function executionOpen(s: StepRecord): boolean {
         return !!s.executionId && s.executionClosed !== s.executionId && s.executionEnded !== s.executionId;
       }
