@@ -194,7 +194,7 @@ export const OAUTH_CAPABILITIES: OAuthCapability[] = [
   },
   {
     id: "server.rest-api-apps", role: "server", title: "OAuth apps for the REST API, with scopes", spec: "OAuth 2.1, RFC 6749 §3.3, RFC 6750 §3.1",
-    status: "supported", note: "A third-party app calls /v1 as the person who approved it, with the scopes they ticked (`account:read`, `workspaces:read`, `runs:read`, `storage:read`, `workspaces:write`, `flows:run`, `storage:write`), never above their role or outside their projects. `fapp_at_` / `fapp_rt_` tokens, checked again at every call; Settings → API keys → Connected apps, or `foldrun mcp connections <id>`, inspects and ends it.",
+    status: "supported", note: "A third-party app calls /v1 as the person who approved it, with the scopes they ticked (`account:read`, `workspaces:read`, `runs:read`, `storage:read`, `workspaces:write`, `flows:run`, `storage:write`), never above their role or outside their projects. `fapp_at_` / `fapp_rt_` tokens, checked again at every call; Settings → API keys → Connected AI apps, or `foldrun mcp connections <id>`, inspects and ends it.",
     proof: [web("tests/oauth-app.test.ts", "end to end: authorize → consent → token → call /v1 → refresh → revoke"), web("tests/oauth-app.test.ts", "never more than the person"), web("tests/oauth-app-scopes.test.ts", "nothing a person keeps for themselves is ever opened to an app"), cli("tests/cli-mcp.test.ts", "mcp connections <id> inspects one")],
   },
   {
