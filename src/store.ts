@@ -3854,6 +3854,8 @@ export interface StepRecord {
   delegated?: boolean;
   /** A delegate pick: the runner added it for this chooser (an agent name); not a step of the flow file. */
   pickOf?: string;
+  /** A delegate: chooser that picked nobody (FOL-668): a re-run lets it choose again. */
+  pickedNone?: boolean;
   /** FOL-668: this step was launched pinned (reuse:); a driver that re-attaches keeps it pinned. */
   pinnedRun?: boolean;
   /**

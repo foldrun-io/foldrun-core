@@ -8106,6 +8106,9 @@ function driveRunInner(
               ? `delegated to ${picks.map((p) => `[[${p.agent}]]`).join(", ")}`
               : `delegate: chose nobody (could have called on ${chooser.delegate.join(", ")})`,
           });
+          // On the record, not only in its events (a carried step's events are replaced): a re-run knows it picked nobody.
+          if (!picks.length) chooser.pickedNone = true;
+          else delete chooser.pickedNone;
           if (picks.length) {
             run.steps.splice(run.steps.indexOf(chooser) + 1, 0, ...picks);
             ordered.splice(gi + 1, 0, picks);
