@@ -36,7 +36,7 @@ test("runHostsProblem: exact host names only, at most 50; [] is a list", () => {
 const WEB_TOOL = "---\ntransport: script\nsecrets: proxied\nname: web\nrun: run.mjs\ndescription: the web\nargs:\n  action: which\n---\n";
 const DOOR = "http" + "://foldrun:tok_abcdefghijklmnop1234@egress.test:8090";
 
-async function runHeld(opts: { front: string; allowedHosts?: string[]; holds?: boolean; ca?: boolean }) {
+async function runHeld(opts: { front: string; allowedHosts?: string[] | null; holds?: boolean; ca?: boolean; test?: boolean }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-run-hosts-"));
   const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION, key: process.env.ANTHROPIC_API_KEY };
   process.env.FOLDRUN_DATA = root;
@@ -77,7 +77,7 @@ async function runHeld(opts: { front: string; allowedHosts?: string[]; holds?: b
     fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
     const step: FlowStep = { agent: "a", instruction: "go", group: 1, optional: false };
-    const run = createFlowRun("acme", "desk", [step], "f", "running", [], null, {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, opts.allowedHosts ?? ["preview-42.example.com"]);
+    const run = createFlowRun("acme", "desk", [step], "f", "running", [], null, opts.test ? { test: true } : {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, opts.allowedHosts === null ? undefined : (opts.allowedHosts ?? ["preview-42.example.com"]));
     const stored = readRun("acme", "desk", run.id)!;
     void driveRun("acme", "desk", run, null, []);
     const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
@@ -139,4 +139,17 @@ test("a held step that browses with a vendor's browser is refused before it conn
   const r = await runHeld({ front: "tools: [web]\nnetwork: open\nweb: {browse: browserbase}\n" });
   assert.equal(r.status, "failed");
   assert.ok(r.events.some((e) => /browse: refused before it connected — this run was started with its own hosts/.test(e)), r.events.join("\n"));
+});
+
+// A test run's every tunnel is read by the proxy (Codex, 3 Dec 2026), so its
+// sandbox trusts the proxy's CA though it binds nothing; a live run that
+// binds nothing is as it always was.
+test("a test run's sandbox trusts the egress CA with no secret bound; a live one's does not", async () => {
+  const front = "tools: [web]\nnetwork: open\nweb: {actions: [fetch]}\n";
+  const t = await runHeld({ front, allowedHosts: null, test: true });
+  assert.equal(t.status, "completed", t.events.join("\n"));
+  assert.ok(t.args!.env.FOLDRUN_EGRESS_CA, "a test run reads HTTPS through the proxy's leaf");
+  const live = await runHeld({ front, allowedHosts: null });
+  assert.equal(live.status, "completed", live.events.join("\n"));
+  assert.equal(live.args!.env.FOLDRUN_EGRESS_CA, undefined);
 });
