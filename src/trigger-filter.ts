@@ -261,4 +261,4 @@ export function webhookFilterPayload(raw: string): unknown {
 }
 
 /** The triggers a filter means something for. */
-export const FILTERABLE_TRIGGERS = ["webhook", "email", "flow", "storage"] as const;
+export const FILTERABLE_TRIGGERS = ["webhook", "email", "flow", "storage", "websocket"] as const;

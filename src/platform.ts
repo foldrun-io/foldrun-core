@@ -44,8 +44,10 @@ export type Edition = "self-hosted" | "hosted";
  *  one does not become a run. `detail` is what the sender and the log are
  *  told, because a silent drop reads exactly like a broken hook. */
 export type TriggerAdmission =
-  | { admit: true }
-  | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "paused" | "halted" | "debounced" | "filtered"; detail: string; firesAt?: number };
+  /** `request`: with an idempotency key, the delivery's request id; its run
+   *  is made at most once under it (the platform's startDelivery). */
+  | { admit: true; request?: string }
+  | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "paused" | "halted" | "debounced" | "filtered" | "fenced"; detail: string; firesAt?: number };
 
 export interface PlatformHooks {
   /** Is this a hosted install? The ONE question every commercial surface —
@@ -143,7 +145,7 @@ export interface PlatformHooks {
     /** `fields`: what the flow's `filter:` is matched against — a webhook's
      *  JSON, an email, a chained run, a storage event. Absent: no filter
      *  applies (a schedule has nothing to match). */
-    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown },
+    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown; fence?: () => boolean },
   ): Promise<TriggerAdmission>;
   /** An admitted trigger whose start then threw. Undoes what admitTrigger
    *  recorded — the delivery as seen, the throttle window — so the sender's
@@ -212,6 +214,11 @@ export interface PlatformHooks {
    *  key is never used, and a step whose files name a provider: is refused
    *  before it starts. Absent: yes — a laptop runs on what it is given. */
   ownModelKeys?(tenant: string): boolean;
+  /** trigger: websocket (FOL-686): is a held connection for sale here? The
+   *  operator prices it per connection-hour in the console; unset, a deploy
+   *  is told (config/socket-not-priced) and the connection is not opened.
+   *  Absent: yes — a laptop or an install without billing charges nothing. */
+  socketTriggerPriced?(): boolean;
   /** foldrun's models (3 Nov 2026): whether this account chose to run on
    *  the platform's own key for a provider, and whether it can now. Asked
    *  only where no provider: block of the account's own says otherwise.

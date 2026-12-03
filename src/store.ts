@@ -56,6 +56,7 @@ import { ownToolNames, legacyUseNames, retiredToolNames } from "./tool-names.ts"
 import { refNames } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
+import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "./socket-trigger.ts";
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
 import { parseBudget, budgetProblem } from "./budget.ts";
@@ -1486,6 +1487,9 @@ export interface FlowInfo {
   /** `compute:` — what one run's steps may hold together at once (27 Oct
    *  2026); null is no cap of its own. Copied onto each run as it starts. */
   compute?: { vcpu?: number; memGiB?: number; diskGiB?: number } | null;
+  /** `trigger: websocket` (FOL-686): the connection the platform holds for
+   *  this flow — a WebSocket, or an event stream (`protocol: sse`). */
+  socket?: SocketTriggerSpec;
   /** `trigger: flow` — start when this other flow of the workspace finishes,
    *  with `on:` saying which endings count. The finished run's summary and
    *  result become this run's task. */
@@ -2295,6 +2299,10 @@ export function parseFlow(file: string, raw: string): FlowInfo {
   badEnum("on", data.on, ["completed", "failed", "blocked", "any"]);
   badEnum("signature", data.signature, ["github", "stripe", "slack", "hmac", "standard"]);
   for (const p of checkFilter(data.filter)) frontProblems.push(p);
+  // trigger: websocket (FOL-686): its address, headers, query and send:, as
+  // the platform will open them; a problem refuses the deploy.
+  for (const p of socketTriggerProblems(data)) frontProblems.push(p);
+  const socket = socketTriggerOf(data);
 
   steps.sort((a, b) => a.group - b.group);
   return {
@@ -2334,6 +2342,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     ...(refNames(data.hooks).length ? { hooks: refNames(data.hooks) } : {}),
     path: typeof data.path === "string" ? data.path.trim().replace(/^\/+/, "") : null,
     filter: data.filter === undefined || data.filter === null ? null : data.filter,
+    ...(socket ? { socket } : {}),
     // A header name is case-insensitive on the wire; a JSON field is not.
     // `body:eventId` lower-cased to `body:eventid` matched nothing, and a
     // dedupe that matches nothing admits everything.
@@ -2382,6 +2391,22 @@ export function parseSchemaText(text: string): { schema: Record<string, unknown>
  * every GitHub delivery carries that id (FOL-94). Any `idempotency:` the
  * file sets wins; `none` (or `false`, `off`) turns dedupe off.
  */
+/**
+ * A flow that both dedupes deliveries (`idempotency:`, or a GitHub-signed
+ * webhook's default) and debounces them (`debounce:`). Refused by check, the
+ * deploy and the trigger gate alike (FOL-686, config/idempotency-with-debounce):
+ * a delivery folded into a burst has no run of its own to be its claim, and
+ * every way of remembering it beside the run left a case where it ran twice
+ * or never.
+ */
+export function debouncesKeyedDeliveries(data: { idempotency?: unknown; trigger?: unknown; signature?: unknown; debounce?: unknown }): boolean {
+  return idempotencyOf(data.idempotency, data.trigger, data.signature) !== null && durationOf(data.debounce) !== null;
+}
+
+/** The sentence every surface says for config/idempotency-with-debounce. */
+export const KEYED_DEBOUNCE_PROBLEM =
+  "`idempotency:` and `debounce:` cannot be combined — a delivery folded into a burst has no run of its own to dedupe on. Drop `debounce:` (each delivery runs once), or set `idempotency: none` to debounce (a GitHub-signed webhook dedupes on x-github-delivery unless told so)";
+
 function idempotencyOf(raw: unknown, trigger: unknown, signature: unknown): string | null {
   if (raw === false || (typeof raw === "string" && /^(none|off|false)$/i.test(raw.trim()))) return null;
   if (typeof raw === "string") return idempotencyName(raw);

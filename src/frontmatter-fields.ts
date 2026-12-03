@@ -65,7 +65,7 @@ export type SchemaKind = "agent" | "agents-md" | "flow" | "tool" | "skill" | "ev
 
 /** What can start a flow. store.ts re-exports it; parseFlow and the editor
  *  read this one. */
-export const FLOW_TRIGGERS = ["manual", "schedule", "webhook", "email", "flow", "once", "watch", "storage"] as const;
+export const FLOW_TRIGGERS = ["manual", "schedule", "webhook", "email", "flow", "once", "watch", "storage", "websocket"] as const;
 
 /** The effort levels; store.ts re-exports it with the aliases beside. */
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -166,10 +166,15 @@ const FLOW: FieldSpec[] = [
   { key: "delivery", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first step the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },
   { key: "after", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
   { key: "at", type: "string", help: "trigger: once — when" },
-  { key: "url", type: "string", help: "trigger: watch — the page watched" },
+  { key: "url", type: "string", help: "trigger: watch — the page watched; trigger: websocket — the wss:// address the platform holds open (https:// with protocol: sse)" },
   { key: "every", type: ["string", "number"], help: "trigger: watch — how often" },
   { key: "path", type: "string", help: "trigger: storage — the prefix under storage/" },
-  { key: "filter", type: "object", validated: true, help: "webhook, email, flow or storage trigger: the fields a delivery must have to start a run — e.g. {action: [opened], sender: {type: {not_in: [Bot]}}}" },
+  { key: "protocol", type: "string", validated: true, help: "trigger: websocket — websocket (the default) | sse: url: answers text/event-stream, resumed with Last-Event-ID" },
+  { key: "headers", type: "object", validated: true, help: "trigger: websocket — headers on the opening request; ${SECRET} is filled by the platform, over wss:// or https:// only" },
+  { key: "query", type: "object", validated: true, help: "trigger: websocket — query parameters on url:; ${SECRET} is filled by the platform, over wss:// or https:// only" },
+  { key: "protocols", type: ["list", "string"], validated: true, help: "trigger: websocket — Sec-WebSocket-Protocol values to offer, in order" },
+  { key: "send", type: ["list", "string", "object"], validated: true, help: "trigger: websocket — messages sent each time the socket opens (a subscribe frame); an object is sent as JSON; ${SECRET} filled, wss:// only" },
+  { key: "filter", type: "object", validated: true, help: "webhook, email, flow, storage or websocket trigger: the fields a delivery (a socket's message) must have to start a run — e.g. {action: [opened], sender: {type: {not_in: [Bot]}}}" },
   { key: "idempotency", type: ["string", "boolean"], help: "a header name, or body:<field>, that marks a repeat delivery; none (or false) to turn off (signature: github defaults to x-github-delivery)" },
   { key: "debounce", type: ["string", "number"], help: "wait for a burst to end" },
   { key: "throttle", type: ["string", "number"], help: "at most one run per window" },

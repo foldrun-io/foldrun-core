@@ -41,7 +41,10 @@ export function checkOptions(tenant: string, workspace: string): ScanOptions {
   // in these files is an error, so the deploy, a save and the Checks page
   // all refuse it as the runner would.
   const ownModelKeys = platform.ownModelKeys?.(tenant) ?? true;
-  return { outwardTools, accountNetwork, ...effortCheck(tenant, accountKeys.provider), ...(ownModelKeys ? {} : { ownModelKeys: false }) };
+  // A held connection not priced here (FOL-686): each trigger: websocket
+  // flow says so before anyone waits for a message that never starts a run.
+  const socketTriggerPriced = platform.socketTriggerPriced?.() ?? true;
+  return { outwardTools, accountNetwork, ...effortCheck(tenant, accountKeys.provider), ...(ownModelKeys ? {} : { ownModelKeys: false }), ...(socketTriggerPriced ? {} : { socketTriggerPriced: false }) };
 }
 
 /**
