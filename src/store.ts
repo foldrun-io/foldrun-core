@@ -3878,6 +3878,8 @@ export interface StepRecord {
   /** The pending row is a rescue's or a delegated job's: written without
    *  re-totalling the step. */
   attemptPendingSolo?: boolean;
+  /** The agent-file model this execution was funded for: runStep runs it. */
+  executionAgentModel?: string;
   /** The pending attempt that wrote usage of its own (crash recovery). */
   attemptUsageOf?: number;
   /** The step's traffic when the pending attempt began: its row's bytes are
@@ -4321,6 +4323,8 @@ export interface RunRecord {
    *  no next group, rescue, retry or fan-out copy — and the run fails with
    *  this text once the steps already started finish. */
   billingRefused?: string;
+  /** The agent whose step that refusal was (FOL-713 B3b). */
+  billingRefusedBy?: string;
   /** The platform's admission hold this run was started on. */
   reservationId?: string;
   id: string;
@@ -5621,7 +5625,9 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
     // Carried or reused: its rows are another run's. A carried step that
     // ran again here (a rewind) has its new rows under this run's ids.
     if ((s.carriedFrom || s.reusedFrom) && execution === undefined) continue;
-    const tries = (s.tries ?? []).filter((t) => t.execution === execution);
+    // A carried step's source rows name its source run's executions.
+    const mine = (t: { execution?: string }) => !s.carriedFrom || (t.execution === s.executionId && s.executionRun === run.id);
+    const tries = (s.tries ?? []).filter((t) => t.execution === execution && mine(t));
     if (execution === undefined && !s.tries?.some((t) => t.execution !== undefined)) {
       // A step none of whose rows is tagged (from before the field): its
       // own figures, exactly as runListMeter bills it (Codex on B3b-1).
@@ -5685,7 +5691,8 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
 /** The executions a run's tries name, in the order they first ran. */
 export function runExecutions(run: RunRecord): string[] {
   const seen: string[] = [];
-  for (const s of run.steps) for (const t of s.tries ?? []) if (t.execution && !seen.includes(t.execution)) seen.push(t.execution);
+  for (const s of run.steps)
+    for (const t of s.tries ?? []) if (t.execution && !seen.includes(t.execution) && (!s.carriedFrom || (t.execution === s.executionId && s.executionRun === run.id))) seen.push(t.execution);
   return seen;
 }
 
@@ -5711,7 +5718,8 @@ export function runFailure(run: RunRecord): RunFailure | null {
   }
   // Refused funding (FOL-713 B3b) is why it ended, whatever an earlier step did.
   if (run.billingRefused) {
-    const holder = run.steps.find((s) => s.billingRefusedHere) ?? run.steps.find((s) => s.status === "failed");
+    // The step whose refusal the run carries (two parallel refusals: the last said).
+    const holder = (run.billingRefusedBy ? run.steps.find((s) => s.billingRefusedHere && s.agent === run.billingRefusedBy) : undefined) ?? run.steps.find((s) => s.billingRefusedHere) ?? run.steps.find((s) => s.status === "failed");
     const reason = `not started — ${run.billingRefused}`;
     return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason, ...explainFailure(reason, null) };
   }

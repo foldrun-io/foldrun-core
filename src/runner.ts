@@ -2559,6 +2559,14 @@ const trafficNow = (s: StepRecord) =>
   s.traffic ? { rxBytes: s.traffic.rxBytes, txBytes: s.traffic.txBytes } : s.carriedFrom ? { rxBytes: 0, txBytes: 0 } : { rxBytes: s.actual?.rxBytes ?? 0, txBytes: s.actual?.txBytes ?? 0 };
 const runRefused = (runId: string | undefined) => !!runId && refusedRuns.has(runId);
 
+/** The agent-file model a billed execution was funded for (FOL-713 B3b):
+ *  the step runs that one, so an edit to the agent file between admission
+ *  and the run never runs a model nobody funded. */
+function fundedAgentModel(step: StepRecord, runId: string | undefined): string | undefined {
+  if (!step.executionId || step.executionRun !== runId || !(platform.stepAdmit || platform.stepAttempted || platform.stepClosed)) return undefined;
+  return step.executionAgentModel;
+}
+
 /** The attempt a launch of this step starts on: a re-attach stays on the
  *  attempt that started it, a step sent back for room resumes its attempt,
  *  one interrupted in its backoff takes the next; else 1. Admission asks
@@ -3171,7 +3179,7 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, step.model ?? modelOverride ?? null, bareStep);
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? null, bareStep);
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this step holds no tools — it only writes the summary");
@@ -3488,7 +3496,7 @@ async function runStepBody(
     const modelSource = step.model ? "step" : modelOverride ? "flow" : "agent";
     // A model named outright goes to foldrun's door by its door name (one
     // door, 23 Nov 2026: the door routes `provider/model`).
-    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model ?? modelOverride ?? front.model);
+    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model);
     const rawEffort = step.effort ?? effortOverride ?? front.effort;
     const effortSource = step.effort ? "step" : effortOverride ? "flow" : "agent";
     let effort = resolveEffort(rawEffort);
@@ -4887,6 +4895,9 @@ async function runStepBody(
       // re-run on the full image repeats, on the same model supply.
       let lastArgs: typeof firstArgs = firstArgs;
       let firstGo = true;
+      // The last go that ran: what a go not started stands on (FOL-713 B3b).
+      let lastOut: Awaited<ReturnType<typeof runIsolated>> | undefined;
+      const goesNotStarted = new WeakSet<object>();
       const runTracked = async (a: typeof firstArgs) => {
         // The work starting over in a fresh sandbox (another model supply,
         // a lost browser pod, a size up) is another attempt to whatever
@@ -4896,6 +4907,16 @@ async function runStepBody(
         // is never handed a reference an earlier go's checkpoint left, which
         // would be the sandbox that just ended.
         if (!firstGo && a.resume) a = { ...a, resume: null };
+        // One gate for every further go, whichever retry asked, after all its
+        // waits: a sibling's refused funding starts no further sandbox. The
+        // go that ran stands, its timing and side cost given back to the
+        // caller's withEarlierTiming as it would merge them.
+        if (!firstGo && lastOut && runRefused(runId)) {
+          push("info", "not run again — the run's funding was refused");
+          const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
+          goesNotStarted.add(stand);
+          return stand;
+        }
         firstGo = false;
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
@@ -4943,6 +4964,7 @@ async function runStepBody(
           // relay on another replica may still be flushing (read again at
           // release).
           await readProxyTraffic();
+          lastOut = out;
           return out;
         } finally {
           // Saved now: the clean-up after an attempt (the log drain, the
@@ -5072,7 +5094,7 @@ async function runStepBody(
       // retry included, because the retry asked the same way. Run it once
       // more with that said plainly, on the same safety rule as a dropped
       // connection: never again after an outward tool already ran.
-      for (let n = 1; n <= TEXT_CALL_RETRIES && !commandStep && !outcome.failRun && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
+      for (let n = 1; n <= TEXT_CALL_RETRIES && !commandStep && !outcome.failRun && !runRefused(runId) && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
         if (!dropRetrySafe(canActOutward, step.events.slice(attemptFrom))) {
           push("info", "the model wrote a tool call as text instead of making it — not run again: this step's tools can act outside the workspace and already ran");
           break;
@@ -5187,6 +5209,12 @@ async function runStepBody(
           step.image = { variant: "full", why: "re-run after the browser pod was lost" };
           step.browserPod = { ...first.browserPod!, fallback: RERAN_ON_FULL };
           outcome = await runTracked(again);
+          if (goesNotStarted.has(outcome)) {
+            // Refused before the full go: the slim go is the attempt, as it was.
+            delete step.podLostTry;
+            step.image = first.image ?? { variant: "slim", why: "not run again — the run's funding was refused" };
+            outcome = first;
+          }
           step.image = outcome.image ?? step.image;
         } else {
           push("error", decision.message);
@@ -5490,7 +5518,13 @@ async function runStepBody(
       // storage/: the step writes them for real, because there is no
       // sandbox to write instead, and afterwards what changed is moved
       // under the run and the originals come back.
-      const attemptThrough = async (modelEnv: Record<string, string | undefined>, spec: TranslatorSpec | null) => {
+      // The last go that ran, and the one gate every further go passes (FOL-713 B3b, as runTracked).
+      let lastLocal: Awaited<ReturnType<typeof attemptInProcess>> | undefined;
+      const attemptThrough = async (modelEnv: Record<string, string | undefined>, spec: TranslatorSpec | null): Promise<Awaited<ReturnType<typeof attemptInProcess>>> => {
+        if (lastLocal && runRefused(runId)) {
+          push("info", "not run again — the run's funding was refused");
+          return lastLocal;
+        }
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         const before = testRun ? snapshotDivertedDirs(workspaceRoot) : null;
         // What earlier steps of this test run wrote, laid over the real files
@@ -5506,6 +5540,7 @@ async function runStepBody(
           askTools?.newTry();
           attemptRan.add(step); // reached the model (FOL-661)
           const out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv);
+          lastLocal = out;
           // On the record before the clean-up below can fail (FOL-450).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
           return out;
@@ -7158,23 +7193,25 @@ function driveRunInner(
       // Both: what the runner resolved (a tier word or an id), which a
       // platform supply's own tier table maps (the platform's to apply), and
       // the host's own mapping of it, sent when no supply or block is on it.
-      const modelFor = (s: StepRecord, listed?: string): { resolved: string; wire: string } | undefined => {
+      const modelFor = (s: StepRecord, listed?: string): { resolved: string; wire: string; own?: string } | undefined => {
         // The agent's file as it is now: runStep reads it at the start, and an
         // edit between groups must not admit one model and run another.
-        const own = listed ?? s.model ?? modelOverride ? undefined : listAgents(tenant, workspace).find((a) => a.name === s.agent)?.model;
+        // (A file that names none is the default: pinned as that too.)
+        const own = listed ?? s.model ?? modelOverride ? undefined : (listAgents(tenant, workspace).find((a) => a.name === s.agent)?.model ?? "default");
         const m = resolveModel(listed ?? s.model ?? modelOverride ?? own ?? "");
         if (!m) return undefined;
         const wire = ({ haiku: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, sonnet: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL, opus: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL } as Record<string, string | undefined>)[m] || m;
-        return { resolved: m, wire };
+        return { resolved: m, wire, ...(own ? { own } : {}) };
       };
-      const modelKey = (m: { resolved: string; wire: string } | undefined) => (m ? `${m.resolved}|${m.wire}` : undefined);
+      const modelKey = (m: { resolved: string; wire: string; own?: string } | undefined) => (m ? `${m.resolved}|${m.wire}` : undefined);
       // The launches this driver has under way: their executions are theirs
       // to close, never another admission's.
       const underWay = new Set<StepRecord>();
       // An execution of THIS run (a re-run copies the record it starts from).
       const ownExecution = (s: StepRecord) => executionOpen(s) && s.executionRun === run.id;
       // Null: it may run. A string: refused (the step is failed not started).
-      function refuseRun(no: string): void {
+      function refuseRun(no: string, by?: StepRecord): void {
+        if (by) run.billingRefusedBy = by.agent;
         run.billingRefused = no;
         refusedRuns.add(run.id);
       }
@@ -7184,7 +7221,7 @@ function driveRunInner(
         if (!billingHooks()) return null;
         // Closes that could not be made before (FOL-713 B3b): made now,
         // before anything new is funded, so their spend counts first.
-        if (step.executionId && step.executionEnded === step.executionId && step.executionClosed !== step.executionId) await closeExecution(step, true);
+        if (step.executionId && step.executionRun === run.id && step.executionEnded === step.executionId && step.executionClosed !== step.executionId) await closeExecution(step, true);
         // A delegated job shares its parent's execution: never closed on its own.
         for (const o of run.steps) if (o !== step && !o.subagentOf && !underWay.has(o) && ownExecution(o) && !inFlight(o)) await closeExecution(o);
         // Resumed only when it was admitted: an id saved by a driver that
@@ -7231,7 +7268,7 @@ function driveRunInner(
         // A resumed execution already ran on its funding: never stopped for the resume alone.
         if (no && resume && modelChange) {
           step.billingRefusedHere = true;
-          refuseRun(no);
+          refuseRun(no, step);
           notStarted(step, no);
           await closeExecution(step);
           return no;
@@ -7239,12 +7276,17 @@ function driveRunInner(
         if (no && !resume) {
           step.executionClosed = id;
           step.billingRefusedHere = true;
-          refuseRun(no);
+          refuseRun(no, step);
           notStarted(step, no);
           return no;
         }
         step.executionAdmitted = id;
-        step.executionModel = modelKey(model);
+        // A live sandbox runs on what it started with: its record stands.
+        if (!(resume && step.sandbox)) {
+          step.executionModel = modelKey(model);
+          if (model?.own) step.executionAgentModel = model.own;
+          else delete step.executionAgentModel;
+        }
         save();
         // Decided while the admission was out: a stop, or a sibling's
         // refusal. Nothing starts; what was funded is closed (at nothing).
@@ -7278,7 +7320,8 @@ function driveRunInner(
       }
       const closing = new Map<string, Promise<void>>();
       async function closeExecution(step: StepRecord, force = false): Promise<void> {
-        if (!billingHooks() || !step.executionId || step.executionClosed === step.executionId) return;
+        // Only this run's: a re-run's copy names its source's execution.
+        if (!billingHooks() || !step.executionId || step.executionRun !== run.id || step.executionClosed === step.executionId) return;
         // One close at a time per execution: two admissions finding the same
         // recovered one close it once.
         const already = closing.get(step.executionId);
@@ -7928,7 +7971,7 @@ function driveRunInner(
               if (no) {
                 // Refused like a start: the run starts nothing new, and the
                 // step that asked ends with it.
-                refuseRun(no);
+                refuseRun(no, parent);
                 parent.billingRefusedHere = true;
                 clearInterval(watch);
                 reserved.delete(child);
@@ -8257,11 +8300,15 @@ function driveRunInner(
                   // The attempt's model: its listed one, else what the step, flow
                   // or agent file says now (an edit between tries is a change too).
                   const next = step.models?.length ? step.models[Math.min(attempt, step.models.length) - 1] : undefined;
-                  if (modelKey(modelFor(step, next)) !== step.executionModel) {
+                  // Read once: what is asked for is what is recorded and run
+                  // (the funded agent model is pinned for runStep). A live
+                  // sandbox re-attached runs on what it started with.
+                  const asked = step.sandbox ? undefined : modelFor(step, next);
+                  if (asked && modelKey(asked) !== step.executionModel) {
                     // Another model may be paid another way (FOL-713 B3b): asked before it runs.
                     let no: string | null = null;
                     try {
-                      no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId, agent: step.agent, model: modelFor(step, next)?.resolved, wireModel: modelFor(step, next)?.wire, resume: true, modelChange: true });
+                      no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId, agent: step.agent, model: asked.resolved, wireModel: asked.wire, resume: true, modelChange: true });
                     } catch (err) {
                       no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
                     }
@@ -8269,15 +8316,20 @@ function driveRunInner(
                       // Refused like a start: the run starts nothing new (Codex on B3b-1).
                       step.status = "failed";
                       step.billingRefusedHere = true;
-                      refuseRun(no);
-                      step.events.push({ t: new Date().toISOString(), type: "error", text: `not run on model: ${next ?? modelFor(step)?.resolved} — ${no}` });
+                      refuseRun(no, step);
+                      step.events.push({ t: new Date().toISOString(), type: "error", text: `not run on model: ${next ?? asked.resolved} — ${no}` });
                       save();
                       return;
                     }
-                    step.executionModel = modelKey(modelFor(step, next));
-                    if (run.billingRefused || run.stopRequested) {
+                    step.executionModel = modelKey(asked);
+                    if (asked.own) step.executionAgentModel = asked.own;
+                    else delete step.executionAgentModel;
+                    save();
+                    // Decided while it was out: a refusal, a stop, or a sibling's check that ended the run.
+                    const ended = run.billingRefused ?? (run.stopRequested ? `run stopped by ${stoppedByText(run)}` : runEndedByCheck(run.steps));
+                    if (ended) {
                       step.status = "failed";
-                      step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${run.billingRefused ?? `run stopped by ${stoppedByText(run)}`}` });
+                      step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${ended}` });
                       save();
                       return;
                     }

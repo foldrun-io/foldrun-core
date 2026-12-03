@@ -428,3 +428,122 @@ test("the untagged meter keeps a legacy step's busy CPU seconds, as runListMeter
   assert.equal(executionMeter(run, undefined).compute.busyCpuSecs, runListMeter(run).compute.busyCpuSecs);
   assert.equal(runListMeter(run).compute.busyCpuSecs, 7);
 });
+
+// Codex round 6 on B3b-1: each test below fails on d64218a.
+
+// Regression only: passes on d64218a too (the attempt loop re-asks after an edit).
+test("the step runs the agent model its admission funded, even when the file changed while it was asked", async () => {
+  const models: string[] = [];
+  const fake: Fake = async (a) => {
+    models.push(a.input.model);
+    return ok();
+  };
+  await withHooks(fake, () => null, async () => {
+    const before = platform.stepAdmit;
+    registerPlatform({
+      stepAdmit: async (a) => {
+        if (!a.resume) fs.writeFileSync(path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md"), "---\nname: worker\ndescription: works\nmodel: max\n---\n\nWork.\n");
+        // Sonnet is funded; Opus is refused.
+        return a.model === "opus" ? "opus is bought credit only" : null;
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.ok(!models.includes("opus"), `no unfunded opus ran (ran: ${models.join(", ")})`);
+      assert.ok(models.length === 0 || models.every((m) => m === "sonnet"));
+      if (!models.length) assert.match(done!.billingRefused ?? "", /bought credit only/);
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
+});
+
+test("a changed-model retry whose admission was out when a sibling's check ended the run does not run", async () => {
+  const ran: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let fixerGo!: () => void;
+  const fixerMay = new Promise<void>((r) => (fixerGo = r));
+  const fake: Fake = async (a) => {
+    ran.push(`${a.input.model}`);
+    // fixer (sonnet) waits until worker's max retry is being asked for, then ends the run.
+    if (a.input.model === "sonnet") {
+      await fixerMay;
+      return { ...bad(), failRun: "the check said stop" };
+    }
+    return bad();
+  };
+  await withHooks(fake, () => null, async () => {
+    const before = { admit: platform.stepAdmit, attempted: platform.stepAttempted };
+    registerPlatform({
+      stepAdmit: async (a) => {
+        if (a.modelChange) {
+          fixerGo();
+          await gate;
+        }
+        return null;
+      },
+      stepAttempted: async (a) => {
+        if (a.step === 1) release();
+      },
+    });
+    try {
+      // worker fails on fast and retries on max; fixer, started after, ends the run while max is asked for.
+      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] }), step({ agent: "fixer", group: 1 })], "f");
+      await waitForRun("acme", "desk", run.id, 20_000);
+      assert.ok(!ran.includes("opus"), `the max retry never ran (ran: ${ran.join(", ")})`);
+    } finally {
+      registerPlatform({ stepAdmit: before.admit, stepAttempted: before.attempted });
+    }
+  });
+});
+
+test("two parallel refusals: the run's reason is said with the step it belongs to", async () => {
+  await withHooks(async () => ok(), (stepIndex) => (stepIndex === 0 ? "worker denied" : "fixer denied"), async () => {
+    const run = startFlowRun("acme", "desk", [step(), step({ agent: "fixer" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const f = runFailure(done!)!;
+    assert.equal(f.reason, `not started — ${f.agent} denied`);
+  });
+});
+
+test("a carried step's source rows are not this run's executions", () => {
+  const run = {
+    id: "run-new",
+    steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.42, attempts: 1, carriedFrom: "run-old", executionId: "x-old", executionRun: "run-old",
+      tries: [{ n: 1, status: "completed", costUsd: 0.42, tokens: null, computeSecs: 3, startedAt: "", finishedAt: "", execution: "x-old" }] }],
+  } as unknown as RunRecord;
+  assert.deepEqual(runExecutions(run), []);
+  assert.equal(executionMeter(run, "x-old").steps, 0);
+});
+
+test("a model-change admission records and runs the model it asked for, not one the file changed to meanwhile", async () => {
+  const models: string[] = [];
+  const file = () => path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md");
+  const write = (m: string) => fs.writeFileSync(file(), `---\nname: worker\ndescription: works\nmodel: ${m}\n---\n\nWork.\n`);
+  const fake: Fake = async (a) => {
+    models.push(a.input.model);
+    if (models.length === 1) {
+      write("fast");
+      return bad();
+    }
+    return ok();
+  };
+  await withHooks(fake, () => null, async () => {
+    const before = platform.stepAdmit;
+    registerPlatform({
+      stepAdmit: async (a) => {
+        if (a.modelChange) write("max");
+        return a.model === "opus" ? "opus is bought credit only" : null;
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+      await waitForRun("acme", "desk", run.id, 20_000);
+      assert.deepEqual(models, ["sonnet", "haiku"], "the retry ran the haiku it was funded for");
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
+});
