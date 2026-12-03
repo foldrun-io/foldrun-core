@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.5.0] — 2026-12-03
+
+- feat(doors): the run socket is supported — start, follow, result, stop and idempotency for flows and agents (FOL-687, FOL-684) (#313) ([a803cde](https://github.com/foldrun-io/foldrun-core/commit/a803cde))
+
 ## [40.4.0] — 2026-12-03
 
 ### Widened in the public API
