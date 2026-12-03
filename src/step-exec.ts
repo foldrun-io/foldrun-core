@@ -1460,7 +1460,7 @@ function describeJson(value: unknown): string {
 // ----------------------------------------------------------------- verify:
 
 /** The eval vocabulary a `verify:` may borrow. Anything else is a shell command. */
-const VERIFY_ASSERTION = /^(contains|not-contains|matches|file|judge):\s*([\s\S]+)$/;
+export const VERIFY_ASSERTION = /^(contains|not-contains|matches|file|judge):\s*([\s\S]+)$/;
 
 export interface VerifyVerdict {
   ok: boolean;

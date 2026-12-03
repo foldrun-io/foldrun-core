@@ -54,6 +54,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { ownToolNames, legacyUseNames, retiredToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
+import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
@@ -1058,6 +1059,8 @@ export interface AgentInfo {
   /** Retired built-in names still in `tools:` (files, bash) — granted, but
    *  `check` says what to write instead. */
   retiredTools: string[];
+  /** FOL-668: why this agent cannot run a reuse: step, read from its frontmatter; null when it can. */
+  reuseProblem?: string | null;
   /** Colleagues this agent may consult mid-run (`agents:`) — each becomes a
    *  consult_<name> tool. The team's edges, as the author drew them. */
   consults: string[];
@@ -1234,6 +1237,17 @@ export interface FlowStep {
    *  environment (sandbox, runtime, secrets, network, hooks). Kept exactly as written: never unquoted, never
    *  filled with an input, the previous result or an item — those reach the command as files and stdin. */
   run?: string;
+  /** `context:` (FOL-668) — `all` (the default) hands the step the earlier steps' results and data; `inputs`
+   *  hands it only its instruction and the files its `inputs:` names, never <previous_step_results> or
+   *  <previous_step_data>. */
+  context?: "all" | "inputs";
+  /** `reuse: true` (FOL-668) — when everything this step is given matches a step that already passed (within
+   *  7 days, same project), its stored answer is used: no model call, no sandbox, no charge. Read-only
+   *  checkers only: `stepReuseProblems` lists what makes a step ineligible. */
+  reuse?: boolean;
+  /** `inputs:` (FOL-668) — the project files the step reads, as globs relative to the workspace (written
+   *  `workspace/…`, kept here without that prefix). `inputs: none` is []. */
+  inputs?: string[];
   /** Overrides the agent's own model for this step only. */
   model?: string;
   /** Overrides the agent's own effort for this step only — the expensive
@@ -1691,6 +1705,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         ownTools: ownToolNames(data),
         legacyUse: legacyUseNames(data),
         retiredTools: retiredToolNames(data),
+        reuseProblem: reuseAgentProblem(data),
         consults: refNames(data.agents),
         subagents: refNames(data.subagents),
         ...(data.sandbox === "own" ? { sandbox: "own" as const } : {}),
@@ -1743,8 +1758,8 @@ const OPTION_RE = /^(\s+)([a-z_-]+):(.*)$/;
  *  swallowed as an unknown option, silently, along with any typo of a real
  *  key. The consistency suite reads this list against the docs. */
 export const STEP_OPTION_KEYS: ReadonlySet<string> = new Set([
-  "approve", "ask", "case", "delegate", "each", "effort", "else", "limits", "loop", "max", "max_output_tokens", "max_turns", "model",
-  "on-fail", "onfail", "output", "parallel", "preview", "retry", "run", "schema", "timeout", "until", "verify", "wait", "when",
+  "approve", "ask", "case", "context", "delegate", "each", "effort", "else", "inputs", "limits", "loop", "max", "max_output_tokens", "max_turns", "model",
+  "on-fail", "onfail", "output", "parallel", "preview", "retry", "reuse", "run", "schema", "timeout", "until", "verify", "wait", "when",
 ]);
 
 /** A line that opens a markdown block rather than continuing a sentence:
@@ -2066,6 +2081,24 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         if (!command) (step.problems ??= []).push("run: — the command is empty");
         step.run = command;
       }
+      else if (key === "context") {
+        if (value === "all" || value === "inputs") step.context = value;
+        else problem("all (the default) or inputs");
+      }
+      else if (key === "reuse") {
+        if (/^(true|yes)$/i.test(value)) step.reuse = true;
+        else if (!/^(false|no)$/i.test(value)) problem("true or false");
+      }
+      else if (key === "inputs") {
+        if (/^none$/i.test(value)) step.inputs = [];
+        else {
+          const list = splitInputs(value);
+          const bad = list.filter((p) => inputPathProblem(p));
+          if (!list.length) problem("a list of workspace/… paths or globs, or none");
+          else if (bad.length) problem(`each entry is a path in the project written workspace/…, with no empty, . or .. part (${bad.join(", ")})`);
+          step.inputs = list.filter((p) => !bad.includes(p)).map((p) => p.slice("workspace/".length));
+        }
+      }
       else if (key === "output") {
         if (/^json$/i.test(value)) step.output = "json";
         else problem("the only shape is json");
@@ -2141,6 +2174,8 @@ export function parseFlow(file: string, raw: string): FlowInfo {
   }
   endBlock();
   for (const step of steps) for (const p of runStepProblems(step)) (step.problems ??= []).push(p);
+  for (const step of steps) for (const p of reuseStepProblems(step)) (step.problems ??= []).push(p);
+  for (const step of steps) for (const p of contextStepProblems(step)) (step.problems ??= []).push(p);
   // A frontmatter enum written with a typo — `overlap: que` — read as null
   // and ran with the silent default. flows.md promises otherwise ("a value
   // the option cannot read is a check error, never a guess"); make it true
@@ -3676,6 +3711,20 @@ export interface StepRecord {
   verify?: string;
   /** `run:` (FOL-667), snapshotted when the run is made: this step runs the command, not the agent's model. */
   run?: string;
+  /** `context:`, `reuse:` and `inputs:` (FOL-668), snapshotted when the run is made. */
+  context?: "all" | "inputs";
+  reuse?: boolean;
+  inputs?: string[];
+  /** FOL-668: this step's answer was taken from an earlier run whose step was given exactly the same — no
+   *  model call, no sandbox, no charge. Skipped by every meter, as `carriedFrom` is. */
+  reusedFrom?: { run: string; step: number; attempt?: string; at: string };
+  /** FOL-668: what this attempt's answer may be kept under — its key, attempt and the reply's digest, taken when
+   *  it succeeded. Kept at the end of the run only if all three still hold. */
+  reuseEvidence?: { key: string; attempt: string; digest: string };
+  /** FOL-668: why this step's answer is not kept (a fallback route, a message read, a reuse refusal). */
+  reuseSpoiled?: string;
+  /** FOL-668: the step already had its one chance to reuse in this run (a loop rewind must run it for real). */
+  reuseTried?: boolean;
   /** Attempts made so far, for the run trace. */
   attempts?: number;
   /**
@@ -3803,6 +3852,12 @@ export interface StepRecord {
   /** Set once a delegate step's picks have been expanded — the guard that
    *  a loop rewind cannot fan the same choice out twice. */
   delegated?: boolean;
+  /** A delegate pick: the runner added it for this chooser (an agent name); not a step of the flow file. */
+  pickOf?: string;
+  /** A delegate: chooser that picked nobody (FOL-668): a re-run lets it choose again. */
+  pickedNone?: boolean;
+  /** FOL-668: this step was launched pinned (reuse:); a driver that re-attaches keeps it pinned. */
+  pinnedRun?: boolean;
   /**
    * When a person approved this step. Set by the approval API and never
    * cleared, because approval is a fact about the past.
@@ -4170,6 +4225,8 @@ export interface RunRecord {
    *  changed is outputs/snapshot.patch. Set when the run is made, never by a
    *  step. */
   snapshot?: { id: string };
+  /** FOL-668: run every reuse: step fresh this time (`fresh: true`, `foldrun run --fresh`). Its answers are kept. */
+  fresh?: boolean;
   /** FOL-162: the conversation this run belongs to — the id its caller
    *  gave and the key it is found by (conversation.ts). Set when the run
    *  is made, carried onto a re-run. */
@@ -5048,7 +5105,7 @@ export function runMeter(run: RunRecord): {
     }
     if (s.status !== "completed" && s.status !== "failed") continue;
     // A carried step ran — and was billed — in the run it was carried from.
-    if (s.carriedFrom) continue;
+    if (s.carriedFrom || s.reusedFrom) continue;
     steps += 1;
     tokenCostUsd += billedTokenCost(s);
     const secs = s.computeSecs ?? 0;
@@ -5081,7 +5138,7 @@ export function runComputeMeter(run: RunRecord): {
   let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, busyCpuSecs = 0, flatSecs = 0;
   for (const s of run.steps) {
     if (s.status !== "completed" && s.status !== "failed") continue;
-    if (s.carriedFrom) continue;
+    if (s.carriedFrom || s.reusedFrom) continue;
     const secs = s.computeSecs ?? 0;
     if (secs <= 0) continue;
     if (s.reserved) {
@@ -5550,3 +5607,29 @@ registerTreeReader((tenant, scope) => {
     }
   });
 }, "workspace");
+
+/** `inputs:` entries, split at commas outside braces (`workspace/site/{a,b}.md` is one entry). An empty entry is
+ *  kept, so the check can name it. */
+export function splitInputs(value: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of value) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      out.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  out.push(cur.trim());
+  return out.length === 1 && out[0] === "" ? [] : out;
+}
+
+/** Why one `inputs:` entry is refused, or null: it is `workspace/` and then a path with no empty, `.` or `..` part. */
+export function inputPathProblem(entry: string): string | null {
+  if (!entry.startsWith("workspace/")) return "not workspace/…";
+  const rest = entry.slice("workspace/".length);
+  if (!rest || rest.split("/").some((part) => part === "" || part === "." || part === "..")) return "an empty, . or .. part";
+  return null;
+}

@@ -15,6 +15,7 @@ import type { FlowInfo, FlowStep } from "./store.ts";
 import { whenRowsPath } from "./store.ts";
 import { timezoneProblem } from "./clock.ts";
 import { FILTERABLE_TRIGGERS } from "./trigger-filter.ts";
+import { contextStepWarnings } from "./step-reuse.ts";
 
 /** What a `[[flow:x]]` step's options are called in a flow file, for the
  *  ones expandSubflows does not carry into the nested steps. */
@@ -59,6 +60,9 @@ export interface KnownNames {
    *  needs the answer. Absent means the caller did not look, and the outward
    *  rule is skipped rather than guessed at. */
   outwardAgents?: string[];
+  /** FOL-668: for each agent, why it cannot run a `reuse:` step (`reuseAgentProblem`), or null when it can.
+   *  Absent means the caller did not look. */
+  reuseAgents?: Record<string, string | null>;
 }
 
 /** One @, something either side, a dot in the domain, no whitespace. Written
@@ -275,13 +279,31 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: step.line,
         level: "error",
         message: problem,
-        detail: problem.startsWith("run: —")
+        detail: problem.startsWith("reuse: —")
+          ? "reuse: true replays the stored answer of a step that was given exactly the same, so only a read-only " +
+            "checker over declared files may use it (FOL-668): tools: [read], disallowedTools: [install], an inputs: " +
+            "list, no secrets, hooks or runtime, and nothing that asks a person, waits, loops, delegates or acts."
+          : problem.startsWith("run: —")
           ? "A run: step runs a shell command in the named agent's sandbox and calls no model (FOL-667), " +
             "so an option that asks for a model or its tool calls has nothing to act on. Remove it, or drop run: " +
             "and let the agent do the step."
           : "The option is written but its value cannot be read, and a run would not do what the " +
             "line says. Durations are seconds or 90s / 30m / 4h / 3d; counts are whole numbers " +
             "within the key's cap (retry and loop at most 5, max at most 20).",
+      });
+    }
+
+    for (const message of contextStepWarnings(step)) {
+      warnings.push({ step: i, line: step.line, message, detail: "context: inputs hands the step its instruction and the files its inputs: names, not the earlier steps' results or data (FOL-668)." });
+    }
+    const reuseAgent = step.reuse && step.agent ? known?.reuseAgents?.[step.agent] : undefined;
+    if (reuseAgent) {
+      warnings.push({
+        step: i,
+        line: step.line,
+        level: "error",
+        message: `reuse: — ${step.agent} cannot run a reused step: ${reuseAgent}`,
+        detail: "Give the checker an agent of its own with tools: [read] and disallowedTools: [install], or remove reuse:.",
       });
     }
 

@@ -69,6 +69,9 @@ export interface ContainerStepInput {
   /** A person approved this step before it ran: its file tools may write
    *  configuration and code inside the sandbox too (FOL-96). */
   configWrites?: boolean;
+  /** FOL-668: a reuse: step's SDK home lives outside /workspace, so nothing the session writes for itself can be
+   *  read by the step as if it were one of its pinned files. */
+  privateHome?: boolean;
   prompt: string;
   model: string;
   effort?: Effort | null;
@@ -212,7 +215,33 @@ export interface StepActuals {
   txBytes: number | null;
 }
 
+/** FOL-668: did a pinned step leave the workspace other than it was handed? Nothing of it is applied either way. */
+export function pinnedTreeChanged(wsIn: string, wsOut: string): boolean {
+  // Every entry, not only what copy-back would take: a link, a folder copy-back skips, a file's bytes (Codex r2).
+  const all = (dir: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const abs = path.join(d, e.name);
+        const rel = path.relative(dir, abs).replaceAll("\\", "/");
+        if (e.isSymbolicLink()) out[rel] = "link:" + fs.readlinkSync(abs);
+        else if (e.isDirectory()) walk(abs); // an empty folder the driver made is no change to the answer
+        else if (e.isFile()) out[rel] = crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
+        else out[rel] = "other";
+      }
+    };
+    if (fs.existsSync(dir)) walk(dir);
+    return out;
+  };
+  const a = all(wsIn);
+  const b = all(wsOut);
+  const ka = Object.keys(a);
+  return ka.length !== Object.keys(b).length || ka.some((k) => a[k] !== b[k]);
+}
+
 export interface ContainerStepOutcome {
+  /** FOL-668: a pinned (reuse:) step changed its files, or its copy-out failed: its answer is not kept. */
+  pinnedChanged?: boolean;
   status: "completed" | "failed";
   /** No room to start, and the step may wait in the queue rather than here
    *  (`room.mayDefer`): why. Nothing ran and nothing was rented — not a
@@ -995,7 +1024,8 @@ try {
   // directory is both the truthful answer and the safe one.
   // @file secrets crossed as content; materialise them to 0600 paths inside
   // the container (a host path from the other side would not exist here).
-  const env = materializeFileSecrets(agentDir, { ...process.env, HOME: agentDir }).env;
+  const env = materializeFileSecrets(agentDir, { ...process.env, HOME: input.privateHome ? "/home/agent" : agentDir }).env;
+  if (input.privateHome) env.CLAUDE_CONFIG_DIR = "/home/agent/.claude";
   // Caches go to the sandbox user's own home, not to HOME: the Claude CLI's
   // logs, fontconfig, Mesa and gstreamer all follow XDG_CACHE_HOME, and under
   // agents/<name>/.cache they were copied back after every step — 3,855 files
@@ -2209,8 +2239,28 @@ export function heldCores(cpus: string, isolation: string | undefined, available
   return Number.isFinite(given) && given > 0 ? given : asked;
 }
 
+/** FOL-668: lay out exactly the pinned files, with their recorded times, and nothing else. */
+export function stagePinned(files: { path: string; bytes: Buffer; mtimeMs: number }[], wsIn: string, libIn: string): void {
+  fs.mkdirSync(wsIn, { recursive: true });
+  fs.mkdirSync(libIn, { recursive: true });
+  for (const f of files) {
+    // Every pinned path is the workspace's (the manifest reads only the project); /library is left empty.
+    const base = wsIn;
+    const rel = f.path;
+    const abs = path.resolve(base, rel);
+    if (!rel || path.isAbsolute(rel) || !abs.startsWith(base + path.sep)) throw new Error(`a pinned path leaves its folder: ${f.path}`);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, f.bytes, { flag: "wx" });
+    const t = new Date(f.mtimeMs);
+    fs.utimesSync(abs, t, t);
+  }
+}
+
 export interface RunInContainerArgs {
   workspaceRoot: string;
+  /** FOL-668: a reuse: step is given these files and nothing else of the workspace or library — the bytes its
+   *  key was made from. No gallery, no test overlay, nothing applied back. */
+  pinned?: { path: string; bytes: Buffer; mtimeMs: number }[];
   /** A snapshot run (Part B3): the folder a person sent, by id, for this
    *  step to work on. Only an executor that says it can (`supportsSnapshot`
    *  on its IsolatedStepRunner) is ever given one: it stages the folder at
@@ -2431,7 +2481,9 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // the bookkeeping. One definition of "platform-owned" for this filter,
     // the k8s executor's, and deploys: store.ts#isPlatformPath.
     const wsIn = path.join(staging, "workspace");
-    fs.cpSync(args.workspaceRoot, wsIn, {
+    const libIn = path.join(staging, "library");
+    if (args.pinned) stagePinned(args.pinned, wsIn, libIn);
+    else fs.cpSync(args.workspaceRoot, wsIn, {
       recursive: true,
       // Times too: a verify that asks "was this written in the last hour?"
       // is asking about the step, and a copy stamped "now" answers yes for a
@@ -2467,10 +2519,11 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         });
       }
     }
-    const libIn = path.join(staging, "library");
-    if (args.galleryRoot && fs.existsSync(args.galleryRoot)) fs.cpSync(args.galleryRoot, libIn, { recursive: true });
-    if (fs.existsSync(args.libraryRoot)) fs.cpSync(args.libraryRoot, libIn, { recursive: true });
-    else fs.mkdirSync(libIn, { recursive: true });
+    if (!args.pinned) {
+      if (args.galleryRoot && fs.existsSync(args.galleryRoot)) fs.cpSync(args.galleryRoot, libIn, { recursive: true });
+      if (fs.existsSync(args.libraryRoot)) fs.cpSync(args.libraryRoot, libIn, { recursive: true });
+      else fs.mkdirSync(libIn, { recursive: true });
+    }
 
     const jobIn = path.join(staging, "job");
     fs.mkdirSync(jobIn);
@@ -2670,7 +2723,12 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     let applied: string[] = [];
     const refused: RefusedPath[] = [];
     const kept: RefusedPath[] = [];
-    if (back.status === 0) {
+    // FOL-668: a pinned step writes nothing back. Whether it changed anything only decides whether its answer is kept.
+    let pinnedChanged: boolean | undefined;
+    if (args.pinned) {
+      pinnedChanged = back.status !== 0 || pinnedTreeChanged(wsIn, wsOut);
+      if (pinnedChanged) args.emit("info", "reuse: the step changed its files or they could not be read back — nothing was applied, and its answer is not kept");
+    } else if (back.status === 0) {
       applied = applyContainerChanges(args.workspaceRoot, wsOut, wsIn, (m) => args.emit("error", m), args.divert, {
         handedBack: args.handedBack?.(),
         onRefused: (r) => refused.push(r),
@@ -2696,7 +2754,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       origin: t0,
     };
     args.emit("info", timingLine(timing));
-    return { ...outcome, timing, applied, ...(refused.length ? { refused } : {}) };
+    return { ...outcome, timing, applied, ...(refused.length ? { refused } : {}), ...(pinnedChanged !== undefined ? { pinnedChanged } : {}) };
   } finally {
     if (containerId) spawnSync(cli(), ["rm", "-f", containerId], { stdio: "ignore" });
     stepNet?.remove();
