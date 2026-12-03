@@ -4620,6 +4620,11 @@ export function deleteRun(tenant: string, workspace: string, runId: string, opts
   if (SAFE_ID.test(runId)) quietly(() => docRows(tenant, workspace)?.dropPrefix(tenant, workspace, LEGACY_CALL_KIND, `${runId}/`), undefined);
   if (port) port.runDelete(tenant, workspace, runId, opts.undone ? { undone: true } : undefined);
   else {
+    // A run started under a request id leaves the id behind when it goes,
+    // unless the queue took back a start that never ran (FOL-729): on a file
+    // install the run records are the only answer to "was it made?", and a
+    // deleted burst's or delivery's run was made again.
+    if (prior?.request && !opts.undone) noteRequestDeleted(path.dirname(file), prior.request, runId);
     fs.rmSync(file, { force: true });
     noteRunDeleted(path.dirname(file), runId);
   }
@@ -5387,6 +5392,47 @@ function noteRunWritten(dir: string, run: RunRecord, file: string) {
   } catch {
     // the index is a cache; the record is the truth and it is already on disk
   }
+}
+
+/** File installs: request ids whose run was made and then deleted, kept for
+ *  REQUEST_TOMBSTONE_MS and at most REQUEST_TOMBSTONE_MAX (newest kept),
+ *  beside the runs. A database install keeps the same answer in run_requests. */
+const REQUEST_TOMBSTONES = ".deleted-requests.json";
+const REQUEST_TOMBSTONE_MS = 30 * 86400_000;
+const REQUEST_TOMBSTONE_MAX = 10_000;
+type RequestTombstones = Record<string, { runId: string; at: number }>;
+
+function readRequestTombstones(dir: string): RequestTombstones {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(dir, REQUEST_TOMBSTONES), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return {};
+    throw err;
+  }
+  return JSON.parse(text) as RequestTombstones;
+}
+
+function noteRequestDeleted(dir: string, request: string, runId: string): void {
+  // Written before the record goes: a delete whose note failed leaves the run, and is tried again.
+  const now = Date.now();
+  const kept = Object.entries(readRequestTombstones(dir))
+    .filter(([, t]) => now - t.at < REQUEST_TOMBSTONE_MS)
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, REQUEST_TOMBSTONE_MAX - 1);
+  const next: RequestTombstones = Object.fromEntries(kept);
+  next[request] = { runId, at: now };
+  const file = path.join(dir, REQUEST_TOMBSTONES);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next));
+  fs.renameSync(tmp, file);
+}
+
+/** File installs: the run a request id made before it was deleted, or null
+ *  (none, or longer ago than 30 days). Throws when the note cannot be read. */
+export function deletedRequestRun(tenant: string, workspace: string, request: string): string | null {
+  const t = readRequestTombstones(path.join(workspaceDir(tenant, workspace), "runs"))[request];
+  return t && Date.now() - t.at < REQUEST_TOMBSTONE_MS ? t.runId : null;
 }
 
 function noteRunDeleted(dir: string, runId: string) {
