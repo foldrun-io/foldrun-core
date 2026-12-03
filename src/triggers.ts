@@ -110,7 +110,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
         started.push(run.id);
         opsLog("info", "trigger.flow_started", { tenant, workspace, flow: flow.name, runId: run.id, kind: "previous_run", outcome: finished.status });
       } catch (err) {
-        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err), ...madeRunOf(err) });
+        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err) });
         throw err;
       }
     } catch (err) {
@@ -176,7 +176,7 @@ export async function fireStorageTriggers(
         ], null, payer ? { payer } : {});
         started.push(run.id);
       } catch (err) {
-        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err), ...madeRunOf(err) });
+        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err) });
         throw err;
       }
     } catch (err) {
@@ -491,11 +491,4 @@ export function normaliseInboundEmail(contentType: string | null, raw: string): 
 /** The task an inbound email becomes. */
 export function emailTask(mail: InboundEmail): string {
   return `from: ${mail.from}\nto: ${mail.to}\nsubject: ${mail.subject}\n\n${mail.text}`.slice(0, 20_000);
-}
-
-/** The run a failed start had already made (the platform tags the error with
- *  it): its trigger stays handled, never released for a second run (FOL-686). */
-function madeRunOf(err: unknown): { runId?: string } {
-  const id = (err as { madeRunId?: unknown } | null)?.madeRunId;
-  return typeof id === "string" && id ? { runId: id } : {};
 }
