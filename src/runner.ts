@@ -3344,11 +3344,13 @@ async function runStepBody(
         ? "Claude subscription"
         : `foldrun models · ${SUPPLY_TITLES[supply.provider]}`
       : credential ? credential.label : noKey ? "none — this account has no model key" : `provider: ${providerLabel}`;
-    step.supply = onSupply ? "foldrun" : primaryOnPlatform ? "operator" : "own";
     // Set where the operator's door is handed out (isolatedArgs), per attempt
     // — not on a reattach to a live sandbox (step.sandbox), which keeps the
     // lease it started with, and so the meter it was given (Codex review).
     const reattaching = Boolean(step.sandbox);
+    // Its supply likewise: a live go re-attached to (a fallback's on the
+    // account's own key, say) is still on the supply it started on.
+    if (!reattaching || !step.supply) step.supply = onSupply ? "foldrun" : primaryOnPlatform ? "operator" : "own";
     if (!reattaching) delete step.meteredAtDoor;
     if (onSupply) step.supplyProvider = supply.provider;
     else delete step.supplyProvider;
@@ -7251,16 +7253,19 @@ function driveRunInner(
       // A fallback inside a step is a model change, funded like one.
       if (billingHooks())
         fundGoes.set(run.id, async (s, m) => {
-          if (!platform.stepAdmit || !s.executionId || s.executionRun !== run.id || s.subagentOf) return null;
+          if (!platform.stepAdmit || !s.executionId) return null;
+          // A delegated job rides its parent's execution: asked against it.
+          const owner = s.subagentOf ? run.steps.find((p) => !p.subagentOf && p.executionId === s.executionId) : s;
+          if (!owner || owner.executionRun !== run.id) return null;
           let no: string | null;
           try {
-            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(s), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, modelChange: true, supply: m.supply });
+            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, modelChange: true, supply: m.supply });
           } catch (err) {
             no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
           }
           if (no) {
-            s.billingRefusedHere = true;
-            refuseRun(no, s);
+            owner.billingRefusedHere = true;
+            refuseRun(no, owner);
             save();
           }
           return no;
@@ -9159,6 +9164,10 @@ function driveRunInner(
         });
       }
     } finally {
+      // This driver's own registrations go with it, parked or not: whoever
+      // resumes the run registers its own (FOL-713 B3b).
+      fundGoes.delete(run.id);
+      refusedRuns.delete(run.id);
       if (!parked) {
         run.finishedAt = new Date().toISOString();
         // What this run concluded, in one line, captured before the record is
