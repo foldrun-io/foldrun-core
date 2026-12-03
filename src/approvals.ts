@@ -14,7 +14,8 @@ import crypto from "node:crypto";
 import { readRun, writeRunAsync, readFlow, mayApprove, type FlowInfo, type RunRecord } from "./store.ts";
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
-import { budgetAmountProblem, budgetGateOpen, budgetStopText, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
+import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
+import { applyBudgetAnswer, claimBudgetAnswer, newBudgetAnswerId, type BudgetAnswer } from "./budget-answer.ts";
 
 export interface ApprovalDecision {
   decision: "approve" | "reject";
@@ -342,60 +343,37 @@ async function decideBudget(
   // The starter's own cap: no second person needed. A flow's approvers: still holds.
   assertMayDecide(tenant, workspace, run, d, { budget: true });
 
-  const now = new Date().toISOString();
-  const who = (d.who ?? "").trim() || d.by;
   const note = (typeof d.reason === "string" && d.reason.trim()) || (typeof d.note === "string" ? d.note.trim() : "");
-  if (d.decision === "approve") {
-    for (const { s } of held) {
-      s.status = "pending";
-      s.budgetGate = { ...s.budgetGate!, answeredAt: now, by: who, ...(raisedTo !== undefined ? { raisedTo } : {}) };
-      s.events.push({
-        t: now,
-        type: "info",
-        text: raisedTo !== undefined
-          ? `continued ${d.by} — the run's budget is now ${usd(raisedTo, gate.creditsPerUsd ?? null)} (was ${usd(gate.ceilingUsd, gate.creditsPerUsd ?? null)})`
-          : `continued once ${d.by} — the budget stays ${usd(gate.ceilingUsd, gate.creditsPerUsd ?? null)}; the run asks again before its next group if it is still over`,
-      });
-    }
-    if (raisedTo !== undefined && (run.budgetUsd ?? 0) < raisedTo) run.budgetUsd = raisedTo;
-  } else {
-    // A stop is terminal: the steps it held never ran (skipped, so no
-    // on-fail: and no retry), and the run fails with the budget's reason.
-    run.budgetStop = { at: now, by: who, spentUsd: gate.spentUsd, ceilingUsd: gate.ceilingUsd };
-    held.forEach(({ s }, n) => {
-      s.status = "skipped";
-      s.skipReason = "stopped at the budget gate";
-      s.budgetGate = { ...s.budgetGate!, by: who };
-      s.events.push(n === 0
-        ? { t: now, type: "error", text: budgetStopText(gate.spentUsd, gate.ceilingUsd, d.by, note || undefined, gate.creditsPerUsd ?? null) }
-        : { t: now, type: "info", text: `stopped at the budget gate ${d.by}` });
-    });
-  }
-  if (run.steps.every((s) => s.status !== "awaiting-approval")) run.approveBy = null;
-  // Read once more just before writing: another answer (a second person,
-  // the expiry sweep) or the driver's park may have written since. The gate
-  // must still be open there, unanswered and unstopped; this answer is laid
-  // onto that copy, so nothing written meanwhile is put back. Not a
-  // compare-and-set across processes (the store has none yet): it narrows
-  // the window to the write itself.
-  const latest = readRun(tenant, workspace, run.id);
-  if (latest) {
-    if (latest.budgetStop || !held.every(({ i }) => budgetGateOpen(latest.steps[i]!) && latest.steps[i]!.budgetGate!.id === d.gate)) {
-      throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
-    }
-    for (const { s, i } of held) latest.steps[i] = s;
-    if (run.budgetStop) latest.budgetStop = run.budgetStop;
-    if ((run.budgetUsd ?? 0) > (latest.budgetUsd ?? 0)) latest.budgetUsd = run.budgetUsd;
-    if (latest.steps.every((s) => s.status !== "awaiting-approval")) latest.approveBy = null;
-    run = latest;
-  }
-  await writeRunAsync(tenant, workspace, run);
+  const mine: BudgetAnswer = {
+    gate: d.gate,
+    id: newBudgetAnswerId(),
+    decision: d.decision,
+    ...(raisedTo !== undefined ? { raisedTo } : {}),
+    who: (d.who ?? "").trim() || d.by,
+    byText: d.by,
+    ...(note ? { note } : {}),
+    at: new Date().toISOString(),
+  };
+  // One answer per gate, across every process (budget-answer.ts): the claim
+  // decides, the record shows it. A loser writes nothing — a stop the person
+  // was told about is never undone by an approval that raced it.
+  const won = await claimBudgetAnswer(tenant, workspace, run.id, mine);
+  if (won.id !== mine.id) throw new ApprovalError("that budget gate was already answered", 409);
+  // Laid on the newest copy, so nothing written since is put back. A driver
+  // may have laid this very answer on already (it reads the claim): then
+  // there is nothing left to write.
+  const latest = readRun(tenant, workspace, run.id) ?? run;
+  const steps = applyBudgetAnswer(latest, mine);
+  const shown = latest.steps.map((s, i) => ({ s, i })).filter(({ s }) => s.budgetGate?.id === d.gate && s.budgetGate?.answer === mine.id).map(({ i }) => i);
+  if (steps.length === 0 && shown.length === 0) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
+  run = latest;
+  if (steps.length) await writeRunAsync(tenant, workspace, run);
   // The parked run's driver gave its slot back: line it up again — to go on,
   // or to finish the stop (it skips the rest and fails the run).
   if (run.parkedAt && run.steps.every((s) => s.status !== "awaiting-approval")) {
     await platform.enqueueResume(tenant, workspace, run.id);
   }
-  return { run, steps: held.map(({ i }) => i) };
+  return { run, steps: steps.length ? steps : shown };
 }
 
 /**

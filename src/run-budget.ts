@@ -38,6 +38,13 @@ export function budgetTokenSpend(run: Pick<RunRecord, "steps">): number {
   return run.steps.reduce((sum, s) => sum + (s.carriedFrom ? 0 : (s.costUsd ?? 0) + (s.sideCostUsd ?? 0)), 0);
 }
 
+/** Spent reaches the budget — compared in whole micro-dollars, the meter's
+ *  precision, so $0.70 + $0.10 against $0.80 is at it (floating point made
+ *  the sum 0.7999999999999999 and let one more group start). */
+export function budgetReached(spentUsd: number, budgetUsd: number): boolean {
+  return Math.round(spentUsd * 1e6) >= Math.round(budgetUsd * 1e6);
+}
+
 /** What the run has spent, as its budget reads it (platform.budgetSpend). */
 export function runBudgetSpent(run: RunRecord): number {
   return platform.budgetSpend ? platform.budgetSpend(run) : budgetTokenSpend(run);

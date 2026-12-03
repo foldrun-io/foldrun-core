@@ -3777,6 +3777,8 @@ export interface BudgetGate {
   by?: string;
   /** The ceiling a raise set, USD; absent: continue once. */
   raisedTo?: number;
+  /** The id of the one answer claimed for this gate (budget-answer.ts). */
+  answer?: string;
 }
 
 export interface StepRecord {

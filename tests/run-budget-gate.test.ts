@@ -11,8 +11,9 @@ import os from "node:os";
 import path from "node:path";
 import { startFlowRun, adoptBudgetAnswers } from "../src/runner.ts";
 import { decideApproval } from "../src/approvals.ts";
-import { parseFlow, readRun, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
-import { raisedBudget, effectiveBudget, budgetAmountProblem, budgetTokenSpend } from "../src/run-budget.ts";
+import { parseFlow, readRun, writeRun, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
+import { adoptClaimedBudgetAnswers, claimBudgetAnswer } from "../src/budget-answer.ts";
+import { raisedBudget, effectiveBudget, budgetAmountProblem, budgetTokenSpend, budgetReached } from "../src/run-budget.ts";
 
 const T = "acme";
 const W = "desk";
@@ -293,3 +294,63 @@ test("people see the budget in credits at the console's rate; unset, in dollars 
     registerPlatform({ creditsPerUsd: prev });
   }
 });
+
+// Codex round 4 (FOL-669): one answer per gate, whatever the record says.
+test("a gate answered once refuses a second answer even when an older copy of the record shows it open", () =>
+  withDesk(COSTS, THREE, async (start) => {
+    const run = start();
+    const before = await until(parked, run.id);
+    const gate = before.steps[2].budgetGate!;
+    await decideApproval(T, W, run.id, { decision: "reject", gate: gate.id, by: "by a human" });
+    await until(done, run.id);
+    // A copy read before the stop is written back (a worker's save, an
+    // expiry sweep's write): the record shows the gate open again.
+    writeRun(T, W, before);
+    await assert.rejects(
+      decideApproval(T, W, run.id, { decision: "approve", gate: gate.id, raise: 5, by: "by a human" }),
+      (e: { status?: number }) => e.status === 409,
+      "the stop the person was told about stands",
+    );
+    assert.equal(readRun(T, W, run.id)!.budgetUsd, 1, "no raise was laid on");
+  }));
+
+test("a claimed answer the record lost is laid on when the run is picked up", () =>
+  withDesk(COSTS, THREE, async () => {
+    const at = new Date().toISOString();
+    const rec = {
+      id: "run-claim-1",
+      flow: "capped",
+      status: "awaiting-approval",
+      budgetUsd: 1,
+      approveBy: at,
+      steps: [
+        { agent: "a", instruction: "one", status: "completed", costUsd: 1.2, events: [] },
+        { agent: "c", instruction: "three", status: "awaiting-approval", events: [], budgetGate: { id: "bg-claim", at, spentUsd: 1.2, ceilingUsd: 1, steps: 1 } },
+      ],
+    } as unknown as RunRecord;
+    assert.equal(await adoptClaimedBudgetAnswers(T, W, rec), false, "nothing claimed, nothing laid on");
+    const won = await claimBudgetAnswer(T, W, rec.id, { gate: "bg-claim", id: "ba-1", decision: "reject", who: "ana@example.com", byText: "by a human", at });
+    assert.equal(won.id, "ba-1");
+    const lost = await claimBudgetAnswer(T, W, rec.id, { gate: "bg-claim", id: "ba-2", decision: "approve", raisedTo: 9, who: "bo@example.com", byText: "by a human", at });
+    assert.equal(lost.id, "ba-1", "the first claim holds; the second is told so");
+    assert.equal(await adoptClaimedBudgetAnswers(T, W, rec), true);
+    assert.equal(rec.steps[1].status, "skipped");
+    assert.equal(rec.budgetStop?.by, "ana@example.com");
+    assert.equal(rec.approveBy, null);
+    assert.equal(rec.budgetUsd, 1);
+  }));
+
+test("spend that adds up to the budget exactly is at it: $0.70 + $0.10 against $0.80 asks", () =>
+  withDesk(
+    { a: "cost: 0.70\nfirst", b: "cost: 0.10\nsecond", c: "cost: 0.10\nthird" },
+    "---\nname: capped\nbudget: 0.8\n---\n1. [[a]] — one\n2. [[b]] — two\n3. [[c]] — three\n",
+    async (start) => {
+      assert.equal(budgetReached(0.7 + 0.1, 0.8), true);
+      assert.equal(budgetReached(0.799999, 0.8), false, "sub-cent spend below it is still below");
+      const run = start();
+      const r = await until((x) => parked(x) || done(x), run.id);
+      assert.equal(r.steps[2].status, "awaiting-approval", "the third group waits at the gate");
+      await decideApproval(T, W, run.id, { decision: "reject", gate: r.steps[2].budgetGate!.id, by: "by a human" });
+      await until(done, run.id);
+    },
+  ));

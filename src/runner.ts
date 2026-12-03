@@ -3,6 +3,7 @@
 // fail without failing the flow. A direct agent run is a one-step ad-hoc
 // flow, so there is a single execution path.
 
+import { adoptClaimedBudgetAnswers } from "./budget-answer.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
@@ -18,7 +19,7 @@ import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
 import {
   knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra } from "./step-exec.ts";
-import { effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
+import { budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL } from "./browser-pod.ts";
@@ -6645,6 +6646,10 @@ function driveRunInner(
       // /source makes one too. A re-run comes through here as well.
       run.drivenAt ??= new Date().toISOString();
       if (run.revision === undefined) run.revision = await latestRevisionId(tenant, workspace);
+      // FOL-669: a budget gate's answer is its claim (budget-answer.ts). One
+      // the record does not show — an older copy was written over it — is
+      // laid on before the run goes on.
+      if (await adoptClaimedBudgetAnswers(tenant, workspace, run)) save();
       if (run.status !== "running") {
         run.status = "running";
         run.parkedAt = null;
@@ -7232,7 +7237,7 @@ function driveRunInner(
             ? freshGroup.filter((s) => s.status === "pending" && !isSplicedRecord(s) && !s.sandbox && !s.budgetGate?.answeredAt)
             : [];
         const spentNow = budgetHeld.length ? runBudgetSpent(run) : 0;
-        const holdForBudget = budgetHeld.length > 0 && budgetNow !== null && spentNow >= budgetNow;
+        const holdForBudget = budgetHeld.length > 0 && budgetNow !== null && budgetReached(spentNow, budgetNow);
         // The budget gate opens alone; the ordinary gate waits for its answer.
         const ordinaryGate = freshGroup.filter(
           (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt,
@@ -7304,14 +7309,23 @@ function driveRunInner(
             // would erase it. That was a lost approval and a run that waited
             // forever (2026-09-06, approved two seconds after it parked).
             // Take what landed, then do the enqueue the API would have done.
-            const decided = adoptDecisions(run, readRun(tenant, workspace, run.id));
+            adoptDecisions(run, readRun(tenant, workspace, run.id));
             // Hand the slot back. The approval API sees parkedAt and
             // re-enqueues; re-entering this loop skips finished groups and
             // lands back here with the decision already on the record.
             run.parkedAt = new Date().toISOString();
             parked = true;
             save();
-            if (decided && run.steps.every((s) => s.status !== "awaiting-approval")) {
+            // FOL-669: a budget answer claimed before this park was written
+            // may not be on what was just written (the answer's own write
+            // came first, or was read before it). Its claim is: read it
+            // after the park, so either this sees it or the answer sees
+            // parkedAt and lines the run up itself.
+            if (await adoptClaimedBudgetAnswers(tenant, workspace, run)) save();
+            // Enqueue on what was written, not on which read noticed the
+            // answer: a gate answered by the preview save left nothing for
+            // adoptDecisions to find, and the run waited for reconcile.
+            if (run.steps.every((s) => s.status !== "awaiting-approval")) {
               await platform.enqueueResume(tenant, workspace, run.id);
             }
             return;
