@@ -109,18 +109,19 @@ test("a broken archive is refused, not half-read: not gzip, a bad checksum, not 
   refused(zlib.gzipSync(Buffer.concat([raw("a", { content: Buffer.from("x") }), Buffer.alloc(1024, 0), Buffer.from("trailing")])), /after the end/);
 });
 
-test("unpacking grows linearly with the file count (the clash check is not quadratic)", () => {
-  // Measured against itself, not a clock: a busy machine slows both sizes alike, and a fixed 1.5 s limit failed
-  // there while the code was fine. 10x the files measured 27-42x the time on a laptop short of memory (garbage
-  // collection grows with it) and would be ~100x if the clash check were quadratic, so 60x is the line.
-  // Both archives are built and unpacked once before any timing, and the sizes are timed in alternating pairs:
-  // a burst of load lands on one pair, and the median of the pairs' ratios leaves it out (Codex).
-  const archiveOf = (n: number) => packSnapshot(Array.from({ length: n }, (_, i) => ({ path: `d${i % 50}/f${i}.txt`, mode: 0o644, content: Buffer.from("x") }))).archive;
-  const sizes = [2_000, 20_000] as const;
+test("unpacking grows linearly with the file count (the clash check is not quadratic)", { timeout: 120_000 }, () => {
+  // Measured against itself, not a clock, and far apart: 50x the files measured ~55x the time, and a quadratic
+  // clash check would be ~2,500x, so 500x is the line. 10x (27-42x measured) let a quadratic check pass under
+  // noise (Codex tried one: 42x). Both archives are built and unpacked once before any timing, the sizes are
+  // timed in alternating pairs, and the median of the pairs' ratios leaves a burst of load out (Codex).
+  const limits = { ...SNAPSHOT_LIMITS, maxFiles: 100_000 };
+  const archiveOf = (n: number) =>
+    packSnapshot(Array.from({ length: n }, (_, i) => ({ path: `d${i % 50}/f${i}.txt`, mode: 0o644, content: Buffer.from("x") })), limits).archive;
+  const sizes = [2_000, 100_000] as const;
   const archives = sizes.map(archiveOf);
   const time = (k: 0 | 1) => {
     const t0 = performance.now();
-    const out = unpackSnapshot(archives[k]!);
+    const out = unpackSnapshot(archives[k]!, limits);
     const ms = performance.now() - t0;
     assert.equal(out.entries.length, sizes[k]);
     return ms;
@@ -128,13 +129,13 @@ test("unpacking grows linearly with the file count (the clash check is not quadr
   time(0);
   time(1);
   const ratios: number[] = [];
-  for (let r = 0; r < 5; r++) {
+  for (let r = 0; r < 3; r++) {
     const [small, large] = r % 2 ? [time(0), time(1)] : ((l) => [time(0), l])(time(1));
     ratios.push(large / Math.max(small, 0.5));
   }
   ratios.sort((a, b) => a - b);
-  const median = ratios[2]!;
-  assert.ok(median < 60, `20,000 files took ${median.toFixed(1)}x 2,000 files (pairs: ${ratios.map((x) => x.toFixed(1)).join(", ")})`);
+  const median = ratios[1]!;
+  assert.ok(median < 500, `100,000 files took ${median.toFixed(1)}x 2,000 files (pairs: ${ratios.map((x) => x.toFixed(1)).join(", ")})`);
 });
 
 test("clashes are found whatever the case, and the writer refuses what the reader would (Codex)", () => {
