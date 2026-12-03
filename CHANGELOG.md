@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [40.1.2] — 2026-12-03
+
+- Revert "docs(oauth): the capability note names the Connected AI apps page that exists today (unblocks web #110)" (#303) ([611356c](https://github.com/foldrun-io/foldrun-core/commit/611356c))
+
 ## [40.1.1] — 2026-12-03
 
 - docs(oauth): the capability note names the Connected AI apps page that exists today (unblocks web #110) ([72f2a97](https://github.com/foldrun-io/foldrun-core/commit/72f2a97))
