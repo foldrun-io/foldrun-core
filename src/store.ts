@@ -3883,6 +3883,8 @@ export interface StepRecord {
   /** The model an admission asked for, saved with its intent (a replay on
    *  another model is a model change). */
   executionIntentModel?: string;
+  /** The supply (whose key) the execution's goes were funded on. */
+  executionSupply?: "own" | "operator" | "foldrun";
   /** The executions this run made of the step (executionRun's run). */
   executionsHere?: string[];
   /** The pending attempt that wrote usage of its own (crash recovery). */

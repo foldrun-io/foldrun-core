@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
 import {
-  knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra } from "./step-exec.ts";
+  knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra, type ExecOutcome } from "./step-exec.ts";
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
@@ -3839,7 +3839,10 @@ async function runStepBody(
       const no = await fund(step, { resolved: model, wire, supply: secondSupply === fallbackEnv ? "own" : "operator" });
       if (no) push("info", `not retried on the fallback provider — ${no}`);
       // Funded: the go below runs on it, and is not asked again.
-      else if (step.executionModel) step.executionModel = `${model}|${wire}`;
+      else if (step.executionModel) {
+        step.executionModel = `${model}|${wire}`;
+        step.executionSupply = fallbackSupply;
+      }
       return !no;
     };
     const fallbackSupply: StepSupply = secondSupply === fallbackEnv ? "own" : "operator";
@@ -3853,7 +3856,10 @@ async function runStepBody(
       const tier = ({ haiku: "HAIKU", sonnet: "SONNET", opus: "OPUS" } as Record<string, string>)[model];
       const wire = (tier && env[`ANTHROPIC_DEFAULT_${tier}_MODEL`]) || model;
       const key = `${model}|${wire}`;
-      if (key === step.executionModel) return null;
+      // Who pays is part of it: the first go records its supply; a later go
+      // on another (the account's own key gone from the file, say) is asked.
+      step.executionSupply ??= supplyOfGo;
+      if (key === step.executionModel && supplyOfGo === step.executionSupply) return null;
       const no = await fund(step, { resolved: model, wire, supply: supplyOfGo });
       if (no) {
         push("info", `not run on ${wire} — ${no}`);
@@ -3862,6 +3868,7 @@ async function runStepBody(
       // What this record's goes are now funded for (a delegated job keeps
       // its own, apart from its parent's).
       step.executionModel = key;
+      step.executionSupply = supplyOfGo;
       return null;
     };
     // Where this step stands on a second supply, for the refusal sentence.
@@ -4979,7 +4986,14 @@ async function runStepBody(
           const goSupply: StepSupply = (a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK] ? fallbackSupply : primarySupply;
           // A further go on a model nobody funded does not start (the first
           // go was admitted by the driver; a re-attach runs what it began).
-          if (lastOut && (await goRefused(a.env as Record<string, string | undefined>, goSupply))) {
+          if (await goRefused(a.env as Record<string, string | undefined>, goSupply)) {
+            // Nothing ran: the go before stands, or — an attempt's first —
+            // the attempt is refused before it ran (no usage of its own).
+            if (!lastOut) {
+              const refused: Awaited<ReturnType<typeof runIsolated>> = { status: "failed", result: null, reason: "the run's funding was refused", costUsd: 0, usage: null };
+              goesNotStarted.add(refused);
+              return refused;
+            }
             if (lastDoor) step.meteredAtDoor = true;
             else delete step.meteredAtDoor;
             const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
@@ -5605,7 +5619,11 @@ async function runStepBody(
             return lastLocal;
           }
           const goSupply: StepSupply = modelEnv === secondSupply ? fallbackSupply : primarySupply;
-          if (lastLocal && (await goRefused(modelEnv, goSupply))) return lastLocal;
+          if (await goRefused(modelEnv, goSupply)) {
+            if (lastLocal) return lastLocal;
+            const refused: ExecOutcome = { status: "failed", result: null, conclusion: null, costUsd: 0, usage: null };
+            return refused;
+          }
           step.supply = goSupply;
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
@@ -7353,6 +7371,7 @@ function driveRunInner(
           delete step.executionAdmitted;
           delete step.executionModel;
           delete step.executionIntentModel;
+          delete step.executionSupply;
           delete step.billingRefusedHere;
         }
         const id = step.executionId!;
