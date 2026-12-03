@@ -107,6 +107,7 @@ import {
   adoptLegacyVersionKey,
   listAgents,
   isOneSegment,
+  isAgentName,
   stoppedByText,
   addStepTraffic,
   runStepProblems,
@@ -6675,6 +6676,9 @@ function driveRunInner(
     // would not keep is noted here, as for any run.
     if (run.snapshot) for (const s of run.steps) if (s.outputsRefused?.length) noteRefused(run, s.outputsRefused, s.outputsRefusedCount);
     for (const agent of run.snapshot ? [] : new Set(run.steps.map((s) => s.agent))) {
+      // The one agent-name rule (store.ts isAgentName, FOL-552): what is not
+      // an agent's folder name has no outputs folder to archive.
+      if (!isAgentName(agent)) continue;
       const from = path.join(runRoot, "agents", agent, "outputs");
       if (!fs.existsSync(from) || fs.readdirSync(from).length === 0) continue;
       let done: Awaited<ReturnType<typeof archiveRunOutputs>>;

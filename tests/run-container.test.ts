@@ -64,6 +64,12 @@ test("what the spec says agents own comes back; what they must not touch does no
   assert.ok(!allowedBack("runs/run-1.json"));
   assert.ok(!allowedBack(".git/config"));
   assert.ok(!allowedBack("../outside.md"), "no escaping the workspace");
+  // FOL-552: a `..` segment climbs; `..` inside a name does not
+  assert.ok(allowedBack("agents/_review..v2/outputs/snapshot.patch"), "an agent named _review..v2 gets its outputs back");
+  assert.ok(allowedBack("agents/writer/outputs/notes..md"));
+  // a real .git or node_modules anywhere, agents/ included, still stays out
+  for (const no of ["agents/.git/config", "agents/.git/hooks/pre-commit", "agents/node_modules/x.js", "agents/x/node_modules/y.js"]) assert.ok(!allowedBack(no), no);
+  for (const bad of ["agents/../secrets.json", "agents/writer/../../x", "agents\\..\\x", "a/..", ".."]) assert.ok(!allowedBack(bad), bad);
 });
 
 test("apply copies allowed changes, skips denied ones, deletes nothing", () => {

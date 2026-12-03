@@ -30,6 +30,7 @@ import {
   publishRunOutputs,
   readRunOutput,
   runOutputBytes,
+  runOutputsVolumeDir,
   refusalText,
   setRunOutputsBackend,
   settleRunOutputs,
@@ -152,6 +153,111 @@ export function runOutputsContract(label: string, make: () => Promise<Harness>):
     assert.equal(await pins.isPinned(T, "manifest", mine.record!.manifest), false, "its pin is let go");
     await dropRunAgentOutputs(T, ws, root, run, "coder");
     assert.deepEqual((await h.store.list(T, ws, run)).map((r) => r.agent), ["coder@3"], "dropping none again is fine");
+  });
+
+  // FOL-552: the store takes every name an agent folder may have (store.ts
+  // isAgentName). It refused `_reviewer` (anything outside [A-Za-z0-9][…]),
+  // and on a pod-local worker that agent's outputs were lost.
+  const EDGE_AGENTS = ["_reviewer", "code_reviewer", "my agent", "résumé-écrivain", "日本語", "a:b", ".hidden", "Writer", "x".repeat(255), "--", "agent~1", "%2e%2e"];
+  t("FOL-552: every legal agent name is published, listed, read back, dropped and moved with its workspace", async () => {
+    const { ws, run } = ids();
+    for (const agent of EDGE_AGENTS) {
+      const r = await publishRunOutputs(be, T, ws, run, agent, dirWith({ "snapshot.patch": `patch of ${agent}`, "notes/a.md": agent }));
+      assert.equal(r.record?.agent, agent, agent);
+      assert.equal(r.refused.length, 0, agent);
+    }
+    const listed = await listRunOutputs(T, ws, run);
+    for (const agent of EDGE_AGENTS) {
+      assert.deepEqual(listed.filter((f) => f.agent === agent).map((f) => f.path), ["notes/a.md", "snapshot.patch"], agent);
+      assert.equal((await readRunOutput(T, ws, run, agent, "snapshot.patch"))?.toString(), `patch of ${agent}`, agent);
+    }
+    // one name never reads another's: a near twin and a different normal form name nothing
+    await publishRunOutputs(be, T, ws, run, "writer", dirWith({ "snapshot.patch": "lower" }));
+    await publishRunOutputs(be, T, ws, run, "Writer", dirWith({ "snapshot.patch": "upper" }));
+    assert.equal((await readRunOutput(T, ws, run, "writer", "snapshot.patch"))?.toString(), "lower", "a case twin is its own agent in the store");
+    assert.equal((await readRunOutput(T, ws, run, "Writer", "snapshot.patch"))?.toString(), "upper");
+    await dropRunAgentOutputs(T, ws, path.join(tmp, "wsroot"), run, "writer");
+    assert.equal((await readRunOutput(T, ws, run, "Writer", "snapshot.patch"))?.toString(), "upper", "dropping one twin keeps the other");
+    await publishRunOutputs(be, T, ws, run, "Writer", dirWith({ "snapshot.patch": `patch of Writer`, "notes/a.md": "Writer" }));
+    assert.equal(await openRunOutput(T, ws, run, "_Reviewer", "snapshot.patch"), null);
+    assert.equal(await openRunOutput(T, ws, run, "re\u0301sume\u0301-e\u0301crivain", "snapshot.patch"), null);
+    // archiveRunOutputs (the run-end and snapshot path) keeps it in the store, never "volume"
+    const { run: run2 } = ids();
+    const done = await archiveRunOutputs(T, ws, run2, "_reviewer", dirWith({ "snapshot.patch": "kept" }));
+    assert.equal(done.where, "store");
+    assert.equal((await readRunOutput(T, ws, run2, "_reviewer", "snapshot.patch"))?.toString(), "kept");
+    // one agent's outputs dropped: only that name's
+    await dropRunAgentOutputs(T, ws, path.join(tmp, "wsroot"), run, "_reviewer");
+    assert.equal(await openRunOutput(T, ws, run, "_reviewer", "snapshot.patch"), null);
+    assert.deepEqual([...new Set((await h.store.list(T, ws, run)).map((x) => x.agent))].sort(), EDGE_AGENTS.filter((a) => a !== "_reviewer").sort());
+    // a renamed workspace keeps them
+    const to = `w${uniq()}`;
+    await moveWorkspaceOutputs(T, ws, to);
+    assert.equal((await readRunOutput(T, to, run, "my agent", "snapshot.patch"))?.toString(), "patch of my agent");
+    assert.equal((await readRunOutput(T, to, run, "x".repeat(255), "notes/a.md"))?.toString(), "x".repeat(255));
+  });
+
+  t("FOL-552: on the volume (the store off, or a run archived before it) every legal agent name is listed and read back the same", async () => {
+    const { ws, run } = ids();
+    on = false;
+    for (const agent of EDGE_AGENTS) {
+      const dir = dirWith({ "snapshot.patch": `vol ${agent}` });
+      assert.deepEqual(await archiveRunOutputs(T, ws, run, agent, dir), { where: "volume" });
+      const to = runOutputsVolumeDir(workspaceDir(T, ws), run, agent);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.cpSync(dir, to, { recursive: true });
+    }
+    const listed = await listRunOutputs(T, ws, run);
+    for (const agent of EDGE_AGENTS) {
+      assert.deepEqual(listed.filter((f) => f.agent === agent).map((f) => f.path), ["snapshot.patch"], agent);
+      assert.equal((await readRunOutput(T, ws, run, agent, "snapshot.patch"))?.toString(), `vol ${agent}`, agent);
+    }
+    for (const bad of ["..", ".", "", "../" + EDGE_AGENTS[0], "a/b"]) {
+      assert.equal(await openRunOutput(T, ws, run, bad, "snapshot.patch"), null, JSON.stringify(bad));
+      assert.throws(() => runOutputsVolumeDir(workspaceDir(T, ws), run, bad), /illegal agent/, JSON.stringify(bad));
+    }
+    // a folder in the archive, or the archive itself, that is a link reads nothing (even to the same project)
+    const linky = runOutputsVolumeDir(workspaceDir(T, ws), run, "_linky");
+    fs.mkdirSync(linky, { recursive: true });
+    fs.symlinkSync(runOutputsVolumeDir(workspaceDir(T, ws), run, "my agent"), path.join(linky, "sub"));
+    assert.equal(await openRunOutput(T, ws, run, "_linky", "sub/snapshot.patch"), null);
+    fs.symlinkSync(runOutputsVolumeDir(workspaceDir(T, ws), run, "my agent"), runOutputsVolumeDir(workspaceDir(T, ws), run, "_alias"));
+    assert.equal(await openRunOutput(T, ws, run, "_alias", "snapshot.patch"), null);
+    // a data root given relative (FOLDRUN_DATA=./data) reads the same
+    const cwd = process.cwd();
+    const savedData = process.env.FOLDRUN_DATA;
+    try {
+      process.chdir(tmp);
+      process.env.FOLDRUN_DATA = "data";
+      assert.equal((await readRunOutput(T, ws, run, "_reviewer", "snapshot.patch"))?.toString(), "vol _reviewer");
+    } finally {
+      process.chdir(cwd);
+      process.env.FOLDRUN_DATA = savedData;
+    }
+    // only the folder named exactly so: where the disk folds case, `writer` is not `Writer`
+    assert.equal(await openRunOutput(T, ws, run, "writer", "snapshot.patch"), null);
+    await dropRunAgentOutputs(T, ws, workspaceDir(T, ws), run, "writer");
+    assert.equal((await readRunOutput(T, ws, run, "Writer", "snapshot.patch"))?.toString(), "vol Writer", "clearing writer keeps Writer's");
+    await dropRunAgentOutputs(T, ws, workspaceDir(T, ws), run, "_reviewer");
+    assert.equal(await openRunOutput(T, ws, run, "_reviewer", "snapshot.patch"), null, "dropped from the volume");
+    // a run's outputs/ that is a link (to another run's) reads nothing, and is cleared through nothing
+    const { run: other } = ids();
+    fs.mkdirSync(path.join(workspaceDir(T, ws), "runs", other), { recursive: true });
+    fs.symlinkSync(path.dirname(runOutputsVolumeDir(workspaceDir(T, ws), run, "my agent")), path.join(workspaceDir(T, ws), "runs", other, "outputs"));
+    assert.equal(await openRunOutput(T, ws, other, "my agent", "snapshot.patch"), null);
+    await dropRunAgentOutputs(T, ws, workspaceDir(T, ws), other, "my agent");
+    assert.equal((await readRunOutput(T, ws, run, "my agent", "snapshot.patch"))?.toString(), "vol my agent", "the linked-to run keeps its outputs");
+  });
+
+  t("FOL-552: a name that is a path, not an agent, is still refused everywhere", async () => {
+    const { ws, run } = ids();
+    await publishRunOutputs(be, T, ws, run, "writer", dirWith({ "report.md": "x" }));
+    for (const bad of ["", ".", "..", "../writer", "a/b", "a\\b", "nul\0x", "/abs", "lone\ud800"]) {
+      await assert.rejects(publishRunOutputs(be, T, ws, run, bad, dirWith({ "a.txt": "x" })), /illegal agent/, JSON.stringify(bad));
+      await assert.rejects(dropRunAgentOutputs(T, ws, path.join(tmp, "wsroot"), run, bad), /illegal agent/, JSON.stringify(bad));
+      assert.equal(await openRunOutput(T, ws, run, bad, "report.md"), null, JSON.stringify(bad));
+    }
+    assert.deepEqual((await h.store.list(T, ws, run)).map((x) => x.agent), ["writer"]);
   });
 
   t("publishes an agent's outputs and reads them back: names, bytes, nesting, mode", async () => {

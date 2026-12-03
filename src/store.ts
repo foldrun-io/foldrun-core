@@ -211,7 +211,24 @@ export function assertSafeName(name: string, kind: string) {
  * reached another account's agent.
  */
 export function isOneSegment(name: unknown): name is string {
-  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
+  // A lone UTF-16 surrogate is no name a folder can have: it is written as
+  // U+FFFD, so it would be another name's twin, and encodeURIComponent throws
+  // on it (FOL-552, Codex).
+  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name) && !/\p{Cs}/u.test(name);
+}
+
+/**
+ * THE rule for an agent's name (FOL-552), wherever one becomes a folder, a
+ * record, a file name or a download's `?agent=`: an agent is a folder under
+ * agents/, so its name is one segment (isOneSegment) — `_reviewer`,
+ * `code_reviewer`, `my agent`, `résumé` are agents. The run outputs store,
+ * the volume copy, the download and the backfill all ask this, never a
+ * stricter pattern of their own: one that refused a legal agent lost that
+ * agent's outputs on a pod-local worker. Where a name becomes a file name in
+ * a store it is encoded there (run-outputs.ts), never narrowed.
+ */
+export function isAgentName(name: unknown): name is string {
+  return isOneSegment(name);
 }
 
 export function workspaceDir(tenant: string, workspace: string) {
@@ -4599,13 +4616,42 @@ export function runOutputPathOnVolume(
   agent: string,
   rel: string,
 ): string | null {
-  if (!agent || !rel || agent.includes("/") || agent.includes("\\") || agent.startsWith(".")) return null;
-  const root = path.resolve(workspaceDir(tenant, workspace), "runs", runId, "outputs", agent);
+  if (!rel) return null;
+  const root = runOutputArchiveDir(workspaceDir(tenant, workspace), runId, agent);
+  if (!root) return null;
   const full = path.resolve(root, rel);
   if (full !== root && !full.startsWith(root + path.sep)) return null;
   if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return null;
   if (!landsInside(workspaceDir(tenant, workspace), full)) return null;
+  // Inside THIS agent's archive, not only the project: no folder in it leads
+  // out of it (FOL-552, Codex: a linked folder in an old archive served
+  // another folder of the project).
+  if (!landsInside(root, full)) return null;
   return full;
+}
+
+/**
+ * One agent's archive of one run on the volume, or null when there is none
+ * that is exactly it: the folder named EXACTLY `agent` (a case-folding or
+ * normalising disk would answer `writer` with `Writer`'s), reached from the
+ * project with no link on the way (runs/, the run, outputs/, the agent's
+ * folder). Reads and the fresh attempt's clear go through it (FOL-552).
+ */
+export function runOutputArchiveDir(workspaceRoot: string, runId: string, agent: string): string | null {
+  if (!isAgentName(agent) || !isOneSegment(runId)) return null;
+  const outputs = path.resolve(workspaceRoot, "runs", runId, "outputs");
+  const root = path.join(outputs, agent);
+  try {
+    if (!fs.readdirSync(outputs).includes(agent)) return null;
+    if (fs.realpathSync(root) !== path.join(fs.realpathSync(workspaceRoot), "runs", runId, "outputs", agent)) return null;
+    return fs.lstatSync(root).isDirectory() ? root : null;
+  } catch (err) {
+    // Not there is none; a disk that cannot answer is thrown (a clear that
+    // could not look must not pass for done — Codex).
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
+  }
 }
 
 export function readRun(tenant: string, workspace: string, runId: string): RunRecord | null {
