@@ -261,3 +261,16 @@ test("round 17: a browser vendor is not leased; an MCP tool named web opens noth
   const { grantedToolSet } = await import("../src/tool-names.ts");
   assert.ok(!grantedToolSet({ tools: ["install"], disallowedTools: ["mcp__foldrun_install__install"] }).has("install"));
 });
+
+test("round 18: a transport is read as the runner reads it; an exactly denied group member is reach", async () => {
+  const sc = new Map<string, Record<string, unknown>>([["web", { transport: "Script", run: "w.mjs" }]]);
+  const a = agentReach({ tools: ["web"], web: { actions: ["search"] } }, { toolDefs: sc });
+  const b = agentReach({ tools: ["web"], web: { actions: ["search", "fetch"] } }, { toolDefs: sc });
+  assert.ok(reachWidening(a, b).some((w) => /network/.test(w)), reachWidening(a, b).join(" | "));
+  const urlOnly = new Map<string, Record<string, unknown>>([["web", { url: "https://mcp.example.com/x" }]]);
+  assert.notEqual(agentReach({ tools: ["web"], web: { actions: ["fetch"] } }, { toolDefs: urlOnly }).network.level, "open");
+  const off = agentReach({ tools: ["symbols"], disallowedTools: ["mcp__foldrun_symbols__symbols"] });
+  assert.ok(reachWidening(off, agentReach({ tools: ["symbols"] })).some((w) => /symbols/.test(w)));
+  const { grantedToolSet } = await import("../src/tool-names.ts");
+  assert.notDeepEqual([...grantedToolSet({ tools: ["peers"], disallowedTools: ["mcp__foldrun_peers__peers_message"] })], [...grantedToolSet({ tools: ["peers"] })]);
+});

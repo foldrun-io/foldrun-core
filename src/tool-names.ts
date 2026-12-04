@@ -263,7 +263,7 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
     }
     if (ref.mode === "ask") continue;
     if (PLATFORM_GROUPS.has(ref.name)) {
-      if (!(ref.name === "install" && d.sdk.has("mcp__foldrun_install__install"))) out.add(ref.name);
+      if (!(ref.name === "install" && d.sdk.has("mcp__foldrun_install__install"))) out.add(platformGrantKey(ref.name, d));
       continue;
     }
     for (const t of TOOL_MAP[RETIRED_TOOLS[ref.name] ?? ref.name] ?? [ref.name]) if (!d.sdk.has(t)) out.add(t);
@@ -276,4 +276,19 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
     return new Set([...TOOL_MAP.read!.filter((t) => !d.sdk.has(t)), ...own]);
   }
   return out;
+}
+
+/** The registered tools of a platform group that `disallowedTools:` names
+ *  exactly (`mcp__foldrun_symbols__symbols`): the runner drops them from the
+ *  final list, so a group with any of them denied is narrower than the group. */
+export function exactlyDeniedMembers(group: string, d: Denials): string[] {
+  const server = group === "debate" || group === "review" ? "second" : group;
+  const prefix = `mcp__foldrun_${server}__`;
+  return [...d.sdk].filter((t) => t.startsWith(prefix) && (server !== "second" || t.slice(prefix.length).includes(group))).sort();
+}
+
+/** A platform group as reach: its name, with what is exactly denied of it. */
+export function platformGrantKey(group: string, d: Denials): string {
+  const less = exactlyDeniedMembers(group, d);
+  return less.length ? `${group} − ${less.join(" ")}` : group;
 }

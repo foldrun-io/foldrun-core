@@ -21,7 +21,8 @@
 
 import { refList, refNames } from "./refs.ts";
 import { parseScripts } from "./script-tools.ts";
-import { TOOL_MAP, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
+import { readTransport } from "./kinds.ts";
+import { TOOL_MAP, PLATFORM_GROUPS, platformGrantKey, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -116,7 +117,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
       // A link is the author's file. Only where the bare name is ours (a
       // platform group, a built-in) is it different reach: [[search]] is not
       // search, but [[mailer]] is mailer and [[web]] is web.
-      const key = ref.linked && isRuntimeTool(ref.name) ? `[[${ref.name}]]` : ref.name;
+      const key = ref.linked && isRuntimeTool(ref.name) ? `[[${ref.name}]]` : !ref.linked && PLATFORM_GROUPS.has(ref.name) ? platformGrantKey(ref.name, den) : ref.name;
       granted.push(key);
       own.push(key);
       if (isOwnToolRef(ref)) project.add(key); // the author's file: SDK denials do not reach it
@@ -202,7 +203,9 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // A folder web tool opens the network only as a script (runStep tests
   // scriptSpecs); a workspace's HTTP or MCP tool named web does not.
   const webDef = ctx.toolDefs?.get("web");
-  const webIsScript = !webDef || (webDef.transport ?? "script") === "script";
+  // The runner's reading of a tool file's transport (store.ts parseToolDef).
+  const webKind = webDef ? readTransport(webDef) ?? (typeof webDef.command === "string" || typeof webDef.url === "string" ? "mcp" : typeof webDef.run === "string" ? "script" : "http") : "script";
+  const webIsScript = webKind === "script";
   const readsWeb = (((tools.includes("web") || grantedOwnToolNames(front).includes("web")) && webIsScript) || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
   // Hosts a grant implies (an API's base, an MCP server's url, a remote's
   // card): the runner adds them to the list, so a new one is a wider list.
