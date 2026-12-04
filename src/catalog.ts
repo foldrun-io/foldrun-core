@@ -132,7 +132,10 @@ export const CATALOG_MAX_BYTES = 8 * 1024 * 1024;
  * there is nothing at all to fall back on.
  */
 export async function loadCatalog(baseUrl: string): Promise<Catalog | null> {
-  const cached = readCatalog(baseUrl);
+  // The cache file is named by host: another gateway on the same host (a
+  // path or a port apart) is not this one's list (Codex on FOL-713 B3b-4a).
+  const kept = readCatalog(baseUrl);
+  const cached = kept && trimSlashes(kept.baseUrl) === trimSlashes(baseUrl) ? kept : null;
   if (cached && Date.now() - Date.parse(cached.fetchedAt) < TTL_MS) return cached;
 
   try {

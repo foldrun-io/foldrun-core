@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createFlowRun, driveRun, recordAttempt, startFlowRun, waitForRun } from "../src/runner.ts";
+import { loadCatalog } from "../src/catalog.ts";
 import { executionMeter, executionTries, readRun, runExecutions, runFailure, runListMeter, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { resolveModel } from "../src/model-names.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
@@ -1029,34 +1030,6 @@ test("a re-attach to a go that had already returned keeps its row: a poorer read
   });
 });
 
-// Codex on B3b-4a r1 (P1-4): the rent of a re-attached go counts from its first checkpoint.
-test("a go re-attached after its worker died is billed from when its sandbox began, not from the attach", async () => {
-  const fake: Fake = async () => ({ ...ok(0), timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 5000 } });
-  await withHooks(fake, () => null, async () => {
-    const prevRes = platform.sandboxResumable;
-    registerPlatform({ sandboxResumable: (k) => k === "fake" });
-    try {
-      const run = createFlowRun("acme", "desk", [step()], "f", "running");
-      const at = new Date().toISOString();
-      const began = new Date(Date.now() - 600_000).toISOString();
-      Object.assign(run.steps[0], {
-        status: "running", attempts: 1, attemptId: "att_00000000000000000c",
-        sandbox: { kind: "fake", ref: "pod-c", consumed: 3, since: began },
-        executionId: "x-00000000000000cc", executionRun: run.id, executionAdmitted: "x-00000000000000cc", executionModel: "sonnet|sonnet", executionSupply: "operator", supply: "operator",
-        attemptPending: 1, tryStartedAt: began, tryEventsFrom: 0, trafficMark: { rxBytes: 0, txBytes: 0 },
-        goes: [{ go: "att_00000000000000000c", open: true, status: "failed", costUsd: null, tokens: null, computeSecs: null, startedAt: began, finishedAt: began, rentFrom: began, execution: "x-00000000000000cc", supply: "operator", wire: "sonnet", priceWire: "sonnet", reserved: { cpus: 1, memGiB: 2 } }],
-      });
-      writeRun("acme", "desk", run);
-      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
-      const row = readRun("acme", "desk", run.id)!.steps[0].tries![0];
-      assert.ok((row.computeSecs ?? 0) >= 600, `ten minutes of rent, not the attach's five seconds (${row.computeSecs})`);
-      void at;
-    } finally {
-      registerPlatform({ sandboxResumable: prevRes });
-    }
-  });
-});
-
 // Codex on B3b-4a r1 (P2-6): asked for is not started.
 test("a go only asked for (no sandbox yet) is no try; once its sandbox began, it is", () => {
   const s = { tries: [], executionId: "x-1", goes: [{ go: "g", open: true, status: "failed", costUsd: null, tokens: null, computeSecs: null, startedAt: "", finishedAt: "", execution: "x-1" }] } as unknown as Parameters<typeof executionTries>[0];
@@ -1080,4 +1053,55 @@ test("a job recorded without re-totalling still says every go it ran, not its la
     assert.equal(s.costUsd, 3);
     assert.equal(s.computeSecs, 3);
   });
+});
+
+// Codex on B3b-4a r2: no gateway address on a record its members read; a go
+// refused before its sandbox began is no row; the cache is the gateway's own.
+test("a billed try row carries no gateway or bookkeeping of its go; a go refused before its sandbox began is no row", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    // The first: refused before any pod (no checkpoint, nothing reported).
+    if (++n === 1) {
+      a.emit("error", "API Error: 529 Overloaded");
+      return { status: "failed", result: null, costUsd: null, reason: "no room" };
+    }
+    a.checkpoint?.("pod-2", 0);
+    return ok(0.02);
+  };
+  await withHooks(fake, () => null, async () => {
+    const prevRes = platform.sandboxResumable;
+    registerPlatform({ sandboxResumable: (k) => k === "fake" });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+      const s = done!.steps[0];
+      assert.equal(n, 2);
+      assert.equal(s.tries?.length, 1, "the go that never began is no row");
+      for (const k of ["priceWire", "priceAt", "rentFrom", "open"]) assert.ok(!(k in s.tries![0]), `no ${k} on the row`);
+    } finally {
+      registerPlatform({ sandboxResumable: prevRes });
+    }
+  });
+});
+
+test("a gateway's cached price list is never another's on the same host", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cat-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    catalogAt("http://127.0.0.1:9/primary", { m: 1 });
+    assert.ok(await loadCatalog("http://127.0.0.1:9/primary"), "its own list");
+    assert.equal(await loadCatalog("http://127.0.0.1:9/fallback"), null, "not the primary's");
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("each row that says its size is billed at it; a row from before the field at the step's", () => {
+  const row = (secs: number, reserved?: { cpus: number; memGiB: number }) => ({ n: 1, status: "completed", costUsd: 0, tokens: null, computeSecs: secs, startedAt: "", finishedAt: "", ...(reserved ? { reserved } : {}) });
+  const run = { steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, computeSecs: 30, attempts: 3, reserved: { cpus: 4, memGiB: 8 },
+    tries: [row(10), row(10, { cpus: 1, memGiB: 2 }), row(10, { cpus: 4, memGiB: 8 })] }] } as unknown as RunRecord;
+  assert.equal(runListMeter(run).compute.coreSecs, 90);
 });

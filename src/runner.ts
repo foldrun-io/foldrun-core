@@ -2686,7 +2686,10 @@ export function recordAttempt(
   // wire, size, seconds, tokens and bytes, written when it started; the
   // last is the attempt's (its status, error, image and the bytes no row
   // before it counted). A go already a row (a re-attach's) is not twice.
-  const goes = billedOn ? (step.goes ?? []) : [];
+  // A go only asked for (no sandbox began: a worker died waiting for room,
+  // an executor refused before it made one) is no row (Codex on B3b-4a, r2).
+  const goes = billedOn ? (step.goes ?? []).filter((g) => !g.open || !!g.rentFrom) : [];
+  if (billedOn && !goes.length) delete step.goes;
   if (goes.length) {
     delete step.goes;
     const ids = new Set(goes.map((g) => g.go));
@@ -2695,7 +2698,7 @@ export function recordAttempt(
     const lostRows: StepAttempt[] = lost.map((t) => ({ ...t, ...numbered() }));
     const earlier = goes.slice(0, -1);
     const goRows: StepAttempt[] = goes.map((g, i) => {
-      const { open: _open, priceWire: _price, error: goError, image: goImage, browserPod: goPod, ...r } = g;
+      const { open: _open, priceWire: _price, priceAt: _at, rentFrom: _rent, error: goError, image: goImage, browserPod: goPod, ...r } = g;
       const last = i === goes.length - 1;
       return {
         ...r,
@@ -3977,11 +3980,21 @@ async function runStepBody(
       env?.ANTHROPIC_BASE_URL && !translated && !isSupplyDoor(env.ANTHROPIC_BASE_URL) ? env.ANTHROPIC_BASE_URL : null;
     const primaryBase = priceBaseOf(rideEnv, !!translator);
     const fallbackBase = priceBaseOf(secondSupply, !!(fallbackEnv && secondSupply === fallbackEnv && fallbackTranslator));
+    /** The price lists in hand, by gateway: read before a go starts, so a
+     *  go's figures are written the moment it returns (Codex on B3b-4a, r2). */
+    const catalogs = new Map<string, Catalog | null>();
+    const baseOf = (row: GoRow | undefined) => (row?.priceAt === "fallback" ? fallbackBase : primaryBase);
     /** The price list a go's tokens are priced on: its own gateway's. */
     const catalogOf = async (row: GoRow | undefined): Promise<Catalog | null> => {
-      const base = row?.priceBase === undefined ? primaryBase : row.priceBase;
+      const base = baseOf(row);
       if (base === primaryBase) return catalog;
-      return base ? loadCatalog(base) : null;
+      if (!base) return null;
+      if (!catalogs.has(base)) catalogs.set(base, await loadCatalog(base));
+      return catalogs.get(base) ?? null;
+    };
+    const catalogNow = (row: GoRow | undefined): Catalog | null => {
+      const base = baseOf(row);
+      return base === primaryBase ? catalog : base ? (catalogs.get(base) ?? null) : null;
     };
     /** Goes that had returned before this driver found them (a re-attach
      *  after the worker died between a go's end and the attempt's): their
@@ -4013,7 +4026,7 @@ async function runStepBody(
         ...(step.supply ? { supply: step.supply } : {}),
         ...(fundedWire ? { wire: fundedWire } : {}),
         priceWire: start.onFallback ? fallbackWire : wireModel,
-        priceBase: start.onFallback ? fallbackBase : primaryBase,
+        priceAt: start.onFallback ? "fallback" : "primary",
         ...(start.reserved ? { reserved: { ...start.reserved } } : {}),
         ...(start.door ? { meteredAtDoor: true } : {}),
         ...(start.rentNow ? { rentFrom: at } : {}),
@@ -4024,27 +4037,21 @@ async function runStepBody(
     };
     /** A go returned: its own figures on its row, its tokens priced at the
      *  wire it started with. */
-    const closeGo = async (
+    const closeGo = (
       row: GoRow | undefined,
       out: { status: string; usage?: Parameters<typeof tokensOf>[0] | null; costUsd: number | null; turns?: number | null; turnsCostUsd?: number | null; timing?: StepTiming | null; image?: { variant?: "full" | "slim" } | null; browserPod?: BrowserPodOutcome | null },
       bytes: { rx: number; tx: number } | null,
-      resumed = false,
     ) => {
       if (!row || receipts.has(row)) return;
-      const cat = await catalogOf(row);
       delete row.open;
-      const now = new Date();
       row.status = out.status === "completed" ? "completed" : "failed";
-      row.finishedAt = now.toISOString();
-      row.costUsd = repriced(cat, row.priceWire ?? wireModel, out.usage ?? null, out.costUsd, () => {}, out.turnsCostUsd);
+      row.finishedAt = new Date().toISOString();
+      row.costUsd = repriced(catalogNow(row), row.priceWire ?? wireModel, out.usage ?? null, out.costUsd, () => {}, out.turnsCostUsd);
       row.tokens = tokensOf(out.usage ?? null);
       if (typeof out.turns === "number") row.turns = out.turns;
-      const timed = out.timing ? Math.round(out.timing.totalMs) / 1000 : null;
-      // A go this driver re-attached to held its size from its first
-      // checkpoint, under the driver before too: billed from there, not
-      // from the attach (Codex on B3b-4a, r1). Whole milliseconds.
-      const rented = resumed && row.rentFrom ? Math.max(0, now.getTime() - Date.parse(row.rentFrom)) / 1000 : null;
-      row.computeSecs = rented !== null ? Math.max(rented, timed ?? 0) : timed;
+      // Its seconds as the executor timed them (a re-attached pod's driver
+      // times its own share: pre-existing, its own row in the plan).
+      row.computeSecs = out.timing ? Math.round(out.timing.totalMs) / 1000 : null;
       if (out.image?.variant) row.image = out.image.variant;
       if (out.browserPod) row.browserPod = browserPodLine(out.browserPod);
       if (bytes) {
@@ -5202,6 +5209,9 @@ async function runStepBody(
           // An executor that cannot report its sandbox holds from the call.
           rentNow: !platform.sandboxResumable(isolation!),
         });
+        // Its price list in hand before it starts (a cold fetch never sits
+        // between its return and its row).
+        if (goRow) await catalogOf(goRow);
         // An executor that cannot report its sandbox (Docker: no room gate,
         // it starts at once) holds from the call; one that can says so at
         // its first checkpoint, after any wait for room.
@@ -5226,11 +5236,12 @@ async function runStepBody(
           // counted it under (step.attemptId).
           const bytesBefore = goRow ? trafficNow(step) : null;
           addStepTraffic(step, out.res, goId ?? step.attemptId ?? undefined);
-          // The go's own figures on its row (sent back for room: no go ran).
-          if (goRow && out.deferred) step.goes = (step.goes ?? []).filter((g) => g !== goRow);
+          // The go's own figures on its row (sent back for room, or refused
+          // before its sandbox began — no checkpoint, nothing reported: no go ran).
+          if (goRow && (out.deferred || (goRow.open && !goRow.rentFrom && !out.usage && !out.timing))) step.goes = (step.goes ?? []).filter((g) => g !== goRow);
           else if (goRow) {
             const now = trafficNow(step);
-            await closeGo(goRow, out, { rx: Math.max(0, now.rxBytes - bytesBefore!.rxBytes), tx: Math.max(0, now.txBytes - bytesBefore!.txBytes) }, !!a.resume);
+            closeGo(goRow, out, { rx: Math.max(0, now.rxBytes - bytesBefore!.rxBytes), tx: Math.max(0, now.txBytes - bytesBefore!.txBytes) });
           }
           // The check's word that the run must end, on the record before any
           // clean-up can fail or the worker can die (no go follows one) —
@@ -5877,6 +5888,7 @@ async function runStepBody(
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
           const localGo = openGo(nextAttemptId(), { onFallback: modelEnv === secondSupply, reserved: null, door: false, rentNow: true });
+          if (localGo) await catalogOf(localGo);
           // Its own count of questions, like its own clock (FOL-654).
           askTools?.newTry();
           attemptRan.add(step); // reached the model (FOL-661)
@@ -5889,7 +5901,7 @@ async function runStepBody(
           }
           // Its own figures on its row (FOL-713 B3b-4), saved before any
           // clean-up below can wait (Codex on B3b-4a, r1).
-          await closeGo(localGo, out, null);
+          closeGo(localGo, out, null);
           if (localGo) save();
           lastLocal = out;
           // On the record before the clean-up below can fail (FOL-450).

@@ -3804,12 +3804,12 @@ export type GoRow = Omit<StepAttempt, "n" | "attempt"> & {
   go: string;
   open?: boolean;
   priceWire?: string;
-  /** The gateway whose price list its tokens are priced on (a fallback's
-   *  own); null: none (a translator, foldrun's door). */
-  priceBase?: string | null;
+  /** Whose gateway's price list its tokens are priced on: the step's own
+   *  supply's or its fallback's (never the address itself: a record is
+   *  read by the project's members). */
+  priceAt?: "primary" | "fallback";
   /** When its sandbox began to hold its size (the executor's first
-   *  checkpoint, or the call where none is made): the go started, and a
-   *  driver that re-attaches bills it from here. */
+   *  checkpoint, or the call where none is made): the go started. */
   rentFrom?: string;
 };
 
@@ -5730,14 +5730,21 @@ export function runComputeMeter(run: RunRecord): {
     // Rows that each say the size their go held (a billed execution's, FOL-713
     // B3b-4): each at its own — a go re-attached after the size settings
     // changed held what it started with, whatever the step says now.
+    // A row from before the field (no size of its own) at the step's, as before.
     const tries = s.tries ?? [];
-    if (tries.some((t) => (t.computeSecs ?? 0) > 0) && tries.every((t) => !(t.computeSecs ?? 0) || t.reserved)) {
+    const rowSecs = tries.reduce((n, t) => n + Math.max(0, t.computeSecs ?? 0), 0);
+    if (tries.some((t) => (t.computeSecs ?? 0) > 0 && t.reserved) && Math.abs(rowSecs - secs) < 1e-6) {
       for (const t of tries) {
         const ts = t.computeSecs ?? 0;
-        if (ts <= 0 || !t.reserved) continue;
-        coreSecs += ts * t.reserved.cpus;
-        gibSecs += ts * t.reserved.memGiB;
-        diskGibSecs += ts * (t.reserved.diskGiB ?? 0);
+        const r = t.reserved ?? s.reserved;
+        if (ts <= 0) continue;
+        if (!r) {
+          flatSecs += ts;
+          continue;
+        }
+        coreSecs += ts * r.cpus;
+        gibSecs += ts * r.memGiB;
+        diskGibSecs += ts * (r.diskGiB ?? 0);
       }
       continue;
     }
@@ -5861,7 +5868,7 @@ export function executionTries(s: Pick<StepRecord, "tries" | "podLostTry" | "exe
   return [
     ...out,
     ...goes.map((g, i) => {
-      const { open: _open, priceWire: _price, priceBase: _base, rentFrom: _rent, ...row } = g;
+      const { open: _open, priceWire: _price, priceAt: _at, rentFrom: _rent, ...row } = g;
       return { ...row, n: out.length + i + 1, execution: g.execution ?? s.executionId } as StepAttempt;
     }),
   ];
