@@ -166,3 +166,27 @@ test("a gate with its rules attached lints clean", () => {
   const messages = lintFlow(good).map((w) => w.message);
   assert.ok(!messages.some((m) => m.includes("approvers:") || m.includes("approve_within:")));
 });
+
+test("a duration under a second is one second, the same to check, the parser and the gate (FOL-729)", async () => {
+  const { frontmatterProblems } = await import("../src/frontmatter-schema.ts");
+  const { debouncesKeyedDeliveries, parseDuration } = await import("../src/store.ts");
+  // `debounce: 0.1` unquoted is a YAML number; quoted, a string. Both were 0
+  // or "not a duration" while the keyed-debounce rule said it debounced.
+  for (const v of ["0.1", "\"0.1\"", "0.4s", "1.4"]) {
+    const flow = flowWith(`debounce: ${v}\nthrottle: ${v}`);
+    assert.equal(flow.debounce, 1, `debounce: ${v}`);
+    assert.equal(flow.throttle, 1, `throttle: ${v}`);
+  }
+  assert.equal(parseDuration("0.1"), 1);
+  assert.equal(parseDuration("1.6"), 2, "rounded to the nearest second past one");
+  assert.equal(parseDuration("0"), undefined, "zero is no duration");
+  assert.equal(flowWith("debounce: 0").debounce, null);
+  // What the gate asks of the parsed flow and what check asks of the raw value agree.
+  const parsed = flowWith("idempotency: x-delivery\ndebounce: 0.1");
+  assert.equal(debouncesKeyedDeliveries({ idempotency: "x-delivery", debounce: 0.1 }), true);
+  assert.equal(debouncesKeyedDeliveries({ idempotency: parsed.idempotency ?? false, debounce: parsed.debounce }), true);
+  // check reads the raw value the same way: no "not a duration" for 0.1.
+  const rules = (data: Record<string, unknown>) => frontmatterProblems("flow", data, () => null).map((p) => `${p.rule} ${p.key}`);
+  assert.deepEqual(rules({ trigger: "webhook", debounce: 0.1, throttle: "0.5s" }), []);
+  assert.deepEqual(rules({ trigger: "webhook", idempotency: "x-delivery", debounce: 0.1 }), ["config/idempotency-with-debounce debounce"]);
+});

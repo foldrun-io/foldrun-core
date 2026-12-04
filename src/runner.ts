@@ -3042,6 +3042,8 @@ async function runStepBody(
     push("info", `stub call ${call + 1}${stepBudgetUsd !== null ? ` (ceiling $${stepBudgetUsd.toFixed(2)})` : ""}`);
     // What a real step would have read before its instruction (FOL-162).
     if (conversation) push("info", `stub conversation: ${conversation}`);
+    // The flow's model it was driven with, when there is one (FOL-729).
+    if (modelOverride) push("info", `stub model override: ${modelOverride}`);
     {
       const front = configMatter(fs.readFileSync(path.join(agentDir, "agent.md"), "utf8")).data as Record<string, unknown>;
       const line = replyLineFor(step, agentLanguage(agentDir, tenant, front));
@@ -6462,6 +6464,8 @@ export function buildFlowRun(
   /** FOL-669: this start's own ceiling, USD, over the flow's `budget:`;
    *  null: none for this run. Absent: the flow's, read when first driven. */
   budget?: number | null,
+  /** FOL-729: RunRecord.modelOverride. Its own trailing argument. */
+  modelOverride?: string | null,
 ): RunRecord {
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
@@ -6490,6 +6494,7 @@ export function buildFlowRun(
     // FOL-669: on the record from its first write, so the first drive does
     // not stamp the flow's over it.
     ...(budget !== undefined ? { budgetUsd: budget, budgetFrom: "run" as const, budgetAsked: budget } : {}),
+    ...(modelOverride ? { modelOverride } : {}),
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: steps.map((s) => ({
@@ -6604,8 +6609,10 @@ export function createFlowRun(
   /** FOL-669: this start's own ceiling (RunRecord.budgetUsd); its own
    *  trailing argument. */
   budget?: number | null,
+  /** FOL-729: RunRecord.modelOverride; its own trailing argument. */
+  modelOverride?: string | null,
 ): RunRecord {
-  const run = buildFlowRun(tenant, workspace, steps, flowName, status, tags, startedBy, opts, a2a, snapshot, conversation, inputs, customer, sessionMessages, id, request, payer, allowedHosts, budget);
+  const run = buildFlowRun(tenant, workspace, steps, flowName, status, tags, startedBy, opts, a2a, snapshot, conversation, inputs, customer, sessionMessages, id, request, payer, allowedHosts, budget, modelOverride);
   writeRun(tenant, workspace, run);
 
   // Start every run from an empty outputs/ for each agent it will touch.
@@ -6645,7 +6652,7 @@ export function startFlowRun(
    *  null: none. Its own trailing argument. */
   budget?: number | null,
 ): RunRecord {
-  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget);
+  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget, modelOverride);
   void driveRun(tenant, workspace, run, modelOverride, tags, { effortOverride });
   return run;
 }
@@ -6798,7 +6805,9 @@ export function driveRun(
   const renew = platform.egress.renew;
   const beat = renew ? setInterval(() => void renew(run.id).catch(() => undefined), 5 * 60_000) : null;
   beat?.unref?.();
-  return driveRunInner(tenant, workspace, run, modelOverride, tags, opts).finally(() => {
+  // A job lined up again (boot recovery, a stranded start, a resume) carries
+  // no override of its own: the run's, from its record (FOL-729).
+  return driveRunInner(tenant, workspace, run, modelOverride ?? run.modelOverride ?? null, tags, opts).finally(() => {
     if (beat) clearInterval(beat);
     drivingRuns.delete(run.id);
   });

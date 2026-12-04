@@ -27,7 +27,7 @@ import { FLOW_TRIGGERS } from "./frontmatter-fields.ts";
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { recordRevision, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
@@ -1885,15 +1885,22 @@ export function parseWait(value: string): number | undefined {
 }
 
 /** The one duration grammar every key shares — `wait:`, `timeout:`, the
- *  flow's `throttle:`/`debounce:`/`sla:` — as whole seconds, at least 1.
+ *  flow's `throttle:`/`debounce:`/`sla:` — as whole seconds, at least 1
+ *  (a positive duration under a second is one second).
  *  Undefined for anything that is not one: the caller says what the key
  *  was, because "not a duration" is only useful with the line it names. */
 export function parseDuration(value: string): number | undefined {
   const m = value.trim().match(/^(\d+(?:\.\d+)?)\s*([smhd]?)$/i);
   if (!m) return undefined;
   const mult = { "": 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2].toLowerCase() as "" | "s" | "m" | "h" | "d"];
-  const secs = Math.round(Number(m[1]) * mult);
-  return secs > 0 ? secs : undefined;
+  return wholeSeconds(Number(m[1]) * mult);
+}
+
+/** Seconds as the platform keeps them: whole, and a positive duration under
+ *  a second is one second, never zero (FOL-729: `debounce: 0.1` was read as
+ *  0 by the parser and as a debounce by check). */
+function wholeSeconds(secs: number): number | undefined {
+  return Number.isFinite(secs) && secs > 0 ? Math.max(1, Math.round(secs)) : undefined;
 }
 
 /** `timeout:` — the same units `wait:` takes, and no ceiling: the platform
@@ -2423,7 +2430,10 @@ function idempotencyName(raw: string): string | null {
  *  Shares parseWait's units and its thirty-day ceiling, so every duration in
  *  the format is written and bounded the same way. */
 function durationOf(raw: unknown): number | null {
-  if (typeof raw === "number") return raw > 0 ? Math.min(Math.round(raw), 30 * 86400) : null;
+  if (typeof raw === "number") {
+    const secs = wholeSeconds(raw);
+    return secs === undefined ? null : Math.min(secs, 30 * 86400);
+  }
   if (typeof raw !== "string") return null;
   return parseWait(raw) ?? null;
 }
@@ -4462,6 +4472,11 @@ export interface RunRecord {
    *  first id, kept across rotations) that asked. A correlation only — the
    *  protocol's own state lives in the platform's a2a_tasks. */
   a2a?: { task: string; key: string };
+  /** FOL-729: the flow's `model:` (or a caller's override) the run was
+   *  started with, kept so a job lined up again without one (boot recovery,
+   *  a stranded start, a resume after a gate) drives it the same way. Set
+   *  when the run is made, never after. */
+  modelOverride?: string;
   /** FOL-482: the id the caller gave this start before sending it (a cloud
    *  turn or cloud job): one start per id in a project, so a retry after a
    *  lost answer gets this run back. Set when the run is made, never after. */
@@ -4610,6 +4625,11 @@ export function deleteRun(tenant: string, workspace: string, runId: string, opts
   if (SAFE_ID.test(runId)) quietly(() => docRows(tenant, workspace)?.dropPrefix(tenant, workspace, LEGACY_CALL_KIND, `${runId}/`), undefined);
   if (port) port.runDelete(tenant, workspace, runId, opts.undone ? { undone: true } : undefined);
   else {
+    // A run started under a request id leaves the id behind when it goes,
+    // unless the queue took back a start that never ran (FOL-729): on a file
+    // install the run records are the only answer to "was it made?", and a
+    // deleted burst's or delivery's run was made again.
+    if (prior?.request && !opts.undone) noteRequestDeleted(path.dirname(file), prior.request, runId);
     fs.rmSync(file, { force: true });
     noteRunDeleted(path.dirname(file), runId);
   }
@@ -5377,6 +5397,71 @@ function noteRunWritten(dir: string, run: RunRecord, file: string) {
   } catch {
     // the index is a cache; the record is the truth and it is already on disk
   }
+}
+
+/** File installs: request ids whose run was made and then deleted, one small
+ *  file each under runs/.deleted-requests/ (named by the id's hash), kept for
+ *  REQUEST_TOMBSTONE_MS and at most REQUEST_TOMBSTONE_MAX. One file per id,
+ *  so two deletions at once never write over each other's note, and an id is
+ *  never an object key (FOL-729, Codex r1). A database install keeps the same
+ *  answer in run_requests. */
+const REQUEST_TOMBSTONES = ".deleted-requests";
+const REQUEST_TOMBSTONE_MS = 30 * 86400_000;
+const REQUEST_TOMBSTONE_MAX = 10_000;
+const REQUEST_TOMBSTONE_PRUNE_MS = 3600_000;
+const tombstonesPruned = new Map<string, number>();
+interface RequestTombstone { request: string; runId: string; at: number }
+
+const tombstoneFile = (dir: string, request: string) =>
+  path.join(dir, REQUEST_TOMBSTONES, `${createHash("sha256").update(request).digest("hex").slice(0, 40)}.json`);
+
+function noteRequestDeleted(dir: string, request: string, runId: string): void {
+  // Written before the record goes: a delete whose note failed leaves the run, and is tried again.
+  const now = Date.now();
+  const file = tombstoneFile(dir, request);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ request, runId, at: now } satisfies RequestTombstone));
+  fs.renameSync(tmp, file);
+  if (now - (tombstonesPruned.get(dir) ?? 0) > REQUEST_TOMBSTONE_PRUNE_MS) {
+    tombstonesPruned.set(dir, now);
+    quietly(() => pruneRequestTombstones(path.dirname(file), now), undefined);
+  }
+}
+
+/** Notes past their 30 days go, and past the cap the oldest go. */
+function pruneRequestTombstones(folder: string, now: number): void {
+  const notes: { file: string; at: number }[] = [];
+  for (const name of fs.readdirSync(folder)) {
+    const file = path.join(folder, name);
+    try {
+      const at = fs.statSync(file).mtimeMs;
+      // A temporary file is another writer's until it is old: only a crash leaves one.
+      if (name.endsWith(".tmp")) {
+        if (now - at > REQUEST_TOMBSTONE_PRUNE_MS) fs.rmSync(file, { force: true });
+      } else if (now - at >= REQUEST_TOMBSTONE_MS) fs.rmSync(file, { force: true });
+      else notes.push({ file, at });
+    } catch {
+      /* gone meanwhile */
+    }
+  }
+  if (notes.length <= REQUEST_TOMBSTONE_MAX) return;
+  notes.sort((a, b) => a.at - b.at);
+  for (const n of notes.slice(0, notes.length - REQUEST_TOMBSTONE_MAX)) fs.rmSync(n.file, { force: true });
+}
+
+/** File installs: the run a request id made before it was deleted, or null
+ *  (none, or longer ago than 30 days). Throws when the note cannot be read. */
+export function deletedRequestRun(tenant: string, workspace: string, request: string): string | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(tombstoneFile(path.join(workspaceDir(tenant, workspace), "runs"), request), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw err;
+  }
+  const t = JSON.parse(text) as Partial<RequestTombstone>;
+  return t.request === request && typeof t.runId === "string" && typeof t.at === "number" && Date.now() - t.at < REQUEST_TOMBSTONE_MS ? t.runId : null;
 }
 
 function noteRunDeleted(dir: string, runId: string) {

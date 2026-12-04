@@ -45,9 +45,18 @@ export type Edition = "self-hosted" | "hosted";
  *  told, because a silent drop reads exactly like a broken hook. */
 export type TriggerAdmission =
   /** `request`: with an idempotency key, the delivery's request id; its run
-   *  is made at most once under it (the platform's startDelivery). */
-  | { admit: true; request?: string }
+   *  is made at most once under it (the platform's startDelivery). Also, for
+   *  a caller that said `startsThroughGate`, a throttled flow's start. */
+  | { admit: true; request?: string; window?: TriggerWindow }
   | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "paused" | "halted" | "debounced" | "filtered" | "fenced"; detail: string; firesAt?: number };
+
+/** The throttle window one admission started, handed back to rollbackTrigger
+ *  when that start fails, so it gives back its own window and no other
+ *  (FOL-729). Opaque to callers. */
+export interface TriggerWindow {
+  wrote: number;
+  prev: number | null;
+}
 
 export interface PlatformHooks {
   /** Is this a hosted install? The ONE question every commercial surface —
@@ -169,8 +178,11 @@ export interface PlatformHooks {
     flow: FlowInfo,
     /** `fields`: what the flow's `filter:` is matched against — a webhook's
      *  JSON, an email, a chained run, a storage event. Absent: no filter
-     *  applies (a schedule has nothing to match). */
-    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown; fence?: () => boolean },
+     *  applies (a schedule has nothing to match). `startsThroughGate`: the
+     *  caller makes an admitted start through the platform's startDelivery
+     *  whenever the answer names a `request`, so a throttled flow's window
+     *  is started with its run, not at admission (FOL-729). */
+    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown; fence?: () => boolean; startsThroughGate?: boolean },
   ): Promise<TriggerAdmission>;
   /** An admitted trigger whose start then threw. Undoes what admitTrigger
    *  recorded — the delivery as seen, the throttle window — so the sender's
@@ -182,7 +194,7 @@ export interface PlatformHooks {
     flow: FlowInfo,
     /** `code`: the refusal's own code, when it had one — `waiting_cap`
      *  is logged as `queue-full` rather than `failed`. */
-    opts?: { deliveryKey?: string | null; reason?: string; code?: string },
+    opts?: { deliveryKey?: string | null; reason?: string; code?: string; window?: TriggerWindow },
   ): Promise<void>;
   /** Step executors by FOLDRUN_RUN_ISOLATION value, beyond the `container`
    *  one core ships. The platform adds `k8s`. */
