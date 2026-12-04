@@ -2117,7 +2117,12 @@ export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEn
       if (typeof a.error === "string") return finish(() => reject(new Error(a.error as string)));
       if (!Array.isArray(a.out) || !a.out.every((x) => typeof x === "string") || !Array.isArray(a.cache)) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
       const entries = a.cache as unknown[];
-      if (!entries.every((e) => Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && e[1] !== null && typeof e[1] === "object")) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
+      const strs = (x: unknown) => Array.isArray(x) && x.every((y) => typeof y === "string");
+      const entry = (v: unknown) => {
+        const r = v as Record<string, unknown> | null;
+        return !!r && typeof r === "object" && ["ctx", "found", "sig"].every((k) => typeof r[k] === "string") && ["deps", "ids", "above", "looked", "out"].every((k) => strs(r[k]));
+      };
+      if (!entries.every((e) => Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && entry(e[1]))) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
       finish(() => {
         cache.clear();
         for (const e of entries as [string, never][]) cache.set(e[0], e[1]);
