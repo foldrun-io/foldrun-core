@@ -658,10 +658,12 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     };
     const planned: Planned[] = [];
     const done: { outcome: ToolOutcome; context: string[] }[] = [];
-    if (calls.every((b) => byName.get(String(b.name))?.readOnly !== false)) {
+    if (calls.every((b) => { const t = byName.get(String(b.name)); return t?.readOnly !== false || t.sideBySide === true; })) {
       // Only reads (or names that are refused anyway): none can change what
       // another is checked against, so they are decided in the order asked
-      // — limits count in that order — and then run side by side.
+      // — limits count in that order — and then run side by side. A host's
+      // sub-agents too (sideBySide): "start three at once" ran them one after
+      // another, each waiting for the last (4 Dec 2026).
       for (const block of calls) planned.push(await settle(block));
       done.push(...(await Promise.all(planned.map(execute))));
     } else {

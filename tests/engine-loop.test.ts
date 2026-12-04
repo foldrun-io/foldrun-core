@@ -511,6 +511,32 @@ both("history: an earlier conversation goes before the prompt, as given; a broke
   }
 });
 
+both("extraTools: sideBySide calls in one turn run at the same time; a tool without it runs one at a time", async ({ loop }) => {
+  for (const side of [true, false]) {
+    const model = await fakeModel([{ content: [use("a1", "agent", { n: 1 }), use("a2", "agent", { n: 2 }), use("a3", "agent", { n: 3 })] }, { content: [say("done")] }]);
+    try {
+      let live = 0;
+      let most = 0;
+      const extraTools = [{
+        name: "agent", description: "a sub-agent", input_schema: { type: "object" }, ...(side ? { sideBySide: true } : {}),
+        run: async () => {
+          live++;
+          most = Math.max(most, live);
+          await new Promise((r) => setTimeout(r, 60));
+          live--;
+          return { text: "ok" };
+        },
+      }];
+      const q = loop({ prompt: "p", options: { cwd: os.tmpdir(), model: "m", tools: [], extraTools, canUseTool: async (_n: string, input: Record<string, unknown>) => ({ behavior: "allow", updatedInput: input }), env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" } } });
+      for await (const _ of q) void _;
+      assert.equal(most, side ? 3 : 1, side ? "all three at once" : "one at a time");
+      assert.deepEqual(model.requests[1]!.body.messages[2].content.map((c: { tool_use_id: string }) => c.tool_use_id), ["a1", "a2", "a3"], "results in the order asked");
+    } finally {
+      await model.close();
+    }
+  }
+});
+
 both("shellEnv: the tools get it, the model call keeps env's key", async ({ engine, step, loop }) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-shellenv-")));
   const model = await fakeModel([{ content: [use("b1", "Bash", { command: "echo key=${ANTHROPIC_AUTH_TOKEN:-none} own=$OWN > out.txt" })] }, { content: [say("ok")] }]);

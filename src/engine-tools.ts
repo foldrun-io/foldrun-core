@@ -330,6 +330,8 @@ export interface EngineTool {
   input_schema: Record<string, unknown>;
   /** Changes nothing: several in one turn may run side by side. */
   readOnly: boolean;
+  /** Not read-only, but several in one turn may still run side by side (a host's sub-agent, each its own conversation). */
+  sideBySide?: boolean;
   run: (input: Record<string, unknown>, ctx: ToolContext) => Promise<ToolOutcome>;
 }
 

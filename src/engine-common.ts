@@ -294,7 +294,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
       throw new Error("extraTools: each needs a name (letters, digits, _ and -), an input_schema and a run function");
     }
     if (ENGINE_TOOLS[tool.name] || extra.some((x) => x.name === tool.name)) throw new Error(`extraTools: ${tool.name} is already a tool`);
-    extra.push({ name: tool.name, description: String(tool.description ?? ""), input_schema: tool.input_schema as Record<string, unknown>, readOnly: tool.readOnly === true, run: tool.run });
+    extra.push({ name: tool.name, description: String(tool.description ?? ""), input_schema: tool.input_schema as Record<string, unknown>, readOnly: tool.readOnly === true, ...(tool.sideBySide === true ? { sideBySide: true } : {}), run: tool.run });
   }
   return {
     cwd: String(options.cwd ?? process.cwd()),
