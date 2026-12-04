@@ -137,6 +137,12 @@ export interface LocalSandboxPolicy {
    *  shared one would let one project's code change what another installs.
    *  Unset: a folder in the session's temp folder, gone when it closes. */
   cache?: string;
+  /** A file to keep git's answers in between processes (FOL-619): which paths each repository's hooks, config and
+   *  the programs they name make protected, so a new session in a folder of many repositories asks git only about
+   *  what changed. It must be in a folder every sandbox denies whatever its policy (DENY_READ: ~/.foldrun), a file
+   *  only this person can change (gitCacheFileProblem); anything off about it and the answers are kept in memory
+   *  only, as without it. Every answer read from it passes the same checks as one kept in memory before it is used. */
+  gitCacheFile?: string;
 }
 
 /** The variables that point package managers at the sandbox's cache (FOL-272:
@@ -232,6 +238,15 @@ export interface SandboxRefusal {
 export const isRefusal = (x: LocalSandbox | SandboxRefusal): x is SandboxRefusal => "refused" in x;
 
 const home = () => os.homedir();
+const sha256 = (t: string) => createHash("sha256").update(t).digest("hex");
+/** The home folder `expand` takes for this person's own ~name (the user database's), or "" when it cannot say. */
+const userHome = () => {
+  try {
+    return os.userInfo().homedir;
+  } catch {
+    return "";
+  }
+};
 /** `~` and `~/…` as the home folder, joined as text: a `..` after it is
  *  left for the links on the way to decide. */
 const expand = (p: string) => {
@@ -246,6 +261,14 @@ const expand = (p: string) => {
     throw new Error(`${p} names another user's home folder, which foldrun does not look up`);
   }
   return p;
+};
+/** DENY_READ as the account's own home names it, when this process's HOME is another folder: denied as well, so a
+ *  session started with another HOME still keeps commands from the account's credentials and from what foldrun keeps
+ *  there (the git answers of policy.gitCacheFile: Codex, FOL-619). Empty when they are the same folder. */
+const accountHomeDenies = (): string[] => {
+  const u = userHome();
+  if (!u || u === home()) return [];
+  return DENY_READ.map((p) => (p === "~" ? u : p.startsWith("~/") ? `${u}${path.sep}${p.slice(2)}` : p));
 };
 /** A path the runtime must take as the name it is, never as a pattern. */
 const lit = (p: string) => ({ path: p, literal: true as const });
@@ -509,6 +532,249 @@ export type GitPart = { index: number; of: number; done?: string[]; repos?: stri
 
 export type GitCache = Map<string, { ctx: string; found: string; deps: string[]; ids: string[]; above: string[]; looked: string[]; sig: string; out: string[] }>;
 
+/** One repository's kept answer: a GitCache value and, since FOL-619, `kept`: the program paths judged writable
+ *  (protected; `looked` holds those judged not), both judged again on every hit, so the writable folders are not
+ *  part of `ctx` (the session's temp folder differs every process); `env`: the names of the environment variables
+ *  this answer read, their values part of `sig`. Optional in the type only (GitCache's own declaration is
+ *  unchanged): an entry without them is never used. */
+export type GitCacheEntry = (GitCache extends Map<string, infer V> ? V : never) & { kept?: string[]; env?: string[] };
+
+/** The layout of a kept answer (in memory and on disk): a change to it, or to how an answer is found, is a new number. */
+const GIT_CACHE_FORMAT = 1;
+/** The most a git cache file may hold: past it the file is not read, and fewer answers are written. */
+const GIT_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const GIT_CACHE_MAX_ENTRIES = 4000;
+
+let buildTag: string | null | undefined;
+/** Which build of this code kept an answer: core's version and this module's own bytes, hashed. Answers kept by any
+ *  other build are never used (null: nothing is read or written). */
+function gitCacheBuild(): string | null {
+  if (buildTag !== undefined) return buildTag;
+  try {
+    const file = fileURLToPath(import.meta.url);
+    const hash = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    let version = "";
+    try {
+      version = String((JSON.parse(fs.readFileSync(path.join(packageRoot(file, "@foldrun/core"), "package.json"), "utf8")) as { version?: unknown }).version ?? "");
+    } catch {
+      /* the hash alone */
+    }
+    buildTag = `${version}+${hash}`;
+  } catch {
+    buildTag = null;
+  }
+  return buildTag;
+}
+
+/** The folders every sandbox denies whatever its policy (DENY_READ), as this person's home names them; none when this
+ *  process's HOME is not the account's own home (another session's "~/.foldrun" would be another folder). */
+function alwaysDenied(): string[] {
+  const h = home();
+  return h && h === userHome() ? DENY_READ.map(expand) : [];
+}
+
+/**
+ * Why `file` may not keep git's answers between processes (policy.gitCacheFile, FOL-619), or null. A kept answer
+ * that names fewer paths than git would is a hole in the walls, so the file must be one only this person (or root)
+ * can change, and no sandbox can: an absolute path, not in or through a folder a command may write (any of
+ * `writeRoots`, by name or where it leads), inside a folder every sandbox denies whatever its policy (`denied`,
+ * DENY_READ: ~/.foldrun — denied writes as well as reads, so neither this sandbox nor another session's on a folder
+ * around it can change it, nor read what it holds; a policy's own denyRead is not enough, another session may not
+ * have it: Codex), and in a folder whose every part, by where it really is, only this person or root can change.
+ * The file is then used by that real path.
+ */
+export function gitCacheFileProblem(file: string, writeRoots: string[], platform: NodeJS.Platform = process.platform, denied: string[] = alwaysDenied()): string | null {
+  const got = gitCacheFileAt(file, writeRoots, platform, denied);
+  return "problem" in got ? got.problem : null;
+}
+
+/** gitCacheFileProblem's answer, with the path it checked: the file by its folder's real path, which is the one
+ *  read and written (resolved once: a second lookup could land elsewhere, Codex). */
+export function gitCacheFileAt(file: string, writeRoots: string[], platform: NodeJS.Platform = process.platform, denied: string[] = alwaysDenied()): { file: string } | { problem: string } {
+  const r = (problem: string | null) => (problem ? { problem } : null);
+  if (!path.isAbsolute(file)) return { problem: "is not an absolute path." };
+  const fold = foldCase(platform);
+  const dir = path.dirname(path.resolve(file));
+  const spellings = [path.resolve(file), realish(file), dir, realish(dir)].map(fold);
+  const roots = writeRoots.flatMap((r) => [path.resolve(r), realish(r)]).map(fold);
+  if (spellings.some((c) => roots.some((x) => within(c, x)))) return { problem: "is in a folder a command may write." };
+  // Inside a denied folder as the file system names both, case kept: on a case-sensitive volume a folder named
+  // like a denied one in another case is another folder (Codex).
+  const real = realish(dir);
+  if (!denied.some((d) => within(real, realish(d)))) return { problem: "is not in a folder the walls keep commands from." };
+  // Not a folder a command may write by its real path either.
+  if (roots.some((x) => within(fold(real), x))) return { problem: "is in a folder a command may write." };
+  // Every part of where it really is, no link anywhere on the way (the file is used by that path: Codex).
+  return r(folderChainProblem(real, platform, true, true)) ?? { file: path.join(real, path.basename(file)) };
+}
+
+/** Whether a macOS access list on `p` grants anything at all (reading included: a file whose answers may name a
+ *  variable's value in a path is this person's alone). An unreadable answer counts as yes. */
+function aclAllowsAnything(p: string): boolean {
+  const r = spawnSync("/bin/ls", ["-lde", p], { encoding: "utf8", timeout: 5000 });
+  if (r.status !== 0 || r.error) return true;
+  return String(r.stdout)
+    .split("\n")
+    .slice(1)
+    .some((line) => /^\s*\d+:/.test(line) && /\ballow\b/.test(line));
+}
+
+/** Whether a macOS access list on `p` lets anyone change it or what is in it — its contents, its names, its
+ *  attributes, its access list or owner (any allow entry with such a right). An unreadable answer counts as yes. */
+function aclAllowsChange(p: string): boolean {
+  const r = spawnSync("/bin/ls", ["-lde", p], { encoding: "utf8", timeout: 5000 });
+  if (r.status !== 0 || r.error) return true;
+  return String(r.stdout)
+    .split("\n")
+    .slice(1)
+    .some((line) => /^\s*\d+:/.test(line) && /\ballow\b/.test(line) && /\b(write|append|delete|delete_child|add_file|add_subdirectory|writeattr|writeextattr|writesecurity|chown)\b/.test(line));
+}
+
+/** Every slot an array of strings, read as for...of reads it (every() skips the holes of a sparse array). */
+const allStrings = (x: unknown): x is string[] => {
+  if (!Array.isArray(x)) return false;
+  for (const y of x) if (typeof y !== "string") return false;
+  return true;
+};
+
+/** One kept answer as read from a file: the exact fields of a GitCacheEntry, each of its type, copied into a new
+ *  object; anything else is dropped. */
+function gitCacheEntryOf(e: unknown): [string, GitCacheEntry] | null {
+  if (!Array.isArray(e) || e.length !== 2 || typeof e[0] !== "string" || !path.isAbsolute(e[0])) return null;
+  const r = e[1] as Record<string, unknown> | null;
+  if (!r || typeof r !== "object" || Array.isArray(r)) return null;
+  const { ctx, found, sig, deps, ids, above, looked, out, kept, env } = r;
+  if (typeof ctx !== "string" || typeof found !== "string" || typeof sig !== "string") return null;
+  if (!allStrings(deps) || !allStrings(ids) || !allStrings(above) || !allStrings(looked) || !allStrings(out) || !allStrings(kept) || !allStrings(env)) return null;
+  return [e[0], { ctx, found, deps: [...deps], ids: [...ids], above: [...above], looked: [...looked], sig, out: [...out], kept: [...kept], env: [...env] }];
+}
+
+/**
+ * The answers kept in `file`, or null when it is not one to trust: not a regular file of this person's (a link is
+ * not followed; checked on the open file), readable or writable by anyone else (mode or, on macOS, an access list),
+ * linked elsewhere, past the size limit, not this format, or kept by another build. A malformed entry is dropped.
+ * Every answer read still passes every check a fresh one does before it is used (gitProtected): a stale one is
+ * asked again; only the file's owner could make one wrong.
+ */
+export function readGitCacheFile(file: string, platform: NodeJS.Platform = process.platform): GitCache | null {
+  const build = gitCacheBuild();
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (!build || uid === null || !path.isAbsolute(file)) return null;
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  let text: string;
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.uid !== uid || (st.mode & 0o077) !== 0 || st.nlink !== 1 || st.size > GIT_CACHE_MAX_BYTES) return null;
+    // macOS: an access list is read by name, so the name must still be the file open here, checked after it (Codex).
+    if (platform === "darwin") {
+      if (aclAllowsAnything(file)) return null;
+      const again = fs.lstatSync(file);
+      if (again.dev !== st.dev || again.ino !== st.ino || !again.isFile()) return null;
+    }
+    const buf = Buffer.alloc(GIT_CACHE_MAX_BYTES + 1);
+    let n = 0;
+    for (;;) {
+      const got = fs.readSync(fd, buf, n, buf.length - n, null);
+      if (got === 0) break;
+      n += got;
+      if (n > GIT_CACHE_MAX_BYTES) return null;
+    }
+    text = buf.toString("utf8", 0, n);
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const top = j as { format?: unknown; version?: unknown; build?: unknown; entries?: unknown } | null;
+  if (!top || typeof top !== "object" || top.format !== "foldrun-git-cache" || top.version !== GIT_CACHE_FORMAT || top.build !== build || !Array.isArray(top.entries)) return null;
+  const cache: GitCache = new Map();
+  for (const e of top.entries as unknown[]) {
+    if (cache.size >= GIT_CACHE_MAX_ENTRIES) break;
+    const got = gitCacheEntryOf(e);
+    if (got) cache.set(got[0], got[1]);
+  }
+  return cache;
+}
+
+/** A cache's answers as the text compared to tell whether anything changed since it was read or written. */
+export function gitCacheText(cache: GitCache): string {
+  return JSON.stringify([...cache].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/**
+ * Keep `cache` in `file` for the next process: this one's answers, then those already in the file for other folders
+ * (another project's), within the limits. Written whole to a new file of this person's alone (0600, made fresh) in
+ * the same folder, then renamed over the old one: a reader sees the old file or the new one, never part of one.
+ * False when it could not be written; nothing else changes then.
+ */
+export function writeGitCacheFile(file: string, cache: GitCache, platform: NodeJS.Platform = process.platform): boolean {
+  const build = gitCacheBuild();
+  if (!build || !path.isAbsolute(file)) return false;
+  const dir = path.dirname(file);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return false;
+  }
+  if (folderChainProblem(dir, platform, false, true)) return false;
+  // The newest first (a map keeps the order entries were first set; those read from the file come first): a full
+  // file still takes this folder's new repositories (Codex).
+  const ours = [...(cache as Map<string, GitCacheEntry>)].reverse().filter(([, v]) => Array.isArray(v.kept) && Array.isArray(v.env));
+  const mine = new Set(ours.map(([k]) => k));
+  const theirs = [...(readGitCacheFile(file, platform) ?? [])].filter(([k]) => !mine.has(k));
+  // Within both limits, entry by entry in that order: the bytes as well as the count (Codex).
+  const keep: [string, GitCacheEntry][] = [];
+  let bytes = 1024;
+  for (const e of [...ours, ...theirs]) {
+    if (keep.length >= GIT_CACHE_MAX_ENTRIES) break;
+    const size = Buffer.byteLength(JSON.stringify(e)) + 1;
+    if (bytes + size > GIT_CACHE_MAX_BYTES) continue;
+    bytes += size;
+    keep.push(e);
+  }
+  const text = JSON.stringify({ format: "foldrun-git-cache", version: GIT_CACHE_FORMAT, build, entries: keep });
+  if (Buffer.byteLength(text) > GIT_CACHE_MAX_BYTES) return false;
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  let fd: number;
+  try {
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+  } catch {
+    return false;
+  }
+  try {
+    fs.fchmodSync(fd, 0o600);
+    // An access list the folder hands its new files (inherited) would let others read or change it: nothing written.
+    if (platform === "darwin" && aclAllowsAnything(tmp)) throw new Error("the new file has an access list");
+    fs.writeFileSync(fd, text);
+    fs.closeSync(fd);
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      /* closed already */
+    }
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* gone already */
+    }
+    return false;
+  }
+}
+
 /**
  * Every path's inode, change and modify times, size and mode (or why it cannot be read), as one string:
  * null when one changed at or after `notAfter` (milliseconds), so a change git may not have seen is never
@@ -565,8 +831,41 @@ function idSig(paths: string[], notAfter?: number): string | null {
  */
 export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH, [cwd]), hostEnv: NodeJS.ProcessEnv = process.env, writeRoots: string[] = [cwd], cache?: GitCache, part?: GitPart): string[] {
   const out: string[] = [];
-  // What every answer below depends on besides the files: asked with other settings, nothing cached counts.
-  const ctx = cache ? JSON.stringify([pathVar, writeRoots, Object.entries(hostEnv).sort(([a], [b]) => (a < b ? -1 : 1))]) : "";
+  // What git is handed (its PATH and the GIT_VARS of this shell): the same for every question below.
+  const genv = gitEnv(hostEnv, pathVar);
+  // What every answer below depends on besides the files: asked with other settings, nothing cached counts. The
+  // rest of the environment is read through `env`, and each answer keeps the names it read (their values in its
+  // sig): an answer kept on disk (policy.gitCacheFile) is used by a later process, whose shell differs in variables
+  // no answer reads (SHLVL, TERM_SESSION_ID…). The home folders `expand` and `home` read are this process's.
+  // `pathVar` itself is not part of it: the walls hand a new helper folder every process (helperFolder), and what
+  // it decides — which git answers — is below, by the file it leads to (FOL-619). git's own PATH runs nothing
+  // for the questions asked here.
+  const ctx = cache ? JSON.stringify([GIT_CACHE_FORMAT, Object.entries(genv).filter(([k]) => k !== "PATH").sort(([a], [b]) => (a < b ? -1 : 1)), home(), userHome()]) : "";
+  // Every variable an answer reads, by name; anything that lists them all makes the whole environment its own.
+  let envSeen = new Set<string>();
+  let envAll = false;
+  const env: NodeJS.ProcessEnv = cache
+    ? new Proxy(hostEnv, {
+        get: (t, k) => {
+          if (typeof k === "string") envSeen.add(k);
+          return Reflect.get(t, k);
+        },
+        has: (t, k) => {
+          if (typeof k === "string") envSeen.add(k);
+          return Reflect.has(t, k);
+        },
+        getOwnPropertyDescriptor: (t, k) => {
+          if (typeof k === "string") envSeen.add(k);
+          return Reflect.getOwnPropertyDescriptor(t, k);
+        },
+        ownKeys: (t) => {
+          envAll = true;
+          return Reflect.ownKeys(t);
+        },
+      })
+    : hostEnv;
+  // Hashed: a variable may hold a secret (GIT_CONFIG_VALUE_0 an http.extraHeader), and an answer may be kept on disk.
+  const envSig = (names: string[]) => sha256(JSON.stringify(names.map((n) => (Object.prototype.hasOwnProperty.call(hostEnv, n) && typeof hostEnv[n] === "string" ? hostEnv[n] : null))));
   const fold = foldCase(process.platform);
   const repos = [cwd, ...nestedRepos(cwd)];
   // Which repositories this share found: every share must have found the same, or a repository the walk moved
@@ -606,7 +905,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     // The person's own git settings (XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL…)
     // decide what the next git command reads: ask with those, and nothing
     // that makes git load or run anything else.
-    const r = spawnSync(gitBin, [...pin, "-C", dir, ...args], { encoding: "utf8", timeout: 10_000, env: gitEnv(hostEnv, pathVar) });
+    const r = spawnSync(gitBin, [...pin, "-C", dir, ...args], { encoding: "utf8", timeout: 10_000, env: genv });
     return { status: r.status, out: r.stdout ?? "", err: (r.stderr || r.error?.message || "").trim().split("\n")[0] ?? "" };
   };
   const must = (dir: string, args: string[], what: string) => {
@@ -617,7 +916,18 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
   };
   // Which git answers is part of every answer too (its own system config, its defaults): by path and by
   // file (Codex round 21).
-  const asks = cache ? `${ctx}\0${gitBin}\0${statSig([gitBin])}` : "";
+  // And what that git says it is, and where its own programs are: a git behind a launcher (macOS's /usr/bin/git
+  // runs the developer tools' one) changes with no change to the file named here, and an answer kept on disk
+  // outlives the process by days (FOL-619). Exact words, or nothing kept.
+  const gitSelf = () => {
+    const v = spawnSync(gitBin, ["--version"], { encoding: "utf8", timeout: 10_000, env: genv });
+    const x = git(cwd, ["--exec-path"]);
+    return v.status === 0 && x.status === 0 ? JSON.stringify([v.stdout, x.out]) : null;
+  };
+  const self = cache ? gitSelf() : null;
+  // The git by the file it is (a link to it in a new helper folder each process is the same git), hashed like envSig.
+  const gitReal = realish(gitBin);
+  const asks = cache && self !== null ? sha256(`${ctx}\0${gitReal}\0${statSig([gitReal])}\0${self}`) : "";
   const rootsF = writeRoots.map((r) => fold(realish(r)));
   const inRoots = (x: string) => rootsF.some((r) => within(x, r));
   // A program path is the project's to plant when it, a link on the way to it, or where it leads is in a
@@ -657,15 +967,27 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     const asked = Date.now();
     pin = [];
     const found = cache ? whichRepo(dir) : "";
-    const hit = cache?.get(dir);
+    const hit = (cache as Map<string, GitCacheEntry> | undefined)?.get(dir);
     // The program paths found not the project's are judged again, as a fresh answer would (Codex rounds
     // 19–24: any link made on the way, inside a link's target or before a `..`, is walked).
-    if (hit && found && hit.found === found && hit.ctx === asks && `${statSig(hit.deps)}#${idSig(hit.ids)}#${idSig(hit.above)}` === hit.sig && !hit.looked.some(writable)) {
+    // A nested repository must answer as itself (the check below): an answer kept when this folder was the project
+    // itself, where that is not asked, is used for it as a nested one only when it does (Codex, FOL-619: answers are
+    // shared between projects now).
+    const asItself = () => {
+      if (dir === cwd) return true;
+      const [bareLine, gd] = found.split("\0")[0]!.split("\n");
+      const topLine = found.split("\0")[1]?.split("\n")[0];
+      const answered = bareLine === "true" ? gd : topLine;
+      return !!answered && fold(realish(answered)) === fold(realish(dir));
+    };
+    if (hit && found && asks && hit.found === found && hit.ctx === asks && asItself() && Array.isArray(hit.kept) && Array.isArray(hit.env) && `${statSig(hit.deps)}#${idSig(hit.ids)}#${idSig(hit.above)}#${envSig(hit.env)}` === hit.sig && !hit.looked.some(writable) && hit.kept.every(writable)) {
       out.push(...hit.out);
       continue;
     }
     const start = out.length;
     let unsure = false;
+    envSeen = new Set();
+    envAll = false;
     // Pinned to what the probe found (cleared after this repository, below).
     if (found) {
       const [bareLine, gd] = found.split("\0")[0]!.split("\n");
@@ -675,6 +997,9 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     // Paths looked at whose answer was "not to protect" (a program outside the writable folders): kept
     // against too, so one made to lead into the project later is asked again (Codex round 18).
     const looked: string[] = [];
+    // And those whose answer was "protect": judged again too, so an answer found with other writable folders is
+    // used only where it would be found the same now.
+    const kept: string[] = [];
     // What the identity probe already said (whichRepo, two programs): bare or not, the git folder, the common
     // folder, the top — the same four answers the next four programs would give under the pin made from them
     // (FOL-619, 4 Dec 2026: four programs fewer a repository). Without it, they are asked as before.
@@ -749,7 +1074,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     for (const d of gitDirs) for (const f of ["config", "config.worktree"]) files.add(path.join(d, f));
     // The global and system files wherever this shell says they are, there
     // or not, empty or not: they apply to every later git command.
-    for (const f of [hostEnv.GIT_CONFIG_GLOBAL, hostEnv.GIT_CONFIG_SYSTEM, path.join(hostEnv.XDG_CONFIG_HOME || path.join(home(), ".config"), "git", "config"), path.join(home(), ".gitconfig")]) {
+    for (const f of [env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_SYSTEM, path.join(env.XDG_CONFIG_HOME || path.join(home(), ".config"), "git", "config"), path.join(home(), ".gitconfig")]) {
       if (f) files.add(textJoin(dir, expand(f)));
     }
     for (const v of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]) {
@@ -766,7 +1091,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     // And git's own folder of programs (git-<name>): where this shell's
     // GIT_EXEC_PATH says, and where git says it is.
     const execPath = git(dir, ["--exec-path"]);
-    const personDirs = [...(hostEnv.PATH ?? "").split(path.delimiter), hostEnv.GIT_EXEC_PATH ?? "", execPath.status === 0 ? execPath.out.trim() : ""]
+    const personDirs = [...(env.PATH ?? "").split(path.delimiter), env.GIT_EXEC_PATH ?? "", execPath.status === 0 ? execPath.out.trim() : ""]
       .map((d, i, all) => (d === "" && i >= all.length - 2 ? null : d === "" || d === "." ? top : textJoin(top, d)))
       .filter((d): d is string => d !== null);
     const protectWord = (key: string, x: string) => {
@@ -783,6 +1108,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
           continue;
         }
         if (/[*?[]/.test(x)) throw new Error(`the git setting ${key} names files in the project by a pattern (${x}), and which ones it runs cannot be told`);
+        kept.push(at);
         out.push(at, ...hops);
       }
     };
@@ -806,17 +1132,17 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
         // An alias's leading ! is git's, not part of the command.
         const raw = value;
         value = value.replace(/^\s*!/, "");
-        const expanded = value.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_m, n: string) => hostEnv[n] ?? "");
+        const expanded = value.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (_m, n: string) => env[n] ?? "");
         const crude = (t: string) => t.split(/[\s|;&<>()`'"]+/);
         const quoted = [...value.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2] ?? "");
-        const all = [...shellWords(value, hostEnv), ...crude(value), ...crude(expanded), ...quoted].filter(Boolean);
+        const all = [...shellWords(value, env), ...crude(value), ...crude(expanded), ...quoted].filter(Boolean);
         // `NAME=value prog`: the value may be a path too; the whole word stays.
         // The whole value too: some settings are one literal program path
         // (GIT_SSH, gpg.program), spaces and all.
         const words = [...all, raw, value, value.trim(), ...all.filter((w) => w.includes("=")).map((w) => w.slice(w.indexOf("=") + 1))].filter(Boolean);
         // A helper named without a path is git-credential-<name>; an alias
         // that is not a shell command runs git-<name> when it is no builtin.
-        const first = shellWords(value, hostEnv)[0];
+        const first = shellWords(value, env)[0];
         if (first && !first.includes("/") && !raw.trimStart().startsWith("!")) {
           if (/^credential(\..+)?\.helper$/.test(key)) words.push(`git-credential-${first}`);
           if (key.startsWith("alias.")) words.push(`git-${first}`);
@@ -830,11 +1156,12 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
       if (helper) protectWord(key, `git-remote-${helper}`);
     };
     // Settings given in this shell's environment count as a file's do.
-    const count = Number(hostEnv.GIT_CONFIG_COUNT ?? 0);
+    const count = Number(env.GIT_CONFIG_COUNT ?? 0);
     const envPathKey = /^(include(if\..*)?\.path|core\.hookspath)$/i;
     for (let i = 0; i < (Number.isInteger(count) ? count : 0); i++) {
-      const k = hostEnv[`GIT_CONFIG_KEY_${i}`];
-      if (k && !envPathKey.test(k)) consider(k.toLowerCase(), hostEnv[`GIT_CONFIG_VALUE_${i}`] ?? "", dir, k);
+      const k = env[`GIT_CONFIG_KEY_${i}`];
+      if (k && envPathKey.test(k) && /^~[^/]/.test(env[`GIT_CONFIG_VALUE_${i}`] ?? "")) unsure = true;
+      if (k && !envPathKey.test(k)) consider(k.toLowerCase(), env[`GIT_CONFIG_VALUE_${i}`] ?? "", dir, k);
     }
     // Those path settings as git expands them, from every scope (the
     // environment's "command line" one included).
@@ -851,7 +1178,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     }
     // Programs this shell's environment hands git (or what git starts).
     for (const k of ["GIT_SSH_COMMAND", "GIT_SSH", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "EDITOR", "VISUAL", "PAGER"]) {
-      const v = hostEnv[k];
+      const v = env[k];
       if (v) consider("core.pager", v, top);
     }
     while (queue.length) {
@@ -866,6 +1193,9 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
         const nl = entry.indexOf("\n");
         const rawKey = nl < 0 ? entry : entry.slice(0, nl);
         const key = rawKey.toLowerCase();
+        // `~name/…`: git takes that person's home from the account database, which no file here shows changing —
+        // asked every time, never kept (Codex, FOL-619).
+        if (pathKey.test(key) && /^~[^/]/.test(nl < 0 ? "" : entry.slice(nl + 1))) unsure = true;
         if (pathKey.test(key)) continue; // below, as git expands them
         consider(key, nl < 0 ? "" : entry.slice(nl + 1), path.dirname(f), rawKey);
       }
@@ -934,7 +1264,9 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
       // pointer files changed meanwhile are refused by the racy rule above.
       const aboveSig = idSig(aged, asked - 1000);
       pin = [];
-      if (files !== null && found && !unsure && aboveSig !== null && whichRepo(dir) === found) cache.set(dir, { ctx: asks, found, deps, ids, above: aged, looked: [...new Set(looked)], sig: `${files}#${idSig(ids)}#${aboveSig}`, out: mine });
+      // The variables this answer read, by name (all of them when something listed them).
+      const envNames = (envAll ? Object.keys(hostEnv) : [...envSeen]).sort();
+      if (files !== null && found && asks && !unsure && aboveSig !== null && whichRepo(dir) === found) (cache as Map<string, GitCacheEntry>).set(dir, { ctx: asks, found, deps, ids, above: aged, looked: [...new Set(looked)], kept: [...new Set(kept)], env: envNames, sig: `${files}#${idSig(ids)}#${aboveSig}#${envSig(envNames)}`, out: mine });
       else cache.delete(dir);
     }
   }
@@ -1225,7 +1557,7 @@ export function fileRules(policy: LocalSandboxPolicy, tmp: string, protectedWrit
   const writable = [policy.cwd, tmp].map(realish);
   // Each deny by the name it was given and by where it leads today: a link
   // there now, replaced later by the real file, stays denied.
-  const given = [...DENY_READ, ...(policy.denyRead ?? [])].map((p) => path.resolve(expand(p)));
+  const given = [...DENY_READ, ...accountHomeDenies(), ...(policy.denyRead ?? [])].map((p) => path.resolve(expand(p)));
   const denied = [...new Set([...given, ...given.map((p) => realish(p))].map(fold))];
   const builtIn = DENY_READ.map((p) => path.resolve(expand(p)));
   const credentials = [...new Set([...builtIn, ...builtIn.map((p) => realish(p))].map(fold))];
@@ -1721,7 +2053,7 @@ async function openNow(policy: LocalSandboxPolicy, opts: { platform?: NodeJS.Pla
   }
   // One inside a credential folder: on Linux the runtime binds a writable
   // folder back into the folder it hides, so it would show through.
-  const denies = [...DENY_READ, ...(policy.denyRead ?? [])].map((p) => fold(realish(expand(p))));
+  const denies = [...DENY_READ, ...accountHomeDenies(), ...(policy.denyRead ?? [])].map((p) => fold(realish(expand(p))));
   if (denies.some((d) => within(fold(cwd), d))) return { refused: `${cwd} is inside a folder that holds credentials.`, hint: "Start foldrun code in a project folder." };
   const key = JSON.stringify({ ...policy, cwd });
   if (walls) {
@@ -1792,6 +2124,35 @@ function aclLetsOthersWrite(dir: string): boolean {
     .some((line) => /^\s*\d+:.*\ballow\b.*\b(add_file|add_subdirectory|delete_child|write)\b/.test(line) && !/\bdeny\b/.test(line));
 }
 
+/** Why a folder's path could be changed by someone other than this person, or null: every part of it that exists is
+ *  a real folder (only root's own links, macOS /var and /tmp, on the way), owned by root or this person, not open
+ *  to others' writes (mode bits without the sticky bit, and on macOS an access list when `acl`). Where the path
+ *  stops existing the walk stops. */
+function folderChainProblem(dir: string, platform: NodeJS.Platform, acl: boolean, strict = false): string | null {
+  const strictAcl = strict;
+  // Every part of the path that exists must be a real folder, not a link.
+  let at = path.parse(path.resolve(dir)).root;
+  for (const part of path.resolve(dir).slice(at.length).split(path.sep).filter(Boolean)) {
+    at = path.join(at, part);
+    let st: fs.Stats;
+    try { st = fs.lstatSync(at); } catch { break; }
+    // Only the system's own links (macOS /var, /tmp, owned by root) may be
+    // on the way; any other could point the cache somewhere a command should
+    // never write, wherever it sits (Codex). A folder on the way belongs to
+    // root or to this person — another user could swap it for a link.
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (st.isSymbolicLink() && (st.uid !== 0 || strictAcl)) return `goes through a symbolic link (${at}).`;
+    if (!st.isSymbolicLink() && !st.isDirectory()) return `has a file where a folder should be (${at}).`;
+    if (uid !== null && st.isDirectory() && st.uid !== 0 && st.uid !== uid) return `goes through a folder another user owns (${at}).`;
+    // Owning it is not enough: a folder others may write (without the sticky
+    // bit, as /tmp has) lets them rename what is in it after this check (Codex).
+    if (uid !== null && st.isDirectory() && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) return `goes through a folder others can write (${at}).`;
+    // On macOS an ACL can give that right with the mode bits saying 755 — a root-owned folder's too (Codex).
+    if (acl && platform === "darwin" && st.isDirectory() && (strictAcl ? aclAllowsChange(at) : aclLetsOthersWrite(at))) return `goes through a folder an access list lets others write (${at}).`;
+  }
+  return null;
+}
+
 /** Why a package cache folder may not be made writable, or null: inside,
  *  around or equal to the project; reached through a symbolic link anywhere
  *  on its path (the person's own ~/.npm/_npx behind a link would become
@@ -1803,26 +2164,8 @@ export function cacheProblem(cache: string, cwd: string, denies: string[], platf
   const projects = [fold(path.resolve(cwd)), fold(realish(cwd))];
   const spellings = [fold(path.resolve(cache)), fold(realish(cache))];
   if (spellings.some((c) => projects.some((p) => overlaps(c, p)))) return "is inside or around the project folder, which a command can change.";
-  // Every part of the path that exists must be a real folder, not a link.
-  let at = path.parse(path.resolve(cache)).root;
-  for (const part of path.resolve(cache).slice(at.length).split(path.sep).filter(Boolean)) {
-    at = path.join(at, part);
-    let st: fs.Stats;
-    try { st = fs.lstatSync(at); } catch { break; }
-    // Only the system's own links (macOS /var, /tmp, owned by root) may be
-    // on the way; any other could point the cache somewhere a command should
-    // never write, wherever it sits (Codex). A folder on the way belongs to
-    // root or to this person — another user could swap it for a link.
-    const uid = typeof process.getuid === "function" ? process.getuid() : null;
-    if (st.isSymbolicLink() && st.uid !== 0) return `goes through a symbolic link (${at}).`;
-    if (!st.isSymbolicLink() && !st.isDirectory()) return `has a file where a folder should be (${at}).`;
-    if (uid !== null && st.isDirectory() && st.uid !== 0 && st.uid !== uid) return `goes through a folder another user owns (${at}).`;
-    // Owning it is not enough: a folder others may write (without the sticky
-    // bit, as /tmp has) lets them rename what is in it after this check (Codex).
-    if (uid !== null && st.isDirectory() && (st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) return `goes through a folder others can write (${at}).`;
-    // On macOS an ACL can give that right with the mode bits saying 755 — a root-owned folder's too (Codex).
-    if (platform === "darwin" && st.isDirectory() && aclLetsOthersWrite(at)) return `goes through a folder an access list lets others write (${at}).`;
-  }
+  const walked = folderChainProblem(cache, platform, true);
+  if (walked) return walked;
   if (spellings.some((c) => denies.some((d) => within(c, d) || within(d, c)))) return "overlaps a folder that holds credentials.";
   return null;
 }
@@ -1841,7 +2184,7 @@ async function bringUp(
   const personPath = personEnv.PATH;
   const platform = opts.platform;
   const fold = foldCase(platform);
-  const denies = [...DENY_READ, ...(policy.denyRead ?? [])].map((p) => fold(realish(expand(p))));
+  const denies = [...DENY_READ, ...accountHomeDenies(), ...(policy.denyRead ?? [])].map((p) => fold(realish(expand(p))));
   let rt: Runtime;
   try {
     rt = await (opts.load ?? (() => import("@anthropic-ai/sandbox-runtime")))();
@@ -1898,16 +2241,41 @@ async function bringUp(
       return { refused: `${what} (${dir}) overlaps ${hit}, a folder a command may write — it could rewrite it before the next run.`, hint: "Install foldrun globally (npm i -g foldrun) and run it from outside the project." };
     }
   }
-  const credWrites = [...DENY_READ, ...(policy.denyRead ?? [])].flatMap((p) => [path.resolve(expand(p)), realish(expand(p))]);
+  const credWrites = [...DENY_READ, ...accountHomeDenies(), ...(policy.denyRead ?? [])].flatMap((p) => [path.resolve(expand(p)), realish(expand(p))]);
   let protectedWrites: string[];
   // One per sandbox: its settings (PATH, environment, writable folders) are fixed for its life.
   const gitCache: GitCache = new Map();
+  // With policy.gitCacheFile, started from the answers a process before this one kept, and kept for the next
+  // (FOL-619: a folder of 55 repositories asked ~1,100 git programs at every start). A file that is not safe to
+  // trust is neither read nor written.
+  let gitFile: string | null = null;
+  try {
+    // Absolute as given (after ~): a relative one would be taken from wherever this process happens to run (Codex).
+    const given = policy.gitCacheFile ? expand(policy.gitCacheFile) : null;
+    const asked = given && path.isAbsolute(given) ? path.resolve(given) : null;
+    const at = asked ? gitCacheFileAt(asked, writeRoots, platform) : null;
+    if (at && "file" in at) gitFile = at.file;
+  } catch {
+    gitFile = null;
+  }
+  if (gitFile) for (const [k, v] of readGitCacheFile(gitFile, platform) ?? []) gitCache.set(k, v);
+  let gitSaved = gitFile ? gitCacheText(gitCache) : "";
+  const saveGit = () => {
+    if (!gitFile) return;
+    try {
+      const now = gitCacheText(gitCache);
+      if (now !== gitSaved && writeGitCacheFile(gitFile, gitCache, platform)) gitSaved = now;
+    } catch {
+      /* kept in memory only */
+    }
+  };
   try {
     // Asked with the person's own PATH (the helper folder is only this
     // process's): a bare program name in git's settings is found on it.
     // The person's whole environment as it was (their GIT_EXEC_PATH,
     // GIT_SSH_COMMAND, PAGER…): what their own next git command will have.
     protectedWrites = await gitProtectedOffThread(cwd, hostPATH, personEnv, writeRoots, gitCache);
+    saveGit();
   } catch (err) {
     rmTmp();
     return { refused: `the git paths to protect could not be found: ${err instanceof Error ? err.message : String(err)}` };
@@ -1935,7 +2303,7 @@ async function bringUp(
     await M.initialize({
       network: { allowedDomains: [...new Set(policy.sites)], deniedDomains: [] },
       filesystem: {
-        denyRead: [...DENY_READ, ...(policy.denyRead ?? []), deniedDir].map(lit),
+        denyRead: [...DENY_READ, ...accountHomeDenies(), ...(policy.denyRead ?? []), deniedDir].map(lit),
         allowWrite: [lit(cwd), lit(tmp), lit(cache)],
         // Credentials are not written either: a project that holds one of
         // those folders would otherwise grant writes into it.
@@ -2004,6 +2372,7 @@ async function bringUp(
         let now: string[];
         try {
           now = await gitProtectedOffThread(cwd, hostPATH, personEnv, writeRoots, gitCache);
+          saveGit();
         } catch (err) {
           w.last = "\0unverifiable";
           await revoke(w.last).catch(() => undefined);
@@ -2187,7 +2556,7 @@ async function gitShare(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv
       const entries = a.cache as unknown[];
       const entry = (v: unknown) => {
         const r = v as Record<string, unknown> | null;
-        return !!r && typeof r === "object" && ["ctx", "found", "sig"].every((k) => typeof r[k] === "string") && ["deps", "ids", "above", "looked", "out"].every((k) => strs(r[k]));
+        return !!r && typeof r === "object" && ["ctx", "found", "sig"].every((k) => typeof r[k] === "string") && ["deps", "ids", "above", "looked", "out", "kept", "env"].every((k) => strs(r[k]));
       };
       // Each slot read as for...of reads it (every() skips holes in a sparse array: Codex).
       let fine = true;
