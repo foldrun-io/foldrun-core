@@ -287,11 +287,11 @@ test("the walls keep git's answers in policy.gitCacheFile, and a later open star
   if (process.platform !== "darwin" && process.platform !== "linux") return t.skip("no local sandbox on this OS");
   // Kept on disk only when HOME is the account's own home (gitCacheFileAt); otherwise in memory, as without a file.
   if (os.homedir() !== accountHome()) return t.skip("HOME is not the account's home: nothing is kept on disk");
-  const s = setup();
-  // In a folder every sandbox denies (~/.foldrun), as the CLI keeps it; made for the test when there is none.
+  // In a folder every sandbox denies (~/.foldrun), as the CLI keeps it — only where it already is: making one would
+  // switch a foldrun on this machine from the XDG folders to it (Codex).
   const fr = path.join(os.homedir(), ".foldrun");
-  const made = !fs.existsSync(fr);
-  if (made) fs.mkdirSync(fr, { mode: 0o700 });
+  if (!fs.existsSync(fr)) return t.skip("no ~/.foldrun here");
+  const s = setup();
   const keep = fs.mkdtempSync(path.join(fr, ".test-gitcache-"));
   const file = path.join(keep, "sandbox-git-cache.json");
   try {
@@ -350,14 +350,6 @@ test("the walls keep git's answers in policy.gitCacheFile, and a later open star
     }
   } finally {
     fs.rmSync(keep, { recursive: true, force: true });
-    // Only if still empty: a foldrun started meanwhile may have put its sign-in there (Codex).
-    if (made) {
-      try {
-        fs.rmdirSync(fr);
-      } catch {
-        /* in use: left */
-      }
-    }
     s.done();
   }
 });
