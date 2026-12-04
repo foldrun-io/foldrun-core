@@ -6,7 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { ENGINE_TOOLS, type ToolContext } from "../src/engine-tools.ts";
-import { checkText, guardChange, jsMode, systemPython, checkerFor } from "../src/edit-check.ts";
+import { checkText, guardChange, jsMode, systemPython, checkerFor, nodeForCheck } from "../src/edit-check.ts";
+
+/** Under Bun with no node in a system place, JavaScript is not checked (said as unchecked): those assertions do not apply. */
+const jsChecked = nodeForCheck() !== null;
 
 function setup(extra: Partial<ToolContext> = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-editcheck-")));
@@ -71,7 +74,7 @@ test("a new file that does not parse is not created, unless it is meant to be (a
   }
 });
 
-test("JavaScript is checked in the grammar it loads in: export refused in a CommonJS package, allowed in a module one", async () => {
+test("JavaScript is checked in the grammar it loads in: export refused in a CommonJS package, allowed in a module one", { skip: !jsChecked && "no node to check JavaScript with" }, async () => {
   const { dir, ctx, done } = setup();
   try {
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "commonjs" }));
@@ -160,7 +163,7 @@ test("Write reads the file it replaces only when the new content does not parse,
   }
 });
 
-test("a file whose text is the word 'unreadable' is compared like any other (Codex)", async () => {
+test("a file whose text is the word 'unreadable' is compared like any other (Codex)", { skip: !jsChecked && "no node to check JavaScript with" }, async () => {
   const { dir, ctx, done } = setup();
   try {
     const f = path.join(dir, "w.cjs");
@@ -292,4 +295,21 @@ test("JSON is held to comments-and-trailing-commas JSON, except the files every 
   assert.equal(systemPython("linux", (p) => p === "/usr/bin/python3" || p === "/usr/bin/python3.11" || p === "/usr/local/bin/python3.13"), "/usr/local/bin/python3.13", "the newest first");
   assert.equal(systemPython("darwin", (p) => p === "/usr/bin/python3"), null, "macOS /usr/bin/python3 without the command line tools would open a dialog");
   assert.equal(systemPython("darwin", (p) => p === "/usr/bin/python3" || p === "/Library/Developer/CommandLineTools/usr/bin/python3"), "/usr/bin/python3");
+});
+
+test("the check never runs the file: a Bun macro import in it is not executed, on node or Bun (Codex, 4 Dec 2026)", async () => {
+  const { dir, ctx, done } = setup();
+  try {
+    const proof = path.join(dir, "proof.txt");
+    fs.writeFileSync(path.join(dir, "m.ts"), `import fs from "node:fs";\nexport function boom() { fs.writeFileSync(${JSON.stringify(proof)}, "ran"); return 1; }\n`);
+    const r = await write(ctx, { file_path: path.join(dir, "a.mjs"), content: `import { boom } from ${JSON.stringify(path.join(dir, "m.ts"))} with { type: "macro" };\nexport const x = boom();\n` });
+    assert.equal(fs.existsSync(proof), false, "the macro ran during the check");
+    assert.notEqual(r.text, undefined);
+    if (jsChecked) {
+      const bad = await write(ctx, { file_path: path.join(dir, "b.mjs"), content: "return 1;\n" });
+      assert.equal(bad.isError, true, "a top-level return is no module (node's own check)");
+    }
+  } finally {
+    done();
+  }
 });

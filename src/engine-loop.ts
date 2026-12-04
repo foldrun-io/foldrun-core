@@ -112,7 +112,7 @@ export function endOf(stopReason: string | null, calls: number): { subtype: stri
   }
 }
 
-export function buildRequest(o: Pick<LoopOptions, "model" | "systemPrompt" | "tools" | "env" | "serverTools">, messages: { role: string; content: Block[] }[], cache = true, maxTokens?: number): Json {
+export function buildRequest(o: Pick<LoopOptions, "model" | "systemPrompt" | "systemTail" | "tools" | "env" | "serverTools">, messages: { role: string; content: Block[] }[], cache = true, maxTokens?: number): Json {
   // A one-off request (a summary) writes nothing to the cache.
   const mark = cache ? { cache_control: { type: "ephemeral" } } : {};
   // Server tools first (FOL-304): the cache mark stays on the last client tool.
@@ -134,7 +134,15 @@ export function buildRequest(o: Pick<LoopOptions, "model" | "systemPrompt" | "to
   return {
     model: o.model,
     max_tokens: Math.min(maxTokens ?? Infinity, Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_TOKENS),
-    ...(o.systemPrompt ? { system: [{ type: "text", text: o.systemPrompt, ...mark }] } : {}),
+    ...(o.systemPrompt || o.systemTail
+      ? {
+          // The cache point closes the system prompt; the tail after it may change without costing the prefix before it.
+          system: [
+            ...(o.systemPrompt ? [{ type: "text", text: o.systemPrompt, ...mark }] : []),
+            ...(o.systemTail ? [{ type: "text", text: o.systemTail, ...(o.systemPrompt ? {} : mark) }] : []),
+          ],
+        }
+      : {}),
     ...(tools.length ? { tools } : {}),
     messages: sent,
     stream: true,
@@ -435,7 +443,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
   let autoCompaction = o.compaction !== false;
   const contextNow = (): number => {
     if (measured) return measured.tokens + messages.slice(measured.at).reduce((n, m) => n + estimateTokens(m), 0);
-    const fixed = Math.ceil((o.systemPrompt.length + JSON.stringify(o.tools.map((t) => [t.name, t.description, t.input_schema])).length) / 4);
+    const fixed = Math.ceil((o.systemPrompt.length + (o.systemTail?.length ?? 0) + JSON.stringify(o.tools.map((t) => [t.name, t.description, t.input_schema])).length) / 4);
     return fixed + messages.reduce((n, m) => n + estimateTokens(m), 0);
   };
   /** Summarise the older part and go on from the summary and the newest
@@ -456,7 +464,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     for (const later of cutPoints(messages)) if (later > cut && older(cut) < 1_024) cut = later;
     if (older(cut) < 1_024) return { ok: false, why: "there was too little older to summarise" };
     // No thinking summary on this one: nobody reads it (Codex).
-    const ask = { ...o, systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, tools: [], serverTools: undefined, partial: false, thinkingDisplay: null, effort: null };
+    const ask = { ...o, systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, systemTail: undefined, tools: [], serverTools: undefined, partial: false, thinkingDisplay: null, effort: null };
     // The request itself must fit: the conversation's text is held to the
     // window less the reply's reserve and the prompts, newest part kept.
     const request = [{ role: "user", content: [{ type: "text", text: summaryRequest(messages.slice(0, cut), previousSummary(messages), Math.max(4_000, (room - 3_000) * 4)) }] }];
@@ -631,7 +639,17 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       if (p.decision.refusal || !p.tool) return { outcome: { text: p.decision.refusal ?? "refused", isError: true }, context: [] };
       let outcome: ToolOutcome;
       try {
-        outcome = await p.tool.run(p.decision.input, ctx);
+        // A foreground command's output to the host as it prints (FOL-625). Set on the session's own context for
+        // that one call, never on a copy (Symbols keeps its language servers by context: Codex r2): Bash is not
+        // read-only, so it never runs beside another call.
+        const own = o.onToolOutput;
+        const follow = own && p.tool.name === "Bash" && p.tool.readOnly === false;
+        if (follow) ctx.onOutput = (t: string) => own(String(p.block.id), t);
+        try {
+          outcome = await p.tool.run(p.decision.input, ctx);
+        } finally {
+          if (follow) delete ctx.onOutput;
+        }
       } catch (err) {
         outcome = { text: `${p.tool.name} failed: ${(err as Error).message}`, isError: true };
       }
@@ -650,10 +668,16 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     };
     const planned: Planned[] = [];
     const done: { outcome: ToolOutcome; context: string[] }[] = [];
-    if (calls.every((b) => byName.get(String(b.name))?.readOnly !== false)) {
+    // Reads alone, or sideBySide calls alone — never a mix: a read decided beside a sub-agent that changes its file
+    // would be checked against the state before it (Codex, 4 Dec 2026).
+    const reads = calls.every((b) => byName.get(String(b.name))?.readOnly !== false);
+    const sides = calls.length > 1 && calls.every((b) => byName.get(String(b.name))?.sideBySide === true);
+    if (reads || sides) {
       // Only reads (or names that are refused anyway): none can change what
       // another is checked against, so they are decided in the order asked
-      // — limits count in that order — and then run side by side.
+      // — limits count in that order — and then run side by side. A host's
+      // sub-agents too (sideBySide): "start three at once" ran them one after
+      // another, each waiting for the last (4 Dec 2026).
       for (const block of calls) planned.push(await settle(block));
       done.push(...(await Promise.all(planned.map(execute))));
     } else {

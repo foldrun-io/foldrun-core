@@ -92,6 +92,9 @@ export interface LoopOptions {
   /** The caller's own list for Bash's background jobs (FOL-343): it sees them as they run — foldrun code draws
    *  a row for each under the working line. Absent: the step keeps its own. */
   jobs?: Map<string, import("./engine-tools.ts").BgJob>;
+  /** What a foreground command prints, as it prints it, by the call's id (FOL-625): the host shows its last line
+   *  while it runs. Never the result: the model gets the output as before. */
+  onToolOutput?: (toolUseId: string, text: string) => void;
   /** Each command's limits (command-limits.ts): the longest one may run, and whether Bash may start one in the
    *  background. The caller's own choice, as an option — never read from env. Absent: the tool's defaults. */
   commandLimits?: import("./command-limits.ts").CommandLimits;
@@ -106,6 +109,9 @@ export interface LoopOptions {
   mcpClient?: { name: string; version: string; title?: string };
   model: string;
   systemPrompt: string;
+  /** Text sent after the system prompt's cache point: what changes from one session to the next (a session's own id),
+   *  so the tools and the system prompt before it stay one cached prefix every session shares (4 Dec 2026). */
+  systemTail?: string;
   tools: EngineTool[];
   maxTurns: number | null;
   partial: boolean;
@@ -291,7 +297,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
       throw new Error("extraTools: each needs a name (letters, digits, _ and -), an input_schema and a run function");
     }
     if (ENGINE_TOOLS[tool.name] || extra.some((x) => x.name === tool.name)) throw new Error(`extraTools: ${tool.name} is already a tool`);
-    extra.push({ name: tool.name, description: String(tool.description ?? ""), input_schema: tool.input_schema as Record<string, unknown>, readOnly: tool.readOnly === true, run: tool.run });
+    extra.push({ name: tool.name, description: String(tool.description ?? ""), input_schema: tool.input_schema as Record<string, unknown>, readOnly: tool.readOnly === true, ...(tool.sideBySide === true ? { sideBySide: true } : {}), run: tool.run });
   }
   return {
     cwd: String(options.cwd ?? process.cwd()),
@@ -307,11 +313,13 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     // The caller's own rule for what was opened (FOL-504): dropped here, every tool call would run without it.
     ...(typeof options.canReadOpened === "function" ? { canReadOpened: options.canReadOpened as NonNullable<LoopOptions["canReadOpened"]> } : {}),
     ...(options.jobs instanceof Map ? { jobs: options.jobs as Map<string, import("./engine-tools.ts").BgJob> } : {}),
+    ...(typeof options.onToolOutput === "function" ? { onToolOutput: options.onToolOutput as NonNullable<LoopOptions["onToolOutput"]> } : {}),
     ...limits,
     userAgent: typeof options.userAgent === "string" && /^[!-~][ -~]{0,199}$/.test(options.userAgent) && !/claude|anthropic/i.test(options.userAgent) ? options.userAgent : "foldrun-engine",
     ...mcpClientOf(options.mcpClient),
     model: env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`] || TIER_DEFAULTS[model] || model,
     systemPrompt: typeof options.systemPrompt === "string" ? options.systemPrompt : "",
+    ...(typeof options.systemTail === "string" && options.systemTail ? { systemTail: options.systemTail } : {}),
     // Bash says the limits it keeps here (Codex): the model plans its commands from the description.
     tools: [...names.map((n) => (n === "Bash" && limits.commandLimits ? bashWith(limits.commandLimits) : ENGINE_TOOLS[n])), ...extra],
     maxTurns: typeof options.maxTurns === "number" && options.maxTurns > 0 ? options.maxTurns : null,

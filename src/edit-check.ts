@@ -14,7 +14,6 @@
  * said "not checked".
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -148,7 +147,7 @@ type Runner = (program: string, args: string[], input: string, ms: number) => Pr
 /** Directly, from a neutral folder, with nothing of this process's environment. */
 export const runDirect: Runner = (program, args, input, ms) =>
   new Promise((resolve) => {
-    const child = spawn(program, args, { cwd: os.tmpdir(), env: { PATH: "/usr/bin:/bin" } as Record<string, string> as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const child = spawn(program, args, { cwd: "/", env: { PATH: "/usr/bin:/bin" } as Record<string, string> as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
     let out = "";
     let timedOut = false;
     const take = (b: Buffer) => {
@@ -212,6 +211,37 @@ export function readBounded(file: string, max = CHECK_MAX_BYTES): string | null 
 }
 
 /** node's words for a syntax error on stdin: "line L: SyntaxError: …". */
+/**
+ * The node that checks JavaScript: this process's own, or under Bun (whose --check is no check) a node binary in the
+ * system's own places (Homebrew, /usr/local, /usr) — never bun itself, never one from PATH. Null when there is none.
+ */
+export function nodeForCheck(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!(globalThis as { Bun?: unknown }).Bun) return process.execPath;
+  // Fixed system places only, never PATH: a project's node_modules/.bin (an npm script's PATH) would put a program
+  // of the project's choosing in the checker's seat, run with no walls (Codex r2, 4 Dec 2026).
+  // Not on Windows: its places come from the environment a project may set, and a stalled checker there cannot be
+  // ended as a process group (Codex r4). The edit goes ahead unchecked, and says so.
+  if (process.platform === "win32") return null;
+  void env;
+  const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+  // Where the program itself lives (after links) must be an install, not a folder someone builds node in: the
+  // package managers' and the system's own places (Codex r3: /usr/local/bin/node may link into a checkout).
+  const installed = ["/opt/homebrew/Cellar/", "/opt/homebrew/opt/", "/usr/local/Cellar/", "/usr/local/opt/", "/usr/local/bin/", "/usr/local/lib/nodejs/", "/usr/bin/", "/usr/lib/nodejs/"];
+  for (const d of dirs) {
+    const p = path.join(d, "node");
+    try {
+      const real = fs.realpathSync(p);
+      if (/bun(\.exe)?$/i.test(path.basename(real))) continue;
+      if (!installed.some((d) => real.startsWith(d.endsWith(path.sep) ? d : d + path.sep))) continue;
+      fs.accessSync(real, fs.constants.X_OK);
+      if (fs.statSync(real).isFile()) return real;
+    } catch {
+      /* not here */
+    }
+  }
+  return null;
+}
+
 export function nodeError(out: string): string {
   const line = /\[stdin\]:(\d+)/.exec(out)?.[1];
   const msg = /^(SyntaxError: .*)$/m.exec(out)?.[1] ?? out.trim().split("\n").filter(Boolean).pop() ?? "syntax error";
@@ -256,9 +286,15 @@ export async function checkText(file: string, text: string, o: CheckOptions): Pr
     const until = Date.now() + o.ms;
     let mode = jsMode(file, o.walled === true);
     if (o.walled && mode === "either" && !/\.(mjs|cjs)$/i.test(file) && o.manifest) mode = typeOf(await o.manifest(file, o.ms));
+    // On Bun, process.execPath is bun, whose --check passes broken code, and Bun's own parser runs macro imports
+    // (code of the project's choosing, outside the walls: Codex, 4 Dec 2026). A real node checks it instead, run as
+    // any check is; no node, no check.
+    // A test's own runner is given the program's name only; it runs nothing of the project.
+    const checker = o.runNode ? process.execPath : nodeForCheck();
+    if (!checker) return { kind: "unchecked", why: "no node to check it with" };
     const once = async (asModule: boolean): Promise<Verdict> => {
       const args = asModule ? ["--input-type=module", "--check", "-"] : ["--check", "-"];
-      const r = await (o.runNode ?? runDirect)(process.execPath, args, text, until - Date.now());
+      const r = await (o.runNode ?? runDirect)(checker, args, text, until - Date.now());
       if (r.timedOut) return { kind: "unchecked", why: "the check took too long" };
       if (r.code === 0) return { kind: "ok" };
       // JSX (React projects keep it in .js) is no JavaScript node reads: its first < is this error — not ours to judge.

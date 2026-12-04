@@ -344,7 +344,16 @@ export function toolPlace(name: unknown, input: Record<string, unknown> | null |
     return where.sandboxed === false ? "outside sandbox" : "sandbox";
   }
   // The web tool browses where /where web puts it; search and fetch here exist only when the web is here.
-  if (n === "web") return where.web === "here" ? "outside sandbox" : "cloud";
+  // A call may pick its place (where: here | cloud, 4 Dec 2026), and a page on this computer always opens here.
+  if (n === "web") {
+    const w = (input as Record<string, unknown> | undefined)?.where;
+    let local = false;
+    try {
+      const h = new URL(String((input as Record<string, unknown> | undefined)?.url ?? "")).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      local = h === "localhost" || h.endsWith(".localhost") || /^127(\.\d{1,3}){3}$/.test(h) || h === "::1" || h === "0.0.0.0";
+    } catch {}
+    return local || w === "here" ? "outside sandbox" : w === "cloud" ? "cloud" : where.web === "here" ? "outside sandbox" : "cloud";
+  }
   if (n === "web_search" || n === "web_fetch" || n === "WebSearch" || n === "WebFetch") return "outside sandbox";
   if (["Bash", "bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Symbols", "install"].includes(n)) {
     return where.sandboxed === false ? "outside sandbox" : "sandbox";

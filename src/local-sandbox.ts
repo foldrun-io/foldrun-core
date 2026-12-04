@@ -69,6 +69,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { proxyFetch, type SiteProxy } from "./proxy-fetch.ts";
 
 /** Where a person's credentials live: never readable from inside. Paths
@@ -1849,7 +1850,7 @@ async function bringUp(
     // process's): a bare program name in git's settings is found on it.
     // The person's whole environment as it was (their GIT_EXEC_PATH,
     // GIT_SSH_COMMAND, PAGER…): what their own next git command will have.
-    protectedWrites = gitProtected(cwd, hostPATH, personEnv, writeRoots, gitCache);
+    protectedWrites = await gitProtectedOffThread(cwd, hostPATH, personEnv, writeRoots, gitCache);
   } catch (err) {
     rmTmp();
     return { refused: `the git paths to protect could not be found: ${err instanceof Error ? err.message : String(err)}` };
@@ -1945,7 +1946,7 @@ async function bringUp(
       const step = w.gate.then(async () => {
         let now: string[];
         try {
-          now = gitProtected(cwd, hostPATH, personEnv, writeRoots, gitCache);
+          now = await gitProtectedOffThread(cwd, hostPATH, personEnv, writeRoots, gitCache);
         } catch (err) {
           w.last = "\0unverifiable";
           await revoke(w.last).catch(() => undefined);
@@ -2081,4 +2082,83 @@ async function bringUp(
     cleanupProbe();
   }
   return handleOf(w);
+}
+
+/**
+ * gitProtected on a worker thread, so the process goes on meanwhile: in a folder of 31 repositories it took ~10 s
+ * at the sandbox's open and ~2 s before every command, all of it on the one thread, so a koder that opened its
+ * sandbox when the session started could not show a key typed for 12 s (owner, 4 Dec 2026: "when i enter koder it
+ * hangs"). The cache is plain data: sent with the job, and what the worker learned is put back. A worker that cannot
+ * start (a runtime without them) leaves it to this thread, as before.
+ */
+export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv, writeRoots: string[], cache: GitCache): Promise<string[]> {
+  const here = () => gitProtected(cwd, pathVar, hostEnv, writeRoots, cache);
+  let w: Worker;
+  try {
+    // No preloads (--require / --import of this process's command line run again in a worker, outside the walls:
+    // Codex), and no environment of its own beyond what it is handed.
+    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunGitProtected: { cwd, pathVar, hostEnv: { ...hostEnv }, writeRoots, cache: [...cache] } } });
+  } catch {
+    return here();
+  }
+  return new Promise<string[]>((resolve, reject) => {
+    let done = false;
+    const finish = (f: () => void) => {
+      if (done) return;
+      done = true;
+      void w.terminate();
+      f();
+    };
+    // Only the tagged answer counts; anything else is no answer (Codex: a message taken for an empty list would
+    // have dropped every git path from the walls).
+    w.on("message", (m: unknown) => {
+      // Every slot read as for...of reads it: every() skips the holes of a sparse array (Codex).
+      const strs = (x: unknown) => {
+        if (!Array.isArray(x)) return false;
+        for (const y of x) if (typeof y !== "string") return false;
+        return true;
+      };
+      const a = m as { foldrunGitProtected?: true; out?: unknown; cache?: unknown; error?: unknown } | null;
+      if (!a || a.foldrunGitProtected !== true) return;
+      if (typeof a.error === "string") return finish(() => reject(new Error(a.error as string)));
+      if (!strs(a.out) || !Array.isArray(a.cache)) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
+      const entries = a.cache as unknown[];
+      const entry = (v: unknown) => {
+        const r = v as Record<string, unknown> | null;
+        return !!r && typeof r === "object" && ["ctx", "found", "sig"].every((k) => typeof r[k] === "string") && ["deps", "ids", "above", "looked", "out"].every((k) => strs(r[k]));
+      };
+      // Each slot read as for...of reads it (every() skips holes in a sparse array: Codex).
+      let fine = true;
+      for (const e of entries) if (!(Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && entry(e[1]))) fine = false;
+      if (!fine) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
+      finish(() => {
+        cache.clear();
+        for (const e of entries as [string, never][]) cache.set(e[0], e[1]);
+        resolve(a.out as string[]);
+      });
+    });
+    // The worker itself failing (it could not load, a runtime without them): this thread does it, as before (Codex).
+    const fallback = () =>
+      finish(() => {
+        try {
+          resolve(here());
+        } catch (err) {
+          reject(err);
+        }
+      });
+    w.once("error", fallback);
+    w.once("exit", fallback);
+  });
+}
+
+// The worker side of gitProtectedOffThread: this module, loaded on a worker thread with the job.
+if (!isMainThread && parentPort && (workerData as { foldrunGitProtected?: unknown } | null)?.foldrunGitProtected) {
+  const job = (workerData as { foldrunGitProtected: { cwd: string; pathVar: string; hostEnv: NodeJS.ProcessEnv; writeRoots: string[]; cache: [string, never][] } }).foldrunGitProtected;
+  const cache: GitCache = new Map(job.cache);
+  try {
+    const out = gitProtected(job.cwd, job.pathVar, job.hostEnv, job.writeRoots, cache);
+    parentPort.postMessage({ foldrunGitProtected: true, out, cache: [...cache] });
+  } catch (err) {
+    parentPort.postMessage({ foldrunGitProtected: true, error: err instanceof Error ? err.message : String(err) });
+  }
 }
