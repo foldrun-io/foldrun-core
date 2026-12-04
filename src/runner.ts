@@ -6652,7 +6652,7 @@ export function startFlowRun(
    *  null: none. Its own trailing argument. */
   budget?: number | null,
 ): RunRecord {
-  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget);
+  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget, modelOverride);
   void driveRun(tenant, workspace, run, modelOverride, tags, { effortOverride });
   return run;
 }

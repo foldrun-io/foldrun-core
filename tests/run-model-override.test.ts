@@ -46,3 +46,28 @@ test("a run made with a model override keeps it, and a drive given none uses the
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("startFlowRun keeps its model override on the record, so a resume after a restart drives with it (FOL-729, Codex r1)", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-model-override-start-"));
+  const prevData = process.env.FOLDRUN_DATA;
+  const prevStub = process.env.FOLDRUN_STUB_STEP;
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_STUB_STEP = "1";
+  try {
+    const { startFlowRun } = await import("../src/runner.ts");
+    const { readRun } = await import("../src/store.ts");
+    const ws = path.join(root, "acme", "workspaces", "desk");
+    fs.mkdirSync(path.join(ws, "agents", "a"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "agents", "a", "agent.md"), "---\nname: a\n---\n\nA.\n");
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+    const run = startFlowRun("acme", "desk", [{ agent: "a", instruction: "go", group: 1, optional: false }], "f", "max");
+    assert.equal(readRun("acme", "desk", run.id)!.modelOverride, "max");
+  } finally {
+    if (prevData === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prevData;
+    if (prevStub === undefined) delete process.env.FOLDRUN_STUB_STEP;
+    else process.env.FOLDRUN_STUB_STEP = prevStub;
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
