@@ -20,7 +20,9 @@
 // write doors (before/after trees) and the dashboard read the same answer.
 
 import { refList, refNames } from "./refs.ts";
-import { TOOL_MAP, ownToolNames } from "./tool-names.ts";
+import { parseScripts } from "./script-tools.ts";
+import { readTransport } from "./kinds.ts";
+import { TOOL_MAP, exactPlatformDenials, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -72,6 +74,9 @@ export interface AgentReach {
   /** sandbox: own — delegated to, it runs in its own sandbox with its own
    *  tools, secrets and network rather than inside its parent's caps. */
   ownSandbox: boolean;
+  /** Platform tools denied by an exact registered name (tool-names.ts
+   *  exactPlatformDenials): one lifted is a widening, one added is not. */
+  exactDenials?: string[];
 }
 
 export interface ReachContext {
@@ -101,21 +106,47 @@ const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 /** What this agent's frontmatter grants, read the way runner.ts does. */
 export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {}): AgentReach {
   const plan = front.permissionMode === "plan";
-  const denied = new Set(refNames(front.disallowedTools));
+  // disallowedTools: read as the runner reads it (toolDenials): a group by
+  // its bare name, an own tool by its link or name, SDK names exactly.
+  const den = toolDenials(front.disallowedTools);
   const granted: string[] = [];
   const own: string[] = [];
+  const project = new Set<string>();
   for (const ref of refList(front.tools)) {
     if (ref.mode === "ask") continue; // approval mode: the runner does not grant it
+    if (deniedRef(ref, den)) continue;
     if (!ref.linked && TOOL_MAP[ref.name]) granted.push(...TOOL_MAP[ref.name]!);
     else {
-      granted.push(ref.name);
-      if (ref.linked || !TOOL_MAP[ref.name]) own.push(ref.name);
+      // A link is the author's file. Only where the bare name is ours (a
+      // platform group, a built-in) is it different reach: [[search]] is not
+      // search, but [[mailer]] is mailer and [[web]] is web.
+      const key = ref.linked && isRuntimeTool(ref.name) ? `[[${ref.name}]]` : ref.name;
+      granted.push(key);
+      own.push(key);
+      if (isOwnToolRef(ref)) project.add(key); // the author's file: SDK denials do not reach it
+      // Bare web also gets Read, and a provider's own search or fetch tool
+      // where web: names one that is not a direct API (runner.ts builtins).
+      if (!ref.linked && ref.name === "web") {
+        granted.push("Read");
+        try {
+          const web = webConfig(front, ctx.workspace ?? undefined);
+          const searchRead = readSearchSettings(web.raw.search);
+          const search = resolveSearch(searchRead.rest, "search");
+          const fetch = resolveSearch(web.raw.fetch, "fetch");
+          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error && !den.sdk.has("WebSearch")) granted.push("WebSearch (provider)");
+          if (fetch.provider && fetch.shape !== "direct" && !fetch.error && !den.sdk.has("WebFetch")) granted.push("WebFetch (provider)");
+        } catch {
+          granted.push("WebSearch (provider)", "WebFetch (provider)"); // unreadable: count the most it could be
+        }
+      }
     }
   }
   // `install` is every agent's unless plan mode or disallowedTools: [install]
   // takes it away (runner.ts, install-tool.ts): dropping that deny widens.
-  if (!plan) granted.push("install");
-  const tools = plan ? sorted([...TOOL_MAP.read!, ...own].filter((t) => !denied.has(t) && t !== "Bash" && t !== "install")) : sorted(granted.filter((t) => !denied.has(t)));
+  // The registered name denies it too (runner.ts filters the final list).
+  const installDenied = den.platform.has("install") || den.sdk.has("mcp__foldrun_install__install");
+  if (!plan && !installDenied) granted.push("install");
+  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => project.has(t) || (!den.sdk.has(t) && t !== "Bash" && t !== "install"))]) : sorted(granted.filter((t) => (t.endsWith(" (provider)") || project.has(t) || !den.sdk.has(t)) && !(t === "install" && installDenied))); // an own tool's denial was applied by deniedRef // "X (provider)" was checked as X above; a tool name has no space
   const runsCode = tools.includes("Bash");
 
   const apis: Record<string, string> = {};
@@ -138,20 +169,24 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   };
   named(front.apis);
   // Every folder tool `tools:` names — ask-mode and disallowed ones too: the
-  // runner resolves them (ownToolNames) and loads their secrets into the
+  // runner resolves them (grantedOwnToolNames) and loads their secrets into the
   // step's environment before it filters what may be called (Codex review).
   const toolSpecs: Record<string, string> = {};
-  for (const name of ownToolNames(front)) {
+  for (const name of grantedOwnToolNames(front)) {
     const def = ctx.toolDefs?.get(name);
-    if (!def) continue;
+    // Set up even unseen here (a gallery tool): still a capability, so a
+    // lifted denial or a new approval-mode entry is reported.
+    if (!def) { toolSpecs[name] = "(resolved at run time)"; continue; }
     toolSpecs[name] = stable(def);
     for (const s of listOf(def.secrets)) if (SECRET_NAME.test(s)) secrets.add(s);
     named(def);
   }
-  for (const s of webSecrets(front, ctx.workspace ?? undefined)) secrets.add(s);
+  // web denied: the runner reads none of its providers' keys (runner.ts).
+  const webDenied = deniedRef({ name: "web" }, den);
+  if (!webDenied) for (const s of webSecrets(front, ctx.workspace ?? undefined)) secrets.add(s);
 
   const scripts: Record<string, string> = {};
-  for (const [i, e] of (Array.isArray(front.scripts) ? front.scripts : listOf(front.scripts)).entries()) {
+  for (const [i, e] of keptScripts(Array.isArray(front.scripts) ? front.scripts : listOf(front.scripts), den).entries()) {
     const name = typeof e === "string" ? e : e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : `#${i + 1}`;
     scripts[name] = stable(e);
   }
@@ -164,7 +199,21 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   } catch {
     actions = null;
   }
-  const readsWeb = tools.includes("web") && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
+  // The folder tool, or a runnable inline script named web that survived the
+  // denials (runStep reads the surviving scriptSpecs).
+  const webScript = parseScripts(keptScripts(Array.isArray(front.scripts) ? front.scripts : [], den)).some((sc) => sc.name === "web");
+  // The folder web tool is set up in approval mode too (grantedOwnToolNames).
+  // A folder web tool opens the network only as a script (runStep tests
+  // scriptSpecs); a workspace's HTTP or MCP tool named web does not.
+  const webDef = ctx.toolDefs?.get("web");
+  // The runner's reading of a tool file's transport (store.ts parseToolDef).
+  const webKind = webDef ? readTransport(webDef) ?? (typeof webDef.command === "string" || typeof webDef.url === "string" ? "mcp" : typeof webDef.run === "string" ? "script" : "http") : "script";
+  // Counted as not a script only when it is a usable MCP or HTTP tool; a file
+  // the runner would drop (no transport it can use) leaves the gallery's
+  // script in place, so it counts as one: the cautious reading.
+  const usable = webDef && (typeof webDef.url === "string" || typeof webDef.command === "string" || typeof webDef.base === "string");
+  const webIsScript = webKind === "script" || !usable;
+  const readsWeb = (((tools.includes("web") || grantedOwnToolNames(front).includes("web")) && webIsScript) || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
   // Hosts a grant implies (an API's base, an MCP server's url, a remote's
   // card): the runner adds them to the list, so a new one is a wider list.
   const implied: string[] = [];
@@ -184,6 +233,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
     hostOf(def?.base);
     hostOf(def?.url);
   }
+  if (!webDenied) implied.push(...webHosts(front, ctx.workspace ?? undefined));
   const net = resolveNetwork({ account: ctx.accountNetwork, workspace: ctx.workspace?.network, agent: front.network, readsWeb, implied });
 
   return {
@@ -200,6 +250,13 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
     hooks: sorted([...refNames(front.hooks), ...refNames(ctx.workspace?.hooks)]),
     plan,
     ownSandbox: front.sandbox === "own",
+    // Only a denial that holds something back: of a group still granted and
+    // not already denied by its name (symbols denied either way is the same).
+    exactDenials: exactPlatformDenials(den).filter((x) => {
+      const server = /^mcp__foldrun_([a-z]+)__/.exec(x)?.[1];
+      const groups = !server || server === "second" ? ["debate", "review"].filter((g) => x.includes(g)) : [server];
+      return groups.some((g) => (g === "install" ? !plan : refNames(front.tools).includes(g)) && !den.platform.has(g));
+    }),
   };
 }
 
@@ -256,8 +313,10 @@ export function reachWidening(before: AgentReach | null, after: AgentReach): str
   else if (after.network.level !== "open") added("network sites", b.network.hosts, after.network.hosts);
   for (const k of ["apis", "mcpServers", "remotes", "scripts", "toolSpecs"] as const) {
     const changed = Object.keys(after[k]).filter((n) => b[k][n] !== after[k][n]).sort();
-    // A new folder tool is already a new tool above; here only a changed one.
-    const said = k === "toolSpecs" ? changed.filter((n) => n in b[k]) : changed;
+    // A new folder tool already said above as a new tool is not said twice;
+    // one set up but not in tools (approval mode, a denial lifted) is said here.
+    const newTools = after.tools.filter((t) => !b.tools.includes(t));
+    const said = k === "toolSpecs" ? changed.filter((n) => n in b[k] || !(newTools.includes(n) || newTools.includes(`[[${n}]]`))) : changed;
     if (said.length) out.push(`${k === "toolSpecs" ? "tools" : k} ${said.map((n) => (n in b[k] ? `${n} (changed)` : n)).join(", ")}`);
   }
   added("subagents", b.subagents, after.subagents);
@@ -265,6 +324,13 @@ export function reachWidening(before: AgentReach | null, after: AgentReach): str
   if (gone.length) out.push(`hooks removed: ${gone.join(", ")}`);
   if (b.plan && !after.plan) out.push("permissionMode: plan removed");
   if (!b.ownSandbox && after.ownSandbox) out.push("sandbox: own");
+  // Lifted, and its group still granted after (denied by name instead is the same reach).
+  const groupsOf = (x: string) => {
+    const server = /^mcp__foldrun_([a-z]+)__/.exec(x)?.[1];
+    return !server || server === "second" ? ["debate", "review"].filter((g) => x.includes(g)) : [server];
+  };
+  const lifted = (b.exactDenials ?? []).filter((x) => !(after.exactDenials ?? []).includes(x) && groupsOf(x).some((g) => after.tools.includes(g)));
+  if (lifted.length) out.push(`disallowedTools no longer denies ${lifted.join(", ")}`);
   return out;
 }
 
@@ -500,4 +566,26 @@ export function a2aWriteEffect(before: A2aTree, after: A2aTree): A2aWriteEffect 
     }
   }
   return out;
+}
+
+/** The hosts a `web:` block's direct providers lease (runner.ts adds each to
+ *  the step's egress when its key is there): a new one is a wider network. */
+function webHosts(front: Record<string, unknown>, workspace?: Record<string, unknown>): string[] {
+  try {
+    const web = webConfig(front, workspace);
+    const out: string[] = [];
+    // Search and fetch only: a browser vendor is reached through its own
+    // door when the step browses, never leased up front (runStep).
+    for (const c of [resolveSearch(readSearchSettings(web.raw.search).rest, "search"), resolveSearch(web.raw.fetch, "fetch")]) {
+      const host = (c as { host?: unknown }).host;
+      if (c.shape === "direct" && c.provider && typeof host === "string" && host) out.push(host);
+    }
+    for (const action of NEWER_ACTIONS) {
+      const c = resolveActionApi(action, web.raw[action]) as { provider?: string | null; host?: unknown };
+      if (c.provider && typeof c.host === "string" && c.host) out.push(c.host);
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

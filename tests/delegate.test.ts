@@ -391,6 +391,17 @@ test("scan: an own-sandbox sub-agent's extra tools are said as such, not as a wi
   assert.ok(!ids.includes("security/subagent-wider"));
 });
 
+test("scan: a parent that denies a tool its own-sandbox child keeps is said (5 Dec 2026)", () => {
+  const files = [
+    { path: "agents/boss/agent.md", content: "---\nname: boss\ntools: [read, code]\ndisallowedTools: [code]\nsubagents: [kid]\n---\nBoss.\n" },
+    { path: "agents/kid/agent.md", content: "---\nname: kid\ntools: [read, code]\nsandbox: own\n---\nKid.\n" },
+  ];
+  const f = scanFiles(files).find((x) => x.rule === "security/subagent-own-sandbox");
+  assert.ok(f, "the child's code is wider than the parent's");
+  const same = scanFiles([files[0], { ...files[1], content: files[1].content.replace("sandbox: own", "sandbox: own\ndisallowedTools: [code]") }]);
+  assert.ok(!same.some((x) => x.rule === "security/subagent-own-sandbox"), "both denied: nothing wider");
+});
+
 test("a job is not started when its agent's budget is spent or held by a job in flight", async () => {
   let serve: Serve | null = null;
   const replies: DelegationResult[] = [];

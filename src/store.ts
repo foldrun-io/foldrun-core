@@ -52,7 +52,8 @@ import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
 export function readFrontmatter(file: string): Record<string, unknown> {
   return configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
 }
-import { ownToolNames, legacyUseNames, retiredToolNames, builtinToolNames, linkedToolNames } from "./tool-names.ts";
+import { parseScripts } from "./script-tools.ts";
+import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
@@ -1756,8 +1757,12 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         frontmatterError = frontmatterErrorText(err);
       }
       const tools = refNames(data.tools);
+      // web counts only when granted after disallowedTools: (runner.ts).
+      // The folder tool or a runnable inline script named web, unless
+      // disallowedTools takes web away (both go: runner.ts).
+      const webGranted = (tools.includes("web") || parseScripts(keptScripts(data.scripts, toolDenials(data.disallowedTools))).some((sc) => sc.name === "web")) && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools));
       const actions = webConfig(data, { ...accountFront, ...workspaceFront }).actions;
-      const readsWeb = tools.includes("web") && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
+      const readsWeb = webGranted && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
       const network = {
         ...resolveNetwork({
           account: accountFront.network,
@@ -1769,20 +1774,20 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
             // remotes: — each card's own host, and nothing its card says.
             ...remoteNetworkHosts(parseRemotes(data.remotes)),
             // Each granted script tool's own network: list.
-            ...sitesOfTools(ownToolNames(data)),
+            ...sitesOfTools(grantedOwnToolNames(data)),
           ],
         }),
         readsWeb,
         // The runner's own test (runner.ts `browses`). Whether its list holds
         // for such a step depends on the install too (browse-egress.ts
         // browseVerdict): the two fields below are this folder's half of it.
-        browses: tools.includes("web") && (!actions || actions.includes("browse")),
+        browses: webGranted && (!actions || actions.includes("browse")),
         // network_enforce: true in the account's or workspace's AGENTS.md.
         enforceWanted: networkEnforceWanted(accountFront.network_enforce, workspaceFront.network_enforce),
         // The vendor its web.browse names, null for foldrun's own browser.
         browseVendor: browseVendorOf(webConfig(data, { ...accountFront, ...workspaceFront }).raw.browse),
         search: {
-          web: tools.includes("web"),
+          web: webGranted,
           actions: actions ? [...actions] : null,
           provided: searchProvided(webConfig(data, { ...accountFront, ...workspaceFront }).raw),
         },
@@ -1798,8 +1803,10 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         tools,
         apis: parseApis(data.apis),
         remotes: parseRemotes(data.remotes),
-        ownTools: ownToolNames(data),
-        builtinTools: builtinToolNames(data.tools, true),
+        // What a run sets up: a denied tool is not this agent's (Tool Test
+        // picks a caller and its secrets by it).
+        ownTools: grantedOwnToolNames(data),
+        builtinTools: grantedBuiltinNames(data),
         linkedTools: linkedToolNames(data.tools),
         legacyUse: legacyUseNames(data),
         retiredTools: retiredToolNames(data),

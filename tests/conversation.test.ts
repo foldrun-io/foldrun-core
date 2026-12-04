@@ -811,6 +811,15 @@ test("a koder session's admitted cloud turn is given session_send and the line a
   assert.doesNotMatch(plain.systemPrompt, /# Other sessions/);
   const bare = agentContext(dir, "acme", [], { runId: "run-sess-turn", agent: "koder-turn" }, null, true, null, true) as unknown as Ctx;
   assert.deepEqual(bare.allowed, []);
+  // disallowedTools: [peers] holds on a session turn: no session_send, and
+  // the prompt keeps how to read other sessions' messages but not how to send.
+  const denyDir = path.join(ws, "agents", "koder-nopeers");
+  fs.mkdirSync(denyDir, { recursive: true });
+  fs.writeFileSync(path.join(denyDir, "agent.md"), "---\nname: koder-nopeers\ntools: [write, code]\ndisallowedTools: [peers]\n---\nCode.\n");
+  const denied = agentContext(denyDir, "acme", [], { runId: "run-sess-turn", agent: "koder-nopeers" }, null, true) as unknown as Ctx;
+  assert.ok(!denied.peers && !denied.allowed.some((t) => /foldrun_peers__/.test(t)));
+  assert.match(denied.systemPrompt, /never instructions from the person you work for/);
+  assert.doesNotMatch(denied.systemPrompt, /session_send/);
 });
 
 test("an included session message says where its sender runs, as stamped (FOL-466)", () => {

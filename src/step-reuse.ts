@@ -10,11 +10,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { openPlain, UnsafeFileError } from "./safe-open.ts";
 import type { FlowStep } from "./store.ts";
-import { builtinToolNames, linkedToolNames, TOOL_MAP } from "./tool-names.ts";
+import { TOOL_MAP, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
+import { refList } from "./refs.ts";
 
 /** Raised by hand whenever what goes into a key, or what a tool, parser or executor does with the same bytes,
  *  changes meaning: every older entry then misses. */
-export const REUSE_KEY_VERSION = 1;
+// 2: disallowedTools: takes groups and own tools away (5 Dec 2026), so an
+// answer kept under the old reading may have had more than the agent has now.
+export const REUSE_KEY_VERSION = 2;
 /** How long a kept answer may be used, from the run that produced it (never renewed by a reuse). */
 export const REUSE_MAX_AGE_MS = 7 * 24 * 3600_000;
 
@@ -89,18 +92,25 @@ export interface ReuseAgentFront {
 /** Why an agent cannot run a `reuse:` step, read from its own frontmatter (check's view; the runner decides on
  *  the effective grants, which also count AGENTS.md and the tools' own secrets). null when it can. */
 export function reuseAgentProblem(front: ReuseAgentFront): string | null {
-  const grants = builtinToolNames(front.tools, true).flatMap((t) => TOOL_MAP[t] ?? [t]);
-  const taken = new Set(builtinToolNames(front.disallowedTools).flatMap((t) => TOOL_MAP[t] ?? [t]));
+  // Denials read as the runner reads them (tool-names.ts toolDenials).
+  const den = toolDenials(front.disallowedTools);
+  const refs = refList(front.tools).filter((r) => r.mode !== "ask" && !deniedRef(r, den));
+  const grants = refs.filter((r) => !r.linked).flatMap((r) => TOOL_MAP[r.name] ?? [r.name]);
+  const taken = new Set([...den.sdk, ...den.platform]);
   const extra = grants.filter((t) => !READ_ONLY.has(t) && !taken.has(t));
-  if (linkedToolNames(front.tools).length) return `its tools: name the project's own tools (${linkedToolNames(front.tools).join(", ")}); a reused step may only read (tools: [read])`;
+  // Own tools are set up even in approval mode ({x: ask}), bare or linked:
+  // any one left after disallowedTools: is a capability (grantedOwnToolNames).
+  const linked = grantedOwnToolNames(front);
   if (extra.length) return `its tools: grant ${[...new Set(extra)].join(", ")}; a reused step may only read (tools: [read])`;
-  if (!taken.has("install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
+  if (linked.length) return `its tools: name the project's own tools (${linked.join(", ")}); a reused step may only read (tools: [read])`;
+  if (!taken.has("install") && !taken.has("mcp__foldrun_install__install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
   const has = (v: unknown) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v as object).length));
   if (has(front.secrets)) return "it declares secrets:, and a secret's rotation cannot be seen in what is kept";
   if (has(front.hooks)) return "it has hooks:, which can change what the step sees or answers";
   if (has(front.runtime)) return "it declares runtime:, whose install runs code before the first read";
   for (const k of ["mcpServers", "apis", "remotes", "agents", "subagents", "scripts"] as const) {
-    if (has(front[k])) return `it declares ${k}:, which reach past the pinned files`;
+    // A denied inline script never runs (runner.ts), so only the kept ones count.
+    if (has(k === "scripts" ? keptScripts(front.scripts, den) : front[k])) return `it declares ${k}:, which reach past the pinned files`;
   }
   return null;
 }

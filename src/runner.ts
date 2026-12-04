@@ -57,7 +57,7 @@ import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
 import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
-import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
+import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import {
   type RoomLevel,
@@ -755,9 +755,14 @@ function toolRuntime(def: ToolDef): RuntimeSpec | null {
 export function agentRuntimeSpec(tenant: string, workspace: string, agentDir: string): RuntimeSpec | null {
   const file = path.join(agentDir, "agent.md");
   if (!fs.existsSync(file)) return null;
-  const front = safeMatter(fs.readFileSync(file, "utf8")).data;
+  // configMatter, as a step reads it: a guardrail: block's disallowedTools counts.
+  // A file YAML cannot read is planned as safeMatter reads it: one broken
+  // agent must not stop the rest of the workspace's plan.
+  const raw = fs.readFileSync(file, "utf8");
+  let front: Record<string, unknown>;
+  try { front = configMatter(raw).data; } catch { front = safeMatter(raw).data; }
   const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
-  const tools = ownToolNames(front)
+  const tools = grantedOwnToolNames(front)
     .map((name) => available[name])
     .filter((def): def is ToolDef => Boolean(def))
     .map(toolRuntime);
@@ -973,7 +978,8 @@ export function buildSubagentSpecs(o: {
           shared: sharedInstructions(sub.dir, o.tenant),
         }, { remotesWithheld }),
         tools,
-        disallowedTools: refNames(own.front.disallowedTools),
+        // SDK names only: a [[link]] denies the agent's own tool, never an SDK one.
+        disallowedTools: [...toolDenials(own.front.disallowedTools).sdk],
         model: subagentModel(own.front.model, sub.name, o.parentProvider ?? null, o.push),
       });
     } catch (err) {
@@ -1545,12 +1551,15 @@ export function agentContext(
   const remotes = parseRemotes(front.remotes);
   // Scripts declared inline on the agent, plus any script-type tool it
   // granted — one list grants both kinds.
-  const scriptSpecs = parseScripts(front.scripts);
+  // disallowedTools: read once for the whole step (tool-names.ts). An inline
+  // script it names is a tool by that name like any other: never run.
+  const denials = toolDenials(front.disallowedTools);
+  const scriptSpecs = parseScripts(keptScripts(front.scripts, denials));
   // Workspace tools shadow account tools of the same name (nearest wins).
   const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
   // Resolved in one place (tool-names.ts) so nothing downstream can disagree
   // about which names are the author's.
-  const requested = ownToolNames(front);
+  const requested = grantedOwnToolNames(front);
   const legacyUse = legacyUseNames(front);
   const missingTools: string[] = [];
   // MCP servers an agent connects to. `mcpServers:` is Claude Code's spelling
@@ -1600,6 +1609,7 @@ export function agentContext(
     }
   };
 
+  // A denied own tool is never set up: no server, no script, no secrets.
   for (const name of requested) grantOwnTool(name);
 
   // Inline servers, Claude Code's field name and shape.
@@ -1658,7 +1668,18 @@ export function agentContext(
   // safesearch, …) beside the provider name, read off first the way
   // browse's are, so the provider resolver sees only its own part.
   // A bare step names no search, fetch or browse provider: none of their keys is resolved.
-  const web = webConfig(front as Record<string, unknown>, bare ? {} : workspaceFrontmatter(agentDir, tenant));
+  // web denied: none of its providers, keys or leases (a key declared in
+  // secrets: for another purpose is still declared there).
+  const webDenied = deniedRef({ name: "web" }, denials);
+  // Its action limits stay: an inline script named web still runs, and its
+  // network follows web.actions (runStep readsWeb), so dropping them would widen it.
+  const actionsOnly = (f: Record<string, unknown>) => {
+    const w = f.web;
+    return w && typeof w === "object" && !Array.isArray(w) && "actions" in w ? { web: { actions: (w as { actions: unknown }).actions } } : {};
+  };
+  const webFront = front as Record<string, unknown>;
+  const webWorkspace = bare ? {} : workspaceFrontmatter(agentDir, tenant);
+  const web = webDenied ? webConfig(actionsOnly(webFront), actionsOnly(webWorkspace)) : webConfig(webFront, webWorkspace);
   const searchRead = readSearchSettings(web.raw.search);
   const searchChoice = resolveSearch(searchRead.rest, "search");
   if (searchRead.error) searchChoice.error = searchChoice.error ?? searchRead.error;
@@ -1915,7 +1936,7 @@ export function agentContext(
         mounts: scriptMounts(agentDir, tenant),
         // Only agents that granted something reaching out — an `apis:` entry
         // or one of their own tools — get egress.
-        network: parseApis(front.apis).length > 0 || ownToolNames(front).length > 0,
+        network: parseApis(front.apis).length > 0 || grantedOwnToolNames(front).length > 0,
       };
     }
   } else if (isolatedRun() || grantsOnly) {
@@ -2132,6 +2153,9 @@ export function agentContext(
       disabled.push(toolName);
       continue;
     }
+    // Taken away by disallowedTools: a platform group by its bare name; an
+    // own tool (web included) by its link or bare name. Granted to nothing.
+    if (deniedRef(ref, denials)) continue;
     // `web` is our own tool, granted with the rest of them above. A model
     // provider answering search or fetch on its own side (`web: {search:
     // zai}`) adds that provider's tool beside it; the web tool's search then
@@ -2232,9 +2256,10 @@ export function agentContext(
   // this step's parallel group. Who they are is known only when the group
   // launches, so the grant is here and the roster, the server and the
   // prompt's line are the step's (runStep).
-  const peers = wantPeers || sessionTurn;
+  // A session turn has peers by default; disallowedTools: [peers] still takes them.
+  const peers = (wantPeers || sessionTurn) && !denials.platform.has("peers");
   if (peers) allowed.push(...PEER_TOOLS);
-  if (sessionTurn) parts.add("sessions", `# Other sessions\n\n${sessionTurnPromptLine()}`);
+  if (sessionTurn) parts.add("sessions", `# Other sessions\n\n${sessionTurnPromptLine(peers)}`);
   // tools: [text] — extract_text, through the extraction service behind the
   // step's egress proxy. The server is the step's (it needs the step's roots
   // and, in a pod, the lease address); here the grant and the prompt's line.
@@ -2252,7 +2277,7 @@ export function agentContext(
   // ask without asking: skipped, as in foldrun code.
   let second: { tools: ("debate" | "review")[]; model: string } | null = null;
   {
-    const deniedSecond = new Set(refNames(front.disallowedTools));
+    const deniedSecond = new Set([...denials.platform, ...denials.sdk]);
     const granting = builtinToolNames(front.tools, true);
     const asking = new Set(builtinToolNames(front.tools).filter((t): t is "debate" | "review" => (t === "debate" || t === "review") && !granting.includes(t)));
     const tools = [...new Set(wantSecond)].filter((t) => !asking.has(t) && !deniedSecond.has(t) && !deniedSecond.has(SECOND_MODEL_TOOLS[t].name) && !deniedSecond.has(SECOND_TOOL_NAMES[t]));
@@ -2299,7 +2324,7 @@ export function agentContext(
     allowed.length = 0;
     allowed.push(...TOOL_MAP.read, ...apiTools.toolNames, ...scriptTools.toolNames);
   }
-  const denied: string[] = refNames(front.disallowedTools);
+  const denied: string[] = [...denials.sdk, ...denials.platform];
   if (denied.includes("install")) denied.push(INSTALL_TOOL);
   if (denied.includes("text")) denied.push(TEXT_TOOL);
   if (denied.includes("symbols")) denied.push(SYMBOLS_TOOL);
@@ -6231,11 +6256,11 @@ function openApiSources(agentDir: string, tenant: string): string[] {
   const out = new Set<string>();
   try {
     const { data } = configMatter(fs.readFileSync(path.join(agentDir, "agent.md"), "utf8"));
-    const front = data as { apis?: unknown; tools?: unknown };
+    const front = data as { apis?: unknown; tools?: unknown; disallowedTools?: unknown };
     for (const api of parseApis(front.apis)) if (api.openapi?.startsWith("https://")) out.add(api.openapi);
     const workspace = path.basename(path.resolve(agentDir, "..", ".."));
     const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
-    for (const name of ownToolNames(front)) {
+    for (const name of grantedOwnToolNames(front)) {
       const def = available[name];
       if (def?.kind === "http" && def.spec.openapi?.startsWith("https://")) out.add(def.spec.openapi);
     }

@@ -54,11 +54,9 @@ test("the frontmatter opener is the parser's: a BOM opens it, ---- does not", ()
   assert.ok(!offered("library/evals/e.md", "----\ntrigger: ").has("runs"));
 });
 
-test("disallowedTools: offers only what a denial takes away", async () => {
-  const { UNDENIABLE } = await import("../src/completions.ts");
+test("disallowedTools: offers every group a denial takes away, inline and as a list", () => {
   for (const form of ["---\ndisallowedTools: [", "---\ndisallowedTools:\n  - "]) {
     const deny = offered(PATH.agent, form);
-    for (const g of UNDENIABLE) assert.ok(!deny.has(g), `${g} is not offered as a denial`);
-    assert.ok(deny.has("Bash") && deny.has("install"), form);
+    for (const g of ["code", "write", "search", "history", "desks", "ask", "peers", "install", "Bash"]) assert.ok(deny.has(g), `${g} (${JSON.stringify(form)})`);
   }
 });

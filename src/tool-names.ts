@@ -154,3 +154,138 @@ export function retiredToolError(name: string): string {
 export function legacyUseError(names: string[]): string {
   return `\`use:\` is no longer read — write \`tools: [${names.join(", ")}]\` instead (scripts/migrate-use-to-tools.mjs rewrites every agent). Nothing was granted for it.`;
 }
+
+/** What `disallowedTools:` takes away, read the way `tools:` grants. A bare
+ *  group name removes what that group adds: `code` Bash, `write` Write and
+ *  Edit (reading stays: that is `read`'s), `read` Read, Glob and Grep; a
+ *  platform group (search, history, desks, ask, peers, text, symbols,
+ *  install, debate, review) the whole group. `[[name]]`, or the bare name of
+ *  one of the author's own tools, removes that tool before it is set up, so
+ *  its secrets are never loaded. Exact SDK names (`Bash`) as before. */
+export interface Denials {
+  /** SDK and exact tool names to filter out of what is allowed. */
+  sdk: Set<string>;
+  /** Platform groups denied by their bare name. */
+  platform: Set<string>;
+  /** Own tools (folder tools, web, docs, video …) never granted. */
+  own: Set<string>;
+}
+/** SDK tools a web provider adds in place of ours (runner.ts builtins). */
+export const PROVIDER_SDK_TOOLS: ReadonlySet<string> = new Set(["WebSearch", "WebFetch"]);
+
+export function toolDenials(raw: unknown): Denials {
+  const sdk = new Set<string>();
+  const platform = new Set<string>();
+  const own = new Set<string>();
+  for (const r of refList(raw)) {
+    if (r.linked) {
+      own.add(r.name);
+      continue;
+    }
+    const group = RETIRED_TOOLS[r.name] ?? r.name;
+    if (PLATFORM_GROUPS.has(r.name)) platform.add(r.name);
+    else if (TOOL_MAP[group]) {
+      for (const t of TOOL_MAP[group]!) if (group === "read" || !TOOL_MAP.read!.includes(t)) sdk.add(t);
+    } else {
+      sdk.add(r.name);
+      // WebSearch / WebFetch are a provider's SDK tools (runner.ts builtins):
+      // a project tool by that name is denied only as [[WebSearch]].
+      if (!BUILTIN_TOOLS.has(r.name) && !PROVIDER_SDK_TOOLS.has(r.name)) own.add(r.name);
+    }
+  }
+  return { sdk, platform, own };
+}
+
+/** Is this `tools:` entry taken away by these denials? A link by the own
+ *  set; a bare name as a platform group, else as an own tool (a bare name
+ *  that is a group of ours is ours, never the author's file). */
+export function deniedRef(ref: { name: string; linked?: boolean }, d: Denials): boolean {
+  if (ref.linked) return d.own.has(ref.name);
+  if (PLATFORM_GROUPS.has(ref.name)) return d.platform.has(ref.name);
+  // A bare SDK name (Bash) is the SDK's: only d.sdk filters it, so
+  // [[Bash]] denied takes the author's file and leaves the SDK's Bash.
+  return isOwnToolRef(ref as Ref) && d.own.has(ref.name);
+}
+
+/** The author's own tools `tools:` names, less those `disallowedTools:`
+ *  takes away: what is set up, built, prefetched, given network and counted
+ *  as reach. Approval-mode (`{x: ask}`) entries stay: they are loaded. */
+export function grantedOwnToolNames(front: ToolFrontmatter & { disallowedTools?: unknown }): string[] {
+  const d = toolDenials(front.disallowedTools);
+  const out: string[] = [];
+  for (const ref of toolRefs(front)) {
+    if (isOwnToolRef(ref) && !deniedRef(ref, d) && !out.includes(ref.name)) out.push(ref.name);
+  }
+  return out;
+}
+
+/** The bare built-in names `tools:` grants after `disallowedTools:`: a
+ *  platform group denied by name is gone, and so is a group whose every
+ *  added tool is denied (code with Bash, write with Write and Edit). */
+export function grantedBuiltinNames(front: { tools?: unknown; disallowedTools?: unknown }): string[] {
+  const d = toolDenials(front.disallowedTools);
+  return builtinToolNames(front.tools, true).filter((n) => {
+    if (deniedRef({ name: n }, d)) return false;
+    if (ONLY_MEMBER[n] && d.sdk.has(ONLY_MEMBER[n]!)) return false;
+    const group = TOOL_MAP[RETIRED_TOOLS[n] ?? n];
+    if (!group) return !d.sdk.has(n);
+    const adds = (RETIRED_TOOLS[n] ?? n) === "read" ? group : group.filter((t) => !TOOL_MAP.read!.includes(t));
+    return !adds.every((t) => d.sdk.has(t));
+  });
+}
+
+/** The `scripts:` entries `disallowedTools:` leaves: one is denied by its
+ *  name as written (`send-mail`) or as the runner registers it (`send_mail`). */
+export function keptScripts(raw: unknown, d: Denials): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((e) => {
+    const name = typeof e === "string" ? e : e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : null;
+    return !name || !(d.own.has(name) || d.own.has(name.replace(/[^a-zA-Z0-9_]/g, "_")));
+  });
+}
+
+/** Everything a run may call after `disallowedTools:`, expanded: SDK tools
+ *  by name (write → Read Write Edit Glob Grep, less what is denied), platform
+ *  groups by name, project tools as `[[name]]` so a built-in of the same name
+ *  stays apart. For comparing two agents' reach. */
+export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unknown; permissionMode?: unknown }): Set<string> {
+  const d = toolDenials(front.disallowedTools);
+  const plan = front.permissionMode === "plan";
+  const out = new Set<string>();
+  // install is every agent's unless plan mode or a denial takes it (runner.ts).
+  if (!plan && !d.platform.has("install") && !d.sdk.has("mcp__foldrun_install__install")) out.add("install");
+  for (const ref of refList(front.tools)) {
+    if (deniedRef(ref, d)) continue;
+    if (isOwnToolRef(ref)) {
+      out.add(`[[${ref.name}]]`);
+      // Bare web also gets Read (runner.ts); plan mode below resets it anyway.
+      if (!ref.linked && ref.mode !== "ask" && ref.name === "web" && !d.sdk.has("Read")) out.add("Read");
+      continue;
+    }
+    if (ref.mode === "ask") continue;
+    if (PLATFORM_GROUPS.has(ref.name)) {
+      if (!(ONLY_MEMBER[ref.name] && d.sdk.has(ONLY_MEMBER[ref.name]!))) out.add(ref.name);
+      continue;
+    }
+    for (const t of TOOL_MAP[RETIRED_TOOLS[ref.name] ?? ref.name] ?? [ref.name]) if (!d.sdk.has(t)) out.add(t);
+  }
+  // Plan mode: read-only, whatever else is granted (a2a-reach.ts does the same).
+  // Plan mode replaces the grants with reading and the project's own tools
+  // (runner.ts agentContext), then applies the denials.
+  if (plan) {
+    const own = [...out].filter((t) => t.startsWith("[["));
+    return new Set([...TOOL_MAP.read!.filter((t) => !d.sdk.has(t)), ...own]);
+  }
+  return out;
+}
+
+/** The platform tools `disallowedTools:` names by an exact registered name
+ *  (`mcp__foldrun_symbols__symbols`, or a second-model tool's `foldrun_review`):
+ *  the runner drops each from the final list. As reach they are a list of
+ *  their own, so adding one narrows and lifting one widens. */
+export function exactPlatformDenials(d: Denials): string[] {
+  return [...d.sdk].filter((t) => t.startsWith("mcp__foldrun_") || t === SECOND_MODEL_TOOLS.debate.name || t === SECOND_MODEL_TOOLS.review.name).sort();
+}
+
+/** Single-tool groups by their one registered name: denied exactly, the group is gone. */
+const ONLY_MEMBER: Record<string, string> = { install: "mcp__foldrun_install__install", ask: "mcp__foldrun_ask__ask_person" };

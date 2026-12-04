@@ -36,9 +36,10 @@ test("agentReach: secrets from secrets:, ${NAME} in apis:, a granted folder tool
     { toolDefs },
   );
   assert.deepEqual(r.secrets, ["A_KEY", "CRM_TOKEN", "EXA_API_KEY", "RESEND_API_KEY", "X_KEY"]);
-  // The runner loads a named tool's secrets before it filters what may be
-  // called (Codex review): disallowed or ask-mode, they still reach Bash.
-  assert.deepEqual(agentReach({ tools: ["code", "mailer"], disallowedTools: ["mailer"] }, { toolDefs }).secrets, ["RESEND_API_KEY"]);
+  // A denied tool is never set up, so its secrets never load (5 Dec 2026);
+  // an ask-mode one is loaded and asks before each use, so its do.
+  assert.deepEqual(agentReach({ tools: ["code", "mailer"], disallowedTools: ["mailer"] }, { toolDefs }).secrets, []);
+  assert.deepEqual(agentReach({ tools: ["web"], web: { search: "exa" }, disallowedTools: ["web"] }).secrets, [], "web denied: no provider key");
   assert.deepEqual(agentReach({ tools: ["code", { mailer: "ask" }] }, { toolDefs }).secrets, ["RESEND_API_KEY"]);
 });
 
