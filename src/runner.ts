@@ -6796,6 +6796,67 @@ async function harvestQuietly(tenant: string, workspace: string, run: RunRecord)
  */
 export const drivingRuns = new Set<string>();
 
+/** Every drive's run-length timer in this process (FOL-713 step 6, slice 4). */
+const runLengthDisarms = new Set<() => void>();
+/** A worker handing its runs back (a rollout) gives up their timers first:
+ *  the next driver holds each run's deadline, and a timer left here would
+ *  write or kill on behalf of a drive this process no longer owns. */
+let runLengthHalted = false;
+/** Tests only: a process that gave its runs back arms timers again. */
+export function rearmRunLengthForTests(): void {
+  runLengthHalted = false;
+}
+export function disarmRunLengthTimers(): void {
+  // For good: a drive this process starts after it handed its runs back
+  // (a claim whose checks were still awaited) arms nothing either.
+  runLengthHalted = true;
+  for (const d of [...runLengthDisarms]) d();
+  runLengthDisarms.clear();
+}
+
+/** "2 h", "30 min", "1 h 30 min": a run length as a person reads it. */
+function minutesText(m: number): string {
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return h && r ? `${h} h ${r} min` : h ? `${h} h` : `${r} min`;
+}
+
+/**
+ * The run's active-time limit at a pick-up (FOL-713 step 6, slice 4). At the
+ * first drive, the platform's figure (PlatformHooks.runLength) is fixed on
+ * the record; a read that fails leaves the run without one (said in the ops
+ * log), as limits that cannot be read hold nothing. At a later pick-up of a
+ * parked run, its deadline moves by the time it was parked, and the park is
+ * consumed (parkedAt cleared) so no later pick-up counts it again — whatever
+ * the run's status (reconcile resumes a run already marked running). True
+ * when the record changed and must be saved.
+ */
+async function takeRunLength(tenant: string, run: RunRecord, firstDrive: boolean): Promise<boolean> {
+  let changed = false;
+  if (firstDrive && !run.runLength && platform.runLength) {
+    try {
+      const l = await platform.runLength(tenant);
+      if (l && Number.isFinite(l.minutes) && l.minutes > 0) {
+        const from = Date.parse(run.drivenAt ?? "") || Date.now();
+        run.runLength = { minutes: l.minutes, by: l.by, until: new Date(from + l.minutes * 60_000).toISOString() };
+        changed = true;
+      }
+    } catch (err) {
+      opsError("run.length_unreadable", err, { tenant, runId: run.id }, "warn");
+    }
+  }
+  if (run.runLength && run.parkedAt) {
+    const parkedAt = Date.parse(run.parkedAt);
+    const now = Date.now();
+    if (Number.isFinite(parkedAt) && now > parkedAt) {
+      run.runLength = { ...run.runLength, until: new Date(Date.parse(run.runLength.until) + (now - parkedAt)).toISOString() };
+    }
+    run.parkedAt = null;
+    changed = true;
+  }
+  return changed;
+}
+
 export function driveRun(
   tenant: string,
   workspace: string,
@@ -6964,6 +7025,78 @@ function driveRunInner(
   // A parked run is paused, not finished — the completion bookkeeping in
   // `finally` (finishedAt, archive, memory stamps) must not touch it.
   let parked = false;
+
+  // FOL-713 step 6, slice 4: the run's active time (RunRecord.runLength).
+  // One timer per drive, for the time left; cleared when the drive ends.
+  let lengthTimer: ReturnType<typeof setTimeout> | null = null;
+  let driveOver = false;
+  const runLengthPassed = (): boolean => !!run.runLength && Date.now() >= Date.parse(run.runLength.until);
+  /** Stop the run as a person's stop would, from the driver itself: the
+   *  flag, a line saying why, the record, then its sandboxes (as the needs
+   *  refusal ends them). The stop handling the run already has ends it;
+   *  the worker settles it as any finished run. */
+  const killSandboxes = () => {
+    try {
+      if (process.env.FOLDRUN_RUN_ISOLATION === "container") killRunSandboxes(run.id);
+      else platform.killRunSandboxes(run.id);
+    } catch {
+      // a sandbox we cannot reach must not keep the stop from being written
+    }
+  };
+  /** A kill the cluster did not take (a failed delete) is tried again while
+   *  this drive lasts: a step with no timeout of its own has no other end. */
+  const killAgainWhileDriven = () => {
+    if (driveOver || !run.steps.some((s) => s.status === "running")) return;
+    killSandboxes();
+    lengthTimer = setTimeout(killAgainWhileDriven, 30_000);
+    lengthTimer.unref?.();
+  };
+  const expireRunLength = () => {
+    const ended = () => !run.runLength || driveOver || runLengthHalted || parked || !!run.parkedAt || run.stopRequested || !!run.budgetStop || run.status === "completed" || run.status === "failed";
+    if (ended()) return;
+    try {
+      // What another process wrote first wins (a person's stop, a budget
+      // answer): one ordinary save reads and keeps it before this decides.
+      save();
+      if (ended()) return;
+      const rl = run.runLength!;
+      run.stopRequested = true;
+      run.stoppedBy ??= "the run length limit";
+      const witness = run.steps.find((s) => s.status === "running") ?? run.steps.find((s) => s.status === "pending" || s.status === "awaiting-approval") ?? run.steps[0];
+      witness?.events.push({ t: new Date().toISOString(), type: "error", text: `run stopped: it has been active ${minutesText(rl.minutes)}, the most one run may be active on ${rl.by} — time it was parked (an approval, a wait:, room to start) is not counted` });
+      opsLog("info", "run.length_reached", { tenant, workspace, runId: run.id, ms: rl.minutes * 60_000 });
+      // The sandboxes go before the record says stopped: a driver that dies
+      // between the two leaves a run that is not yet failed, and the next
+      // pick-up finds it past its time and stops it again.
+      killSandboxes();
+      // A person's stop written while the sandboxes went keeps its name.
+      const disk = readRun(tenant, workspace, run.id);
+      if (disk?.stopRequested && disk.stoppedBy !== run.stoppedBy) run.stoppedBy = disk.stoppedBy;
+      save();
+      lengthTimer = setTimeout(killAgainWhileDriven, 30_000);
+      lengthTimer.unref?.();
+    } catch (err) {
+      // On a timer, outside the drive's own catch: a store that will not
+      // write must not take the worker (and every run on it) down. The
+      // next group's check, or the next pick-up, tries again.
+      opsError("run.length_stop_failed", err, { tenant, runId: run.id });
+    }
+  };
+  const disarmRunLength = () => {
+    driveOver = true;
+    if (lengthTimer) clearTimeout(lengthTimer);
+    lengthTimer = null;
+  };
+  runLengthDisarms.add(disarmRunLength);
+  const armRunLength = () => {
+    lengthTimer = null;
+    if (!run.runLength || driveOver || runLengthHalted) return;
+    const left = Date.parse(run.runLength.until) - Date.now();
+    if (!(left > 0)) return expireRunLength();
+    // Node fires at once past 2^31-1 ms (lessons, FOL-680): wait in pieces.
+    lengthTimer = setTimeout(armRunLength, Math.min(left, 2_000_000_000));
+    lengthTimer.unref?.();
+  };
   // FOL-703: refused by the needs gate — nothing ran, so nothing is archived,
   // stamped or harvested under its id (another run's files would be).
   let refusedBeforeStart = false;
@@ -7020,6 +7153,7 @@ function driveRunInner(
       // queued; and the files it runs are the workspace's latest revision
       // as it starts — a deploy's revision is its commit, and an edit through
       // /source makes one too. A re-run comes through here as well.
+      const firstDrive = !run.drivenAt;
       run.drivenAt ??= new Date().toISOString();
       if (run.revision === undefined) run.revision = await latestRevisionId(tenant, workspace);
       // FOL-669: a budget gate's answer is its claim (budget-answer.ts). One
@@ -7030,11 +7164,19 @@ function driveRunInner(
         const fresh = readRun(tenant, workspace, run.id);
         if (fresh) Object.assign(run, fresh);
       }
+      // FOL-713 step 6, slice 4: how long the run may be active. Fixed at
+      // its first drive (a move down later never cuts it), and moved later
+      // by each span it spent parked, at the pick-up, before anything starts
+      // or re-attaches. Saved at once, with drivenAt.
+      const lengthChanged = await takeRunLength(tenant, run, firstDrive);
       if (run.status !== "running") {
         run.status = "running";
         run.parkedAt = null;
         save();
-      }
+      } else if (lengthChanged) save();
+      // Past its time already (a run handed back after it): stopped before
+      // any step starts; otherwise stopped the moment it comes.
+      armRunLength();
 
       // A step still marked `running` here is an orphan: exactly one driver
       // holds a run's job, so whatever process set that status is gone —
@@ -7692,6 +7834,9 @@ function driveRunInner(
         }
         save();
 
+        // The run's active time (slice 4) is looked at again before a group
+        // starts: a timer that came late must not let the next one begin.
+        if (runLengthPassed()) expireRunLength();
         // A person asked for this to stop. Checked between groups, off the
         // record rather than in memory, because the request arrives in
         // another process — the same way an approval decision does. The
@@ -9311,6 +9456,10 @@ function driveRunInner(
         });
       }
     } finally {
+      // The run-length timer is this drive's: a park, the end or a throw
+      // ends it, so a parked run is never stopped by it (slice 4).
+      disarmRunLength();
+      runLengthDisarms.delete(disarmRunLength);
       // This driver's own registrations go with it, parked or not: whoever
       // resumes the run registers its own (FOL-713 B3b).
       fundGoes.delete(run.id);

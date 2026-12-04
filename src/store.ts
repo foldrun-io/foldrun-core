@@ -4443,6 +4443,15 @@ export interface RunRecord {
   /** When a worker first picked the run up: startedAt is when it was
    *  created, so the gap is its time in the queue. */
   drivenAt?: string | null;
+  /** How long this run may be active (a plan's run length, FOL-713 step 6
+   *  slice 4), fixed when it is first driven from the platform's answer
+   *  (PlatformHooks.runLength): `minutes`, who set it (`by`: "the Pro
+   *  plan"), and `until`, the moment it ends — moved later by every span
+   *  the run spends parked (waiting for a person, a `wait:` or room), when
+   *  a driver picks it back up. Past `until` the driver stops the run as a
+   *  person's stop would. Absent: no such limit. Never changed by a plan
+   *  change after the first drive. */
+  runLength?: { minutes: number; until: string; by: string };
   /** A re-run's source (FOL-72 step 6): which run, the 1-based step it
    *  started from, and the instruction it was given there when a person
    *  edited it for this re-run alone. */
