@@ -1704,6 +1704,26 @@ test("the repositories shared among workers give exactly the paths and cache of 
   }
 });
 
+test("one walk for every share: a folder the walk cannot search refuses the whole check, as each share's own walk did (5 Dec 2026)", async () => {
+  const { gitProtectedOffThread } = await import("../src/local-sandbox.ts");
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "gp-walk-"));
+  try {
+    spawnSync("git", ["init", "-q", d]);
+    spawnSync("git", ["init", "-q", path.join(d, "a")]);
+    const locked = path.join(d, "locked");
+    fs.mkdirSync(path.join(locked, "inner"), { recursive: true });
+    fs.chmodSync(locked, 0o000);
+    if (process.getuid?.() === 0) return; // root reads it anyway
+    await assert.rejects(gitProtectedOffThread(d, process.env.PATH ?? "", process.env, [d], new Map()), /could not be searched for nested git repositories/);
+    fs.chmodSync(locked, 0o755);
+    const paths = await gitProtectedOffThread(d, process.env.PATH ?? "", process.env, [d], new Map());
+    assert.ok(paths.some((p) => p.startsWith(path.join(d, "a", ".git"))), "the nested repository found by the one walk is protected");
+  } finally {
+    fs.chmodSync(path.join(d, "locked"), 0o755);
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("a folder deleted while the project is searched for repositories is passed over; the project itself is not (4 Dec 2026)", async () => {
   const { gitProtected: gp } = await import("../src/local-sandbox.ts");
   const fsMod = (await import("node:fs")).default;
