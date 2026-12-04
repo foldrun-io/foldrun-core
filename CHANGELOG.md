@@ -13,6 +13,87 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [45.0.0] — 2026-12-04
+
+### Breaking changes
+
+- an agent whose disallowedTools names a group or one of (2d548e9)
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `AgentInfo` from `@foldrun/core`
+- `StepAttempt` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `RunRecord` from `@foldrun/core`
+- `PlatformHooks` from `@foldrun/core`
+- `AgentReach` from `@foldrun/core/a2a-reach`
+- `LocalSandboxPolicy` from `@foldrun/core/local-sandbox`
+- `gitProtected` from `@foldrun/core/local-sandbox`
+
+### New in the public API
+
+- `GoRow` from `@foldrun/core`
+- `meteredSteps` from `@foldrun/core`
+- `rearmRunLengthForTests` from `@foldrun/core`
+- `disarmRunLengthTimers` from `@foldrun/core`
+- `UNDENIABLE` from `@foldrun/core`
+- `BUILT_IN_TOOLS` from `@foldrun/core`
+- `Denials` from `@foldrun/core`
+- `PROVIDER_SDK_TOOLS` from `@foldrun/core`
+- `toolDenials` from `@foldrun/core`
+- `deniedRef` from `@foldrun/core`
+- `grantedOwnToolNames` from `@foldrun/core`
+- `grantedBuiltinNames` from `@foldrun/core`
+- `keptScripts` from `@foldrun/core`
+- `grantedToolSet` from `@foldrun/core`
+- `exactPlatformDenials` from `@foldrun/core`
+- `Denials` from `@foldrun/core/tool-names`
+- `PROVIDER_SDK_TOOLS` from `@foldrun/core/tool-names`
+- `toolDenials` from `@foldrun/core/tool-names`
+- `deniedRef` from `@foldrun/core/tool-names`
+- `grantedOwnToolNames` from `@foldrun/core/tool-names`
+- `grantedBuiltinNames` from `@foldrun/core/tool-names`
+- `keptScripts` from `@foldrun/core/tool-names`
+- `grantedToolSet` from `@foldrun/core/tool-names`
+- `exactPlatformDenials` from `@foldrun/core/tool-names`
+- `GitPart` from `@foldrun/core/local-sandbox`
+- `GitCacheEntry` from `@foldrun/core/local-sandbox`
+- `gitCacheFileProblem` from `@foldrun/core/local-sandbox`
+- `gitCacheFileAt` from `@foldrun/core/local-sandbox`
+- `readGitCacheFile` from `@foldrun/core/local-sandbox`
+- `gitCacheText` from `@foldrun/core/local-sandbox`
+- `writeGitCacheFile` from `@foldrun/core/local-sandbox`
+
+- build(deps): Bump node-forge from 1.4.3 to 1.4.4 (#259) ([ca747b0](https://github.com/foldrun-io/foldrun-core/commit/ca747b0))
+- fix(runner): disallowedTools takes groups and own tools away (#349) ([2d548e9](https://github.com/foldrun-io/foldrun-core/commit/2d548e9))
+- perf(sandbox): one folder walk for every git share, checked again after ([6388e3b](https://github.com/foldrun-io/foldrun-core/commit/6388e3b))
+- test(sandbox): the git-cache walls test never makes ~/.foldrun (FOL-619, Codex) (#348) ([16e418b](https://github.com/foldrun-io/foldrun-core/commit/16e418b))
+- perf(sandbox): keep git's per-repository answers on disk between processes (FOL-619) (#347) ([f32d4a7](https://github.com/foldrun-io/foldrun-core/commit/f32d4a7))
+- feat(editor): every tool and closed value offered; dashboard locations after the In/Out doors (#343) ([8acde69](https://github.com/foldrun-io/foldrun-core/commit/8acde69))
+- fix(store): a step that ran is metered whatever its status now — a later loop cycle's skip keeps the earlier cycle's work (FOL-713 B3b-4a, Codex r8) ([caf6fd1](https://github.com/foldrun-io/foldrun-core/commit/caf6fd1))
+- fix(store): a carried step that ran again here is metered by this run's rows, folded or saved alike; one untouched here weighs nothing (FOL-713 B3b-4a, Codex r7) ([49e67ab](https://github.com/foldrun-io/foldrun-core/commit/49e67ab))
+- fix(store): the run's meter reads this run's saved goes on a step a loop rewound or a stop skipped, never a source run's; meteredSteps for its attribution (FOL-713 B3b-4a, Codex r6) ([3bc7115](https://github.com/foldrun-io/foldrun-core/commit/3bc7115))
+- fix(runner): an attempt's saved goes are metered when its worker never folded them; an attempt's first go asks the run-wide refusal after its funding; a throw keeps the slim receipt slim; an older host-named list is still read (FOL-713 B3b-4a, Codex r5) ([20cd37c](https://github.com/foldrun-io/foldrun-core/commit/20cd37c))
+- fix(runner): the run-wide refusal is asked again after a go's funding answer; a full re-run that never began leaves the slim go's receipt slim; each gateway its own cached list (FOL-713 B3b-4a, Codex r4) ([4fe3042](https://github.com/foldrun-io/foldrun-core/commit/4fe3042))
+- fix(runner): a go keeps the rates it started on; the step stands on the go its outcome is (FOL-713 B3b-4a, Codex r3) ([86ace40](https://github.com/foldrun-io/foldrun-core/commit/86ace40))
+- fix(runner): go rows after review round 2 — no gateway on the record, a go that never began is no row, a price list is its own gateway's (FOL-713 B3b-4a, Codex r2) ([caf45c7](https://github.com/foldrun-io/foldrun-core/commit/caf45c7))
+- fix(runner): go rows after review — a returned go is a receipt, a fallback priced on its own gateway, rent from the first checkpoint (FOL-713 B3b-4a, Codex r1) ([497d44e](https://github.com/foldrun-io/foldrun-core/commit/497d44e))
+- feat(runner): each go of a billed execution is its own try row, written when it starts (FOL-713 B3b-4a, amendments 17–17d) ([7c00290](https://github.com/foldrun-io/foldrun-core/commit/7c00290))
+- perf(sandbox): three git programs fewer per repository when the identity was just asked ([f1e65c1](https://github.com/foldrun-io/foldrun-core/commit/f1e65c1))
+- fix(sandbox): a folder deleted during the repository search no longer stops the sandbox opening; git's exec path asked once ([292b876](https://github.com/foldrun-io/foldrun-core/commit/292b876))
+- perf(sandbox): ask git about a folder's repositories side by side, on up to 6 workers ([5ff2a26](https://github.com/foldrun-io/foldrun-core/commit/5ff2a26))
+
+### feat
+
+- a run's active-time limit, fixed at its first drive and enforced by the driver (FOL-713 step 6, slice 4) ([abdff64](https://github.com/foldrun-io/foldrun-core/commit/abdff64))
+
+### fix
+
+- a run-length stop ends sandboxes off the thread, and starts nothing meanwhile (FOL-713 step 6, slice 4, Codex round 4) ([3578c94](https://github.com/foldrun-io/foldrun-core/commit/3578c94))
+- run length after Codex rounds 2 and 3 (FOL-713 step 6, slice 4) ([760c281](https://github.com/foldrun-io/foldrun-core/commit/760c281))
+
 ## [44.2.0] — 2026-12-04
 
 ### Widened in the public API
