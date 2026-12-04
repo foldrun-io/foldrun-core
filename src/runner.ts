@@ -7035,9 +7035,12 @@ function driveRunInner(
    *  flag, a line saying why, the record, then its sandboxes (as the needs
    *  refusal ends them). The stop handling the run already has ends it;
    *  the worker settles it as any finished run. */
-  const killSandboxes = () => {
+  /** The run's sandboxes, ended off the thread where the platform can
+   *  (a stop on a timer must not hold every other run on the worker). */
+  const killSandboxes = async (): Promise<void> => {
     try {
       if (process.env.FOLDRUN_RUN_ISOLATION === "container") killRunSandboxes(run.id);
+      else if (platform.killRunSandboxesAsync) await platform.killRunSandboxesAsync(run.id);
       else platform.killRunSandboxes(run.id);
     } catch {
       // a sandbox we cannot reach must not keep the stop from being written
@@ -7047,46 +7050,64 @@ function driveRunInner(
    *  this drive lasts: a step with no timeout of its own has no other end. */
   const killAgainWhileDriven = () => {
     if (driveOver || !run.steps.some((s) => s.status === "running")) return;
-    killSandboxes();
-    lengthTimer = setTimeout(killAgainWhileDriven, 30_000);
+    void killSandboxes().finally(() => {
+      if (driveOver) return;
+      lengthTimer = setTimeout(killAgainWhileDriven, 30_000);
+      lengthTimer.unref?.();
+    });
+  };
+  const retryLater = (next: () => void) => {
+    if (driveOver) return;
+    if (lengthTimer) clearTimeout(lengthTimer);
+    lengthTimer = setTimeout(next, 30_000);
     lengthTimer.unref?.();
   };
+  let expiring: Promise<void> | null = null;
   const expireRunLength = () => {
     const ended = () => !run.runLength || driveOver || runLengthHalted || parked || !!run.parkedAt || run.stopRequested || !!run.budgetStop || run.status === "completed" || run.status === "failed";
-    if (ended()) return;
+    if (expiring || ended()) return;
     try {
       // What another process wrote first wins (a person's stop, a budget
       // answer): one ordinary save reads and keeps it before this decides.
       save();
       if (ended()) return;
-      const rl = run.runLength!;
-      run.stopRequested = true;
-      run.stoppedBy ??= "the run length limit";
-      const witness = run.steps.find((s) => s.status === "running") ?? run.steps.find((s) => s.status === "pending" || s.status === "awaiting-approval") ?? run.steps[0];
-      witness?.events.push({ t: new Date().toISOString(), type: "error", text: `run stopped: it has been active ${minutesText(rl.minutes)}, the most one run may be active on ${rl.by} — time it was parked (an approval, a wait:, room to start) is not counted` });
-      opsLog("info", "run.length_reached", { tenant, workspace, runId: run.id, ms: rl.minutes * 60_000 });
-      // The sandboxes go before the record says stopped: a driver that dies
-      // between the two leaves a run that is not yet failed, and the next
-      // pick-up finds it past its time and stops it again.
-      killSandboxes();
-      // A person's stop written while the sandboxes went keeps its name.
-      const disk = readRun(tenant, workspace, run.id);
-      if (disk?.stopRequested && disk.stoppedBy !== run.stoppedBy) run.stoppedBy = disk.stoppedBy;
-      save();
-      lengthTimer = setTimeout(killAgainWhileDriven, 30_000);
-      lengthTimer.unref?.();
     } catch (err) {
       // On a timer, outside the drive's own catch: a store that will not
       // write must not take the worker (and every run on it) down. Tried
       // again in 30 s while the drive lasts (a step with no timeout of its
       // own may never reach the next group's check).
       opsError("run.length_stop_failed", err, { tenant, runId: run.id });
-      if (!driveOver) {
-        if (lengthTimer) clearTimeout(lengthTimer);
-        lengthTimer = setTimeout(() => (run.stopRequested ? killAgainWhileDriven() : expireRunLength()), 30_000);
-        lengthTimer.unref?.();
-      }
+      return retryLater(expireRunLength);
     }
+    // The sandboxes go before the record says stopped: a driver that dies
+    // between the two leaves a run that is not yet failed, and the next
+    // pick-up finds it past its time and stops it again.
+    expiring = killSandboxes().finally(() => {
+      expiring = null;
+      if (ended()) return;
+      try {
+        const rl = run.runLength!;
+        run.stopRequested = true;
+        run.stoppedBy ??= "the run length limit";
+        const witness = run.steps.find((s) => s.status === "running") ?? run.steps.find((s) => s.status === "pending" || s.status === "awaiting-approval") ?? run.steps[0];
+        witness?.events.push({ t: new Date().toISOString(), type: "error", text: `run stopped: it has been active ${minutesText(rl.minutes)}, the most one run may be active on ${rl.by} — time it was parked (an approval, a wait:, room to start) is not counted` });
+        opsLog("info", "run.length_reached", { tenant, workspace, runId: run.id, ms: rl.minutes * 60_000 });
+        // A person's stop written while the sandboxes went keeps its name.
+        const disk = readRun(tenant, workspace, run.id);
+        if (disk?.stopRequested && disk.stoppedBy !== run.stoppedBy) run.stoppedBy = disk.stoppedBy;
+        save();
+        retryLater(killAgainWhileDriven);
+      } catch (err) {
+        opsError("run.length_stop_failed", err, { tenant, runId: run.id });
+        retryLater(() => (run.stopRequested ? killAgainWhileDriven() : expireRunLength()));
+      }
+    });
+  };
+  /** Before a group starts: a run past its time starts nothing, and waits
+   *  for its stop (its sandboxes going off the thread) to be written. */
+  const holdForRunLength = async (): Promise<void> => {
+    if (runLengthPassed()) expireRunLength();
+    if (expiring) await expiring;
   };
   const disarmRunLength = () => {
     driveOver = true;
@@ -7842,7 +7863,7 @@ function driveRunInner(
 
         // The run's active time (slice 4) is looked at again before a group
         // starts: a timer that came late must not let the next one begin.
-        if (runLengthPassed()) expireRunLength();
+        await holdForRunLength();
         // A person asked for this to stop. Checked between groups, off the
         // record rather than in memory, because the request arrives in
         // another process — the same way an approval decision does. The

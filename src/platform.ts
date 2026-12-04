@@ -130,6 +130,9 @@ export interface PlatformHooks {
    *  whose figure it is, for the trail ("the Pro plan"). Null: no limit. A
    *  throw is read as no limit for this run. Optional: without it, none. */
   runLength?(tenant: string): Promise<{ minutes: number; by: string } | null>;
+  /** killRunSandboxes without holding the process's thread, for a stop made
+   *  on a timer (run length). Optional: the synchronous one otherwise. */
+  killRunSandboxesAsync?(runId: string): Promise<void>;
   /** FOL-713 B3b: an attempt of the execution ended and its try row is on
    *  the record (a retry may follow). Optional. */
   stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;

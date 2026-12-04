@@ -26,6 +26,8 @@ interface Opts {
   parkedMsAgo?: number;
   /** How long the one step works, unless its sandbox is ended first. */
   stepMs?: number;
+  /** The platform ends sandboxes off the thread, taking this long. */
+  asyncKillMs?: number;
   /** The record carries an answered budget stop. */
   budgetStop?: boolean;
   /** Called once the drive has started. */
@@ -38,7 +40,7 @@ async function drive(opts: Opts) {
   process.env.FOLDRUN_DATA = root;
   process.env.FOLDRUN_RUN_ISOLATION = "fake";
   process.env.ANTHROPIC_API_KEY ??= "sk-ant-api03-test-key-0000000000";
-  const before = { isolation: platform.isolation, kill: platform.killRunSandboxes, runLength: platform.runLength };
+  const before = { isolation: platform.isolation, kill: platform.killRunSandboxes, runLength: platform.runLength, killAsync: platform.killRunSandboxesAsync };
   let started = 0;
   const killed: string[] = [];
   const ends = new Set<() => void>();
@@ -62,6 +64,15 @@ async function drive(opts: Opts) {
       for (const e of ends) e();
       ends.clear();
     },
+    killRunSandboxesAsync:
+      opts.asyncKillMs === undefined
+        ? undefined
+        : async (id: string) => {
+            await new Promise((r) => setTimeout(r, opts.asyncKillMs));
+            killed.push(id);
+            for (const e of ends) e();
+            ends.clear();
+          },
     runLength:
       opts.hook === undefined
         ? undefined
@@ -97,7 +108,7 @@ async function drive(opts: Opts) {
     const events = final.steps.flatMap((s) => s.events.map((e) => `${e.type}: ${e.text}`));
     return { done: done!, final, events, started, killed, asked, pickedAt };
   } finally {
-    registerPlatform({ isolation: before.isolation, killRunSandboxes: before.kill, runLength: before.runLength });
+    registerPlatform({ isolation: before.isolation, killRunSandboxes: before.kill, runLength: before.runLength, killRunSandboxesAsync: before.killAsync });
     for (const [k, v] of [["FOLDRUN_DATA", prev.data], ["FOLDRUN_RUN_ISOLATION", prev.iso], ["ANTHROPIC_API_KEY", prev.key]] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -139,6 +150,13 @@ test("a run picked up past its time is stopped before any step starts, and says 
   assert.ok(r.killed.length >= 1, "its sandboxes ended");
   assert.ok(r.events.some((e) => /run stopped: it has been active 30 min, the most one run may be active on the Starter plan/.test(e)), r.events.join("\n"));
   assert.ok(r.final.steps.every((s) => s.status === "skipped" || s.status === "failed"), JSON.stringify(r.final.steps.map((s) => s.status)));
+});
+
+test("with the platform's kill off the thread, a run picked up past its time still starts nothing while its sandboxes go", async () => {
+  const r = await drive({ asyncKillMs: 300, driven: true, runLength: (now) => ({ minutes: 30, by: "the Starter plan", until: new Date(now - 1_000).toISOString() }) });
+  assert.equal(r.final.status, "failed");
+  assert.equal(r.started, 0, "no step started while the kill was on its way");
+  assert.ok(r.killed.length >= 1);
 });
 
 test("a step still working when the run's time comes is ended with its sandbox, not retried; the run is a stopped run", async () => {
