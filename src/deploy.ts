@@ -44,7 +44,7 @@ import { refNames } from "./refs.ts";
 import { secondModelProblems } from "./tool-names.ts";
 import { reuseAgentProblem } from "./step-reuse.ts";
 import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
-import matter, { configMatter } from "./matter.ts";
+import matter, { configMatter, opensFrontmatter } from "./matter.ts";
 import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
 import { conformanceIssues } from "./okf.ts";
 import { timezoneProblem } from "./clock.ts";
@@ -290,7 +290,7 @@ export function readTree(dir: string, opts: ReadTreeOptions = {}): DeployFile[] 
  */
 export function unopenedFrontmatter(raw: string): string | null {
   const text = raw.replace(/^\uFEFF/, "");
-  if (/^---\r?\n/.test(text)) return null;
+  if (opensFrontmatter(text)) return null;
   const lines = text.split(/\r?\n/);
   const close = lines.findIndex((l) => l.trim() === "---");
   if (close < 1) return null;
@@ -594,7 +594,7 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
   // The scanner warns about skills and library files (config/invalid-frontmatter).
   for (const f of files) {
     if (!STRICT_FRONTMATTER_PATH.test(f.path)) continue;
-    if (!/^\uFEFF?---\r?\n/.test(f.content)) continue;
+    if (!opensFrontmatter(f.content)) continue;
     try {
       matter(f.content);
     } catch (err) {
@@ -611,7 +611,7 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
   for (const f of files) {
     const kind = schemaKindOf(f.path);
     if (kind !== "agent" && kind !== "flow" && kind !== "agents-md") continue;
-    if (!/^\uFEFF?---\r?\n/.test(f.content)) continue;
+    if (!opensFrontmatter(f.content)) continue;
     let front: Record<string, unknown>;
     try {
       front = configMatter(f.content).data as Record<string, unknown>;

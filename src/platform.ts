@@ -455,6 +455,15 @@ const local: PlatformHooks = {
   // The flow's own `filter:` holds here too: a laptop has no fleet, but a
   // delivery the flow says is not for it is still not for it.
   admitTrigger: async (_tenant, _workspace, flow, opts) => {
+    // A flow that dedupes and debounces is refused here as on the platform
+    // (FOL-730; config/idempotency-with-debounce): check and the deploy
+    // refuse it, and a local trigger — a storage write, a chained run — must
+    // not run what every other surface calls broken. Imported here, not at
+    // the top: store.ts imports this file.
+    const { debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } = await import("./store.ts");
+    if (debouncesKeyedDeliveries({ idempotency: flow.idempotency ?? false, debounce: flow.debounce })) {
+      return { admit: false, reason: "quarantined", detail: KEYED_DEBOUNCE_PROBLEM };
+    }
     if (flow.filter == null || opts?.fields === undefined) return { admit: true };
     const v = matchFilter(flow.filter, opts.fields);
     return v.match ? { admit: true } : { admit: false, reason: "filtered", detail: `filter: ${v.reason} — no run started` };

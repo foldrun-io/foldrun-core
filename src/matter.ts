@@ -96,7 +96,29 @@ const ENGINES = {
 };
 const safe = (options?: Options): Options => ({ ...(options ?? {}), engines: { ...(options?.engines ?? {}), ...ENGINES } as Options["engines"] });
 
+/**
+ * Whether gray-matter reads this text as opening with frontmatter: `---` at
+ * the very start, not followed by another `-`, whatever else is on the line.
+ * Every check gates on this, so it sees exactly what the parser sees (FOL-730:
+ * `---yaml` and `--- ` once escaped every check while the runtime read them).
+ */
+export function opensFrontmatter(text: string): boolean {
+  return /^﻿?---(?!-)/.test(text);
+}
+
+/** Only a bare `---` (trailing spaces allowed) opens frontmatter: a word after
+ *  it names a gray-matter language (`---yaml`, `---json`), which every other
+ *  reader of the file — the checks, the editors, the patchers — would not see
+ *  as frontmatter at all. Thrown as a parse error, which readers already
+ *  treat as frontmatter that does not parse. */
+function bareOpener(input: string): void {
+  if (typeof input !== "string" || !opensFrontmatter(input)) return;
+  const first = input.replace(/^﻿/, "").split(/\r?\n/, 1)[0]!;
+  if (first.trimEnd() !== "---") throw new Error(`frontmatter opened with "${first.trim()}" — open it with a bare \`---\` line; only YAML frontmatter is read`);
+}
+
 function matter(input: string, options?: Options) {
+  bareOpener(input);
   return grayMatter(input, safe(options));
 }
 matter.stringify = grayMatter.stringify;
@@ -110,6 +132,7 @@ matter.test = grayMatter.test;
  * note's own `governance:` is its own (Codex debate, 21 Oct 2026).
  */
 export function configMatter(input: string, options?: Options) {
+  bareOpener(input);
   const file = grayMatter(input, safe(options));
   if (file.data && typeof file.data === "object" && !Array.isArray(file.data)) {
     (file as { data: Record<string, unknown> }).data = foldJobs(file.data as Record<string, unknown>);

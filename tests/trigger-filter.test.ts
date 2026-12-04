@@ -160,3 +160,16 @@ test("a nested pattern over a scalar or null does not match, even for not_in or 
   assert.equal(matchFilter({ sender: { type: { exists: false } } }, { sender: "x" }).match, false);
   assert.match(matchFilter({ sender: { type: "User" } }, { sender: 3 }).reason, /not an object/);
 });
+
+// FOL-730: a flow that both dedupes and debounces is refused by check, the
+// deploy and the platform's gate (FOL-686); the laptop's gate — which every
+// local trigger, storage included, asks — refused nothing and ran it.
+test("the laptop's gate refuses a flow that dedupes and debounces, as the platform's does", async () => {
+  const flow = parseFlow("f.md", "---\ntrigger: storage\npath: in/\nidempotency: \"{{x}}\"\ndebounce: 30s\n---\n\n1. [[a]] — go\n");
+  const v = await platform.admitTrigger("t", "w", flow, { body: "by: upload\n- storage/in/a.csv", tag: "storage_event", fields: { by: "upload", paths: ["in/a.csv"] } });
+  assert.equal(v.admit, false);
+  assert.equal(!v.admit && v.reason, "quarantined");
+  assert.match(!v.admit ? v.detail : "", /cannot be combined/);
+  const plain = parseFlow("g.md", "---\ntrigger: storage\npath: in/\ndebounce: 30s\nidempotency: none\n---\n\n1. [[a]] — go\n");
+  assert.deepEqual(await platform.admitTrigger("t", "w", plain, { fields: { by: "upload", paths: ["in/a.csv"] } }), { admit: true });
+});
