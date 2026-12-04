@@ -683,7 +683,9 @@ export function completionsAt(
       // Colleagues: a consult (agents:) or a delegate (subagents:).
       agents: vocab.agents.map((a) => ({ label: a, hint: "consult — answers, no tools" })),
       subagents: vocab.agents.map((a) => ({ label: a, hint: "delegate — own context and tools" })),
-      disallowedTools: [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }],
+      // search, history and desks are left out until the runner takes a
+      // denial of them away (FOL ticket: a denied group name matches nothing).
+      disallowedTools: [...TOOL_GROUPS.filter((c) => !["search", "history", "desks"].includes(c.label)), { label: "Bash" }, { label: "Write" }],
       when: [{ label: "schema" }, { label: "urgent" }],
       expect: ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` })),
     };
