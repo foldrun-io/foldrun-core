@@ -636,13 +636,52 @@ export function occurrences(hay: string, needle: string): number {
   return n;
 }
 
+/** Exactly one place `needle` starts in `hay`, overlaps counted ("aa" is in "aaa" twice): what lets an Edit of a
+ *  file never Read stand on its quoted text (Codex review, 4 Dec 2026). */
+export function onceExactly(hay: string, needle: string): boolean {
+  if (!needle) return false;
+  const at = hay.indexOf(needle);
+  return at >= 0 && hay.indexOf(needle, at + 1) < 0;
+}
+
+/** A file's mtime, or null when it is gone (a missing file is never fresh). */
+function mtimeOf(file: string): number | null {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** Why a file an Edit matched without a Read may not be written now: it changed, or went, since it was matched. */
+function changedSince(file: string, seenAt: number): string | null {
+  const now = mtimeOf(file);
+  if (now === null) return `${file} was removed`;
+  return now === seenAt ? null : `${file} changed on disk since its text was matched — Read it, then change it`;
+}
+
+/** A file an Edit matches without a Read, read safely (Codex review r2): opened without blocking, the opened file
+ *  checked to be a regular file (a path swapped for a FIFO between a check and the open is refused, never waited on),
+ *  bounded, and a file gone or unreadable a refusal — never a throw. A string is the refusal. */
+async function readUnread(ctx: ToolContext, file: string): Promise<Buffer | string> {
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return `${file} is not a regular file`;
+    const b = await readChecked(ctx, file, EDIT_TEXT_MAX + 1);
+    if (typeof b === "string") return b;
+    return b.length > EDIT_TEXT_MAX ? `${file} is larger than ${EDIT_TEXT_MAX / 1024 / 1024} MB — Read it, then change it` : b;
+  } catch (err) {
+    return `${file} could not be read (${(err as NodeJS.ErrnoException).code ?? String(err)})`;
+  }
+}
+
 /** At most this many replacements in one Edit `edits` list (FOL-294). */
 export const EDITS_MAX = 50;
 /** The most text one file may become through an `edits` list: chained replace_all must not grow without bound (Codex). */
 export const EDIT_TEXT_MAX = 16 * 1024 * 1024;
 
 /** One file's replacements, worked out before anything is written: the new text, or why not. */
-function applyEdits(file: string, before: string, list: { old_string: string; new_string: string; replace_all?: boolean }[]): { after: string; count: number } | { problem: string } {
+function applyEdits(file: string, before: string, list: { old_string: string; new_string: string; replace_all?: boolean }[], strict = false): { after: string; count: number } | { problem: string } {
   let text = before;
   let count = 0;
   for (const [i, e] of list.entries()) {
@@ -652,6 +691,7 @@ function applyEdits(file: string, before: string, list: { old_string: string; ne
     const n = occurrences(text, e.old_string);
     if (n === 0) return { problem: `${at}: old_string was not found${i ? " (after the changes before it in this file)" : ""} — Read the file and copy the text exactly` };
     if (n > 1 && e.replace_all !== true) return { problem: `${at}: old_string occurs ${n} times — add surrounding lines so it matches once, or pass replace_all: true` };
+    if (strict && e.replace_all !== true && !onceExactly(text, e.old_string)) return { problem: `${at}: old_string matches in more than one place (overlapping)` };
     const pos = text.indexOf(e.old_string);
     // Measured before it is built: n copies of new_string in place of old_string.
     const grows = (e.replace_all === true ? n : 1) * (e.new_string.length - e.old_string.length);
@@ -699,25 +739,29 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
     reals.set(r, file);
   }
   const plan: { file: string; before: string; after: string; count: number }[] = [];
+  /** Files matched without a Read, and their mtime then: kept here, never in ctx.reads until written. */
+  const matched = new Map<string, number>();
+  const freshness = (file: string) => (matched.has(file) ? changedSince(file, matched.get(file)!) : fs.existsSync(file) ? staleReason(ctx, file) : `${file} was removed`);
   for (const [file, list] of byFile) {
     const no = walled(ctx, file, true);
     if (no) return fail(`nothing was changed: ${no.text}`);
     if (!fs.existsSync(file)) return fail(`nothing was changed: ${file} does not exist — use Write to create it`);
     if (fs.statSync(file).isDirectory()) return fail(`nothing was changed: ${file} is a directory`);
-    // Never Read but every text quoted exactly: as the single Edit (4 Dec 2026). A text that does not match: the old refusal.
+    // Never Read but every text quoted exactly: as the single Edit (4 Dec 2026). A text that does not match: the old
+    // refusal. Counted as read only once written (Codex review: a failed batch must not let a later Write through).
     const unread = ctx.reads.get(file) === undefined;
     const stale = unread ? null : staleReason(ctx, file);
     if (stale) return fail(`nothing was changed: ${stale}`);
-    const seenAt = fs.statSync(file).mtimeMs;
-    const buf = await readChecked(ctx, file);
+    const seenAt = mtimeOf(file);
+    if (seenAt === null) return fail(`nothing was changed: ${file} was removed`);
+    const buf = unread ? await readUnread(ctx, file) : await readChecked(ctx, file);
     if (typeof buf === "string") return fail(`nothing was changed: ${buf}`);
     if (looksBinary(buf)) return fail(`nothing was changed: ${file} is not a text file`);
     const before = buf.toString("utf8");
-    const r = applyEdits(file, before, list);
-    if (unread && ("problem" in r || fs.statSync(file).mtimeMs !== seenAt)) return fail(`nothing was changed: ${file} exists and has not been read in this session — Read it first, then change it`);
+    const r = applyEdits(file, before, list, unread);
+    if (unread && ("problem" in r || changedSince(file, seenAt))) return fail(`nothing was changed: ${file} exists and has not been read in this session — Read it first, then change it`);
     if ("problem" in r) return fail(`nothing was changed: ${r.problem}`);
-    // What the checks before the write compare against: the file as it was when its texts were matched.
-    if (unread) ctx.reads.set(file, seenAt);
+    if (unread) matched.set(file, seenAt);
     plan.push({ file, before, after: r.after, count: r.count });
   }
   const notes: string[] = [];
@@ -731,11 +775,13 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
     }
     // The checks took time: each file is still as it was read.
     for (const p of plan) {
-      const again = fs.existsSync(p.file) ? staleReason(ctx, p.file) : `${p.file} was removed while the change was checked`;
+      const again = fs.existsSync(p.file) ? freshness(p.file) : `${p.file} was removed while the change was checked`;
       if (again) return fail(`nothing was changed: ${again}`);
     }
   }
   const done: typeof plan = [];
+  /** Files matched without a Read, with the mtime of this call's own write: counted as read once all are written. */
+  const written = new Map<string, number>();
   /** Put back what this call wrote — a file only while it holds this call's text, never over a change since (Codex).
    *  A change landing between that read and the write back is the window every Edit has between its stale check
    *  and its write; nothing here locks a file against other programs. */
@@ -756,7 +802,8 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
       try {
         if (ctx.sandbox) await writeInside(d.file, d.before, ctx);
         else writeWhole(d.file, d.before);
-        ctx.reads.set(d.file, fs.statSync(d.file).mtimeMs);
+        if (matched.has(d.file)) ctx.reads.delete(d.file);
+        else ctx.reads.set(d.file, fs.statSync(d.file).mtimeMs);
       } catch {
         left.push(`${d.file} (could not be put back — it holds the new text)`);
       }
@@ -765,7 +812,7 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
   };
   for (const p of plan) {
     // Each file just before its write: one changed meanwhile is not written over (Codex).
-    const moved = fs.existsSync(p.file) ? staleReason(ctx, p.file) : `${p.file} was removed`;
+    const moved = freshness(p.file);
     if (moved) {
       const left = await undo(done);
       return fail(`nothing was changed: ${moved}${left.length ? `; and ${left.join(", ")}` : done.length ? "; the files written before it were put back" : ""}`);
@@ -774,13 +821,19 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
       if (ctx.sandbox) await writeInside(p.file, p.after, ctx);
       else writeWhole(p.file, p.after);
       done.push(p);
-      ctx.reads.set(p.file, fs.statSync(p.file).mtimeMs);
+      // Files matched without a Read count as read only once the whole batch is written (below), never after a rollback.
+      // Its own write's mtime, taken now: a later stat could be another program's change (Codex review r3).
+      // One stat, inside this try: a failed one takes the rollback, as before.
+      const writtenAt = fs.statSync(p.file).mtimeMs;
+      if (matched.has(p.file)) written.set(p.file, writtenAt);
+      else ctx.reads.set(p.file, writtenAt);
     } catch (err) {
       // All or nothing: what was written goes back — this file too, if its write landed before the error.
       const left = await undo([...done, p]);
       return fail(`nothing was changed: ${p.file} could not be written (${err instanceof Error ? err.message : String(err)})${left.length ? `; and ${left.join(", ")}` : done.length ? "; the files written before it were put back" : ""}`);
     }
   }
+  for (const [file, at] of written) ctx.reads.set(file, at);
   const total = plan.reduce((n, p) => n + p.count, 0);
   return { text: `Edited ${plan.length} file${plan.length === 1 ? "" : "s"} (${total} replacement${total === 1 ? "" : "s"}): ${plan.map((p) => p.file).join(", ")}${notes.length ? `\n${notes.join("\n")}` : ""}` };
 }
@@ -788,11 +841,11 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
 const edit: EngineTool = {
   name: "Edit",
   description:
-    "Replace exact text in a file that has been Read. old_string must match the file character for character, " +
+    "Replace exact text in a file. Read it first unless you have its exact text already (from a command's output, say): old_string must match the file character for character, " +
     "whitespace and line breaks included, and must occur exactly once — add surrounding lines to make it unique, " +
     "or pass replace_all to change every occurrence. Nothing is changed when it does not match. " +
     "For one change made across several files (a rename, a signature and its callers), pass edits: a list of " +
-    "{file_path, old_string, new_string, replace_all?} applied in order, all or nothing — every file Read first.",
+    "{file_path, old_string, new_string, replace_all?} applied in order, all or nothing — each file Read first, or its texts quoted exactly.",
   input_schema: {
     type: "object",
     properties: {
@@ -837,17 +890,16 @@ const edit: EngineTool = {
     if (stale) return fail(stale);
     if (!from) return fail("old_string is empty — give the exact text to replace, or use Write for a whole file");
     if (from === to) return fail("old_string and new_string are the same — nothing to change");
-    const seenAt = fs.statSync(file).mtimeMs;
-    const buf = await readChecked(ctx, file);
+    const seenAt = mtimeOf(file);
+    if (seenAt === null) return fail(`${file} was removed`);
+    const buf = unread ? await readUnread(ctx, file) : await readChecked(ctx, file);
     if (typeof buf === "string") return fail(buf);
     if (looksBinary(buf)) return fail(`${file} is not a text file`);
     const before = buf.toString("utf8");
     const count = occurrences(before, from);
-    if (unread) {
-      if (count === 0 || (count > 1 && input.replace_all !== true) || fs.statSync(file).mtimeMs !== seenAt) return fail(staleReason(ctx, file) ?? `${file} has not been read in this session — Read it first, then change it`);
-      // What the later checks compare against: the file as it was when its text was matched.
-      ctx.reads.set(file, seenAt);
-    }
+    // Counted as read only once written (Codex review: a refused Edit must not let a later Write through).
+    if (unread && (count === 0 || (input.replace_all !== true && !onceExactly(before, from)) || changedSince(file, seenAt)))
+      return fail(`${file} exists and has not been read in this session — Read it first, then change it`);
     if (count === 0) {
       const hint = before.includes("\r\n") && !from.includes("\r\n") && occurrences(before.replace(/\r\n/g, "\n"), from) > 0
         ? " The file uses CRLF line endings and old_string uses LF."
@@ -869,7 +921,7 @@ const edit: EngineTool = {
       note = g.note;
       if (ctx.signal.aborted) return fail(`${file} was not changed: the step was stopped`);
       if (!fs.existsSync(file)) return fail(`${file} was not changed: it was removed while the change was checked`);
-      const again = staleReason(ctx, file);
+      const again = unread ? changedSince(file, seenAt) : staleReason(ctx, file);
       if (again) return fail(again);
     }
     try {

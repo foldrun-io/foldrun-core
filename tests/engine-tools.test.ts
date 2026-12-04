@@ -521,3 +521,52 @@ test("Edit edits: files never Read go ahead when every text is quoted exactly; a
     assert.equal(ok.isError, undefined, ok.text);
     assert.equal(fs.readFileSync(path.join(dir, "b.mjs"), "utf8"), "import { sum } from './a.mjs';\nsum(1, 2);\n");
   }));
+
+test("Edit without a Read, after Codex's review: a refused one never counts as a Read, overlaps are not 'once', a FIFO is never opened", () =>
+  withDir(async (dir, ctx) => {
+    // 1. A batch refused in a later file, and a syntax refusal: no Read is recorded, so Write still asks for one.
+    fs.writeFileSync(path.join(dir, "a.txt"), "alpha\n");
+    fs.writeFileSync(path.join(dir, "b.txt"), "beta\n");
+    const bad = await Edit.run({ edits: [{ file_path: "a.txt", old_string: "alpha", new_string: "A" }, { file_path: "b.txt", old_string: "gamma", new_string: "G" }] }, ctx);
+    assert.match(bad.text, /nothing was changed/);
+    assert.equal(ctx.reads.has(path.join(dir, "a.txt")), false, "a failed batch leaves no read behind");
+    assert.match((await Write.run({ file_path: "a.txt", content: "overwritten" }, ctx)).text, /has not been read/);
+    fs.writeFileSync(path.join(dir, "j.json"), '{"a": 1}\n');
+    const broke = await Edit.run({ file_path: "j.json", old_string: '"a": 1', new_string: '"a" 1' }, ctx);
+    assert.equal(broke.isError, true);
+    assert.equal(ctx.reads.has(path.join(dir, "j.json")), false, "a syntax refusal leaves no read behind");
+    // 2. "aa" starts twice in "aaa": not once, refused without a Read.
+    fs.writeFileSync(path.join(dir, "o.txt"), "aaa\n");
+    assert.match((await Edit.run({ file_path: "o.txt", old_string: "aa", new_string: "b" }, ctx)).text, /has not been read/);
+    assert.match((await Edit.run({ edits: [{ file_path: "o.txt", old_string: "aa", new_string: "b" }] }, ctx)).text, /nothing was changed/);
+    assert.equal(fs.readFileSync(path.join(dir, "o.txt"), "utf8"), "aaa\n");
+    // 3. A FIFO is refused before it is opened (a read of one with no writer would block).
+    if (process.platform !== "win32") {
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("mkfifo", [path.join(dir, "pipe")]);
+      assert.match((await Edit.run({ file_path: "pipe", old_string: "x", new_string: "y" }, ctx)).text, /not a regular file/);
+      assert.match((await Edit.run({ edits: [{ file_path: "pipe", old_string: "x", new_string: "y" }] }, ctx)).text, /not a regular file/);
+    }
+    // A written one does count: a second change needs no Read.
+    assert.equal((await Edit.run({ file_path: "b.txt", old_string: "beta", new_string: "BETA" }, ctx)).isError, undefined);
+    assert.equal(ctx.reads.has(path.join(dir, "b.txt")), true);
+  }));
+
+test("Edit edits rolled back after a failed write: files matched without a Read stay unread (Codex review r2)", (t) =>
+  withDir(async (dir, ctx) => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs a folder the user cannot write");
+    fs.writeFileSync(path.join(dir, "a.txt"), "alpha\n");
+    const locked = path.join(dir, "locked");
+    fs.mkdirSync(locked);
+    fs.writeFileSync(path.join(locked, "b.txt"), "beta\n");
+    fs.chmodSync(locked, 0o555);
+    try {
+      const r = await Edit.run({ edits: [{ file_path: "a.txt", old_string: "alpha", new_string: "A" }, { file_path: "locked/b.txt", old_string: "beta", new_string: "B" }] }, ctx);
+      assert.match(r.text, /nothing was changed: .*could not be written/);
+      assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), "alpha\n", "put back");
+      assert.equal(ctx.reads.has(path.join(dir, "a.txt")), false, "a rolled-back file is not counted as read");
+      assert.match((await Write.run({ file_path: "a.txt", content: "x" }, ctx)).text, /has not been read/);
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+  }));
