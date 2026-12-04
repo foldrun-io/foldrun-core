@@ -3790,7 +3790,17 @@ export interface StepAttempt {
   /** Bytes this try's sandbox moved (its share of the step's `traffic`). */
   rxBytes?: number;
   txBytes?: number;
+  /** FOL-713 B3b-4: the go (sandbox) this row is, by its attempt id: a go is
+   *  one row, whichever driver writes it. */
+  go?: string;
 }
+
+/** A go of a billed execution while its attempt runs (StepRecord.goes): a
+ *  row in waiting. `open` until the go returns (its figures unknown, its
+ *  start, key, wire and size known); `priceWire` is the model id its tokens
+ *  are priced at (the funded `wire` may be a tier's wire id for another
+ *  supply's map). */
+export type GoRow = Omit<StepAttempt, "n" | "attempt"> & { go: string; open?: boolean; priceWire?: string };
 
 /** The step's totals across its attempts, from the rows. Null where no
  *  attempt reported the figure — an in-process step rents no sandbox, and
@@ -4017,6 +4027,17 @@ export interface StepRecord {
   /** The slim go a lost browser pod ended, set aside while the step re-runs
    *  on full; recordAttempt makes it a `lost` row of `tries` and clears it. */
   podLostTry?: Omit<StepAttempt, "n" | "attempt" | "startedAt"> | null;
+  /** FOL-713 B3b-4 (amendments 17–17d): a billed execution's goes in the
+   *  attempt now running, each written when its sandbox is asked for — its
+   *  id, whose key, the model id it sends and is priced at, the size it
+   *  holds — and given its own cost, tokens, seconds and bytes when it
+   *  returns. recordAttempt makes each its own row of `tries` and clears
+   *  this; until then the meters read them (executionTries), so a go that a
+   *  retry, an overload, a rotated credential or a fallback replaced is
+   *  billed by its own supply and wire, and a driver that re-attaches to a
+   *  go prices and sizes it by what it started with. Absent on a step no
+   *  billing hook sees (its record is exactly as before). */
+  goes?: GoRow[] | null;
   /** When the step actually started and finished executing — not when the
    *  run reached it. A step's events approximate this (first and last), but
    *  a model can think for minutes before its first tool call, and a step
@@ -5802,8 +5823,21 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
  */
 export function executionTries(s: Pick<StepRecord, "tries" | "podLostTry" | "executionId">): StepAttempt[] {
   const tries = s.tries ?? [];
-  if (!s.podLostTry || !s.executionId) return tries;
-  return [...tries, { n: tries.length + 1, startedAt: "", ...s.podLostTry, execution: s.podLostTry.execution ?? s.executionId } as StepAttempt];
+  const out = !s.podLostTry || !s.executionId ? tries : [...tries, { n: tries.length + 1, startedAt: "", ...s.podLostTry, execution: s.podLostTry.execution ?? s.executionId } as StepAttempt];
+  // The attempt now running: each go that started is one (B3b-4), its row
+  // not yet written — a go still running holds its size and names its key,
+  // with no figures yet. A go already a row (a re-attach's) is not twice.
+  const written = new Set(out.map((t) => t.go).filter(Boolean));
+  // (Read off the record as it is: the parameter's type stays as released.)
+  const goes = ((s as { goes?: GoRow[] | null }).goes ?? []).filter((g) => !written.has(g.go));
+  if (!goes.length) return out;
+  return [
+    ...out,
+    ...goes.map((g, i) => {
+      const { open: _open, priceWire: _price, ...row } = g;
+      return { ...row, n: out.length + i + 1, execution: g.execution ?? s.executionId } as StepAttempt;
+    }),
+  ];
 }
 
 export function runExecutions(run: RunRecord): string[] {

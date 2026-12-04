@@ -10,8 +10,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { recordAttempt, startFlowRun, waitForRun } from "../src/runner.ts";
-import { executionMeter, runExecutions, runFailure, runListMeter, type FlowStep, type RunRecord } from "../src/store.ts";
+import { createFlowRun, driveRun, recordAttempt, startFlowRun, waitForRun } from "../src/runner.ts";
+import { executionMeter, executionTries, readRun, runExecutions, runFailure, runListMeter, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { resolveModel } from "../src/model-names.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -786,4 +786,213 @@ test("a lost slim go's bytes and size are its own; the full go's row counts what
   const [lost, full] = s.tries!;
   assert.deepEqual([lost.rxBytes, lost.reserved?.cpus], [100, 2]);
   assert.equal(full.rxBytes, 50);
+});
+
+// ---------------------------------------------------------------- B3b-4
+// Amendments 17–17d: every go that ran is its own billed row, written at its
+// start (key, wire, size), so a retry, a fallback or a re-attach after a
+// config change is billed by its own supply and wire — never lost, never
+// repriced.
+
+/** A gateway catalogue on disk for `base`, fresh: two models at prices far apart. */
+function catalogAt(base: string, models: Record<string, number>): void {
+  const file = path.join(process.env.FOLDRUN_DATA!, "catalog", `${new URL(base).hostname}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const rows = Object.entries(models).map(([id, per]) => ({ id, name: id, contextLength: null, promptPrice: per, completionPrice: per, tools: true, reasoning: null, efforts: null }));
+  fs.writeFileSync(file, JSON.stringify({ baseUrl: base, fetchedAt: new Date().toISOString(), models: rows }));
+}
+
+function withEnv(vars: Record<string, string | undefined>): () => void {
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  return () => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+}
+
+const usage = (n: number) => ({ inputTokens: n, outputTokens: n, cacheReadTokens: 0, cacheWriteTokens: 0 });
+
+// 17b: fails before B3b-4 (one row holding only the second go's cost).
+test("a busy provider's retry inside one attempt: each go is its own row, billed by what it spent", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    if (++n === 1) {
+      a.emit("error", "API Error: 529 Overloaded");
+      return bad(0.01);
+    }
+    return ok(0.02);
+  };
+  await withHooks(fake, () => null, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+    const s = done!.steps[0];
+    assert.equal(n, 2);
+    assert.equal(s.tries?.length, 2, "two goes, two rows");
+    assert.deepEqual(s.tries!.map((t) => t.costUsd), [0.01, 0.02]);
+    assert.deepEqual(s.tries!.map((t) => t.computeSecs), [1, 2], "each go's own seconds, never the sum on one");
+    assert.deepEqual(s.tries!.map((t) => t.status), ["failed", "completed"]);
+    assert.ok(s.tries![0].go && s.tries![1].go && s.tries![0].go !== s.tries![1].go, "each row names its go");
+    assert.ok(Math.abs((s.costUsd ?? 0) - 0.03) < 1e-9, "the step's cost is both goes'");
+    assert.equal(s.computeSecs, 3);
+    assert.ok(Math.abs(executionMeter(done!, s.executionId!).tokenCostUsd - 0.03) < 1e-9, "the execution is billed both goes");
+    assert.equal(s.goes, undefined, "nothing left waiting");
+  });
+});
+
+// 17, 17d: fails before B3b-4 (the primary's go dropped; the fallback priced at the primary's wire).
+test("a fallback go and the primary go it replaced are two rows, each priced at its own wire on its own key", async () => {
+  const restore = withEnv({
+    ANTHROPIC_BASE_URL: "http://cat.invalid",
+    ANTHROPIC_DEFAULT_SONNET_MODEL: "prim-model",
+    FOLDRUN_FALLBACK_BASE_URL: "http://fallback.invalid",
+    FOLDRUN_FALLBACK_TOKEN: "t",
+    FOLDRUN_FALLBACK_SONNET_MODEL: "fb-model",
+  });
+  try {
+    const fake: Fake = async (a) => {
+      if (a.env.ANTHROPIC_DEFAULT_SONNET_MODEL === "fb-model") return { ...ok(0), usage: usage(1000) };
+      a.emit("error", "API Error: 402 credit balance is too low");
+      return { ...bad(0), usage: usage(100) };
+    };
+    await withHooks(fake, () => null, async () => {
+      catalogAt("http://cat.invalid", { "prim-model": 0.000001, "fb-model": 0.001 });
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+      const s = done!.steps[0];
+      assert.equal(done!.status, "completed");
+      assert.equal(s.tries?.length, 2, "the primary's go is a row of its own");
+      const [prim, fb] = s.tries!;
+      assert.equal(prim.wire, "prim-model");
+      assert.equal(fb.wire, "fb-model");
+      assert.equal(prim.supply, "operator");
+      assert.equal(fb.supply, "operator", "the platform's fallback: the operator's key");
+      assert.ok(Math.abs((prim.costUsd ?? 0) - 200 * 0.000001) < 1e-12, `primary at its own price (${prim.costUsd})`);
+      assert.ok(Math.abs((fb.costUsd ?? 0) - 2000 * 0.001) < 1e-9, `fallback at the fallback's price, not the primary's (${fb.costUsd})`);
+      assert.ok(Math.abs(executionMeter(done!, s.executionId!).tokenCostUsd - (prim.costUsd! + fb.costUsd!)) < 1e-12);
+    });
+  } finally {
+    restore();
+  }
+});
+
+// 17c: fails before B3b-4 (a re-attached go priced at the new map and sized at the new settings).
+test("a go re-attached after the tier map and size settings changed is priced and sized as it started", async () => {
+  const restore = withEnv({ ANTHROPIC_BASE_URL: "http://cat.invalid", ANTHROPIC_DEFAULT_SONNET_MODEL: "new-model", FOLDRUN_RUNNER_CPUS: "4", FOLDRUN_RUNNER_MEMORY: "8Gi" });
+  try {
+    let resumed = false;
+    const fake: Fake = async (a) => {
+      resumed = !!a.resume;
+      return { ...ok(0), usage: usage(1000), timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 10_000 } };
+    };
+    await withHooks(fake, () => null, async () => {
+      const prevRes = platform.sandboxResumable;
+      registerPlatform({ sandboxResumable: (k) => k === "fake" });
+      try {
+        catalogAt("http://cat.invalid", { "old-model": 0.001, "new-model": 0.000001 });
+        const run = createFlowRun("acme", "desk", [step()], "f", "running");
+        const at = new Date().toISOString();
+        Object.assign(run.steps[0], {
+          status: "running",
+          attempts: 1,
+          attemptId: "att_00000000000000000a",
+          sandbox: { kind: "fake", ref: "pod-old", consumed: 1, since: at },
+          executionId: "x-00000000000000aa",
+          executionRun: run.id,
+          executionAdmitted: "x-00000000000000aa",
+          executionModel: "sonnet|old-model",
+          executionSupply: "operator",
+          supply: "operator",
+          attemptPending: 1,
+          tryStartedAt: at,
+          tryEventsFrom: 0,
+          trafficMark: { rxBytes: 0, txBytes: 0 },
+          goes: [{ go: "att_00000000000000000a", open: true, status: "failed", costUsd: null, tokens: null, computeSecs: null, startedAt: at, finishedAt: at, execution: "x-00000000000000aa", supply: "operator", wire: "old-model", priceWire: "old-model", reserved: { cpus: 1, memGiB: 2, diskGiB: 10 } }],
+        });
+        writeRun("acme", "desk", run);
+        await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+        const done = readRun("acme", "desk", run.id)!;
+        const s = done.steps[0];
+        assert.ok(resumed, "re-attached");
+        assert.equal(s.tries?.length, 1, "one go, one row");
+        const [row] = s.tries!;
+        assert.equal(row.go, "att_00000000000000000a");
+        assert.equal(row.wire, "old-model");
+        assert.deepEqual(row.reserved, { cpus: 1, memGiB: 2, diskGiB: 10 }, "the size it held, not today's settings");
+        assert.ok(Math.abs((row.costUsd ?? 0) - 2000 * 0.001) < 1e-9, `priced at the wire it started on (${row.costUsd})`);
+        assert.equal(executionMeter(done, s.executionId!).compute.coreSecs, 10, "10 s × 1 core");
+      } finally {
+        registerPlatform({ sandboxResumable: prevRes });
+      }
+    });
+  } finally {
+    restore();
+  }
+});
+
+// 17: a go's row is written when it starts — the meters see it before it returns.
+test("a go is on the record, with its key, wire and size, before its sandbox returns", async () => {
+  let seen: ReturnType<typeof executionTries> = [];
+  const fake: Fake = async (a) => {
+    const rec = readRun("acme", "desk", a.runId!)!;
+    seen = executionTries(rec.steps[0]);
+    return ok();
+  };
+  await withHooks(fake, () => null, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(seen.length, 1, "the running go counts");
+    assert.equal(seen[0].execution, done!.steps[0].executionId);
+    assert.equal(seen[0].supply, "operator");
+    assert.ok(seen[0].reserved && seen[0].reserved.cpus > 0, "with the size it holds");
+    assert.equal(seen[0].costUsd, null, "its figures come when it returns");
+    assert.equal(done!.steps[0].tries?.[0]?.go, seen[0].go);
+  });
+});
+
+// 16: no hooks, nothing new on the record.
+test("without billing hooks a retried go leaves no go rows: the record is as before", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    if (++n === 1) {
+      a.emit("error", "API Error: 529 Overloaded");
+      return bad(0.01);
+    }
+    return ok(0.02);
+  };
+  await withHooks(fake, () => null, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+    const s = done!.steps[0];
+    assert.equal(s.tries?.length, 1, "one row, as before");
+    assert.equal(s.tries![0].go, undefined);
+    assert.equal(s.goes, undefined);
+    assert.equal(s.costUsd, 0.02, "today's figure: the last go's");
+  }, false);
+});
+
+// 17 with the slim re-run: the lost slim go is a row of its own, marked lost, written when it started.
+test("a billed slim go the browser pod was lost under is its own row, then the full go's", async () => {
+  let n = 0;
+  const fake: Fake = async () => {
+    if (++n === 1) return { ...bad(0.05), image: { variant: "slim" }, browserPod: { reconnects: 3, reconnected: 0, lost: { cause: "lost", detail: "ECONNREFUSED" }, writes: [] } } as ContainerStepOutcome;
+    return { ...ok(0.07), image: { variant: "full" } } as ContainerStepOutcome;
+  };
+  await withHooks(fake, () => null, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const s = done!.steps[0];
+    assert.equal(n, 2);
+    assert.deepEqual(s.tries!.map((t) => t.status), ["lost", "completed"]);
+    assert.deepEqual(s.tries!.map((t) => t.costUsd), [0.05, 0.07]);
+    assert.deepEqual(s.tries!.map((t) => t.image), ["slim", "full"]);
+    assert.match(s.tries![0].error ?? "", /full image/);
+    assert.equal(s.podLostTry, undefined);
+    assert.ok(Math.abs(executionMeter(done!, s.executionId!).tokenCostUsd - 0.12) < 1e-9);
+  });
 });
