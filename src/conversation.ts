@@ -113,6 +113,10 @@ export interface RunContext {
    *  client's context id can find or join it, and the step resolves no
    *  secret at all (runner.ts agentContext). */
   shared?: true;
+  /** A koder session's cloud turn the platform admitted as that session's (FOL-466, messaging plan design 5): the step
+   *  is given session_send, and the session's trusted messages reach it mid-turn as other sessions' data. The platform
+   *  decides at every door whether the run really is admitted (its own record of it); this only asks for the tools. */
+  session?: true;
 }
 
 /** The id every turn of a project's shared coding agent carries. Never a
@@ -172,6 +176,9 @@ export interface SessionMessage {
   from: string;
   /** The sender's own conversation, when they sent it from one. */
   fromContext?: string;
+  /** Where the sender runs, as the platform stamped it (never as the sender claimed): `cloud` or `local` (sent with a
+   *  person's key, from their own computer or app). Absent on a message from before the stamp. */
+  place?: "cloud" | "local";
   at: string;
   text: string;
 }
@@ -582,7 +589,8 @@ export function messagesBlock(messages: readonly SessionMessage[] | undefined): 
   for (const m of messages.slice(0, SESSION_MESSAGE_LIMITS.perTurn)) {
     const body = cutRaw(m.text, SESSION_MESSAGE_LIMITS.textChars);
     const from = m.fromContext ? ` session="${escapeXml(m.fromContext)}"` : "";
-    const part = `<message id="${escapeXml(m.id)}" from="${escapeXml(m.from)}"${from} at="${escapeXml(m.at)}">${body.text}</message>\n`;
+    const place = m.place === "cloud" ? ` place="foldrun's cloud"` : m.place === "local" ? ` place="their own computer or app"` : "";
+    const part = `<message id="${escapeXml(m.id)}" from="${escapeXml(m.from)}"${from}${place} at="${escapeXml(m.at)}">${body.text}</message>\n`;
     // Counted as sent, not as escaped: how many fit does not depend on how
     // many `<` a sender wrote (escaping at most quadruples a body).
     const size = part.length - body.text.length + Math.min(m.text.length, SESSION_MESSAGE_LIMITS.textChars);

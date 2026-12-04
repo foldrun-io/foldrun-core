@@ -55,7 +55,7 @@ import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-t
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
-import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, type PeerInfo } from "./operator.ts";
+import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
@@ -1293,7 +1293,12 @@ export function agentContext(
   // all — none declared, none an API, MCP server or remote names, and so no
   // fallback to an account secret: it runs for every editor of the project,
   // on material they all share. Its tools are the agent's as usual.
-  const sharedTurn = !!identity.runId && readRun(tenant, workspace, identity.runId)?.context?.shared === true;
+  const turnContext = identity.runId ? readRun(tenant, workspace, identity.runId)?.context : undefined;
+  const sharedTurn = turnContext?.shared === true;
+  // A koder session's cloud turn the platform admitted as that session's (FOL-466): it gets session_send and its
+  // session's trusted messages mid-turn. The platform's doors decide whether it really is admitted; a compaction
+  // turn (bare) holds no tools at all.
+  const sessionTurn = !bare && turnContext?.session === true && !sharedTurn;
   // The prompt's sections, by name and by how often they change. Added in
   // the order they are computed; assembled stable first, so the model's
   // cache keeps the agent's half across steps and runs (prompt-layers.ts).
@@ -2227,8 +2232,9 @@ export function agentContext(
   // this step's parallel group. Who they are is known only when the group
   // launches, so the grant is here and the roster, the server and the
   // prompt's line are the step's (runStep).
-  const peers = wantPeers;
+  const peers = wantPeers || sessionTurn;
   if (peers) allowed.push(...PEER_TOOLS);
+  if (sessionTurn) parts.add("sessions", `# Other sessions\n\n${sessionTurnPromptLine()}`);
   // tools: [text] — extract_text, through the extraction service behind the
   // step's egress proxy. The server is the step's (it needs the step's roots
   // and, in a pod, the lease address); here the grant and the prompt's line.
