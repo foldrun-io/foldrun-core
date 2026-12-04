@@ -57,7 +57,7 @@ import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
 import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
-import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames } from "./tool-names.ts";
+import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import {
   type RoomLevel,
@@ -755,7 +755,8 @@ function toolRuntime(def: ToolDef): RuntimeSpec | null {
 export function agentRuntimeSpec(tenant: string, workspace: string, agentDir: string): RuntimeSpec | null {
   const file = path.join(agentDir, "agent.md");
   if (!fs.existsSync(file)) return null;
-  const front = safeMatter(fs.readFileSync(file, "utf8")).data;
+  // configMatter, as a step reads it: a guardrail: block's disallowedTools counts.
+  const front = configMatter(fs.readFileSync(file, "utf8")).data;
   const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
   const tools = grantedOwnToolNames(front)
     .map((name) => available[name])
@@ -1549,7 +1550,7 @@ export function agentContext(
   // disallowedTools: read once for the whole step (tool-names.ts). An inline
   // script it names is a tool by that name like any other: never run.
   const denials = toolDenials(front.disallowedTools);
-  const scriptSpecs = parseScripts(front.scripts).filter((sc) => !denials.own.has(sc.name));
+  const scriptSpecs = parseScripts(keptScripts(front.scripts, denials));
   // Workspace tools shadow account tools of the same name (nearest wins).
   const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
   // Resolved in one place (tool-names.ts) so nothing downstream can disagree

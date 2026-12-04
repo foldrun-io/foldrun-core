@@ -164,3 +164,21 @@ test("round 5: a lifted denial on an ask-mode tool widens; the Tools page counts
   assert.match(reuseAgentProblem({ tools: ["read", { mailer: "ask" }], disallowedTools: ["install"] }) ?? "", /own tools/, "a bare ask-mode own tool counts");
   assert.equal(reuseAgentProblem({ tools: ["read", { mailer: "ask" }], disallowedTools: ["install", "mailer"] }), null);
 });
+
+test("round 7: a script denied as written; [[read]] is own; a guardrail denial plans no runtime", async () => {
+  const { keptScripts: kept } = await import("../src/tool-names.ts");
+  const scripts = [{ name: "send-mail", run: "s.mjs" }, { name: "other", run: "o.mjs" }];
+  assert.deepEqual(kept(scripts, toolDenials(["send-mail"])), [scripts[1]]);
+  assert.deepEqual(kept(scripts, toolDenials(["send_mail"])), [scripts[1]], "or as the runner names it");
+  assert.deepEqual(Object.keys(agentReach({ scripts, disallowedTools: ["send-mail"] }).scripts), ["other"]);
+  const { reuseAgentProblem } = await import("../src/step-reuse.ts");
+  assert.match(reuseAgentProblem({ tools: ["read", "[[read]]"], disallowedTools: ["install"] }) ?? "", /own tools \(read\)/);
+  assert.equal(reuseAgentProblem({ tools: ["read"], scripts: [{ name: "x", run: "x.mjs" }], disallowedTools: ["install", "x"] }), null, "a denied inline script is no capability");
+  fs.writeFileSync(path.join(ws, "tools", "pkg.md"), "---\ntransport: script\nname: pkg\ndescription: Needs a package.\nrun: pkg.py\ninterpreter: python\nruntime:\n  packages: [requests]\n---\n");
+  fs.writeFileSync(path.join(ws, "tools", "pkg.py"), "print(1)\n");
+  const { agentRuntimeSpec } = await import("../src/runner.ts");
+  const on = agentRuntimeSpec("acme", "desk", mk("pkg-on", "tools: [pkg]\n"));
+  const off = agentRuntimeSpec("acme", "desk", mk("pkg-off", "tools: [pkg]\nguardrail:\n  disallowedTools: [pkg]\n"));
+  assert.ok(JSON.stringify(on).includes("requests"), JSON.stringify(on));
+  assert.ok(!JSON.stringify(off ?? {}).includes("requests"), JSON.stringify(off));
+});

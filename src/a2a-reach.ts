@@ -20,7 +20,7 @@
 // write doors (before/after trees) and the dashboard read the same answer.
 
 import { refList, refNames } from "./refs.ts";
-import { TOOL_MAP, isRuntimeTool, grantedOwnToolNames, toolDenials, deniedRef } from "./tool-names.ts";
+import { TOOL_MAP, isRuntimeTool, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -175,9 +175,8 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   if (!webDenied) for (const s of webSecrets(front, ctx.workspace ?? undefined)) secrets.add(s);
 
   const scripts: Record<string, string> = {};
-  for (const [i, e] of (Array.isArray(front.scripts) ? front.scripts : listOf(front.scripts)).entries()) {
+  for (const [i, e] of keptScripts(Array.isArray(front.scripts) ? front.scripts : listOf(front.scripts), den).entries()) {
     const name = typeof e === "string" ? e : e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : `#${i + 1}`;
-    if (den.own.has(name)) continue; // denied: the runner never runs it
     scripts[name] = stable(e);
   }
 

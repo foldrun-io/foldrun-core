@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { openPlain, UnsafeFileError } from "./safe-open.ts";
 import type { FlowStep } from "./store.ts";
-import { TOOL_MAP, toolDenials, deniedRef, grantedOwnToolNames } from "./tool-names.ts";
+import { TOOL_MAP, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
 import { refList } from "./refs.ts";
 
 /** Raised by hand whenever what goes into a key, or what a tool, parser or executor does with the same bytes,
@@ -100,7 +100,7 @@ export function reuseAgentProblem(front: ReuseAgentFront): string | null {
   const extra = grants.filter((t) => !READ_ONLY.has(t) && !taken.has(t));
   // Own tools are set up even in approval mode ({x: ask}), bare or linked:
   // any one left after disallowedTools: is a capability (grantedOwnToolNames).
-  const linked = grantedOwnToolNames(front).filter((n) => !TOOL_MAP[n]);
+  const linked = grantedOwnToolNames(front);
   if (extra.length) return `its tools: grant ${[...new Set(extra)].join(", ")}; a reused step may only read (tools: [read])`;
   if (linked.length) return `its tools: name the project's own tools (${linked.join(", ")}); a reused step may only read (tools: [read])`;
   if (!taken.has("install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
@@ -109,7 +109,8 @@ export function reuseAgentProblem(front: ReuseAgentFront): string | null {
   if (has(front.hooks)) return "it has hooks:, which can change what the step sees or answers";
   if (has(front.runtime)) return "it declares runtime:, whose install runs code before the first read";
   for (const k of ["mcpServers", "apis", "remotes", "agents", "subagents", "scripts"] as const) {
-    if (has(front[k])) return `it declares ${k}:, which reach past the pinned files`;
+    // A denied inline script never runs (runner.ts), so only the kept ones count.
+    if (has(k === "scripts" ? keptScripts(front.scripts, den) : front[k])) return `it declares ${k}:, which reach past the pinned files`;
   }
   return null;
 }

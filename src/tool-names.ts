@@ -227,3 +227,13 @@ export function grantedBuiltinNames(front: { tools?: unknown; disallowedTools?: 
     return !adds.every((t) => d.sdk.has(t));
   });
 }
+
+/** The `scripts:` entries `disallowedTools:` leaves: one is denied by its
+ *  name as written (`send-mail`) or as the runner registers it (`send_mail`). */
+export function keptScripts(raw: unknown, d: Denials): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((e) => {
+    const name = typeof e === "string" ? e : e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : null;
+    return !name || !(d.own.has(name) || d.own.has(name.replace(/[^a-zA-Z0-9_]/g, "_")));
+  });
+}
