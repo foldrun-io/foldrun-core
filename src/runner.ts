@@ -756,7 +756,11 @@ export function agentRuntimeSpec(tenant: string, workspace: string, agentDir: st
   const file = path.join(agentDir, "agent.md");
   if (!fs.existsSync(file)) return null;
   // configMatter, as a step reads it: a guardrail: block's disallowedTools counts.
-  const front = configMatter(fs.readFileSync(file, "utf8")).data;
+  // A file YAML cannot read is planned as safeMatter reads it: one broken
+  // agent must not stop the rest of the workspace's plan.
+  const raw = fs.readFileSync(file, "utf8");
+  let front: Record<string, unknown>;
+  try { front = configMatter(raw).data; } catch { front = safeMatter(raw).data; }
   const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
   const tools = grantedOwnToolNames(front)
     .map((name) => available[name])

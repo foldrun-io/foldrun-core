@@ -126,10 +126,10 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
           const searchRead = readSearchSettings(web.raw.search);
           const search = resolveSearch(searchRead.rest, "search");
           const fetch = resolveSearch(web.raw.fetch, "fetch");
-          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error) granted.push("WebSearch");
-          if (fetch.provider && fetch.shape !== "direct" && !fetch.error) granted.push("WebFetch");
+          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error) granted.push("provider:WebSearch");
+          if (fetch.provider && fetch.shape !== "direct" && !fetch.error) granted.push("provider:WebFetch");
         } catch {
-          granted.push("WebSearch", "WebFetch"); // unreadable: count the most it could be
+          granted.push("provider:WebSearch", "provider:WebFetch"); // unreadable: count the most it could be
         }
       }
     }
@@ -165,7 +165,9 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   const toolSpecs: Record<string, string> = {};
   for (const name of grantedOwnToolNames(front)) {
     const def = ctx.toolDefs?.get(name);
-    if (!def) continue;
+    // Set up even unseen here (a gallery tool): still a capability, so a
+    // lifted denial or a new approval-mode entry is reported.
+    if (!def) { toolSpecs[name] = "(resolved at run time)"; continue; }
     toolSpecs[name] = stable(def);
     for (const s of listOf(def.secrets)) if (SECRET_NAME.test(s)) secrets.add(s);
     named(def);

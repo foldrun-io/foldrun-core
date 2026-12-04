@@ -133,7 +133,7 @@ test("[[Bash]] denied leaves the SDK's Bash; reach sees bare Bash and bare web's
 
 test("a web provider's own tool is reach only when set; a denied web keeps its action limits", async () => {
   const plain = agentReach({ tools: ["web"] });
-  assert.ok(plain.tools.includes("Read") && !plain.tools.includes("WebSearch"));
+  assert.ok(plain.tools.includes("Read") && !plain.tools.includes("provider:WebSearch"));
   assert.ok(reachWidening(plain, agentReach({ tools: ["web"], web: { search: "zai" } })).some((w) => /WebSearch/.test(w)), "a provider's search added widens");
   const { agentContext } = await import("../src/runner.ts");
   const d = mk("web-denied-actions", "tools: [web]\nweb: {actions: [search], search: exa}\ndisallowedTools: [web]\n");
@@ -147,7 +147,7 @@ test("round 5: a lifted denial on an ask-mode tool widens; the Tools page counts
   const before = agentReach({ tools: [{ mailer: "ask" }], disallowedTools: ["mailer"] }, { toolDefs });
   const after = agentReach({ tools: [{ mailer: "ask" }] }, { toolDefs });
   assert.ok(reachWidening(before, after).some((w) => /mailer/.test(w)), reachWidening(before, after).join(" | "));
-  assert.ok(!agentReach({ tools: ["web"], web: { search: { name: "zai", safesearch: "invalid" } } }).tools.includes("WebSearch"), "a settings error withholds the provider tool");
+  assert.ok(!agentReach({ tools: ["web"], web: { search: { name: "zai", safesearch: "invalid" } } }).tools.includes("provider:WebSearch"), "a settings error withholds the provider tool");
   const { grantedBuiltinNames } = await import("../src/tool-names.ts");
   assert.deepEqual(grantedBuiltinNames({ tools: ["search", "code", "write", "read"], disallowedTools: ["search", "Bash", "write"] }), ["read"]);
   const { listAgents } = await import("../src/store.ts");
@@ -181,4 +181,13 @@ test("round 7: a script denied as written; [[read]] is own; a guardrail denial p
   const off = agentRuntimeSpec("acme", "desk", mk("pkg-off", "tools: [pkg]\nguardrail:\n  disallowedTools: [pkg]\n"));
   assert.ok(JSON.stringify(on).includes("requests"), JSON.stringify(on));
   assert.ok(!JSON.stringify(off ?? {}).includes("requests"), JSON.stringify(off));
+});
+
+test("round 8: an unseen ask-mode tool restored widens; a provider tool is not the project's; a broken agent does not stop the plan", async () => {
+  const before = agentReach({ tools: [{ docs: "ask" }], disallowedTools: ["docs"] });
+  assert.ok(reachWidening(before, agentReach({ tools: [{ docs: "ask" }] })).some((w) => /docs/.test(w)));
+  const proj = agentReach({ tools: ["web", "[[WebSearch]]"] });
+  assert.ok(reachWidening(proj, agentReach({ tools: ["web", "[[WebSearch]]"], web: { search: "zai" } })).some((w) => /provider:WebSearch/.test(w)));
+  const { agentRuntimeSpec } = await import("../src/runner.ts");
+  assert.doesNotThrow(() => agentRuntimeSpec("acme", "desk", mk("broken-yaml", "tools: [\n")));
 });
