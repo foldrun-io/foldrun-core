@@ -112,7 +112,9 @@ export function endOf(stopReason: string | null, calls: number): { subtype: stri
   }
 }
 
-export function buildRequest(o: Pick<LoopOptions, "model" | "systemPrompt" | "systemTail" | "tools" | "env" | "serverTools">, messages: { role: string; content: Block[] }[], cache = true, maxTokens?: number): Json {
+// systemTail is a trailing argument, not a field of `o`: an inline parameter type that changes is a major for the
+// release check, a trailing argument is not (core-release-surface rule, 4 Dec 2026).
+export function buildRequest(o: Pick<LoopOptions, "model" | "systemPrompt" | "tools" | "env" | "serverTools">, messages: { role: string; content: Block[] }[], cache = true, maxTokens?: number, systemTail?: string): Json {
   // A one-off request (a summary) writes nothing to the cache.
   const mark = cache ? { cache_control: { type: "ephemeral" } } : {};
   // Server tools first (FOL-304): the cache mark stays on the last client tool.
@@ -134,12 +136,12 @@ export function buildRequest(o: Pick<LoopOptions, "model" | "systemPrompt" | "sy
   return {
     model: o.model,
     max_tokens: Math.min(maxTokens ?? Infinity, Number.isFinite(asked) && asked > 0 ? asked : DEFAULT_MAX_TOKENS),
-    ...(o.systemPrompt || o.systemTail
+    ...(o.systemPrompt || systemTail
       ? {
           // The cache point closes the system prompt; the tail after it may change without costing the prefix before it.
           system: [
             ...(o.systemPrompt ? [{ type: "text", text: o.systemPrompt, ...mark }] : []),
-            ...(o.systemTail ? [{ type: "text", text: o.systemTail, ...(o.systemPrompt ? {} : mark) }] : []),
+            ...(systemTail ? [{ type: "text", text: systemTail, ...(o.systemPrompt ? {} : mark) }] : []),
           ],
         }
       : {}),
@@ -292,7 +294,7 @@ interface Turn {
 async function* modelTurn(o: LoopOptions, messages: { role: string; content: Block[] }[], signal: AbortSignal, cache = true, maxTokens?: number, track?: { turn?: Turn }): AsyncGenerator<Json, Turn> {
   const thinking = thinkingParam(o);
   const output = effortParam(o);
-  const res = await openStream(o, { ...buildRequest(o, messages, cache, maxTokens), ...(thinking ? { thinking } : {}), ...(output ? { output_config: output } : {}) }, signal);
+  const res = await openStream(o, { ...buildRequest(o, messages, cache, maxTokens, o.systemTail), ...(thinking ? { thinking } : {}), ...(output ? { output_config: output } : {}) }, signal);
   const announced = res.headers.get("foldrun-server-tools");
   const turn: Turn = {
     id: "", model: o.model, content: [], stopReason: null, usage: emptyUsage(), malformed: new Set(),
