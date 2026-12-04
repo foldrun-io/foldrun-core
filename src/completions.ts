@@ -10,7 +10,7 @@
 // renders them.
 
 import { PROVIDERS } from "./providers.ts";
-import { FRONTMATTER, JOBS, fieldsOfJob, type SchemaKind } from "./frontmatter-fields.ts";
+import { FRONTMATTER, JOBS, fieldsOfJob, schemaKindOf, type Job, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
   agents: string[];
@@ -90,8 +90,10 @@ const TOOL_GROUPS: Completion[] = [
   { label: "review", hint: "another provider's model reviews the code — needs second_model:" },
 ];
 
-/** Every tool the runtime grants by name with nothing to install, in the
- *  editor's order: the dashboard's Tools page lists them under Built in. */
+/** Every tool granted by name with nothing to install, in the editor's
+ *  order: the dashboard's Tools page lists them under Built in. web, docs and
+ *  video come from the platform's gallery, which the platform always has and
+ *  the CLI lays down on a laptop; a bare core with no gallery lacks them. */
 export const BUILT_IN_TOOLS: readonly string[] = TOOL_GROUPS.map((c) => c.label);
 
 const SDK_TOOL_NAMES: Completion[] = [
@@ -101,6 +103,9 @@ const SDK_TOOL_NAMES: Completion[] = [
   { label: "Glob", hint: "exact SDK name" },
   { label: "Grep", hint: "exact SDK name" },
   { label: "Bash", hint: "exact SDK name" },
+  { label: "MultiEdit", hint: "exact SDK name" },
+  { label: "NotebookEdit", hint: "exact SDK name" },
+  { label: "TodoWrite", hint: "exact SDK name" },
 ];
 
 const METHODS: Completion[] = ["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({ label: m }));
@@ -628,8 +633,13 @@ export function completionsAt(
     // the hand-written ones (with their hints) that the schema allows here,
     // then every other allowed value, so a value added to frontmatter-fields.ts
     // is offered with no second edit (and eval's trigger: is not a flow's).
-    const schemaKind = /(^|\/)AGENTS\.md$/.test(path) || path === "project.md" ? "agents-md" : SCHEMA_OF[kind];
-    const allowed = schemaKind && kv[1] === "" ? FRONTMATTER[schemaKind]?.find((f) => f.key === key && !f.legacy)?.values : undefined;
+    // The file's kind as the checker reads it (library/<kind>/…, .claude/agents/…
+    // included). A nested key counts only inside the job block that owns it
+    // (guardrail:\n  sandbox: ), never inside some other mapping.
+    const schemaKind = schemaKindOf(path);
+    const block = kv[1] !== "" ? before.slice(0, lineStart).split("\n").reverse().find((l) => /^\S/.test(l))?.match(/^([a-z]+):\s*$/)?.[1] : null;
+    const owned = kv[1] === "" || (!!schemaKind && !!block && (JOBS as readonly { name: string }[]).some((j) => j.name === block) && fieldsOfJob(schemaKind, block as Job).includes(key));
+    const allowed = schemaKind && owned ? FRONTMATTER[schemaKind]?.find((f) => f.key === key && !f.legacy)?.values : undefined;
     const items = allowed
       ? [...(byKey[key] ?? []).filter((c) => allowed.includes(c.label)), ...allowed.filter((v) => !(byKey[key] ?? []).some((c) => c.label === v)).map((v) => ({ label: v }))]
       : byKey[key];

@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { FRONTMATTER } from "../src/frontmatter-fields.ts";
-import { TOOL_MAP, RETIRED_TOOLS, PLATFORM_GROUPS } from "../src/tool-names.ts";
+import { TOOL_MAP, RETIRED_TOOLS, PLATFORM_GROUPS, BUILTIN_TOOLS } from "../src/tool-names.ts";
 
 const vocab: Vocabulary = { agents: [], flows: [], tools: [], skills: [], secrets: [], scripts: [], types: [] };
 const PATH: Record<string, string> = { agent: "agents/a/agent.md", flow: "flows/f.md", tool: "tools/t/tool.md", "agents-md": "AGENTS.md", eval: "evals/e.md", skill: "skills/s/SKILL.md" };
@@ -30,6 +30,15 @@ test("every closed value of every frontmatter field is offered after `key: `", (
 
 test("every tool grant the runtime serves is offered under tools:", () => {
   const got = offered(PATH.agent, "---\ntools:\n  - ");
-  const grants = [...Object.keys(TOOL_MAP).filter((k) => !(k in RETIRED_TOOLS)), ...PLATFORM_GROUPS];
+  const grants = [...Object.keys(TOOL_MAP).filter((k) => !(k in RETIRED_TOOLS)), ...PLATFORM_GROUPS, ...BUILTIN_TOOLS];
   assert.deepEqual(grants.filter((g) => !got.has(g)), []);
+});
+
+test("values follow the file's kind wherever it lives, and inside the job block that owns the field", () => {
+  assert.ok(offered("library/evals/e.md", "---\ntrigger: ").has("runs"), "a library eval is an eval");
+  assert.ok(!offered("library/evals/e.md", "---\ntrigger: ").has("webhook"), "not a flow's triggers");
+  assert.ok(offered(".claude/agents/a.md", "---\nsize: ").has("heavy"), "a Claude Code subagent is an agent");
+  assert.ok(offered(PATH.agent, "---\nguardrail:\n  sandbox: ").has("own"), "inside the block that owns it");
+  assert.ok(offered(PATH["agents-md"], "---\nobservability:\n  capture: ").has("metadata"));
+  assert.ok(!offered(PATH.agent, "---\nmcpServers:\n  sandbox: ").has("own"), "not inside an unrelated mapping");
 });
