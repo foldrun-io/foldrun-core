@@ -13,6 +13,41 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [44.0.0] — 2026-12-04
+
+### Breaking changes
+
+- `TriggerAdmission` from `@foldrun/core` — its declaration changed
+- `PlatformHooks` from `@foldrun/core` — stepAdmit changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepAttempt` from `@foldrun/core`
+- `RunRecord` from `@foldrun/core`
+- `buildFlowRun` from `@foldrun/core`
+- `createFlowRun` from `@foldrun/core`
+
+### New in the public API
+
+- `deletedRequestRun` from `@foldrun/core`
+- `executionTries` from `@foldrun/core`
+- `TriggerWindow` from `@foldrun/core`
+
+- fix(flows): a duration under a second is one second, never 0 (FOL-729) (#332) ([561d010](https://github.com/foldrun-io/foldrun-core/commit/561d010))
+- revert(runner): re-attach pricing and sizing back to main's behaviour; the re-attach-across-a-config-change case is pre-existing, planned for B3b-4 (amendment 17c) (FOL-713 B3b-2, Codex r18) ([dda41ae](https://github.com/foldrun-io/foldrun-core/commit/dda41ae))
+- fix(runner): a re-attached sandbox is priced at the wire it was funded for, and a lost slim pod sized by what its own driver held (FOL-713 B3b-2, Codex r17) ([c061f89](https://github.com/foldrun-io/foldrun-core/commit/c061f89))
+- fix(runner): a lost slim go is priced at the model it sent and sized by the attempt it ran in (FOL-713 B3b-2, Codex r16) ([326924b](https://github.com/foldrun-io/foldrun-core/commit/326924b))
+- fix(runner): a lost slim go carries the size it held and the bytes it moved; the full go's row counts what came after (FOL-713 B3b-2, Codex r15) ([71a7199](https://github.com/foldrun-io/foldrun-core/commit/71a7199))
+- fix(store): an execution's meter counts a lost slim go still waiting for its row — executionTries (FOL-713 B3b-2, Codex r14) ([6ca8934](https://github.com/foldrun-io/foldrun-core/commit/6ca8934))
+- fix(runner): a lost slim go's row keeps whose key and which model it rode (FOL-713 B3b-2, Codex r13) ([bf4d589](https://github.com/foldrun-io/foldrun-core/commit/bf4d589))
+- fix(runner): a billed delegated job killed by a restart before it ran ends with a row of its own (FOL-713 B3b-2, Codex r12) ([e9ebbf0](https://github.com/foldrun-io/foldrun-core/commit/e9ebbf0))
+- fix(runner): every fresh go is asked, a retry inside an attempt included (FOL-713 B3b-2, Codex r9) ([0d513e2](https://github.com/foldrun-io/foldrun-core/commit/0d513e2))
+- fix(runner): every attempt's first go is asked, whatever matched before (FOL-713 B3b-2, Codex r8) ([46e929a](https://github.com/foldrun-io/foldrun-core/commit/46e929a))
+- fix(runner): a fallback funded but never started leaves the record's funded model and payer as they were (FOL-713 B3b-2, Codex r7) ([c6f4624](https://github.com/foldrun-io/foldrun-core/commit/c6f4624))
+- feat(runner): a billed try row carries the wire id its go was funded for; a delegated job's go names its delegation (FOL-713 B3b-2) ([f74449a](https://github.com/foldrun-io/foldrun-core/commit/f74449a))
+
 ## [43.1.0] — 2026-12-03
 
 ### Widened in the public API
