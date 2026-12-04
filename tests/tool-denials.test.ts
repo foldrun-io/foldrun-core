@@ -238,5 +238,7 @@ test("round 14: the own-sandbox comparison counts install and plan mode", async 
   const { grantedToolSet } = await import("../src/tool-names.ts");
   assert.ok(grantedToolSet({ tools: ["read"] }).has("install"));
   assert.ok(!grantedToolSet({ tools: ["read"], disallowedTools: ["install"] }).has("install"));
-  assert.deepEqual([...grantedToolSet({ tools: ["code", "read"], permissionMode: "plan" })].sort(), ["Glob", "Grep", "Read"]);
+  assert.deepEqual([...grantedToolSet({ tools: ["code", "search"], permissionMode: "plan" })].sort(), ["Glob", "Grep", "Read"], "plan resets to reading");
+  assert.ok(!grantedToolSet({ tools: ["read"], disallowedTools: ["mcp__foldrun_install__install"] }).has("install"));
+  assert.ok(grantedToolSet({ tools: ["web"] }).has("Read") && !grantedToolSet({ tools: ["web"], disallowedTools: ["Read"] }).has("Read"));
 });

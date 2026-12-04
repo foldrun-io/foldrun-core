@@ -252,15 +252,25 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
   const plan = front.permissionMode === "plan";
   const out = new Set<string>();
   // install is every agent's unless plan mode or a denial takes it (runner.ts).
-  if (!plan && !d.platform.has("install")) out.add("install");
+  if (!plan && !d.platform.has("install") && !d.sdk.has("mcp__foldrun_install__install")) out.add("install");
   for (const ref of refList(front.tools)) {
     if (deniedRef(ref, d)) continue;
-    if (isOwnToolRef(ref)) { out.add(`[[${ref.name}]]`); continue; }
+    if (isOwnToolRef(ref)) {
+      out.add(`[[${ref.name}]]`);
+      // Bare web also gets Read (runner.ts); plan mode below resets it anyway.
+      if (!ref.linked && ref.name === "web" && !d.sdk.has("Read")) out.add("Read");
+      continue;
+    }
     if (ref.mode === "ask") continue;
     if (PLATFORM_GROUPS.has(ref.name)) { out.add(ref.name); continue; }
     for (const t of TOOL_MAP[RETIRED_TOOLS[ref.name] ?? ref.name] ?? [ref.name]) if (!d.sdk.has(t)) out.add(t);
   }
   // Plan mode: read-only, whatever else is granted (a2a-reach.ts does the same).
-  if (plan) for (const t of [...out]) if (!t.startsWith("[[") && !PLATFORM_GROUPS.has(t) && !TOOL_MAP.read!.includes(t)) out.delete(t);
+  // Plan mode replaces the grants with reading and the project's own tools
+  // (runner.ts agentContext), then applies the denials.
+  if (plan) {
+    const own = [...out].filter((t) => t.startsWith("[["));
+    return new Set([...TOOL_MAP.read!.filter((t) => !d.sdk.has(t)), ...own]);
+  }
   return out;
 }
