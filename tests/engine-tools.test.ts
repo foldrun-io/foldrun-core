@@ -38,9 +38,13 @@ test("Edit replaces exact text once, and changes nothing when it cannot", () =>
     const original = "const a = 1;\nconst b = 1;\nreturn a + b;\n";
     fs.writeFileSync(file, original);
 
-    const unread = await Edit.run({ file_path: "code.js", old_string: "a + b", new_string: "a - b" }, ctx);
+    // Never Read: refused unless the text is quoted exactly, once (4 Dec 2026) — a guess changes nothing.
+    const unread = await Edit.run({ file_path: "code.js", old_string: "a * b", new_string: "a - b" }, ctx);
     assert.match(unread.text, /has not been read in this session/);
+    const unreadTwice = await Edit.run({ file_path: "code.js", old_string: "= 1;", new_string: "= 2;" }, ctx);
+    assert.match(unreadTwice.text, /has not been read in this session/);
     assert.equal(fs.readFileSync(file, "utf8"), original, "an unread file is untouched");
+    assert.equal(ctx.reads.has(file), false, "and still counts as unread");
 
     await Read.run({ file_path: "code.js" }, ctx);
     const none = await Edit.run({ file_path: "code.js", old_string: "a * b", new_string: "x" }, ctx);
@@ -58,6 +62,16 @@ test("Edit replaces exact text once, and changes nothing when it cannot", () =>
     assert.match(all.text, /2 replacements/);
     assert.equal(fs.readFileSync(file, "utf8"), "const a = 2;\nconst b = 2;\nreturn a - b;\n");
     assert.deepEqual(fs.readdirSync(dir), ["code.js"], "no temporary file is left behind");
+    // Seen another way (cat in a command) and quoted exactly, once: the edit stands without a Read first.
+    const other = path.join(dir, "other.js");
+    fs.writeFileSync(other, "export const x = 1;\n");
+    const quoted = await Edit.run({ file_path: "other.js", old_string: "x = 1", new_string: "x = 2" }, ctx);
+    assert.equal(quoted.isError, undefined, quoted.text);
+    assert.equal(fs.readFileSync(other, "utf8"), "export const x = 2;\n");
+    // Changed on disk after that: refused as before.
+    fs.writeFileSync(other, "export const x = 3;\n");
+    fs.utimesSync(other, new Date(), new Date(Date.now() + 5000));
+    assert.match((await Edit.run({ file_path: "other.js", old_string: "x = 3", new_string: "x = 4" }, ctx)).text, /changed on disk since it was read/);
   }));
 
 test("Edit treats the replacement as text, and says when only the line endings differ", () =>
@@ -435,7 +449,8 @@ test("Edit edits: one change across files, all or nothing (FOL-294)", () =>
     assert.match(fs.readFileSync(path.join(dir, "a.ts"), "utf8"), /function last\(\)/);
     // A file not Read first, a syntax break, the same file by two paths, or mixed shapes: refused, nothing written.
     fs.writeFileSync(path.join(dir, "c.ts"), "const c = 1;\n");
-    assert.match((await Edit.run({ edits: [{ file_path: "c.ts", old_string: "1", new_string: "2" }] }, ctx)).text, /^nothing was changed: .*Read/);
+    // (Not Read and the text not in it: refused. Quoted exactly it would go ahead — the test just below.)
+    assert.match((await Edit.run({ edits: [{ file_path: "c.ts", old_string: "9", new_string: "2" }] }, ctx)).text, /^nothing was changed: .*Read/);
     await Read.run({ file_path: "c.ts" }, ctx);
     fs.symlinkSync(path.join(dir, "c.ts"), path.join(dir, "c-link.ts"));
     await Read.run({ file_path: "c-link.ts" }, ctx);
@@ -487,4 +502,22 @@ test("Edit edits: chained replace_all cannot grow a file without bound; a failed
     } finally {
       fs.chmodSync(path.join(dir, "ro"), 0o755);
     }
+  }));
+
+test("Edit edits: files never Read go ahead when every text is quoted exactly; a guess changes nothing (4 Dec 2026)", () =>
+  withDir(async (dir, ctx) => {
+    fs.writeFileSync(path.join(dir, "a.mjs"), "export function add(a, b) { return a + b; }\n");
+    fs.writeFileSync(path.join(dir, "b.mjs"), "import { add } from './a.mjs';\nadd(1, 2);\n");
+    const guess = await Edit.run({ edits: [
+      { file_path: "a.mjs", old_string: "function add(", new_string: "function sum(" },
+      { file_path: "b.mjs", old_string: "add(1, 3)", new_string: "sum(1, 3)" },
+    ] }, ctx);
+    assert.match(guess.text, /nothing was changed: .*b\.mjs exists and has not been read/);
+    assert.equal(fs.readFileSync(path.join(dir, "a.mjs"), "utf8"), "export function add(a, b) { return a + b; }\n", "all or nothing");
+    const ok = await Edit.run({ edits: [
+      { file_path: "a.mjs", old_string: "function add(", new_string: "function sum(" },
+      { file_path: "b.mjs", old_string: "add", new_string: "sum", replace_all: true },
+    ] }, ctx);
+    assert.equal(ok.isError, undefined, ok.text);
+    assert.equal(fs.readFileSync(path.join(dir, "b.mjs"), "utf8"), "import { sum } from './a.mjs';\nsum(1, 2);\n");
   }));

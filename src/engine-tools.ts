@@ -704,14 +704,20 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
     if (no) return fail(`nothing was changed: ${no.text}`);
     if (!fs.existsSync(file)) return fail(`nothing was changed: ${file} does not exist — use Write to create it`);
     if (fs.statSync(file).isDirectory()) return fail(`nothing was changed: ${file} is a directory`);
-    const stale = staleReason(ctx, file);
+    // Never Read but every text quoted exactly: as the single Edit (4 Dec 2026). A text that does not match: the old refusal.
+    const unread = ctx.reads.get(file) === undefined;
+    const stale = unread ? null : staleReason(ctx, file);
     if (stale) return fail(`nothing was changed: ${stale}`);
+    const seenAt = fs.statSync(file).mtimeMs;
     const buf = await readChecked(ctx, file);
     if (typeof buf === "string") return fail(`nothing was changed: ${buf}`);
     if (looksBinary(buf)) return fail(`nothing was changed: ${file} is not a text file`);
     const before = buf.toString("utf8");
     const r = applyEdits(file, before, list);
+    if (unread && ("problem" in r || fs.statSync(file).mtimeMs !== seenAt)) return fail(`nothing was changed: ${file} exists and has not been read in this session — Read it first, then change it`);
     if ("problem" in r) return fail(`nothing was changed: ${r.problem}`);
+    // What the checks before the write compare against: the file as it was when its texts were matched.
+    if (unread) ctx.reads.set(file, seenAt);
     plan.push({ file, before, after: r.after, count: r.count });
   }
   const notes: string[] = [];
@@ -823,15 +829,25 @@ const edit: EngineTool = {
     if (no) return no;
     if (!fs.existsSync(file)) return fail(`${file} does not exist — use Write to create it`);
     if (fs.statSync(file).isDirectory()) return fail(`${file} is a directory`);
-    const stale = staleReason(ctx, file);
+    // Never Read, but the text to replace is quoted exactly (the model saw the file another way, as `cat` in a
+    // command — measured 4 Dec 2026: the first Edit of a task refused for it, a Read and a whole round trip more):
+    // the edit stands on that text, once. Not found or not once, the old refusal. Changed since a Read: refused.
+    const unread = ctx.reads.get(file) === undefined;
+    const stale = unread ? null : staleReason(ctx, file);
     if (stale) return fail(stale);
     if (!from) return fail("old_string is empty — give the exact text to replace, or use Write for a whole file");
     if (from === to) return fail("old_string and new_string are the same — nothing to change");
+    const seenAt = fs.statSync(file).mtimeMs;
     const buf = await readChecked(ctx, file);
     if (typeof buf === "string") return fail(buf);
     if (looksBinary(buf)) return fail(`${file} is not a text file`);
     const before = buf.toString("utf8");
     const count = occurrences(before, from);
+    if (unread) {
+      if (count === 0 || (count > 1 && input.replace_all !== true) || fs.statSync(file).mtimeMs !== seenAt) return fail(staleReason(ctx, file) ?? `${file} has not been read in this session — Read it first, then change it`);
+      // What the later checks compare against: the file as it was when its text was matched.
+      ctx.reads.set(file, seenAt);
+    }
     if (count === 0) {
       const hint = before.includes("\r\n") && !from.includes("\r\n") && occurrences(before.replace(/\r\n/g, "\n"), from) > 0
         ? " The file uses CRLF line endings and old_string uses LF."
