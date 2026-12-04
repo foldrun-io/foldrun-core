@@ -121,3 +121,12 @@ test("reach: [[mailer]] is mailer, [[web]] reads the web; a denied tool is not l
   const row = listAgents("acme", "desk").find((a) => a.name === "lists")!;
   assert.deepEqual(row.ownTools, [], "denied tools are not the agent's");
 });
+
+test("[[Bash]] denied leaves the SDK's Bash; reach sees bare Bash and bare web's extras", async () => {
+  const left = (await ctx(mk("own-bash-denied", "tools: [Bash]\ndisallowedTools: [\"[[Bash]]\"]\n"))).allowed;
+  assert.ok(left.includes("Bash"), left.join(" "));
+  assert.ok(reachWidening(agentReach({ tools: ["[[Bash]]"] }), agentReach({ tools: ["[[Bash]]", "Bash"] })).length > 0, "bare Bash added is a widening");
+  assert.ok(reachWidening(agentReach({ tools: ["[[web]]"] }), agentReach({ tools: ["web"] })).some((w) => /Read/.test(w)), "bare web adds Read");
+  const { reuseAgentProblem } = await import("../src/step-reuse.ts");
+  assert.match(reuseAgentProblem({ tools: ["read", { "[[mailer]]": "ask" }], disallowedTools: ["install"] }) ?? "", /own tools/);
+});

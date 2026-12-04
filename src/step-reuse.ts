@@ -96,7 +96,8 @@ export function reuseAgentProblem(front: ReuseAgentFront): string | null {
   const grants = refs.filter((r) => !r.linked).flatMap((r) => TOOL_MAP[r.name] ?? [r.name]);
   const taken = new Set([...den.sdk, ...den.platform]);
   const extra = grants.filter((t) => !READ_ONLY.has(t) && !taken.has(t));
-  const linked = refs.filter((r) => r.linked).map((r) => r.name);
+  // Own tools are set up even in approval mode ({x: ask}): any one left is a capability.
+  const linked = refList(front.tools).filter((r) => r.linked && !deniedRef(r, den)).map((r) => r.name);
   if (linked.length) return `its tools: name the project's own tools (${linked.join(", ")}); a reused step may only read (tools: [read])`;
   if (extra.length) return `its tools: grant ${[...new Set(extra)].join(", ")}; a reused step may only read (tools: [read])`;
   if (!taken.has("install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";

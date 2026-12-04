@@ -197,7 +197,9 @@ export function toolDenials(raw: unknown): Denials {
 export function deniedRef(ref: { name: string; linked?: boolean }, d: Denials): boolean {
   if (ref.linked) return d.own.has(ref.name);
   if (PLATFORM_GROUPS.has(ref.name)) return d.platform.has(ref.name);
-  return !TOOL_MAP[ref.name] && d.own.has(ref.name);
+  // A bare SDK name (Bash) is the SDK's: only d.sdk filters it, so
+  // [[Bash]] denied takes the author's file and leaves the SDK's Bash.
+  return isOwnToolRef(ref as Ref) && d.own.has(ref.name);
 }
 
 /** The author's own tools `tools:` names, less those `disallowedTools:`

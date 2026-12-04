@@ -20,7 +20,7 @@
 // write doors (before/after trees) and the dashboard read the same answer.
 
 import { refList, refNames } from "./refs.ts";
-import { TOOL_MAP, PLATFORM_GROUPS, grantedOwnToolNames, toolDenials, deniedRef } from "./tool-names.ts";
+import { TOOL_MAP, isRuntimeTool, grantedOwnToolNames, toolDenials, deniedRef } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -114,9 +114,12 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
       // A link is the author's file. Only where the bare name is ours (a
       // platform group, a built-in) is it different reach: [[search]] is not
       // search, but [[mailer]] is mailer and [[web]] is web.
-      const key = ref.linked && (PLATFORM_GROUPS.has(ref.name) || TOOL_MAP[ref.name]) ? `[[${ref.name}]]` : ref.name;
+      const key = ref.linked && isRuntimeTool(ref.name) ? `[[${ref.name}]]` : ref.name;
       granted.push(key);
       own.push(key);
+      // Bare web also gets Read, and a provider's own search or fetch tool
+      // where web: names one (runner.ts): counted always, to be safe.
+      if (!ref.linked && ref.name === "web") granted.push("Read", "WebSearch", "WebFetch");
     }
   }
   // `install` is every agent's unless plan mode or disallowedTools: [install]
