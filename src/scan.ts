@@ -38,7 +38,7 @@ import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
-import { grantedBuiltinNames, grantedOwnToolNames } from "./tool-names.ts";
+import { grantedBuiltinNames, grantedToolSet } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
@@ -1023,9 +1023,8 @@ function scanAgents(agents: AgentFacts[], outward: Set<string>, toolDefs: Map<st
       const sub = byName.get(s);
       if (!sub || s === a.name) continue;
       // What each is granted after its own disallowedTools: (tool-names.ts).
-      const granted = (x: Record<string, unknown>) => [...grantedBuiltinNames(x), ...grantedOwnToolNames(x)];
-      const mine = granted(d);
-      const extra = [...new Set(granted(sub.data))].filter((t) => !mine.includes(t));
+      const mine = grantedToolSet(d);
+      const extra = [...grantedToolSet(sub.data)].filter((t) => !mine.has(t));
       if (sub.data.sandbox === "own") {
         if (extra.length) {
           push("security/subagent-own-sandbox", a.file, keyLine(a.lines, "subagents"), `subagent ${s} own ${extra.join(",")}`,

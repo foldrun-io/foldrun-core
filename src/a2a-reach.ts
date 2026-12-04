@@ -21,7 +21,7 @@
 
 import { refList, refNames } from "./refs.ts";
 import { parseScripts } from "./script-tools.ts";
-import { TOOL_MAP, isRuntimeTool, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
+import { TOOL_MAP, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -107,6 +107,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   const den = toolDenials(front.disallowedTools);
   const granted: string[] = [];
   const own: string[] = [];
+  const project = new Set<string>();
   for (const ref of refList(front.tools)) {
     if (ref.mode === "ask") continue; // approval mode: the runner does not grant it
     if (deniedRef(ref, den)) continue;
@@ -118,6 +119,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
       const key = ref.linked && isRuntimeTool(ref.name) ? `[[${ref.name}]]` : ref.name;
       granted.push(key);
       own.push(key);
+      if (isOwnToolRef(ref)) project.add(key); // the author's file: SDK denials do not reach it
       // Bare web also gets Read, and a provider's own search or fetch tool
       // where web: names one that is not a direct API (runner.ts builtins).
       if (!ref.linked && ref.name === "web") {
@@ -138,7 +140,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // `install` is every agent's unless plan mode or disallowedTools: [install]
   // takes it away (runner.ts, install-tool.ts): dropping that deny widens.
   if (!plan && !den.platform.has("install")) granted.push("install");
-  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => t !== "Bash" && t !== "install")]) : sorted(granted.filter((t) => t.startsWith("provider:") || own.includes(t) || !den.sdk.has(t))); // an own tool's denial was applied by deniedRef // provider:X was checked as X above
+  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => project.has(t) || (!den.sdk.has(t) && t !== "Bash" && t !== "install"))]) : sorted(granted.filter((t) => t.startsWith("provider:") || project.has(t) || !den.sdk.has(t))); // an own tool's denial was applied by deniedRef // provider:X was checked as X above
   const runsCode = tools.includes("Bash");
 
   const apis: Record<string, string> = {};

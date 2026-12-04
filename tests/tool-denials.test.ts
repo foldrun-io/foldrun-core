@@ -223,3 +223,13 @@ test("round 12: an ask-mode web tool's actions are reach; WebSearch denied keeps
   assert.ok(reachWidening(a, b).some((w) => /network/.test(w)), reachWidening(a, b).join(" | "));
   assert.deepEqual(reachWidening(agentReach({ tools: ["[[WebSearch]]"], disallowedTools: ["WebSearch"] }), agentReach({ tools: ["[[WebSearch]]"] })), []);
 });
+
+test("round 13: Bash named and denied runs no code; grantedToolSet expands groups", async () => {
+  assert.equal(agentReach({ tools: ["Bash"], disallowedTools: ["Bash"] }).runsCode, false);
+  assert.equal(agentReach({ tools: ["code"], disallowedTools: ["code"] }).runsCode, false);
+  assert.ok(reachWidening(agentReach({ tools: ["Bash"], disallowedTools: ["Bash"] }), agentReach({ tools: ["Bash"] })).length > 0);
+  const { grantedToolSet } = await import("../src/tool-names.ts");
+  assert.deepEqual([...grantedToolSet({ tools: ["write"], disallowedTools: ["read"] })].sort(), ["Edit", "Write"]);
+  assert.deepEqual([...grantedToolSet({ tools: ["write"], disallowedTools: ["write"] })].sort(), ["Glob", "Grep", "Read"]);
+  assert.deepEqual([...grantedToolSet({ tools: ["[[read]]", "search"] })].sort(), ["[[read]]", "search"]);
+});

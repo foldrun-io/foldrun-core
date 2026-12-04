@@ -242,3 +242,20 @@ export function keptScripts(raw: unknown, d: Denials): unknown[] {
     return !name || !(d.own.has(name) || d.own.has(name.replace(/[^a-zA-Z0-9_]/g, "_")));
   });
 }
+
+/** Everything a run may call after `disallowedTools:`, expanded: SDK tools
+ *  by name (write → Read Write Edit Glob Grep, less what is denied), platform
+ *  groups by name, project tools as `[[name]]` so a built-in of the same name
+ *  stays apart. For comparing two agents' reach. */
+export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unknown }): Set<string> {
+  const d = toolDenials(front.disallowedTools);
+  const out = new Set<string>();
+  for (const ref of refList(front.tools)) {
+    if (deniedRef(ref, d)) continue;
+    if (isOwnToolRef(ref)) { out.add(`[[${ref.name}]]`); continue; }
+    if (ref.mode === "ask") continue;
+    if (PLATFORM_GROUPS.has(ref.name)) { out.add(ref.name); continue; }
+    for (const t of TOOL_MAP[RETIRED_TOOLS[ref.name] ?? ref.name] ?? [ref.name]) if (!d.sdk.has(t)) out.add(t);
+  }
+  return out;
+}
