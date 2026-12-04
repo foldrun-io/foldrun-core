@@ -1828,7 +1828,8 @@ export { frontmatterErrorText };
 function bodyAfterFrontmatter(raw: string): string {
   // Any opener the parser takes (FOL-730: `---yaml` is refused now, and its
   // YAML must not be read as steps).
-  const m = raw.match(/^\uFEFF?---(?!-)[^\n]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/);
+  // An empty block closes on the next line (Codex r2).
+  const m = raw.match(/^\uFEFF?---(?!-)[^\n]*\n(?:[\s\S]*?\n)??---[ \t]*(?:\n|$)/);
   return m ? raw.slice(m[0].length) : raw;
 }
 
