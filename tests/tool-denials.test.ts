@@ -285,3 +285,10 @@ test("round 18: a transport is read as the runner reads it; an exactly denied gr
   const narrower = [files[1], { ...files[0], path: "agents/boss/agent.md" }].map((f) => f.path.includes("kid") ? { ...f, content: f.content.replace("sandbox: own", "sandbox: own\ndisallowedTools: [mcp__foldrun_peers__session_send]") } : f);
   assert.ok(!scanFiles(narrower).some((f) => f.rule === "security/subagent-own-sandbox"), "a child as narrow is not wider");
 });
+
+test("round 20: a denial reworded is no widening; install's exact denial lets a step be reused", async () => {
+  const a = agentReach({ tools: ["symbols"], disallowedTools: ["mcp__foldrun_symbols__symbols"] });
+  assert.deepEqual(reachWidening(a, agentReach({ tools: ["symbols"], disallowedTools: ["symbols"] })), []);
+  const { reuseAgentProblem } = await import("../src/step-reuse.ts");
+  assert.equal(reuseAgentProblem({ tools: ["read"], disallowedTools: ["mcp__foldrun_install__install"] }), null);
+});

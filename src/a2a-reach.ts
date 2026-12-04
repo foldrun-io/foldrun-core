@@ -246,7 +246,13 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
     hooks: sorted([...refNames(front.hooks), ...refNames(ctx.workspace?.hooks)]),
     plan,
     ownSandbox: front.sandbox === "own",
-    exactDenials: exactPlatformDenials(den),
+    // Only a denial that holds something back: of a group still granted and
+    // not already denied by its name (symbols denied either way is the same).
+    exactDenials: exactPlatformDenials(den).filter((x) => {
+      const server = /^mcp__foldrun_([a-z]+)__/.exec(x)?.[1];
+      const groups = !server || server === "second" ? ["debate", "review"].filter((g) => x.includes(g)) : [server];
+      return groups.some((g) => (g === "install" ? !plan : refNames(front.tools).includes(g)) && !den.platform.has(g));
+    }),
   };
 }
 
@@ -314,7 +320,12 @@ export function reachWidening(before: AgentReach | null, after: AgentReach): str
   if (gone.length) out.push(`hooks removed: ${gone.join(", ")}`);
   if (b.plan && !after.plan) out.push("permissionMode: plan removed");
   if (!b.ownSandbox && after.ownSandbox) out.push("sandbox: own");
-  const lifted = (b.exactDenials ?? []).filter((x) => !(after.exactDenials ?? []).includes(x));
+  // Lifted, and its group still granted after (denied by name instead is the same reach).
+  const groupsOf = (x: string) => {
+    const server = /^mcp__foldrun_([a-z]+)__/.exec(x)?.[1];
+    return !server || server === "second" ? ["debate", "review"].filter((g) => x.includes(g)) : [server];
+  };
+  const lifted = (b.exactDenials ?? []).filter((x) => !(after.exactDenials ?? []).includes(x) && groupsOf(x).some((g) => after.tools.includes(g)));
   if (lifted.length) out.push(`disallowedTools no longer denies ${lifted.join(", ")}`);
   return out;
 }

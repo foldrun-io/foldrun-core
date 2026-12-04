@@ -103,7 +103,7 @@ export function reuseAgentProblem(front: ReuseAgentFront): string | null {
   const linked = grantedOwnToolNames(front);
   if (extra.length) return `its tools: grant ${[...new Set(extra)].join(", ")}; a reused step may only read (tools: [read])`;
   if (linked.length) return `its tools: name the project's own tools (${linked.join(", ")}); a reused step may only read (tools: [read])`;
-  if (!taken.has("install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
+  if (!taken.has("install") && !taken.has("mcp__foldrun_install__install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
   const has = (v: unknown) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v as object).length));
   if (has(front.secrets)) return "it declares secrets:, and a secret's rotation cannot be seen in what is kept";
   if (has(front.hooks)) return "it has hooks:, which can change what the step sees or answers";
