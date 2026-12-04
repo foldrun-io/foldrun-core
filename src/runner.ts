@@ -1546,7 +1546,10 @@ export function agentContext(
   const remotes = parseRemotes(front.remotes);
   // Scripts declared inline on the agent, plus any script-type tool it
   // granted — one list grants both kinds.
-  const scriptSpecs = parseScripts(front.scripts);
+  // disallowedTools: read once for the whole step (tool-names.ts). An inline
+  // script it names is a tool by that name like any other: never run.
+  const denials = toolDenials(front.disallowedTools);
+  const scriptSpecs = parseScripts(front.scripts).filter((sc) => !denials.own.has(sc.name));
   // Workspace tools shadow account tools of the same name (nearest wins).
   const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
   // Resolved in one place (tool-names.ts) so nothing downstream can disagree
@@ -1602,7 +1605,6 @@ export function agentContext(
   };
 
   // A denied own tool is never set up: no server, no script, no secrets.
-  const denials = toolDenials(front.disallowedTools);
   for (const name of requested) grantOwnTool(name);
 
   // Inline servers, Claude Code's field name and shape.

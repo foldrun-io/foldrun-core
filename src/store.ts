@@ -52,6 +52,7 @@ import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
 export function readFrontmatter(file: string): Record<string, unknown> {
   return configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
 }
+import { parseScripts } from "./script-tools.ts";
 import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
@@ -1757,10 +1758,9 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
       }
       const tools = refNames(data.tools);
       // web counts only when granted after disallowedTools: (runner.ts).
-      // An inline script named web runs whatever disallowedTools says of the
-      // folder tool (runStep reads the surviving scripts), so it counts too.
-      const inlineWeb = (Array.isArray(data.scripts) ? data.scripts : [data.scripts]).some((e) => e === "web" || (!!e && typeof e === "object" && (e as { name?: unknown }).name === "web"));
-      const webGranted = (tools.includes("web") && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools))) || inlineWeb;
+      // The folder tool or a runnable inline script named web, unless
+      // disallowedTools takes web away (both go: runner.ts).
+      const webGranted = (tools.includes("web") || parseScripts(data.scripts).some((sc) => sc.name === "web")) && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools));
       const actions = webConfig(data, { ...accountFront, ...workspaceFront }).actions;
       const readsWeb = webGranted && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
       const network = {

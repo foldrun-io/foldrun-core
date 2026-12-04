@@ -177,6 +177,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   const scripts: Record<string, string> = {};
   for (const [i, e] of (Array.isArray(front.scripts) ? front.scripts : listOf(front.scripts)).entries()) {
     const name = typeof e === "string" ? e : e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : `#${i + 1}`;
+    if (den.own.has(name)) continue; // denied: the runner never runs it
     scripts[name] = stable(e);
   }
 
