@@ -293,12 +293,21 @@ export function listEvals(tenant: string, workspace: string): EvalInfo[] {
     .readdirSync(dir)
     .filter((f) => f.endsWith(".md"))
     .sort()
-    .map((f) => {
+    .flatMap((f) => {
       const raw = fs.readFileSync(path.join(dir, f), "utf8");
+      // An eval whose frontmatter does not parse is left out, not thrown out
+      // of the listing with every eval beside it: check reports it and the
+      // deploy refuses it (FOL-730: `---yaml` parsed before and is refused now).
+      let info: EvalInfo;
+      try {
+        info = parseEval(f, raw, judgeDefaults(tenant, workspace));
+      } catch {
+        return [];
+      }
       // The version is taken from the same read the eval is parsed from, so
       // a grade names the rubric that produced it even if the file changes
       // while its judges answer.
-      return { ...parseEval(f, raw, judgeDefaults(tenant, workspace)), revision: crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12) };
+      return [{ ...info, revision: crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12) }];
     });
 }
 

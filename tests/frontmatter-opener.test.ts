@@ -42,3 +42,35 @@ test("a flow opened `--- ` (trailing space) is checked like any other", () => {
   assert.ok(f.some((x) => x.file === "flows/f.md" && x.rule === "config/unknown-field"), JSON.stringify(f.map((x) => [x.rule, x.file])));
   assert.ok(deployIssues(files as never).some((i) => /idempotency-with-debounce/.test(i.message)), "the deploy's frontmatter refusals see it too");
 });
+
+// Codex r1 on FOL-730: a file that parsed before (`---yaml`) and is refused
+// now must not take its neighbours down, or be read as steps.
+test("an eval opened `---yaml` is left out of the listing; the others are listed", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { listEvals } = await import("../src/evals.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-opener-"));
+  const prev = process.env.FOLDRUN_DATA;
+  const prevWs = process.env.FOLDRUN_WORKSPACE;
+  process.env.FOLDRUN_DATA = root;
+  delete process.env.FOLDRUN_WORKSPACE;
+  try {
+    const ev = path.join(root, "acme", "workspaces", "desk", "evals");
+    fs.mkdirSync(ev, { recursive: true });
+    fs.writeFileSync(path.join(ev, "a.md"), "---yaml\nagent: writer\n---\n\n## one\nhi\n");
+    fs.writeFileSync(path.join(ev, "b.md"), "---\nagent: writer\n---\n\n## one\nhi\n");
+    assert.deepEqual(listEvals("acme", "desk").map((e) => e.file), ["b.md"]);
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    if (prevWs !== undefined) process.env.FOLDRUN_WORKSPACE = prevWs;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a flow opened `---yaml` reads no steps out of its frontmatter", async () => {
+  const { parseFlow } = await import("../src/store.ts");
+  const f = parseFlow("f.md", "---yaml\ndescription: |\n  1. [[example]] — illustration\n---\n2. [[actual]] — go\n");
+  assert.deepEqual(f.steps.map((s) => s.agent), ["actual"]);
+});

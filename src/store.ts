@@ -1826,7 +1826,9 @@ export { frontmatterErrorText };
 /** The body of a file whose frontmatter would not parse: what follows the
  *  closing fence, so a flow's steps can still be read and shown. */
 function bodyAfterFrontmatter(raw: string): string {
-  const m = raw.match(/^---\n[\s\S]*?\n---[ \t]*(?:\n|$)/);
+  // Any opener the parser takes (FOL-730: `---yaml` is refused now, and its
+  // YAML must not be read as steps).
+  const m = raw.match(/^\uFEFF?---(?!-)[^\n]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/);
   return m ? raw.slice(m[0].length) : raw;
 }
 
