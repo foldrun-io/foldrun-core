@@ -477,8 +477,11 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     if (!m) continue;
     agentNames.push(m[1]);
     const data = front(f.content);
-    // What a run sets up: a denied outward tool sends nothing (tool-names.ts).
-    if (grantedOwnToolNames(data).some((t: string) => outwardTools.has(t))) outwardAgents.push(m[1]);
+    // What a run sets up: a denied outward tool sends nothing (tool-names.ts),
+    // read as the runner reads it (a guardrail: block's denial counts).
+    let config: Record<string, unknown> = data;
+    try { config = configMatter(f.content).data as Record<string, unknown>; } catch { /* front()'s reading stands */ }
+    if (grantedOwnToolNames(config).some((t: string) => outwardTools.has(t))) outwardAgents.push(m[1]);
     reuseAgents[m[1]] = reuseAgentProblem(data);
     for (const w of webWarnings(data, { chrome, chromium })) out.push({ where: f.path, message: w });
     // tools: [debate, review] and second_model: (FOL-418) — warnings, a new rule.

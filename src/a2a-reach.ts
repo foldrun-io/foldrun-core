@@ -137,7 +137,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // `install` is every agent's unless plan mode or disallowedTools: [install]
   // takes it away (runner.ts, install-tool.ts): dropping that deny widens.
   if (!plan && !den.platform.has("install")) granted.push("install");
-  const tools = plan ? sorted([...TOOL_MAP.read!, ...own].filter((t) => !den.sdk.has(t) && t !== "Bash" && t !== "install")) : sorted(granted.filter((t) => !den.sdk.has(t)));
+  const tools = plan ? sorted([...TOOL_MAP.read!, ...own].filter((t) => !den.sdk.has(t) && t !== "Bash" && t !== "install")) : sorted(granted.filter((t) => t.startsWith("provider:") || !den.sdk.has(t))); // provider:X was checked as X above
   const runsCode = tools.includes("Bash");
 
   const apis: Record<string, string> = {};
@@ -285,7 +285,7 @@ export function reachWidening(before: AgentReach | null, after: AgentReach): str
     // A new folder tool already said above as a new tool is not said twice;
     // one set up but not in tools (approval mode, a denial lifted) is said here.
     const newTools = after.tools.filter((t) => !b.tools.includes(t));
-    const said = k === "toolSpecs" ? changed.filter((n) => n in b[k] || !newTools.includes(n)) : changed;
+    const said = k === "toolSpecs" ? changed.filter((n) => n in b[k] || !(newTools.includes(n) || newTools.includes(`[[${n}]]`))) : changed;
     if (said.length) out.push(`${k === "toolSpecs" ? "tools" : k} ${said.map((n) => (n in b[k] ? `${n} (changed)` : n)).join(", ")}`);
   }
   added("subagents", b.subagents, after.subagents);

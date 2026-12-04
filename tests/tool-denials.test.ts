@@ -198,3 +198,11 @@ test("round 9: an SDK denial of WebSearch is reach; a denied outward tool or ask
   const { grantedBuiltinNames } = await import("../src/tool-names.ts");
   assert.deepEqual(grantedBuiltinNames({ tools: ["ask"], disallowedTools: ["ask"] }), []);
 });
+
+test("round 10: a label is not a denial; [[search]] added is said once", () => {
+  const r = agentReach({ tools: ["web"], web: { search: "zai" }, disallowedTools: ["provider:WebSearch"] });
+  assert.ok(r.tools.includes("provider:WebSearch"));
+  const toolDefs = new Map<string, Record<string, unknown>>([["search", { transport: "script", run: "s.mjs" }]]);
+  const w = reachWidening(agentReach({ tools: [] }, { toolDefs }), agentReach({ tools: ["[[search]]"] }, { toolDefs }));
+  assert.deepEqual(w.filter((x) => x.startsWith("tools")), ["tools [[search]]"], w.join(" | "));
+});
