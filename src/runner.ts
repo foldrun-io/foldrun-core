@@ -3506,7 +3506,7 @@ async function runStepBody(
         "error",
         broken.length
           ? `tool "${t}" exists but could not be read — ${broken[0].slice(t.length + 2)}`
-          : `tool "${t}" is not in the workspace library — add it under Library → Tools`,
+          : `tool "${t}" is not in the project — add it on the Tools page`,
       );
     }
     for (const line of runtime.log) push("info", line);
