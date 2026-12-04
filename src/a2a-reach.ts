@@ -22,7 +22,7 @@
 import { refList, refNames } from "./refs.ts";
 import { parseScripts } from "./script-tools.ts";
 import { readTransport } from "./kinds.ts";
-import { TOOL_MAP, PLATFORM_GROUPS, platformGrantKey, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
+import { TOOL_MAP, exactPlatformDenials, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -74,6 +74,9 @@ export interface AgentReach {
   /** sandbox: own — delegated to, it runs in its own sandbox with its own
    *  tools, secrets and network rather than inside its parent's caps. */
   ownSandbox: boolean;
+  /** Platform tools denied by an exact registered name (tool-names.ts
+   *  exactPlatformDenials): one lifted is a widening, one added is not. */
+  exactDenials?: string[];
 }
 
 export interface ReachContext {
@@ -117,7 +120,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
       // A link is the author's file. Only where the bare name is ours (a
       // platform group, a built-in) is it different reach: [[search]] is not
       // search, but [[mailer]] is mailer and [[web]] is web.
-      const key = ref.linked && isRuntimeTool(ref.name) ? `[[${ref.name}]]` : !ref.linked && PLATFORM_GROUPS.has(ref.name) ? platformGrantKey(ref.name, den) : ref.name;
+      const key = ref.linked && isRuntimeTool(ref.name) ? `[[${ref.name}]]` : ref.name;
       granted.push(key);
       own.push(key);
       if (isOwnToolRef(ref)) project.add(key); // the author's file: SDK denials do not reach it
@@ -243,6 +246,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
     hooks: sorted([...refNames(front.hooks), ...refNames(ctx.workspace?.hooks)]),
     plan,
     ownSandbox: front.sandbox === "own",
+    exactDenials: exactPlatformDenials(den),
   };
 }
 
@@ -310,6 +314,8 @@ export function reachWidening(before: AgentReach | null, after: AgentReach): str
   if (gone.length) out.push(`hooks removed: ${gone.join(", ")}`);
   if (b.plan && !after.plan) out.push("permissionMode: plan removed");
   if (!b.ownSandbox && after.ownSandbox) out.push("sandbox: own");
+  const lifted = (b.exactDenials ?? []).filter((x) => !(after.exactDenials ?? []).includes(x));
+  if (lifted.length) out.push(`disallowedTools no longer denies ${lifted.join(", ")}`);
   return out;
 }
 

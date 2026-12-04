@@ -226,6 +226,7 @@ export function grantedBuiltinNames(front: { tools?: unknown; disallowedTools?: 
   const d = toolDenials(front.disallowedTools);
   return builtinToolNames(front.tools, true).filter((n) => {
     if (deniedRef({ name: n }, d)) return false;
+    if (ONLY_MEMBER[n] && d.sdk.has(ONLY_MEMBER[n]!)) return false;
     const group = TOOL_MAP[RETIRED_TOOLS[n] ?? n];
     if (!group) return !d.sdk.has(n);
     const adds = (RETIRED_TOOLS[n] ?? n) === "read" ? group : group.filter((t) => !TOOL_MAP.read!.includes(t));
@@ -263,7 +264,7 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
     }
     if (ref.mode === "ask") continue;
     if (PLATFORM_GROUPS.has(ref.name)) {
-      if (!(ref.name === "install" && d.sdk.has("mcp__foldrun_install__install"))) out.add(platformGrantKey(ref.name, d));
+      if (!(ONLY_MEMBER[ref.name] && d.sdk.has(ONLY_MEMBER[ref.name]!))) out.add(ref.name);
       continue;
     }
     for (const t of TOOL_MAP[RETIRED_TOOLS[ref.name] ?? ref.name] ?? [ref.name]) if (!d.sdk.has(t)) out.add(t);
@@ -278,17 +279,13 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
   return out;
 }
 
-/** The registered tools of a platform group that `disallowedTools:` names
- *  exactly (`mcp__foldrun_symbols__symbols`): the runner drops them from the
- *  final list, so a group with any of them denied is narrower than the group. */
-export function exactlyDeniedMembers(group: string, d: Denials): string[] {
-  const server = group === "debate" || group === "review" ? "second" : group;
-  const prefix = `mcp__foldrun_${server}__`;
-  return [...d.sdk].filter((t) => t.startsWith(prefix) && (server !== "second" || t.slice(prefix.length).includes(group))).sort();
+/** The platform tools `disallowedTools:` names by an exact registered name
+ *  (`mcp__foldrun_symbols__symbols`, or a second-model tool's `foldrun_review`):
+ *  the runner drops each from the final list. As reach they are a list of
+ *  their own, so adding one narrows and lifting one widens. */
+export function exactPlatformDenials(d: Denials): string[] {
+  return [...d.sdk].filter((t) => t.startsWith("mcp__foldrun_") || t === SECOND_MODEL_TOOLS.debate.name || t === SECOND_MODEL_TOOLS.review.name).sort();
 }
 
-/** A platform group as reach: its name, with what is exactly denied of it. */
-export function platformGrantKey(group: string, d: Denials): string {
-  const less = exactlyDeniedMembers(group, d);
-  return less.length ? `${group} − ${less.join(" ")}` : group;
-}
+/** Single-tool groups by their one registered name: denied exactly, the group is gone. */
+const ONLY_MEMBER: Record<string, string> = { install: "mcp__foldrun_install__install", ask: "mcp__foldrun_ask__ask_person" };

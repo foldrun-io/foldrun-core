@@ -270,7 +270,18 @@ test("round 18: a transport is read as the runner reads it; an exactly denied gr
   const urlOnly = new Map<string, Record<string, unknown>>([["web", { url: "https://mcp.example.com/x" }]]);
   assert.notEqual(agentReach({ tools: ["web"], web: { actions: ["fetch"] } }, { toolDefs: urlOnly }).network.level, "open");
   const off = agentReach({ tools: ["symbols"], disallowedTools: ["mcp__foldrun_symbols__symbols"] });
-  assert.ok(reachWidening(off, agentReach({ tools: ["symbols"] })).some((w) => /symbols/.test(w)));
-  const { grantedToolSet } = await import("../src/tool-names.ts");
-  assert.notDeepEqual([...grantedToolSet({ tools: ["peers"], disallowedTools: ["mcp__foldrun_peers__peers_message"] })], [...grantedToolSet({ tools: ["peers"] })]);
+  assert.ok(reachWidening(off, agentReach({ tools: ["symbols"] })).some((w) => /symbols/.test(w)), "lifting an exact denial widens");
+  assert.deepEqual(reachWidening(agentReach({ tools: ["peers"] }), agentReach({ tools: ["peers"], disallowedTools: ["mcp__foldrun_peers__session_send"] })), [], "adding one narrows");
+  const rv = agentReach({ tools: ["review"], disallowedTools: ["foldrun_review"] });
+  assert.ok(reachWidening(rv, agentReach({ tools: ["review"] })).length > 0, "the second-model spelling too");
+  const { grantedBuiltinNames } = await import("../src/tool-names.ts");
+  assert.deepEqual(grantedBuiltinNames({ tools: ["ask"], disallowedTools: ["mcp__foldrun_ask__ask_person"] }), []);
+  const files = [
+    { path: "agents/boss/agent.md", content: "---\nname: boss\ntools: [peers]\ndisallowedTools: [mcp__foldrun_peers__session_send]\nsubagents: [kid]\n---\nB.\n" },
+    { path: "agents/kid/agent.md", content: "---\nname: kid\ntools: [peers]\nsandbox: own\n---\nK.\n" },
+  ];
+  const { scanFiles } = await import("../src/scan.ts");
+  assert.ok(scanFiles(files).some((f) => f.rule === "security/subagent-own-sandbox"), "the child keeps what the parent denies");
+  const narrower = [files[1], { ...files[0], path: "agents/boss/agent.md" }].map((f) => f.path.includes("kid") ? { ...f, content: f.content.replace("sandbox: own", "sandbox: own\ndisallowedTools: [mcp__foldrun_peers__session_send]") } : f);
+  assert.ok(!scanFiles(narrower).some((f) => f.rule === "security/subagent-own-sandbox"), "a child as narrow is not wider");
 });

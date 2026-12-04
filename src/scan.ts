@@ -38,7 +38,7 @@ import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
-import { grantedBuiltinNames, grantedToolSet } from "./tool-names.ts";
+import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
@@ -1024,7 +1024,15 @@ function scanAgents(agents: AgentFacts[], outward: Set<string>, toolDefs: Map<st
       if (!sub || s === a.name) continue;
       // What each is granted after its own disallowedTools: (tool-names.ts).
       const mine = grantedToolSet(d);
-      const extra = [...grantedToolSet(sub.data)].filter((t) => !mine.has(t));
+      const theirs = grantedToolSet(sub.data);
+      const extra = [...theirs].filter((t) => !mine.has(t));
+      // A member the parent denies by its exact name, of a group both hold.
+      const subExact = exactPlatformDenials(toolDenials(sub.data.disallowedTools));
+      for (const x of exactPlatformDenials(toolDenials(d.disallowedTools))) {
+        const server = /^mcp__foldrun_([a-z]+)__/.exec(x)?.[1] ?? (x.includes("review") ? "review" : "debate");
+        const groups = server === "second" ? ["debate", "review"].filter((g) => x.includes(g)) : [server];
+        if (!subExact.includes(x) && groups.some((g) => theirs.has(g) && mine.has(g))) extra.push(x);
+      }
       if (sub.data.sandbox === "own") {
         if (extra.length) {
           push("security/subagent-own-sandbox", a.file, keyLine(a.lines, "subagents"), `subagent ${s} own ${extra.join(",")}`,
