@@ -810,6 +810,12 @@ test("a koder session's admitted cloud turn is given session_send and the line a
   assert.ok(!plain.peers && !plain.allowed.includes("mcp__foldrun_peers__session_send"));
   assert.doesNotMatch(plain.systemPrompt, /# Other sessions/);
   const bare = agentContext(dir, "acme", [], { runId: "run-sess-turn", agent: "koder-turn" }, null, true, null, true) as unknown as Ctx;
+  // disallowedTools: [peers] holds on a session turn too (Codex).
+  const denyDir = path.join(ws, "agents", "koder-nopeers");
+  fs.mkdirSync(denyDir, { recursive: true });
+  fs.writeFileSync(path.join(denyDir, "agent.md"), "---\nname: koder-nopeers\ntools: [write, code]\ndisallowedTools: [peers]\n---\nCode.\n");
+  const denied = agentContext(denyDir, "acme", [], { runId: "run-sess-turn", agent: "koder-nopeers" }, null, true) as unknown as Ctx;
+  assert.ok(!denied.peers && !denied.allowed.includes("mcp__foldrun_peers__session_send"));
   assert.deepEqual(bare.allowed, []);
 });
 

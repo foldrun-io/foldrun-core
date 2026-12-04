@@ -203,4 +203,6 @@ test("disallowedTools: names a platform group and takes all of it away", async (
     assert.ok(gone.length > 0, `denying ${group} removes its tools`);
     assert.ok(left.length < all.length);
   }
+  // [[search]] in disallowedTools is the project's own tool: ours stays.
+  assert.deepEqual(allowedOf(mk("own-search-denied", "tools: [read, search, history, desks]\ndisallowedTools: [\"[[search]]\"]\n")).sort(), [...all].sort());
 });

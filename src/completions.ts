@@ -638,7 +638,8 @@ export function completionsAt(
     // (guardrail:\n  sandbox: ), never inside some other mapping.
     // Only in the frontmatter: a `size: ` in the prose is not a field.
     const close = text.indexOf("\n---", 3);
-    const inFront = text.startsWith("---") && (close === -1 || cursor <= close);
+    // The parser's opener (matter.ts opensFrontmatter): a BOM allowed, `----` is prose.
+    const inFront = /^\uFEFF?---(?!-)/.test(text) && (close === -1 || cursor <= close);
     const schemaKind = inFront ? schemaKindOf(path) : null;
     // The key's parent is the nearest line above that is less indented
     // (comments and blank lines skipped); only a top-level job block counts.

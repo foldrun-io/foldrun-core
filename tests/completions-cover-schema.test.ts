@@ -48,3 +48,8 @@ test("schema values only in the frontmatter, and only for a direct child of the 
   assert.ok(offered(PATH.agent, "---\nguardrail: # delegation\n  sandbox: ").has("own"), "a commented header");
   assert.ok(!offered(PATH.agent, "---\nguardrail:\n  resources:\n    sandbox: ").has("own"), "not a grandchild");
 });
+
+test("the frontmatter opener is the parser's: a BOM opens it, ---- does not", () => {
+  assert.ok(offered("library/evals/e.md", "\uFEFF---\ntrigger: ").has("runs"));
+  assert.ok(!offered("library/evals/e.md", "----\ntrigger: ").has("runs"));
+});

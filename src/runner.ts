@@ -2190,16 +2190,18 @@ export function agentContext(
   // workspace's finished runs, minus the one being driven. Both are values
   // by the time they leave here, so the container can rebuild the servers.
   const wsRoot = path.resolve(agentDir, "..", "..");
+  let peersDenied = false;
   // disallowedTools: names a platform group the way tools: does: the group
   // name takes all of it away (its tools are served under other names, so the
   // exact-name filter below would never match them).
   {
-    const deniedGroups = new Set(refNames(front.disallowedTools));
+    // Only a bare name: `[[search]]` denies the project's own tool, not ours.
+    const deniedGroups = new Set(builtinToolNames(front.disallowedTools));
     if (deniedGroups.has("search")) wantSearch = false;
     if (deniedGroups.has("history")) wantHistory = false;
     if (deniedGroups.has("desks")) wantDesks = false;
     if (deniedGroups.has("ask")) wantAsk = false;
-    if (deniedGroups.has("peers")) wantPeers = false;
+    if (deniedGroups.has("peers")) { wantPeers = false; peersDenied = true; }
   }
   const searchRoots: SearchRoot[] = wantSearch
     ? [
@@ -2243,7 +2245,8 @@ export function agentContext(
   // this step's parallel group. Who they are is known only when the group
   // launches, so the grant is here and the roster, the server and the
   // prompt's line are the step's (runStep).
-  const peers = wantPeers || sessionTurn;
+  // A session turn has peers by default; a denial still takes them away.
+  const peers = (wantPeers || sessionTurn) && !peersDenied;
   if (peers) allowed.push(...PEER_TOOLS);
   if (sessionTurn) parts.add("sessions", `# Other sessions\n\n${sessionTurnPromptLine()}`);
   // tools: [text] — extract_text, through the extraction service behind the
