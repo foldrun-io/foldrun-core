@@ -2122,7 +2122,10 @@ export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEn
         const r = v as Record<string, unknown> | null;
         return !!r && typeof r === "object" && ["ctx", "found", "sig"].every((k) => typeof r[k] === "string") && ["deps", "ids", "above", "looked", "out"].every((k) => strs(r[k]));
       };
-      if (!entries.every((e) => Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && entry(e[1]))) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
+      // Each slot read as for...of reads it (every() skips holes in a sparse array: Codex).
+      let fine = true;
+      for (const e of entries) if (!(Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && entry(e[1]))) fine = false;
+      if (!fine) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
       finish(() => {
         cache.clear();
         for (const e of entries as [string, never][]) cache.set(e[0], e[1]);
