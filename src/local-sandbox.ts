@@ -528,7 +528,7 @@ export function helperFolder(pathVar: string | undefined, roots: string[], platf
 /** Answers gitProtected gave for each repository, with what each depends on — one per sandbox. */
 /** One share of the repositories, for asking git about them side by side (gitProtectedOffThread): the ones whose
  *  place in the list is `index` modulo `of`; `done` gets each folder this share answered for. */
-export type GitPart = { index: number; of: number; done?: string[]; repos?: string[] };
+export type GitPart = { index: number; of: number; done?: string[]; repos?: string[]; given?: string[] };
 
 export type GitCache = Map<string, { ctx: string; found: string; deps: string[]; ids: string[]; above: string[]; looked: string[]; sig: string; out: string[] }>;
 
@@ -867,7 +867,10 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
   // Hashed: a variable may hold a secret (GIT_CONFIG_VALUE_0 an http.extraHeader), and an answer may be kept on disk.
   const envSig = (names: string[]) => sha256(JSON.stringify(names.map((n) => (Object.prototype.hasOwnProperty.call(hostEnv, n) && typeof hostEnv[n] === "string" ? hostEnv[n] : null))));
   const fold = foldCase(process.platform);
-  const repos = [cwd, ...nestedRepos(cwd)];
+  // The nested repositories one walk found for every share (`given`), or this call's own walk: six shares each walking
+  // a folder of 46,000 folders cost more than every git program (5 Dec 2026: one walk 3.6 s, the check 16 s with
+  // every git answer cached).
+  const repos = [cwd, ...(part?.given ?? nestedRepos(cwd))];
   // Which repositories this share found: every share must have found the same, or a repository the walk moved
   // between them could be asked by none (Codex).
   part?.repos?.push(...repos);
@@ -1496,7 +1499,7 @@ function goneFolder(dir: string): boolean {
  *  Links are not followed. A folder that cannot be read, or a project past
  *  the depth or size limit, is an error: a repository missed is a hooks
  *  folder left writable. */
-function nestedRepos(cwd: string): string[] {
+function nestedRepos(cwd: string, marks?: Map<string, number>, doubt?: string[]): string[] {
   const found: string[] = [];
   const stack: { dir: string; depth: number }[] = [{ dir: cwd, depth: 0 }];
   const count = { seen: 0 };
@@ -1505,6 +1508,8 @@ function nestedRepos(cwd: string): string[] {
     if (++count.seen > GIT_SEARCH_DIRS) throw new Error(`the project has more than ${GIT_SEARCH_DIRS} folders to search for nested git repositories`);
     let entries: fs.Dirent[];
     try {
+      // Its time before it is listed: anything added after changes it, and the check compares it again (marks).
+      if (marks && !marks.has(dir)) marks.set(dir, fs.lstatSync(dir).ctimeMs);
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
       // Gone since its parent was listed (another program's temp folder: a pre-push hook's checkout, 4 Dec 2026, made
@@ -1520,11 +1525,27 @@ function nestedRepos(cwd: string): string[] {
         // A .git git does not read as a repository may still hold bare ones (the report: a folder of
         // them named .git): those are asked about like any other repository (Codex).
         if (inertGit(dir)) stack.push({ dir: path.join(dir, ".git"), depth: depth + 1 });
+        // Passed over as a repository's own: asked again by the check, since one that stops being one (its HEAD gone)
+        // is searched by a fresh walk without its folder changing (Codex). "\0" marks it in the same list.
+        else doubt?.push(`\0${dir}`);
         continue;
       }
       const sub = path.join(dir, e.name);
+      // Its change time (ctime: no program sets it back, as tar or rsync set mtime back; Codex) before it is asked
+      // whether it is a repository, and kept when it is listed later: a repository made in it after this question
+      // changes it, whatever this walk decided (Codex).
+      if (marks) {
+        try {
+          marks.set(sub, fs.lstatSync(sub).ctimeMs);
+        } catch {
+          marks.set(sub, -1);
+        }
+      }
       // lstat: a .git link that leads nowhere yet is a repository-to-be (FOL-334), as hasGitAbove counts it.
       if (lexists(path.join(sub, ".git")) || looksBare(sub)) found.push(sub);
+      // A HEAD that was not a repository yet: its commondir file can make it one without changing the folder (Codex),
+      // so the check asks it again.
+      else if (doubt && headLike(path.join(sub, "HEAD"))) doubt.push(sub);
       if (depth + 1 >= GIT_SEARCH_DEPTH) {
         // Counted like any folder read (Codex): the cap is on every read, the boundary's too.
         if (++count.seen > GIT_SEARCH_DIRS) throw new Error(`the project has more than ${GIT_SEARCH_DIRS} folders to search for nested git repositories`);
@@ -2521,14 +2542,14 @@ async function gitShare(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv
   const here = () => {
     const done: string[] = [];
     const repos: string[] = [];
-    const out = gitProtected(cwd, pathVar, hostEnv, writeRoots, cache, { index: part.index, of: part.of, done, repos });
+    const out = gitProtected(cwd, pathVar, hostEnv, writeRoots, cache, { index: part.index, of: part.of, done, repos, given: part.given });
     return { out, done, repos };
   };
   let w: Worker;
   try {
     // No preloads (--require / --import of this process's command line run again in a worker, outside the walls:
     // Codex), and no environment of its own beyond what it is handed.
-    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunGitProtected: { cwd, pathVar, hostEnv: { ...hostEnv }, writeRoots, cache: [...cache], part: { index: part.index, of: part.of } } } });
+    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunGitProtected: { cwd, pathVar, hostEnv: { ...hostEnv }, writeRoots, cache: [...cache], part: { given: part.given, index: part.index, of: part.of } } } });
   } catch {
     return here();
   }
@@ -2590,22 +2611,28 @@ async function gitShare(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv
  */
 export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv, writeRoots: string[], cache: GitCache): Promise<string[]> {
   const of = Math.max(1, Math.min(GIT_SHARES, os.availableParallelism?.() ?? os.cpus().length));
-  const run = async (n: number) => {
+  // One walk for every share, off this thread too; the shares only ask git. A repository made after the walk is the
+  // same as one made after a single share's walk: the search before each command finds it.
+  const walked = await nestedReposOffThread(cwd);
+  const given: string[] | undefined = walked.repos;
+  const run = async (n: number, given?: string[]) => {
     // Every share settles before any answer or error is taken: none left asking git behind a refusal (Codex).
     const settled = await Promise.allSettled([...Array(n).keys()].map((index) => {
       const own: GitCache = new Map(cache);
-      return gitShare(cwd, pathVar, hostEnv, writeRoots, own, { index, of: n }).then((r) => ({ ...r, own }));
+      return gitShare(cwd, pathVar, hostEnv, writeRoots, own, { index, of: n, given }).then((r) => ({ ...r, own }));
     }));
     const failed = settled.find((x) => x.status === "rejected");
     if (failed) throw (failed as PromiseRejectedResult).reason;
     return settled.map((x) => (x as PromiseFulfilledResult<{ out: string[]; done: string[]; repos: string[]; own: GitCache }>).value);
   };
-  let shares = await run(of);
-  // Every share found the same repositories, and together they asked about each one: else (a repository made or
-  // moved during the walks) one share asks about all of them (Codex).
+  let shares = await run(of, given);
+  // Every share asked about its part of the one walk's repositories, and no folder the walk listed changed since (a
+  // repository made or moved meanwhile, which several walks only sometimes caught: Codex): else one share walks again
+  // and asks about all of them, as before.
   const list = JSON.stringify(shares[0]?.repos ?? []);
   const covered = new Set(shares.flatMap((x) => x.done));
-  if (of > 1 && !(shares.every((x) => JSON.stringify(x.repos) === list) && (shares[0]?.repos ?? []).every((r) => covered.has(r)))) shares = await run(1);
+  const settledList = shares.every((x) => JSON.stringify(x.repos) === list) && (shares[0]?.repos ?? []).every((r) => covered.has(r));
+  if (!settledList || (await doubtGone(walked.doubt)) || (await foldersChanged(walked.marks))) shares = await run(1);
   for (const { done, own } of shares) {
     for (const d of done) {
       const v = own.get(d);
@@ -2616,17 +2643,135 @@ export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEn
   return [...new Set(shares.flatMap((x) => x.out))];
 }
 
+/** Whether a folder the walk passed over would now be searched (a .git no longer a repository's, marked "\0") or count
+ *  as a repository (a HEAD whose commondir now names one). */
+function doubtGoneHere(doubt: string[]): boolean {
+  for (const d of doubt) if (d.startsWith("\0") ? inertGit(d.slice(1)) : looksBare(d)) return true;
+  return false;
+}
+
+/** doubtGoneHere on a worker thread (its reads never stall this one: Codex); here if none starts. A worker that
+ *  fails or answers in another shape counts as a change: the check walks again. */
+async function doubtGone(doubt: string[]): Promise<boolean> {
+  if (!doubt.length) return false;
+  let w: Worker;
+  try {
+    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunDoubt: { doubt } } });
+  } catch {
+    return doubtGoneHere(doubt);
+  }
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (v: boolean) => {
+      if (done) return;
+      done = true;
+      void w.terminate();
+      resolve(v);
+    };
+    w.on("message", (m: unknown) => {
+      const a = m as { foldrunDoubt?: true; gone?: unknown } | null;
+      if (!a || a.foldrunDoubt !== true) return;
+      finish(a.gone === false ? false : true);
+    });
+    w.once("error", () => finish(true));
+    w.once("exit", () => finish(true));
+  });
+}
+
+/** Whether any folder a walk listed has changed (or gone) since: checked side by side, off this thread's time. */
+async function foldersChanged(marks: Map<string, number>): Promise<boolean> {
+  const all = [...marks];
+  for (let i = 0; i < all.length; i += 256) {
+    const got = await Promise.all(all.slice(i, i + 256).map(([d, t]) => fs.promises.lstat(d).then((st) => st.ctimeMs !== t, () => true)));
+    if (got.some(Boolean)) return true;
+  }
+  return false;
+}
+
+/** nestedRepos on a worker thread (a 46,000-folder walk is seconds of this thread otherwise); here if none starts. */
+async function nestedReposOffThread(cwd: string): Promise<{ repos: string[]; marks: Map<string, number>; doubt: string[] }> {
+  let w: Worker;
+  try {
+    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunNestedRepos: { cwd } } });
+  } catch {
+    const marks = new Map<string, number>();
+    const doubt: string[] = [];
+    return { repos: nestedRepos(cwd, marks, doubt), marks, doubt };
+  }
+  return new Promise<{ repos: string[]; marks: Map<string, number>; doubt: string[] }>((resolve, reject) => {
+    let done = false;
+    const finish = (f: () => void) => {
+      if (done) return;
+      done = true;
+      void w.terminate();
+      f();
+    };
+    w.on("message", (m: unknown) => {
+      const a = m as { foldrunNestedRepos?: true; repos?: unknown; marks?: unknown; doubt?: unknown; error?: unknown } | null;
+      if (!a || a.foldrunNestedRepos !== true) return;
+      if (typeof a.error === "string") return finish(() => reject(new Error(a.error as string)));
+      const r = a.repos;
+      let fine = Array.isArray(r);
+      if (fine) for (const x of r as unknown[]) if (typeof x !== "string") fine = false;
+      const mk = a.marks;
+      if (!Array.isArray(mk)) fine = false;
+      else for (const e of mk as unknown[]) if (!(Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && typeof e[1] === "number")) fine = false;
+      const db = a.doubt;
+      if (!Array.isArray(db)) fine = false;
+      else for (const x of db as unknown[]) if (typeof x !== "string") fine = false;
+      if (!fine) return finish(() => reject(new Error("the nested repositories' search answered in a shape it never sends")));
+      finish(() => resolve({ repos: r as string[], marks: new Map(mk as [string, number][]), doubt: db as string[] }));
+    });
+    const fallback = () =>
+      finish(() => {
+        try {
+          const marks = new Map<string, number>();
+          const doubt: string[] = [];
+          resolve({ repos: nestedRepos(cwd, marks, doubt), marks, doubt });
+        } catch (err) {
+          reject(err);
+        }
+      });
+    w.once("error", fallback);
+    w.once("exit", fallback);
+  });
+}
+
 /** How many shares at most: git programs are short, and a laptop's cores are shared with the person's own work. */
 const GIT_SHARES = 6;
 
 // The worker side of gitProtectedOffThread: this module, loaded on a worker thread with the job.
+if (!isMainThread && parentPort && (workerData as { foldrunDoubt?: unknown } | null)?.foldrunDoubt) {
+  const job = (workerData as { foldrunDoubt: { doubt: unknown } }).foldrunDoubt;
+  const ok = Array.isArray(job.doubt) && job.doubt.every((x) => typeof x === "string");
+  let gone = true;
+  try {
+    gone = !ok || doubtGoneHere(job.doubt as string[]);
+  } catch {
+    gone = true;
+  }
+  parentPort.postMessage({ foldrunDoubt: true, gone });
+}
+if (!isMainThread && parentPort && (workerData as { foldrunNestedRepos?: unknown } | null)?.foldrunNestedRepos) {
+  const job = (workerData as { foldrunNestedRepos: { cwd: string } }).foldrunNestedRepos;
+  try {
+    const marks = new Map<string, number>();
+    const doubt: string[] = [];
+    const repos = nestedRepos(job.cwd, marks, doubt);
+    parentPort.postMessage({ foldrunNestedRepos: true, repos, marks: [...marks], doubt });
+  } catch (err) {
+    parentPort.postMessage({ foldrunNestedRepos: true, error: err instanceof Error ? err.message : String(err) });
+  }
+}
 if (!isMainThread && parentPort && (workerData as { foldrunGitProtected?: unknown } | null)?.foldrunGitProtected) {
-  const job = (workerData as { foldrunGitProtected: { cwd: string; pathVar: string; hostEnv: NodeJS.ProcessEnv; writeRoots: string[]; cache: [string, never][]; part: { index: number; of: number } } }).foldrunGitProtected;
+  const job = (workerData as { foldrunGitProtected: { cwd: string; pathVar: string; hostEnv: NodeJS.ProcessEnv; writeRoots: string[]; cache: [string, never][]; part: { index: number; of: number; given?: unknown } } }).foldrunGitProtected;
   const cache: GitCache = new Map(job.cache);
   try {
     const done: string[] = [];
     const repos: string[] = [];
-    const out = gitProtected(job.cwd, job.pathVar, job.hostEnv, job.writeRoots, cache, { index: job.part.index, of: job.part.of, done, repos });
+    const given = job.part.given;
+    if (given !== undefined && !(Array.isArray(given) && given.every((x) => typeof x === "string"))) throw new Error("the repositories to ask about came in a shape never sent");
+    const out = gitProtected(job.cwd, job.pathVar, job.hostEnv, job.writeRoots, cache, { index: job.part.index, of: job.part.of, done, repos, given });
     parentPort.postMessage({ foldrunGitProtected: true, out, done, repos, cache: [...cache] });
   } catch (err) {
     parentPort.postMessage({ foldrunGitProtected: true, error: err instanceof Error ? err.message : String(err) });
