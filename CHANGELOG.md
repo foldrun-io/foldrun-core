@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [44.1.0] — 2026-12-04
+
+- feat(sessions): a koder session's cloud turn gets session_send and its session's messages as typed data (FOL-466) ([1691683](https://github.com/foldrun-io/foldrun-core/commit/1691683))
+
 ## [44.0.1] — 2026-12-04
 
 - fix(frontmatter,triggers): only a bare `---` opens frontmatter; the laptop's gate refuses keyed debounce (FOL-730) (#333) ([6b3bb03](https://github.com/foldrun-io/foldrun-core/commit/6b3bb03))
