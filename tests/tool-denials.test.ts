@@ -216,3 +216,10 @@ test("round 11: an inline web script's actions are reach; WebSearch denied leave
   assert.ok(d.sdk.has("WebSearch") && !d.own.has("WebSearch"));
   assert.equal(deniedRef({ name: "WebSearch", linked: true }, d), false);
 });
+
+test("round 12: an ask-mode web tool's actions are reach; WebSearch denied keeps [[WebSearch]] in reach", () => {
+  const a = agentReach({ tools: [{ web: "ask" }], web: { actions: ["search"] } });
+  const b = agentReach({ tools: [{ web: "ask" }], web: { actions: ["search", "fetch"] } });
+  assert.ok(reachWidening(a, b).some((w) => /network/.test(w)), reachWidening(a, b).join(" | "));
+  assert.deepEqual(reachWidening(agentReach({ tools: ["[[WebSearch]]"], disallowedTools: ["WebSearch"] }), agentReach({ tools: ["[[WebSearch]]"] })), []);
+});

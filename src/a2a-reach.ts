@@ -138,7 +138,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // `install` is every agent's unless plan mode or disallowedTools: [install]
   // takes it away (runner.ts, install-tool.ts): dropping that deny widens.
   if (!plan && !den.platform.has("install")) granted.push("install");
-  const tools = plan ? sorted([...TOOL_MAP.read!, ...own].filter((t) => !den.sdk.has(t) && t !== "Bash" && t !== "install")) : sorted(granted.filter((t) => t.startsWith("provider:") || !den.sdk.has(t))); // provider:X was checked as X above
+  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => t !== "Bash" && t !== "install")]) : sorted(granted.filter((t) => t.startsWith("provider:") || own.includes(t) || !den.sdk.has(t))); // an own tool's denial was applied by deniedRef // provider:X was checked as X above
   const runsCode = tools.includes("Bash");
 
   const apis: Record<string, string> = {};
@@ -194,7 +194,8 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // The folder tool, or a runnable inline script named web that survived the
   // denials (runStep reads the surviving scriptSpecs).
   const webScript = parseScripts(keptScripts(Array.isArray(front.scripts) ? front.scripts : [], den)).some((sc) => sc.name === "web");
-  const readsWeb = (tools.includes("web") || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
+  // The folder web tool is set up in approval mode too (grantedOwnToolNames).
+  const readsWeb = (tools.includes("web") || grantedOwnToolNames(front).includes("web") || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
   // Hosts a grant implies (an API's base, an MCP server's url, a remote's
   // card): the runner adds them to the list, so a new one is a wider list.
   const implied: string[] = [];
