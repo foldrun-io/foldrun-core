@@ -94,6 +94,10 @@ const TOOL_GROUPS: Completion[] = [
  *  order: the dashboard's Tools page lists them under Built in. web, docs and
  *  video come from the platform's gallery, which the platform always has and
  *  the CLI lays down on a laptop; a bare core with no gallery lacks them. */
+/** @deprecated every group is taken away by a denial now (tool-names.ts
+ *  toolDenials); always empty. Kept so 5 Dec imports still resolve. */
+export const UNDENIABLE: ReadonlySet<string> = new Set();
+
 export const BUILT_IN_TOOLS: readonly string[] = TOOL_GROUPS.map((c) => c.label);
 
 const SDK_TOOL_NAMES: Completion[] = [

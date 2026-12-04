@@ -109,3 +109,15 @@ test("grantedOwnToolNames: what is set up, built, prefetched and given network",
   assert.deepEqual(grantedOwnToolNames({ tools: ["[[search]]"], disallowedTools: ["search"] }), ["search"], "bare search denies the platform's, not the link");
   assert.deepEqual(grantedOwnToolNames({ tools: ["[[search]]"], disallowedTools: ["[[search]]"] }), []);
 });
+
+test("reach: [[mailer]] is mailer, [[web]] reads the web; a denied tool is not listed or reused", async () => {
+  assert.deepEqual(reachWidening(agentReach({ tools: ["mailer"] }), agentReach({ tools: ["[[mailer]]"] })), [], "a spelling is no widening");
+  assert.deepEqual(agentReach({ tools: ["[[web]]"] }).network, agentReach({ tools: ["web"] }).network, "[[web]] reads the web as web does");
+  const { reuseAgentProblem } = await import("../src/step-reuse.ts");
+  assert.equal(reuseAgentProblem({ tools: ["read", "[[mailer]]"], disallowedTools: ["install", "[[mailer]]"] }), null, "a denied own tool is no capability");
+  assert.match(reuseAgentProblem({ tools: ["read", "[[mailer]]"], disallowedTools: ["install"] }) ?? "", /own tools/);
+  const { listAgents } = await import("../src/store.ts");
+  mk("lists", "tools: [send, web]\ndisallowedTools: [send, web]\n");
+  const row = listAgents("acme", "desk").find((a) => a.name === "lists")!;
+  assert.deepEqual(row.ownTools, [], "denied tools are not the agent's");
+});

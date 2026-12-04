@@ -10,7 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { openPlain, UnsafeFileError } from "./safe-open.ts";
 import type { FlowStep } from "./store.ts";
-import { builtinToolNames, linkedToolNames, TOOL_MAP } from "./tool-names.ts";
+import { TOOL_MAP, toolDenials, deniedRef } from "./tool-names.ts";
+import { refList } from "./refs.ts";
 
 /** Raised by hand whenever what goes into a key, or what a tool, parser or executor does with the same bytes,
  *  changes meaning: every older entry then misses. */
@@ -89,10 +90,14 @@ export interface ReuseAgentFront {
 /** Why an agent cannot run a `reuse:` step, read from its own frontmatter (check's view; the runner decides on
  *  the effective grants, which also count AGENTS.md and the tools' own secrets). null when it can. */
 export function reuseAgentProblem(front: ReuseAgentFront): string | null {
-  const grants = builtinToolNames(front.tools, true).flatMap((t) => TOOL_MAP[t] ?? [t]);
-  const taken = new Set(builtinToolNames(front.disallowedTools).flatMap((t) => TOOL_MAP[t] ?? [t]));
+  // Denials read as the runner reads them (tool-names.ts toolDenials).
+  const den = toolDenials(front.disallowedTools);
+  const refs = refList(front.tools).filter((r) => r.mode !== "ask" && !deniedRef(r, den));
+  const grants = refs.filter((r) => !r.linked).flatMap((r) => TOOL_MAP[r.name] ?? [r.name]);
+  const taken = new Set([...den.sdk, ...den.platform]);
   const extra = grants.filter((t) => !READ_ONLY.has(t) && !taken.has(t));
-  if (linkedToolNames(front.tools).length) return `its tools: name the project's own tools (${linkedToolNames(front.tools).join(", ")}); a reused step may only read (tools: [read])`;
+  const linked = refs.filter((r) => r.linked).map((r) => r.name);
+  if (linked.length) return `its tools: name the project's own tools (${linked.join(", ")}); a reused step may only read (tools: [read])`;
   if (extra.length) return `its tools: grant ${[...new Set(extra)].join(", ")}; a reused step may only read (tools: [read])`;
   if (!taken.has("install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
   const has = (v: unknown) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v as object).length));
