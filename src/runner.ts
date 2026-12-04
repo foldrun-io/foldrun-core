@@ -7077,9 +7077,15 @@ function driveRunInner(
       lengthTimer.unref?.();
     } catch (err) {
       // On a timer, outside the drive's own catch: a store that will not
-      // write must not take the worker (and every run on it) down. The
-      // next group's check, or the next pick-up, tries again.
+      // write must not take the worker (and every run on it) down. Tried
+      // again in 30 s while the drive lasts (a step with no timeout of its
+      // own may never reach the next group's check).
       opsError("run.length_stop_failed", err, { tenant, runId: run.id });
+      if (!driveOver) {
+        if (lengthTimer) clearTimeout(lengthTimer);
+        lengthTimer = setTimeout(() => (run.stopRequested ? killAgainWhileDriven() : expireRunLength()), 30_000);
+        lengthTimer.unref?.();
+      }
     }
   };
   const disarmRunLength = () => {
@@ -9456,6 +9462,10 @@ function driveRunInner(
         });
       }
     } finally {
+      // A stop that landed while a park was being prepared (the files are
+      // stored first, awaited) ends the run: it is not parked, and gets the
+      // end's bookkeeping (summary, archive) like any stopped run.
+      if (parked && run.stopRequested) parked = false;
       // The run-length timer is this drive's: a park, the end or a throw
       // ends it, so a parked run is never stopped by it (slice 4).
       disarmRunLength();
