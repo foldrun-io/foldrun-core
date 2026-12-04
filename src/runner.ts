@@ -2642,13 +2642,20 @@ export function recordAttempt(
   // step's traffic less what earlier rows already account for): a platform
   // bills each execution by its own rows (FOL-713 B3b).
   // Only for a billed execution: a record with none is exactly as before.
-  const billed = billedOn ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}) } : {};
-  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), ...step.podLostTry, startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed }] : [];
+  // ...and the model id its go was funded for as sent (a tier's wire id, a
+  // delegated job's own), so the platform judges each attempt by what it
+  // actually sent, never by the tier word (FOL-713 B3b).
+  const fundedWire = step.executionModel?.split("|")[1];
+  const billed = billedOn ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}), ...(fundedWire ? { wire: fundedWire } : {}) } : {};
+  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed, ...step.podLostTry }] : [];
   // From the step's figure when this attempt began (its mark), so bytes an
   // older row never counted (one from before the field) stay off it.
   const mark = step.trafficMark;
-  const rx = Math.max(0, (step.traffic?.rxBytes ?? 0) - (mark ? mark.rxBytes : [...kept, ...lost].reduce((n, t) => n + (t.rxBytes ?? 0), 0)));
-  const tx = Math.max(0, (step.traffic?.txBytes ?? 0) - (mark ? mark.txBytes : [...kept, ...lost].reduce((n, t) => n + (t.txBytes ?? 0), 0)));
+  // A lost slim go's own bytes are its row's (it says them): not the full go's too.
+  const lostRx = lost.reduce((n, t) => n + (t.rxBytes ?? 0), 0);
+  const lostTx = lost.reduce((n, t) => n + (t.txBytes ?? 0), 0);
+  const rx = Math.max(0, (step.traffic?.rxBytes ?? 0) - (mark ? mark.rxBytes + lostRx : [...kept, ...lost].reduce((n, t) => n + (t.rxBytes ?? 0), 0)));
+  const tx = Math.max(0, (step.traffic?.txBytes ?? 0) - (mark ? mark.txBytes + lostTx : [...kept, ...lost].reduce((n, t) => n + (t.txBytes ?? 0), 0)));
   const row: StepAttempt = {
     ...numbered(),
     status,
@@ -3831,6 +3838,13 @@ async function runStepBody(
     // map): a billed execution asks for it before it runs (FOL-713 B3b),
     // and its row says whose it was — the account's own key for a declared
     // fallback, the operator's for the platform's.
+    let fundedBefore: { model: string | undefined; supply: StepRecord["executionSupply"] } | null = null;
+    const unfundFallback = () => {
+      if (!fundedBefore) return;
+      step.executionModel = fundedBefore.model;
+      step.executionSupply = fundedBefore.supply;
+      fundedBefore = null;
+    };
     const fallbackFunded = async (): Promise<boolean> => {
       const fund = runId ? fundGoes.get(runId) : undefined;
       if (!fund || !secondSupply) return true;
@@ -3840,6 +3854,10 @@ async function runStepBody(
       if (no) push("info", `not retried on the fallback provider — ${no}`);
       // Funded: the go below runs on it, and is not asked again.
       else if (step.executionModel) {
+        // What the go before was funded for, kept until the fallback go
+        // starts: one that never does leaves the record as it was, so the
+        // primary's row says what the primary sent (Codex on B3b-2, r7).
+        fundedBefore = { model: step.executionModel, supply: step.executionSupply };
         step.executionModel = `${model}|${wire}`;
         step.executionSupply = fallbackSupply;
       }
@@ -3850,7 +3868,7 @@ async function runStepBody(
     // that is not the one the execution was funded for (a worker whose map
     // differs from the admitting one's, a fallback's own map), it is a model
     // change, asked before the go starts (FOL-713 B3b). Null: may start.
-    const goRefused = async (env: Record<string, string | undefined>, supplyOfGo: StepSupply): Promise<string | null> => {
+    const goRefused = async (env: Record<string, string | undefined>, supplyOfGo: StepSupply, attemptFirst = false): Promise<string | null> => {
       const fund = runId ? fundGoes.get(runId) : undefined;
       if (!fund || !step.executionModel) return null;
       const tier = ({ haiku: "HAIKU", sonnet: "SONNET", opus: "OPUS" } as Record<string, string>)[model];
@@ -3860,9 +3878,11 @@ async function runStepBody(
       // known, so an execution's first go always says which one it rides
       // (the platform confirms or tops up, amendment 19); a later go on
       // another (the account's own key gone from the file, say) is asked too.
-      if (key === step.executionModel && supplyOfGo === step.executionSupply) return null;
-      // The same model, its supply not yet said: a confirmation, not a change.
-      const firstGo = key === step.executionModel && step.executionSupply === undefined;
+      // Every fresh go is asked: what may pay it can have changed since the
+      // last (a plan changed during a backoff, between attempts or inside one).
+      void attemptFirst;
+      // The same model, its supply not yet said (or re-said): a confirmation, not a change.
+      const firstGo = key === step.executionModel && (step.executionSupply === undefined || supplyOfGo === step.executionSupply);
       const no = await fund(step, { resolved: model, wire, supply: supplyOfGo, firstGo });
       if (no) {
         push("info", `not run on ${wire} — ${no}`);
@@ -4989,7 +5009,7 @@ async function runStepBody(
           const goSupply: StepSupply = (a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK] ? fallbackSupply : primarySupply;
           // A further go on a model nobody funded does not start (the first
           // go was admitted by the driver; a re-attach runs what it began).
-          if (await goRefused(a.env as Record<string, string | undefined>, goSupply)) {
+          if (await goRefused(a.env as Record<string, string | undefined>, goSupply, !lastOut)) {
             // Nothing ran: the go before stands, or — an attempt's first —
             // the attempt is refused before it ran (no usage of its own).
             if (!lastOut) {
@@ -5240,7 +5260,10 @@ async function runStepBody(
         await lease?.commit();
         supplyState = "exhausted";
         outcome = await runTracked(fallbackArgs);
-        if (goesNotStarted.has(outcome)) step.supply = supplyBefore;
+        if (goesNotStarted.has(outcome)) {
+          step.supply = supplyBefore;
+          unfundFallback();
+        }
         // Both attempts held sandboxes; the meter owes the sum. The first
         // try's pod ran, was billed for by the platform, and must not
         // vanish from the record because a second try replaced its outcome.
@@ -5283,6 +5306,20 @@ async function runStepBody(
             image: "slim",
             browserPod: browserPodLine(first.browserPod!),
             ...(step.meteredAtDoor ? { meteredAtDoor: true } : {}),
+            // Whose key and which model the slim go rode: the full go after
+            // it may ride another (FOL-713 B3b, Codex on B3b-2 round 13);
+            // the size it held and the bytes it moved, so it is metered in
+            // full while the full go is asked (round 15).
+            ...(step.supply ? { supply: step.supply } : {}),
+            ...(step.executionModel?.split("|")[1] ? { wire: step.executionModel.split("|")[1] } : {}),
+            // The size this go held: this attempt's (the record's says the
+            // last attempt's until the full go returns; Codex on B3b-2 r16).
+            // The size this attempt held (as the full go's row records it;
+            // a re-attach across a size change is amendment 17c, B3b-4).
+            ...(step.executionId && held ? { reserved: { ...held } } : {}),
+            ...(step.executionId && step.trafficMark
+              ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
+              : {}),
           };
           const again = { ...lastArgs, input: { ...lastArgs.input, image: "full" as const }, resume: null };
           // A fresh pod on the same args: its meter is theirs.
@@ -5622,7 +5659,7 @@ async function runStepBody(
             return lastLocal;
           }
           const goSupply: StepSupply = modelEnv === secondSupply ? fallbackSupply : primarySupply;
-          if (await goRefused(modelEnv, goSupply)) {
+          if (await goRefused(modelEnv, goSupply, !lastLocal)) {
             if (lastLocal) return lastLocal;
             const refused: ExecOutcome = { status: "failed", result: null, conclusion: null, costUsd: 0, usage: null };
             return refused;
@@ -5706,7 +5743,10 @@ async function runStepBody(
         const supplyBefore = step.supply;
         const before = lastLocal;
         outcome = await attemptThrough(secondSupply, fallbackEnv && secondSupply === fallbackEnv ? fallbackTranslator : null);
-        if (outcome === before) step.supply = supplyBefore;
+        if (outcome === before) {
+          step.supply = supplyBefore;
+          unfundFallback();
+        }
       }
       keepFailRun(outcome);
       if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push);
@@ -7033,6 +7073,13 @@ function driveRunInner(
         step.sandbox = null;
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
+        // A billed job ends with a row of its own, even one that never ran:
+        // the platform counts a job over by it, and releases what it held
+        // for it (FOL-713 B3b, Codex on B3b-2 round 12). One already owed by
+        // a lost driver is written by the resume sweep below instead.
+        if (step.executionId && step.attemptPending === undefined && (platform.stepAdmit || platform.stepAttempted || platform.stepClosed) && !(step.tries ?? []).some((t) => t.execution === step.executionId)) {
+          recordAttempt(step, 1, "failed", step.tryStartedAt ?? new Date().toISOString(), typeof step.tryEventsFrom === "number" && step.tryEventsFrom <= step.events.length ? step.tryEventsFrom : step.events.length, false, step.model, false);
+        }
         void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         const entry = asker?.delegations?.find((d) => d.id === step.delegation);
         if (entry && entry.status === "running") entry.status = "failed";
@@ -7329,7 +7376,7 @@ function driveRunInner(
           if (!owner || owner.executionRun !== run.id) return null;
           let no: string | null;
           try {
-            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, ...(m.firstGo ? { firstGo: true } : { modelChange: true }), supply: m.supply });
+            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, ...(m.firstGo ? { firstGo: true } : { modelChange: true }), supply: m.supply, ...(s.subagentOf && s.delegation ? { delegation: s.delegation } : {}) });
           } catch (err) {
             no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
           }
@@ -8102,7 +8149,7 @@ function driveRunInner(
               const asked = modelFor(child);
               let no: string | null;
               try {
-                no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(parent), executionId: parent.executionId!, agent: child.agent, model: asked?.resolved, wireModel: asked?.wire, resume: true, modelChange: true });
+                no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(parent), executionId: parent.executionId!, agent: child.agent, model: asked?.resolved, wireModel: asked?.wire, resume: true, modelChange: true, ...(child.delegation ? { delegation: child.delegation } : {}) });
               } catch (err) {
                 no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
               }

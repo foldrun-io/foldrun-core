@@ -108,12 +108,14 @@ export interface PlatformHooks {
    * by its own table); `wireModel` the host's own mapping of it. `supply`
    * is whose key a go rides: sent with `firstGo: true` once per execution,
    * when its first go knows it (the same model — confirm or top up the
-   * payer), and with `modelChange` for a later go on another model or key. `executionId` is on the step's
+   * payer), and with `modelChange` for a later go on another model or key.
+   * A delegated job's go (it rides its parent's execution) names its
+   * `delegation`, so the platform holds each job's share apart. `executionId` is on the step's
    * record, saved, before this is asked. Null: go. A string: refused — the
    * step fails not started with it, and the run starts nothing new.
    * Optional: without it every execution goes.
    */
-  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean; firstGo?: boolean; supply?: "operator" | "own" | "foldrun" }): Promise<string | null>;
+  stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean; firstGo?: boolean; supply?: "operator" | "own" | "foldrun"; delegation?: string }): Promise<string | null>;
   /** FOL-713 B3b: an attempt of the execution ended and its try row is on
    *  the record (a retry may follow). Optional. */
   stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;

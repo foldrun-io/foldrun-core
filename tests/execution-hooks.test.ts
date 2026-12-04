@@ -682,3 +682,108 @@ test("a retry approved for another model without a payer still says whose key it
     }
   });
 });
+
+// FOL-713 B3b-2 (Codex r6): a billed try row says the model id its go was funded for, as sent.
+test("a billed try row carries the wire id its go was funded for, not only the tier word", async () => {
+  const prev = process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+  process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "sent-as-this";
+  try {
+    await withHooks(async () => ok(), () => null, async () => {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done!.steps[0].tries?.[0]?.wire, "sent-as-this");
+    });
+  } finally {
+    if (prev === undefined) delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+    else process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = prev;
+  }
+});
+
+// FOL-713 B3b-2 (Codex r8): what may pay a go can change between attempts (a plan changed in a backoff).
+test("every attempt's first go is asked, even on the same model and key", async () => {
+  let n = 0;
+  await withHooks(async () => (++n === 1 ? bad() : ok()), () => null, async () => {
+    const before = platform.stepAdmit;
+    let asked = 0;
+    registerPlatform({
+      stepAdmit: async (a) => {
+        if (a.firstGo) asked += 1;
+        return null;
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+      await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(asked, 2, "one per attempt");
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
+});
+
+// FOL-713 B3b-2 (Codex r9): a retry inside one attempt (a busy provider) is a fresh go: asked too.
+test("a busy provider's retry inside one attempt is asked before it starts", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    if (++n === 1) {
+      a.emit("error", "API Error: 529 Overloaded");
+      return bad(0);
+    }
+    return ok();
+  };
+  await withHooks(fake, () => null, async () => {
+    const before = platform.stepAdmit;
+    let asked = 0;
+    registerPlatform({
+      stepAdmit: async (a) => {
+        if (a.firstGo || a.modelChange) asked += 1;
+        return null;
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      await waitForRun("acme", "desk", run.id, 30_000);
+      assert.equal(n, 2, "two goes in one attempt");
+      assert.equal(asked, 2, "each asked");
+    } finally {
+      registerPlatform({ stepAdmit: before });
+    }
+  });
+});
+
+// FOL-713 B3b-2 (Codex r13): a lost slim go's row keeps whose key and which model it rode.
+test("a lost slim go's row keeps its own supply and wire, not the full go's after it", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0.05, attempts: 1,
+    executionId: "x-1", supply: "operator", executionModel: "sonnet|op-model",
+    podLostTry: { status: "lost", costUsd: 0.25, tokens: null, computeSecs: 1, finishedAt: "", supply: "own", wire: "own-model" },
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  billingOn(() => recordAttempt(s, 1, "completed", new Date().toISOString(), 0));
+  const [lost, full] = s.tries!;
+  assert.deepEqual([lost.supply, lost.wire], ["own", "own-model"]);
+  assert.deepEqual([full.supply, full.wire], ["operator", "op-model"]);
+});
+
+// FOL-713 B3b-2 (Codex r14): a lost slim go not yet written as a row is metered with its execution.
+test("an execution's meter counts a lost slim go still waiting for the full go's row", () => {
+  const run = {
+    steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "running", events: [], result: null, costUsd: 0, attempts: 1, executionId: "x-1",
+      tries: [], podLostTry: { status: "lost", costUsd: 1, tokens: null, computeSecs: 2, finishedAt: "", supply: "operator" } }],
+  } as unknown as RunRecord;
+  const m = executionMeter(run, "x-1");
+  assert.equal(m.tokenCostUsd, 1);
+  assert.equal(m.computeSecs, 2);
+});
+
+// FOL-713 B3b-2 (Codex r15): a lost slim go carries its size and bytes; the full go's row counts only the rest.
+test("a lost slim go's bytes and size are its own; the full go's row counts what came after", () => {
+  const s = {
+    agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, attempts: 1,
+    executionId: "x-1", supply: "operator", reserved: { cpus: 4, memGiB: 8 }, traffic: { rxBytes: 150, txBytes: 0 }, trafficMark: { rxBytes: 0, txBytes: 0 },
+    podLostTry: { status: "lost", costUsd: 0, tokens: null, computeSecs: 10, finishedAt: "", supply: "operator", reserved: { cpus: 2, memGiB: 2 }, rxBytes: 100, txBytes: 0 },
+  } as unknown as Parameters<typeof recordAttempt>[0];
+  billingOn(() => recordAttempt(s, 1, "completed", new Date().toISOString(), 0));
+  const [lost, full] = s.tries!;
+  assert.deepEqual([lost.rxBytes, lost.reserved?.cpus], [100, 2]);
+  assert.equal(full.rxBytes, 50);
+});
