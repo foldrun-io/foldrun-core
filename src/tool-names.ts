@@ -247,9 +247,12 @@ export function keptScripts(raw: unknown, d: Denials): unknown[] {
  *  by name (write → Read Write Edit Glob Grep, less what is denied), platform
  *  groups by name, project tools as `[[name]]` so a built-in of the same name
  *  stays apart. For comparing two agents' reach. */
-export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unknown }): Set<string> {
+export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unknown; permissionMode?: unknown }): Set<string> {
   const d = toolDenials(front.disallowedTools);
+  const plan = front.permissionMode === "plan";
   const out = new Set<string>();
+  // install is every agent's unless plan mode or a denial takes it (runner.ts).
+  if (!plan && !d.platform.has("install")) out.add("install");
   for (const ref of refList(front.tools)) {
     if (deniedRef(ref, d)) continue;
     if (isOwnToolRef(ref)) { out.add(`[[${ref.name}]]`); continue; }
@@ -257,5 +260,7 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
     if (PLATFORM_GROUPS.has(ref.name)) { out.add(ref.name); continue; }
     for (const t of TOOL_MAP[RETIRED_TOOLS[ref.name] ?? ref.name] ?? [ref.name]) if (!d.sdk.has(t)) out.add(t);
   }
+  // Plan mode: read-only, whatever else is granted (a2a-reach.ts does the same).
+  if (plan) for (const t of [...out]) if (!t.startsWith("[[") && !PLATFORM_GROUPS.has(t) && !TOOL_MAP.read!.includes(t)) out.delete(t);
   return out;
 }

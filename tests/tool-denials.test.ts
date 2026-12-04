@@ -133,7 +133,7 @@ test("[[Bash]] denied leaves the SDK's Bash; reach sees bare Bash and bare web's
 
 test("a web provider's own tool is reach only when set; a denied web keeps its action limits", async () => {
   const plain = agentReach({ tools: ["web"] });
-  assert.ok(plain.tools.includes("Read") && !plain.tools.includes("provider:WebSearch"));
+  assert.ok(plain.tools.includes("Read") && !plain.tools.includes("WebSearch (provider)"));
   assert.ok(reachWidening(plain, agentReach({ tools: ["web"], web: { search: "zai" } })).some((w) => /WebSearch/.test(w)), "a provider's search added widens");
   const { agentContext } = await import("../src/runner.ts");
   const d = mk("web-denied-actions", "tools: [web]\nweb: {actions: [search], search: exa}\ndisallowedTools: [web]\n");
@@ -147,7 +147,7 @@ test("round 5: a lifted denial on an ask-mode tool widens; the Tools page counts
   const before = agentReach({ tools: [{ mailer: "ask" }], disallowedTools: ["mailer"] }, { toolDefs });
   const after = agentReach({ tools: [{ mailer: "ask" }] }, { toolDefs });
   assert.ok(reachWidening(before, after).some((w) => /mailer/.test(w)), reachWidening(before, after).join(" | "));
-  assert.ok(!agentReach({ tools: ["web"], web: { search: { name: "zai", safesearch: "invalid" } } }).tools.includes("provider:WebSearch"), "a settings error withholds the provider tool");
+  assert.ok(!agentReach({ tools: ["web"], web: { search: { name: "zai", safesearch: "invalid" } } }).tools.includes("WebSearch (provider)"), "a settings error withholds the provider tool");
   const { grantedBuiltinNames } = await import("../src/tool-names.ts");
   assert.deepEqual(grantedBuiltinNames({ tools: ["search", "code", "write", "read"], disallowedTools: ["search", "Bash", "write"] }), ["read"]);
   const { listAgents } = await import("../src/store.ts");
@@ -187,21 +187,21 @@ test("round 8: an unseen ask-mode tool restored widens; a provider tool is not t
   const before = agentReach({ tools: [{ docs: "ask" }], disallowedTools: ["docs"] });
   assert.ok(reachWidening(before, agentReach({ tools: [{ docs: "ask" }] })).some((w) => /docs/.test(w)));
   const proj = agentReach({ tools: ["web", "[[WebSearch]]"] });
-  assert.ok(reachWidening(proj, agentReach({ tools: ["web", "[[WebSearch]]"], web: { search: "zai" } })).some((w) => /provider:WebSearch/.test(w)));
+  assert.ok(reachWidening(proj, agentReach({ tools: ["web", "[[WebSearch]]"], web: { search: "zai" } })).some((w) => /WebSearch \(provider\)/.test(w)));
   const { agentRuntimeSpec } = await import("../src/runner.ts");
   assert.doesNotThrow(() => agentRuntimeSpec("acme", "desk", mk("broken-yaml", "tools: [\n")));
 });
 
 test("round 9: an SDK denial of WebSearch is reach; a denied outward tool or ask raises no warning", async () => {
   const off = agentReach({ tools: ["web"], web: { search: "zai" }, disallowedTools: ["WebSearch"] });
-  assert.ok(reachWidening(off, agentReach({ tools: ["web"], web: { search: "zai" } })).some((w) => /provider:WebSearch/.test(w)));
+  assert.ok(reachWidening(off, agentReach({ tools: ["web"], web: { search: "zai" } })).some((w) => /WebSearch \(provider\)/.test(w)));
   const { grantedBuiltinNames } = await import("../src/tool-names.ts");
   assert.deepEqual(grantedBuiltinNames({ tools: ["ask"], disallowedTools: ["ask"] }), []);
 });
 
 test("round 10: a label is not a denial; [[search]] added is said once", () => {
-  const r = agentReach({ tools: ["web"], web: { search: "zai" }, disallowedTools: ["provider:WebSearch"] });
-  assert.ok(r.tools.includes("provider:WebSearch"));
+  const r = agentReach({ tools: ["web"], web: { search: "zai" }, disallowedTools: ["WebSearch (provider)"] });
+  assert.ok(r.tools.includes("WebSearch (provider)"));
   const toolDefs = new Map<string, Record<string, unknown>>([["search", { transport: "script", run: "s.mjs" }]]);
   const w = reachWidening(agentReach({ tools: [] }, { toolDefs }), agentReach({ tools: ["[[search]]"] }, { toolDefs }));
   assert.deepEqual(w.filter((x) => x.startsWith("tools")), ["tools [[search]]"], w.join(" | "));
@@ -229,7 +229,14 @@ test("round 13: Bash named and denied runs no code; grantedToolSet expands group
   assert.equal(agentReach({ tools: ["code"], disallowedTools: ["code"] }).runsCode, false);
   assert.ok(reachWidening(agentReach({ tools: ["Bash"], disallowedTools: ["Bash"] }), agentReach({ tools: ["Bash"] })).length > 0);
   const { grantedToolSet } = await import("../src/tool-names.ts");
-  assert.deepEqual([...grantedToolSet({ tools: ["write"], disallowedTools: ["read"] })].sort(), ["Edit", "Write"]);
-  assert.deepEqual([...grantedToolSet({ tools: ["write"], disallowedTools: ["write"] })].sort(), ["Glob", "Grep", "Read"]);
-  assert.deepEqual([...grantedToolSet({ tools: ["[[read]]", "search"] })].sort(), ["[[read]]", "search"]);
+  assert.deepEqual([...grantedToolSet({ tools: ["write"], disallowedTools: ["read", "install"] })].sort(), ["Edit", "Write"]);
+  assert.deepEqual([...grantedToolSet({ tools: ["write"], disallowedTools: ["write", "install"] })].sort(), ["Glob", "Grep", "Read"]);
+  assert.deepEqual([...grantedToolSet({ tools: ["[[read]]", "search"], disallowedTools: ["install"] })].sort(), ["[[read]]", "search"]);
+});
+
+test("round 14: the own-sandbox comparison counts install and plan mode", async () => {
+  const { grantedToolSet } = await import("../src/tool-names.ts");
+  assert.ok(grantedToolSet({ tools: ["read"] }).has("install"));
+  assert.ok(!grantedToolSet({ tools: ["read"], disallowedTools: ["install"] }).has("install"));
+  assert.deepEqual([...grantedToolSet({ tools: ["code", "read"], permissionMode: "plan" })].sort(), ["Glob", "Grep", "Read"]);
 });

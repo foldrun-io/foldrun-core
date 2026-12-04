@@ -129,10 +129,10 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
           const searchRead = readSearchSettings(web.raw.search);
           const search = resolveSearch(searchRead.rest, "search");
           const fetch = resolveSearch(web.raw.fetch, "fetch");
-          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error && !den.sdk.has("WebSearch")) granted.push("provider:WebSearch");
-          if (fetch.provider && fetch.shape !== "direct" && !fetch.error && !den.sdk.has("WebFetch")) granted.push("provider:WebFetch");
+          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error && !den.sdk.has("WebSearch")) granted.push("WebSearch (provider)");
+          if (fetch.provider && fetch.shape !== "direct" && !fetch.error && !den.sdk.has("WebFetch")) granted.push("WebFetch (provider)");
         } catch {
-          granted.push("provider:WebSearch", "provider:WebFetch"); // unreadable: count the most it could be
+          granted.push("WebSearch (provider)", "WebFetch (provider)"); // unreadable: count the most it could be
         }
       }
     }
@@ -140,7 +140,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // `install` is every agent's unless plan mode or disallowedTools: [install]
   // takes it away (runner.ts, install-tool.ts): dropping that deny widens.
   if (!plan && !den.platform.has("install")) granted.push("install");
-  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => project.has(t) || (!den.sdk.has(t) && t !== "Bash" && t !== "install"))]) : sorted(granted.filter((t) => t.startsWith("provider:") || project.has(t) || !den.sdk.has(t))); // an own tool's denial was applied by deniedRef // provider:X was checked as X above
+  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => project.has(t) || (!den.sdk.has(t) && t !== "Bash" && t !== "install"))]) : sorted(granted.filter((t) => t.endsWith(" (provider)") || project.has(t) || !den.sdk.has(t))); // an own tool's denial was applied by deniedRef // "X (provider)" was checked as X above; a tool name has no space
   const runsCode = tools.includes("Bash");
 
   const apis: Record<string, string> = {};
