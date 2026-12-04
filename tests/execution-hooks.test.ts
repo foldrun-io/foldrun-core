@@ -1226,3 +1226,11 @@ test("a carried step that ran again here meters the same folded or saved; one un
     assert.equal(meteredSteps(run)[1].status, "skipped", "the untouched carried step ran elsewhere");
   });
 });
+
+// Codex on B3b-4a r8: a step that ran on one loop cycle and was skipped on the next is still metered.
+test("a step skipped on a later loop cycle keeps the work its earlier cycle did on the run's meter", () => {
+  const row = { n: 1, status: "completed", costUsd: 2, tokens: null, computeSecs: 10, startedAt: "", finishedAt: "", supply: "operator", reserved: { cpus: 2, memGiB: 4 } };
+  const run = { id: "r1", steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "skipped", events: [], result: null, costUsd: 2, computeSecs: 10, attempts: 1, tries: [row] }] } as unknown as RunRecord;
+  const m = runListMeter(run);
+  assert.deepEqual([m.tokenCostUsd, m.compute.coreSecs], [2, 20]);
+});

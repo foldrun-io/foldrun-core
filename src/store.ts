@@ -5671,7 +5671,9 @@ export function billedTokenCost(s: { credential?: string; supply?: StepSupply; m
  *  goes, never by figures they replace. Any other step as it is. */
 function meteredStep(s: StepRecord, runId: string | undefined): StepRecord {
   const started = (s.goes ?? []).some((g) => !g.open || !!g.rentFrom);
-  if (!started && !s.carriedFrom) return s;
+  // A step that ran (its rows say so) is metered whatever its status now: a
+  // loop's later cycle may skip it, or leave it pending (Codex on B3b-4a, r8).
+  if (!started && !s.carriedFrom) return s.status === "completed" || s.status === "failed" || !(s.tries ?? []).length ? s : { ...s, status: "failed" };
   // This run's own executions only: a carried step's source rows and goes
   // are its source run's. One that ran again here (a loop rewound it) is
   // this run's work by those rows, folded or still saved as goes — the same
