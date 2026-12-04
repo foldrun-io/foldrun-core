@@ -639,7 +639,11 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       if (p.decision.refusal || !p.tool) return { outcome: { text: p.decision.refusal ?? "refused", isError: true }, context: [] };
       let outcome: ToolOutcome;
       try {
-        outcome = await p.tool.run(p.decision.input, ctx);
+        // Its own context only when the host follows output (FOL-625): a copy shares every map and set, and the
+        // jobs list is made first so a job started through the copy is the session's.
+        const own = o.onToolOutput;
+        if (own) ctx.jobs ??= new Map();
+        outcome = await p.tool.run(p.decision.input, own ? { ...ctx, onOutput: (t: string) => own(String(p.block.id), t) } : ctx);
       } catch (err) {
         outcome = { text: `${p.tool.name} failed: ${(err as Error).message}`, isError: true };
       }
@@ -658,7 +662,11 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     };
     const planned: Planned[] = [];
     const done: { outcome: ToolOutcome; context: string[] }[] = [];
-    if (calls.every((b) => { const t = byName.get(String(b.name)); return t?.readOnly !== false || t.sideBySide === true; })) {
+    // Reads alone, or sideBySide calls alone — never a mix: a read decided beside a sub-agent that changes its file
+    // would be checked against the state before it (Codex, 4 Dec 2026).
+    const reads = calls.every((b) => byName.get(String(b.name))?.readOnly !== false);
+    const sides = calls.length > 1 && calls.every((b) => byName.get(String(b.name))?.sideBySide === true);
+    if (reads || sides) {
       // Only reads (or names that are refused anyway): none can change what
       // another is checked against, so they are decided in the order asked
       // — limits count in that order — and then run side by side. A host's

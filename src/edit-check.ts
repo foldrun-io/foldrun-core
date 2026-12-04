@@ -211,6 +211,27 @@ export function readBounded(file: string, max = CHECK_MAX_BYTES): string | null 
 }
 
 /** node's words for a syntax error on stdin: "line L: SyntaxError: …". */
+/**
+ * The node that checks JavaScript: this process's own, or under Bun (whose --check is no check) a node binary from
+ * PATH or the usual places — never bun itself. Null when there is none.
+ */
+export function nodeForCheck(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!(globalThis as { Bun?: unknown }).Bun) return process.execPath;
+  const dirs = [...String(env.PATH ?? "").split(path.delimiter), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter((d) => path.isAbsolute(d));
+  for (const d of dirs) {
+    const p = path.join(d, process.platform === "win32" ? "node.exe" : "node");
+    try {
+      const real = fs.realpathSync(p);
+      if (/bun(\.exe)?$/i.test(path.basename(real))) continue;
+      fs.accessSync(real, fs.constants.X_OK);
+      if (fs.statSync(real).isFile()) return real;
+    } catch {
+      /* not here */
+    }
+  }
+  return null;
+}
+
 export function nodeError(out: string): string {
   const line = /\[stdin\]:(\d+)/.exec(out)?.[1];
   const msg = /^(SyntaxError: .*)$/m.exec(out)?.[1] ?? out.trim().split("\n").filter(Boolean).pop() ?? "syntax error";
@@ -255,40 +276,14 @@ export async function checkText(file: string, text: string, o: CheckOptions): Pr
     const until = Date.now() + o.ms;
     let mode = jsMode(file, o.walled === true);
     if (o.walled && mode === "either" && !/\.(mjs|cjs)$/i.test(file) && o.manifest) mode = typeOf(await o.manifest(file, o.ms));
-    // On Bun, process.execPath is bun, whose --check is no syntax check (it answers 0 for broken code): Bun's own
-    // parser, in this process, instead (4 Dec 2026). It reads both grammars; JSX in a .js file is not ours to judge.
-    const bun = (globalThis as { Bun?: { Transpiler: new (o: { loader: string }) => { transformSync(code: string): string } } }).Bun;
-    if (bun && !o.runNode) {
-      const parse = (loader: string): string | null => {
-        try {
-          new bun.Transpiler({ loader }).transformSync(text);
-          return null;
-        } catch (err) {
-          // Bun's BuildMessage: its position names the line, as node's [stdin]:N does.
-          const e = err as { message?: string; position?: { line?: number } };
-          const msg = String(e?.message ?? err).split("\n")[0] || "syntax error";
-          return `${typeof e?.position?.line === "number" ? `line ${e.position.line}: ` : ""}SyntaxError: ${msg}`;
-        }
-      };
-      const js = parse("js");
-      // A file that loads as CommonJS may not import or export as a module (node --check refuses it; Bun's parser
-      // reads both grammars, so its own list of the file's imports and exports says).
-      if (js === null && mode === "commonjs") {
-        try {
-          const found = (new bun.Transpiler({ loader: "js" }) as unknown as { scan(code: string): { exports: string[]; imports: { kind: string }[] } }).scan(text);
-          if (found.exports.length || found.imports.some((i) => i.kind === "import-statement"))
-            return { kind: "errors", errors: ["SyntaxError: Cannot use import or export outside a module (this file loads as CommonJS)"] };
-        } catch {
-          return { kind: "unchecked", why: "the checker failed" };
-        }
-      }
-      if (js === null) return { kind: "ok" };
-      if (parse("jsx") === null) return { kind: "unchecked", why: "it may be JSX" };
-      return { kind: "errors", errors: [js] };
-    }
+    // On Bun, process.execPath is bun, whose --check passes broken code, and Bun's own parser runs macro imports
+    // (code of the project's choosing, outside the walls: Codex, 4 Dec 2026). A real node checks it instead, run as
+    // any check is; no node, no check.
+    const checker = nodeForCheck();
+    if (!checker) return { kind: "unchecked", why: "no node to check it with" };
     const once = async (asModule: boolean): Promise<Verdict> => {
       const args = asModule ? ["--input-type=module", "--check", "-"] : ["--check", "-"];
-      const r = await (o.runNode ?? runDirect)(process.execPath, args, text, until - Date.now());
+      const r = await (o.runNode ?? runDirect)(checker, args, text, until - Date.now());
       if (r.timedOut) return { kind: "unchecked", why: "the check took too long" };
       if (r.code === 0) return { kind: "ok" };
       // JSX (React projects keep it in .js) is no JavaScript node reads: its first < is this error — not ours to judge.

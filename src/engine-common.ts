@@ -92,6 +92,9 @@ export interface LoopOptions {
   /** The caller's own list for Bash's background jobs (FOL-343): it sees them as they run — foldrun code draws
    *  a row for each under the working line. Absent: the step keeps its own. */
   jobs?: Map<string, import("./engine-tools.ts").BgJob>;
+  /** What a foreground command prints, as it prints it, by the call's id (FOL-625): the host shows its last line
+   *  while it runs. Never the result: the model gets the output as before. */
+  onToolOutput?: (toolUseId: string, text: string) => void;
   /** Each command's limits (command-limits.ts): the longest one may run, and whether Bash may start one in the
    *  background. The caller's own choice, as an option — never read from env. Absent: the tool's defaults. */
   commandLimits?: import("./command-limits.ts").CommandLimits;
@@ -310,6 +313,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     // The caller's own rule for what was opened (FOL-504): dropped here, every tool call would run without it.
     ...(typeof options.canReadOpened === "function" ? { canReadOpened: options.canReadOpened as NonNullable<LoopOptions["canReadOpened"]> } : {}),
     ...(options.jobs instanceof Map ? { jobs: options.jobs as Map<string, import("./engine-tools.ts").BgJob> } : {}),
+    ...(typeof options.onToolOutput === "function" ? { onToolOutput: options.onToolOutput as NonNullable<LoopOptions["onToolOutput"]> } : {}),
     ...limits,
     userAgent: typeof options.userAgent === "string" && /^[!-~][ -~]{0,199}$/.test(options.userAgent) && !/claude|anthropic/i.test(options.userAgent) ? options.userAgent : "foldrun-engine",
     ...mcpClientOf(options.mcpClient),

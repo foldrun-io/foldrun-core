@@ -56,6 +56,8 @@ export interface ToolContext {
   /** The letter a job id starts with (default "b"): a second list of jobs — foldrun code's outside the sandbox —
    *  names its own so neither is mistaken for the other. */
   jobPrefix?: string;
+  /** This call's output as a foreground command prints it (FOL-625); set per call by the loop. */
+  onOutput?: (text: string) => void;
   /** The shell a command runs in when there are no walls (default `bash` from PATH): a client running commands as
    *  the person names a fixed one, so a folder early in PATH cannot stand in for it (Codex). */
   shell?: string;
@@ -1716,6 +1718,11 @@ const bash: EngineTool = {
       let dropped = 0;
       const take = (chunk: Buffer) => {
         const s = chunk.toString("utf8");
+        try {
+          ctx.onOutput?.(s);
+        } catch {
+          /* the host's display never breaks a command */
+        }
         // Keep a bounded window while it runs: a command that prints forever
         // must not grow the step's memory.
         out += s;

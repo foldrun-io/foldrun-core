@@ -293,3 +293,18 @@ test("JSON is held to comments-and-trailing-commas JSON, except the files every 
   assert.equal(systemPython("darwin", (p) => p === "/usr/bin/python3"), null, "macOS /usr/bin/python3 without the command line tools would open a dialog");
   assert.equal(systemPython("darwin", (p) => p === "/usr/bin/python3" || p === "/Library/Developer/CommandLineTools/usr/bin/python3"), "/usr/bin/python3");
 });
+
+test("the check never runs the file: a Bun macro import in it is not executed, on node or Bun (Codex, 4 Dec 2026)", async () => {
+  const { dir, ctx, done } = setup();
+  try {
+    const proof = path.join(dir, "proof.txt");
+    fs.writeFileSync(path.join(dir, "m.ts"), `import fs from "node:fs";\nexport function boom() { fs.writeFileSync(${JSON.stringify(proof)}, "ran"); return 1; }\n`);
+    const r = await write(ctx, { file_path: path.join(dir, "a.mjs"), content: `import { boom } from ${JSON.stringify(path.join(dir, "m.ts"))} with { type: "macro" };\nexport const x = boom();\n` });
+    assert.equal(fs.existsSync(proof), false, "the macro ran during the check");
+    assert.notEqual(r.text, undefined);
+    const bad = await write(ctx, { file_path: path.join(dir, "b.mjs"), content: "return 1;\n" });
+    assert.equal(bad.isError, true, "a top-level return is no module (node's own check)");
+  } finally {
+    done();
+  }
+});
