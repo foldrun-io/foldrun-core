@@ -1681,3 +1681,25 @@ test("gitProtected on a worker thread gives the same paths, fills the cache, and
     fs.rmSync(d, { recursive: true, force: true });
   }
 });
+
+test("the repositories shared among workers give exactly the paths and cache of asking them one by one (4 Dec 2026)", async () => {
+  const { gitProtectedOffThread } = await import("../src/local-sandbox.ts");
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "gp-shares-"));
+  try {
+    spawnSync("git", ["init", "-q", d]);
+    for (const n of ["a", "b", "c", "d", "e", "f", "g"]) spawnSync("git", ["init", "-q", path.join(d, "repos", n)]);
+    spawnSync("git", ["-C", path.join(d, "repos", "c"), "config", "core.hooksPath", "../shared-hooks"]);
+    await new Promise((r) => setTimeout(r, 2_100));
+    const one: GitCache = new Map();
+    const seq = [...new Set(gitProtected(d, process.env.PATH, process.env, [d], one))].sort();
+    const shared: GitCache = new Map();
+    const par = (await gitProtectedOffThread(d, process.env.PATH ?? "", process.env, [d], shared)).sort();
+    assert.deepEqual(par, seq);
+    assert.deepEqual([...shared.keys()].sort(), [...one.keys()].sort());
+    assert.ok(par.some((p) => p.includes("shared-hooks")), "a repository's own hooks path is kept from writes");
+    // Asked again with what the shares kept: the same paths.
+    assert.deepEqual((await gitProtectedOffThread(d, process.env.PATH ?? "", process.env, [d], shared)).sort(), seq);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
