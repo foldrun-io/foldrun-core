@@ -352,7 +352,7 @@ because a query's words leave (\`foldrun docs network\`).
 
 The CLI is local except for \`deploy\`. To inspect or drive a project running
 on a server, use the HTTP API — every route takes the same API key
-(\`Authorization: Bearer $FOLDRUN_TOKEN\`, from Settings → API keys) or a browser
+(\`Authorization: Bearer $FOLDRUN_TOKEN\`, from the API keys page) or a browser
 session, and refuses without one.
 
 \`\`\`sh
@@ -412,7 +412,7 @@ and \`/v1/metrics\` (Prometheus). Outside \`/v1\`: \`/a2a/<account>/<ws>/flows/<
 (a published flow's agent card and A2A 1.0 JSON-RPC endpoint — an A2A key only, \`foldrun docs a2a\`).
 
 Every call answers — and the CLI sends — \`Foldrun-Version: YYYY-MM-DD\` (dated API
-versions; an account pin in Settings → API keys → API), \`X-RateLimit-*\` headers (a \`429\`
+versions; an account pin in API keys → API), \`X-RateLimit-*\` headers (a \`429\`
 carries \`Retry-After\`), and writes that start work take an \`Idempotency-Key\`
 (a retry with the same key replays the first answer). The whole surface as
 OpenAPI 3.1: \`/v1/openapi.json\` (open), or \`foldrun api spec --out openapi.json\`.
