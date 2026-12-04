@@ -1195,3 +1195,17 @@ test("a full re-run whose sandbox could not be made leaves the slim go labelled 
     }
   });
 });
+
+// Codex on B3b-4a r6: a rewound carried step, and a step skipped by a stop while it waited for room, with this run's saved goes.
+test("the run's meter counts this run's saved goes on a carried step that ran again and on a step a stop skipped; never a source run's", () => {
+  const go = (execution: string) => ({ go: `g-${execution}`, status: "failed", costUsd: 2, tokens: null, computeSecs: 10, startedAt: "", finishedAt: "", rentFrom: "t", execution, supply: "operator", reserved: { cpus: 2, memGiB: 4 } });
+  const step = (extra: Record<string, unknown>) => ({ agent: "a", instruction: "", group: 1, optional: false, events: [], result: null, costUsd: 0, computeSecs: 0, attempts: 1, tries: [], ...extra });
+  const run = { id: "r1", steps: [
+    step({ status: "failed", carriedFrom: "src", executionRun: "r1", executionId: "x-1", executionsHere: ["x-1"], tries: [{ n: 1, status: "completed", costUsd: 9, tokens: null, computeSecs: 0, startedAt: "", finishedAt: "", execution: "x-src", supply: "operator" }], goes: [go("x-1")] }),
+    step({ status: "skipped", executionRun: "r1", executionId: "x-2", executionsHere: ["x-2"], goes: [go("x-2")] }),
+    step({ status: "completed", carriedFrom: "src", executionRun: "src", executionId: "x-s", executionsHere: ["x-s"], goes: [go("x-s")] }),
+  ] } as unknown as RunRecord;
+  const m = runListMeter(run);
+  assert.equal(m.tokenCostUsd, 4, "this run's two saved goes; never the source's $9 or its go");
+  assert.equal(m.compute.coreSecs, 40);
+});

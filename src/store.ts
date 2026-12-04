@@ -5669,11 +5669,33 @@ export function billedTokenCost(s: { credential?: string; supply?: StepSupply; m
  *  are saved but not yet rows (its worker died before writing them, and the
  *  run was ended without it) is metered by them — its rows so far plus those
  *  goes, never by figures they replace. Any other step as it is. */
-function meteredStep(s: StepRecord): StepRecord {
+function meteredStep(s: StepRecord, runId: string | undefined): StepRecord {
   if (!(s.goes ?? []).some((g) => !g.open || !!g.rentFrom)) return s;
-  const tries = executionTries(s);
+  // Goes of this run's own executions only (a carried step's from its source
+  // run are that run's); a step that ran them here, whatever its status now
+  // (a loop rewound it, a stop while it waited for room skipped it), ran.
+  const here = s.executionRun === runId ? (s.executionsHere ?? (s.executionId ? [s.executionId] : [])) : [];
+  if (!here.length) return s;
+  const tries = executionTries(s).filter((t) => !s.carriedFrom || (!!t.execution && here.includes(t.execution)));
   const t = sumAttempts(tries);
-  return { ...s, tries, costUsd: t.costUsd, tokens: t.tokens, computeSecs: t.computeSecs, goes: null, podLostTry: null };
+  return {
+    ...s,
+    tries,
+    costUsd: t.costUsd,
+    tokens: t.tokens,
+    computeSecs: t.computeSecs,
+    goes: null,
+    podLostTry: null,
+    carriedFrom: undefined,
+    ...(s.status === "completed" || s.status === "failed" ? {} : { status: "failed" as const }),
+  };
+}
+
+/** A run's steps as its meters and their attribution read them (FOL-713
+ *  B3b-4): each step with saved goes its worker never wrote as rows is
+ *  read with them (meteredStep). */
+export function meteredSteps(run: Pick<RunRecord, "id" | "steps">): StepRecord[] {
+  return run.steps.map((s) => meteredStep(s, run.id));
 }
 
 export function runMeter(run: RunRecord): {
@@ -5695,8 +5717,7 @@ export function runMeter(run: RunRecord): {
   let netInBytes = 0;
   let netOutBytes = 0;
   let tokenCostUsd = 0;
-  for (const s0 of run.steps) {
-    const s = meteredStep(s0);
+  for (const s of meteredSteps(run)) {
     // Bytes moved are moved, whatever the step's status now (a loop rewound
     // it to pending, a budget then skipped it) and carried or not: a step
     // carried into a re-run holds null, and any it ran again here (Codex).
@@ -5737,8 +5758,7 @@ export function runComputeMeter(run: RunRecord): {
   flatSecs: number;
 } {
   let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, busyCpuSecs = 0, flatSecs = 0;
-  for (const s0 of run.steps) {
-    const s = meteredStep(s0);
+  for (const s of meteredSteps(run)) {
     if (s.status !== "completed" && s.status !== "failed") continue;
     if (s.carriedFrom || s.reusedFrom) continue;
     const secs = s.computeSecs ?? 0;
