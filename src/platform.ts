@@ -125,6 +125,14 @@ export interface PlatformHooks {
    * Optional: without it every execution goes.
    */
   stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean; firstGo?: boolean; supply?: "operator" | "own" | "foldrun"; delegation?: string }): Promise<string | null>;
+  /** FOL-713 step 6, slice 4: how long a run of this account may be active,
+   *  asked once when a run is first driven (RunRecord.runLength). `by` says
+   *  whose figure it is, for the trail ("the Pro plan"). Null: no limit. A
+   *  throw is read as no limit for this run. Optional: without it, none. */
+  runLength?(tenant: string): Promise<{ minutes: number; by: string } | null>;
+  /** killRunSandboxes without holding the process's thread, for a stop made
+   *  on a timer (run length). Optional: the synchronous one otherwise. */
+  killRunSandboxesAsync?(runId: string): Promise<void>;
   /** FOL-713 B3b: an attempt of the execution ended and its try row is on
    *  the record (a retry may follow). Optional. */
   stepAttempted?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string }): Promise<void>;
