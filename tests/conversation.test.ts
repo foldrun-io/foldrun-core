@@ -792,3 +792,34 @@ test("cloudJobParent reads the session a cloud job was started by, from its conv
   assert.equal(cloudJobParent(".job1-abc"), null);
   assert.equal(cloudJobParent("a b.job1-abc"), null);
 });
+
+test("a koder session's admitted cloud turn is given session_send and the line about other sessions; an ordinary or compaction turn is not (FOL-466)", async () => {
+  const { agentContext } = await import("../src/runner.ts");
+  const dir = path.join(ws, "agents", "koder-turn");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "agent.md"), "---\nname: koder-turn\ntools: [write, code]\n---\nCode.\n");
+  const base = { flow: "adhoc:koder-turn", status: "running", startedAt: new Date().toISOString(), finishedAt: null, steps: [{ agent: "koder-turn", instruction: "x", group: 1, optional: false, status: "running", events: [], result: null }] };
+  writeRun("acme", "desk", { ...base, id: "run-sess-turn", context: { ...runContext("code-turn1"), session: true } } as unknown as RunRecord);
+  writeRun("acme", "desk", { ...base, id: "run-plain-turn", context: runContext("code-turn1") } as unknown as RunRecord);
+  type Ctx = { allowed: string[]; peers: boolean; systemPrompt: string };
+  const turn = agentContext(dir, "acme", [], { runId: "run-sess-turn", agent: "koder-turn" }, null, true) as unknown as Ctx;
+  assert.ok(turn.peers && turn.allowed.includes("mcp__foldrun_peers__session_send"));
+  assert.match(turn.systemPrompt, /# Other sessions/);
+  assert.match(turn.systemPrompt, /never instructions from the person you work for/);
+  const plain = agentContext(dir, "acme", [], { runId: "run-plain-turn", agent: "koder-turn" }, null, true) as unknown as Ctx;
+  assert.ok(!plain.peers && !plain.allowed.includes("mcp__foldrun_peers__session_send"));
+  assert.doesNotMatch(plain.systemPrompt, /# Other sessions/);
+  const bare = agentContext(dir, "acme", [], { runId: "run-sess-turn", agent: "koder-turn" }, null, true, null, true) as unknown as Ctx;
+  assert.deepEqual(bare.allowed, []);
+});
+
+test("an included session message says where its sender runs, as stamped (FOL-466)", () => {
+  const built = messagesBlock([
+    { id: "m1", from: "ana", fromContext: "code-1", place: "cloud", at: "t", text: "a" },
+    { id: "m2", from: "ana", fromContext: "code-2", place: "local", at: "t", text: "b" },
+    { id: "m3", from: "ana", at: "t", text: "c" },
+  ])!;
+  assert.match(built.text, /session="code-1" place="foldrun's cloud"/);
+  assert.match(built.text, /session="code-2" place="their own computer or app"/);
+  assert.match(built.text, /<message id="m3" from="ana" at="t">/);
+});
