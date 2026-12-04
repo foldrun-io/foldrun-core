@@ -154,3 +154,48 @@ export function retiredToolError(name: string): string {
 export function legacyUseError(names: string[]): string {
   return `\`use:\` is no longer read — write \`tools: [${names.join(", ")}]\` instead (scripts/migrate-use-to-tools.mjs rewrites every agent). Nothing was granted for it.`;
 }
+
+/** What `disallowedTools:` takes away, read the way `tools:` grants. A bare
+ *  group name removes what that group adds: `code` Bash, `write` Write and
+ *  Edit (reading stays: that is `read`'s), `read` Read, Glob and Grep; a
+ *  platform group (search, history, desks, ask, peers, text, symbols,
+ *  install, debate, review) the whole group. `[[name]]`, or the bare name of
+ *  one of the author's own tools, removes that tool before it is set up, so
+ *  its secrets are never loaded. Exact SDK names (`Bash`) as before. */
+export interface Denials {
+  /** SDK and exact tool names to filter out of what is allowed. */
+  sdk: Set<string>;
+  /** Platform groups denied by their bare name. */
+  platform: Set<string>;
+  /** Own tools (folder tools, web, docs, video …) never granted. */
+  own: Set<string>;
+}
+export function toolDenials(raw: unknown): Denials {
+  const sdk = new Set<string>();
+  const platform = new Set<string>();
+  const own = new Set<string>();
+  for (const r of refList(raw)) {
+    if (r.linked) {
+      own.add(r.name);
+      continue;
+    }
+    const group = RETIRED_TOOLS[r.name] ?? r.name;
+    if (PLATFORM_GROUPS.has(r.name)) platform.add(r.name);
+    else if (TOOL_MAP[group]) {
+      for (const t of TOOL_MAP[group]!) if (group === "read" || !TOOL_MAP.read!.includes(t)) sdk.add(t);
+    } else {
+      sdk.add(r.name);
+      if (!BUILTIN_TOOLS.has(r.name)) own.add(r.name);
+    }
+  }
+  return { sdk, platform, own };
+}
+
+/** Is this `tools:` entry taken away by these denials? A link by the own
+ *  set; a bare name as a platform group, else as an own tool (a bare name
+ *  that is a group of ours is ours, never the author's file). */
+export function deniedRef(ref: { name: string; linked?: boolean }, d: Denials): boolean {
+  if (ref.linked) return d.own.has(ref.name);
+  if (PLATFORM_GROUPS.has(ref.name)) return d.platform.has(ref.name);
+  return !TOOL_MAP[ref.name] && d.own.has(ref.name);
+}

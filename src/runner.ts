@@ -57,7 +57,7 @@ import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
 import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
-import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError } from "./tool-names.ts";
+import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, ownToolNames, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import {
   type RoomLevel,
@@ -1600,7 +1600,9 @@ export function agentContext(
     }
   };
 
-  for (const name of requested) grantOwnTool(name);
+  // A denied own tool is never set up: no server, no script, no secrets.
+  const denials = toolDenials(front.disallowedTools);
+  for (const name of requested) if (!denials.own.has(name)) grantOwnTool(name);
 
   // Inline servers, Claude Code's field name and shape.
   if (front.mcpServers && typeof front.mcpServers === "object") {
@@ -2132,6 +2134,9 @@ export function agentContext(
       disabled.push(toolName);
       continue;
     }
+    // Taken away by disallowedTools: a platform group by its bare name; an
+    // own tool (web included) by its link or bare name. Granted to nothing.
+    if (deniedRef(ref, denials)) continue;
     // `web` is our own tool, granted with the rest of them above. A model
     // provider answering search or fetch on its own side (`web: {search:
     // zai}`) adds that provider's tool beside it; the web tool's search then
@@ -2232,9 +2237,10 @@ export function agentContext(
   // this step's parallel group. Who they are is known only when the group
   // launches, so the grant is here and the roster, the server and the
   // prompt's line are the step's (runStep).
-  const peers = wantPeers || sessionTurn;
+  // A session turn has peers by default; disallowedTools: [peers] still takes them.
+  const peers = (wantPeers || sessionTurn) && !denials.platform.has("peers");
   if (peers) allowed.push(...PEER_TOOLS);
-  if (sessionTurn) parts.add("sessions", `# Other sessions\n\n${sessionTurnPromptLine()}`);
+  if (sessionTurn) parts.add("sessions", `# Other sessions\n\n${sessionTurnPromptLine(peers)}`);
   // tools: [text] — extract_text, through the extraction service behind the
   // step's egress proxy. The server is the step's (it needs the step's roots
   // and, in a pod, the lease address); here the grant and the prompt's line.
@@ -2252,7 +2258,7 @@ export function agentContext(
   // ask without asking: skipped, as in foldrun code.
   let second: { tools: ("debate" | "review")[]; model: string } | null = null;
   {
-    const deniedSecond = new Set(refNames(front.disallowedTools));
+    const deniedSecond = new Set([...denials.platform, ...denials.sdk]);
     const granting = builtinToolNames(front.tools, true);
     const asking = new Set(builtinToolNames(front.tools).filter((t): t is "debate" | "review" => (t === "debate" || t === "review") && !granting.includes(t)));
     const tools = [...new Set(wantSecond)].filter((t) => !asking.has(t) && !deniedSecond.has(t) && !deniedSecond.has(SECOND_MODEL_TOOLS[t].name) && !deniedSecond.has(SECOND_TOOL_NAMES[t]));
@@ -2299,7 +2305,7 @@ export function agentContext(
     allowed.length = 0;
     allowed.push(...TOOL_MAP.read, ...apiTools.toolNames, ...scriptTools.toolNames);
   }
-  const denied: string[] = refNames(front.disallowedTools);
+  const denied: string[] = [...denials.sdk, ...denials.platform];
   if (denied.includes("install")) denied.push(INSTALL_TOOL);
   if (denied.includes("text")) denied.push(TEXT_TOOL);
   if (denied.includes("symbols")) denied.push(SYMBOLS_TOOL);

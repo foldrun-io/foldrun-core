@@ -94,10 +94,6 @@ const TOOL_GROUPS: Completion[] = [
  *  order: the dashboard's Tools page lists them under Built in. web, docs and
  *  video come from the platform's gallery, which the platform always has and
  *  the CLI lays down on a laptop; a bare core with no gallery lacks them. */
-/** Groups a `disallowedTools:` entry does not take away yet (the runner
- *  filters exact tool names; these are served under others). */
-export const UNDENIABLE: ReadonlySet<string> = new Set(["search", "history", "desks", "ask", "peers"]);
-
 export const BUILT_IN_TOOLS: readonly string[] = TOOL_GROUPS.map((c) => c.label);
 
 const SDK_TOOL_NAMES: Completion[] = [
@@ -526,7 +522,7 @@ export function completionsAt(
       methods: METHODS,
       tags: [],
       tools: [...TOOL_GROUPS, ...vocab.tools.map((t) => ({ label: t, hint: "your tool" })), ...SDK_TOOL_NAMES],
-      disallowedTools: [...TOOL_GROUPS.filter((c) => !UNDENIABLE.has(c.label)), { label: "Bash" }, { label: "Write" }],
+      disallowedTools: [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }],
       secrets: vocab.secrets.map((se) => ({ label: se, hint: "secret" })),
       skills: vocab.skills.map((sk) => ({ label: sk, hint: "skill" })),
       agents: vocab.agents.map((a) => ({ label: a, hint: "consult mid-run" })),
@@ -688,9 +684,8 @@ export function completionsAt(
       // Colleagues: a consult (agents:) or a delegate (subagents:).
       agents: vocab.agents.map((a) => ({ label: a, hint: "consult — answers, no tools" })),
       subagents: vocab.agents.map((a) => ({ label: a, hint: "delegate — own context and tools" })),
-      // Only what a denial takes away: the platform groups served under other
-      // names (search, history, desks, ask, peers) are not, yet.
-      disallowedTools: [...TOOL_GROUPS.filter((c) => !UNDENIABLE.has(c.label)), { label: "Bash" }, { label: "Write" }],
+      // Every group: a denial takes each away (tool-names.ts toolDenials).
+      disallowedTools: [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }],
       when: [{ label: "schema" }, { label: "urgent" }],
       expect: ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` })),
     };

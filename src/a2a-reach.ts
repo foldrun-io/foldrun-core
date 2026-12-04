@@ -20,7 +20,7 @@
 // write doors (before/after trees) and the dashboard read the same answer.
 
 import { refList, refNames } from "./refs.ts";
-import { TOOL_MAP, ownToolNames } from "./tool-names.ts";
+import { TOOL_MAP, ownToolNames, toolDenials, deniedRef } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -101,11 +101,14 @@ const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 /** What this agent's frontmatter grants, read the way runner.ts does. */
 export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {}): AgentReach {
   const plan = front.permissionMode === "plan";
-  const denied = new Set(refNames(front.disallowedTools));
+  // disallowedTools: read as the runner reads it (toolDenials): a group by
+  // its bare name, an own tool by its link or name, SDK names exactly.
+  const den = toolDenials(front.disallowedTools);
   const granted: string[] = [];
   const own: string[] = [];
   for (const ref of refList(front.tools)) {
     if (ref.mode === "ask") continue; // approval mode: the runner does not grant it
+    if (deniedRef(ref, den)) continue;
     if (!ref.linked && TOOL_MAP[ref.name]) granted.push(...TOOL_MAP[ref.name]!);
     else {
       granted.push(ref.name);
@@ -114,8 +117,8 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   }
   // `install` is every agent's unless plan mode or disallowedTools: [install]
   // takes it away (runner.ts, install-tool.ts): dropping that deny widens.
-  if (!plan) granted.push("install");
-  const tools = plan ? sorted([...TOOL_MAP.read!, ...own].filter((t) => !denied.has(t) && t !== "Bash" && t !== "install")) : sorted(granted.filter((t) => !denied.has(t)));
+  if (!plan && !den.platform.has("install")) granted.push("install");
+  const tools = plan ? sorted([...TOOL_MAP.read!, ...own].filter((t) => !den.sdk.has(t) && t !== "Bash" && t !== "install")) : sorted(granted.filter((t) => !den.sdk.has(t)));
   const runsCode = tools.includes("Bash");
 
   const apis: Record<string, string> = {};
