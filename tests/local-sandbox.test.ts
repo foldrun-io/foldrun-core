@@ -1703,3 +1703,26 @@ test("the repositories shared among workers give exactly the paths and cache of 
     fs.rmSync(d, { recursive: true, force: true });
   }
 });
+
+test("a folder deleted while the project is searched for repositories is passed over; the project itself is not (4 Dec 2026)", async () => {
+  const { gitProtected: gp } = await import("../src/local-sandbox.ts");
+  const fsMod = (await import("node:fs")).default;
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "gp-gone-"));
+  spawnSync("git", ["init", "-q", d]);
+  fs.mkdirSync(path.join(d, "tmp-checkout", "inner"), { recursive: true });
+  const real = fsMod.readdirSync;
+  try {
+    // The folder disappears between being listed and being read, as another program's temp folder does.
+    (fsMod as any).readdirSync = (p: any, o: any) => {
+      if (String(p).endsWith(`${path.sep}tmp-checkout`)) fs.rmSync(String(p), { recursive: true, force: true });
+      return real(p, o);
+    };
+    const out = gp(d, process.env.PATH, process.env, [d]);
+    assert.ok(out.some((x) => x.endsWith(`${path.sep}.git`)));
+    (fsMod as any).readdirSync = real;
+    assert.throws(() => gp(path.join(d, "nowhere"), process.env.PATH, process.env, [d]));
+  } finally {
+    (fsMod as any).readdirSync = real;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
