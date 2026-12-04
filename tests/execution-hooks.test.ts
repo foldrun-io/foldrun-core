@@ -1163,3 +1163,35 @@ test("a full re-run refused before its sandbox began leaves the slim go the atte
     }
   });
 });
+
+// Codex on B3b-4a r5 (P1-1): a run ended with an attempt's goes saved but never folded is metered by them.
+test("the run's own meter counts an attempt's saved goes its worker never wrote as rows", () => {
+  const run = { steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "failed", events: [], result: null, costUsd: 0, computeSecs: 0, attempts: 1, executionId: "x-1", tries: [],
+    goes: [{ go: "g1", status: "failed", costUsd: 2, tokens: null, computeSecs: 10, startedAt: "", finishedAt: "", rentFrom: "t", execution: "x-1", supply: "operator", reserved: { cpus: 2, memGiB: 4 } }] }] } as unknown as RunRecord;
+  const m = runListMeter(run);
+  assert.equal(m.tokenCostUsd, 2);
+  assert.equal(m.compute.coreSecs, 20);
+});
+
+// Codex on B3b-4a r5 (P2): a full go whose sandbox could not be made (a throw) leaves the slim receipt slim.
+test("a full re-run whose sandbox could not be made leaves the slim go labelled slim", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    if (++n === 1) {
+      a.checkpoint?.("pod-1", 0);
+      return { ...bad(2), image: { variant: "slim" }, browserPod: { reconnects: 3, reconnected: 0, lost: { cause: "lost", detail: "ECONNREFUSED" }, writes: [] } } as ContainerStepOutcome;
+    }
+    throw new Error("pod create failed");
+  };
+  await withHooks(fake, () => null, async () => {
+    const prevRes = platform.sandboxResumable;
+    registerPlatform({ sandboxResumable: (k) => k === "fake" });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+      assert.deepEqual(done!.steps[0].tries!.map((t) => [t.image, t.costUsd]), [["slim", 2]]);
+    } finally {
+      registerPlatform({ sandboxResumable: prevRes });
+    }
+  });
+});

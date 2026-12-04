@@ -5665,6 +5665,17 @@ export function billedTokenCost(s: { credential?: string; supply?: StepSupply; m
  * billing it again here charged a BYOK customer twice. And a carried step's
  * tokens were billed where it ran, like its compute.
  */
+/** A step as the run's meters read it (FOL-713 B3b-4): an attempt whose goes
+ *  are saved but not yet rows (its worker died before writing them, and the
+ *  run was ended without it) is metered by them — its rows so far plus those
+ *  goes, never by figures they replace. Any other step as it is. */
+function meteredStep(s: StepRecord): StepRecord {
+  if (!(s.goes ?? []).some((g) => !g.open || !!g.rentFrom)) return s;
+  const tries = executionTries(s);
+  const t = sumAttempts(tries);
+  return { ...s, tries, costUsd: t.costUsd, tokens: t.tokens, computeSecs: t.computeSecs, goes: null, podLostTry: null };
+}
+
 export function runMeter(run: RunRecord): {
   tokenCostUsd: number;
   steps: number;
@@ -5684,7 +5695,8 @@ export function runMeter(run: RunRecord): {
   let netInBytes = 0;
   let netOutBytes = 0;
   let tokenCostUsd = 0;
-  for (const s of run.steps) {
+  for (const s0 of run.steps) {
+    const s = meteredStep(s0);
     // Bytes moved are moved, whatever the step's status now (a loop rewound
     // it to pending, a budget then skipped it) and carried or not: a step
     // carried into a re-run holds null, and any it ran again here (Codex).
@@ -5725,7 +5737,8 @@ export function runComputeMeter(run: RunRecord): {
   flatSecs: number;
 } {
   let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, busyCpuSecs = 0, flatSecs = 0;
-  for (const s of run.steps) {
+  for (const s0 of run.steps) {
+    const s = meteredStep(s0);
     if (s.status !== "completed" && s.status !== "failed") continue;
     if (s.carriedFrom || s.reusedFrom) continue;
     const secs = s.computeSecs ?? 0;

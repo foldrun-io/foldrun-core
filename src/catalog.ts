@@ -115,12 +115,21 @@ export function parseModels(payload: unknown): CatalogModel[] {
 /** The cache as it stands, however old — null only when nothing was ever
  *  fetched. Reading never touches the network. */
 export function readCatalog(baseUrl: string): Catalog | null {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(cacheFile(baseUrl), "utf8")) as Catalog;
-    return Array.isArray(parsed.models) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const read = (file: string): Catalog | null => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Catalog;
+      return Array.isArray(parsed.models) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  // A gateway at a path or a port kept its list under the host's name before
+  // it had a file of its own: still read there when that list is its own.
+  const own = read(cacheFile(baseUrl));
+  if (own) return own;
+  const host = path.join(dataRoot(), "catalog", `${new URL(baseUrl).hostname.replace(/[^a-z0-9.-]/gi, "_")}.json`);
+  const kept = host !== cacheFile(baseUrl) ? read(host) : null;
+  return kept && trimSlashes(kept.baseUrl) === trimSlashes(baseUrl) ? kept : null;
 }
 
 /** The most a gateway's model list may be, read: OpenRouter's is about
