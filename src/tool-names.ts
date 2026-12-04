@@ -262,7 +262,10 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
       continue;
     }
     if (ref.mode === "ask") continue;
-    if (PLATFORM_GROUPS.has(ref.name)) { out.add(ref.name); continue; }
+    if (PLATFORM_GROUPS.has(ref.name)) {
+      if (!(ref.name === "install" && d.sdk.has("mcp__foldrun_install__install"))) out.add(ref.name);
+      continue;
+    }
     for (const t of TOOL_MAP[RETIRED_TOOLS[ref.name] ?? ref.name] ?? [ref.name]) if (!d.sdk.has(t)) out.add(t);
   }
   // Plan mode: read-only, whatever else is granted (a2a-reach.ts does the same).

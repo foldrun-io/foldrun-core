@@ -252,3 +252,12 @@ test("round 16: a direct provider's host and install's exact denial are reach; a
   const { grantedToolSet } = await import("../src/tool-names.ts");
   assert.ok(!grantedToolSet({ tools: [{ web: "ask" }] }).has("Read"));
 });
+
+test("round 17: a browser vendor is not leased; an MCP tool named web opens nothing; install's exact denial holds in the scan", async () => {
+  const b = agentReach({ web: { browse: "browserbase" } });
+  assert.deepEqual(b.network.hosts, agentReach({}).network.hosts);
+  const toolDefs = new Map<string, Record<string, unknown>>([["web", { transport: "mcp", url: "https://mcp.example.com/x" }]]);
+  assert.notEqual(agentReach({ tools: [{ web: "ask" }] }, { toolDefs }).network.level, "open");
+  const { grantedToolSet } = await import("../src/tool-names.ts");
+  assert.ok(!grantedToolSet({ tools: ["install"], disallowedTools: ["mcp__foldrun_install__install"] }).has("install"));
+});

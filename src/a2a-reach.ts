@@ -199,7 +199,11 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // denials (runStep reads the surviving scriptSpecs).
   const webScript = parseScripts(keptScripts(Array.isArray(front.scripts) ? front.scripts : [], den)).some((sc) => sc.name === "web");
   // The folder web tool is set up in approval mode too (grantedOwnToolNames).
-  const readsWeb = (tools.includes("web") || grantedOwnToolNames(front).includes("web") || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
+  // A folder web tool opens the network only as a script (runStep tests
+  // scriptSpecs); a workspace's HTTP or MCP tool named web does not.
+  const webDef = ctx.toolDefs?.get("web");
+  const webIsScript = !webDef || (webDef.transport ?? "script") === "script";
+  const readsWeb = (((tools.includes("web") || grantedOwnToolNames(front).includes("web")) && webIsScript) || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
   // Hosts a grant implies (an API's base, an MCP server's url, a remote's
   // card): the runner adds them to the list, so a new one is a wider list.
   const implied: string[] = [];
@@ -545,9 +549,10 @@ export function a2aWriteEffect(before: A2aTree, after: A2aTree): A2aWriteEffect 
 function webHosts(front: Record<string, unknown>, workspace?: Record<string, unknown>): string[] {
   try {
     const web = webConfig(front, workspace);
-    const browse = readBrowseSettings(web.raw.browse);
     const out: string[] = [];
-    for (const c of [resolveSearch(readSearchSettings(web.raw.search).rest, "search"), resolveSearch(web.raw.fetch, "fetch"), resolveSearch(browse.rest, "browse")]) {
+    // Search and fetch only: a browser vendor is reached through its own
+    // door when the step browses, never leased up front (runStep).
+    for (const c of [resolveSearch(readSearchSettings(web.raw.search).rest, "search"), resolveSearch(web.raw.fetch, "fetch")]) {
       const host = (c as { host?: unknown }).host;
       if (c.shape === "direct" && c.provider && typeof host === "string" && host) out.push(host);
     }
