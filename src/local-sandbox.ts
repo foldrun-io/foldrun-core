@@ -675,7 +675,16 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     // Paths looked at whose answer was "not to protect" (a program outside the writable folders): kept
     // against too, so one made to lead into the project later is asked again (Codex round 18).
     const looked: string[] = [];
-    const probe = git(dir, ["rev-parse", "--is-bare-repository"]);
+    // What the identity probe already said (whichRepo, two programs): bare or not, the git folder, the common
+    // folder, the top — the same four answers the next four programs would give under the pin made from them
+    // (FOL-619, 4 Dec 2026: four programs fewer a repository). Without it, they are asked as before.
+    const known = found ? (() => {
+      const [bareLine, gd, cd] = found.split("\0")[0]!.split("\n");
+      const topLine = found.split("\0")[1]?.split("\n")[0];
+      // A bare one is pinned by its git folder alone, so a change to non-bare would not show (Codex): asked as before.
+      return gd && cd && bareLine === "false" && topLine ? { bare: false, dirs: [gd, cd], top: topLine } : null;
+    })() : null;
+    const probe = known ? { status: 0, out: `${known.bare}\n`, err: "" } : git(dir, ["rev-parse", "--is-bare-repository"]);
     // Only the project folder may be no repository (a nested one has a .git,
     // or is a bare one); its global and system config are still read below.
     let isRepo = true;
@@ -690,13 +699,16 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     const bare = isRepo && probe.out.trim() === "true";
     const gitDirs: string[] = [];
     if (isRepo) {
-      for (const which of ["--git-dir", "--git-common-dir"]) {
-        const d = must(dir, ["rev-parse", "--path-format=absolute", which], "the git folder");
+      for (const [k, which] of ["--git-dir", "--git-common-dir"].entries()) {
+        // The common folder is asked again under the pin (Codex): the pin names the git folder, not where its
+        // commondir leads, which may have changed since the identity was asked — then nothing is guessed.
+        const d = known && k === 0 ? known.dirs[0]! : must(dir, ["rev-parse", "--path-format=absolute", which], "the git folder");
+        if (known && k === 1 && d !== known.dirs[1]) throw new Error(`the common git folder of ${dir} changed while it was read — try again`);
         gitDirs.push(d);
         for (const f of ["hooks", "config", "config.worktree", "commondir", "gitdir"]) out.push(path.join(d, f));
       }
     }
-    const top = !isRepo ? dir : bare ? gitDirs[0]! : must(dir, ["rev-parse", "--show-toplevel"], "the top folder");
+    const top = !isRepo ? dir : bare ? gitDirs[0]! : known?.top ? known.top : must(dir, ["rev-parse", "--show-toplevel"], "the top folder");
     // A nested repository must answer as itself, not as the one around it.
     if (isRepo && dir !== cwd && fold(realish(bare ? gitDirs[0]! : top)) !== fold(realish(dir))) throw new Error(`git answered for ${top} when asked about ${dir}`);
     const hookBases = [top, ...gitDirs];
