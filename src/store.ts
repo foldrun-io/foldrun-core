@@ -3790,7 +3790,32 @@ export interface StepAttempt {
   /** Bytes this try's sandbox moved (its share of the step's `traffic`). */
   rxBytes?: number;
   txBytes?: number;
+  /** FOL-713 B3b-4: the go (sandbox) this row is, by its attempt id: a go is
+   *  one row, whichever driver writes it. */
+  go?: string;
 }
+
+/** A go of a billed execution while its attempt runs (StepRecord.goes): a
+ *  row in waiting. `open` until the go returns (its figures unknown, its
+ *  start, key, wire and size known); `priceWire` is the model id its tokens
+ *  are priced at (the funded `wire` may be a tier's wire id for another
+ *  supply's map). */
+export type GoRow = Omit<StepAttempt, "n" | "attempt"> & {
+  go: string;
+  open?: boolean;
+  priceWire?: string;
+  /** Whose gateway's price list its tokens are priced on: the step's own
+   *  supply's or its fallback's (never the address itself: a record is
+   *  read by the project's members). */
+  priceAt?: "primary" | "fallback";
+  /** Its model's rates (USD per token) as that list gave them when it
+   *  started: what its tokens are priced at whatever the list says later.
+   *  Null: none listed (the provider's own figure stands). */
+  rate?: { promptPrice: number; completionPrice: number; cacheReadPrice?: number; cacheWritePrice?: number } | null;
+  /** When its sandbox began to hold its size (the executor's first
+   *  checkpoint, or the call where none is made): the go started. */
+  rentFrom?: string;
+};
 
 /** The step's totals across its attempts, from the rows. Null where no
  *  attempt reported the figure — an in-process step rents no sandbox, and
@@ -4017,6 +4042,17 @@ export interface StepRecord {
   /** The slim go a lost browser pod ended, set aside while the step re-runs
    *  on full; recordAttempt makes it a `lost` row of `tries` and clears it. */
   podLostTry?: Omit<StepAttempt, "n" | "attempt" | "startedAt"> | null;
+  /** FOL-713 B3b-4 (amendments 17–17d): a billed execution's goes in the
+   *  attempt now running, each written when its sandbox is asked for — its
+   *  id, whose key, the model id it sends and is priced at, the size it
+   *  holds — and given its own cost, tokens, seconds and bytes when it
+   *  returns. recordAttempt makes each its own row of `tries` and clears
+   *  this; until then the meters read them (executionTries), so a go that a
+   *  retry, an overload, a rotated credential or a fallback replaced is
+   *  billed by its own supply and wire, and a driver that re-attaches to a
+   *  go prices and sizes it by what it started with. Absent on a step no
+   *  billing hook sees (its record is exactly as before). */
+  goes?: GoRow[] | null;
   /** When the step actually started and finished executing — not when the
    *  run reached it. A step's events approximate this (first and last), but
    *  a model can think for minutes before its first tool call, and a step
@@ -5629,6 +5665,46 @@ export function billedTokenCost(s: { credential?: string; supply?: StepSupply; m
  * billing it again here charged a BYOK customer twice. And a carried step's
  * tokens were billed where it ran, like its compute.
  */
+/** A step as the run's meters read it (FOL-713 B3b-4): an attempt whose goes
+ *  are saved but not yet rows (its worker died before writing them, and the
+ *  run was ended without it) is metered by them — its rows so far plus those
+ *  goes, never by figures they replace. Any other step as it is. */
+function meteredStep(s: StepRecord, runId: string | undefined): StepRecord {
+  const started = (s.goes ?? []).some((g) => !g.open || !!g.rentFrom);
+  // A step that ran (its rows say so) is metered whatever its status now: a
+  // loop's later cycle may skip it, or leave it pending (Codex on B3b-4a, r8).
+  if (!started && !s.carriedFrom) return s.status === "completed" || s.status === "failed" || !(s.tries ?? []).length ? s : { ...s, status: "failed" };
+  // This run's own executions only: a carried step's source rows and goes
+  // are its source run's. One that ran again here (a loop rewound it) is
+  // this run's work by those rows, folded or still saved as goes — the same
+  // either way (Codex on B3b-4a, r7). One untouched here ran elsewhere.
+  const here = s.executionRun === runId ? (s.executionsHere ?? (s.executionId ? [s.executionId] : [])) : [];
+  const tries = executionTries(s).filter((t) => !s.carriedFrom || (!!t.execution && here.includes(t.execution)));
+  if (s.carriedFrom && !tries.length) return { ...s, status: "skipped" };
+  if (!s.carriedFrom && !here.length) return s;
+  const t = sumAttempts(tries);
+  return {
+    ...s,
+    tries,
+    costUsd: t.costUsd,
+    tokens: t.tokens,
+    computeSecs: t.computeSecs,
+    goes: null,
+    podLostTry: null,
+    carriedFrom: undefined,
+    // A step that ran these, whatever its status now (a loop rewound it, a
+    // stop skipped it while it waited for room), ran.
+    ...(s.status === "completed" || s.status === "failed" ? {} : { status: "failed" as const }),
+  };
+}
+
+/** A run's steps as its meters and their attribution read them (FOL-713
+ *  B3b-4): each step with saved goes its worker never wrote as rows is
+ *  read with them (meteredStep). */
+export function meteredSteps(run: Pick<RunRecord, "id" | "steps">): StepRecord[] {
+  return run.steps.map((s) => meteredStep(s, run.id));
+}
+
 export function runMeter(run: RunRecord): {
   tokenCostUsd: number;
   steps: number;
@@ -5648,7 +5724,7 @@ export function runMeter(run: RunRecord): {
   let netInBytes = 0;
   let netOutBytes = 0;
   let tokenCostUsd = 0;
-  for (const s of run.steps) {
+  for (const s of meteredSteps(run)) {
     // Bytes moved are moved, whatever the step's status now (a loop rewound
     // it to pending, a budget then skipped it) and carried or not: a step
     // carried into a re-run holds null, and any it ran again here (Codex).
@@ -5689,11 +5765,33 @@ export function runComputeMeter(run: RunRecord): {
   flatSecs: number;
 } {
   let coreSecs = 0, gibSecs = 0, diskGibSecs = 0, busyCpuSecs = 0, flatSecs = 0;
-  for (const s of run.steps) {
+  for (const s of meteredSteps(run)) {
     if (s.status !== "completed" && s.status !== "failed") continue;
     if (s.carriedFrom || s.reusedFrom) continue;
     const secs = s.computeSecs ?? 0;
     if (secs <= 0) continue;
+    busyCpuSecs += s.actual?.busyCpuSecs ?? 0;
+    // Rows that each say the size their go held (a billed execution's, FOL-713
+    // B3b-4): each at its own — a go re-attached after the size settings
+    // changed held what it started with, whatever the step says now.
+    // A row from before the field (no size of its own) at the step's, as before.
+    const tries = s.tries ?? [];
+    const rowSecs = tries.reduce((n, t) => n + Math.max(0, t.computeSecs ?? 0), 0);
+    if (tries.some((t) => (t.computeSecs ?? 0) > 0 && t.reserved) && Math.abs(rowSecs - secs) < 1e-6) {
+      for (const t of tries) {
+        const ts = t.computeSecs ?? 0;
+        const r = t.reserved ?? s.reserved;
+        if (ts <= 0) continue;
+        if (!r) {
+          flatSecs += ts;
+          continue;
+        }
+        coreSecs += ts * r.cpus;
+        gibSecs += ts * r.memGiB;
+        diskGibSecs += ts * (r.diskGiB ?? 0);
+      }
+      continue;
+    }
     if (s.reserved) {
       coreSecs += secs * s.reserved.cpus;
       gibSecs += secs * s.reserved.memGiB;
@@ -5701,7 +5799,6 @@ export function runComputeMeter(run: RunRecord): {
     } else {
       flatSecs += secs;
     }
-    busyCpuSecs += s.actual?.busyCpuSecs ?? 0;
   }
   return { coreSecs, gibSecs, diskGibSecs, busyCpuSecs, flatSecs };
 }
@@ -5802,8 +5899,23 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
  */
 export function executionTries(s: Pick<StepRecord, "tries" | "podLostTry" | "executionId">): StepAttempt[] {
   const tries = s.tries ?? [];
-  if (!s.podLostTry || !s.executionId) return tries;
-  return [...tries, { n: tries.length + 1, startedAt: "", ...s.podLostTry, execution: s.podLostTry.execution ?? s.executionId } as StepAttempt];
+  const out = !s.podLostTry || !s.executionId ? tries : [...tries, { n: tries.length + 1, startedAt: "", ...s.podLostTry, execution: s.podLostTry.execution ?? s.executionId } as StepAttempt];
+  // The attempt now running: each go that started is one (B3b-4), its row
+  // not yet written — a go still running holds its size and names its key,
+  // with no figures yet. A go already a row (a re-attach's) is not twice.
+  const written = new Set(out.map((t) => t.go).filter(Boolean));
+  // (Read off the record as it is: the parameter's type stays as released.)
+  // A go only asked for (no sandbox yet: a worker may die waiting for room)
+  // is not one that ran.
+  const goes = ((s as { goes?: GoRow[] | null }).goes ?? []).filter((g) => !written.has(g.go) && (!g.open || !!g.rentFrom));
+  if (!goes.length) return out;
+  return [
+    ...out,
+    ...goes.map((g, i) => {
+      const { open: _open, priceWire: _price, priceAt: _at, rentFrom: _rent, rate: _rate, ...row } = g;
+      return { ...row, n: out.length + i + 1, execution: g.execution ?? s.executionId } as StepAttempt;
+    }),
+  ];
 }
 
 export function runExecutions(run: RunRecord): string[] {

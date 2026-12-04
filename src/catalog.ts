@@ -20,6 +20,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { dataRoot } from "./paths.ts";
 import { resolveModel, resolveTier, MODEL_TIERS, EFFORT_LEVELS, type Effort, type Tier, type FlowInfo } from "./store.ts";
 import type { FlowWarning } from "./flow-lint.ts";
@@ -62,13 +63,14 @@ export interface Catalog {
  *  autocomplete hint is a smaller failure than a fetch on every keystroke. */
 const TTL_MS = 24 * 60 * 60 * 1000;
 
-const cacheFile = (baseUrl: string) =>
-  path.join(
-    dataRoot(),
-    "catalog",
-    // One file per endpoint, named legibly: catalog/openrouter.ai.json.
-    `${new URL(baseUrl).hostname.replace(/[^a-z0-9.-]/gi, "_")}.json`,
-  );
+const cacheFile = (baseUrl: string) => {
+  const u = new URL(baseUrl);
+  // One file per endpoint, named legibly: catalog/openrouter.ai.json. A
+  // gateway at a path or a port of its own gets its own file beside the
+  // host's (FOL-713 B3b-4: two gateways on one host never evict each other).
+  const own = u.port || (u.pathname && u.pathname !== "/") ? `-${crypto.createHash("sha256").update(trimSlashes(baseUrl)).digest("hex").slice(0, 12)}` : "";
+  return path.join(dataRoot(), "catalog", `${u.hostname.replace(/[^a-z0-9.-]/gi, "_")}${own}.json`);
+};
 
 /** The gateway's /models payload as entries. Exported for its tests. */
 export function parseModels(payload: unknown): CatalogModel[] {
@@ -113,12 +115,21 @@ export function parseModels(payload: unknown): CatalogModel[] {
 /** The cache as it stands, however old — null only when nothing was ever
  *  fetched. Reading never touches the network. */
 export function readCatalog(baseUrl: string): Catalog | null {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(cacheFile(baseUrl), "utf8")) as Catalog;
-    return Array.isArray(parsed.models) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const read = (file: string): Catalog | null => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Catalog;
+      return Array.isArray(parsed.models) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  // A gateway at a path or a port kept its list under the host's name before
+  // it had a file of its own: still read there when that list is its own.
+  const own = read(cacheFile(baseUrl));
+  if (own) return own;
+  const host = path.join(dataRoot(), "catalog", `${new URL(baseUrl).hostname.replace(/[^a-z0-9.-]/gi, "_")}.json`);
+  const kept = host !== cacheFile(baseUrl) ? read(host) : null;
+  return kept && trimSlashes(kept.baseUrl) === trimSlashes(baseUrl) ? kept : null;
 }
 
 /** The most a gateway's model list may be, read: OpenRouter's is about
@@ -132,7 +143,10 @@ export const CATALOG_MAX_BYTES = 8 * 1024 * 1024;
  * there is nothing at all to fall back on.
  */
 export async function loadCatalog(baseUrl: string): Promise<Catalog | null> {
-  const cached = readCatalog(baseUrl);
+  // The cache file is named by host: another gateway on the same host (a
+  // path or a port apart) is not this one's list (Codex on FOL-713 B3b-4a).
+  const kept = readCatalog(baseUrl);
+  const cached = kept && trimSlashes(kept.baseUrl) === trimSlashes(baseUrl) ? kept : null;
   if (cached && Date.now() - Date.parse(cached.fetchedAt) < TTL_MS) return cached;
 
   try {

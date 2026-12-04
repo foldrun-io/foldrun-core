@@ -22,7 +22,7 @@ import {
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
-import { browserPodLine, podLossDecision, RERAN_ON_FULL } from "./browser-pod.ts";
+import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
 import { eventUrl } from "./webhook.ts";
 import { runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
 import { readResources, hasOverride, anyMemoryMi } from "./resources.ts";
@@ -33,7 +33,7 @@ import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
-import type { StepSupply } from "./store.ts";
+import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { explainRefusal, isRefusalStatus, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
 import { platform } from "./platform.ts";
@@ -2682,7 +2682,61 @@ export function recordAttempt(
     ...(billedOn && step.traffic ? { rxBytes: rx, txBytes: tx } : {}),
   };
   delete step.podLostTry;
-  step.tries = [...kept, ...lost, row];
+  // A billed execution's goes (B3b-4): each its own row, by its own key,
+  // wire, size, seconds, tokens and bytes, written when it started; the
+  // last is the attempt's (its status, error, image and the bytes no row
+  // before it counted). A go already a row (a re-attach's) is not twice.
+  // A go only asked for (no sandbox began: a worker died waiting for room,
+  // an executor refused before it made one) is no row (Codex on B3b-4a, r2).
+  const goes = billedOn ? (step.goes ?? []).filter((g) => !g.open || !!g.rentFrom) : [];
+  if (billedOn && !goes.length) delete step.goes;
+  if (goes.length) {
+    delete step.goes;
+    const ids = new Set(goes.map((g) => g.go));
+    const before = kept.filter((t) => !t.go || !ids.has(t.go));
+    next = (before.at(-1)?.n ?? 0) + 1;
+    const lostRows: StepAttempt[] = lost.map((t) => ({ ...t, ...numbered() }));
+    const earlier = goes.slice(0, -1);
+    const goRows: StepAttempt[] = goes.map((g, i) => {
+      const { open: _open, priceWire: _price, priceAt: _at, rentFrom: _rent, rate: _rate, error: goError, image: goImage, browserPod: goPod, ...r } = g;
+      const last = i === goes.length - 1;
+      return {
+        ...r,
+        ...numbered(),
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        execution: g.execution ?? step.executionId,
+        ...(last
+          ? {
+              status,
+              ...(status === "failed" && lastError ? { error: lastError.slice(0, 500) } : {}),
+              ...(step.image?.variant ? { image: step.image.variant } : {}),
+              ...(step.browserPod ? { browserPod: browserPodLine(step.browserPod) } : {}),
+            }
+          : { ...(goError ? { error: goError } : {}), ...(goImage ? { image: goImage } : {}), ...(goPod ? { browserPod: goPod } : {}) }),
+      };
+    });
+    // The last go's bytes: the step's since the attempt's mark that no row
+    // before it counted (a counter read late still lands on a row).
+    const tail = goRows.at(-1)!;
+    if (step.traffic) {
+      const others = [...lostRows, ...earlier];
+      const sumRx = others.reduce((n, t) => n + (t.rxBytes ?? 0), 0);
+      const sumTx = others.reduce((n, t) => n + (t.txBytes ?? 0), 0);
+      tail.rxBytes = Math.max(0, step.traffic.rxBytes - (mark ? mark.rxBytes + sumRx : [...before, ...others].reduce((n, t) => n + (t.rxBytes ?? 0), 0)));
+      tail.txBytes = Math.max(0, step.traffic.txBytes - (mark ? mark.txBytes + sumTx : [...before, ...others].reduce((n, t) => n + (t.txBytes ?? 0), 0)));
+    }
+    step.tries = [...before, ...lostRows, ...goRows];
+    // A rescue's or a delegated job's own figures stand as its attempt's —
+    // every go of it, not its last alone (Codex on B3b-4a, r1).
+    if (!retotal) {
+      const mine = sumAttempts([...lostRows, ...goRows]);
+      step.costUsd = mine.costUsd;
+      step.tokens = mine.tokens;
+      step.computeSecs = mine.computeSecs;
+      if (mine.turns !== undefined) step.turns = mine.turns;
+    }
+  } else step.tries = [...kept, ...lost, row];
   delete step.attemptPending;
   delete step.attemptPendingSolo;
   delete step.attemptUsageOf;
@@ -3907,6 +3961,123 @@ async function runStepBody(
     // "exhausted" the moment the fallback has had its turn — the owner is
     // about to remove the OpenRouter fallback, so "none" becomes the normal
     // reading and has to look like a decision on the page.
+    // Each go of a billed execution is its own row (FOL-713 B3b-4,
+    // amendments 17–17d): written when its sandbox is asked for — whose key,
+    // the model id it sends and is priced at, the size it holds — and given
+    // its own figures when it returns. A go a retry, a busy provider, a
+    // rotated credential or the fallback replaced keeps what it spent, on
+    // its own supply and wire; a driver that re-attaches to a go prices and
+    // sizes it by what it started with, whatever the maps say now. A step no
+    // billing hook sees writes none (its record is as before).
+    const billedGoes = () => !!step.executionId && !!(platform.stepAdmit || platform.stepAttempted || platform.stepClosed);
+    // What a fallback go's tokens are priced at: the model its own map sends,
+    // on its own gateway's price list (Codex on B3b-4a, r1).
+    const fallbackWire = (() => {
+      const tier = ({ haiku: "HAIKU", sonnet: "SONNET", opus: "OPUS" } as Record<string, string>)[model];
+      return (tier && secondSupply?.[`ANTHROPIC_DEFAULT_${tier}_MODEL`]) || model;
+    })();
+    const priceBaseOf = (env: Record<string, string | undefined> | null | undefined, translated: boolean): string | null =>
+      env?.ANTHROPIC_BASE_URL && !translated && !isSupplyDoor(env.ANTHROPIC_BASE_URL) ? env.ANTHROPIC_BASE_URL : null;
+    const primaryBase = priceBaseOf(rideEnv, !!translator);
+    const fallbackBase = priceBaseOf(secondSupply, !!(fallbackEnv && secondSupply === fallbackEnv && fallbackTranslator));
+    /** The price lists in hand, by gateway: read before a go is asked for
+     *  (before its last gate, Codex on B3b-4a r3), so its rates go on its row
+     *  as it starts and its figures are written the moment it returns. */
+    const catalogs = new Map<string, Catalog | null>();
+    const catalogFor = async (onFallback: boolean): Promise<Catalog | null> => {
+      const base = onFallback ? fallbackBase : primaryBase;
+      if (base === primaryBase) return catalog;
+      if (!base) return null;
+      if (!catalogs.has(base)) catalogs.set(base, await loadCatalog(base));
+      return catalogs.get(base) ?? null;
+    };
+    const catalogNow = (onFallback: boolean): Catalog | null => {
+      const base = onFallback ? fallbackBase : primaryBase;
+      return base === primaryBase ? catalog : base ? (catalogs.get(base) ?? null) : null;
+    };
+    /** The list a go's tokens are priced on: the rates its row took as it
+     *  started (a gateway changed or remapped since prices nothing it ran). */
+    const rowCatalog = (row: GoRow | undefined): Catalog | null => {
+      if (!row) return catalog;
+      if (row.rate === undefined) return catalogNow(row.priceAt === "fallback");
+      if (!row.rate) return null;
+      const id = row.priceWire ?? wireModel;
+      return { baseUrl: "", fetchedAt: "", models: [{ id, name: id, contextLength: null, ...row.rate, tools: null, reasoning: null, efforts: null }] };
+    };
+    /** The go the step's outcome is now (the last that returned; a gate's
+     *  "not run" keeps the one before) — never a go removed as never begun. */
+    let outcomeGo: GoRow | null = null;
+    /** Goes that had returned before this driver found them (a re-attach
+     *  after the worker died between a go's end and the attempt's): their
+     *  row is the receipt, never written over by a poorer read of the same go. */
+    const receipts = new WeakSet<GoRow>();
+    /** The go `id`'s row in waiting: the one already written (a re-attach
+     *  keeps what its go started with), else a new one, saved before the
+     *  go starts. Undefined for a step no billing hook sees. */
+    const openGo = (id: string | undefined, start: { onFallback: boolean; reserved: { cpus: number; memGiB: number; diskGiB?: number } | null; door: boolean; rentNow: boolean }): GoRow | undefined => {
+      if (!billedGoes() || !id) return undefined;
+      const goes = (step.goes ??= []);
+      const had = goes.find((g) => g.go === id);
+      if (had) {
+        if (!had.open) receipts.add(had);
+        return had;
+      }
+      const at = new Date().toISOString();
+      const fundedWire = step.executionModel?.split("|")[1];
+      const priceWire = start.onFallback ? fallbackWire : wireModel;
+      const listed = findModel(catalogNow(start.onFallback), priceWire);
+      const row: GoRow = {
+        go: id,
+        open: true,
+        status: "failed",
+        costUsd: null,
+        tokens: null,
+        computeSecs: null,
+        startedAt: at,
+        finishedAt: at,
+        execution: step.executionId,
+        ...(step.supply ? { supply: step.supply } : {}),
+        ...(fundedWire ? { wire: fundedWire } : {}),
+        priceWire,
+        priceAt: start.onFallback ? "fallback" : "primary",
+        // Its rates as listed when it started (per token; null: none listed).
+        rate: listed && listed.promptPrice != null && listed.completionPrice != null
+          ? { promptPrice: listed.promptPrice, completionPrice: listed.completionPrice, ...(listed.cacheReadPrice != null ? { cacheReadPrice: listed.cacheReadPrice } : {}), ...(listed.cacheWritePrice != null ? { cacheWritePrice: listed.cacheWritePrice } : {}) }
+          : null,
+        ...(start.reserved ? { reserved: { ...start.reserved } } : {}),
+        ...(start.door ? { meteredAtDoor: true } : {}),
+        ...(start.rentNow ? { rentFrom: at } : {}),
+      };
+      goes.push(row);
+      save();
+      return row;
+    };
+    /** A go returned: its own figures on its row, its tokens priced at the
+     *  wire it started with. */
+    const closeGo = (
+      row: GoRow | undefined,
+      out: { status: string; usage?: Parameters<typeof tokensOf>[0] | null; costUsd: number | null; turns?: number | null; turnsCostUsd?: number | null; timing?: StepTiming | null; image?: { variant?: "full" | "slim" } | null; browserPod?: BrowserPodOutcome | null },
+      bytes: { rx: number; tx: number } | null,
+    ) => {
+      if (!row || receipts.has(row)) return;
+      delete row.open;
+      row.status = out.status === "completed" ? "completed" : "failed";
+      row.finishedAt = new Date().toISOString();
+      row.costUsd = repriced(rowCatalog(row), row.priceWire ?? wireModel, out.usage ?? null, out.costUsd, () => {}, out.turnsCostUsd);
+      row.tokens = tokensOf(out.usage ?? null);
+      if (typeof out.turns === "number") row.turns = out.turns;
+      // Its seconds as the executor timed them (a re-attached pod's driver
+      // times its own share: pre-existing, its own row in the plan).
+      row.computeSecs = out.timing ? Math.round(out.timing.totalMs) / 1000 : null;
+      if (out.image?.variant) row.image = out.image.variant;
+      if (out.browserPod) row.browserPod = browserPodLine(out.browserPod);
+      if (bytes) {
+        row.rxBytes = bytes.rx;
+        row.txBytes = bytes.tx;
+      }
+    };
+    /** The go the step's figures now stand on: the one its outcome is. */
+    const lastGo = (): GoRow | undefined => (billedGoes() ? (outcomeGo ?? undefined) : undefined);
     let supplyState: SupplyState = secondSupply ? "trying" : "none";
     // The line a person reads when this step ends failed: the reason, if
     // anything on the way learned one, else the status put into words, and
@@ -4947,6 +5118,11 @@ async function runStepBody(
           if (sandboxGoId) step.attemptId = sandboxGoId;
           // The sandbox exists: past the room gate, it now holds its figures.
           if (consumed === 0) step.holding = held;
+          // And its go's row says from when (FOL-713 B3b-4): the go started.
+          if (consumed === 0 && sandboxGoId) {
+            const g = step.goes?.find((x) => x.go === sandboxGoId);
+            if (g && !g.rentFrom) g.rentFrom = new Date().toISOString();
+          }
           if (consumed === 0) step.roomWait = null;
           if (consumed === 0) save();
         },
@@ -4991,6 +5167,9 @@ async function runStepBody(
         // is never handed a reference an earlier go's checkpoint left, which
         // would be the sandbox that just ended.
         if (!firstGo && a.resume) a = { ...a, resume: null };
+        // Its price list in hand before the gates below (a slow fetch never
+        // sits after the last one, Codex on B3b-4a r3).
+        if (billedGoes()) await catalogFor(!!(a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK]);
         // A test run's earlier diverted writes, brought back if this worker
         // does not have them (another worker, a restart: FOL-126).
         // Not caught: a step must not run without what earlier steps wrote, nor
@@ -5031,6 +5210,23 @@ async function runStepBody(
             goesNotStarted.add(stand);
             return stand;
           }
+          // Funded — but a sibling's funding may have been refused while this
+          // go waited for its answer: the run-wide gate again, after the last
+          // wait (Codex on B3b-4a, r4) — an attempt's first go too (r5).
+          if (!lastOut && runRefused(runId)) {
+            push("info", "not run — the run's funding was refused");
+            const refused: Awaited<ReturnType<typeof runIsolated>> = { status: "failed", result: null, reason: "the run's funding was refused", costUsd: 0, usage: null };
+            goesNotStarted.add(refused);
+            return refused;
+          }
+          if (lastOut && runRefused(runId)) {
+            push("info", "not run again — the run's funding was refused");
+            if (lastDoor) step.meteredAtDoor = true;
+            else delete step.meteredAtDoor;
+            const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
+            goesNotStarted.add(stand);
+            return stand;
+          }
           step.supply = goSupply;
         }
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
@@ -5041,6 +5237,16 @@ async function runStepBody(
         if (goId) a = { ...a, env: { ...a.env, [ATTEMPT_ID_ENV]: goId } };
         sandboxGoId = goId;
         lastArgs = a;
+        // Its row in waiting, before it starts (FOL-713 B3b-4): a re-attach
+        // finds the one its go started with.
+        const goRow = openGo(goId ?? step.attemptId ?? undefined, {
+          onFallback: !!(a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK],
+          reserved: held,
+          door: a.resume ? !!step.meteredAtDoor : !!(a as { [METERED_AT_DOOR]?: boolean })[METERED_AT_DOOR],
+          // An executor that cannot report its sandbox holds from the call.
+          rentNow: !platform.sandboxResumable(isolation!),
+        });
+
         // An executor that cannot report its sandbox (Docker: no room gate,
         // it starts at once) holds from the call; one that can says so at
         // its first checkpoint, after any wait for room.
@@ -5063,7 +5269,18 @@ async function runStepBody(
           // it moved is counted once, here (Codex, 3 Dec 2026). Once per go:
           // a go re-attached after a restart has the id its first driver
           // counted it under (step.attemptId).
+          const bytesBefore = goRow ? trafficNow(step) : null;
           addStepTraffic(step, out.res, goId ?? step.attemptId ?? undefined);
+          // The go's own figures on its row (sent back for room, or refused
+          // before its sandbox began — no checkpoint, nothing reported: no go ran).
+          if (goRow && (out.deferred || (goRow.open && !goRow.rentFrom && !out.usage && !out.timing))) {
+            step.goes = (step.goes ?? []).filter((g) => g !== goRow);
+            outcomeGo = null;
+          } else if (goRow) {
+            outcomeGo = goRow;
+            const now = trafficNow(step);
+            closeGo(goRow, out, { rx: Math.max(0, now.rxBytes - bytesBefore!.rxBytes), tx: Math.max(0, now.txBytes - bytesBefore!.txBytes) });
+          }
           // The check's word that the run must end, on the record before any
           // clean-up can fail or the worker can die (no go follows one) —
           // its save carries the bytes too: one save, never one without the
@@ -5088,6 +5305,14 @@ async function runStepBody(
           // so first. Sent back for room, or an executor that threw before
           // anything started, nothing did.
           if (out && !out.deferred && goId) step.attemptId = goId;
+          // An executor that threw: a go that had started (its id is on the
+          // record) is a row with what is known of it; one that never did is none.
+          if (goRow?.open && !out) {
+            if (step.attemptId === goRow.go) {
+              delete goRow.open;
+              goRow.finishedAt = new Date().toISOString();
+            } else step.goes = (step.goes ?? []).filter((g) => g !== goRow);
+          }
           sandboxGoId = undefined;
           // That sandbox is over, whatever comes next (a retry on another
           // supply, a re-run on full, backoff): its questions are closed now,
@@ -5303,7 +5528,14 @@ async function runStepBody(
           // full, and the step's totals are the sum of both rows
           // (recordAttempt). Live, 2026-10-01, the step showed only the
           // full re-run.
-          step.podLostTry = {
+          // A billed execution's slim go is a row already (B3b-4): marked lost.
+          const slimGo = lastGo();
+          if (slimGo) {
+            slimGo.status = "lost";
+            slimGo.error = decision.note.slice(0, 500);
+            slimGo.image = "slim";
+            slimGo.browserPod = browserPodLine(first.browserPod!);
+          } else step.podLostTry = {
             status: "lost",
             costUsd: repriced(catalog, wireModel, first.usage ?? null, first.costUsd, push, first.turnsCostUsd),
             tokens: tokensOf(first.usage),
@@ -5339,7 +5571,22 @@ async function runStepBody(
           // failed row read "slim" when this was set only on success.
           step.image = { variant: "full", why: "re-run after the browser pod was lost" };
           step.browserPod = { ...first.browserPod!, fallback: RERAN_ON_FULL };
-          outcome = await runTracked(again);
+          const slimRow = slimGo;
+          const slimStands = () => {
+            step.browserPod = first.browserPod ? { ...first.browserPod } : null;
+            step.image = first.image ?? { variant: "slim", why: "the full image did not start" };
+          };
+          try {
+            outcome = await runTracked(again);
+          } catch (err) {
+            // A full go whose sandbox could not be made: the slim go stays the attempt's.
+            if (slimRow && step.goes?.at(-1) === slimRow) slimStands();
+            throw err;
+          }
+          // A billed full go refused before its sandbox began (no row of its
+          // own): the slim go is the attempt's last, its receipt says slim
+          // (Codex on B3b-4a, r4).
+          if (slimRow && step.goes?.at(-1) === slimRow && !goesNotStarted.has(outcome)) slimStands();
           if (goesNotStarted.has(outcome)) {
             // Refused before the full go: the slim go is the attempt, as it was.
             delete step.podLostTry;
@@ -5420,7 +5667,10 @@ async function runStepBody(
       }
       attemptUsageWritten.add(step);
     if (step.attemptPending !== undefined) step.attemptUsageOf = step.attemptPending;
-      step.costUsd = repriced(catalog, wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
+      // A billed execution's last go is priced at the wire it started with
+      // (a fallback's own, a re-attached go's as funded; B3b-4).
+      const finalGo = lastGo();
+      step.costUsd = repriced(rowCatalog(finalGo), finalGo?.priceWire ?? wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = Math.max(outcome.sideCostUsd ?? 0, doorSideUsd);
       if (sideUsd > 0) step.sideCostUsd = (step.sideCostUsd ?? 0) + sideUsd;
@@ -5463,6 +5713,21 @@ async function runStepBody(
       if (hasOverride(asked.value)) step.resources = asked.value;
       // Cores, GiB and disk (27 Oct 2026): all three are billed as held.
       step.reserved = held;
+      // The go the step's figures stand on: its row says the same (each go's
+      // seconds are its own; the step's are their sum, recordAttempt). A
+      // receipt (the go had returned before this driver re-attached) stands:
+      // the step takes its figures, never the other way round.
+      if (finalGo && receipts.has(finalGo)) {
+        step.costUsd = finalGo.costUsd;
+        step.tokens = finalGo.tokens;
+        if (typeof finalGo.turns === "number") step.turns = finalGo.turns;
+      } else if (finalGo && !finalGo.open) {
+        finalGo.costUsd = step.costUsd;
+        finalGo.tokens = step.tokens;
+        if (typeof step.turns === "number") finalGo.turns = step.turns;
+      }
+      // The size the step's figures stand on is its last go's own.
+      if (finalGo?.reserved) step.reserved = { ...finalGo.reserved };
     } else {
       // Same withholding as the sandbox path — the in-process step is what
       // `foldrun run --test` drives on a laptop, where there is no proxy
@@ -5675,11 +5940,25 @@ async function runStepBody(
           step.supply = goSupply;
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
-          nextAttemptId();
+          if (billedGoes()) await catalogFor(modelEnv === secondSupply);
+          const localGo = openGo(nextAttemptId(), { onFallback: modelEnv === secondSupply, reserved: null, door: false, rentNow: true });
           // Its own count of questions, like its own clock (FOL-654).
           askTools?.newTry();
           attemptRan.add(step); // reached the model (FOL-661)
-          const out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv);
+          let out: Awaited<ReturnType<typeof attemptInProcess>>;
+          try {
+            out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv);
+          } catch (err) {
+            if (localGo?.open) delete localGo.open;
+            throw err;
+          }
+          // Its own figures on its row (FOL-713 B3b-4), saved before any
+          // clean-up below can wait (Codex on B3b-4a, r1).
+          closeGo(localGo, out, null);
+          if (localGo) {
+            outcomeGo = localGo;
+            save();
+          }
           lastLocal = out;
           // On the record before the clean-up below can fail (FOL-450).
           if (out.status === "failed" && out.failRun) keepFailRun(out);
@@ -5765,10 +6044,18 @@ async function runStepBody(
       if (outcome.data !== undefined) step.data = redactData(outcome.data);
       // A consult's spend belongs to the step that asked.
       const consultCost = consultTools.drainCost();
-      const stepCost = repriced(catalog, wireModel, outcome.usage, outcome.costUsd, push, outcome.turnsCostUsd);
+      // A billed execution's last go at the wire it started with (B3b-4).
+      const finalLocal = lastGo();
+      const stepCost = repriced(rowCatalog(finalLocal), finalLocal?.priceWire ?? wireModel, outcome.usage, outcome.costUsd, push, outcome.turnsCostUsd);
       attemptUsageWritten.add(step);
     if (step.attemptPending !== undefined) step.attemptUsageOf = step.attemptPending;
       step.costUsd = stepCost === null && consultCost === 0 ? null : (stepCost ?? 0) + consultCost;
+      // Its row says the step's figures, the consults it asked included.
+      if (finalLocal && !finalLocal.open) {
+        finalLocal.costUsd = step.costUsd;
+        finalLocal.tokens = tokensOf(outcome.usage);
+        if (typeof outcome.turns === "number") finalLocal.turns = outcome.turns;
+      }
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = outcome.sideCostUsd ?? 0; // in-process: no door, the tools count it themselves
       if (sideUsd > 0) step.sideCostUsd = (step.sideCostUsd ?? 0) + sideUsd;
@@ -7729,6 +8016,7 @@ function driveRunInner(
           delete s.attemptPendingSolo;
           delete s.attemptUsageOf;
           delete s.trafficMark;
+          delete s.goes;
           save();
           continue;
         }
