@@ -13,6 +13,38 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [44.2.0] — 2026-12-04
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `buildRequest` from `@foldrun/core/engine-loop`
+
+### New in the public API
+
+- `gitProtectedOffThread` from `@foldrun/core/local-sandbox`
+
+- fix(engine): systemTail is buildRequest's trailing argument — no change to its options type (the release read it as a major) ([af62046](https://github.com/foldrun-io/foldrun-core/commit/af62046))
+- fix(sandbox): Codex — string lists from the worker are checked slot by slot too ([7c077e7](https://github.com/foldrun-io/foldrun-core/commit/7c077e7))
+- fix(sandbox): Codex — a hole in the worker's cache answer is refused like any other bad entry ([b6e0395](https://github.com/foldrun-io/foldrun-core/commit/b6e0395))
+- fix(sandbox): Codex — each cache entry from the worker is checked field by field ([c70167d](https://github.com/foldrun-io/foldrun-core/commit/c70167d))
+- fix(sandbox): Codex — the worker's cache answer is checked whole before it replaces the cache ([6b15749](https://github.com/foldrun-io/foldrun-core/commit/6b15749))
+- fix(sandbox): Codex — the git-paths worker loads no preloads, only a tagged answer counts, a worker that fails falls back to this thread ([13a97a2](https://github.com/foldrun-io/foldrun-core/commit/13a97a2))
+- perf(sandbox): the git paths' search runs on a worker thread — no 12 s freeze at the open, no 2 s stall before each command ([ef5564f](https://github.com/foldrun-io/foldrun-core/commit/ef5564f))
+- test(engine): JavaScript-check assertions only where a node can check it (Codex round 6) ([1ddec2e](https://github.com/foldrun-io/foldrun-core/commit/1ddec2e))
+- fix(engine): Codex round 5 — typecheck after the Windows return; a test's own runner needs no system node ([4c05ff0](https://github.com/foldrun-io/foldrun-core/commit/4c05ff0))
+- fix(engine): Codex round 4 — no Bun syntax check on Windows (unchecked, said so) ([f806e03](https://github.com/foldrun-io/foldrun-core/commit/f806e03))
+- fix(engine): Codex round 3 — the checker's node must live in an install place; Windows' Program Files node ([e139083](https://github.com/foldrun-io/foldrun-core/commit/e139083))
+- fix(engine): Codex round 2 — the Bun checker's node only from system places; output set on the session's context for one Bash call (no copy: Symbols keeps servers by context) ([707c251](https://github.com/foldrun-io/foldrun-core/commit/707c251))
+- fix(engine): stream a foreground command's output to the host; Codex fixes to the Bun check and sideBySide ([82521eb](https://github.com/foldrun-io/foldrun-core/commit/82521eb))
+- feat(engine): a host's tool may be sideBySide — several calls of it in one reply run at the same time ([7eeb114](https://github.com/foldrun-io/foldrun-core/commit/7eeb114))
+- fix(engine): the JavaScript syntax guard works on Bun ([8bbbb89](https://github.com/foldrun-io/foldrun-core/commit/8bbbb89))
+- fix(engine): Edit without a Read, after Codex review (4 rounds, clean) ([344fb99](https://github.com/foldrun-io/foldrun-core/commit/344fb99))
+- feat(engine): Edit goes ahead on an exactly quoted text in a file not Read first ([963e7db](https://github.com/foldrun-io/foldrun-core/commit/963e7db))
+- fix(tool-titles): a web call's place is where it ran — its where, or here for a localhost page ([210a94e](https://github.com/foldrun-io/foldrun-core/commit/210a94e))
+- feat(engine): systemTail — per-session text after the system prompt's cache point ([1ff4a1e](https://github.com/foldrun-io/foldrun-core/commit/1ff4a1e))
+
 ## [44.1.0] — 2026-12-04
 
 - feat(sessions): a koder session's cloud turn gets session_send and its session's messages as typed data (FOL-466) ([1691683](https://github.com/foldrun-io/foldrun-core/commit/1691683))
