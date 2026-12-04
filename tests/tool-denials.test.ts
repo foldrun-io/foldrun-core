@@ -292,3 +292,10 @@ test("round 20: a denial reworded is no widening; install's exact denial lets a 
   const { reuseAgentProblem } = await import("../src/step-reuse.ts");
   assert.equal(reuseAgentProblem({ tools: ["read"], disallowedTools: ["mcp__foldrun_install__install"] }), null);
 });
+
+test("round 21: a web.md the runner would drop counts as the gallery's script", () => {
+  const bad = new Map<string, Record<string, unknown>>([["web", { name: "web" }]]);
+  const a = agentReach({ tools: ["web"], web: { actions: ["search"] } }, { toolDefs: bad });
+  const b = agentReach({ tools: ["web"], web: { actions: ["search", "fetch"] } }, { toolDefs: bad });
+  assert.ok(reachWidening(a, b).some((w) => /network/.test(w)), reachWidening(a, b).join(" | "));
+});

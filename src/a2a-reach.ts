@@ -208,7 +208,11 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   const webDef = ctx.toolDefs?.get("web");
   // The runner's reading of a tool file's transport (store.ts parseToolDef).
   const webKind = webDef ? readTransport(webDef) ?? (typeof webDef.command === "string" || typeof webDef.url === "string" ? "mcp" : typeof webDef.run === "string" ? "script" : "http") : "script";
-  const webIsScript = webKind === "script";
+  // Counted as not a script only when it is a usable MCP or HTTP tool; a file
+  // the runner would drop (no transport it can use) leaves the gallery's
+  // script in place, so it counts as one: the cautious reading.
+  const usable = webDef && (typeof webDef.url === "string" || typeof webDef.command === "string" || typeof webDef.base === "string");
+  const webIsScript = webKind === "script" || !usable;
   const readsWeb = (((tools.includes("web") || grantedOwnToolNames(front).includes("web")) && webIsScript) || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
   // Hosts a grant implies (an API's base, an MCP server's url, a remote's
   // card): the runner adds them to the list, so a new one is a wider list.
