@@ -123,9 +123,10 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
         granted.push("Read");
         try {
           const web = webConfig(front, ctx.workspace ?? undefined);
-          const search = resolveSearch(readSearchSettings(web.raw.search).rest, "search");
+          const searchRead = readSearchSettings(web.raw.search);
+          const search = resolveSearch(searchRead.rest, "search");
           const fetch = resolveSearch(web.raw.fetch, "fetch");
-          if (search.provider && search.shape !== "direct" && !search.error) granted.push("WebSearch");
+          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error) granted.push("WebSearch");
           if (fetch.provider && fetch.shape !== "direct" && !fetch.error) granted.push("WebFetch");
         } catch {
           granted.push("WebSearch", "WebFetch"); // unreadable: count the most it could be
@@ -279,8 +280,10 @@ export function reachWidening(before: AgentReach | null, after: AgentReach): str
   else if (after.network.level !== "open") added("network sites", b.network.hosts, after.network.hosts);
   for (const k of ["apis", "mcpServers", "remotes", "scripts", "toolSpecs"] as const) {
     const changed = Object.keys(after[k]).filter((n) => b[k][n] !== after[k][n]).sort();
-    // A new folder tool is already a new tool above; here only a changed one.
-    const said = k === "toolSpecs" ? changed.filter((n) => n in b[k]) : changed;
+    // A new folder tool already said above as a new tool is not said twice;
+    // one set up but not in tools (approval mode, a denial lifted) is said here.
+    const newTools = after.tools.filter((t) => !b.tools.includes(t));
+    const said = k === "toolSpecs" ? changed.filter((n) => n in b[k] || !newTools.includes(n)) : changed;
     if (said.length) out.push(`${k === "toolSpecs" ? "tools" : k} ${said.map((n) => (n in b[k] ? `${n} (changed)` : n)).join(", ")}`);
   }
   added("subagents", b.subagents, after.subagents);

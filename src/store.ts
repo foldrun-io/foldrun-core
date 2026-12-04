@@ -52,7 +52,7 @@ import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
 export function readFrontmatter(file: string): Record<string, unknown> {
   return configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
 }
-import { legacyUseNames, retiredToolNames, builtinToolNames, linkedToolNames, grantedOwnToolNames, toolDenials, deniedRef } from "./tool-names.ts";
+import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
@@ -1757,7 +1757,10 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
       }
       const tools = refNames(data.tools);
       // web counts only when granted after disallowedTools: (runner.ts).
-      const webGranted = tools.includes("web") && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools));
+      // An inline script named web runs whatever disallowedTools says of the
+      // folder tool (runStep reads the surviving scripts), so it counts too.
+      const inlineWeb = (Array.isArray(data.scripts) ? data.scripts : [data.scripts]).some((e) => e === "web" || (!!e && typeof e === "object" && (e as { name?: unknown }).name === "web"));
+      const webGranted = (tools.includes("web") && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools))) || inlineWeb;
       const actions = webConfig(data, { ...accountFront, ...workspaceFront }).actions;
       const readsWeb = webGranted && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
       const network = {
@@ -1803,7 +1806,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         // What a run sets up: a denied tool is not this agent's (Tool Test
         // picks a caller and its secrets by it).
         ownTools: grantedOwnToolNames(data),
-        builtinTools: builtinToolNames(data.tools, true),
+        builtinTools: grantedBuiltinNames(data),
         linkedTools: linkedToolNames(data.tools),
         legacyUse: legacyUseNames(data),
         retiredTools: retiredToolNames(data),

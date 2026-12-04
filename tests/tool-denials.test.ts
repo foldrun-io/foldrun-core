@@ -141,3 +141,17 @@ test("a web provider's own tool is reach only when set; a denied web keeps its a
   assert.deepEqual(c.web.actions, ["search"], "a denied web keeps web.actions");
   assert.ok(!c.missingSecrets.includes("EXA_API_KEY"), "and drops its provider's key");
 });
+
+test("round 5: a lifted denial on an ask-mode tool widens; the Tools page counts only what is granted", async () => {
+  const toolDefs = new Map<string, Record<string, unknown>>([["mailer", { transport: "script", run: "m.mjs" }]]);
+  const before = agentReach({ tools: [{ mailer: "ask" }], disallowedTools: ["mailer"] }, { toolDefs });
+  const after = agentReach({ tools: [{ mailer: "ask" }] }, { toolDefs });
+  assert.ok(reachWidening(before, after).some((w) => /mailer/.test(w)), reachWidening(before, after).join(" | "));
+  assert.ok(!agentReach({ tools: ["web"], web: { search: { name: "zai", safesearch: "invalid" } } }).tools.includes("WebSearch"), "a settings error withholds the provider tool");
+  const { grantedBuiltinNames } = await import("../src/tool-names.ts");
+  assert.deepEqual(grantedBuiltinNames({ tools: ["search", "code", "write", "read"], disallowedTools: ["search", "Bash", "write"] }), ["read"]);
+  const { listAgents } = await import("../src/store.ts");
+  mk("inline-web", "tools: [web]\ndisallowedTools: [web]\nscripts: [web]\n");
+  const row = listAgents("acme", "desk").find((a) => a.name === "inline-web")! as unknown as { network: { level: string } };
+  assert.equal(row.network.level, "open", "an inline web script still reads the web");
+});

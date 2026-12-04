@@ -15,7 +15,9 @@ import { refList } from "./refs.ts";
 
 /** Raised by hand whenever what goes into a key, or what a tool, parser or executor does with the same bytes,
  *  changes meaning: every older entry then misses. */
-export const REUSE_KEY_VERSION = 1;
+// 2: disallowedTools: takes groups and own tools away (5 Dec 2026), so an
+// answer kept under the old reading may have had more than the agent has now.
+export const REUSE_KEY_VERSION = 2;
 /** How long a kept answer may be used, from the run that produced it (never renewed by a reuse). */
 export const REUSE_MAX_AGE_MS = 7 * 24 * 3600_000;
 

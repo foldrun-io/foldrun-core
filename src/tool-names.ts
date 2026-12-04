@@ -213,3 +213,17 @@ export function grantedOwnToolNames(front: ToolFrontmatter & { disallowedTools?:
   }
   return out;
 }
+
+/** The bare built-in names `tools:` grants after `disallowedTools:`: a
+ *  platform group denied by name is gone, and so is a group whose every
+ *  added tool is denied (code with Bash, write with Write and Edit). */
+export function grantedBuiltinNames(front: { tools?: unknown; disallowedTools?: unknown }): string[] {
+  const d = toolDenials(front.disallowedTools);
+  return builtinToolNames(front.tools, true).filter((n) => {
+    if (deniedRef({ name: n }, d)) return false;
+    const group = TOOL_MAP[RETIRED_TOOLS[n] ?? n];
+    if (!group) return !d.sdk.has(n);
+    const adds = (RETIRED_TOOLS[n] ?? n) === "read" ? group : group.filter((t) => !TOOL_MAP.read!.includes(t));
+    return !adds.every((t) => d.sdk.has(t));
+  });
+}
