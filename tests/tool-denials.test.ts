@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { toolDenials } from "../src/tool-names.ts";
+import { toolDenials, deniedRef } from "../src/tool-names.ts";
 import { agentReach, reachWidening } from "../src/a2a-reach.ts";
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), "denials-"));
@@ -205,4 +205,14 @@ test("round 10: a label is not a denial; [[search]] added is said once", () => {
   const toolDefs = new Map<string, Record<string, unknown>>([["search", { transport: "script", run: "s.mjs" }]]);
   const w = reachWidening(agentReach({ tools: [] }, { toolDefs }), agentReach({ tools: ["[[search]]"] }, { toolDefs }));
   assert.deepEqual(w.filter((x) => x.startsWith("tools")), ["tools [[search]]"], w.join(" | "));
+});
+
+test("round 11: an inline web script's actions are reach; WebSearch denied leaves [[WebSearch]]", () => {
+  const scripts = [{ name: "web", run: "w.mjs" }];
+  const a = agentReach({ scripts, web: { actions: ["search"] } });
+  const b = agentReach({ scripts, web: { actions: ["search", "fetch"] } });
+  assert.ok(reachWidening(a, b).some((w) => /network/.test(w)), reachWidening(a, b).join(" | "));
+  const d = toolDenials(["WebSearch"]);
+  assert.ok(d.sdk.has("WebSearch") && !d.own.has("WebSearch"));
+  assert.equal(deniedRef({ name: "WebSearch", linked: true }, d), false);
 });

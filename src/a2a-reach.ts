@@ -20,6 +20,7 @@
 // write doors (before/after trees) and the dashboard read the same answer.
 
 import { refList, refNames } from "./refs.ts";
+import { parseScripts } from "./script-tools.ts";
 import { TOOL_MAP, isRuntimeTool, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
@@ -190,7 +191,10 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   } catch {
     actions = null;
   }
-  const readsWeb = tools.includes("web") && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
+  // The folder tool, or a runnable inline script named web that survived the
+  // denials (runStep reads the surviving scriptSpecs).
+  const webScript = parseScripts(keptScripts(Array.isArray(front.scripts) ? front.scripts : [], den)).some((sc) => sc.name === "web");
+  const readsWeb = (tools.includes("web") || webScript) && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
   // Hosts a grant implies (an API's base, an MCP server's url, a remote's
   // card): the runner adds them to the list, so a new one is a wider list.
   const implied: string[] = [];

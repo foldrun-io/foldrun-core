@@ -170,6 +170,9 @@ export interface Denials {
   /** Own tools (folder tools, web, docs, video …) never granted. */
   own: Set<string>;
 }
+/** SDK tools a web provider adds in place of ours (runner.ts builtins). */
+export const PROVIDER_SDK_TOOLS: ReadonlySet<string> = new Set(["WebSearch", "WebFetch"]);
+
 export function toolDenials(raw: unknown): Denials {
   const sdk = new Set<string>();
   const platform = new Set<string>();
@@ -185,7 +188,9 @@ export function toolDenials(raw: unknown): Denials {
       for (const t of TOOL_MAP[group]!) if (group === "read" || !TOOL_MAP.read!.includes(t)) sdk.add(t);
     } else {
       sdk.add(r.name);
-      if (!BUILTIN_TOOLS.has(r.name)) own.add(r.name);
+      // WebSearch / WebFetch are a provider's SDK tools (runner.ts builtins):
+      // a project tool by that name is denied only as [[WebSearch]].
+      if (!BUILTIN_TOOLS.has(r.name) && !PROVIDER_SDK_TOOLS.has(r.name)) own.add(r.name);
     }
   }
   return { sdk, platform, own };

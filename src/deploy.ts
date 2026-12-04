@@ -482,7 +482,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     let config: Record<string, unknown> = data;
     try { config = configMatter(f.content).data as Record<string, unknown>; } catch { /* front()'s reading stands */ }
     if (grantedOwnToolNames(config).some((t: string) => outwardTools.has(t))) outwardAgents.push(m[1]);
-    reuseAgents[m[1]] = reuseAgentProblem(data);
+    reuseAgents[m[1]] = reuseAgentProblem(config);
     for (const w of webWarnings(data, { chrome, chromium })) out.push({ where: f.path, message: w });
     // tools: [debate, review] and second_model: (FOL-418) — warnings, a new rule.
     for (const w of secondModelProblems(data)) out.push({ where: f.path, message: w });
