@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { createFlowRun, driveRun, recordAttempt, startFlowRun, waitForRun } from "../src/runner.ts";
 import { loadCatalog } from "../src/catalog.ts";
-import { executionMeter, executionTries, readRun, runExecutions, runFailure, runListMeter, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
+import { executionMeter, executionTries, meteredSteps, readRun, runExecutions, runFailure, runListMeter, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { resolveModel } from "../src/model-names.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -1208,4 +1208,21 @@ test("the run's meter counts this run's saved goes on a carried step that ran ag
   const m = runListMeter(run);
   assert.equal(m.tokenCostUsd, 4, "this run's two saved goes; never the source's $9 or its go");
   assert.equal(m.compute.coreSecs, 40);
+});
+
+// Codex on B3b-4a r7: a rewound carried step's fresh go is this run's whether folded or saved; an untouched carried step weighs nothing.
+test("a carried step that ran again here meters the same folded or saved; one untouched here is no one's work in this run", () => {
+  billingOn(() => {
+    const src = { n: 1, status: "completed", costUsd: 9, tokens: null, computeSecs: 0, startedAt: "", finishedAt: "", execution: "x-src", supply: "operator" };
+    const go = { go: "g", status: "completed", costUsd: 2, tokens: null, computeSecs: 10, startedAt: "", finishedAt: "", rentFrom: "t", execution: "x-1", supply: "operator", reserved: { cpus: 2, memGiB: 4 } };
+    const s = { agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 9, computeSecs: 0, attempts: 1, carriedFrom: "src", executionRun: "r1", executionId: "x-1", executionsHere: ["x-1"], tries: [src], goes: [go] } as unknown as RunRecord["steps"][number];
+    const untouched = { agent: "b", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 9, computeSecs: 0, attempts: 1, carriedFrom: "src", executionRun: "src", executionId: "x-s", executionsHere: ["x-s"], tries: [{ ...src, execution: "x-s" }] } as unknown as RunRecord["steps"][number];
+    const run = { id: "r1", steps: [s, untouched] } as unknown as RunRecord;
+    const saved = runListMeter(run);
+    recordAttempt(s, 1, "completed", new Date().toISOString(), 0, false, "sonnet");
+    const folded = runListMeter(run);
+    assert.deepEqual([saved.tokenCostUsd, saved.compute.coreSecs], [2, 20]);
+    assert.deepEqual([folded.tokenCostUsd, folded.compute.coreSecs], [2, 20], "the same once folded");
+    assert.equal(meteredSteps(run)[1].status, "skipped", "the untouched carried step ran elsewhere");
+  });
 });

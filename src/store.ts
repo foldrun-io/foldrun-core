@@ -5670,13 +5670,16 @@ export function billedTokenCost(s: { credential?: string; supply?: StepSupply; m
  *  run was ended without it) is metered by them — its rows so far plus those
  *  goes, never by figures they replace. Any other step as it is. */
 function meteredStep(s: StepRecord, runId: string | undefined): StepRecord {
-  if (!(s.goes ?? []).some((g) => !g.open || !!g.rentFrom)) return s;
-  // Goes of this run's own executions only (a carried step's from its source
-  // run are that run's); a step that ran them here, whatever its status now
-  // (a loop rewound it, a stop while it waited for room skipped it), ran.
+  const started = (s.goes ?? []).some((g) => !g.open || !!g.rentFrom);
+  if (!started && !s.carriedFrom) return s;
+  // This run's own executions only: a carried step's source rows and goes
+  // are its source run's. One that ran again here (a loop rewound it) is
+  // this run's work by those rows, folded or still saved as goes — the same
+  // either way (Codex on B3b-4a, r7). One untouched here ran elsewhere.
   const here = s.executionRun === runId ? (s.executionsHere ?? (s.executionId ? [s.executionId] : [])) : [];
-  if (!here.length) return s;
   const tries = executionTries(s).filter((t) => !s.carriedFrom || (!!t.execution && here.includes(t.execution)));
+  if (s.carriedFrom && !tries.length) return { ...s, status: "skipped" };
+  if (!s.carriedFrom && !here.length) return s;
   const t = sumAttempts(tries);
   return {
     ...s,
@@ -5687,6 +5690,8 @@ function meteredStep(s: StepRecord, runId: string | undefined): StepRecord {
     goes: null,
     podLostTry: null,
     carriedFrom: undefined,
+    // A step that ran these, whatever its status now (a loop rewound it, a
+    // stop skipped it while it waited for room), ran.
     ...(s.status === "completed" || s.status === "failed" ? {} : { status: "failed" as const }),
   };
 }
