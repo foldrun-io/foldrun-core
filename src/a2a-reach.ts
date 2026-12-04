@@ -139,8 +139,10 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   }
   // `install` is every agent's unless plan mode or disallowedTools: [install]
   // takes it away (runner.ts, install-tool.ts): dropping that deny widens.
-  if (!plan && !den.platform.has("install")) granted.push("install");
-  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => project.has(t) || (!den.sdk.has(t) && t !== "Bash" && t !== "install"))]) : sorted(granted.filter((t) => t.endsWith(" (provider)") || project.has(t) || !den.sdk.has(t))); // an own tool's denial was applied by deniedRef // "X (provider)" was checked as X above; a tool name has no space
+  // The registered name denies it too (runner.ts filters the final list).
+  const installDenied = den.platform.has("install") || den.sdk.has("mcp__foldrun_install__install");
+  if (!plan && !installDenied) granted.push("install");
+  const tools = plan ? sorted([...TOOL_MAP.read!.filter((t) => !den.sdk.has(t)), ...own.filter((t) => project.has(t) || (!den.sdk.has(t) && t !== "Bash" && t !== "install"))]) : sorted(granted.filter((t) => (t.endsWith(" (provider)") || project.has(t) || !den.sdk.has(t)) && !(t === "install" && installDenied))); // an own tool's denial was applied by deniedRef // "X (provider)" was checked as X above; a tool name has no space
   const runsCode = tools.includes("Bash");
 
   const apis: Record<string, string> = {};
@@ -217,6 +219,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
     hostOf(def?.base);
     hostOf(def?.url);
   }
+  if (!webDenied) implied.push(...webHosts(front, ctx.workspace ?? undefined));
   const net = resolveNetwork({ account: ctx.accountNetwork, workspace: ctx.workspace?.network, agent: front.network, readsWeb, implied });
 
   return {
@@ -535,4 +538,25 @@ export function a2aWriteEffect(before: A2aTree, after: A2aTree): A2aWriteEffect 
     }
   }
   return out;
+}
+
+/** The hosts a `web:` block's direct providers lease (runner.ts adds each to
+ *  the step's egress when its key is there): a new one is a wider network. */
+function webHosts(front: Record<string, unknown>, workspace?: Record<string, unknown>): string[] {
+  try {
+    const web = webConfig(front, workspace);
+    const browse = readBrowseSettings(web.raw.browse);
+    const out: string[] = [];
+    for (const c of [resolveSearch(readSearchSettings(web.raw.search).rest, "search"), resolveSearch(web.raw.fetch, "fetch"), resolveSearch(browse.rest, "browse")]) {
+      const host = (c as { host?: unknown }).host;
+      if (c.shape === "direct" && c.provider && typeof host === "string" && host) out.push(host);
+    }
+    for (const action of NEWER_ACTIONS) {
+      const c = resolveActionApi(action, web.raw[action]) as { provider?: string | null; host?: unknown };
+      if (c.provider && typeof c.host === "string" && c.host) out.push(c.host);
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

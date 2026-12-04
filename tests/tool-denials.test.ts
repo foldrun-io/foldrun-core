@@ -242,3 +242,13 @@ test("round 14: the own-sandbox comparison counts install and plan mode", async 
   assert.ok(!grantedToolSet({ tools: ["read"], disallowedTools: ["mcp__foldrun_install__install"] }).has("install"));
   assert.ok(grantedToolSet({ tools: ["web"] }).has("Read") && !grantedToolSet({ tools: ["web"], disallowedTools: ["Read"] }).has("Read"));
 });
+
+test("round 16: a direct provider's host and install's exact denial are reach; ask-mode web adds no Read", async () => {
+  const off = agentReach({ web: { search: "exa" }, secrets: ["EXA_API_KEY"], disallowedTools: ["web"] });
+  const on = agentReach({ web: { search: "exa" }, secrets: ["EXA_API_KEY"] });
+  assert.ok(on.network.hosts.length > off.network.hosts.length || on.network.level !== off.network.level, JSON.stringify([off.network, on.network]));
+  const x = agentReach({ tools: ["read", "install"], disallowedTools: ["mcp__foldrun_install__install"] });
+  assert.ok(!x.tools.includes("install"), x.tools.join(" "));
+  const { grantedToolSet } = await import("../src/tool-names.ts");
+  assert.ok(!grantedToolSet({ tools: [{ web: "ask" }] }).has("Read"));
+});

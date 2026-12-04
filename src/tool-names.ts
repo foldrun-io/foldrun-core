@@ -258,7 +258,7 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
     if (isOwnToolRef(ref)) {
       out.add(`[[${ref.name}]]`);
       // Bare web also gets Read (runner.ts); plan mode below resets it anyway.
-      if (!ref.linked && ref.name === "web" && !d.sdk.has("Read")) out.add("Read");
+      if (!ref.linked && ref.mode !== "ask" && ref.name === "web" && !d.sdk.has("Read")) out.add("Read");
       continue;
     }
     if (ref.mode === "ask") continue;
