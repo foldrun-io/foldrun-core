@@ -639,11 +639,17 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       if (p.decision.refusal || !p.tool) return { outcome: { text: p.decision.refusal ?? "refused", isError: true }, context: [] };
       let outcome: ToolOutcome;
       try {
-        // Its own context only when the host follows output (FOL-625): a copy shares every map and set, and the
-        // jobs list is made first so a job started through the copy is the session's.
+        // A foreground command's output to the host as it prints (FOL-625). Set on the session's own context for
+        // that one call, never on a copy (Symbols keeps its language servers by context: Codex r2): Bash is not
+        // read-only, so it never runs beside another call.
         const own = o.onToolOutput;
-        if (own) ctx.jobs ??= new Map();
-        outcome = await p.tool.run(p.decision.input, own ? { ...ctx, onOutput: (t: string) => own(String(p.block.id), t) } : ctx);
+        const follow = own && p.tool.name === "Bash" && p.tool.readOnly === false;
+        if (follow) ctx.onOutput = (t: string) => own(String(p.block.id), t);
+        try {
+          outcome = await p.tool.run(p.decision.input, ctx);
+        } finally {
+          if (follow) delete ctx.onOutput;
+        }
       } catch (err) {
         outcome = { text: `${p.tool.name} failed: ${(err as Error).message}`, isError: true };
       }

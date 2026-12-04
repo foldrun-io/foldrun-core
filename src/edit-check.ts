@@ -212,12 +212,15 @@ export function readBounded(file: string, max = CHECK_MAX_BYTES): string | null 
 
 /** node's words for a syntax error on stdin: "line L: SyntaxError: …". */
 /**
- * The node that checks JavaScript: this process's own, or under Bun (whose --check is no check) a node binary from
- * PATH or the usual places — never bun itself. Null when there is none.
+ * The node that checks JavaScript: this process's own, or under Bun (whose --check is no check) a node binary in the
+ * system's own places (Homebrew, /usr/local, /usr) — never bun itself, never one from PATH. Null when there is none.
  */
 export function nodeForCheck(env: NodeJS.ProcessEnv = process.env): string | null {
   if (!(globalThis as { Bun?: unknown }).Bun) return process.execPath;
-  const dirs = [...String(env.PATH ?? "").split(path.delimiter), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter((d) => path.isAbsolute(d));
+  // Fixed system places only, never PATH: a project's node_modules/.bin (an npm script's PATH) would put a program
+  // of the project's choosing in the checker's seat, run with no walls (Codex r2, 4 Dec 2026).
+  void env;
+  const dirs = process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
   for (const d of dirs) {
     const p = path.join(d, process.platform === "win32" ? "node.exe" : "node");
     try {
