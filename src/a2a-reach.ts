@@ -126,8 +126,8 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
           const searchRead = readSearchSettings(web.raw.search);
           const search = resolveSearch(searchRead.rest, "search");
           const fetch = resolveSearch(web.raw.fetch, "fetch");
-          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error) granted.push("provider:WebSearch");
-          if (fetch.provider && fetch.shape !== "direct" && !fetch.error) granted.push("provider:WebFetch");
+          if (search.provider && search.shape !== "direct" && !search.error && !searchRead.error && !den.sdk.has("WebSearch")) granted.push("provider:WebSearch");
+          if (fetch.provider && fetch.shape !== "direct" && !fetch.error && !den.sdk.has("WebFetch")) granted.push("provider:WebFetch");
         } catch {
           granted.push("provider:WebSearch", "provider:WebFetch"); // unreadable: count the most it could be
         }

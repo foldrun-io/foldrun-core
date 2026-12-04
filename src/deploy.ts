@@ -40,8 +40,7 @@ import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import { libraryTools } from "./library.ts";
 import { lintFlow, regexProblem } from "./flow-lint.ts";
 import { parseEval } from "./evals.ts";
-import { refNames } from "./refs.ts";
-import { secondModelProblems } from "./tool-names.ts";
+import { secondModelProblems, grantedOwnToolNames } from "./tool-names.ts";
 import { reuseAgentProblem } from "./step-reuse.ts";
 import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
 import matter, { configMatter, opensFrontmatter } from "./matter.ts";
@@ -478,7 +477,8 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     if (!m) continue;
     agentNames.push(m[1]);
     const data = front(f.content);
-    if (refNames(data.tools).some((t: string) => outwardTools.has(t))) outwardAgents.push(m[1]);
+    // What a run sets up: a denied outward tool sends nothing (tool-names.ts).
+    if (grantedOwnToolNames(data).some((t: string) => outwardTools.has(t))) outwardAgents.push(m[1]);
     reuseAgents[m[1]] = reuseAgentProblem(data);
     for (const w of webWarnings(data, { chrome, chromium })) out.push({ where: f.path, message: w });
     // tools: [debate, review] and second_model: (FOL-418) — warnings, a new rule.

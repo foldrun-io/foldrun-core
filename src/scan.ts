@@ -38,7 +38,7 @@ import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
-import { builtinToolNames } from "./tool-names.ts";
+import { grantedBuiltinNames } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
@@ -1235,7 +1235,7 @@ export const PER_FILE_RULE = 100;
  */
 function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): void {
   const long = new Map<string, AgentFacts>();
-  for (const a of agents) if (builtinToolNames(a.data.tools, true).includes("ask") && askTimeoutSec(a.data) > ASK_DEFAULT_SEC) long.set(a.name, a);
+  for (const a of agents) if (grantedBuiltinNames(a.data).includes("ask") && askTimeoutSec(a.data) > ASK_DEFAULT_SEC) long.set(a.name, a);
   if (!long.size) return;
   const mins = (sec: number) => Math.round(sec / 60);
   const say = (file: string, line: number | undefined, key: string, who: string, askSec: number, stepTimeout: number | undefined) =>

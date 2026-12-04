@@ -191,3 +191,10 @@ test("round 8: an unseen ask-mode tool restored widens; a provider tool is not t
   const { agentRuntimeSpec } = await import("../src/runner.ts");
   assert.doesNotThrow(() => agentRuntimeSpec("acme", "desk", mk("broken-yaml", "tools: [\n")));
 });
+
+test("round 9: an SDK denial of WebSearch is reach; a denied outward tool or ask raises no warning", async () => {
+  const off = agentReach({ tools: ["web"], web: { search: "zai" }, disallowedTools: ["WebSearch"] });
+  assert.ok(reachWidening(off, agentReach({ tools: ["web"], web: { search: "zai" } })).some((w) => /provider:WebSearch/.test(w)));
+  const { grantedBuiltinNames } = await import("../src/tool-names.ts");
+  assert.deepEqual(grantedBuiltinNames({ tools: ["ask"], disallowedTools: ["ask"] }), []);
+});
