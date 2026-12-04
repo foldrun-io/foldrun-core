@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [44.0.1] — 2026-12-04
+
+- fix(frontmatter,triggers): only a bare `---` opens frontmatter; the laptop's gate refuses keyed debounce (FOL-730) (#333) ([6b3bb03](https://github.com/foldrun-io/foldrun-core/commit/6b3bb03))
+
 ## [44.0.0] — 2026-12-04
 
 ### Breaking changes
