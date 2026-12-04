@@ -27,7 +27,7 @@ import { FLOW_TRIGGERS } from "./frontmatter-fields.ts";
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { recordRevision, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
@@ -5399,45 +5399,69 @@ function noteRunWritten(dir: string, run: RunRecord, file: string) {
   }
 }
 
-/** File installs: request ids whose run was made and then deleted, kept for
- *  REQUEST_TOMBSTONE_MS and at most REQUEST_TOMBSTONE_MAX (newest kept),
- *  beside the runs. A database install keeps the same answer in run_requests. */
-const REQUEST_TOMBSTONES = ".deleted-requests.json";
+/** File installs: request ids whose run was made and then deleted, one small
+ *  file each under runs/.deleted-requests/ (named by the id's hash), kept for
+ *  REQUEST_TOMBSTONE_MS and at most REQUEST_TOMBSTONE_MAX. One file per id,
+ *  so two deletions at once never write over each other's note, and an id is
+ *  never an object key (FOL-729, Codex r1). A database install keeps the same
+ *  answer in run_requests. */
+const REQUEST_TOMBSTONES = ".deleted-requests";
 const REQUEST_TOMBSTONE_MS = 30 * 86400_000;
 const REQUEST_TOMBSTONE_MAX = 10_000;
-type RequestTombstones = Record<string, { runId: string; at: number }>;
+const REQUEST_TOMBSTONE_PRUNE_MS = 3600_000;
+const tombstonesPruned = new Map<string, number>();
+interface RequestTombstone { request: string; runId: string; at: number }
 
-function readRequestTombstones(dir: string): RequestTombstones {
-  let text: string;
-  try {
-    text = fs.readFileSync(path.join(dir, REQUEST_TOMBSTONES), "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return {};
-    throw err;
-  }
-  return JSON.parse(text) as RequestTombstones;
-}
+const tombstoneFile = (dir: string, request: string) =>
+  path.join(dir, REQUEST_TOMBSTONES, `${createHash("sha256").update(request).digest("hex").slice(0, 40)}.json`);
 
 function noteRequestDeleted(dir: string, request: string, runId: string): void {
   // Written before the record goes: a delete whose note failed leaves the run, and is tried again.
   const now = Date.now();
-  const kept = Object.entries(readRequestTombstones(dir))
-    .filter(([, t]) => now - t.at < REQUEST_TOMBSTONE_MS)
-    .sort((a, b) => b[1].at - a[1].at)
-    .slice(0, REQUEST_TOMBSTONE_MAX - 1);
-  const next: RequestTombstones = Object.fromEntries(kept);
-  next[request] = { runId, at: now };
-  const file = path.join(dir, REQUEST_TOMBSTONES);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next));
+  const file = tombstoneFile(dir, request);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ request, runId, at: now } satisfies RequestTombstone));
   fs.renameSync(tmp, file);
+  if (now - (tombstonesPruned.get(dir) ?? 0) > REQUEST_TOMBSTONE_PRUNE_MS) {
+    tombstonesPruned.set(dir, now);
+    quietly(() => pruneRequestTombstones(path.dirname(file), now), undefined);
+  }
+}
+
+/** Notes past their 30 days go, and past the cap the oldest go. */
+function pruneRequestTombstones(folder: string, now: number): void {
+  const notes: { file: string; at: number }[] = [];
+  for (const name of fs.readdirSync(folder)) {
+    const file = path.join(folder, name);
+    try {
+      const at = fs.statSync(file).mtimeMs;
+      // A temporary file is another writer's until it is old: only a crash leaves one.
+      if (name.endsWith(".tmp")) {
+        if (now - at > REQUEST_TOMBSTONE_PRUNE_MS) fs.rmSync(file, { force: true });
+      } else if (now - at >= REQUEST_TOMBSTONE_MS) fs.rmSync(file, { force: true });
+      else notes.push({ file, at });
+    } catch {
+      /* gone meanwhile */
+    }
+  }
+  if (notes.length <= REQUEST_TOMBSTONE_MAX) return;
+  notes.sort((a, b) => a.at - b.at);
+  for (const n of notes.slice(0, notes.length - REQUEST_TOMBSTONE_MAX)) fs.rmSync(n.file, { force: true });
 }
 
 /** File installs: the run a request id made before it was deleted, or null
  *  (none, or longer ago than 30 days). Throws when the note cannot be read. */
 export function deletedRequestRun(tenant: string, workspace: string, request: string): string | null {
-  const t = readRequestTombstones(path.join(workspaceDir(tenant, workspace), "runs"))[request];
-  return t && Date.now() - t.at < REQUEST_TOMBSTONE_MS ? t.runId : null;
+  let text: string;
+  try {
+    text = fs.readFileSync(tombstoneFile(path.join(workspaceDir(tenant, workspace), "runs"), request), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw err;
+  }
+  const t = JSON.parse(text) as Partial<RequestTombstone>;
+  return t.request === request && typeof t.runId === "string" && typeof t.at === "number" && Date.now() - t.at < REQUEST_TOMBSTONE_MS ? t.runId : null;
 }
 
 function noteRunDeleted(dir: string, runId: string) {
