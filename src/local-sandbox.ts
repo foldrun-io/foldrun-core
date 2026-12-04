@@ -2112,12 +2112,17 @@ export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEn
     // Only the tagged answer counts; anything else is no answer (Codex: a message taken for an empty list would
     // have dropped every git path from the walls).
     w.on("message", (m: unknown) => {
+      // Every slot read as for...of reads it: every() skips the holes of a sparse array (Codex).
+      const strs = (x: unknown) => {
+        if (!Array.isArray(x)) return false;
+        for (const y of x) if (typeof y !== "string") return false;
+        return true;
+      };
       const a = m as { foldrunGitProtected?: true; out?: unknown; cache?: unknown; error?: unknown } | null;
       if (!a || a.foldrunGitProtected !== true) return;
       if (typeof a.error === "string") return finish(() => reject(new Error(a.error as string)));
-      if (!Array.isArray(a.out) || !a.out.every((x) => typeof x === "string") || !Array.isArray(a.cache)) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
+      if (!strs(a.out) || !Array.isArray(a.cache)) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
       const entries = a.cache as unknown[];
-      const strs = (x: unknown) => Array.isArray(x) && x.every((y) => typeof y === "string");
       const entry = (v: unknown) => {
         const r = v as Record<string, unknown> | null;
         return !!r && typeof r === "object" && ["ctx", "found", "sig"].every((k) => typeof r[k] === "string") && ["deps", "ids", "above", "looked", "out"].every((k) => strs(r[k]));
