@@ -590,7 +590,19 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
   // While an answer that may be kept is collected, every question is about the repository the first probe
   // named, by its folders: a .git pointer swapped meanwhile cannot make git answer for another (Codex 26–27).
   let pin: string[] = [];
+  // `git --exec-path` comes from the git program and the environment alone, the same for every repository: asked
+  // once a search (it was asked 49 times in a folder of 55 repositories, 4 Dec 2026). Only an answer git gave is
+  // kept; a failure is asked again by the next repository (Codex). Config files are always read anew: no check here
+  // can rule out a folder moved while git reads one (Codex, 4 Dec 2026).
+  let execPathAnswer: { status: number | null; out: string; err: string } | null = null;
   const git = (dir: string, args: string[]) => {
+    const execPath = args.length === 1 && args[0] === "--exec-path";
+    if (execPath && execPathAnswer) return execPathAnswer;
+    const r = gitAsk(dir, args);
+    if (execPath && r.status === 0) execPathAnswer = r;
+    return r;
+  };
+  const gitAsk = (dir: string, args: string[]) => {
     // The person's own git settings (XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL…)
     // decide what the next git command reads: ask with those, and nothing
     // that makes git load or run anything else.
@@ -1126,6 +1138,16 @@ function hasGitAbove(dir: string): boolean {
   }
 }
 
+/** Whether a folder is gone, or is no longer a folder (lstat: a link put in its place is not one). */
+function goneFolder(dir: string): boolean {
+  try {
+    return !fs.lstatSync(dir).isDirectory();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
 /** Folders below `cwd` that hold a repository of their own (a `.git`).
  *  Links are not followed. A folder that cannot be read, or a project past
  *  the depth or size limit, is an error: a repository missed is a hooks
@@ -1141,7 +1163,12 @@ function nestedRepos(cwd: string): string[] {
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
-      throw new Error(`${dir} could not be searched for nested git repositories (${(err as NodeJS.ErrnoException).code ?? String(err)})`);
+      // Gone since its parent was listed (another program's temp folder: a pre-push hook's checkout, 4 Dec 2026, made
+      // the sandbox refuse to open): nothing there holds a repository now, and the search before each command sees
+      // one made later. Only when the folder itself is gone or no longer a folder, never the project folder (Codex).
+      const code = (err as NodeJS.ErrnoException).code;
+      if (dir !== cwd && (code === "ENOENT" || code === "ENOTDIR") && goneFolder(dir)) continue;
+      throw new Error(`${dir} could not be searched for nested git repositories (${code ?? String(err)})`);
     }
     for (const e of entries) {
       if (!e.isDirectory()) continue;
@@ -1157,7 +1184,15 @@ function nestedRepos(cwd: string): string[] {
       if (depth + 1 >= GIT_SEARCH_DEPTH) {
         // Counted like any folder read (Codex): the cap is on every read, the boundary's too.
         if (++count.seen > GIT_SEARCH_DIRS) throw new Error(`the project has more than ${GIT_SEARCH_DIRS} folders to search for nested git repositories`);
-        if (fs.readdirSync(sub, { withFileTypes: true }).some((x) => x.isDirectory())) throw new Error(`the project's folders go deeper than ${GIT_SEARCH_DEPTH} levels (${sub})`);
+        let deeper: fs.Dirent[];
+        try {
+          deeper = fs.readdirSync(sub, { withFileTypes: true });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if ((code === "ENOENT" || code === "ENOTDIR") && goneFolder(sub)) continue;
+          throw err;
+        }
+        if (deeper.some((x) => x.isDirectory())) throw new Error(`the project's folders go deeper than ${GIT_SEARCH_DEPTH} levels (${sub})`);
         continue;
       }
       stack.push({ dir: sub, depth: depth + 1 });
