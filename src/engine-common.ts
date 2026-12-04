@@ -106,6 +106,9 @@ export interface LoopOptions {
   mcpClient?: { name: string; version: string; title?: string };
   model: string;
   systemPrompt: string;
+  /** Text sent after the system prompt's cache point: what changes from one session to the next (a session's own id),
+   *  so the tools and the system prompt before it stay one cached prefix every session shares (4 Dec 2026). */
+  systemTail?: string;
   tools: EngineTool[];
   maxTurns: number | null;
   partial: boolean;
@@ -312,6 +315,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     ...mcpClientOf(options.mcpClient),
     model: env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`] || TIER_DEFAULTS[model] || model,
     systemPrompt: typeof options.systemPrompt === "string" ? options.systemPrompt : "",
+    ...(typeof options.systemTail === "string" && options.systemTail ? { systemTail: options.systemTail } : {}),
     // Bash says the limits it keeps here (Codex): the model plans its commands from the description.
     tools: [...names.map((n) => (n === "Bash" && limits.commandLimits ? bashWith(limits.commandLimits) : ENGINE_TOOLS[n])), ...extra],
     maxTurns: typeof options.maxTurns === "number" && options.maxTurns > 0 ? options.maxTurns : null,
