@@ -24,7 +24,7 @@ import { TOOL_MAP, ownToolNames } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
-import { configMatter } from "./matter.ts";
+import { configMatter, opensFrontmatter } from "./matter.ts";
 import { readBrowseSettings, readSearchSettings, resolveSearch, webConfig } from "./providers.ts";
 import { NEWER_ACTIONS, resolveActionApi } from "./web-actions.ts";
 import { parseFlow, type FlowInfo } from "./store.ts";
@@ -365,7 +365,7 @@ export interface A2aTree {
 /** Frontmatter as the runtime reads an agent, a flow or AGENTS.md (job
  *  blocks folded): null when there is none or YAML cannot read it. */
 function frontOf(content: string): Record<string, unknown> | null {
-  if (!/^\uFEFF?---\r?\n/.test(content)) return null;
+  if (!opensFrontmatter(content)) return null;
   try {
     const d = configMatter(content).data;
     return d && typeof d === "object" && !Array.isArray(d) ? (d as Record<string, unknown>) : null;

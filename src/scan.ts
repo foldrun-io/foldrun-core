@@ -28,7 +28,7 @@
 
 import { spellingJoiners } from "./joiners.ts";
 import crypto from "node:crypto";
-import matter, { frontmatterErrorLine, frontmatterErrorText, parseLenient, configMatter } from "./matter.ts";
+import matter, { frontmatterErrorLine, frontmatterErrorText, parseLenient, configMatter, opensFrontmatter } from "./matter.ts";
 import { refNames } from "./refs.ts";
 import { resolveNetwork } from "./network.ts";
 import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
@@ -906,7 +906,7 @@ function keyLine(lines: string[], key: string): number | undefined {
 /** Read-only: gray-matter caches by content, so two files with the same
  *  text share one object, and writing to it would leak between them. */
 function frontOf(content: string, filePath?: string): Record<string, unknown> | null {
-  if (!/^﻿?---\r?\n/.test(content)) return null;
+  if (!opensFrontmatter(content)) return null;
   try {
     // An agent, a flow or AGENTS.md reads its job blocks as flat keys, as
     // the runtime does; every other document is read as written.
@@ -1461,7 +1461,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     // frontmatter, ::: directives) …` deployed clean, ran (the runtime quotes
     // the value and retries), and was refused by the source API on its next
     // save.
-    if ((schema || SKILL_FILE.test(f.path)) && !STRICT_FRONTMATTER_PATH.test(f.path) && /^\uFEFF?---\r?\n/.test(f.content)) {
+    if ((schema || SKILL_FILE.test(f.path)) && !STRICT_FRONTMATTER_PATH.test(f.path) && opensFrontmatter(f.content)) {
       let err: unknown = null;
       try {
         matter(f.content);
@@ -1481,7 +1481,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     }
     // A skill with no frontmatter at all is the clearest one that never
     // loads: read it as empty, so its required fields are reported.
-    const data = schema || docKind(f.path) ? (frontOf(f.content, f.path) ?? (schema === "skill" && !/^\uFEFF?---\r?\n/.test(f.content) ? {} : null)) : null;
+    const data = schema || docKind(f.path) ? (frontOf(f.content, f.path) ?? (schema === "skill" && !opensFrontmatter(f.content) ? {} : null)) : null;
     if (!data) continue;
     if (schema) {
       for (const p of frontmatterProblems(schema, data, nearestField)) {
