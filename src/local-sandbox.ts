@@ -503,6 +503,10 @@ export function helperFolder(pathVar: string | undefined, roots: string[], platf
 }
 
 /** Answers gitProtected gave for each repository, with what each depends on — one per sandbox. */
+/** One share of the repositories, for asking git about them side by side (gitProtectedOffThread): the ones whose
+ *  place in the list is `index` modulo `of`; `done` gets each folder this share answered for. */
+export type GitPart = { index: number; of: number; done?: string[]; repos?: string[] };
+
 export type GitCache = Map<string, { ctx: string; found: string; deps: string[]; ids: string[]; above: string[]; looked: string[]; sig: string; out: string[] }>;
 
 /**
@@ -559,12 +563,15 @@ function idSig(paths: string[], notAfter?: number): string | null {
  * no git to ask, or a project too large to search, is an error, never an
  * empty answer: a hooks folder dropped by a failed lookup would be writable.
  */
-export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH, [cwd]), hostEnv: NodeJS.ProcessEnv = process.env, writeRoots: string[] = [cwd], cache?: GitCache): string[] {
+export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH, [cwd]), hostEnv: NodeJS.ProcessEnv = process.env, writeRoots: string[] = [cwd], cache?: GitCache, part?: GitPart): string[] {
   const out: string[] = [];
   // What every answer below depends on besides the files: asked with other settings, nothing cached counts.
   const ctx = cache ? JSON.stringify([pathVar, writeRoots, Object.entries(hostEnv).sort(([a], [b]) => (a < b ? -1 : 1))]) : "";
   const fold = foldCase(process.platform);
   const repos = [cwd, ...nestedRepos(cwd)];
+  // Which repositories this share found: every share must have found the same, or a repository the walk moved
+  // between them could be asked by none (Codex).
+  part?.repos?.push(...repos);
   const inRepo = repos.length > 1 || hasGitAbove(cwd) || looksBare(cwd);
   // A selector in the environment would point every question below at one
   // repository, whatever folder it is asked from.
@@ -615,7 +622,10 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     const t = b.out.split("\n");
     return b.status === 0 && t.length === 2 && t[1] === "" && t[0] ? `${a.out}\0${b.out}` : "";
   };
-  for (const dir of repos) {
+  for (const [at, dir] of repos.entries()) {
+    // Another share's repository: asked by that share (the paths above, every repository's .git, every share keeps).
+    if (part && at % part.of !== part.index) continue;
+    part?.done?.push(dir);
     // A .git folder git does not take for a repository (no HEAD in it — a folder of bare repositories
     // someone named .git, the report): git runs nothing from it and would answer for the repository
     // around it. Its paths are still kept from writes (above); there is nothing to ask git.
@@ -2091,17 +2101,22 @@ async function bringUp(
  * hangs"). The cache is plain data: sent with the job, and what the worker learned is put back. A worker that cannot
  * start (a runtime without them) leaves it to this thread, as before.
  */
-export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv, writeRoots: string[], cache: GitCache): Promise<string[]> {
-  const here = () => gitProtected(cwd, pathVar, hostEnv, writeRoots, cache);
+async function gitShare(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv, writeRoots: string[], cache: GitCache, part: GitPart): Promise<{ out: string[]; done: string[]; repos: string[] }> {
+  const here = () => {
+    const done: string[] = [];
+    const repos: string[] = [];
+    const out = gitProtected(cwd, pathVar, hostEnv, writeRoots, cache, { index: part.index, of: part.of, done, repos });
+    return { out, done, repos };
+  };
   let w: Worker;
   try {
     // No preloads (--require / --import of this process's command line run again in a worker, outside the walls:
     // Codex), and no environment of its own beyond what it is handed.
-    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunGitProtected: { cwd, pathVar, hostEnv: { ...hostEnv }, writeRoots, cache: [...cache] } } });
+    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunGitProtected: { cwd, pathVar, hostEnv: { ...hostEnv }, writeRoots, cache: [...cache], part: { index: part.index, of: part.of } } } });
   } catch {
     return here();
   }
-  return new Promise<string[]>((resolve, reject) => {
+  return new Promise<{ out: string[]; done: string[]; repos: string[] }>((resolve, reject) => {
     let done = false;
     const finish = (f: () => void) => {
       if (done) return;
@@ -2118,10 +2133,10 @@ export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEn
         for (const y of x) if (typeof y !== "string") return false;
         return true;
       };
-      const a = m as { foldrunGitProtected?: true; out?: unknown; cache?: unknown; error?: unknown } | null;
+      const a = m as { foldrunGitProtected?: true; out?: unknown; cache?: unknown; done?: unknown; repos?: unknown; error?: unknown } | null;
       if (!a || a.foldrunGitProtected !== true) return;
       if (typeof a.error === "string") return finish(() => reject(new Error(a.error as string)));
-      if (!strs(a.out) || !Array.isArray(a.cache)) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
+      if (!strs(a.out) || !strs(a.done) || !strs(a.repos) || !Array.isArray(a.cache)) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
       const entries = a.cache as unknown[];
       const entry = (v: unknown) => {
         const r = v as Record<string, unknown> | null;
@@ -2134,7 +2149,7 @@ export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEn
       finish(() => {
         cache.clear();
         for (const e of entries as [string, never][]) cache.set(e[0], e[1]);
-        resolve(a.out as string[]);
+        resolve({ out: a.out as string[], done: a.done as string[], repos: a.repos as string[] });
       });
     });
     // The worker itself failing (it could not load, a runtime without them): this thread does it, as before (Codex).
@@ -2151,13 +2166,52 @@ export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEn
   });
 }
 
+/**
+ * gitProtected on worker threads, the repositories shared among them so their git programs run side by side (4 Dec
+ * 2026: a folder of 34 repositories, ~700 git programs one after another, held the first message 14.9 s). Each share
+ * asks exactly what gitProtected asks of its repositories; the answer is every share's paths together, and each
+ * folder's cache entry is the one its own share left. Any share that cannot run on a worker runs here.
+ */
+export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv, writeRoots: string[], cache: GitCache): Promise<string[]> {
+  const of = Math.max(1, Math.min(GIT_SHARES, os.availableParallelism?.() ?? os.cpus().length));
+  const run = async (n: number) => {
+    // Every share settles before any answer or error is taken: none left asking git behind a refusal (Codex).
+    const settled = await Promise.allSettled([...Array(n).keys()].map((index) => {
+      const own: GitCache = new Map(cache);
+      return gitShare(cwd, pathVar, hostEnv, writeRoots, own, { index, of: n }).then((r) => ({ ...r, own }));
+    }));
+    const failed = settled.find((x) => x.status === "rejected");
+    if (failed) throw (failed as PromiseRejectedResult).reason;
+    return settled.map((x) => (x as PromiseFulfilledResult<{ out: string[]; done: string[]; repos: string[]; own: GitCache }>).value);
+  };
+  let shares = await run(of);
+  // Every share found the same repositories, and together they asked about each one: else (a repository made or
+  // moved during the walks) one share asks about all of them (Codex).
+  const list = JSON.stringify(shares[0]?.repos ?? []);
+  const covered = new Set(shares.flatMap((x) => x.done));
+  if (of > 1 && !(shares.every((x) => JSON.stringify(x.repos) === list) && (shares[0]?.repos ?? []).every((r) => covered.has(r)))) shares = await run(1);
+  for (const { done, own } of shares) {
+    for (const d of done) {
+      const v = own.get(d);
+      if (v) cache.set(d, v);
+      else cache.delete(d);
+    }
+  }
+  return [...new Set(shares.flatMap((x) => x.out))];
+}
+
+/** How many shares at most: git programs are short, and a laptop's cores are shared with the person's own work. */
+const GIT_SHARES = 6;
+
 // The worker side of gitProtectedOffThread: this module, loaded on a worker thread with the job.
 if (!isMainThread && parentPort && (workerData as { foldrunGitProtected?: unknown } | null)?.foldrunGitProtected) {
-  const job = (workerData as { foldrunGitProtected: { cwd: string; pathVar: string; hostEnv: NodeJS.ProcessEnv; writeRoots: string[]; cache: [string, never][] } }).foldrunGitProtected;
+  const job = (workerData as { foldrunGitProtected: { cwd: string; pathVar: string; hostEnv: NodeJS.ProcessEnv; writeRoots: string[]; cache: [string, never][]; part: { index: number; of: number } } }).foldrunGitProtected;
   const cache: GitCache = new Map(job.cache);
   try {
-    const out = gitProtected(job.cwd, job.pathVar, job.hostEnv, job.writeRoots, cache);
-    parentPort.postMessage({ foldrunGitProtected: true, out, cache: [...cache] });
+    const done: string[] = [];
+    const repos: string[] = [];
+    const out = gitProtected(job.cwd, job.pathVar, job.hostEnv, job.writeRoots, cache, { index: job.part.index, of: job.part.of, done, repos });
+    parentPort.postMessage({ foldrunGitProtected: true, out, done, repos, cache: [...cache] });
   } catch (err) {
     parentPort.postMessage({ foldrunGitProtected: true, error: err instanceof Error ? err.message : String(err) });
   }
