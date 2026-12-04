@@ -130,3 +130,14 @@ test("[[Bash]] denied leaves the SDK's Bash; reach sees bare Bash and bare web's
   const { reuseAgentProblem } = await import("../src/step-reuse.ts");
   assert.match(reuseAgentProblem({ tools: ["read", { "[[mailer]]": "ask" }], disallowedTools: ["install"] }) ?? "", /own tools/);
 });
+
+test("a web provider's own tool is reach only when set; a denied web keeps its action limits", async () => {
+  const plain = agentReach({ tools: ["web"] });
+  assert.ok(plain.tools.includes("Read") && !plain.tools.includes("WebSearch"));
+  assert.ok(reachWidening(plain, agentReach({ tools: ["web"], web: { search: "zai" } })).some((w) => /WebSearch/.test(w)), "a provider's search added widens");
+  const { agentContext } = await import("../src/runner.ts");
+  const d = mk("web-denied-actions", "tools: [web]\nweb: {actions: [search], search: exa}\ndisallowedTools: [web]\n");
+  const c = agentContext(d, "acme", [], {}, null, true) as unknown as { web: { actions: string[] | null }; missingSecrets: string[] };
+  assert.deepEqual(c.web.actions, ["search"], "a denied web keeps web.actions");
+  assert.ok(!c.missingSecrets.includes("EXA_API_KEY"), "and drops its provider's key");
+});

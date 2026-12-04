@@ -1664,7 +1664,15 @@ export function agentContext(
   // web denied: none of its providers, keys or leases (a key declared in
   // secrets: for another purpose is still declared there).
   const webDenied = deniedRef({ name: "web" }, denials);
-  const web = webConfig(webDenied ? {} : (front as Record<string, unknown>), bare || webDenied ? {} : workspaceFrontmatter(agentDir, tenant));
+  // Its action limits stay: an inline script named web still runs, and its
+  // network follows web.actions (runStep readsWeb), so dropping them would widen it.
+  const actionsOnly = (f: Record<string, unknown>) => {
+    const w = f.web;
+    return w && typeof w === "object" && !Array.isArray(w) && "actions" in w ? { web: { actions: (w as { actions: unknown }).actions } } : {};
+  };
+  const webFront = front as Record<string, unknown>;
+  const webWorkspace = bare ? {} : workspaceFrontmatter(agentDir, tenant);
+  const web = webDenied ? webConfig(actionsOnly(webFront), actionsOnly(webWorkspace)) : webConfig(webFront, webWorkspace);
   const searchRead = readSearchSettings(web.raw.search);
   const searchChoice = resolveSearch(searchRead.rest, "search");
   if (searchRead.error) searchChoice.error = searchChoice.error ?? searchRead.error;

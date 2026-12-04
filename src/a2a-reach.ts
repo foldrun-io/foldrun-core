@@ -118,8 +118,19 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
       granted.push(key);
       own.push(key);
       // Bare web also gets Read, and a provider's own search or fetch tool
-      // where web: names one (runner.ts): counted always, to be safe.
-      if (!ref.linked && ref.name === "web") granted.push("Read", "WebSearch", "WebFetch");
+      // where web: names one that is not a direct API (runner.ts builtins).
+      if (!ref.linked && ref.name === "web") {
+        granted.push("Read");
+        try {
+          const web = webConfig(front, ctx.workspace ?? undefined);
+          const search = resolveSearch(readSearchSettings(web.raw.search).rest, "search");
+          const fetch = resolveSearch(web.raw.fetch, "fetch");
+          if (search.provider && search.shape !== "direct" && !search.error) granted.push("WebSearch");
+          if (fetch.provider && fetch.shape !== "direct" && !fetch.error) granted.push("WebFetch");
+        } catch {
+          granted.push("WebSearch", "WebFetch"); // unreadable: count the most it could be
+        }
+      }
     }
   }
   // `install` is every agent's unless plan mode or disallowedTools: [install]
