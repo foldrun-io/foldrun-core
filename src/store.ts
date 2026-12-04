@@ -52,7 +52,7 @@ import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
 export function readFrontmatter(file: string): Record<string, unknown> {
   return configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
 }
-import { ownToolNames, legacyUseNames, retiredToolNames, builtinToolNames, linkedToolNames } from "./tool-names.ts";
+import { ownToolNames, legacyUseNames, retiredToolNames, builtinToolNames, linkedToolNames, grantedOwnToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
@@ -1769,7 +1769,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
             // remotes: — each card's own host, and nothing its card says.
             ...remoteNetworkHosts(parseRemotes(data.remotes)),
             // Each granted script tool's own network: list.
-            ...sitesOfTools(ownToolNames(data)),
+            ...sitesOfTools(grantedOwnToolNames(data)),
           ],
         }),
         readsWeb,

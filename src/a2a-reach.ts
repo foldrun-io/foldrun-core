@@ -20,7 +20,7 @@
 // write doors (before/after trees) and the dashboard read the same answer.
 
 import { refList, refNames } from "./refs.ts";
-import { TOOL_MAP, ownToolNames, toolDenials, deniedRef } from "./tool-names.ts";
+import { TOOL_MAP, grantedOwnToolNames, toolDenials, deniedRef } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished, parseA2aPublish } from "./a2a-publish.ts";
@@ -111,8 +111,11 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
     if (deniedRef(ref, den)) continue;
     if (!ref.linked && TOOL_MAP[ref.name]) granted.push(...TOOL_MAP[ref.name]!);
     else {
-      granted.push(ref.name);
-      if (ref.linked || !TOOL_MAP[ref.name]) own.push(ref.name);
+      // A link is the author's file, kept apart from a platform group of the
+      // same name: [[search]] and search are different reach.
+      const key = ref.linked ? `[[${ref.name}]]` : ref.name;
+      granted.push(key);
+      own.push(key);
     }
   }
   // `install` is every agent's unless plan mode or disallowedTools: [install]
@@ -141,17 +144,19 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   };
   named(front.apis);
   // Every folder tool `tools:` names — ask-mode and disallowed ones too: the
-  // runner resolves them (ownToolNames) and loads their secrets into the
+  // runner resolves them (grantedOwnToolNames) and loads their secrets into the
   // step's environment before it filters what may be called (Codex review).
   const toolSpecs: Record<string, string> = {};
-  for (const name of ownToolNames(front)) {
+  for (const name of grantedOwnToolNames(front)) {
     const def = ctx.toolDefs?.get(name);
     if (!def) continue;
     toolSpecs[name] = stable(def);
     for (const s of listOf(def.secrets)) if (SECRET_NAME.test(s)) secrets.add(s);
     named(def);
   }
-  for (const s of webSecrets(front, ctx.workspace ?? undefined)) secrets.add(s);
+  // web denied: the runner reads none of its providers' keys (runner.ts).
+  const webDenied = deniedRef({ name: "web" }, den);
+  if (!webDenied) for (const s of webSecrets(front, ctx.workspace ?? undefined)) secrets.add(s);
 
   const scripts: Record<string, string> = {};
   for (const [i, e] of (Array.isArray(front.scripts) ? front.scripts : listOf(front.scripts)).entries()) {

@@ -86,3 +86,26 @@ test("A2A reach reads denials as the runner does: loosening one is a widening", 
   assert.equal(agentReach({ tools: ["code"], disallowedTools: ["code"] }).runsCode, false);
   assert.ok(!agentReach({ tools: ["read"], disallowedTools: ["install"] }).tools.includes("install"));
 });
+
+test("web denied: its provider's key is not wanted; [[x]] and x are different reach", async () => {
+  const on = await ctx(mk("web-on", "tools: [web]\nweb: {search: exa}\n"));
+  assert.ok(on.missingSecrets.includes("EXA_API_KEY"), on.missingSecrets.join(" "));
+  const off = await ctx(mk("web-off", "tools: [web]\nweb: {search: exa}\ndisallowedTools: [web]\n"));
+  assert.ok(!off.missingSecrets.includes("EXA_API_KEY"), off.missingSecrets.join(" "));
+  const own = agentReach({ tools: ["search", "[[search]]"], disallowedTools: ["search"] });
+  const both = agentReach({ tools: ["search", "[[search]]"] });
+  assert.deepEqual(reachWidening(own, both), ["tools search"], "platform search added is a widening");
+});
+
+test("a subagent's denials reach the SDK as SDK names only", async () => {
+  const { toolDenials: td } = await import("../src/tool-names.ts");
+  assert.deepEqual([...td(["[[Bash]]", "code"]).sdk], ["Bash"]);
+  assert.deepEqual([...td(["[[Bash]]"]).sdk], [], "a link denies the own tool, not the SDK's");
+});
+
+test("grantedOwnToolNames: what is set up, built, prefetched and given network", async () => {
+  const { grantedOwnToolNames } = await import("../src/tool-names.ts");
+  assert.deepEqual(grantedOwnToolNames({ tools: ["send", { crm: "ask" }, "[[search]]", "search"], disallowedTools: ["send"] }), ["crm", "search"], "denied out; ask-mode stays; [[search]] is own");
+  assert.deepEqual(grantedOwnToolNames({ tools: ["[[search]]"], disallowedTools: ["search"] }), ["search"], "bare search denies the platform's, not the link");
+  assert.deepEqual(grantedOwnToolNames({ tools: ["[[search]]"], disallowedTools: ["[[search]]"] }), []);
+});

@@ -199,3 +199,15 @@ export function deniedRef(ref: { name: string; linked?: boolean }, d: Denials): 
   if (PLATFORM_GROUPS.has(ref.name)) return d.platform.has(ref.name);
   return !TOOL_MAP[ref.name] && d.own.has(ref.name);
 }
+
+/** The author's own tools `tools:` names, less those `disallowedTools:`
+ *  takes away: what is set up, built, prefetched, given network and counted
+ *  as reach. Approval-mode (`{x: ask}`) entries stay: they are loaded. */
+export function grantedOwnToolNames(front: ToolFrontmatter & { disallowedTools?: unknown }): string[] {
+  const d = toolDenials(front.disallowedTools);
+  const out: string[] = [];
+  for (const ref of toolRefs(front)) {
+    if (isOwnToolRef(ref) && !deniedRef(ref, d) && !out.includes(ref.name)) out.push(ref.name);
+  }
+  return out;
+}
