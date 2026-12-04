@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { createFlowRun, driveRun, recordAttempt, startFlowRun, waitForRun } from "../src/runner.ts";
@@ -797,7 +798,9 @@ test("a lost slim go's bytes and size are its own; the full go's row counts what
 
 /** A gateway catalogue on disk for `base`, fresh: two models at prices far apart. */
 function catalogAt(base: string, models: Record<string, number>): void {
-  const file = path.join(process.env.FOLDRUN_DATA!, "catalog", `${new URL(base).hostname}.json`);
+  const u = new URL(base);
+  const own = u.port || (u.pathname && u.pathname !== "/") ? `-${crypto.createHash("sha256").update(base.replace(/\/+$/, "")).digest("hex").slice(0, 12)}` : "";
+  const file = path.join(process.env.FOLDRUN_DATA!, "catalog", `${u.hostname}${own}.json`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const rows = Object.entries(models).map(([id, per]) => ({ id, name: id, contextLength: null, promptPrice: per, completionPrice: per, tools: true, reasoning: null, efforts: null }));
   fs.writeFileSync(file, JSON.stringify({ baseUrl: base, fetchedAt: new Date().toISOString(), models: rows }));
@@ -1091,8 +1094,10 @@ test("a gateway's cached price list is never another's on the same host", async 
   process.env.FOLDRUN_DATA = root;
   try {
     catalogAt("http://127.0.0.1:9/primary", { m: 1 });
-    assert.ok(await loadCatalog("http://127.0.0.1:9/primary"), "its own list");
-    assert.equal(await loadCatalog("http://127.0.0.1:9/fallback"), null, "not the primary's");
+    catalogAt("http://127.0.0.1:9/fallback", { m: 2 });
+    assert.equal((await loadCatalog("http://127.0.0.1:9/primary"))?.models[0].promptPrice, 1, "its own list");
+    assert.equal((await loadCatalog("http://127.0.0.1:9/fallback"))?.models[0].promptPrice, 2, "each its own, neither evicted");
+    assert.equal(await loadCatalog("http://127.0.0.1:9/other"), null, "none of theirs");
   } finally {
     if (prev === undefined) delete process.env.FOLDRUN_DATA;
     else process.env.FOLDRUN_DATA = prev;
@@ -1128,6 +1133,31 @@ test("a retry refused before its sandbox began leaves the go that ran as the att
       assert.equal(n, 2);
       assert.deepEqual(s.tries!.map((t) => t.costUsd), [2], "one row, the go that ran, its $2 kept");
       assert.equal(executionMeter(done!, s.executionId!).tokenCostUsd, 2);
+    } finally {
+      registerPlatform({ sandboxResumable: prevRes });
+    }
+  });
+});
+
+// Codex on B3b-4a r4 (P2-4): a full re-run refused before its sandbox keeps the slim go's receipt as slim.
+test("a full re-run refused before its sandbox began leaves the slim go the attempt's, labelled slim", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    if (++n === 1) {
+      a.checkpoint?.("pod-1", 0);
+      return { ...bad(2), image: { variant: "slim" }, browserPod: { reconnects: 3, reconnected: 0, lost: { cause: "lost", detail: "ECONNREFUSED" }, writes: [] } } as ContainerStepOutcome;
+    }
+    return { status: "failed", result: null, costUsd: null, reason: "no room" };
+  };
+  await withHooks(fake, () => null, async () => {
+    const prevRes = platform.sandboxResumable;
+    registerPlatform({ sandboxResumable: (k) => k === "fake" });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+      const s = done!.steps[0];
+      assert.equal(n, 2);
+      assert.deepEqual(s.tries!.map((t) => [t.image, t.costUsd]), [["slim", 2]]);
     } finally {
       registerPlatform({ sandboxResumable: prevRes });
     }

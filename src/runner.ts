@@ -5210,6 +5210,17 @@ async function runStepBody(
             goesNotStarted.add(stand);
             return stand;
           }
+          // Funded — but a sibling's funding may have been refused while this
+          // go waited for its answer: the run-wide gate again, after the last
+          // wait (Codex on B3b-4a, r4).
+          if (lastOut && runRefused(runId)) {
+            push("info", "not run again — the run's funding was refused");
+            if (lastDoor) step.meteredAtDoor = true;
+            else delete step.meteredAtDoor;
+            const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
+            goesNotStarted.add(stand);
+            return stand;
+          }
           step.supply = goSupply;
         }
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
@@ -5554,7 +5565,15 @@ async function runStepBody(
           // failed row read "slim" when this was set only on success.
           step.image = { variant: "full", why: "re-run after the browser pod was lost" };
           step.browserPod = { ...first.browserPod!, fallback: RERAN_ON_FULL };
+          const slimRow = slimGo;
           outcome = await runTracked(again);
+          // A billed full go refused before its sandbox began (no row of its
+          // own): the slim go is the attempt's last, its receipt says slim
+          // (Codex on B3b-4a, r4).
+          if (slimRow && step.goes?.at(-1) === slimRow && !goesNotStarted.has(outcome)) {
+            step.browserPod = first.browserPod ? { ...first.browserPod } : null;
+            step.image = first.image ?? { variant: "slim", why: "the full image did not start" };
+          }
           if (goesNotStarted.has(outcome)) {
             // Refused before the full go: the slim go is the attempt, as it was.
             delete step.podLostTry;
