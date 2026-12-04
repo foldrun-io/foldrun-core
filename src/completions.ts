@@ -90,6 +90,10 @@ const TOOL_GROUPS: Completion[] = [
   { label: "review", hint: "another provider's model reviews the code — needs second_model:" },
 ];
 
+/** Every tool the runtime grants by name with nothing to install, in the
+ *  editor's order: the dashboard's Tools page lists them under Built in. */
+export const BUILT_IN_TOOLS: readonly string[] = TOOL_GROUPS.map((c) => c.label);
+
 const SDK_TOOL_NAMES: Completion[] = [
   { label: "Read", hint: "exact SDK name" },
   { label: "Write", hint: "exact SDK name" },
