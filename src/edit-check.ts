@@ -14,7 +14,6 @@
  * said "not checked".
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -148,7 +147,7 @@ type Runner = (program: string, args: string[], input: string, ms: number) => Pr
 /** Directly, from a neutral folder, with nothing of this process's environment. */
 export const runDirect: Runner = (program, args, input, ms) =>
   new Promise((resolve) => {
-    const child = spawn(program, args, { cwd: os.tmpdir(), env: { PATH: "/usr/bin:/bin" } as Record<string, string> as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const child = spawn(program, args, { cwd: "/", env: { PATH: "/usr/bin:/bin" } as Record<string, string> as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
     let out = "";
     let timedOut = false;
     const take = (b: Buffer) => {
@@ -256,6 +255,37 @@ export async function checkText(file: string, text: string, o: CheckOptions): Pr
     const until = Date.now() + o.ms;
     let mode = jsMode(file, o.walled === true);
     if (o.walled && mode === "either" && !/\.(mjs|cjs)$/i.test(file) && o.manifest) mode = typeOf(await o.manifest(file, o.ms));
+    // On Bun, process.execPath is bun, whose --check is no syntax check (it answers 0 for broken code): Bun's own
+    // parser, in this process, instead (4 Dec 2026). It reads both grammars; JSX in a .js file is not ours to judge.
+    const bun = (globalThis as { Bun?: { Transpiler: new (o: { loader: string }) => { transformSync(code: string): string } } }).Bun;
+    if (bun && !o.runNode) {
+      const parse = (loader: string): string | null => {
+        try {
+          new bun.Transpiler({ loader }).transformSync(text);
+          return null;
+        } catch (err) {
+          // Bun's BuildMessage: its position names the line, as node's [stdin]:N does.
+          const e = err as { message?: string; position?: { line?: number } };
+          const msg = String(e?.message ?? err).split("\n")[0] || "syntax error";
+          return `${typeof e?.position?.line === "number" ? `line ${e.position.line}: ` : ""}SyntaxError: ${msg}`;
+        }
+      };
+      const js = parse("js");
+      // A file that loads as CommonJS may not import or export as a module (node --check refuses it; Bun's parser
+      // reads both grammars, so its own list of the file's imports and exports says).
+      if (js === null && mode === "commonjs") {
+        try {
+          const found = (new bun.Transpiler({ loader: "js" }) as unknown as { scan(code: string): { exports: string[]; imports: { kind: string }[] } }).scan(text);
+          if (found.exports.length || found.imports.some((i) => i.kind === "import-statement"))
+            return { kind: "errors", errors: ["SyntaxError: Cannot use import or export outside a module (this file loads as CommonJS)"] };
+        } catch {
+          return { kind: "unchecked", why: "the checker failed" };
+        }
+      }
+      if (js === null) return { kind: "ok" };
+      if (parse("jsx") === null) return { kind: "unchecked", why: "it may be JSX" };
+      return { kind: "errors", errors: [js] };
+    }
     const once = async (asModule: boolean): Promise<Verdict> => {
       const args = asModule ? ["--input-type=module", "--check", "-"] : ["--check", "-"];
       const r = await (o.runNode ?? runDirect)(process.execPath, args, text, until - Date.now());
