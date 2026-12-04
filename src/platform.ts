@@ -47,8 +47,16 @@ export type TriggerAdmission =
   /** `request`: with an idempotency key, the delivery's request id; its run
    *  is made at most once under it (the platform's startDelivery). Also, for
    *  a caller that said `startsThroughGate`, a throttled flow's start. */
-  | { admit: true; request?: string }
+  | { admit: true; request?: string; window?: TriggerWindow }
   | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "paused" | "halted" | "debounced" | "filtered" | "fenced"; detail: string; firesAt?: number };
+
+/** The throttle window one admission started, handed back to rollbackTrigger
+ *  when that start fails, so it gives back its own window and no other
+ *  (FOL-729). Opaque to callers. */
+export interface TriggerWindow {
+  wrote: number;
+  prev: number | null;
+}
 
 export interface PlatformHooks {
   /** Is this a hosted install? The ONE question every commercial surface —
@@ -186,7 +194,7 @@ export interface PlatformHooks {
     flow: FlowInfo,
     /** `code`: the refusal's own code, when it had one — `waiting_cap`
      *  is logged as `queue-full` rather than `failed`. */
-    opts?: { deliveryKey?: string | null; reason?: string; code?: string },
+    opts?: { deliveryKey?: string | null; reason?: string; code?: string; window?: TriggerWindow },
   ): Promise<void>;
   /** Step executors by FOLDRUN_RUN_ISOLATION value, beyond the `container`
    *  one core ships. The platform adds `k8s`. */

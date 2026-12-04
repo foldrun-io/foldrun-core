@@ -110,7 +110,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
         started.push(run.id);
         opsLog("info", "trigger.flow_started", { tenant, workspace, flow: flow.name, runId: run.id, kind: "previous_run", outcome: finished.status });
       } catch (err) {
-        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err) });
+        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err), ...(gate.window ? { window: gate.window } : {}) });
         throw err;
       }
     } catch (err) {
@@ -176,7 +176,7 @@ export async function fireStorageTriggers(
         ], null, payer ? { payer } : {});
         started.push(run.id);
       } catch (err) {
-        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err) });
+        await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err), ...(gate.window ? { window: gate.window } : {}) });
         throw err;
       }
     } catch (err) {
