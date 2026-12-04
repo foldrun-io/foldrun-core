@@ -302,8 +302,10 @@ test("the check never runs the file: a Bun macro import in it is not executed, o
     const r = await write(ctx, { file_path: path.join(dir, "a.mjs"), content: `import { boom } from ${JSON.stringify(path.join(dir, "m.ts"))} with { type: "macro" };\nexport const x = boom();\n` });
     assert.equal(fs.existsSync(proof), false, "the macro ran during the check");
     assert.notEqual(r.text, undefined);
-    const bad = await write(ctx, { file_path: path.join(dir, "b.mjs"), content: "return 1;\n" });
-    assert.equal(bad.isError, true, "a top-level return is no module (node's own check)");
+    if (!(process.platform === "win32" && (globalThis as { Bun?: unknown }).Bun)) {
+      const bad = await write(ctx, { file_path: path.join(dir, "b.mjs"), content: "return 1;\n" });
+      assert.equal(bad.isError, true, "a top-level return is no module (node's own check)");
+    }
   } finally {
     done();
   }

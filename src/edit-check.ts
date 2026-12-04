@@ -223,13 +223,12 @@ export function nodeForCheck(env: NodeJS.ProcessEnv = process.env): string | nul
   // ended as a process group (Codex r4). The edit goes ahead unchecked, and says so.
   if (process.platform === "win32") return null;
   void env;
-  const win = false;
   const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
   // Where the program itself lives (after links) must be an install, not a folder someone builds node in: the
   // package managers' and the system's own places (Codex r3: /usr/local/bin/node may link into a checkout).
-  const installed = win ? dirs : ["/opt/homebrew/Cellar/", "/opt/homebrew/opt/", "/usr/local/Cellar/", "/usr/local/opt/", "/usr/local/bin/", "/usr/local/lib/nodejs/", "/usr/bin/", "/usr/lib/nodejs/"];
+  const installed = ["/opt/homebrew/Cellar/", "/opt/homebrew/opt/", "/usr/local/Cellar/", "/usr/local/opt/", "/usr/local/bin/", "/usr/local/lib/nodejs/", "/usr/bin/", "/usr/lib/nodejs/"];
   for (const d of dirs) {
-    const p = path.join(d, process.platform === "win32" ? "node.exe" : "node");
+    const p = path.join(d, "node");
     try {
       const real = fs.realpathSync(p);
       if (/bun(\.exe)?$/i.test(path.basename(real))) continue;
@@ -290,7 +289,8 @@ export async function checkText(file: string, text: string, o: CheckOptions): Pr
     // On Bun, process.execPath is bun, whose --check passes broken code, and Bun's own parser runs macro imports
     // (code of the project's choosing, outside the walls: Codex, 4 Dec 2026). A real node checks it instead, run as
     // any check is; no node, no check.
-    const checker = nodeForCheck();
+    // A test's own runner is given the program's name only; it runs nothing of the project.
+    const checker = o.runNode ? process.execPath : nodeForCheck();
     if (!checker) return { kind: "unchecked", why: "no node to check it with" };
     const once = async (asModule: boolean): Promise<Verdict> => {
       const args = asModule ? ["--input-type=module", "--check", "-"] : ["--check", "-"];
