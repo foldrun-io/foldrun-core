@@ -52,7 +52,7 @@ import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
 export function readFrontmatter(file: string): Record<string, unknown> {
   return configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
 }
-import { ownToolNames, legacyUseNames, retiredToolNames, builtinToolNames } from "./tool-names.ts";
+import { ownToolNames, legacyUseNames, retiredToolNames, builtinToolNames, linkedToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
@@ -1138,6 +1138,8 @@ export interface AgentInfo {
   /** The bare names in `tools:` that grant (no `[[link]]`, no `{x: ask}`):
    *  what the Tools page counts as a built-in grant. */
   builtinTools?: string[];
+  /** The `[[link]]` names in `tools:`: the author's own tools. */
+  linkedTools?: string[];
   /** Names still written under the removed `use:` key. Nothing is granted
    *  for them; `foldrun check` and the run log say what to write instead. */
   legacyUse: string[];
@@ -1798,6 +1800,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         remotes: parseRemotes(data.remotes),
         ownTools: ownToolNames(data),
         builtinTools: builtinToolNames(data.tools, true),
+        linkedTools: linkedToolNames(data.tools),
         legacyUse: legacyUseNames(data),
         retiredTools: retiredToolNames(data),
         reuseProblem: reuseAgentProblem(data),
