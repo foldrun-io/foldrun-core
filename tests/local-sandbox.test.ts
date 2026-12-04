@@ -1668,8 +1668,12 @@ test("gitProtected on a worker thread gives the same paths, fills the cache, and
     const cache = new Map();
     let ticks = 0;
     const t = setInterval(() => ticks++, 1);
-    const off = await gitProtectedOffThread(d, process.env.PATH ?? "", process.env, [d], cache);
-    clearInterval(t);
+    let off: string[];
+    try {
+      off = await gitProtectedOffThread(d, process.env.PATH ?? "", process.env, [d], cache);
+    } finally {
+      clearInterval(t);
+    }
     assert.deepEqual([...off].sort(), [...gitProtected(d, process.env.PATH ?? "", process.env, [d])].sort());
     assert.equal(cache.size, sync.size, "what the worker learned is kept, as this thread would have");
     assert.ok(ticks > 0, "this thread ran timers meanwhile");

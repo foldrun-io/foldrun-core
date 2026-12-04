@@ -2092,34 +2092,47 @@ async function bringUp(
  * start (a runtime without them) leaves it to this thread, as before.
  */
 export async function gitProtectedOffThread(cwd: string, pathVar: string, hostEnv: NodeJS.ProcessEnv, writeRoots: string[], cache: GitCache): Promise<string[]> {
+  const here = () => gitProtected(cwd, pathVar, hostEnv, writeRoots, cache);
   let w: Worker;
   try {
-    w = new Worker(new URL(import.meta.url), { workerData: { foldrunGitProtected: { cwd, pathVar, hostEnv: { ...hostEnv }, writeRoots, cache: [...cache] } } });
+    // No preloads (--require / --import of this process's command line run again in a worker, outside the walls:
+    // Codex), and no environment of its own beyond what it is handed.
+    w = new Worker(new URL(import.meta.url), { execArgv: [], env: {}, workerData: { foldrunGitProtected: { cwd, pathVar, hostEnv: { ...hostEnv }, writeRoots, cache: [...cache] } } });
   } catch {
-    return gitProtected(cwd, pathVar, hostEnv, writeRoots, cache);
+    return here();
   }
   return new Promise<string[]>((resolve, reject) => {
     let done = false;
-    w.once("message", (m: { out?: string[]; cache?: [string, GitCache extends Map<string, infer V> ? V : never][]; error?: string }) => {
+    const finish = (f: () => void) => {
+      if (done) return;
       done = true;
       void w.terminate();
-      if (m.error !== undefined) return reject(new Error(m.error));
-      cache.clear();
-      for (const [k, v] of m.cache ?? []) cache.set(k, v);
-      resolve(m.out ?? []);
+      f();
+    };
+    // Only the tagged answer counts; anything else is no answer (Codex: a message taken for an empty list would
+    // have dropped every git path from the walls).
+    w.on("message", (m: unknown) => {
+      const a = m as { foldrunGitProtected?: true; out?: unknown; cache?: unknown; error?: unknown } | null;
+      if (!a || a.foldrunGitProtected !== true) return;
+      if (typeof a.error === "string") return finish(() => reject(new Error(a.error as string)));
+      if (!Array.isArray(a.out) || !a.out.every((x) => typeof x === "string") || !Array.isArray(a.cache)) return finish(() => reject(new Error("the git paths' search answered in a shape it never sends")));
+      finish(() => {
+        cache.clear();
+        for (const e of a.cache as [string, never][]) if (Array.isArray(e) && typeof e[0] === "string") cache.set(e[0], e[1]);
+        resolve(a.out as string[]);
+      });
     });
-    w.once("error", (err) => {
-      if (!done) {
-        done = true;
-        reject(err);
-      }
-    });
-    w.once("exit", (code) => {
-      if (!done) {
-        done = true;
-        reject(new Error(`the git paths' search stopped (worker exit ${code})`));
-      }
-    });
+    // The worker itself failing (it could not load, a runtime without them): this thread does it, as before (Codex).
+    const fallback = () =>
+      finish(() => {
+        try {
+          resolve(here());
+        } catch (err) {
+          reject(err);
+        }
+      });
+    w.once("error", fallback);
+    w.once("exit", fallback);
   });
 }
 
@@ -2129,8 +2142,8 @@ if (!isMainThread && parentPort && (workerData as { foldrunGitProtected?: unknow
   const cache: GitCache = new Map(job.cache);
   try {
     const out = gitProtected(job.cwd, job.pathVar, job.hostEnv, job.writeRoots, cache);
-    parentPort.postMessage({ out, cache: [...cache] });
+    parentPort.postMessage({ foldrunGitProtected: true, out, cache: [...cache] });
   } catch (err) {
-    parentPort.postMessage({ error: err instanceof Error ? err.message : String(err) });
+    parentPort.postMessage({ foldrunGitProtected: true, error: err instanceof Error ? err.message : String(err) });
   }
 }
