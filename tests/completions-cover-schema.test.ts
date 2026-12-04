@@ -1,0 +1,35 @@
+// The editor offers everything the format accepts (owner, 4 Dec 2026: "add
+// also all missing frontmatters"): every closed value of every field in
+// frontmatter-fields.ts, and every tool grant the runtime serves. Found
+// missing that day: size, media, sandbox, permissionMode, priority, capture,
+// deploy_block, issues, delivery, persisted, test_mode, six flow triggers,
+// eval's deploy/runs, and the tools search, history, desks, debate, review.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { completionsAt, type Vocabulary } from "../src/completions.ts";
+import { FRONTMATTER } from "../src/frontmatter-fields.ts";
+import { TOOL_MAP, RETIRED_TOOLS, PLATFORM_GROUPS } from "../src/tool-names.ts";
+
+const vocab: Vocabulary = { agents: [], flows: [], tools: [], skills: [], secrets: [], scripts: [], types: [] };
+const PATH: Record<string, string> = { agent: "agents/a/agent.md", flow: "flows/f.md", tool: "tools/t/tool.md", "agents-md": "AGENTS.md", eval: "evals/e.md", skill: "skills/s/SKILL.md" };
+const offered = (path: string, text: string) => new Set((completionsAt(path, text, text.length, vocab)?.items ?? []).map((i) => i.label));
+
+test("every closed value of every frontmatter field is offered after `key: `", () => {
+  const missing: string[] = [];
+  for (const [kind, fields] of Object.entries(FRONTMATTER)) {
+    const path = PATH[kind];
+    if (!path) continue;
+    for (const f of fields) {
+      if (!f.values || f.legacy) continue;
+      const got = offered(path, `---\n${f.key}: `);
+      for (const v of f.values) if (!got.has(v)) missing.push(`${kind}.${f.key}: ${v}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test("every tool grant the runtime serves is offered under tools:", () => {
+  const got = offered(PATH.agent, "---\ntools:\n  - ");
+  const grants = [...Object.keys(TOOL_MAP).filter((k) => !(k in RETIRED_TOOLS)), ...PLATFORM_GROUPS];
+  assert.deepEqual(grants.filter((g) => !got.has(g)), []);
+});

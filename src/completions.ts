@@ -83,6 +83,11 @@ const TOOL_GROUPS: Completion[] = [
   { label: "symbols", hint: "symbols — where a name is defined and every use of it, by a language server (TypeScript, Python, Go)" },
   { label: "text", hint: "extract_text — an image, scanned PDF, office file, audio or video as text (Persian + English OCR, speech)" },
   { label: "install", hint: "install apt, pip or npm packages mid-step — every agent has it; disallowedTools: [install] removes it" },
+  { label: "search", hint: "search_files — ranked full-text search over knowledge, memory, state and storage" },
+  { label: "history", hint: "recall_runs + read_run — what this project's earlier runs concluded, and what their steps said" },
+  { label: "desks", hint: "recall_desk_runs + read_desk_run — the same, for every other project in the account" },
+  { label: "debate", hint: "argue an idea with another provider's model — needs second_model:" },
+  { label: "review", hint: "another provider's model reviews the code — needs second_model:" },
 ];
 
 const SDK_TOOL_NAMES: Completion[] = [
@@ -394,14 +399,17 @@ const QUERY_NAMES: Completion[] = [
 
 // Prefix matches first, then anything containing the query — so "key" finds
 // `X-API-Key` and "auth" finds `Authorization`, without burying exact starts.
+// The box scrolls (smart-textarea.tsx, max-h-64): 16 cut a project's own
+// tools off once the built-in groups alone were 16 (4 Dec 2026).
+const MAX_ITEMS = 40;
 const filter = (items: Completion[], query: string) => {
-  if (!query) return items.slice(0, 16);
+  if (!query) return items.slice(0, MAX_ITEMS);
   const q = query.toLowerCase();
   const starts = items.filter((i) => i.label.toLowerCase().startsWith(q));
   const contains = items.filter(
     (i) => !i.label.toLowerCase().startsWith(q) && i.label.toLowerCase().includes(q),
   );
-  return [...starts, ...contains].slice(0, 16);
+  return [...starts, ...contains].slice(0, MAX_ITEMS);
 };
 
 /**
@@ -612,8 +620,16 @@ export function completionsAt(
         { label: "rows of workspace/storage/x.csv", hint: "one per CSV row" },
       ],
     };
-    const items = byKey[key];
-    if (items) return { from, query: partial, items: filter(items, partial), title: key };
+    // A field whose values are a closed set in the schema offers all of them:
+    // the hand-written ones (with their hints) that the schema allows here,
+    // then every other allowed value, so a value added to frontmatter-fields.ts
+    // is offered with no second edit (and eval's trigger: is not a flow's).
+    const schemaKind = /(^|\/)AGENTS\.md$/.test(path) || path === "project.md" ? "agents-md" : SCHEMA_OF[kind];
+    const allowed = schemaKind && kv[1] === "" ? FRONTMATTER[schemaKind]?.find((f) => f.key === key && !f.legacy)?.values : undefined;
+    const items = allowed
+      ? [...(byKey[key] ?? []).filter((c) => allowed.includes(c.label)), ...allowed.filter((v) => !(byKey[key] ?? []).some((c) => c.label === v)).map((v) => ({ label: v }))]
+      : byKey[key];
+    if (items?.length) return { from, query: partial, items: filter(items, partial), title: key };
   }
 
   // 4. `- item` under a list field — look upward for the field name.
