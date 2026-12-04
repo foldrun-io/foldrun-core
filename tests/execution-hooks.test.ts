@@ -897,7 +897,8 @@ test("a go re-attached after the tier map and size settings changed is priced an
       const prevRes = platform.sandboxResumable;
       registerPlatform({ sandboxResumable: (k) => k === "fake" });
       try {
-        catalogAt("http://cat.invalid", { "old-model": 0.001, "new-model": 0.000001 });
+        // The list changed since the go started: its row's rates stand (Codex on B3b-4a, r3).
+        catalogAt("http://cat.invalid", { "old-model": 0.5, "new-model": 0.000001 });
         const run = createFlowRun("acme", "desk", [step()], "f", "running");
         const at = new Date().toISOString();
         Object.assign(run.steps[0], {
@@ -915,7 +916,7 @@ test("a go re-attached after the tier map and size settings changed is priced an
           tryStartedAt: at,
           tryEventsFrom: 0,
           trafficMark: { rxBytes: 0, txBytes: 0 },
-          goes: [{ go: "att_00000000000000000a", open: true, status: "failed", costUsd: null, tokens: null, computeSecs: null, startedAt: at, finishedAt: at, execution: "x-00000000000000aa", supply: "operator", wire: "old-model", priceWire: "old-model", reserved: { cpus: 1, memGiB: 2, diskGiB: 10 } }],
+          goes: [{ go: "att_00000000000000000a", open: true, status: "failed", costUsd: null, tokens: null, computeSecs: null, startedAt: at, finishedAt: at, rentFrom: at, execution: "x-00000000000000aa", supply: "operator", wire: "old-model", priceWire: "old-model", priceAt: "primary", rate: { promptPrice: 0.001, completionPrice: 0.001 }, reserved: { cpus: 1, memGiB: 2, diskGiB: 10 } }],
         });
         writeRun("acme", "desk", run);
         await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
@@ -1104,4 +1105,31 @@ test("each row that says its size is billed at it; a row from before the field a
   const run = { steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 0, computeSecs: 30, attempts: 3, reserved: { cpus: 4, memGiB: 8 },
     tries: [row(10), row(10, { cpus: 1, memGiB: 2 }), row(10, { cpus: 4, memGiB: 8 })] }] } as unknown as RunRecord;
   assert.equal(runListMeter(run).compute.coreSecs, 90);
+});
+
+// Codex on B3b-4a r3 (P1-1): a retry refused before its pod is not the go the step stands on.
+test("a retry refused before its sandbox began leaves the go that ran as the attempt's row, its spend intact", async () => {
+  let n = 0;
+  const fake: Fake = async (a) => {
+    if (++n === 1) {
+      a.checkpoint?.("pod-1", 0);
+      a.emit("error", "API Error: 529 Overloaded");
+      return bad(2);
+    }
+    return { status: "failed", result: null, costUsd: null, reason: "no room" };
+  };
+  await withHooks(fake, () => null, async () => {
+    const prevRes = platform.sandboxResumable;
+    registerPlatform({ sandboxResumable: (k) => k === "fake" });
+    try {
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
+      const s = done!.steps[0];
+      assert.equal(n, 2);
+      assert.deepEqual(s.tries!.map((t) => t.costUsd), [2], "one row, the go that ran, its $2 kept");
+      assert.equal(executionMeter(done!, s.executionId!).tokenCostUsd, 2);
+    } finally {
+      registerPlatform({ sandboxResumable: prevRes });
+    }
+  });
 });

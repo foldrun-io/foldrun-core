@@ -3808,6 +3808,10 @@ export type GoRow = Omit<StepAttempt, "n" | "attempt"> & {
    *  supply's or its fallback's (never the address itself: a record is
    *  read by the project's members). */
   priceAt?: "primary" | "fallback";
+  /** Its model's rates (USD per token) as that list gave them when it
+   *  started: what its tokens are priced at whatever the list says later.
+   *  Null: none listed (the provider's own figure stands). */
+  rate?: { promptPrice: number; completionPrice: number; cacheReadPrice?: number; cacheWritePrice?: number } | null;
   /** When its sandbox began to hold its size (the executor's first
    *  checkpoint, or the call where none is made): the go started. */
   rentFrom?: string;
@@ -5868,7 +5872,7 @@ export function executionTries(s: Pick<StepRecord, "tries" | "podLostTry" | "exe
   return [
     ...out,
     ...goes.map((g, i) => {
-      const { open: _open, priceWire: _price, priceAt: _at, rentFrom: _rent, ...row } = g;
+      const { open: _open, priceWire: _price, priceAt: _at, rentFrom: _rent, rate: _rate, ...row } = g;
       return { ...row, n: out.length + i + 1, execution: g.execution ?? s.executionId } as StepAttempt;
     }),
   ];
