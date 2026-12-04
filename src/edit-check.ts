@@ -219,8 +219,12 @@ export function nodeForCheck(env: NodeJS.ProcessEnv = process.env): string | nul
   if (!(globalThis as { Bun?: unknown }).Bun) return process.execPath;
   // Fixed system places only, never PATH: a project's node_modules/.bin (an npm script's PATH) would put a program
   // of the project's choosing in the checker's seat, run with no walls (Codex r2, 4 Dec 2026).
-  const win = process.platform === "win32";
-  const dirs = win ? [path.join(env.ProgramFiles ?? "C:\\Program Files", "nodejs")] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+  // Not on Windows: its places come from the environment a project may set, and a stalled checker there cannot be
+  // ended as a process group (Codex r4). The edit goes ahead unchecked, and says so.
+  if (process.platform === "win32") return null;
+  void env;
+  const win = false;
+  const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
   // Where the program itself lives (after links) must be an install, not a folder someone builds node in: the
   // package managers' and the system's own places (Codex r3: /usr/local/bin/node may link into a checkout).
   const installed = win ? dirs : ["/opt/homebrew/Cellar/", "/opt/homebrew/opt/", "/usr/local/Cellar/", "/usr/local/opt/", "/usr/local/bin/", "/usr/local/lib/nodejs/", "/usr/bin/", "/usr/lib/nodejs/"];
