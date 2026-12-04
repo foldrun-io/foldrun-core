@@ -219,13 +219,17 @@ export function nodeForCheck(env: NodeJS.ProcessEnv = process.env): string | nul
   if (!(globalThis as { Bun?: unknown }).Bun) return process.execPath;
   // Fixed system places only, never PATH: a project's node_modules/.bin (an npm script's PATH) would put a program
   // of the project's choosing in the checker's seat, run with no walls (Codex r2, 4 Dec 2026).
-  void env;
-  const dirs = process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+  const win = process.platform === "win32";
+  const dirs = win ? [path.join(env.ProgramFiles ?? "C:\\Program Files", "nodejs")] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+  // Where the program itself lives (after links) must be an install, not a folder someone builds node in: the
+  // package managers' and the system's own places (Codex r3: /usr/local/bin/node may link into a checkout).
+  const installed = win ? dirs : ["/opt/homebrew/Cellar/", "/opt/homebrew/opt/", "/usr/local/Cellar/", "/usr/local/opt/", "/usr/local/bin/", "/usr/local/lib/nodejs/", "/usr/bin/", "/usr/lib/nodejs/"];
   for (const d of dirs) {
     const p = path.join(d, process.platform === "win32" ? "node.exe" : "node");
     try {
       const real = fs.realpathSync(p);
       if (/bun(\.exe)?$/i.test(path.basename(real))) continue;
+      if (!installed.some((d) => real.startsWith(d.endsWith(path.sep) ? d : d + path.sep))) continue;
       fs.accessSync(real, fs.constants.X_OK);
       if (fs.statSync(real).isFile()) return real;
     } catch {
