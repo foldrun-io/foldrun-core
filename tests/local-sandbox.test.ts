@@ -1643,3 +1643,37 @@ test("inside the walls: a refused write is told from the sandbox's record; a ref
     fs.rmSync(proj, { recursive: true, force: true });
   }
 });
+
+test("gitProtected on a worker thread gives the same paths, fills the cache, and leaves this thread free (4 Dec 2026)", async () => {
+  const { gitProtected, gitProtectedOffThread } = await import("../src/local-sandbox.ts");
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-gp-")));
+  try {
+    for (const sub of ["a", "b/c"]) {
+      fs.mkdirSync(path.join(d, sub), { recursive: true });
+      spawnSync("git", ["init", "-q", path.join(d, sub)]);
+    }
+    // Files made this instant are never cached (a change git may not have seen): old enough first.
+    const past = new Date(Date.now() - 60_000);
+    const age = (p: string) => {
+      for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+        const f = path.join(p, e.name);
+        if (e.isDirectory()) age(f);
+        fs.lutimesSync(f, past, past);
+      }
+    };
+    age(d);
+    await new Promise((r) => setTimeout(r, 1100));
+    const sync = new Map();
+    gitProtected(d, process.env.PATH ?? "", process.env, [d], sync);
+    const cache = new Map();
+    let ticks = 0;
+    const t = setInterval(() => ticks++, 1);
+    const off = await gitProtectedOffThread(d, process.env.PATH ?? "", process.env, [d], cache);
+    clearInterval(t);
+    assert.deepEqual([...off].sort(), [...gitProtected(d, process.env.PATH ?? "", process.env, [d])].sort());
+    assert.equal(cache.size, sync.size, "what the worker learned is kept, as this thread would have");
+    assert.ok(ticks > 0, "this thread ran timers meanwhile");
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
