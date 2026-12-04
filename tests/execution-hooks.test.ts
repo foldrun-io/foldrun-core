@@ -861,7 +861,9 @@ test("a fallback go and the primary go it replaced are two rows, each priced at 
       return { ...bad(0), usage: usage(100) };
     };
     await withHooks(fake, () => null, async () => {
-      catalogAt("http://cat.invalid", { "prim-model": 0.000001, "fb-model": 0.001 });
+      // The primary's list names fb-model too, at another price: the fallback's own gateway decides (Codex r1).
+      catalogAt("http://cat.invalid", { "prim-model": 0.000001, "fb-model": 0.5 });
+      catalogAt("http://fallback.invalid", { "fb-model": 0.001 });
       const run = startFlowRun("acme", "desk", [step()], "f");
       const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
       const s = done!.steps[0];
@@ -926,6 +928,8 @@ test("a go re-attached after the tier map and size settings changed is priced an
         assert.deepEqual(row.reserved, { cpus: 1, memGiB: 2, diskGiB: 10 }, "the size it held, not today's settings");
         assert.ok(Math.abs((row.costUsd ?? 0) - 2000 * 0.001) < 1e-9, `priced at the wire it started on (${row.costUsd})`);
         assert.equal(executionMeter(done, s.executionId!).compute.coreSecs, 10, "10 s × 1 core");
+        // The run's own meter (a wallet run's settlement, the list price) too (Codex on B3b-4a, r1).
+        assert.equal(runListMeter(done).compute.coreSecs, 10, "never at today's size");
       } finally {
         registerPlatform({ sandboxResumable: prevRes });
       }
@@ -994,5 +998,86 @@ test("a billed slim go the browser pod was lost under is its own row, then the f
     assert.match(s.tries![0].error ?? "", /full image/);
     assert.equal(s.podLostTry, undefined);
     assert.ok(Math.abs(executionMeter(done!, s.executionId!).tokenCostUsd - 0.12) < 1e-9);
+  });
+});
+
+// Codex on B3b-4a r1 (P1-1): a go that returned before its worker died is a receipt.
+test("a re-attach to a go that had already returned keeps its row: a poorer read of the same go never writes over it", async () => {
+  const fake: Fake = async () => ({ status: "failed", result: null, costUsd: null, reason: "pod gone" });
+  await withHooks(fake, () => null, async () => {
+    const prevRes = platform.sandboxResumable;
+    registerPlatform({ sandboxResumable: (k) => k === "fake" });
+    try {
+      const run = createFlowRun("acme", "desk", [step()], "f", "running");
+      const at = new Date().toISOString();
+      Object.assign(run.steps[0], {
+        status: "running", attempts: 1, attemptId: "att_00000000000000000b",
+        sandbox: { kind: "fake", ref: "pod-b", consumed: 9, since: at },
+        executionId: "x-00000000000000bb", executionRun: run.id, executionAdmitted: "x-00000000000000bb", executionModel: "sonnet|sonnet", executionSupply: "operator", supply: "operator",
+        attemptPending: 1, tryStartedAt: at, tryEventsFrom: 0, trafficMark: { rxBytes: 0, txBytes: 0 },
+        goes: [{ go: "att_00000000000000000b", status: "completed", costUsd: 2, tokens: null, computeSecs: 65, startedAt: at, finishedAt: at, rentFrom: at, execution: "x-00000000000000bb", supply: "operator", wire: "sonnet", priceWire: "sonnet", reserved: { cpus: 1, memGiB: 2 } }],
+      });
+      writeRun("acme", "desk", run);
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const row = readRun("acme", "desk", run.id)!.steps[0].tries![0];
+      assert.equal(row.go, "att_00000000000000000b");
+      assert.equal(row.costUsd, 2, "its cost stands");
+      assert.equal(row.computeSecs, 65, "its seconds stand");
+    } finally {
+      registerPlatform({ sandboxResumable: prevRes });
+    }
+  });
+});
+
+// Codex on B3b-4a r1 (P1-4): the rent of a re-attached go counts from its first checkpoint.
+test("a go re-attached after its worker died is billed from when its sandbox began, not from the attach", async () => {
+  const fake: Fake = async () => ({ ...ok(0), timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 5000 } });
+  await withHooks(fake, () => null, async () => {
+    const prevRes = platform.sandboxResumable;
+    registerPlatform({ sandboxResumable: (k) => k === "fake" });
+    try {
+      const run = createFlowRun("acme", "desk", [step()], "f", "running");
+      const at = new Date().toISOString();
+      const began = new Date(Date.now() - 600_000).toISOString();
+      Object.assign(run.steps[0], {
+        status: "running", attempts: 1, attemptId: "att_00000000000000000c",
+        sandbox: { kind: "fake", ref: "pod-c", consumed: 3, since: began },
+        executionId: "x-00000000000000cc", executionRun: run.id, executionAdmitted: "x-00000000000000cc", executionModel: "sonnet|sonnet", executionSupply: "operator", supply: "operator",
+        attemptPending: 1, tryStartedAt: began, tryEventsFrom: 0, trafficMark: { rxBytes: 0, txBytes: 0 },
+        goes: [{ go: "att_00000000000000000c", open: true, status: "failed", costUsd: null, tokens: null, computeSecs: null, startedAt: began, finishedAt: began, rentFrom: began, execution: "x-00000000000000cc", supply: "operator", wire: "sonnet", priceWire: "sonnet", reserved: { cpus: 1, memGiB: 2 } }],
+      });
+      writeRun("acme", "desk", run);
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const row = readRun("acme", "desk", run.id)!.steps[0].tries![0];
+      assert.ok((row.computeSecs ?? 0) >= 600, `ten minutes of rent, not the attach's five seconds (${row.computeSecs})`);
+      void at;
+    } finally {
+      registerPlatform({ sandboxResumable: prevRes });
+    }
+  });
+});
+
+// Codex on B3b-4a r1 (P2-6): asked for is not started.
+test("a go only asked for (no sandbox yet) is no try; once its sandbox began, it is", () => {
+  const s = { tries: [], executionId: "x-1", goes: [{ go: "g", open: true, status: "failed", costUsd: null, tokens: null, computeSecs: null, startedAt: "", finishedAt: "", execution: "x-1" }] } as unknown as Parameters<typeof executionTries>[0];
+  assert.equal(executionTries(s).length, 0);
+  (s as unknown as { goes: { rentFrom?: string }[] }).goes[0].rentFrom = new Date().toISOString();
+  assert.equal(executionTries(s).length, 1);
+});
+
+// Codex on B3b-4a r1 (P2-8): a delegated job's or rescue's own figures are every go of its attempt.
+test("a job recorded without re-totalling still says every go it ran, not its last alone", () => {
+  billingOn(() => {
+    const s = {
+      agent: "a", instruction: "", group: 1, optional: false, status: "completed", events: [], result: null, costUsd: 2, attempts: 1, executionId: "x-1",
+      goes: [
+        { go: "g1", status: "failed", costUsd: 1, tokens: null, computeSecs: 1, startedAt: "", finishedAt: "", execution: "x-1" },
+        { go: "g2", status: "completed", costUsd: 2, tokens: null, computeSecs: 2, startedAt: "", finishedAt: "", execution: "x-1" },
+      ],
+    } as unknown as Parameters<typeof recordAttempt>[0];
+    recordAttempt(s, 1, "completed", new Date().toISOString(), 0, false, "sonnet", false);
+    assert.equal(s.tries?.length, 2);
+    assert.equal(s.costUsd, 3);
+    assert.equal(s.computeSecs, 3);
   });
 });

@@ -3800,7 +3800,18 @@ export interface StepAttempt {
  *  start, key, wire and size known); `priceWire` is the model id its tokens
  *  are priced at (the funded `wire` may be a tier's wire id for another
  *  supply's map). */
-export type GoRow = Omit<StepAttempt, "n" | "attempt"> & { go: string; open?: boolean; priceWire?: string };
+export type GoRow = Omit<StepAttempt, "n" | "attempt"> & {
+  go: string;
+  open?: boolean;
+  priceWire?: string;
+  /** The gateway whose price list its tokens are priced on (a fallback's
+   *  own); null: none (a translator, foldrun's door). */
+  priceBase?: string | null;
+  /** When its sandbox began to hold its size (the executor's first
+   *  checkpoint, or the call where none is made): the go started, and a
+   *  driver that re-attaches bills it from here. */
+  rentFrom?: string;
+};
 
 /** The step's totals across its attempts, from the rows. Null where no
  *  attempt reported the figure — an in-process step rents no sandbox, and
@@ -5715,6 +5726,21 @@ export function runComputeMeter(run: RunRecord): {
     if (s.carriedFrom || s.reusedFrom) continue;
     const secs = s.computeSecs ?? 0;
     if (secs <= 0) continue;
+    busyCpuSecs += s.actual?.busyCpuSecs ?? 0;
+    // Rows that each say the size their go held (a billed execution's, FOL-713
+    // B3b-4): each at its own — a go re-attached after the size settings
+    // changed held what it started with, whatever the step says now.
+    const tries = s.tries ?? [];
+    if (tries.some((t) => (t.computeSecs ?? 0) > 0) && tries.every((t) => !(t.computeSecs ?? 0) || t.reserved)) {
+      for (const t of tries) {
+        const ts = t.computeSecs ?? 0;
+        if (ts <= 0 || !t.reserved) continue;
+        coreSecs += ts * t.reserved.cpus;
+        gibSecs += ts * t.reserved.memGiB;
+        diskGibSecs += ts * (t.reserved.diskGiB ?? 0);
+      }
+      continue;
+    }
     if (s.reserved) {
       coreSecs += secs * s.reserved.cpus;
       gibSecs += secs * s.reserved.memGiB;
@@ -5722,7 +5748,6 @@ export function runComputeMeter(run: RunRecord): {
     } else {
       flatSecs += secs;
     }
-    busyCpuSecs += s.actual?.busyCpuSecs ?? 0;
   }
   return { coreSecs, gibSecs, diskGibSecs, busyCpuSecs, flatSecs };
 }
@@ -5829,12 +5854,14 @@ export function executionTries(s: Pick<StepRecord, "tries" | "podLostTry" | "exe
   // with no figures yet. A go already a row (a re-attach's) is not twice.
   const written = new Set(out.map((t) => t.go).filter(Boolean));
   // (Read off the record as it is: the parameter's type stays as released.)
-  const goes = ((s as { goes?: GoRow[] | null }).goes ?? []).filter((g) => !written.has(g.go));
+  // A go only asked for (no sandbox yet: a worker may die waiting for room)
+  // is not one that ran.
+  const goes = ((s as { goes?: GoRow[] | null }).goes ?? []).filter((g) => !written.has(g.go) && (!g.open || !!g.rentFrom));
   if (!goes.length) return out;
   return [
     ...out,
     ...goes.map((g, i) => {
-      const { open: _open, priceWire: _price, ...row } = g;
+      const { open: _open, priceWire: _price, priceBase: _base, rentFrom: _rent, ...row } = g;
       return { ...row, n: out.length + i + 1, execution: g.execution ?? s.executionId } as StepAttempt;
     }),
   ];
