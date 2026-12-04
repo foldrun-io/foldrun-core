@@ -42,3 +42,9 @@ test("values follow the file's kind wherever it lives, and inside the job block 
   assert.ok(offered(PATH["agents-md"], "---\nobservability:\n  capture: ").has("metadata"));
   assert.ok(!offered(PATH.agent, "---\nmcpServers:\n  sandbox: ").has("own"), "not inside an unrelated mapping");
 });
+
+test("schema values only in the frontmatter, and only for a direct child of the job", () => {
+  assert.ok(!offered(PATH.agent, "---\nname: a\n---\n\nsize: ").has("heavy"), "not in the prose");
+  assert.ok(offered(PATH.agent, "---\nguardrail: # delegation\n  sandbox: ").has("own"), "a commented header");
+  assert.ok(!offered(PATH.agent, "---\nguardrail:\n  resources:\n    sandbox: ").has("own"), "not a grandchild");
+});

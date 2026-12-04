@@ -2190,6 +2190,17 @@ export function agentContext(
   // workspace's finished runs, minus the one being driven. Both are values
   // by the time they leave here, so the container can rebuild the servers.
   const wsRoot = path.resolve(agentDir, "..", "..");
+  // disallowedTools: names a platform group the way tools: does: the group
+  // name takes all of it away (its tools are served under other names, so the
+  // exact-name filter below would never match them).
+  {
+    const deniedGroups = new Set(refNames(front.disallowedTools));
+    if (deniedGroups.has("search")) wantSearch = false;
+    if (deniedGroups.has("history")) wantHistory = false;
+    if (deniedGroups.has("desks")) wantDesks = false;
+    if (deniedGroups.has("ask")) wantAsk = false;
+    if (deniedGroups.has("peers")) wantPeers = false;
+  }
   const searchRoots: SearchRoot[] = wantSearch
     ? [
         { label: "knowledge/", dir: path.join(agentDir, "knowledge") },

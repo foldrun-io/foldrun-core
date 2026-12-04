@@ -636,8 +636,23 @@ export function completionsAt(
     // The file's kind as the checker reads it (library/<kind>/…, .claude/agents/…
     // included). A nested key counts only inside the job block that owns it
     // (guardrail:\n  sandbox: ), never inside some other mapping.
-    const schemaKind = schemaKindOf(path);
-    const block = kv[1] !== "" ? before.slice(0, lineStart).split("\n").reverse().find((l) => /^\S/.test(l))?.match(/^([a-z]+):\s*$/)?.[1] : null;
+    // Only in the frontmatter: a `size: ` in the prose is not a field.
+    const close = text.indexOf("\n---", 3);
+    const inFront = text.startsWith("---") && (close === -1 || cursor <= close);
+    const schemaKind = inFront ? schemaKindOf(path) : null;
+    // The key's parent is the nearest line above that is less indented
+    // (comments and blank lines skipped); only a top-level job block counts.
+    let block: string | null = null;
+    if (kv[1] !== "") {
+      for (const l of before.slice(0, lineStart).split("\n").reverse()) {
+        const body = l.replace(/\s+#.*$/, "");
+        if (!body.trim() || body.trim().startsWith("#")) continue;
+        const ind = body.match(/^\s*/)![0].length;
+        if (ind >= kv[1].length) continue;
+        block = ind === 0 ? (body.match(/^([a-z]+):\s*$/)?.[1] ?? null) : null;
+        break;
+      }
+    }
     const owned = kv[1] === "" || (!!schemaKind && !!block && (JOBS as readonly { name: string }[]).some((j) => j.name === block) && fieldsOfJob(schemaKind, block as Job).includes(key));
     const allowed = schemaKind && owned ? FRONTMATTER[schemaKind]?.find((f) => f.key === key && !f.legacy)?.values : undefined;
     const items = allowed

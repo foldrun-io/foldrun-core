@@ -181,3 +181,26 @@ test("no package runs its own code on the way in: npm with --ignore-scripts, pip
     process.env.PATH = prevPath;
   }
 });
+
+test("disallowedTools: names a platform group and takes all of it away", async () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "it-deny-"));
+  process.env.FOLDRUN_DATA = data;
+  const { agentContext } = await import("../src/runner.ts");
+  const ws = path.join(data, "acme", "workspaces", "desk");
+  const mk = (name: string, front: string) => {
+    const d = path.join(ws, "agents", name);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "agent.md"), `---\nname: ${name}\n${front}---\n\nWork.\n`);
+    return d;
+  };
+  fs.mkdirSync(ws, { recursive: true });
+  fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+  const allowedOf = (d: string) => (agentContext(d, "acme", [], {}, null, true) as { allowed: string[] }).allowed;
+  const all = allowedOf(mk("all", "tools: [read, search, history, desks]\n"));
+  for (const group of ["search", "history", "desks"]) {
+    const left = allowedOf(mk(`no-${group}`, `tools: [read, search, history, desks]\ndisallowedTools: [${group}]\n`));
+    const gone = all.filter((t) => !left.includes(t));
+    assert.ok(gone.length > 0, `denying ${group} removes its tools`);
+    assert.ok(left.length < all.length);
+  }
+});
