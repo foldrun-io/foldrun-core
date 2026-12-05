@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [45.2.0] — 2026-12-05
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunSummary` from `@foldrun/core`
+- `stepFailure` from `@foldrun/core`
+- `attemptFailure` from `@foldrun/core`
+
+- fix(failure): a run: command's failure is user code; a person's stop is cancelled, whatever the sandbox said after (FOL-740) ([84354cd](https://github.com/foldrun-io/foldrun-core/commit/84354cd))
+
 ## [45.1.0] — 2026-12-05
 
 - fix(engine): no bigint literals in output-spool (CI typechecks at ES2017) ([f9e7ed6](https://github.com/foldrun-io/foldrun-core/commit/f9e7ed6))
