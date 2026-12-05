@@ -20,6 +20,8 @@
 // Nothing here decides whether a call is allowed. That is the loop's job,
 // before the tool runs (the PreToolUse hook and canUseTool from step-exec).
 
+import { StringDecoder } from "node:string_decoder";
+import { Spool, type KeepOutput } from "./output-spool.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -77,6 +79,9 @@ export interface ToolContext {
   /** Each command's limits (command-limits.ts): `maxMs` over BASH_MAX_MS for a step whose timeout allows longer,
    *  `background: false` refuses run_in_background. Absent: the defaults. */
   commandLimits?: import("./command-limits.ts").CommandLimits;
+  /** Where a command's output past the inline limit is kept whole, for Read and Grep (output-spool.ts). Absent, or
+   *  the step cannot read files back: the old head and tail. */
+  keepOutput?: KeepOutput;
 }
 
 /** The longest one command may run in this context. */
@@ -108,6 +113,8 @@ export interface BgJob {
   told?: Set<string>;
   /** Whether its record was already waited for after it ended. */
   settled?: boolean;
+  /** Its whole output, kept in files once it is long (output-spool.ts). */
+  spool?: Spool;
 }
 
 /** How long one syntax check may take: longer inside the walls, where each check spawns a sandboxed process (FOL-715). */
@@ -561,12 +568,20 @@ const read: EngineTool = {
     const limit = Math.max(1, Math.min(READ_LINES, Number.isInteger(input.limit) ? (input.limit as number) : READ_LINES));
     if (offset > lines.length) return fail(`${file} has ${lines.length} lines; offset ${offset} is past the end`);
     const slice = lines.slice(offset - 1, offset - 1 + limit);
-    const body = slice
-      .map((l, i) => `${offset + i}\t${l.length > READ_LINE_CHARS ? `${l.slice(0, READ_LINE_CHARS)} [… line cut]` : l}`)
-      .join("\n");
-    const last = offset - 1 + slice.length;
+    // Whole lines up to the result's limit, never a cut in the middle: the
+    // note's "pass offset" then names the first line not shown, exactly.
+    const shown: string[] = [];
+    let size = 0;
+    for (let i = 0; i < slice.length; i++) {
+      const l = slice[i];
+      const row = `${offset + i}\t${l.length > READ_LINE_CHARS ? `${l.slice(0, READ_LINE_CHARS)} [… line cut]` : l}`;
+      if (shown.length && size + row.length + 1 > RESULT_CAP) break;
+      shown.push(row);
+      size += row.length + 1;
+    }
+    const last = offset - 1 + shown.length;
     const more = last < lines.length ? `\n\n[lines ${offset}–${last} of ${lines.length}; pass offset: ${last + 1} for more]` : "";
-    return { text: capped(body) + more };
+    return { text: capped(shown.join("\n")) + more };
   },
 };
 
@@ -1410,8 +1425,33 @@ const grep: EngineTool = {
       break;
     }
     if (!out.length) return { text: `No matches for ${pattern}${cut ? ` (search stopped at ${WALK_FILES} files)` : ""}` };
-    const more = total > out.length ? `\n\n[${total - out.length} more not shown — narrow the search or raise head_limit]` : "";
-    return { text: capped(out.join("\n")) + more };
+    // Whole rows from both ends up to the result's limit (the last matches stay reachable: Grep has no offset); the
+    // rows between are counted, with what head_limit left out.
+    const all = out.join("\n");
+    if (all.length <= RESULT_CAP) {
+      const more = total > out.length ? `\n\n[${total - out.length} more not shown — narrow the pattern or the path, or raise head_limit]` : "";
+      return { text: all + more };
+    }
+    const take = (rows: string[], room: number) => {
+      const got: string[] = [];
+      let size = 0;
+      for (const r of rows) {
+        if (got.length && size + r.length + 1 > room) break;
+        got.push(r.length > room ? `${r.slice(0, room)} [… row cut]` : r);
+        size += Math.min(r.length, room) + 1;
+      }
+      return got;
+    };
+    const head = take(out, Math.floor(RESULT_CAP * 0.6));
+    const tail = take([...out.slice(head.length)].reverse(), RESULT_CAP - Math.floor(RESULT_CAP * 0.6)).reverse();
+    const between = out.length - head.length - tail.length;
+    const later = total - out.length;
+    return {
+      text:
+        head.join("\n") +
+        `\n\n[${between} matching rows not shown here${later > 0 ? `, and ${later} more past head_limit` : ""} — narrow the pattern or the path]\n\n` +
+        tail.join("\n"),
+    };
   },
 };
 
@@ -1426,16 +1466,63 @@ const BG_STDIN_PENDING_MAX = 1024 * 1024;
 /** The last job number given in a list of jobs: an id is never given twice, so a stale one names nothing (Codex). */
 const jobSeq = new WeakMap<Map<string, BgJob>, number>();
 
+/** Whether the host's own read policy (canReadOpened) lets Read and Grep open every kept file: else the
+ *  summary would point at files neither returns, and the old view is kept. */
+function readBack(ctx: ToolContext, spool: Spool | null | undefined): boolean {
+  if (!spool?.intact()) return false;
+  try {
+    const files = spool.realFiles();
+    // The host's path rule, then the walls' own answer for each file, as Read and Grep will ask them.
+    if (ctx.readable && !files.every((f) => ctx.readable!(f))) return false;
+    if (ctx.sandbox && !files.every((f) => ctx.sandbox!.canRead(f))) return false;
+    const pass = {}; // one pass for the files checked together, as Grep asks
+    return files.every((f, i) => {
+      // Opened without waiting (never blocks on a pipe put in its place); the descriptor's own identity is the one
+      // checked against what was written and handed to the host's rule.
+      const fd = fs.openSync(f, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+      try {
+        const st = fs.fstatSync(fd, { bigint: true });
+        if (!st.isFile() || !spool.isPiece(i, st)) return false;
+        // The host's rule on this descriptor before a byte of it is read.
+        if (ctx.canReadOpened && !ctx.canReadOpened(f, { dev: st.dev, ino: st.ino, nlink: st.nlink }, pass)) return false;
+        // Read takes a file by its first bytes: a piece that starts like an image would not be read as lines.
+        const head = Buffer.alloc(12);
+        return !imageMediaType(head.subarray(0, fs.readSync(fd, head, 0, 12, 0)));
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** The output a job printed since the model last read it, with what was dropped said plainly. */
-function jobNews(job: BgJob): string {
+function jobNews(job: BgJob, ctx: ToolContext): string {
   const from = Math.max(job.read, job.base);
   const lost = from - job.read;
   const text = job.out.slice(from - job.base);
   job.read = job.base + job.out.length;
-  const shown = capped(text.trimEnd());
+  const trimmed = text.trimEnd();
+  const shown = capped(trimmed);
   // Marked last: truncation can start a line in the middle of one (Codex).
   const body = job.sbx ? ownLines(shown) : shown;
-  return (lost ? `[${lost} characters it printed before this were dropped — the job keeps only its latest output]\n` : "") + body;
+  // Files are looked at only when this answer leaves something out: a quiet poll costs nothing.
+  // By the text as printed, not trimmed: 40,000 blank lines are output too.
+  const needed = lost > 0 || text.length > RESULT_CAP;
+  if (needed) job.spool?.sync();
+  const where =
+    needed && job.spool && readBack(ctx, job.spool)
+      ? job.spool.where().replace(/^The /, "its ")
+      : "";
+  const before = lost
+    ? where
+      ? `[${lost} characters it printed before this are not shown here — ${where}; ${job.spool!.pageable ? "Read or Grep it" : "its lines are too long, or it holds NUL bytes, for Read: use Bash (cut, head -c, tr) on it"}]\n`
+      : `[${lost} characters it printed before this were dropped — the job keeps only its latest output]\n`
+    : "";
+  // The files are listed once: after the cut when nothing came before, else the earlier notice already named them.
+  const after = !where || lost ? (where && trimmed.length > RESULT_CAP ? `\n[part of this was cut — ${job.spool!.truncated ? "what was kept of its output is in the files named above" : "its whole output is in the files named above"}]` : "") : trimmed.length > RESULT_CAP ? `\n[part of this was cut — ${where}]` : `\n[${where}]`;
+  return before + body + after;
 }
 
 function jobState(job: BgJob): string {
@@ -1474,12 +1561,16 @@ async function startJob(command: string, line: string, env: Record<string, strin
   // A child that starts a process group of its own is not this job's to end — the same bound every command has.
   const child = spawn(ctx.sandbox ? LAUNCHER : ctx.shell ?? "bash", ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
   if (child.pid) ctx.groups.add(child.pid);
-  const job: BgJob = { id, command, pid: child.pid, out: "", base: 0, read: 0, exit: null, stdin: child.stdin, wake: new Set(), startedAt: Date.now(), ...(sbx ? { sbx, told: new Set<string>() } : {}) };
+  const job: BgJob = { id, command, pid: child.pid, out: "", base: 0, read: 0, exit: null, stdin: child.stdin, wake: new Set(), startedAt: Date.now(), ...(sbx ? { sbx, told: new Set<string>() } : {}), ...(ctx.keepOutput ? { spool: new Spool(ctx.keepOutput, `bash-${id}`) } : {}) };
   const wake = () => {
     for (const w of [...job.wake]) w();
   };
-  const take = (chunk: Buffer) => {
-    job.out += chunk.toString("utf8");
+  // One decoder per stream: a character split across two chunks stays whole.
+  const takeFrom = (decoder: StringDecoder) => (chunk: Buffer) => {
+    const text = decoder.write(chunk);
+    if (!text) return;
+    job.spool?.write(text);
+    job.out += text;
     // A server that logs forever keeps only its latest output.
     if (job.out.length > RESULT_CAP * 4) {
       const cut = job.out.length - RESULT_CAP * 2;
@@ -1488,8 +1579,15 @@ async function startJob(command: string, line: string, env: Record<string, strin
     }
     wake();
   };
-  child.stdout!.on("data", take);
-  child.stderr!.on("data", take);
+  for (const stream of [child.stdout!, child.stderr!]) {
+    const decoder = new StringDecoder("utf8");
+    stream.on("data", takeFrom(decoder));
+    // The last bytes of a character cut off at the end come out as one replacement character, as before.
+    stream.on("end", () => {
+      const last = decoder.end();
+      if (last) takeFrom(new StringDecoder("utf8"))(Buffer.from(last));
+    });
+  }
   child.stdin!.on("error", () => {
     /* the job closed its input; a later write says so */
   });
@@ -1503,10 +1601,12 @@ async function startJob(command: string, line: string, env: Record<string, strin
     job.stdin = null;
     wake();
   });
+  // Once its output is closed, the last of it is written.
+  child.on("close", () => job.spool?.close());
   jobs.set(id, job);
   // A moment for its first lines (a server's "listening on…"), or its end if it was quick.
   await waitJob(job, BG_FIRST_MS, ctx.signal);
-  const news = jobNews(job);
+  const news = jobNews(job, ctx);
   return {
     text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with Bash {job: "${id}", stdin?, wait?, stop?}; it ends with the step.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
     ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}),
@@ -1562,7 +1662,7 @@ async function onJob(input: Record<string, unknown>, ctx: ToolContext): Promise<
   if (input.stop === true) {
     endJob(job, ctx);
     if (!job.exit) await waitJob(job, KILL_GRACE_MS + 500, ctx.signal, true);
-    const news = jobNews(job);
+    const news = jobNews(job, ctx);
     ctx.jobs!.delete(id);
     return { text: `${job.exit ? `${jobState(job)}; stopped` : `job ${id} was sent SIGTERM then SIGKILL`}${news ? `\n${news}` : ""}${await withNote(job, ctx)}` };
   }
@@ -1570,7 +1670,7 @@ async function onJob(input: Record<string, unknown>, ctx: ToolContext): Promise<
   if (ms < 0) return fail("wait is milliseconds, a whole number");
   // Waits for the end, not the next line: "wait 30 s for the tests" means until they finish or 30 s pass.
   if (ms) await waitJob(job, ms, ctx.signal, true);
-  const news = jobNews(job);
+  const news = jobNews(job, ctx);
   return { text: `${jobState(job)}${news ? `\n${news}` : "\n(no new output)"}${await withNote(job, ctx)}`, ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}) };
 }
 
@@ -1716,8 +1816,13 @@ const bash: EngineTool = {
       if (child.pid) ctx.groups.add(child.pid);
       let out = "";
       let dropped = 0;
-      const take = (chunk: Buffer) => {
-        const s = chunk.toString("utf8");
+      // Everything it prints, kept in files once it is long (output-spool.ts).
+      const spool = ctx.keepOutput ? new Spool(ctx.keepOutput, "bash") : null;
+      // One decoder per stream: a character split across two chunks stays whole.
+      const takeFrom = (decoder: StringDecoder) => (chunk: Buffer) => {
+        const s = decoder.write(chunk);
+        if (!s) return;
+        spool?.write(s);
         try {
           ctx.onOutput?.(s);
         } catch {
@@ -1733,8 +1838,19 @@ const bash: EngineTool = {
           out = out.slice(0, keepHead) + out.slice(out.length - keepTail);
         }
       };
-      child.stdout!.on("data", take);
-      child.stderr!.on("data", take);
+      const outDecoder = new StringDecoder("utf8");
+      const errDecoder = new StringDecoder("utf8");
+      const takeOut = takeFrom(outDecoder);
+      const takeErr = takeFrom(errDecoder);
+      child.stdout!.on("data", takeOut);
+      child.stderr!.on("data", takeErr);
+      // The last bytes of a character cut off at the end come out as one replacement character, as before.
+      const ending = (decoder: StringDecoder) => () => {
+        const last = decoder.end();
+        if (last && finish) takeFrom(new StringDecoder("utf8"))(Buffer.from(last));
+      };
+      child.stdout!.on("end", ending(outDecoder));
+      child.stderr!.on("end", ending(errDecoder));
       let why: "timeout" | "stopped" | null = null;
       const killGroup = (signal: NodeJS.Signals) => {
         try {
@@ -1779,8 +1895,8 @@ const bash: EngineTool = {
           left = true;
           const f = finish;
           f(exited.code, exited.signal);
-          child.stdout!.off("data", take);
-          child.stderr!.off("data", take);
+          child.stdout!.off("data", takeOut);
+          child.stderr!.off("data", takeErr);
           child.stdout!.resume();
           child.stderr!.resume();
         // A job that prints without pause cannot hold the call past a bound either.
@@ -1802,7 +1918,21 @@ const bash: EngineTool = {
       let finish: ((code: number | null, signal: NodeJS.Signals | null) => void) | null = (code, signal) => {
         finish = null;
         if (quiet) clearTimeout(quiet);
-        const body = capped(out.trimEnd()) + (dropped ? `\n[${dropped} characters of output dropped while it ran]` : "") + (left ? "\n[it left something running in the background, which goes on until the turn ends; its output after this is not shown]" : "");
+        const leftNote = left ? "[it left something running in the background, which goes on until the turn ends; its output after this is not shown]" : "";
+        // Long output, kept whole: the exit first, then what matters, then where the rest is.
+        spool?.close();
+        const status =
+          why === "timeout" ? `[stopped after ${ms} ms — the command did not finish]`
+          : why === "stopped" ? "[stopped with the step]"
+          : code === 0 ? "[exit code 0]"
+          : `[exit code ${code ?? `none, signal ${signal}`}]`;
+        // Past the keep limit the files stop short: the old view then, with the pointer to what was kept.
+        const readable = !!spool && readBack(ctx, spool);
+        const summary = readable && !spool!.truncated ? spool!.summary([status, leftNote].filter(Boolean).join("\n")) : null;
+        if (summary) return done(capped(summary), !(why === null && code === 0));
+        // Kept, but with lines Read cannot show whole (or NUL bytes): the old view, and where the whole of it is.
+        const keptNote = spool && readable ? `\n[${spool.where()}${spool.pageable ? "; Read or Grep it" : "; its lines are too long, or it holds NUL bytes, for Read to page it — use Bash (cut, head -c, tr) on the file"}]` : "";
+        const body = capped(out.trimEnd()) + (dropped ? `\n[${dropped} characters of output dropped while it ran]` : "") + keptNote + (leftNote ? `\n${leftNote}` : "");
         if (why === "timeout") return done(`${body}\n[stopped after ${ms} ms — the command did not finish]`.trim(), true);
         if (why === "stopped") return done(`${body}\n[stopped with the step]`.trim(), true);
         if (code === 0) return done(body || "(no output)", false);
