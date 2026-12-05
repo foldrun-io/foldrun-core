@@ -195,6 +195,16 @@ test("what the writer accepts, the listing shows: no file can be saved and be in
   assert.ok(listWorkspaceFiles("acme", "desk").includes("knowledge/runbook.md"), "a name that only starts like runs/ is an ordinary name");
 }));
 
+test("a hook's folder is written, listed and refused outside it like every other kind (FOL-739 follow-up)", sandbox(() => {
+  // The dashboard's New hook writes hooks/<name>/hook.md and run.mjs through the
+  // source route; it was refused as "not an editable path" on dev (6 Dec 2026).
+  writeWorkspaceFile("acme", "desk", "hooks/guard/hook.md", "---\non: tool.call\n---\n\nguard\n");
+  writeWorkspaceFile("acme", "desk", "hooks/guard/run.mjs", "export default () => ({ decision: 'allow' });\n");
+  const files = listWorkspaceFiles("acme", "desk");
+  assert.ok(files.includes("hooks/guard/hook.md") && files.includes("hooks/guard/run.mjs"), "both halves show in the file tree");
+  for (const rel of ["hooks/guard/runs/x.md", "hooks/guard/bin.exe", "../hooks/x.md"]) assert.equal(isEditablePath(rel), false, rel);
+}));
+
 test("deleting a folder that holds a link to an outside file does not record the outside bytes in the revision", sandbox((root, ws, outside) => {
   // The revision a delete writes keeps each file's bytes so it can be restored
   // and shown in History; a link in the folder must not make that a read of

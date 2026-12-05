@@ -371,3 +371,88 @@ test("the runs index keeps the explanation of a long error whose cause is past i
   assert.equal(runFailure(run(s))!.kind, "memory");
   assert.equal(runFailure(runFromSummary(summarizeRun(run(s))))!.kind, "memory");
 });
+
+test("a run: command's own failure is the account's code, not foldrun's (FOL-740)", () => {
+  for (const text of ["run: the command exited 3 — boom", "run: the command exited 1", "run: the command killed by SIGTERM — partial"]) {
+    const f = explainFailure(text, step({ events: [ev("error", text)] }));
+    assert.equal(f.class, "user_code_error", text);
+    assert.equal(f.kind, "code", text);
+  }
+  // The sandbox could not start the shell at all: still the platform's.
+  assert.equal(explainFailure("run: the command could not start (spawn bash ENOENT)").class, "platform_error");
+  // The run and its failed step agree.
+  const s = step({ events: [ev("error", "run: the command exited 3")] });
+  assert.equal(runFailure(run(s))?.class, "user_code_error");
+  assert.equal(stepFailure(s)?.kind, "code");
+});
+
+test("a person's stop is why, whatever the sandbox said as it was removed (FOL-740)", () => {
+  const events = [ev("info", "asking: which colour?"), ev("error", "cancelled by ana@example.com — sandbox destroyed"), ev("error", "sandbox ended: pod gone")];
+  const s = step({ events });
+  const f = stepFailure(s);
+  assert.equal(f?.class, "cancelled");
+  assert.equal(f?.kind, "stopped");
+  assert.match(f?.message ?? "", /cancelled by ana@example\.com/);
+  // The runs index keeps facts, not events: it says the same.
+  const facts = failureFactsOf(s);
+  assert.equal(facts?.stopped, true);
+  assert.equal(explainFailure("sandbox ended: pod gone", { events: [], failureFacts: facts }).class, "cancelled");
+  // The run: a stop requested wins over the step's last error.
+  const r = { ...run(s), stopRequested: true, stoppedBy: "ana@example.com" } as RunRecord;
+  assert.equal(runFailure(r)?.class, "cancelled");
+  assert.equal(runFailure(r)?.agent, "writer");
+  // Without the stop, pod gone is still the platform's.
+  assert.equal(stepFailure(step({ events: [ev("error", "sandbox ended: pod gone")] }))?.class, "platform_error");
+});
+
+test("Codex r1 (FOL-740): a step's own early stop-like line, a lost stop line, an earlier real failure, stderr, the run length limit", () => {
+  // A line a step printed early does not relabel its own later failure.
+  const forged = step({ events: [ev("error", "stopped by a person — sandbox destroyed"), ev("error", "verify `npm test` failed", { check: true })] });
+  assert.notEqual(stepFailure(forged)?.class, "cancelled");
+  assert.equal(failureFactsOf(forged)?.stopped, undefined);
+  // The stop line written over by a later save: the run's own flag reads a bare sandbox end as the stop.
+  const bare = step({ events: [ev("error", "sandbox ended: pod gone")] });
+  const stopped = { ...run(bare), stopRequested: true, stoppedBy: "ana@example.com" } as RunRecord;
+  assert.equal(runFailure(stopped)?.class, "cancelled");
+  assert.equal(withStepFailures(stopped).steps[0].failure?.class, "cancelled");
+  // A step that had already failed on its own is still why, stop or not.
+  const real = step({ events: [ev("error", "run: the command exited 3")] });
+  assert.equal(runFailure({ ...run(real), stopRequested: true, stoppedBy: "ana@example.com" } as RunRecord)?.class, "user_code_error");
+  // The command's own stderr is not the platform's word.
+  assert.equal(explainFailure("run: the command exited 1 — expected OOMKilled, got Completed").class, "user_code_error");
+  // A SIGKILL is read without its stderr: here nothing says why, so it is not called the account's code.
+  assert.notEqual(explainFailure("run: the command killed by SIGKILL — some output").class, "user_code_error");
+  // The run length limit sets the same flag: not a person.
+  const limited = { ...run(bare), stopRequested: true, stoppedBy: "the run length limit" } as RunRecord;
+  assert.equal(withStepFailures(limited).steps[0].failure?.class, "platform_error");
+  // The index keeps who stopped it.
+  assert.equal(summarizeRun(stopped).stoppedBy, "ana@example.com");
+  assert.equal(runFailure(runFromSummary(summarizeRun(stopped)))?.class, "cancelled");
+});
+
+test("Codex r2 (FOL-740): an OOM beside a stop, any failed step first, stops mid-check and before the command, the run length limit", () => {
+  // A sibling's own OOM is not relabelled by a stop elsewhere in the run.
+  const oom = step({ agent: "a", events: [ev("error", "sandbox ended: OOMKilled (exit 137)")] });
+  const gone = step({ agent: "b", events: [ev("error", "sandbox ended: pod gone")] });
+  const both = { ...run(gone), steps: [gone, oom], stopRequested: true, stoppedBy: "ana@example.com" } as RunRecord;
+  assert.notEqual(withStepFailures(both).steps[1].failure?.class, "cancelled");
+  // The stop is the run's reason only when every failed step failed of it.
+  assert.notEqual(runFailure(both)?.class, "cancelled");
+  // Stops written by a check and by a command not yet started.
+  assert.equal(explainFailure("verify `npm test` → stopped by a person mid-check").class, "cancelled");
+  assert.equal(explainFailure("run: the run was stopped before the command started — the command did not run").class, "cancelled");
+  // The run length limit is a timeout, between groups too.
+  const lim = { ...run(step({ status: "completed", events: [] })), stopRequested: true, stoppedBy: "the run length limit" } as RunRecord;
+  assert.equal(runFailure(lim)?.class, "timeout");
+  // A try's failure agrees with its step's under the run's stop.
+  const tried = step({ events: [ev("error", "sandbox ended: pod gone")], tries: [{ startedAt: "2026-11-05T00:00:00Z", finishedAt: "2026-11-05T00:01:00Z", status: "failed" }] as never });
+  const r = withStepFailures({ ...run(tried), stopRequested: true, stoppedBy: "ana@example.com" } as RunRecord);
+  assert.equal((r.steps[0].tries as { failure?: { class: string } }[])[0].failure?.class, "cancelled");
+});
+
+test("Codex r3 (FOL-740): a run: command refused a site keeps the site", () => {
+  const line = `${refusalText({ level: "trusted" }, "api.example.com")} Refused.`;
+  const s = step({ events: [ev("info", line), ev("error", "run: the command exited 6 — curl: (56)")] });
+  const f = explainFailure("run: the command exited 6 — curl: (56)", s);
+  assert.deepEqual([f.class, f.kind, f.host], ["policy_denied", "network", "api.example.com"]);
+});

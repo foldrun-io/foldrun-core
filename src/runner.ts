@@ -156,6 +156,7 @@ import { textCandidates } from "./input-text.ts";
 import { resolveClock, localDate, type ClockChoice } from "./clock.ts";
 import { restoreTestWrites, saveTestWrites } from "./test-writes-store.ts";
 import { NO_PLAN } from "./model-env.ts";
+import { RUN_LENGTH_STOPPER } from "./failure.ts";
 
 export { localDate } from "./clock.ts";
 
@@ -7400,7 +7401,7 @@ function driveRunInner(
       try {
         const rl = run.runLength!;
         run.stopRequested = true;
-        run.stoppedBy ??= "the run length limit";
+        run.stoppedBy ??= RUN_LENGTH_STOPPER;
         const witness = run.steps.find((s) => s.status === "running") ?? run.steps.find((s) => s.status === "pending" || s.status === "awaiting-approval") ?? run.steps[0];
         witness?.events.push({ t: new Date().toISOString(), type: "error", text: `run stopped: it has been active ${minutesText(rl.minutes)}, the most one run may be active on ${rl.by} — time it was parked (an approval, a wait:, room to start) is not counted` });
         opsLog("info", "run.length_reached", { tenant, workspace, runId: run.id, ms: rl.minutes * 60_000 });
