@@ -98,6 +98,11 @@ export interface LoopOptions {
   /** Each command's limits (command-limits.ts): the longest one may run, and whether Bash may start one in the
    *  background. The caller's own choice, as an option — never read from env. Absent: the tool's defaults. */
   commandLimits?: import("./command-limits.ts").CommandLimits;
+  /** An absolute folder of the host's own, outside the working folder, where a command's long output is kept whole
+   *  (output-spool.ts; a private folder per step is made inside it), for a step granted Read. The caller must let
+   *  Read and Grep reach it (its `readable` / tool policy), as koder does for its temp folder: the result then points
+   *  there instead of showing the old head and tail. Absent, or inside the working folder: the old head and tail. */
+  keepOutputDir?: string;
   /** The User-Agent the model calls carry: the caller's own name
    *  (`userAgent`, e.g. foldrun-cli/27.8.0), else foldrun-engine. An option,
    *  never an environment name — a step's env holds the tenant's secrets
@@ -315,6 +320,8 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     ...(options.jobs instanceof Map ? { jobs: options.jobs as Map<string, import("./engine-tools.ts").BgJob> } : {}),
     ...(typeof options.onToolOutput === "function" ? { onToolOutput: options.onToolOutput as NonNullable<LoopOptions["onToolOutput"]> } : {}),
     ...limits,
+    // Only for a step that can Read the files back (Grep shows 500 characters of a line): else the inline head and tail.
+    ...(typeof options.keepOutputDir === "string" && path.isAbsolute(options.keepOutputDir) && listed.includes("Read") ? { keepOutputDir: options.keepOutputDir } : {}),
     userAgent: typeof options.userAgent === "string" && /^[!-~][ -~]{0,199}$/.test(options.userAgent) && !/claude|anthropic/i.test(options.userAgent) ? options.userAgent : "foldrun-engine",
     ...mcpClientOf(options.mcpClient),
     model: env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`] || TIER_DEFAULTS[model] || model,

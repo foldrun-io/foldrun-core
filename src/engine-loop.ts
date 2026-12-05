@@ -35,6 +35,9 @@
 // on the result, as it does from the SDK.
 
 import crypto from "node:crypto";
+import fs from "node:fs";
+import { nearestExisting } from "./output-spool.ts";
+import path from "node:path";
 import type { QueryFn, QueryLike } from "./step-exec.ts";
 import { killGroups, type EngineTool, type ToolContext, type ToolOutcome } from "./engine-tools.ts";
 /** The engine's built-in tools, for a client tool that runs one of them with a context of its own (foldrun code's
@@ -91,7 +94,7 @@ function requestHeaders(env: Record<string, string | undefined>, userAgent: stri
  *  a finish, the way the SDK's error results do. */
 /** What this engine can do that a caller may ask about before relying on
  *  it: `steer` — messages sent while a turn runs (FOL-213). */
-export const ENGINE_FEATURES = { steer: true, thinking: true, effort: true, jobs: true, commandLimits: true } as const;
+export const ENGINE_FEATURES = { steer: true, thinking: true, effort: true, jobs: true, commandLimits: true, keepOutput: true } as const;
 
 export function endOf(stopReason: string | null, calls: number): { subtype: string; error?: string } {
   switch (stopReason) {
@@ -366,6 +369,45 @@ async function* modelTurn(o: LoopOptions, messages: { role: string; content: Blo
   return turn;
 }
 
+/** Whether `dir` is the working folder or under it (a parent step is the component `..`, not a name like `..logs`). */
+function isInside(cwd: string, dir: string): boolean {
+  // Letter case ignored: on a case-insensitive disk `Project` and `project` are one folder (the safe answer is "inside").
+  const under = (a: string, b: string) => {
+    const rel = path.relative(a.toLowerCase(), b.toLowerCase());
+    return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
+  if (under(cwd, dir)) return true;
+  // By real paths too: a working folder reached through a link, and the folder named by its real path.
+  try {
+    return under(fs.realpathSync(cwd), fs.realpathSync(nearestExisting(dir)));
+  } catch {
+    return false;
+  }
+}
+
+/** Where a step keeps long outputs (output-spool.ts): a folder of the host's own, outside the working folder (koder's
+ *  private temp folder), made now, before any command runs, with its real path taken now too. A folder inside the
+ *  working folder is not used: commands could reach it, its write rules can change mid-step, and what is kept
+ *  there would outlive the step for others to read. Not kept: Bash shows its inline head and tail. */
+function keepOutputFor(dir: string, cwd: string): import("./output-spool.ts").KeepOutput | null {
+  if (isInside(cwd, dir)) return null;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // A folder of its own for the step, 0700 whoever made the one above: no one else can rename or remove what is kept.
+    // Named by its real path (the path the model is told is the one checked), and it must sit right in the folder
+    // checked: a parent redirected between the check and the making fails closed.
+    const parent = fs.realpathSync(dir);
+    const own = fs.realpathSync(fs.mkdtempSync(path.join(parent, "step-")));
+    if (path.dirname(own) !== parent || fs.realpathSync(dir) !== parent) return null;
+    // Checked again where it really landed: a parent changed between the check and the making fails closed.
+    if (isInside(cwd, own)) return null;
+    const st = fs.lstatSync(own, { bigint: true });
+    return { dir: own, root: own, rootReal: own, dirId: { dev: st.dev, ino: st.ino }, used: { bytes: 0 }, name: (file) => file };
+  } catch {
+    return null;
+  }
+}
+
 async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interrupted: () => boolean): AsyncGenerator<Json> {
   let serverToolsSaid = false;
   const sessionId = crypto.randomUUID();
@@ -383,7 +425,11 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       .filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => ({ type: "text", text: t.slice(0, 20_000) }));
   };
-  const ctx: ToolContext = { cwd: o.cwd, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.canReadOpened ? { canReadOpened: o.canReadOpened } : {}), ...(o.jobs ? { jobs: o.jobs } : {}), ...(o.commandLimits ? { commandLimits: o.commandLimits } : {}) };
+  const ctx: ToolContext = { cwd: o.cwd, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.canReadOpened ? { canReadOpened: o.canReadOpened } : {}), ...(o.jobs ? { jobs: o.jobs } : {}), ...(o.commandLimits ? { commandLimits: o.commandLimits } : {}), ...(o.keepOutputDir ? (() => {
+    // Each kept file is checked against the walls and the host's rules before a result points at it (readBack).
+    const keep = keepOutputFor(o.keepOutputDir!, o.cwd);
+    return keep ? { keepOutput: keep } : {};
+  })() : {}) };
   // Inside the walls, what a command left running (a server in the
   // background) holds the rules it started under: when a later launch finds
   // them changed, it is ended before that launch goes ahead.
