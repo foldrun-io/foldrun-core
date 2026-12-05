@@ -61,7 +61,7 @@ import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
 import { parseBudget, budgetProblem } from "./budget.ts";
-import { explainFailure, failureFactsOf, lastTryError, lastTryScope, stepFailure, type FailureExplained, type FailureFacts } from "./failure.ts";
+import { explainFailure, failureFactsOf, lastTryError, lastTryScope, personStopped, stepFailure, type FailureExplained, type FailureFacts } from "./failure.ts";
 import { timezoneProblem } from "./clock.ts";
 import { parseStepLimits, readLimits } from "./limits.ts";
 import { networkEnforceWanted, networkProblems, resolveNetwork, toolSites, type NetworkPolicy } from "./network.ts";
@@ -2949,7 +2949,8 @@ export function assertEditablePath(rel: string) {
   if (/(^|\/)(runs|\.results)\//.test(norm.replaceAll("\\", "/"))) throw new Error(`not an editable path: ${rel}`);
   if (/scripts\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
   if (/^agents\/[^/]+\/skills\/[^/]+\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
-  if (/^(skills|memory|knowledge|tools|state)\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
+  // hooks/<name>/hook.md and run.mjs (FOL-739 follow-up): the dashboard's New hook and its editor write here, as a deploy does.
+  if (/^(skills|memory|knowledge|tools|state|hooks)\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
   if (/^(agents|flows|evals)\//.test(norm) && norm.endsWith(".md")) return norm;
   throw new Error(`not an editable path: ${rel}`);
 }
@@ -5240,6 +5241,8 @@ export interface RunSummary {
   startedAt: string;
   finishedAt: string | null;
   stopRequested?: boolean;
+  /** Who stopped it (FOL-740): a person, or the run length limit. */
+  stoppedBy?: string;
   test?: boolean;
   budgetUsd?: number | null;
   tags?: string[];
@@ -5315,6 +5318,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
     startedAt: run.startedAt,
     finishedAt: run.finishedAt ?? null,
     ...(run.stopRequested ? { stopRequested: true } : {}),
+    ...(run.stoppedBy ? { stoppedBy: run.stoppedBy } : {}),
     ...(run.test ? { test: true } : {}),
     ...(run.budgetUsd !== undefined ? { budgetUsd: run.budgetUsd } : {}),
     ...(run.tags?.length ? { tags: run.tags } : {}),
@@ -5966,7 +5970,20 @@ export function runFailure(run: RunRecord): RunFailure | null {
     const reason = `not started — ${run.billingRefused}`;
     return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason, ...explainFailure(reason, null) };
   }
-  const step = run.steps.find((s) => s.status === "failed");
+  // A person's stop is why the run ended (FOL-740), when the step that failed
+  // failed of the stop (its sandbox removed): a step that had already failed
+  // on its own is still why. The run length limit is not a person.
+  if (personStopped(run)) {
+    const failed = run.steps.filter((s) => s.status === "failed");
+    if (failed.every((s) => stepFailure(s, { stopped: true })?.class === "cancelled")) {
+      const reason = `stopped by ${run.stoppedBy ?? "a person"}`;
+      const holder = failed[0] ?? run.steps.findLast((s) => s.status === "completed");
+      return { agent: holder?.agent ?? run.steps[0]?.agent ?? "run", reason, ...explainFailure(reason, null) };
+    }
+  }
+  // Under a person's stop, the step that failed on its own (not of the stop) is why.
+  const stopped = personStopped(run);
+  const step = (stopped ? run.steps.find((s) => s.status === "failed" && stepFailure(s, { stopped })?.class !== "cancelled") : undefined) ?? run.steps.find((s) => s.status === "failed");
   if (!step) {
     // A run can fail with no failed step: a budget hit or a stop between
     // groups writes its error onto the last step that ran (FOL-124).
@@ -5983,7 +6000,7 @@ export function runFailure(run: RunRecord): RunFailure | null {
   // read as the step's own failure is (FOL-657: its last try's events), so
   // the run and its failed step never disagree. A security stop's reason is
   // that sentence too: nothing else is said.
-  return { agent: step.agent, ...stepFailure(step)! };
+  return { agent: step.agent, ...stepFailure(step, { stopped: personStopped(run) })! };
 }
 
 export { stepFailure, attemptFailure, withStepFailures, type StepFailure } from "./failure.ts";

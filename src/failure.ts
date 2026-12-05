@@ -94,6 +94,9 @@ export interface FailureFacts {
   security?: true;
   /** Its error was a failed check's (verify:, output: json, schema:). */
   check?: true;
+  /** A person stopped it (FOL-740): its trail has the stop's line, whatever
+   *  the sandbox said after it. */
+  stopped?: true;
   /** The explanation of its whole error, when the row keeps only the first
    *  500 characters of it (FOL-657): the words that say why may be past the
    *  cut ("… OOMKilled"), so the excerpt is not classified again. */
@@ -160,6 +163,7 @@ export function failureFactsOf(step: FailedStepLike): FailureFacts | undefined {
     ...(secretHosts.length ? { secretHosts } : {}),
     ...(step.events.some((e) => e.type === "error" && e.security === true) ? { security: true as const } : {}),
     ...(step.events.filter((e) => e.type === "error").at(-1)?.check ? { check: true as const } : {}),
+    ...(stoppedAtEnd(step) ? { stopped: true as const } : {}),
   };
   return Object.keys(facts).length ? facts : undefined;
 }
@@ -243,7 +247,35 @@ export const NO_MODEL_KEY = /^no model key: this account runs on its own API key
  *  account needs a plan, not a key. */
 export const NO_PLAN = /^no plan: this platform runs every model call on its own models, and this account has no plan\b/;
 
-export function explainFailure(reason: string, step?: FailedStepLike | null): FailureExplained {
+/** The lines a person's stop writes on a step: the queue's (queue.ts, with or
+ *  without who) and a step's own mid-step one (step-exec.ts, run-k8s.ts). */
+const STOP_LINE = /^(stopped by a person\b|cancelled by .+ — sandbox destroyed|run: the run was stopped before the command started\b)|^verify .* → stopped by a person mid-check$/;
+
+/** Did a person stop this run (FOL-740)? The run length limit sets the same
+ *  flag, with its own name in stoppedBy (runner.ts): that is a limit, not a stop. */
+export function personStopped(run: { stopRequested?: boolean; stoppedBy?: string }): boolean {
+  return run.stopRequested === true && run.stoppedBy !== RUN_LENGTH_STOPPER;
+}
+
+/** What the runner writes in stoppedBy when the run length limit ends a run. */
+export const RUN_LENGTH_STOPPER = "the run length limit";
+
+/** A `run:` command that ran and failed: a non-zero exit or a signal. */
+const RUN_COMMAND_FAILED = /^run: the command (exited -?\d+|killed by (SIG[A-Z0-9]+))/;
+
+/** The sandbox's own end, as the runner and executors write it. */
+/** The sandbox's end that a stop causes: the pod removed. An OOMKilled or an
+ *  eviction is its own cause, stop or not. */
+const SANDBOX_END = /^sandbox (ended: pod gone\b|\S+ is gone\b)/;
+
+/** The stop's line on a step when only the sandbox's end comes after it. */
+function stoppedAtEnd(step?: FailedStepLike | null): string | undefined {
+  const errors = step?.events.filter((e) => e.type === "error") ?? [];
+  const i = errors.findLastIndex((e) => STOP_LINE.test(e.text ?? ""));
+  return i >= 0 && errors.slice(i + 1).every((e) => SANDBOX_END.test(e.text ?? "")) ? errors[i].text : undefined;
+}
+
+export function explainFailure(reason: string, step?: FailedStepLike | null, ctx?: { stopped?: boolean }): FailureExplained {
   const facts = step?.failureFacts;
   const text = String(reason ?? "");
   if (facts?.explained) return facts.explained;
@@ -258,6 +290,32 @@ export function explainFailure(reason: string, step?: FailedStepLike | null): Fa
       fix: "If you think this is a mistake, write to hello@foldrun.io with the run's id.",
     };
   }
+
+  // A person's stop (FOL-740): the queue writes its line when the stop lands
+  // (queue.ts), and the sandbox's own end ("sandbox ended: pod gone") comes
+  // after it, because the stop is what removed the pod. The stop is why — but
+  // only when nothing but the sandbox's end follows it, so a line a step
+  // printed early cannot relabel a failure of its own; and `stopped` (the run
+  // says a person stopped it) reads a bare sandbox end the same way, for a
+  // record whose stop line a later save wrote over.
+  if (STOP_LINE.test(text) || facts?.stopped || stoppedAtEnd(step) || (ctx?.stopped && SANDBOX_END.test(text))) {
+    const line = STOP_LINE.test(text) ? text : stoppedAtEnd(step);
+    return { class: "cancelled", kind: "stopped", message: line ? firstSentence(line) : "Stopped by a person.", fix: null };
+  }
+
+  // A `run:` step's own command failed (FOL-667's driver line, step-exec.ts):
+  // the account's code, not foldrun's. Read before the patterns below, which
+  // would otherwise read the command's own stderr ("expected OOMKilled") as
+  // the platform's word. A SIGKILL is left to them, read without the stderr:
+  // the kernel's out-of-memory kill is one.
+  const cmd = RUN_COMMAND_FAILED.exec(text);
+  // A site the proxy refused it is said with the failure, as for any program below.
+  const refusedForCmd = cmd && step ? refusedSites(step).at(-1) : undefined;
+  if (refusedForCmd) return networkRefusal(refusedForCmd, true, firstSentence(text));
+  if (cmd && cmd[2] !== "SIGKILL") {
+    return { class: "user_code_error", kind: "code", message: firstSentence(text), fix: "The step's trail has the command's output; fix the command or what it runs and rerun." };
+  }
+  if (cmd) return explainFailure(text.split(" — ")[0].replace(/^run: /, ""), step, ctx);
 
   const big = tooBig(text);
   if (big) return big;
@@ -326,6 +384,9 @@ export function explainFailure(reason: string, step?: FailedStepLike | null): Fa
   }
   if (/^over budget|is at its budget/.test(text)) {
     return { class: "policy_denied", kind: "budget", message: firstSentence(text), fix: "Raise the budget: it names, or wait for its period to reset." };
+  }
+  if (text.startsWith(`stopped by ${RUN_LENGTH_STOPPER}`)) {
+    return { class: "timeout", kind: "timeout", message: "The run ran past its run length limit and was stopped.", fix: "Raise the flow's run length limit, or give the run less to do." };
   }
   if (/^(run )?stopped by |stopped while waiting for room/.test(text)) {
     return { class: "cancelled", kind: "stopped", message: firstSentence(text), fix: null };
@@ -444,11 +505,11 @@ export function lastTryError(step: FailedStepLike & { tries?: AttemptLike[] }): 
 /** Why one step failed (FOL-657): its last error, in the same fixed `kind`,
  *  class, sentence and fix the run's failure gives, so an integrator can tell
  *  a customer why in their own words. Null for a step that did not fail. */
-export function stepFailure(step: FailedStepLike & { status: string; tries?: AttemptLike[] }): StepFailure | null {
+export function stepFailure(step: FailedStepLike & { status: string; tries?: AttemptLike[] }, ctx?: { stopped?: boolean }): StepFailure | null {
   if (step.status !== "failed") return null;
   const scoped = lastTryScope(step);
   const raw = lastTryError(step) ?? "failed without an error event";
-  const explained = explainFailure(raw, scoped);
+  const explained = explainFailure(raw, scoped, ctx);
   return { reason: explained.kind === "security" ? explained.message : raw, ...explained };
 }
 
@@ -459,7 +520,7 @@ export function stepFailure(step: FailedStepLike & { status: string; tries?: Att
  *  have run smaller, before a size-up), so only the last attempt reads them.
  *  A record whose events carry no times is read whole for its last attempt
  *  and by its stored error alone for the others. */
-export function attemptFailure(step: FailedStepLike & { tries?: AttemptLike[] }, i: number): StepFailure | null {
+export function attemptFailure(step: FailedStepLike & { tries?: AttemptLike[] }, i: number, ctx?: { stopped?: boolean }): StepFailure | null {
   const t = step.tries?.[i];
   if (!t || t.status !== "failed") return null;
   const last = i === (step.tries?.length ?? 0) - 1;
@@ -468,7 +529,7 @@ export function attemptFailure(step: FailedStepLike & { tries?: AttemptLike[] },
   const explained = explainFailure(raw, {
     events: own,
     ...(last ? { size: step.size, reserved: step.reserved ?? null, actual: step.actual ?? null, failureFacts: step.failureFacts } : {}),
-  });
+  }, last ? ctx : undefined);
   return { reason: explained.kind === "security" ? explained.message : raw, ...explained };
 }
 
@@ -479,14 +540,15 @@ export type StepWithFailure<S> = Omit<S, "tries"> & { failure?: StepFailure } & 
 /** The run as the API answers it (FOL-657): each failed step carries
  *  `failure`, and so does each failed attempt in its `tries`. Computed on
  *  read, never stored: a record written before this has them too. */
-export function withStepFailures<T extends { steps: (FailedStepLike & { status: string; tries?: AttemptLike[] })[] }>(run: T): Omit<T, "steps"> & { steps: StepWithFailure<T["steps"][number]>[] } {
+export function withStepFailures<T extends { steps: (FailedStepLike & { status: string; tries?: AttemptLike[] })[]; stopRequested?: boolean; stoppedBy?: string }>(run: T): Omit<T, "steps"> & { steps: StepWithFailure<T["steps"][number]>[] } {
+  const ctx = { stopped: personStopped(run) };
   return {
     ...run,
     steps: run.steps.map((step) => {
-      const failure = stepFailure(step);
+      const failure = stepFailure(step, ctx);
       const tries = step.tries?.some((t) => t.status === "failed")
         ? step.tries.map((t, i) => {
-            const f = attemptFailure(step, i);
+            const f = attemptFailure(step, i, ctx);
             return f ? { ...t, failure: f } : t;
           })
         : step.tries;
