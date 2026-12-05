@@ -250,7 +250,7 @@ export class Spool {
         // The path the model is told must still lead to the file written.
         if (fs.realpathSync(path.dirname(p.file)) !== this.realDir) return false;
         const st = fs.lstatSync(path.join(this.realDir, path.basename(p.file)), { bigint: true });
-        return st.isFile() && st.nlink === 1n && st.ino === this.ids[i].ino && st.dev === this.ids[i].dev && Number(st.size) === this.ids[i].size && st.mtimeNs === this.ids[i].mtimeNs;
+        return st.isFile() && st.nlink === BigInt(1) && st.ino === this.ids[i].ino && st.dev === this.ids[i].dev && Number(st.size) === this.ids[i].size && st.mtimeNs === this.ids[i].mtimeNs;
       });
     } catch {
       return false;
@@ -577,7 +577,7 @@ export class Spool {
       // The file must be as this spool left it: a command that cut it would leave a hole the next write fills past.
       const now = fs.fstatSync(this.fd, { bigint: true });
       const piece = this.ids[this.ids.length - 1];
-      if (Number(now.size) !== piece.size || now.mtimeNs !== piece.mtimeNs || now.nlink !== 1n) throw new Error("changed under the spool");
+      if (Number(now.size) !== piece.size || now.mtimeNs !== piece.mtimeNs || now.nlink !== BigInt(1)) throw new Error("changed under the spool");
       // Still at its own place in the private folder: a file moved elsewhere (into a project) is not written on.
       const at = fs.lstatSync(path.join(this.realDir, path.basename(this.pieces[this.pieces.length - 1].file)), { bigint: true });
       if (at.ino !== now.ino || at.dev !== now.dev || fs.realpathSync(path.dirname(this.pieces[this.pieces.length - 1].file)) !== this.realDir || !this.sameDir()) throw new Error("moved");
