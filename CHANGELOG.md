@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [45.1.0] — 2026-12-05
+
+- fix(engine): no bigint literals in output-spool (CI typechecks at ES2017) ([f9e7ed6](https://github.com/foldrun-io/foldrun-core/commit/f9e7ed6))
+- feat(engine): keep a long command's whole output for Read and Grep ([2add426](https://github.com/foldrun-io/foldrun-core/commit/2add426))
+
 ## [45.0.0] — 2026-12-04
 
 ### Breaking changes
