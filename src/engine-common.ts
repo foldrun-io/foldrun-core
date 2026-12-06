@@ -333,7 +333,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     ...(typeof options.keepOutputDir === "string" && path.isAbsolute(options.keepOutputDir) && listed.includes("Read") ? { keepOutputDir: options.keepOutputDir } : {}),
     userAgent: typeof options.userAgent === "string" && /^[!-~][ -~]{0,199}$/.test(options.userAgent) && !/claude|anthropic/i.test(options.userAgent) ? options.userAgent : "foldrun-engine",
     ...mcpClientOf(options.mcpClient),
-    model: env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`] || TIER_DEFAULTS[model] || model,
+    model: env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`] || (Object.hasOwn(TIER_DEFAULTS, model) ? TIER_DEFAULTS[model] : undefined) || model,
     systemPrompt: typeof options.systemPrompt === "string" ? options.systemPrompt : "",
     ...(typeof options.systemTail === "string" && options.systemTail ? { systemTail: options.systemTail } : {}),
     // Bash says the limits it keeps here (Codex): the model plans its commands from the description.

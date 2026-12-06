@@ -51,6 +51,7 @@ import { webProblems, webWarnings, runnerEngines } from "./providers.ts";
 import { readLimits } from "./limits.ts";
 import { parseAlerts } from "./alerts.ts";
 import { parseTelemetry } from "./otel-config.ts";
+import { retiredModelWord, retiredModelMessage } from "./model-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { networkProblems } from "./network.ts";
 import { actionProblems } from "./web-actions.ts";
@@ -695,6 +696,10 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
     if (parsed.steps.length === 0) at(f.path, "no steps");
     for (const fp of parsed.frontProblems) at(f.path, fp);
     for (const s of parsed.steps) {
+      // A step's own `model:` (or list) on a retired tier word: the runner
+      // refuses the step, so the deploy refuses the file (FOL-753).
+      const retired = [...(s.models ?? []), s.model].find((m) => typeof m === "string" && retiredModelWord(m));
+      if (retired) at(`${f.path}${s.line ? `:${s.line}` : ""}`, retiredModelMessage(retired));
       const target = s.subflow ?? s.agent;
       const known = s.subflow ? flowNames.has(target) : agents.has(target);
       if (!known) {

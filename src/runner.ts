@@ -6299,7 +6299,7 @@ function platformFallbackEnv(): Record<string, string> | null {
     ANTHROPIC_API_KEY: "",
     CLAUDE_CODE_OAUTH_TOKEN: "",
   };
-  for (const tier of ["HAIKU", "SONNET", "OPUS"] as const) {
+  for (const tier of ["HAIKU", "SONNET", "OPUS", "FABLE"] as const) {
     const id = process.env[`FOLDRUN_FALLBACK_${tier}_MODEL`];
     if (id) out[`ANTHROPIC_DEFAULT_${tier}_MODEL`] = id;
   }

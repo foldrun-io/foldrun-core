@@ -267,6 +267,15 @@ test("a retired model word is a check error and the deploy refuses it, in an age
     assert.ok(scanFiles([f]).some((x) => x.rule === "config/invalid-value" && x.level === "error"), f.path);
     assert.ok(deployIssues([f]).some((i) => i.message.includes("no longer a model name")), f.path);
   }
+  // A step's own model, alone or in a list, is refused at the deploy too.
+  const stepList = { path: "flows/g.md", content: "---\ntrigger: manual\n---\n\n1. [[w]] — go\n   retry: 1\n   model: [haiku, fast]\n" };
+  assert.ok(deployIssues([agent, stepList]).some((i) => i.where.startsWith("flows/g.md") && i.message.includes("no longer a model name")));
+  // A grader on a retired word keeps grading with the judge's default; check and the deploy say so.
+  const { parseEval } = await import("../src/evals.ts");
+  const grader = parseEval("e.md", "---\nflow: f\ntrigger: runs\nmodel: fast\n---\n\n## c\nexpect:\n  - contains: y\n");
+  assert.deepEqual(grader.problems, []);
+  assert.equal(grader.model, "haiku");
+  assert.equal(parseEval("e.md", "---\nagent: w\n---\n\n## c\ntask: x\nexpect:\n  - contains: y\n", { model: "max" }).model, "haiku", "nor through defaults");
   const fine = { path: "agents/w/agent.md", content: "---\nname: w\nmodel: opus-5.5\n---\n\nWork.\n" };
   assert.ok(!deployIssues([fine]).some((i) => i.message.includes("model")));
 });

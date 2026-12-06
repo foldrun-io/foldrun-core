@@ -31,10 +31,15 @@ export interface ModelCredential {
   env: Record<string, string>;
 }
 
+import { FAMILY_ENV_NAMES } from "./model-names.ts";
 const set = (v: string | undefined) => typeof v === "string" && v.trim() !== "";
 
 export function resolveModelCredential(source: Record<string, string | undefined> = process.env): ModelCredential {
   const base: Record<string, string> = set(source.ANTHROPIC_BASE_URL) ? { ANTHROPIC_BASE_URL: source.ANTHROPIC_BASE_URL! } : {};
+  // Each family's remap belongs to the credential, as the endpoint does: a
+  // gateway's own id for `fable`, `opus`, … (FOL-753; Codex r2: an
+  // in-process step lost them while admission priced the remapped id).
+  for (const name of Object.values(FAMILY_ENV_NAMES)) if (set(source[name])) base[name] = source[name]!;
   if (set(source.ANTHROPIC_API_KEY)) {
     return {
       kind: "api-key",
