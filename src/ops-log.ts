@@ -74,6 +74,12 @@ const WORD = /^[a-z][a-z0-9_-]{0,31}$/;
 /** An id or a name: no whitespace, quotes, `/`, `:` or `@` — nothing a
  *  sentence, a URL, a path or an email address fits in. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+/** An API route as the app names it: one of its own patterns, the ids still
+ *  `{braces}` — never the path a caller sent (that holds the ids and names of
+ *  their things). The caller passes the pattern or the word `unmatched`. */
+const ROUTE = /^\/[A-Za-z0-9_\-./{}]{0,119}$/;
+/** A request method. */
+const METHOD = /^[A-Z]{3,7}$/;
 /** A country, as the edge names it: two letters, lower-cased. The edge's own
  *  "XX" (unknown) and "T1" (Tor) are not countries and are left out by the
  *  caller; this shape takes neither a name nor a number. */
@@ -98,7 +104,7 @@ const BUILTIN_NAMES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"
 const FRAME = /^[A-Za-z0-9_.-]{1,60}\.(ts|tsx|mts|js|mjs|cjs):\d{1,6}$/;
 const EVENT = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,3}$/;
 
-type Kind = "id" | "country" | "num" | "word" | "code" | "class" | "cause" | "errorName" | "frame" | "frames" | "bool";
+type Kind = "id" | "route" | "method" | "country" | "num" | "word" | "code" | "class" | "cause" | "errorName" | "frame" | "frames" | "bool";
 
 /** Every field a platform log line may carry, and its shape. Adding one is
  *  a decision that its values can never be an account's content. */
@@ -151,6 +157,10 @@ export const FIELDS: Record<string, Kind> = {
   // the ms until its request body was in, and the bytes it sent. How it ended
   // is `outcome` and `phase`, words of ours.
   country: "country", reqBytes: "num",
+  // One API request, as the web's access line says it (FOL-760): the route
+  // pattern (never the raw path), the method; the status, the ms and the
+  // tenant are the fields above.
+  route: "route", method: "method",
   // The shape of one gateway call (FOL-581): counts and closed words, never
   // a tool's name-as-typed, input or result.
   inputTokens: "num", outputTokens: "num", toolCalls: "num", parallelCalls: "num", toolErrors: "num", stopReason: "word",
@@ -166,6 +176,8 @@ function fits(kind: Kind, v: unknown): boolean {
     case "num": return typeof v === "number" && Number.isFinite(v);
     case "bool": return typeof v === "boolean";
     case "id": return typeof v === "string" && ID.test(v);
+    case "route": return typeof v === "string" && ROUTE.test(v);
+    case "method": return typeof v === "string" && METHOD.test(v);
     case "country": return typeof v === "string" && COUNTRY.test(v);
     case "word": return typeof v === "string" && WORD.test(v);
     case "code": return typeof v === "string" && CODE.test(v);
