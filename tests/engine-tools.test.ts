@@ -105,6 +105,43 @@ test("a file that changed on disk since it was read is not written over", () =>
     assert.equal(fs.readFileSync(file, "utf8"), "someone else's\n");
   }));
 
+test("a file a shell command put back with the same text (a new mtime) is not stale; one whose text differs still is, and says so; a write forgets the read's bytes (FOL-377)", () =>
+  withDir(async (dir, ctx) => {
+    const file = path.join(dir, "same.txt");
+    fs.writeFileSync(file, "alpha\nbeta\n");
+    await Read.run({ file_path: "same.txt" }, ctx);
+    fs.writeFileSync(file, "alpha\nbeta\n"); // sed -i, then cp back: the same bytes
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
+    const ok = await Edit.run({ file_path: "same.txt", old_string: "beta", new_string: "gamma" }, ctx);
+    assert.equal(ok.isError, undefined, ok.text);
+    assert.equal(fs.readFileSync(file, "utf8"), "alpha\ngamma\n");
+    // Edit wrote it: what the session knows is that text. Another program restores the OLD text with a new mtime.
+    fs.writeFileSync(file, "alpha\nbeta\n");
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 9000));
+    const stale = await Edit.run({ file_path: "same.txt", old_string: "alpha", new_string: "x" }, ctx);
+    assert.equal(stale.isError, true);
+    assert.match(stale.text, /changed on disk since it was read/);
+    // Read again, change the text under it: refused, and the refusal says why.
+    await Read.run({ file_path: "same.txt" }, ctx);
+    fs.writeFileSync(file, "someone else's\n");
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 12000));
+    const differs = await Write.run({ file_path: "same.txt", content: "overwrite" }, ctx);
+    assert.equal(differs.isError, true);
+    assert.match(differs.text, /its text differs now — a shell command or another program changed it/);
+    assert.equal(fs.readFileSync(file, "utf8"), "someone else's\n");
+  }));
+
+test("a job's hint names the tool that takes the job back: bash_outside's list says so, Bash's says Bash (FOL-378)", () =>
+  withDir(async (_dir, ctx) => {
+    const own = await Bash.run({ command: "sleep 5", run_in_background: true }, ctx);
+    assert.match(own.text, /stop it with Bash \{job: "b1"/);
+    const outside = await Bash.run({ command: "sleep 5", run_in_background: true }, { ...ctx, jobs: new Map(), jobPrefix: "o", jobTool: "bash_outside" });
+    assert.match(outside.text, /stop it with bash_outside \{job: "o1"/);
+    assert.doesNotMatch(outside.text, /with Bash \{/);
+    ctx.signal.dispatchEvent(new Event("abort"));
+    await Bash.run({ job: "b1", stop: true }, ctx);
+  }));
+
 test("Write creates a file and its folders, and keeps an existing file's mode", () =>
   withDir(async (dir, ctx) => {
     const made = await Write.run({ file_path: "deep/er/new.txt", content: "hello" }, ctx);
