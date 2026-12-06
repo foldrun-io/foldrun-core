@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [45.3.0] — 2026-12-06
+
+- fix(ops-log): errorFields of null or undefined is NotAnError again (the cause chain skips them) ([c83f570](https://github.com/foldrun-io/foldrun-core/commit/c83f570))
+- feat(ops-log): read code, syscall, status and class down the cause chain; idle and waiting fields ([40ab940](https://github.com/foldrun-io/foldrun-core/commit/40ab940))
+
 ## [45.2.0] — 2026-12-05
 
 ### Widened in the public API
