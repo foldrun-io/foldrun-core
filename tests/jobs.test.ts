@@ -275,7 +275,7 @@ test("a retired model word is a check error and the deploy refuses it, in an age
   const grader = parseEval("e.md", "---\nflow: f\ntrigger: runs\nmodel: fast\n---\n\n## c\nexpect:\n  - contains: y\n");
   assert.deepEqual(grader.problems, []);
   assert.equal(grader.model, "haiku");
-  assert.equal(parseEval("e.md", "---\nagent: w\n---\n\n## c\ntask: x\nexpect:\n  - contains: y\n", { model: "max" }).model, "haiku", "nor through defaults");
+  assert.equal(parseEval("e.md", "---\nagent: w\n---\n\n## c\ntask: x\nexpect:\n  - contains: y\n", { model: "max" }).model, "opus", "a stored default runs on its family too");
   const fine = { path: "agents/w/agent.md", content: "---\nname: w\nmodel: opus-5.5\n---\n\nWork.\n" };
   assert.ok(!deployIssues([fine]).some((i) => i.message.includes("model")));
 });

@@ -79,6 +79,10 @@ export function resolveModel(value?: unknown): string {
   const raw = typeof value === "string" && value.trim() ? value.trim() : DEFAULT_MODEL;
   const lower = raw.toLowerCase();
   if (FAMILY_SET.has(lower)) return lower;
+  // A retired tier word still stored in a project (written before 6 Dec
+  // 2026) runs on the family it always ran on; check and deploy refuse it,
+  // so a new one is never written (FOL-753 M1c).
+  if (Object.hasOwn(RETIRED, lower)) return RETIRED[lower]!;
   // The same shapes claudeFamily reads: `opus-5.5`, `opus-5-5`,
   // `opus-5-5-20261101` become the full id; `claude-…` is already one.
   const m = PINNED.exec(lower);

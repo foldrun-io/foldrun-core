@@ -140,12 +140,12 @@ test("Bash keeps the context's limits: background refused when off, a shorter ca
   }
 });
 
-test("the engine's model words: a pin is its full id, a set remap wins (even one naming the family), a retired word throws (FOL-753)", () => {
+test("the engine's model words: a pin is its full id, a set remap wins (even one naming the family), a retired word still stored runs on its family (FOL-753 M1c)", () => {
   const base = { tools: ["Read"], engineHostShell: true, env: {} };
   assert.equal(readOptions({ ...base, model: "opus-5.5" }).model, "claude-opus-5-5");
   assert.equal(readOptions({ ...base, model: "fable" }).model, "claude-fable-5-2");
   assert.equal(readOptions({ ...base, model: "fable", env: { ANTHROPIC_DEFAULT_FABLE_MODEL: "fable" } }).model, "fable");
   assert.equal(readOptions({ ...base, model: "haiku", env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: "gw/small" } }).model, "gw/small");
   assert.equal(readOptions({ ...base, model: "claude-opus-5-5", env: { "ANTHROPIC_DEFAULT_CLAUDE-OPUS-5-5_MODEL": "other" } }).model, "claude-opus-5-5");
-  assert.throws(() => readOptions({ ...base, model: "max" }), /no longer a model name/);
+  assert.equal(readOptions({ ...base, model: "max" }).model, "claude-opus-5-5");
 });

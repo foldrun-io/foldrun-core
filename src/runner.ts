@@ -1003,11 +1003,10 @@ export function buildSubagentSpecs(o: {
 function subagentModel(value: unknown, name: string, parentProvider: string | null, push: (type: "info" | "error", text: string) => void): string {
   if (!value) return "inherit";
   const raw = String(value).trim();
-  // A retired tier word (FOL-753) is never sent: inside this step it runs on
-  // the step's model, said so.
+  // A retired tier word (FOL-753) still stored runs on its family, said so.
   if (retiredModelWord(raw)) {
-    push("error", `subagents: "${name}" — its ${retiredModelMessage(raw)}; inside this step it runs on this step's model`);
-    return "inherit";
+    push("info", `subagents: "${name}" — its ${retiredModelMessage(raw)}; it ran on ${retiredModelWord(raw)}`);
+    return subagentModel(retiredModelWord(raw), name, parentProvider, push);
   }
   // A bare Claude id, or a pinned family (`opus-5.5`), is Anthropic's too
   // here: under a parent moved to another provider it cannot run as written
@@ -3505,17 +3504,13 @@ async function runStepBody(
       return;
     }
     // A retired tier word (`fast`, `default`, `max`, … before 6 Dec 2026,
-    // FOL-753) is refused before a sandbox, with the family to write: sent
-    // on, it would reach the provider as a model called "max".
+    // FOL-753) still stored in a project runs on the family it always ran on
+    // (resolveModel maps it), said once in the trail; check and the deploy
+    // refuse it, so no new file says it (M1c: stored projects keep running).
     // The value that wins, as below (step, then flow, then what admission
     // funded, then the agent's file), and every model a list names.
     const retiredWord = commandStep ? undefined : [...(step.models ?? []), step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model].find((m) => typeof m === "string" && retiredModelWord(m));
-    if (retiredWord) {
-      push("error", retiredModelMessage(retiredWord));
-      step.status = "failed";
-      save();
-      return;
-    }
+    if (retiredWord) push("info", `${retiredModelMessage(retiredWord)} — this step ran on ${retiredModelWord(retiredWord)}`);
     // Chosen, but not to be had now: failed with why, before a sandbox —
     // never onto the account's stored key or the operator's.
     if (!commandStep && supply.kind === "refused") {
