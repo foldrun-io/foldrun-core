@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.2.1] — 2026-12-06
+
+- fix(release): an options object parameter that only gains optional members is additive, not a changed parameter (FOL-447) ([a6fe4cb](https://github.com/foldrun-io/foldrun-core/commit/a6fe4cb))
+
 ## [47.2.0] — 2026-12-06
 
 - fix(ops-log): the route field also takes the word unmatched (FOL-760) ([5236463](https://github.com/foldrun-io/foldrun-core/commit/5236463))
