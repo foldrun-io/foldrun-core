@@ -13,6 +13,17 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.3.0] — 2026-12-06
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RefusedOutput` from `@foldrun/core`
+
+- fix(run-outputs): a refused output name says which rule refused it (FOL-394) ([4b8164a](https://github.com/foldrun-io/foldrun-core/commit/4b8164a))
+- fix(engine-tools): a file put back with the same text is not stale for Edit, and a background job's hint names the tool that takes it back (FOL-377, FOL-378) ([2266682](https://github.com/foldrun-io/foldrun-core/commit/2266682))
+
 ## [47.2.1] — 2026-12-06
 
 - fix(release): an options object parameter that only gains optional members is additive, not a changed parameter (FOL-447) ([a6fe4cb](https://github.com/foldrun-io/foldrun-core/commit/a6fe4cb))
