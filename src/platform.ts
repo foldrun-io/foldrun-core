@@ -582,4 +582,5 @@ export function resetPlatform(): void {
   delete platform.records;
   delete platform.extractText;
   delete platform.modelPrice;
+  delete platform.mailFace;
 }

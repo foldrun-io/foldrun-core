@@ -44,7 +44,7 @@ import { publicUrl } from "./webhook.ts";
 import { approveLinkPath, approveLinkTtlMs } from "./approvals.ts";
 import { noteSecretUse, healthKey } from "./secret-health.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
-import { platform } from "./platform.ts";
+import { platform, type MailFace } from "./platform.ts";
 import { sendMail, type MailCategory } from "./mail.ts";
 
 /**
@@ -669,10 +669,17 @@ export async function sendTestNotification(
           "email is configured but there is no mail credential — set RESEND_API_KEY (and EMAIL_FROM) on the account, or FOLDRUN_RESEND_API_KEY on the platform",
       };
     }
-    const r = await sendMail({ tenant, mail, to: config.email, category: "run-alerts", workspace, subject: headline, text: `${headline}\n\n${detail}\n` });
+    // The team's mail face, read once: the mail wears it and the answer names it (platform.mailFace).
+    let face: MailFace | null;
+    let from: string;
+    try {
+      face = (await platform.mailFace?.(tenant)) ?? null;
+      from = (face ? face.sender(mail) : mail).from;
+    } catch {
+      return { ok: false, destination: config.email, detail: "not sent: the team's brand could not be read just now — try again" };
+    }
+    const r = await sendMail({ tenant, mail, face, to: config.email, category: "run-alerts", workspace, subject: headline, text: `${headline}\n\n${detail}\n` });
     if (r.status !== undefined) noteMailUse(tenant, r.status);
-    // The sender and the CLI's word as the team's mail wears them (platform.mailFace).
-    const face = (await Promise.resolve(platform.mailFace?.(tenant)).catch(() => null)) ?? null;
     if (r.suppressed.length && !r.sent.length && !r.error) {
       return {
         ok: false,
@@ -681,7 +688,7 @@ export async function sendTestNotification(
       };
     }
     return r.ok
-      ? { ok: true, destination: `${config.email} (from ${(face ? face.sender(mail) : mail).from})`, detail: `accepted by Resend for delivery${r.suppressed.length ? ` — not to ${r.suppressed.join(", ")}, who turned run alerts off` : ""}` }
+      ? { ok: true, destination: `${config.email} (from ${from})`, detail: `accepted by Resend for delivery${r.suppressed.length ? ` — not to ${r.suppressed.join(", ")}, who turned run alerts off` : ""}` }
       : { ok: false, destination: config.email, detail: `${r.status ? `HTTP ${r.status} from Resend — ` : ""}${r.error ?? "not sent"}` };
   }
 
@@ -809,8 +816,10 @@ export async function sendRunNotification(
   // An emailed link is minted for its reader: a named approver's mail
   // carries links that decide as them. A webhook has no reader.
   // A CloudAgent team's links and commands are its own (platform.mailFace).
-  // Unreadable: the install's, and sendMail then refuses the mail itself.
-  const face = (await Promise.resolve(platform.mailFace?.(tenant)).catch(() => null)) ?? null;
+  // Read once: the mail wears the face its text was written for. Unreadable:
+  // the install's for a webhook, and no mail at all (never one as foldrun).
+  let faceUnread = false;
+  const face = (await Promise.resolve(platform.mailFace?.(tenant)).catch(() => ((faceUnread = true), null))) ?? null;
   const cli = face?.cli ?? "foldrun";
   const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null, face?.origin ?? null) : null;
   const body = { ...baseBody, ...(links ?? {}) };
@@ -828,9 +837,14 @@ export async function sendRunNotification(
       // the approval requests (they decide from the dashboard), or the
       // other way round.
       const category: MailCategory = run.status === "awaiting-approval" && !onEvent ? "approvals" : "run-alerts";
+      if (faceUnread) {
+        opsLog("error", "notify.email_failed", { tenant, workspace, reason: "brand_unreadable" });
+        return false;
+      }
       const r = await sendMail({
           tenant,
           mail,
+          face,
           to: config.email,
           category,
           workspace,

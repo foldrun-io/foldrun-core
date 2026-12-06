@@ -36,7 +36,7 @@ import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, provide
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { explainRefusal, isRefusalStatus, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
-import { platform } from "./platform.ts";
+import { platform, type MailFace } from "./platform.ts";
 import { healthKey } from "./secret-health.ts";
 import { TEST_WRITES_DIR, overlayTestWrites, restoreDivertedDirs, snapshotDivertedDirs, testHeadline, testModeEnv, withholdSecrets } from "./test-mode.ts";
 
@@ -2791,12 +2791,22 @@ export function recordAttempt(
 /** A question an agent asked mid-step goes where approvals go (the
  *  workspace's notify:, `awaiting-approval` events), with the way to answer. */
 async function notifyQuestion(tenant: string, workspace: string, runId: string, agent: string, question: string, options?: string[]): Promise<void> {
-  const origin = (process.env.FOLDRUN_PUBLIC_URL ?? "").replace(/\/+$/, "");
+  // The team's own address and CLI word (platform.mailFace: CloudAgent's for
+  // a CloudAgent team). Unreadable: the run's page and no command, never foldrun's.
+  let face: MailFace | null = null;
+  let unread = false;
+  try {
+    face = (await platform.mailFace?.(tenant)) ?? null;
+  } catch {
+    unread = true;
+  }
+  const origin = unread ? "" : (face?.origin ?? process.env.FOLDRUN_PUBLIC_URL ?? "").replace(/\/+$/, "");
   const where = origin ? `${origin}/dashboard/${encodeURIComponent(workspace)}/runs/${encodeURIComponent(runId)}${tenant !== "default" ? `?tenant=${encodeURIComponent(tenant)}` : ""}` : `run ${runId}`;
+  const answer = unread ? "" : `, or \`${face?.cli ?? "foldrun"} answer ${runId} "…"\``;
   await sendPlainNotification(tenant, workspace, {
     event: "awaiting-approval",
     headline: `${agent} is asking you something`,
-    detail: `${question}${options?.length ? `\n\nOptions: ${options.join(" · ")}` : ""}\n\nAnswer it on ${where}, or \`foldrun answer ${runId} "…"\`.`,
+    detail: `${question}${options?.length ? `\n\nOptions: ${options.join(" · ")}` : ""}\n\nAnswer it on ${where}${answer}.`,
     runId,
   }, {
     // A webhook tells a question from a gate (FOL-159), and `events: [asking]`

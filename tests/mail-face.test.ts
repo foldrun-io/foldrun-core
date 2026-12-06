@@ -72,3 +72,32 @@ test("approval links go to the team's own address when one is given", () => {
   assert.ok(before);
   assert.match(before.approveUrl, /^https:\/\/dash\.foldrun\.io\//);
 });
+
+test("a face whose sender throws: no mail, an answer not an exception (Codex)", async (t) => {
+  registerPlatform({ mailFace: async () => ({ ...cloudagent, sender: () => { throw new Error("no sender"); } }) });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  const r = await sendMail({ tenant: "ca-team", mail: install, to: "a@example.test", category: "security", subject: "s", text: "t" });
+  assert.equal(r.ok, false);
+  assert.equal(cap.sent.length, 0);
+});
+
+test("a face the caller already read is the one the mail wears; no second read (Codex)", async (t) => {
+  let reads = 0;
+  registerPlatform({ mailFace: async () => { reads++; throw new Error("would refuse"); }, mailPreference: async () => true });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  const r = await sendMail({ tenant: "ca-team", mail: install, face: cloudagent, to: "a@example.test", category: "low-balance", subject: "s", text: "t\n" });
+  assert.equal(r.ok, true);
+  assert.equal(reads, 0);
+  assert.equal(cap.sent[0].from, "CloudAgent <hi@mail.cloudagent.ir>");
+});
+
+test("resetPlatform drops the mail face (Codex)", async () => {
+  registerPlatform({ mailFace: async () => cloudagent });
+  resetPlatform();
+  const { platform } = await import("../src/platform.ts");
+  assert.equal(platform.mailFace, undefined);
+});

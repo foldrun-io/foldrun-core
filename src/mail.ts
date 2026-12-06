@@ -220,6 +220,10 @@ export interface MailMessage {
   category: MailCategory;
   /** The workspace the mail is about, for per-workspace preferences. */
   workspace?: string | null;
+  /** The team's mail face (platform.mailFace) when the caller already read
+   *  it to write the text: the mail then wears the same one its text was
+   *  written for. Absent: read here. */
+  face?: MailFace | null;
 }
 
 export interface MailResult {
@@ -291,16 +295,19 @@ function notePlatformSent(tenant: string, category: string, n: number, now = new
 export async function sendMail(message: MailMessage): Promise<MailResult> {
   // The team's own face (platform.mailFace: CloudAgent's sender and address
   // for a CloudAgent team): its sender, and where its unsubscribe links go.
-  let face: MailFace | null = null;
+  let m: MailMessage;
+  let origin: string | null;
   try {
-    face = (await platform.mailFace?.(message.tenant)) ?? null;
+    const face = message.face !== undefined ? message.face : ((await platform.mailFace?.(message.tenant)) ?? null);
+    m = face ? { ...message, mail: face.sender(message.mail) } : message;
+    origin = face?.origin ?? null;
   } catch (err) {
     opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
     return { ok: false, error: "the team's brand could not be read; not sent", sent: [], suppressed: [] };
   }
-  const m: MailMessage = face ? { ...message, mail: face.sender(message.mail) } : message;
-  const origin = face?.origin ?? null;
-  const allowance = platformMailAllowance(m.tenant, m.category, m.mail.key);
+  // The platform's caps follow whose credential it is, before the face picks a sender.
+  const ownKey = message.mail.key;
+  const allowance = platformMailAllowance(m.tenant, m.category, ownKey);
   if (allowance !== Infinity) {
     const n = recipients(m.to).length;
     if (n > PLATFORM_MAX_RECIPIENTS) {
@@ -360,7 +367,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     // Counted only for someone who takes this mail: an opted-out recipient
     // must not use up the day's allowance for the ones who want it.
     if (capped) {
-      if (platformMailAllowance(m.tenant, m.category, m.mail.key) < 1) {
+      if (platformMailAllowance(m.tenant, m.category, ownKey) < 1) {
         error = overCap;
         continue;
       }
