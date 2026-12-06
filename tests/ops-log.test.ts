@@ -224,3 +224,17 @@ test("a gateway call's country is two lower-case letters and its size is a numbe
   assert.equal(bad.reqBytes, undefined);
   assert.equal(bad.dropped, 2);
 });
+
+test("a wrapped error (drizzle's \"Failed query\") still gives the driver's SQLSTATE, syscall and class from its cause — never a message", () => {
+  const driver = Object.assign(new Error("secret text"), { code: "08P01" });
+  const wrapped = new Error("Failed query: select 1 params: x", { cause: driver });
+  const f = errorFields(wrapped);
+  assert.equal(f.code, "08P01");
+  const reset = new Error("w", { cause: Object.assign(new Error("r"), { code: "ECONNRESET", syscall: "read" }) });
+  assert.equal(errorFields(reset).syscall, "read");
+  assert.equal(errorClass(reset), "network_error");
+  const loop: Error & { cause?: unknown } = new Error("a");
+  loop.cause = loop;
+  assert.equal(errorClass(loop), "platform_error", "a cause that points at itself ends");
+  assert.equal(opsLine("error", "x.y", { idle: 2, waiting: 5 }).waiting, 5);
+});
