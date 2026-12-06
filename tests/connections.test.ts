@@ -1,7 +1,7 @@
 // A project's outward connections, read from its files (In/Out doors, 6 Dec 2026).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { projectConnections, shownUrl, readsConnections } from "../src/connections.ts";
+import { projectConnections, shownProgram, shownUrl, readsConnections } from "../src/connections.ts";
 
 const f = (path: string, front: string, body = "Work.\n") => ({ path, content: `---\n${front}\n---\n\n${body}` });
 
@@ -64,7 +64,7 @@ test("Codex round 1: origins only, no inline env, the runner's grants, declared 
   const c = projectConnections([
     { path: "agents/a/agent.md", content: "---\nname: a\ntools: [crm, read]\ndisallowedTools: [crm]\nmcpServers:\n  loc: {command: \"TOKEN=marker launcher --key x\"}\n  web: {url: \"https://u:p@mcp.example.com/hooks/marker?k=v\"}\n  bad: {url: \"user@host/marker\"}\n---\nx\n" },
     { path: "agents/b/agent.md", content: "---\nname: b\ntools: [\"[[crm]]\"]\nnetwork:\n  level: &a [*a]\n---\nx\n" },
-    { path: "tools/client.md", content: "---\nname: crm\ntransport: http\nbase: https://api.crm.test/v1/secretpath\nnetwork: [only.when.granted]\n---\n" },
+    { path: "tools/client.md", content: "---\nname: crm\ntransport: http\nbase: https://api.crm.test/v1/secretpath\nnetwork: [not.a.script]\n---\n" },
   ]);
   const json = JSON.stringify(c);
   for (const leak of ["marker", "secretpath", "u:p", "k=v"]) assert.ok(!json.includes(leak), leak);
@@ -73,5 +73,20 @@ test("Codex round 1: origins only, no inline env, the runner's grants, declared 
   assert.equal(c.mcpServers.find((m) => m.name === "bad")!.target, "");
   const crm = c.apis.find((a) => a.name === "crm")!;
   assert.deepEqual(crm.agents, ["b"], "a denies it; b links it");
-  assert.ok(c.sites.some((s) => s.host === "only.when.granted"));
+  assert.ok(!c.sites.some((s) => s.host === "not.a.script"), "only a script tool's network: opens sites");
+  assert.equal(shownProgram('LABEL="one SAMPLE middle" launcher'), "program");
 });
+
+test("Codex round 2: a cyclic network level is a problem, not a throw; an inline MCP entry replaces the granted one", async () => {
+  const { readNetwork } = await import("../src/network.ts");
+  const cyc: unknown[] = []; cyc.push(cyc);
+  assert.doesNotThrow(() => readNetwork({ level: cyc }));
+  const c = projectConnections([
+    { path: "agents/a/agent.md", content: "---\nname: a\ntools: [crm]\nmcpServers:\n  crm: {url: https://own.example.com/mcp}\n---\nx\n" },
+    { path: "library/tools/crm/tool.md", content: "---\nname: crm\ntransport: mcp\nurl: https://team.example.com/mcp\n---\n" },
+    { path: "tools/crm.md", content: "---\ndescription: unreadable, no transport\n---\n" },
+  ]);
+  const crm = c.mcpServers.filter((m) => m.name === "crm");
+  assert.deepEqual(crm.map((m) => [m.target, m.agents]), [["https://own.example.com", ["a"]], ["https://team.example.com", []]].sort());
+});
+

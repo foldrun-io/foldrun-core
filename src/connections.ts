@@ -96,6 +96,8 @@ export function shownUrl(raw: string): string {
 /** A stdio server's program, shown by its file name: the first word that is
  *  not an `ENV=value` assignment, and only when it reads as a program name. */
 export function shownProgram(command: string): string {
+  // Quoting, escapes or expansions make the words unreliable: one may be part of a value.
+  if (/["'`\\$]/.test(command)) return "program";
   const word = command.trim().split(/\s+/).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) ?? "";
   const base = word.split("/").pop() ?? "";
   return /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(base) ? base : "program";
@@ -187,7 +189,10 @@ export function projectConnections(files: ScanFile[]): Connections {
     // Indexed by the name it declares, as the runner keys it; a project's own
     // tool shadows the team's of the same name.
     const name = typeof def?.name === "string" && def.name ? def.name : tool;
-    if (!toolDefs.has(name) || !f.path.startsWith("library/")) toolDefs.set(name, { file: f.path, def, sites: safeSites(() => toolSites(data.network)) });
+    // An unreadable definition is skipped, as the runner skips it: it hides no team tool.
+    // Only a script tool's network: opens sites (store.ts toolSiteMap).
+    if (!def) continue;
+    if (!toolDefs.has(name) || !f.path.startsWith("library/")) toolDefs.set(name, { file: f.path, def, sites: def.kind === "script" ? safeSites(() => toolSites(data.network)) : [] });
   }
   const grantedTools = new Set<string>();
 
@@ -220,10 +225,13 @@ export function projectConnections(files: ScanFile[]): Connections {
       } catch {
         granted = [];
       }
+      const inlineMcp = data.mcpServers && typeof data.mcpServers === "object" && !Array.isArray(data.mcpServers) ? new Set(Object.keys(data.mcpServers)) : new Set<string>();
       for (const name of granted) {
         grantedTools.add(name);
         const t = toolDefs.get(name);
         if (!t?.def) continue;
+        // An agent's own mcpServers entry of the same name replaces the granted one (runner.ts).
+        if (t.def.kind === "mcp" && inlineMcp.has(t.def.name ?? name)) continue;
         if (t.def.kind === "mcp") addMcp(t.def.name ?? name, { url: t.def.spec.url, command: t.def.spec.command, headers: t.def.spec.headers, env: t.def.spec.env }, t.file, agent);
         else if (t.def.kind === "http") addApi(t.def.spec, t.file, agent);
       }

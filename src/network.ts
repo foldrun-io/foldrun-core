@@ -271,7 +271,7 @@ export function readNetwork(raw: unknown, where = "network"): { setting: Network
     if (typeof v === "string" && (NETWORK_LEVELS as readonly string[]).includes(v.trim().toLowerCase())) {
       return v.trim().toLowerCase() as NetworkLevel;
     }
-    problems.push(`${key} is ${NETWORK_LEVELS.join(", ")} — not ${JSON.stringify(v)}.`);
+    problems.push(`${key} is ${NETWORK_LEVELS.join(", ")} — not ${shown(v)}.`);
     return undefined;
   };
   if (typeof raw === "string" && (NETWORK_LEVELS as readonly string[]).includes(raw.trim().toLowerCase())) {
@@ -444,6 +444,15 @@ fi`;
 }
 
 /** A site as a YAML flow item: `*.x` would read as an alias, so it is quoted. */
+/** A value for a message: a cyclic YAML alias cannot be stringified, and must not throw. */
+function shown(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? String(v);
+  } catch {
+    return "a value that refers to itself";
+  }
+}
+
 const siteItem = (site: string) => (/^[a-z0-9]/.test(site) ? site : JSON.stringify(site));
 
 /** `network:` as one line of YAML, the shortest of the three shapes that
