@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { Worker } from "node:worker_threads";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { LAUNCHER } from "./local-sandbox.ts";
 import { symbols } from "./lsp.ts";
 import { CHECK_MAX_BYTES, CHECK_MS, CHECK_MS_WALLED, checkerFor, guardChange, readBounded, type CheckOptions } from "./edit-check.ts";
@@ -40,6 +40,10 @@ export interface ToolContext {
   signal: AbortSignal;
   /** Files read in this session → their mtime when read. */
   reads: Map<string, number>;
+  /** A text file's content hash when Read showed it (FOL-377): a later mtime that moved with the same bytes (a shell
+   *  command put the file back) does not make it stale. Dropped whenever a write refreshes `reads` — what the model
+   *  knows is then what it wrote. Absent: the mtime alone decides, as before. */
+  readHashes?: Map<string, string>;
   /** The process groups this session's commands started. A command that
    *  left something in the background has returned, but what it left is
    *  still the step's: the loop ends every group when the step ends. */
@@ -58,6 +62,9 @@ export interface ToolContext {
   /** The letter a job id starts with (default "b"): a second list of jobs — foldrun code's outside the sandbox —
    *  names its own so neither is mistaken for the other. */
   jobPrefix?: string;
+  /** The tool that takes a job id back (default "Bash"): the one that started it. foldrun code's outside jobs are
+   *  started by bash_outside, and Bash does not know them (FOL-378). */
+  jobTool?: string;
   /** This call's output as a foreground command prints it (FOL-625); set per call by the loop. */
   onOutput?: (text: string) => void;
   /** The shell a command runs in when there are no walls (default `bash` from PATH): a client running commands as
@@ -451,9 +458,26 @@ function staleReason(ctx: ToolContext, file: string): string | null {
   }
   const seen = ctx.reads.get(file);
   if (seen === undefined) return `${file} exists and has not been read in this session — Read it first, then change it`;
-  if (seen !== mtime) return `${file} changed on disk since it was read — Read it again, then change it`;
+  if (seen !== mtime) {
+    // The time moved: the bytes may not have (a shell command wrote the same text back, FOL-377). Only the bytes
+    // Read showed count; a file this session wrote itself has no hash and keeps the time rule.
+    const was = ctx.readHashes?.get(file);
+    if (was !== undefined) {
+      try {
+        if (contentHash(fs.readFileSync(file)) === was) {
+          ctx.reads.set(file, mtime);
+          return null;
+        }
+      } catch {
+        /* unreadable now: stale */
+      }
+    }
+    return `${file} changed on disk since it was read${was !== undefined ? " (its text differs now — a shell command or another program changed it)" : ""} — Read it again, then change it`;
+  }
   return null;
 }
+
+const contentHash = (buf: Buffer): string => createHash("sha256").update(buf).digest("hex");
 
 /** The largest image Read shows a model: the providers take about 5 MB of base64 (FOL-295). */
 export const READ_IMAGE_BYTES = Math.floor(3.75 * 1024 * 1024);
@@ -555,11 +579,13 @@ const read: EngineTool = {
       if (!dim || !dim.w || !dim.h) return fail(`${file} looks like an image but its header cannot be read — it may be damaged; not shown`);
       if (Math.max(dim.w, dim.h) > 8000) return fail(`${file} is ${dim.w}×${dim.h} px — larger than a model is shown (8000 px a side); make a smaller copy and Read that`);
       ctx.reads.set(file, stat.mtimeMs);
+      ctx.readHashes?.delete(file);
       const said = `${file}: ${image.slice(6).toUpperCase()} image, ${dim.w}×${dim.h} px, ${size}`;
       return { text: said, parts: [{ type: "text", text: said }, { type: "image", data: buf.toString("base64"), mediaType: image }] };
     }
     if (looksBinary(buf)) return fail(`${file} is not a text file`);
     ctx.reads.set(file, stat.mtimeMs);
+    (ctx.readHashes ??= new Map()).set(file, contentHash(buf));
     const text = buf.toString("utf8");
     if (!text.length) return { text: "(the file is empty)" };
     const lines = text.split("\n");
@@ -643,6 +669,7 @@ const write: EngineTool = {
       return fail(`${file} was not written: ${err instanceof Error ? err.message : String(err)}`);
     }
     ctx.reads.set(file, fs.statSync(file).mtimeMs);
+    ctx.readHashes?.delete(file);
     return { text: `${existed ? "Wrote" : "Created"} ${file} (${content.length} characters)${note ? `\n${note}` : ""}` };
   },
 };
@@ -822,7 +849,7 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
         if (ctx.sandbox) await writeInside(d.file, d.before, ctx);
         else writeWhole(d.file, d.before);
         if (matched.has(d.file)) ctx.reads.delete(d.file);
-        else ctx.reads.set(d.file, fs.statSync(d.file).mtimeMs);
+        else (ctx.reads.set(d.file, fs.statSync(d.file).mtimeMs), ctx.readHashes?.delete(d.file));
       } catch {
         left.push(`${d.file} (could not be put back — it holds the new text)`);
       }
@@ -845,14 +872,14 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
       // One stat, inside this try: a failed one takes the rollback, as before.
       const writtenAt = fs.statSync(p.file).mtimeMs;
       if (matched.has(p.file)) written.set(p.file, writtenAt);
-      else ctx.reads.set(p.file, writtenAt);
+      else (ctx.reads.set(p.file, writtenAt), ctx.readHashes?.delete(p.file));
     } catch (err) {
       // All or nothing: what was written goes back — this file too, if its write landed before the error.
       const left = await undo([...done, p]);
       return fail(`nothing was changed: ${p.file} could not be written (${err instanceof Error ? err.message : String(err)})${left.length ? `; and ${left.join(", ")}` : done.length ? "; the files written before it were put back" : ""}`);
     }
   }
-  for (const [file, at] of written) ctx.reads.set(file, at);
+  for (const [file, at] of written) (ctx.reads.set(file, at), ctx.readHashes?.delete(file));
   const total = plan.reduce((n, p) => n + p.count, 0);
   return { text: `Edited ${plan.length} file${plan.length === 1 ? "" : "s"} (${total} replacement${total === 1 ? "" : "s"}): ${plan.map((p) => p.file).join(", ")}${notes.length ? `\n${notes.join("\n")}` : ""}` };
 }
@@ -950,6 +977,7 @@ const edit: EngineTool = {
       return fail(`${file} was not changed: ${err instanceof Error ? err.message : String(err)}`);
     }
     ctx.reads.set(file, fs.statSync(file).mtimeMs);
+    ctx.readHashes?.delete(file);
     return { text: `Edited ${file} (${all ? count : 1} replacement${(all ? count : 1) === 1 ? "" : "s"})${note ? `\n${note}` : ""}` };
   },
 };
@@ -1553,7 +1581,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   const jobs = (ctx.jobs ??= new Map());
   // A finished job the model has read to the end makes room for a new one.
   for (const [id, j] of jobs) if (j.exit && j.read >= j.base + j.out.length && jobs.size >= BG_JOBS_MAX) jobs.delete(id);
-  if (jobs.size >= BG_JOBS_MAX) return fail(`${BG_JOBS_MAX} background jobs are already kept in this step — stop one (Bash with job and stop: true) first`);
+  if (jobs.size >= BG_JOBS_MAX) return fail(`${BG_JOBS_MAX} background jobs are already kept in this step — stop one (${ctx.jobTool ?? "Bash"} with job and stop: true) first`);
   if (ctx.signal.aborted) return fail("the step was stopped before the command ran");
   const n = (jobSeq.get(jobs) ?? 0) + 1;
   jobSeq.set(jobs, n);
@@ -1608,7 +1636,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   await waitJob(job, BG_FIRST_MS, ctx.signal);
   const news = jobNews(job, ctx);
   return {
-    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with Bash {job: "${id}", stdin?, wait?, stop?}; it ends with the step.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
+    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with ${ctx.jobTool ?? "Bash"} {job: "${id}", stdin?, wait?, stop?}; it ends with the step.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
     ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}),
   };
 }
