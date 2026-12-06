@@ -1005,7 +1005,7 @@ function subagentModel(value: unknown, name: string, parentProvider: string | nu
   const raw = String(value).trim();
   // A retired tier word (FOL-753) still stored runs on its family, said so.
   if (retiredModelWord(raw)) {
-    push("info", `subagents: "${name}" — its ${retiredModelMessage(raw)}; it ran on ${retiredModelWord(raw)}`);
+    push("info", `subagents: "${name}" — its ${retiredModelMessage(raw)}; it runs on ${retiredModelWord(raw)}`);
     return subagentModel(retiredModelWord(raw), name, parentProvider, push);
   }
   // A bare Claude id, or a pinned family (`opus-5.5`), is Anthropic's too
@@ -3512,7 +3512,7 @@ async function runStepBody(
     // Only this attempt's model is said (a list's later entry is for a later try).
     const attemptModel = commandStep ? undefined : step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model;
     const retiredWord = typeof attemptModel === "string" && retiredModelWord(attemptModel) ? attemptModel : undefined;
-    if (retiredWord) push("info", `${retiredModelMessage(retiredWord)} — this step ran on ${retiredModelWord(retiredWord)}`);
+    if (retiredWord) push("info", `${retiredModelMessage(retiredWord)} — it runs on ${retiredModelWord(retiredWord)}`);
     // Chosen, but not to be had now: failed with why, before a sandbox —
     // never onto the account's stored key or the operator's.
     if (!commandStep && supply.kind === "refused") {

@@ -258,7 +258,7 @@ test("a step still stored on a retired tier word runs on its family, saying the 
     assert.equal(done?.status, "completed");
     assert.equal(ran, 1);
     const said = done!.steps[0].events.map((e) => e.text).join("\n");
-    assert.match(said, /model: "max" is no longer a model name.*`opus`.*ran on opus/);
+    assert.match(said, /model: "max" is no longer a model name.*`opus`.*runs on opus/);
   });
 });
 
