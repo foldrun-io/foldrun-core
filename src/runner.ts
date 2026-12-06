@@ -6973,14 +6973,24 @@ export function createFlowRun(
   // A snapshot run leaves the shared folder alone (FOL-496): its steps' outputs
   // are kept for it alone, and another run of the agent may not have archived
   // what it copied back there yet.
-  const runRoot = workspaceDir(tenant, workspace);
-  for (const agent of run.snapshot ? [] : new Set(run.steps.map((s) => s.agent))) {
+  resetAgentOutputs(workspaceDir(tenant, workspace), run);
+
+  return run;
+}
+
+/** Every agent a run will touch starts from an empty outputs/ (see createFlowRun). Run again where the run is
+ *  DRIVEN, before its first step (FOL-399): the pod that makes the record is not always the one that drives it,
+ *  each with its own disk, so the files an earlier run's copy-back left on the driving pod's disk were archived
+ *  as this run's ("a failed run looks like it produced a patch"). A snapshot run and a run that has already
+ *  started (a resume, an approval) are left alone: their earlier steps' files are the work. */
+export function resetAgentOutputs(runRoot: string, run: RunRecord): void {
+  if (run.snapshot || !run.steps.every((s) => s.status === "pending")) return;
+  for (const agent of new Set(run.steps.map((s) => s.agent))) {
+    if (!isAgentName(agent)) continue;
     const outputs = path.join(runRoot, "agents", agent, "outputs");
     fs.rmSync(outputs, { recursive: true, force: true });
     fs.mkdirSync(outputs, { recursive: true });
   }
-
-  return run;
 }
 
 export function startFlowRun(
@@ -7242,6 +7252,7 @@ function driveRunInner(
   }
   const pDir = workspaceDir(tenant, workspace);
   const runRoot = pDir;
+  resetAgentOutputs(runRoot, run);
   /**
    * Persist the run — carrying forward a stop that arrived while we were busy.
    *
