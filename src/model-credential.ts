@@ -61,7 +61,10 @@ export function resolveModelCredential(source: Record<string, string | undefined
       env: { ...base, CLAUDE_CODE_OAUTH_TOKEN: source.CLAUDE_CODE_OAUTH_TOKEN!, ANTHROPIC_API_KEY: "" },
     };
   }
-  return { kind: "none", label: "none set", env: {} };
+  // No credential here (the machine's saved login answers): the remaps
+  // still go with it (Codex r3, FOL-753).
+  const remaps = Object.fromEntries(Object.values(FAMILY_ENV_NAMES).filter((n) => set(source[n])).map((n) => [n, source[n]!]));
+  return { kind: "none", label: "none set", env: remaps };
 }
 
 /** The line a step's trail carries, and what goes wrong when there is none. */
