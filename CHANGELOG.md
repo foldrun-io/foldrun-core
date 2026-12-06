@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.1.0] — 2026-12-06
+
+- fix(connections): quoted commands, unreadable tools, inline MCP overrides, script-only sites, a cyclic level never throws (Codex round 2) ([618e5b5](https://github.com/foldrun-io/foldrun-core/commit/618e5b5))
+- fix(connections): origins only, the runner's grants and names, odd YAML (Codex round 1) ([a209815](https://github.com/foldrun-io/foldrun-core/commit/a209815))
+- feat(connections): what a project reaches out to, read from its files ([6e6e708](https://github.com/foldrun-io/foldrun-core/commit/6e6e708))
+
 ## [47.0.0] — 2026-12-06
 
 ### Breaking changes
