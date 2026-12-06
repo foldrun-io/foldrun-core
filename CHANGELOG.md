@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.2.0] — 2026-12-06
+
+- fix(ops-log): the route field also takes the word unmatched (FOL-760) ([5236463](https://github.com/foldrun-io/foldrun-core/commit/5236463))
+- feat(ops-log): route and method fields for the web's one line per API request (FOL-760) ([bf7f414](https://github.com/foldrun-io/foldrun-core/commit/bf7f414))
+
 ## [47.1.0] — 2026-12-06
 
 - fix(connections): quoted commands, unreadable tools, inline MCP overrides, script-only sites, a cyclic level never throws (Codex round 2) ([618e5b5](https://github.com/foldrun-io/foldrun-core/commit/618e5b5))
