@@ -251,6 +251,7 @@ test("errorFields of null, undefined or a plain value is NotAnError (the cause c
 test("an API request line carries the route pattern and the method; a raw path, a query or a lower-case method does not fit (FOL-760)", () => {
   const line = opsLine("info", "api.request", { route: "/v1/workspaces/{workspace}/runs/{id}", method: "GET", status: 403, ms: 12, tenant: "acme" });
   assert.deepEqual([line.route, line.method, line.status, line.ms, line.tenant], ["/v1/workspaces/{workspace}/runs/{id}", "GET", 403, 12, "acme"]);
-  for (const r of ["v1/x", "/v1/x?key=1", "/v1/a b", "/v1/م", "https://x/v1", "/" + "a".repeat(130)]) assert.equal(opsLine("info", "api.request", { route: r }).route, undefined, r);
+  assert.equal(opsLine("info", "api.request", { route: "unmatched" }).route, "unmatched");
+  for (const r of ["v1/x", "unmatched2", "Unmatched", "/v1/x?key=1", "/v1/a b", "/v1/م", "https://x/v1", "/" + "a".repeat(130)]) assert.equal(opsLine("info", "api.request", { route: r }).route, undefined, r);
   for (const m of ["get", "GET ", "GETTTTTT", "G"]) assert.equal(opsLine("info", "api.request", { method: m }).method, undefined, m);
 });
