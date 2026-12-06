@@ -143,6 +143,9 @@ export const FIELDS: Record<string, Kind> = {
   // request's stream flag; `stream` stays the word it was (stdout/stderr).
   client: "id", clientVersion: "id", answered: "bool", maxTokens: "num", messages: "num",
   tools: "num", streaming: "bool", json: "bool",
+  // A connection pool's state when something it serves keeps failing
+  // (`total` above is its size): connections idle, and callers waiting.
+  idle: "num", waiting: "num",
   // Where a gateway call came from and how it ended (26 Nov 2026): the
   // caller's country as two letters (counts per country, never a person),
   // the ms until its request body was in, and the bytes it sent. How it ended
@@ -246,6 +249,32 @@ export function opsLog(level: OpsLevel, event: string, fields: OpsFields = {}): 
  *  a few fixed markers our own code and the cluster write are matched in its
  *  message, which never leaves this function. */
 export function errorClass(err: unknown): ErrorClass {
+  // A wrapper (drizzle's "Failed query") hides the driver's error in `cause`:
+  // the first link that says more than "ours, unknown" gives the class.
+  for (const link of causeChain(err)) {
+    const c = errorClassOf(link);
+    if (c !== "platform_error") return c;
+  }
+  return "platform_error";
+}
+
+/** The error and the errors it was caused by, outermost first, at most four
+ *  links (a cycle or a long chain is cut). */
+function causeChain(err: unknown): unknown[] {
+  const out: unknown[] = [];
+  let cur: unknown = err;
+  for (let i = 0; i < 4 && cur && typeof cur === "object" && !out.includes(cur); i++) {
+    out.push(cur);
+    try {
+      cur = (cur as { cause?: unknown }).cause;
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+function errorClassOf(err: unknown): ErrorClass {
   try {
     if (!err || typeof err !== "object") return "platform_error";
     const e = err as { name?: unknown; code?: unknown; status?: unknown; statusCode?: unknown; errorClass?: unknown; message?: unknown };
@@ -339,8 +368,19 @@ export function stackFrames(stack: unknown, max = 5, skip = 0): string[] {
 export function errorFields(err: unknown): OpsFields {
   try {
     const e = (err && typeof err === "object" ? err : {}) as { name?: unknown; code?: unknown; syscall?: unknown; status?: unknown; statusCode?: unknown; stack?: unknown; opsReason?: unknown };
-    const code = typeof e.code === "string" ? e.code : typeof e.code === "number" ? String(e.code) : undefined;
-    const status = typeof e.status === "number" ? e.status : typeof e.statusCode === "number" ? e.statusCode : undefined;
+    // The code, syscall and status come from the first link of the cause
+    // chain that has one: a wrapped driver error still names its SQLSTATE.
+    let code: string | undefined;
+    let syscall: unknown;
+    let status: number | undefined;
+    for (const link of causeChain(err)) {
+      const l = link as { code?: unknown; syscall?: unknown; status?: unknown; statusCode?: unknown };
+      const c = typeof l.code === "string" ? l.code : typeof l.code === "number" ? String(l.code) : undefined;
+      if (code === undefined && c && CODE.test(c) && knownCode(c)) code = c;
+      if (syscall === undefined && typeof l.syscall === "string" && WORD.test(l.syscall)) syscall = l.syscall;
+      const s = typeof l.status === "number" ? l.status : typeof l.statusCode === "number" ? l.statusCode : undefined;
+      if (status === undefined && s !== undefined) status = s;
+    }
     let errorName = "NotAnError";
     if (err instanceof Error) {
       const cls = (err as { constructor?: { name?: unknown } }).constructor?.name;
@@ -349,8 +389,8 @@ export function errorFields(err: unknown): OpsFields {
     return {
       errorClass: errorClass(err),
       errorName,
-      code: code && CODE.test(code) && knownCode(code) ? code : undefined,
-      syscall: typeof e.syscall === "string" && WORD.test(e.syscall) ? e.syscall : undefined,
+      code,
+      syscall: typeof syscall === "string" ? syscall : undefined,
       status,
       // A reason our own code attached (`opsReason`: a word, by FIELDS).
       reason: typeof e.opsReason === "string" && WORD.test(e.opsReason) ? e.opsReason : undefined,
