@@ -13,6 +13,55 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [46.0.0] — 2026-12-06
+
+### Breaking changes
+
+- MODEL_TIERS, resolveTier and the Tier type are removed (10a7df0)
+- `MODEL_TIERS` from `@foldrun/core` is gone (it was never deprecated)
+- `resolveTier` from `@foldrun/core` is gone (it was never deprecated)
+- `resolveModel` from `@foldrun/core` — parameter 1 changed
+- `Tier` from `@foldrun/core` is gone (it was never deprecated)
+- `ProviderSpec` from `@foldrun/core` — models changed
+- `providerEnvFor` from `@foldrun/core` — parameter 1 changed
+- `lintFlowModels` from `@foldrun/core` — parameter 4 changed
+- `MODEL_TIERS` from `@foldrun/core/model-names` is gone (it was never deprecated)
+- `Tier` from `@foldrun/core/model-names` is gone (it was never deprecated)
+- `resolveTier` from `@foldrun/core/model-names` is gone (it was never deprecated)
+- `resolveModel` from `@foldrun/core/model-names` — parameter 1 changed
+
+### New in the public API
+
+- `CLAUDE_FAMILIES` from `@foldrun/core`
+- `DEFAULT_MODEL` from `@foldrun/core`
+- `FAMILY_ENV_NAMES` from `@foldrun/core`
+- `wireModelOf` from `@foldrun/core`
+- `claudeFamily` from `@foldrun/core`
+- `isLatestFamily` from `@foldrun/core`
+- `retiredModelWord` from `@foldrun/core`
+- `retiredModelMessage` from `@foldrun/core`
+- `ClaudeFamily` from `@foldrun/core`
+- `CLAUDE_FAMILIES` from `@foldrun/core/model-names`
+- `ClaudeFamily` from `@foldrun/core/model-names`
+- `DEFAULT_MODEL` from `@foldrun/core/model-names`
+- `claudeFamily` from `@foldrun/core/model-names`
+- `FAMILY_ENV_NAMES` from `@foldrun/core/model-names`
+- `wireModelOf` from `@foldrun/core/model-names`
+- `familyRemap` from `@foldrun/core/model-names`
+- `isLatestFamily` from `@foldrun/core/model-names`
+- `retiredModelWord` from `@foldrun/core/model-names`
+- `retiredModelMessage` from `@foldrun/core/model-names`
+
+- fix(model): one trimmed remap lookup for admission and the engine (Codex r5, FOL-753) ([e746aae](https://github.com/foldrun-io/foldrun-core/commit/e746aae))
+- fix(engine): a set family remap wins even when it names the family (Codex r4, FOL-753) ([4948c5b](https://github.com/foldrun-io/foldrun-core/commit/4948c5b))
+- fix(model): Codex r3 on FOL-753 — remaps go with a saved login too; the engine remaps only a bare family ([1fd8e8e](https://github.com/foldrun-io/foldrun-core/commit/1fd8e8e))
+- fix(model): Codex r2 on FOL-753 — remaps ride the credential, fallback fable, step models refused at deploy, graders keep grading ([0a21828](https://github.com/foldrun-io/foldrun-core/commit/0a21828))
+- fix(model): Codex r1 on FOL-753 — fable remap everywhere, retired words never sent, deploy refuses them ([83366e8](https://github.com/foldrun-io/foldrun-core/commit/83366e8))
+
+### model
+
+- name models by family — fable, opus, sonnet, haiku (latest), opus-5.5 pins; fast/default/max retired (FOL-753) ([10a7df0](https://github.com/foldrun-io/foldrun-core/commit/10a7df0))
+
 ## [45.3.0] — 2026-12-06
 
 - fix(ops-log): errorFields of null or undefined is NotAnError again (the cause chain skips them) ([c83f570](https://github.com/foldrun-io/foldrun-core/commit/c83f570))
