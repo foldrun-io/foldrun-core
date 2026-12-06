@@ -335,6 +335,8 @@ test("Node's own fetch inside the walls goes to the proxy, not to DNS (FOL-353)"
     const r = await bash(`echo "flag=$NODE_USE_ENV_PROXY"; node -e "${probe("https://foldrun-sbx-probe.example.com/")}"`);
     assert.match(r.text, /flag=1\b/, r.text);
     assert.doesNotMatch(r.text, /ENOTFOUND|EAI_AGAIN/, r.text);
+    // FOL-395: the one warning Node prints for it does not reach the command's output.
+    assert.doesNotMatch(r.text, /EnvHttpProxyAgent|ExperimentalWarning/, r.text);
     // The walls' proxy was asked about the site (and refused it): Node went through it, not around it.
     assert.ok(asked.includes("foldrun-sbx-probe.example.com:443"), `the proxy was asked: ${JSON.stringify(asked)} — ${r.text}`);
     // Loopback stays off the proxy in both spellings, IPv6 with brackets too (Codex: Node 22.21 matches "[::1]").
@@ -1745,4 +1747,11 @@ test("a folder deleted while the project is searched for repositories is passed 
     (fsMod as any).readdirSync = real;
     fs.rmSync(d, { recursive: true, force: true });
   }
+});
+
+test("the Node variables inside the walls: the proxy switch, and its one warning turned off beside the person's own NODE_OPTIONS (FOL-395)", async () => {
+  const { insideNodeEnv, PROXY_WARNING_OFF } = await import("../src/local-sandbox.ts");
+  assert.deepEqual(insideNodeEnv({}), { NODE_USE_ENV_PROXY: "1", NODE_OPTIONS: PROXY_WARNING_OFF });
+  assert.equal(insideNodeEnv({ NODE_OPTIONS: "--max-old-space-size=4096" }).NODE_OPTIONS, `--max-old-space-size=4096 ${PROXY_WARNING_OFF}`);
+  assert.equal(insideNodeEnv({ NODE_OPTIONS: `--x ${PROXY_WARNING_OFF}` }).NODE_OPTIONS, `--x ${PROXY_WARNING_OFF}`, "not added twice");
 });
