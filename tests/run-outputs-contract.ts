@@ -363,7 +363,12 @@ export function runOutputsContract(label: string, make: () => Promise<Harness>):
     const r = await publishRunOutputs(be, T, ws, run, "writer", d);
     const reasons = r.refused.map((x) => `${x.path}:${x.reason}`).sort();
     assert.ok(reasons.includes("bell\u0007.txt:name"), reasons.join(","));
-    if (onDisk.length === 3) assert.ok(reasons.some((x) => x.endsWith(":name") && /report/i.test(x)), "the case twin is refused");
+    // FOL-394: each refusal says which rule, in words with no part of the name.
+    assert.equal(r.refused.find((x) => x.path === "bell\u0007.txt")?.why, "a control character");
+    if (onDisk.length === 3) {
+      assert.ok(reasons.some((x) => x.endsWith(":name") && /report/i.test(x)), "the case twin is refused");
+      assert.match(r.refused.find((x) => /^report\.md$/i.test(x.path))?.why ?? "", /only by upper and lower case/);
+    }
     assert.ok((await listRunOutputs(T, ws, run)).some((f) => f.path === "ok.txt"));
   });
 

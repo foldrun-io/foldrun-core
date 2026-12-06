@@ -52,6 +52,7 @@ import {
   MODE_FILE,
   assertManifest,
   assertManifestPath,
+  manifestPathProblem,
   blobObjectKey,
   canonicalManifest,
   manifestId,
@@ -392,16 +393,16 @@ export async function publishRunOutputs(
   const kept: Candidate[] = [];
   const lower = new Map<string, string>();
   for (const c of walk(dir)) {
-    const refuse = (reason: RefusedOutput["reason"], limit?: number) => refused.push({ agent, path: c.rel, bytes: c.size, reason, ...(limit !== undefined ? { limit } : {}) });
+    const refuse = (reason: RefusedOutput["reason"], limit?: number, why?: string) => refused.push({ agent, path: c.rel, bytes: c.size, reason, ...(limit !== undefined ? { limit } : {}), ...(why ? { why } : {}) });
     try {
       assertManifestPath(c.rel, "run-output");
     } catch {
-      refuse("name");
+      refuse("name", undefined, manifestPathProblem(c.rel) ?? "a name the store refuses");
       continue;
     }
     const folded = c.rel.toLowerCase();
     if (lower.has(folded)) {
-      refuse("name");
+      refuse("name", undefined, "differs from another file of this agent only by upper and lower case");
       continue;
     }
     if (kept.length >= MAX_MANIFEST_FILES) {
