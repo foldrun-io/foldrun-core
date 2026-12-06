@@ -4392,6 +4392,8 @@ export interface RefusedOutput {
   reason: "file-cap" | "run-cap" | "name" | "count" | "unsafe";
   /** The cap in bytes that was exceeded (the count for "count"). */
   limit?: number;
+  /** For "name": the rule that refused it, in words with no part of the name (FOL-394). Absent on older rows. */
+  why?: string;
 }
 
 export interface RunRecord {

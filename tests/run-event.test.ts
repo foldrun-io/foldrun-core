@@ -200,3 +200,16 @@ test("ops trace attributes: only the span fields, only values in their ops-log s
 test("ops trace: none for a run that has not finished", () => {
   assert.equal(opsTrace(runWideEvent("acme", "desk", run([step({ status: "running" })], { status: "running", finishedAt: null }))), null);
 });
+
+test("a refused output name says which rule refused it, and the old sentence stays for rows without one (FOL-394)", async () => {
+  const { refusalText } = await import("../src/run-output-refusal.ts");
+  const { manifestPathProblem, assertManifestPath } = await import("../src/manifest.ts");
+  assert.match(refusalText({ agent: "a", path: "x.md", bytes: 1, reason: "name", why: "a control character" }), /its name cannot be stored \(a control character\)$/);
+  assert.match(refusalText({ agent: "a", path: "x.md", bytes: 1, reason: "name" }), /control characters, over 400 bytes, or differs/);
+  for (const [bad, why] of [["a\\b", /backslash/], ["/abs", /backslash, a leading slash/], ["a//b", /folder name/], ["a/../b", /folder name/], ["x\u0001y", /control/], ["é.txt".normalize("NFD"), /NFC/], ["z".repeat(256), /over 255 bytes/], ["d/".repeat(210), /over 400 bytes/]] as const) {
+    assert.match(manifestPathProblem(bad) ?? "", why, JSON.stringify(bad).slice(0, 30));
+    assert.throws(() => assertManifestPath(bad, "run-output"), undefined, "the same names assertManifestPath refuses");
+  }
+  assert.equal(manifestPathProblem(".claude/skills/badame/SKILL.md"), null);
+  assert.doesNotThrow(() => assertManifestPath(".claude/skills/badame/SKILL.md", "run-output"));
+});

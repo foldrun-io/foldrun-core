@@ -16,7 +16,9 @@ export function refusalText(r: RefusedOutput): string {
     case "unsafe":
       return `${r.agent}/${r.path} was not kept: it was replaced by a link or a pipe while the run ended, so it was not read`;
     default:
-      return `${r.agent}/${r.path} was not kept: its name cannot be stored (control characters, over 400 bytes, or differs from another file only by case)`;
+      return r.why
+        ? `${r.agent}/${r.path} was not kept: its name cannot be stored (${r.why})`
+        : `${r.agent}/${r.path} was not kept: its name cannot be stored (control characters, over 400 bytes, or differs from another file only by case)`;
   }
 }
 

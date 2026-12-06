@@ -141,6 +141,20 @@ export function assertManifestPath(rel: string, kind?: Manifest["kind"]): string
   return rel;
 }
 
+/** Why assertManifestPath refuses a run output's name, in words that hold no part of the name (FOL-394: the run
+ *  page said "its name cannot be stored" with three possible reasons and the person could not tell which). Null:
+ *  the name is fine. The same checks, in the same order, as assertManifestPath for a run output. */
+export function manifestPathProblem(rel: string): string | null {
+  if (typeof rel !== "string" || !rel) return "an empty name";
+  if (Buffer.byteLength(rel) > MAX_PATH_BYTES) return `a path over ${MAX_PATH_BYTES} bytes`;
+  if (rel.includes("\\") || rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) return "a backslash, a leading slash or a drive letter";
+  if (rel.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) return "an empty, . or .. folder name";
+  if (/[\u0000-\u001f\u007f]/.test(rel)) return "a control character";
+  if (rel.split("/").some((seg) => Buffer.byteLength(seg) > MAX_SEGMENT_BYTES)) return `a name over ${MAX_SEGMENT_BYTES} bytes`;
+  if (rel !== rel.normalize("NFC")) return "an accent stored as a letter plus a combining mark (not NFC)";
+  return null;
+}
+
 /** Two paths that differ only by case cannot both be extracted on a
  *  case-insensitive disk (macOS and Windows laptops, Docker Desktop volumes).
  *  Display casing is kept; a collision inside one manifest is refused. */
