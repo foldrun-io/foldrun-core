@@ -56,9 +56,9 @@ foldrun_version: "0.1"
 # provider:
 #   base_url: https://openrouter.ai/api
 #   token: \${OPENROUTER_API_KEY}
-#   models:            # what this gateway calls each tier
-#     fast: google/gemini-2.5-flash
-#     max: anthropic/claude-opus-4.1
+#   models:            # what this gateway calls each Claude family
+#     haiku: google/gemini-2.5-flash
+#     opus: anthropic/claude-opus-4.1
 #   headers:           # anything else the gateway wants
 #     X-Title: foldrun
 #
@@ -79,7 +79,7 @@ foldrun_version: "0.1"
 #   notify: {email: you@example.com, events: [failed]}
 #   alerts: {failure_rate: 30%}
 # evaluation:          # how work is judged
-#   judge: {model: fast}
+#   judge: {model: haiku}
 ---
 
 # ${account}
@@ -175,7 +175,7 @@ agents/*/workspace
       content: `---
 name: researcher
 description: Finds one thing worth writing about, and says why.
-model: fast
+model: haiku
 effort: high
 size: small
 tools:
@@ -440,7 +440,7 @@ trigger: manual          # manual | schedule | webhook | email | flow | once | w
 schedule: "0 9 * * 1"    # cron, when trigger: schedule
 timezone: Australia/Sydney
 owner: ana@example.com   # who answers for it; else the workspace's, else the account's
-model: default           # a default for every step here
+model: sonnet            # a default for every step here
 effort: low
 overlap: skip            # skip | queue — what a second run does while one is live
 priority: normal         # high | normal | low — where its runs stand in the queue
@@ -450,7 +450,7 @@ a2a: { publish: false }  # true: outside agents may call it over A2A (admin only
 
 1. [[researcher]] — Find three sources on {{topic}}.
 2. [[writer]] — Draft from what the researcher found.
-   model: max
+   model: opus
    verify: judge: the draft cites every source
 3?. [[editor]] — Tighten it.
 4!. [[publisher]] — Publish it.
@@ -472,7 +472,7 @@ Indented under a step, any of:
 | \`verify: <shell>\` | the step fails unless the command exits 0; the reply is in \`$FOLDRUN_REPLY_FILE\`, this attempt's id in \`$FOLDRUN_STEP_ATTEMPT_ID\` (stamp proof with it: a retry must not pass on an earlier attempt's); one line written to \`$FOLDRUN_FAIL_RUN_FILE\` with a non-zero exit ends the whole run, no retry or rescue |
 | \`verify: judge: <claim>\` | a model grades the claim against the output |
 | \`verify: contains:\` / \`not-contains:\` / \`matches:\` / \`file:\` | the cheap checks, no shell |
-| \`model:\` / \`effort:\` | override the flow's default for this step; \`model: [fast, default]\` is one per attempt (cheap first, the bigger one only after a failed try) |
+| \`model:\` / \`effort:\` | override the flow's default for this step; \`model: [haiku, sonnet]\` is one per attempt (cheap first, the bigger one only after a failed try) |
 | \`max_output_tokens:\` | the longest one reply may be, in tokens, for this step |
 | \`loop: 3\` / \`until: <condition>\` | repeat until it holds, at most 5 |
 | \`each: lines\` | run once per line of the previous result |
@@ -505,7 +505,7 @@ by a model: what this role is for, what it must not do, what good looks like.
 name: researcher
 description: Finds and summarises sources.
 owner: ana@example.com      # who answers for it; else the workspace's, else the account's
-model: default              # fast | default | max
+model: sonnet               # fable | opus | sonnet | haiku (the latest), opus-5.5 pins, or provider/model
 effort: low                 # how hard to think about it
 size: large                 # small | large | heavy — the sandbox it rents
 media: text                 # text | as-is — an image handed to it: read into text (no image tokens) or looked at itself
@@ -567,7 +567,7 @@ Link documents to each other with \`[[wikilinks]]\` — the name, not the path.
       content: `---
 name: writer-quality
 agent: writer
-model: fast
+model: haiku
 effort: low
 ---
 

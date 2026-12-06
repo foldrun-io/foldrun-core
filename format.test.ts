@@ -20,6 +20,10 @@ import {
   parseToolDef,
   reorderFlowSteps,
   resolveModel,
+  claudeFamily,
+  retiredModelWord,
+  retiredModelMessage,
+  wireModelOf,
   resolveEffort,
   isEffortWord,
   parseProvider,
@@ -247,22 +251,28 @@ test("only recognised HTTP verbs survive, and the default is read-only", () => {
 
 // ---------------------------------------------------------------- models
 
-test("tiers resolve, explicit ids pass through", () => {
-  assert.equal(resolveModel("fast"), "haiku");
+test("a family name is its latest, a version pins it, ids pass through (FOL-753)", () => {
   assert.equal(resolveModel(undefined), "sonnet");
+  for (const f of ["fable", "opus", "sonnet", "haiku"]) assert.equal(resolveModel(f), f);
+  assert.equal(resolveModel("Opus"), "opus");
+  assert.equal(resolveModel("opus-5.5"), "claude-opus-5-5");
+  assert.equal(resolveModel("fable-5.2"), "claude-fable-5-2");
+  assert.equal(resolveModel("haiku-5"), "claude-haiku-5");
   assert.equal(resolveModel("claude-opus-5"), "claude-opus-5");
+  assert.equal(resolveModel("deepseek/deepseek-chat"), "deepseek/deepseek-chat");
+  assert.equal(claudeFamily("claude-sonnet-5-5"), "sonnet");
+  assert.equal(claudeFamily("opus-5.5"), "opus");
+  assert.equal(claudeFamily("gpt-6"), null);
 });
 
-test("every reasonable word for a tier lands on that tier", () => {
-  for (const w of ["fast", "small", "cheap", "mini", "light", "low", "HAIKU"]) {
-    assert.equal(resolveModel(w), "haiku", w);
-  }
-  for (const w of ["default", "standard", "base", "balanced", "mid", "Medium", "normal"]) {
-    assert.equal(resolveModel(w), "sonnet", w);
-  }
-  for (const w of ["max", "large", "big", "best", "smart", "high", "deep", "Opus"]) {
-    assert.equal(resolveModel(w), "opus", w);
-  }
+test("the old tier words are retired: each names the family it ran on, none is a model", () => {
+  for (const w of ["fast", "small", "cheap", "mini", "light", "low"]) assert.equal(retiredModelWord(w), "haiku", w);
+  for (const w of ["default", "standard", "base", "balanced", "mid", "Medium", "normal"]) assert.equal(retiredModelWord(w), "sonnet", w);
+  for (const w of ["max", "large", "big", "best", "smart", "high", "deep"]) assert.equal(retiredModelWord(w), "opus", w);
+  for (const w of ["opus", "haiku", "sonnet", "fable", "opus-5.5", "gpt-6"]) assert.equal(retiredModelWord(w), null, w);
+  assert.match(retiredModelMessage("max"), /no longer a model name.*`opus`/);
+  // Passed through, never mapped: a caller refuses it first.
+  assert.equal(resolveModel("max"), "max");
 });
 
 test("a step's own model and effort are parsed, and beat the flow's", () => {
@@ -299,30 +309,44 @@ test("unset effort is null, and so is a word we don't know", () => {
   assert.equal(isEffortWord("max"), false);
 });
 
-test("model and effort are separate axes — same word, different meaning", () => {
-  // `max` is opus on `model:` and think-hardest on `effort:`. Both are the
-  // canonical name on their own key, and neither leaks into the other.
-  assert.equal(resolveModel("max"), "opus");
+test("pins in every shape resolve to one id; a family's remap is read for all four; inherited names are not retired words", () => {
+  for (const w of ["opus-5.5", "opus-5-5", "claude-opus-5-5"]) assert.equal(resolveModel(w), "claude-opus-5-5", w);
+  assert.equal(resolveModel("opus-5-5-20261101"), "claude-opus-5-5-20261101");
+  assert.equal(wireModelOf("fable", { ANTHROPIC_DEFAULT_FABLE_MODEL: "gw/big" }), "gw/big");
+  assert.equal(wireModelOf("haiku", { ANTHROPIC_DEFAULT_HAIKU_MODEL: "gw/small" }), "gw/small");
+  assert.equal(wireModelOf("claude-opus-5-5", { ANTHROPIC_DEFAULT_OPUS_MODEL: "gw/x" }), "claude-opus-5-5", "a pin is not remapped");
+  for (const w of ["constructor", "__proto__", "toString"]) assert.equal(retiredModelWord(w), null, w);
+});
+
+test("model and effort are separate axes — `max` is an effort, never a model", () => {
+  assert.equal(retiredModelWord("max"), "opus");
   assert.equal(resolveEffort("max"), "max");
-  assert.equal(resolveModel("fast"), "haiku");
   assert.equal(resolveEffort("fast"), "low");
 });
 
 // ---------------------------------------------------------------- provider
 
-test("a gateway renames our tiers, and every word for a tier is a key", () => {
+test("a gateway renames a Claude family's latest, keyed by the family", () => {
   const spec = parseProvider({
     base_url: "https://openrouter.ai/api",
     token: "${OPENROUTER_API_KEY}",
-    models: { small: "google/gemini-2.5-flash", max: "anthropic/claude-opus-4.1" },
+    models: { haiku: "google/gemini-2.5-flash", opus: "anthropic/claude-opus-4.1", fable: "x/big" },
   })!;
-  assert.deepEqual(spec.models, { fast: "google/gemini-2.5-flash", max: "anthropic/claude-opus-4.1" });
+  assert.deepEqual(spec.models, { haiku: "google/gemini-2.5-flash", opus: "anthropic/claude-opus-4.1", fable: "x/big" });
   assert.deepEqual(spec.warnings, []);
   const env = providerEnvFor(spec);
   assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "google/gemini-2.5-flash");
   assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, "anthropic/claude-opus-4.1");
-  // A tier the block says nothing about keeps ours.
+  assert.equal(env.ANTHROPIC_DEFAULT_FABLE_MODEL, "x/big");
+  // A family the block says nothing about keeps ours.
   assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, undefined);
+});
+
+test("an old tier key in models: is refused with the family it was", () => {
+  const spec = parseProvider({ base_url: "https://x.test", models: { fast: "a/b", max: "c/d" } })!;
+  assert.deepEqual(spec.models, {});
+  assert.equal(spec.warnings.length, 2);
+  assert.match(spec.warnings[0], /"fast" is not a model family.*was haiku/);
 });
 
 test("a models: key that is not a tier is reported, not guessed at", () => {

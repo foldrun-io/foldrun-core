@@ -3,7 +3,7 @@
 //   provider:
 //     name: groq
 //     token: ${GROQ_API_KEY}
-//     models: { fast: llama-3.3-70b-versatile }
+//     models: { haiku: llama-3.3-70b-versatile }
 //
 // A name resolves to three facts: which wire format the endpoint speaks,
 // where it is, and which header the key travels in. Everything here is
@@ -471,7 +471,7 @@ export const PROVIDERS: readonly ProviderPreset[] = [
  * These are not the provider's knobs, they are the conversation: the
  * messages, the tools the agent declared, whether the reply streams, and
  * which model the tier resolved to. A file that could overwrite them could
- * silently break the agent loop — or make `model: fast` mean something else
+ * silently break the agent loop — or make `model: haiku` mean something else
  * — from a line that looks like a tuning option. Everything else passes
  * through untouched, because a vendor's own parameters are the vendor's
  * business and this format will never model them.

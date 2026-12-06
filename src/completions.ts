@@ -48,15 +48,18 @@ export interface CompletionContext {
   title: string;
 }
 
+// Each family's latest (FOL-753); a pinned version or another provider's
+// model comes from the vocabulary below.
 const MODELS: Completion[] = [
-  { label: "fast", hint: "haiku — cheap, for checks and triage" },
-  { label: "default", hint: "sonnet — the working default" },
-  { label: "max", hint: "opus — the most capable" },
+  { label: "haiku", hint: "the latest Haiku — cheap, for checks and triage" },
+  { label: "sonnet", hint: "the latest Sonnet — the working default" },
+  { label: "opus", hint: "the latest Opus — the most capable" },
+  { label: "fable", hint: "the latest Fable — the largest" },
 ];
 
 // Effort is the other knob, and the one people miss: it decides how long the
-// model thinks, not which model thinks. `fast` + `max` is a real pairing —
-// the cheap model, told to take its time — and no single tier can say it.
+// model thinks, not which model thinks. `haiku` + `effort: max` is a real
+// pairing — the cheap model, told to take its time.
 const EFFORTS: Completion[] = [
   { label: "low", hint: "minimal thinking, fastest" },
   { label: "medium", hint: "moderate" },
@@ -161,7 +164,7 @@ const FIELDS: Record<string, Completion[]> = {
   agent: [
     { label: "name", insert: "name: ", hint: "required" },
     { label: "description", insert: "description: ", hint: "required — what it does, and when" },
-    { label: "model", insert: "model: default" },
+    { label: "model", insert: "model: sonnet" },
     { label: "effort", insert: "effort: high", hint: "how hard it thinks" },
     { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "the longest one reply may be, in tokens" },
     { label: "tools", insert: "tools:\n  - write", hint: "what the runtime gives it" },
@@ -184,7 +187,7 @@ const FIELDS: Record<string, Completion[]> = {
     },
     {
       label: "provider.models",
-      insert: "provider:\n  base_url: https://\n  token: ${PROVIDER_TOKEN}\n  models:\n    fast: \n    default: \n    max: ",
+      insert: "provider:\n  base_url: https://\n  token: ${PROVIDER_TOKEN}\n  models:\n    haiku: \n    sonnet: \n    opus: ",
       hint: "what this gateway calls each tier",
     },
     {
@@ -260,7 +263,7 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "trigger", insert: "trigger: manual" },
     { label: "schedule", insert: "schedule: \"0 6 * * MON\"" },
     { label: "timezone", insert: "timezone: Australia/Sydney" },
-    { label: "model", insert: "model: fast", hint: "every step, unless the step says" },
+    { label: "model", insert: "model: sonnet", hint: "every step, unless the step says" },
     { label: "effort", insert: "effort: high", hint: "every step, unless the step says" },
     { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "every step's longest reply, unless the step says" },
   ],
@@ -268,7 +271,7 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "name", insert: "name: " },
     { label: "agent", insert: "agent: " },
     { label: "flow", insert: "flow: ", hint: "instead of agent:" },
-    { label: "model", insert: "model: fast", hint: "the judge's model" },
+    { label: "model", insert: "model: haiku", hint: "the judge's model" },
     { label: "effort", insert: "effort: low", hint: "the judge's effort" },
   ],
   // memory/ and knowledge/ are OKF bundles — `type` is the spec's one
@@ -372,7 +375,7 @@ const STEP_OPTIONS: Completion[] = [
   { label: "run", insert: "run: ", hint: "run this shell command in the agent's sandbox, no model" },
   { label: "output", insert: "output: json", hint: "the step returns a JSON value" },
   { label: "each", insert: "each: items", hint: "fan out: lines | items | rows of <csv>" },
-  { label: "model", insert: "model: fast" },
+  { label: "model", insert: "model: haiku" },
   { label: "effort", insert: "effort: high", hint: "this step only" },
   { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "the longest one reply may be, this step only" },
   { label: "approve", insert: "approve: true", hint: "pause for a human" },

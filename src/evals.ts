@@ -12,7 +12,7 @@
 //   ---
 //   name: writer-quality
 //   agent: writer            # or `flow: publish`
-//   model: fast              # the judge's model, not the agent's
+//   model: haiku             # the judge's model, not the agent's
 //   ---
 //
 //   ## mentions the audience
@@ -55,6 +55,7 @@ import {
   runVerdict,
   writeWorkspaceFile,
   resolveModel,
+  retiredModelWord,
   resolveEffort,
   assertSafeName,
   type Effort,
@@ -216,6 +217,12 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
 
   const trigger: EvalInfo["trigger"] = data.trigger === "manual" ? "manual" : data.trigger === "runs" ? "runs" : "deploy";
   const problems: string[] = [];
+  // A retired tier word (FOL-753) is never sent: the judge's default grades
+  // instead. It is not one of this eval's problems — a grader with a
+  // problem stops grading; check and the deploy refuse the word instead
+  // (config/invalid-value on model:).
+  const writtenModel = typeof data.model === "string" ? data.model : undefined;
+  const usable = (m: unknown): string | undefined => (typeof m === "string" && m.trim() && !retiredModelWord(m) ? m : undefined);
   const sample = parseSample(data.sample, problems);
   const improve = parseImprove(data.improve, problems);
   if (trigger !== "runs") {
@@ -248,7 +255,7 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
     file,
     agent: typeof data.agent === "string" ? data.agent : null,
     flow: typeof data.flow === "string" ? data.flow : null,
-    model: resolveModel(data.model ?? defaults.model ?? "fast"),
+    model: resolveModel(usable(writtenModel) ?? usable(defaults.model) ?? "haiku"),
     effort: resolveEffort(data.effort ?? defaults.effort ?? "low"),
     trigger,
     sample,
@@ -464,7 +471,7 @@ export function promoteRunToEval(
     // A flow eval costs a whole run and touches real systems, so it waits
     // for a person to press Run rather than following every push.
     const front =
-      `---\nname: ${evalName}\n${target.kind}: ${target.name}\nmodel: fast\n` +
+      `---\nname: ${evalName}\n${target.kind}: ${target.name}\nmodel: haiku\n` +
       (target.kind === "flow" ? "trigger: manual\n" : "") +
       `---\n`;
     content = `${front}\n${caseText}`;

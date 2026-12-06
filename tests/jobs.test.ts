@@ -131,28 +131,30 @@ test("judge: in AGENTS.md sets every eval's judge model unless the eval names on
   try {
     const ws = path.join(root, "acme/workspaces/desk");
     fs.mkdirSync(path.join(ws, "evals"), { recursive: true });
-    fs.writeFileSync(path.join(root, "acme/AGENTS.md"), fm("evaluation:\n  judge: {model: max, effort: high}\n"));
+    fs.writeFileSync(path.join(root, "acme/AGENTS.md"), fm("evaluation:\n  judge: {model: opus, effort: high}\n"));
     fs.writeFileSync(path.join(ws, "AGENTS.md"), fm("name: desk\n"));
     fs.writeFileSync(path.join(ws, "evals/a.md"), fm("agent: w\n") + "## c\ntask: x\nexpect:\n  - contains: y\n");
-    fs.writeFileSync(path.join(ws, "evals/b.md"), fm("agent: w\nmodel: fast\n") + "## c\ntask: x\nexpect:\n  - contains: y\n");
+    fs.writeFileSync(path.join(ws, "evals/b.md"), fm("agent: w\nmodel: haiku\n") + "## c\ntask: x\nexpect:\n  - contains: y\n");
     const { listEvals } = await import("../src/evals.ts");
     const { resolveModel } = await import("../src/store.ts");
     const by = Object.fromEntries(listEvals("acme", "desk").map((e) => [e.name, e]));
-    assert.equal(by.a.model, resolveModel("max"), "the account's judge: from inside evaluation:");
+    assert.equal(by.a.model, resolveModel("opus"), "the account's judge: from inside evaluation:");
     assert.equal(by.a.effort, "high");
-    assert.equal(by.b.model, resolveModel("fast"), "an eval's own model wins");
-    fs.writeFileSync(path.join(ws, "AGENTS.md"), fm("name: desk\njudge: {model: default}\n"));
-    assert.equal(listEvals("acme", "desk").find((e) => e.name === "a")?.model, resolveModel("default"), "the workspace's wins");
+    assert.equal(by.b.model, resolveModel("haiku"), "an eval's own model wins");
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), fm("name: desk\njudge: {model: sonnet}\n"));
+    assert.equal(listEvals("acme", "desk").find((e) => e.name === "a")?.model, resolveModel("sonnet"), "the workspace's wins");
     fs.writeFileSync(path.join(ws, "AGENTS.md"), fm("name: desk\njudge: {effort: low}\n"));
     const a2 = listEvals("acme", "desk").find((e) => e.name === "a");
-    assert.equal(a2?.model, resolveModel("max"), "field by field: the account's model stays");
+    assert.equal(a2?.model, resolveModel("opus"), "field by field: the account's model stays");
     assert.equal(a2?.effort, "low");
   } finally {
     if (prev === undefined) delete process.env.FOLDRUN_DATA; else process.env.FOLDRUN_DATA = prev;
     fs.rmSync(root, { recursive: true, force: true });
   }
   const { parseJudge } = await import("../src/judge-verdict.ts");
-  assert.match(parseJudge({ model: "fast", temperature: 1 }).problems.join(), /temperature — not a key/);
+  assert.match(parseJudge({ model: "haiku", temperature: 1 }).problems.join(), /temperature — not a key/);
+  assert.match(parseJudge({ model: "fast" }).problems.join(), /no longer a model name.*`haiku`/, "FOL-753");
+  assert.deepEqual(parseJudge({ model: "opus-5.5" }).problems, []);
 });
 
 test("writers: a trailing comment, a deeper same-named key, an indentless list, an inline block", async () => {
@@ -254,6 +256,28 @@ test("reading a list in a block the writers do not edit is empty; editing it is 
 test("a block that merges another map (<<:) refuses a key it may bring in", async () => {
   const { setNetworkSetting } = await import("../src/network.ts");
   assert.throws(() => setNetworkSetting("---\nbase: &policy {network: none}\nguardrail:\n  <<: *policy\n---\n", { level: "trusted" }), /not written one key per line/);
+});
+
+test("a retired model word is a check error and the deploy refuses it, in an agent, a flow and an eval (FOL-753)", async () => {
+  const { deployIssues } = await import("../src/deploy.ts");
+  const agent = { path: "agents/w/agent.md", content: "---\nname: w\nmodel: fast\n---\n\nWork.\n" };
+  const flow = { path: "flows/f.md", content: "---\nmodel: max\n---\n\n1. [[w]] — go\n" };
+  const evalFile = { path: "evals/e.md", content: "---\nagent: w\nmodel: default\n---\n\n## c\ntask: x\nexpect:\n  - contains: y\n" };
+  for (const f of [agent, flow, evalFile]) {
+    assert.ok(scanFiles([f]).some((x) => x.rule === "config/invalid-value" && x.level === "error"), f.path);
+    assert.ok(deployIssues([f]).some((i) => i.message.includes("no longer a model name")), f.path);
+  }
+  // A step's own model, alone or in a list, is refused at the deploy too.
+  const stepList = { path: "flows/g.md", content: "---\ntrigger: manual\n---\n\n1. [[w]] — go\n   retry: 1\n   model: [haiku, fast]\n" };
+  assert.ok(deployIssues([agent, stepList]).some((i) => i.where.startsWith("flows/g.md") && i.message.includes("no longer a model name")));
+  // A grader on a retired word keeps grading with the judge's default; check and the deploy say so.
+  const { parseEval } = await import("../src/evals.ts");
+  const grader = parseEval("e.md", "---\nflow: f\ntrigger: runs\nmodel: fast\n---\n\n## c\nexpect:\n  - contains: y\n");
+  assert.deepEqual(grader.problems, []);
+  assert.equal(grader.model, "haiku");
+  assert.equal(parseEval("e.md", "---\nagent: w\n---\n\n## c\ntask: x\nexpect:\n  - contains: y\n", { model: "max" }).model, "haiku", "nor through defaults");
+  const fine = { path: "agents/w/agent.md", content: "---\nname: w\nmodel: opus-5.5\n---\n\nWork.\n" };
+  assert.ok(!deployIssues([fine]).some((i) => i.message.includes("model")));
 });
 
 test("a flow that dedupes and debounces is a config/idempotency-with-debounce error, and the deploy refuses it (FOL-686)", async () => {

@@ -87,7 +87,7 @@ function changes(a: StepSide | null, b: StepSide | null): string[] {
   const newErrors = b.errors.filter((e) => !a.errors.includes(e));
   if (newErrors.length) out.push(`new error: ${newErrors[0]}`);
   if (a.instruction.trim() !== b.instruction.trim()) out.push("instruction changed");
-  if ((a.model ?? "") !== (b.model ?? "")) out.push(`model: ${a.model ?? "default"} → ${b.model ?? "default"}`);
+  if ((a.model ?? "") !== (b.model ?? "")) out.push(`model: ${a.model ?? "(unset)"} → ${b.model ?? "(unset)"}`);
   if (b.toolErrors > a.toolErrors) out.push(`tool errors: ${a.toolErrors} → ${b.toolErrors}`);
   const names = new Set([...Object.keys(a.tools), ...Object.keys(b.tools)]);
   const toolDiff = [...names]

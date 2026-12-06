@@ -20,7 +20,7 @@ import path from "node:path";
 import { configMatter } from "./matter.ts";
 import { z } from "zod";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
-import { resolveModel, resolveEffort, type Effort } from "./store.ts";
+import { resolveModel, resolveEffort, retiredModelWord, retiredModelMessage, type Effort } from "./store.ts";
 import { executeStep } from "./step-exec.ts";
 import { refNames } from "./refs.ts";
 
@@ -41,10 +41,11 @@ export interface ConsultSpec {
 export function gatherConsults(
   workspaceRoot: string,
   names: unknown,
-): { consults: ConsultSpec[]; missing: string[] } {
+): { consults: ConsultSpec[]; missing: string[]; refused?: { name: string; reason: string }[] } {
   const list = refNames(names);
   const consults: ConsultSpec[] = [];
   const missing: string[] = [];
+  const refused: { name: string; reason: string }[] = [];
   for (const name of list) {
     const file = path.join(workspaceRoot, "agents", name, "agent.md");
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || !fs.existsSync(file)) {
@@ -52,6 +53,13 @@ export function gatherConsults(
       continue;
     }
     const parsed = configMatter(fs.readFileSync(file, "utf8"));
+    // A colleague whose file still says a retired tier word (FOL-753) is
+    // not consulted: sent, its question would reach a model called "fast".
+    const written = (parsed.data as { model?: unknown }).model;
+    if (typeof written === "string" && retiredModelWord(written)) {
+      refused.push({ name, reason: retiredModelMessage(written.trim()) });
+      continue;
+    }
     consults.push({
       name,
       systemPrompt:
@@ -63,7 +71,7 @@ export function gatherConsults(
       effort: resolveEffort((parsed.data as { effort?: string }).effort),
     });
   }
-  return { consults, missing };
+  return { consults, missing, ...(refused.length ? { refused } : {}) };
 }
 
 export interface ConsultToolResult {

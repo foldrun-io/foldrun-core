@@ -22,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { dataRoot } from "./paths.ts";
-import { resolveModel, resolveTier, MODEL_TIERS, EFFORT_LEVELS, type Effort, type Tier, type FlowInfo } from "./store.ts";
+import { resolveModel, claudeFamily, isLatestFamily, EFFORT_LEVELS, type Effort, type ClaudeFamily, type FlowInfo } from "./store.ts";
 import type { FlowWarning } from "./flow-lint.ts";
 import { trimSlashes } from "./paths.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
@@ -413,20 +413,18 @@ export function lintFlowModels(
   flow: FlowInfo,
   agents: AgentModelInfo[],
   catalog: Catalog | null,
-  providerModels: Partial<Record<Tier, string>> = {},
+  providerModels: Partial<Record<ClaudeFamily, string>> = {},
 ): FlowWarning[] {
   if (!catalog) return [];
   const warnings: FlowWarning[] = [];
   const byName = new Map(agents.map((a) => [a.name, a]));
 
-  // The same remap the runner applies on the wire: a tier the provider
-  // block renames is checked as the gateway's id.
+  // The same remap the runner applies on the wire: a family's latest the
+  // provider block renames is checked as the gateway's id.
   const wire = (value: string): string => {
     const resolved = resolveModel(value);
-    const tier = (Object.entries(MODEL_TIERS) as [Tier, string][]).find(
-      ([, id]) => id === resolved,
-    )?.[0] ?? resolveTier(value);
-    return (tier && providerModels[tier]) || resolved;
+    const family = isLatestFamily(resolved) ? claudeFamily(resolved) : null;
+    return (family && providerModels[family]) || resolved;
   };
 
   flow.steps.forEach((step, i) => {

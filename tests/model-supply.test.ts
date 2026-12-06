@@ -410,7 +410,7 @@ test("Z.ai, Qwen, MiniMax and MiMo are sent only what each documents (10 Nov 202
     const block = supplyProviderBlock(name, { default: "x" }, undefined, true);
     assert.equal(new URL(String(block.base_url)).host, "models.foldrun.internal", name);
     assert.equal(block.format, "anthropic");
-    assert.deepEqual(block.models, { default: `${name}/x` });
+    assert.deepEqual(block.models, { sonnet: `${name}/x` }); // the operator's default tier is what `sonnet` runs on there (FOL-753)
   }
   const z: Record<string, unknown> = sdk();
   shapeRequest(SUPPLY_PROVIDERS.zai, z);
@@ -517,8 +517,8 @@ test("a model named outright runs on its own provider of foldrun's models (23 No
   );
 });
 
-test("a bare name with another provider's prefix routes too; a tier word and a bare Claude id stay on the account's provider", async () => {
-  for (const [model, provider, sent] of [["gpt-5", "openai", "openai/gpt-5"], ["default", "anthropic", "sonnet"], ["claude-opus-5-5", "anthropic", "claude-opus-5-5"], ["anthropic/claude-opus-5-5", "anthropic", "claude-opus-5-5"]] as const) {
+test("a bare name with another provider's prefix routes too; a Claude family and a bare Claude id stay on the account's provider", async () => {
+  for (const [model, provider, sent] of [["gpt-5", "openai", "openai/gpt-5"], ["sonnet", "anthropic", "sonnet"], ["claude-opus-5-5", "anthropic", "claude-opus-5-5"], ["anthropic/claude-opus-5-5", "anthropic", "claude-opus-5-5"]] as const) {
     const asked: unknown[] = [];
     await withAccount(
       { supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentModel: model, asked, supplyFor: (w) => ({ kind: "foldrun", provider: w.provider as "openai", tiers: {} }) },
@@ -527,7 +527,7 @@ test("a bare name with another provider's prefix routes too; a tier word and a b
         assert.equal(done.status, "completed", `${model}: ${events(done.steps[0])}`);
         assert.equal(done.steps[0].supplyProvider, provider, model);
         assert.equal(sentModel(c), sent, model);
-        assert.equal(asked.length, model.includes("/") || provider !== "anthropic" ? 1 : 0, `${model}: the platform is asked for a model named outright (its ceiling), never for a tier word or a bare Claude id`);
+        assert.equal(asked.length, model.includes("/") || provider !== "anthropic" ? 1 : 0, `${model}: the platform is asked for a model named outright (its ceiling), never for a Claude family or a bare Claude id`);
       },
     );
   }

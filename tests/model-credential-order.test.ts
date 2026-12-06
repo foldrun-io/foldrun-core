@@ -36,3 +36,11 @@ test("nothing set is said loudly, never silently the machine's login", () => {
   assert.match(line.text, /claude setup-token/);
   assert.equal(credentialLine(resolveModelCredential({ ANTHROPIC_API_KEY: "k" })).text, "model credential: API key (ANTHROPIC_API_KEY)");
 });
+
+test("each family's remap goes with the credential, and with none (FOL-753)", () => {
+  const remap = { ANTHROPIC_DEFAULT_FABLE_MODEL: "gw/big", ANTHROPIC_DEFAULT_HAIKU_MODEL: "gw/small" };
+  assert.deepEqual(resolveModelCredential({ ...remap, ANTHROPIC_API_KEY: "k" }).env, { ...remap, ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "" });
+  const none = resolveModelCredential(remap);
+  assert.equal(none.kind, "none");
+  assert.deepEqual(none.env, remap);
+});

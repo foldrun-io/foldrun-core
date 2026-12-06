@@ -76,7 +76,7 @@ const AGENT: FieldSpec[] = [
   { key: "name", type: "string", help: "kebab-case; the folder is the identity" },
   { key: "description", type: "string", help: "what it does and when — other agents and people read it" },
   { key: "owner", type: "string", help: "the person accountable for it — an email or a name; else the project's, else the account's" },
-  { key: "model", type: "string", help: "fast | default | max, an alias, a full model id, or provider/model (any model behind foldrun's proxy)" },
+  { key: "model", type: "string", help: "fable | opus | sonnet | haiku (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" },
   { key: "effort", type: "string", values: EFFORT_LEVELS, help: "how long it thinks" },
   { key: "max_output_tokens", type: ["number", "string"], help: "the most tokens one model reply may have, 1 to 1048576; on foldrun's models the price list's ceiling applies too" },
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "the sandbox it rents; anything else becomes large" },
@@ -141,7 +141,7 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "network_enforce", type: "boolean", help: "true: a site off a step's network: list is refused, not only named in the trace. The account's or the project's true is enough" },
   { key: "telemetry", type: "object", validated: true, help: "send each run as an OpenTelemetry trace — otlp: <https …/v1/traces>, headers: { authorization: ${SECRET} }" },
   { key: "deploy_block", type: "string", values: ["none", "secrets", "security"], help: "refuse a deploy on scanner findings: secrets (a key written in) or security (any security warning)" },
-  { key: "judge", type: "object", validated: true, help: "the model every judge: here grades with — {model: fast | default | max, effort}; an eval's own model: wins" },
+  { key: "judge", type: "object", validated: true, help: "the model every judge: here grades with — {model: haiku | sonnet | opus | fable or a pinned id, effort}; an eval's own model: wins" },
   { key: "schedule", type: ["string", "object"], validated: true, legacy: true, help: "refused: only a flow has a clock" },
 ];
 

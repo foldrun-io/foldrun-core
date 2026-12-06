@@ -33,7 +33,7 @@ test("run: refuses every option that asks for a model or its tool calls", () => 
     [
       "1. [[builder]] — Check.",
       "   run: npm test",
-      "   model: max",
+      "   model: opus",
       "   effort: high",
       "   max_output_tokens: 1000",
       "   max_turns: 3",
@@ -69,14 +69,14 @@ test("the checks a command step can use stay allowed", () => {
 });
 
 test("a step without run: is untouched by the run: rules", () => {
-  const s = flow(`1. [[writer]] — Draft it.\n   model: max\n   verify: judge: it is good`).steps[0]!;
+  const s = flow(`1. [[writer]] — Draft it.\n   model: opus\n   verify: judge: it is good`).steps[0]!;
   assert.equal(s.run, undefined);
   assert.equal(s.problems, undefined);
 });
 
 test("the command pattern writes run: on the step, and refuses it beside a model option", async () => {
   const { applyPatternEdit } = await import("../src/flow-patterns.ts");
-  const raw = "---\ntrigger: manual\n---\n\n1. [[builder]] — Build.\n2. [[writer]] — Write.\n   model: max\n";
+  const raw = "---\ntrigger: manual\n---\n\n1. [[builder]] — Build.\n2. [[writer]] — Write.\n   model: opus\n";
   const out = applyPatternEdit(raw, { op: "options", step: 0, set: { run: "npm ci && npm test" } });
   assert.match(out, /1\. \[\[builder\]\] — Build\.\n   run: npm ci && npm test\n2\./);
   assert.equal(applyPatternEdit(out, { op: "options", step: 0, set: { run: null } }), raw);

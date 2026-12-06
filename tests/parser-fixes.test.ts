@@ -75,10 +75,10 @@ test("the gbp-desk shape: prose and bullets after the last step stay out", () =>
 });
 
 test("an instruction followed straight by indented options keeps just itself", () => {
-  const [step] = flow("1. [[a]] — do the thing\n   model: max\n   retry: 2\n").steps;
+  const [step] = flow("1. [[a]] — do the thing\n   model: opus\n   retry: 2\n").steps;
   assert.equal(step.instruction, "do the thing");
   assert.equal(step.wrapped, undefined);
-  assert.equal(step.model, "max");
+  assert.equal(step.model, "opus");
   assert.equal(step.retry, 2);
 });
 
@@ -104,7 +104,7 @@ test("check warns about a wrapped instruction and names the agent", () => {
   assert.equal(w.length, 1);
   assert.match(w[0].message, /writer/);
   assert.notEqual(w[0].level, "error");
-  const quiet = lintFlow(flow("1. [[writer]] — write it\n   model: max\n"));
+  const quiet = lintFlow(flow("1. [[writer]] — write it\n   model: opus\n"));
   assert.equal(quiet.filter((x) => /more than one line/.test(x.message)).length, 0);
 });
 
@@ -179,15 +179,15 @@ test("the step line still parses every shape it did", () => {
 });
 
 test("FOL-661: model: takes one model, or a list of them, one per attempt; a list that does not read is a problem, never a model id", () => {
-  const one = flow("1. [[a]] — go\n   model: max\n").steps[0]!;
-  assert.equal(one.model, "max");
+  const one = flow("1. [[a]] — go\n   model: opus\n").steps[0]!;
+  assert.equal(one.model, "opus");
   assert.equal(one.models, undefined);
-  const list = flow("1. [[a]] — go\n   retry: 2\n   model: [fast, default, \"openai/gpt-5.5\"]\n").steps[0]!;
-  assert.equal(list.model, "fast", "the first attempt's");
-  assert.deepEqual(list.models, ["fast", "default", "openai/gpt-5.5"]);
+  const list = flow("1. [[a]] — go\n   retry: 2\n   model: [haiku, sonnet, \"openai/gpt-5.5\"]\n").steps[0]!;
+  assert.equal(list.model, "haiku", "the first attempt's");
+  assert.deepEqual(list.models, ["haiku", "sonnet", "openai/gpt-5.5"]);
   assert.equal(list.problems, undefined);
-  const single = flow("1. [[a]] — go\n   model: [default]\n").steps[0]!;
-  assert.equal(single.model, "default");
+  const single = flow("1. [[a]] — go\n   model: [sonnet]\n").steps[0]!;
+  assert.equal(single.model, "sonnet");
   assert.equal(single.models, undefined, "a list of one is that model");
   for (const bad of ["[fast, default", "[]", "[fast, ]", "[fast default]", "[fast, \"default]"]) {
     const s = flow(`1. [[a]] — go\n   model: ${bad}\n`).steps[0]!;
@@ -208,8 +208,8 @@ test("FOL-661: the model lint checks every model a list names, not only the firs
 });
 
 test("FOL-661: a later model: line replaces an earlier list", () => {
-  const s = flow("1. [[a]] — go\n   model: [max, default]\n   model: fast\n").steps[0]!;
-  assert.equal(s.model, "fast");
+  const s = flow("1. [[a]] — go\n   model: [opus, sonnet]\n   model: haiku\n").steps[0]!;
+  assert.equal(s.model, "haiku");
   assert.equal(s.models, undefined);
 });
 

@@ -9,6 +9,7 @@ import path from "node:path";
 import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
 import { checkMcpSpecs, grantedServer, type McpSpec } from "./mcp-specs.ts";
 import { COMPACTION_DEFAULTS, MIN_CONTEXT_WINDOW, compactionFor } from "./engine-compact.ts";
+import { resolveModel, retiredModelWord, retiredModelMessage, familyRemap } from "./model-names.ts";
 
 export const DEFAULT_MAX_TOKENS = 16_000;
 
@@ -31,9 +32,11 @@ export function addUsage(into: Usage, u: Partial<Record<keyof Usage, unknown>> |
   }
 }
 
-/** The tier names an agent may write, where the environment names no model
- *  for them. The SDK's binary resolves these itself; here it is said. */
+/** Each Claude family's latest, where the environment names no model for
+ *  it (ANTHROPIC_DEFAULT_<FAMILY>_MODEL). The SDK's binary resolves these
+ *  itself; here it is said. */
 export const TIER_DEFAULTS: Record<string, string> = {
+  fable: "claude-fable-5-2",
   haiku: "claude-haiku-5-5",
   sonnet: "claude-sonnet-5-5",
   opus: "claude-opus-5-5",
@@ -185,7 +188,7 @@ const EFFORT_WORDS = ["low", "medium", "high", "xhigh", "max"];
  * Sonnet 4.6, `xhigh` is new on Opus 4.7, Opus 4.5 takes low to high; a
  * word a model lacks runs as the nearest below it has. An older Claude
  * (Sonnet 4.5, Haiku 4.5: no `effort` parameter) is sent none. Another provider's
- * model, or a tier the gateway resolves, is sent the word: foldrun's
+ * model, or a family the gateway resolves, is sent the word: foldrun's
  * gateway fits it to what that provider runs (model-supply.ts
  * shapeRequest), and a provider's own endpoint is fitted by the caller
  * (fitEffortFor in engine-loop.ts).
@@ -217,7 +220,9 @@ export function takesEffort(model: string): boolean {
  * provider's endpoint has no such field.
  */
 export function showsThinking(model: string): boolean {
-  return /^claude-(fable|mythos|opus|sonnet)-5(-\d+)?$|^claude-haiku-5-5$/.test(model);
+  // A dated id (`claude-fable-5-2-20261101`, what a pinned version may
+  // resolve to) is the same model.
+  return /^claude-(fable|mythos|opus|sonnet)-5(-\d+)?(-\d{8})?$|^claude-haiku-5-5(-\d{8})?$/.test(model);
 }
 
 export function hookFns(hooks: unknown, event: string): HookFn[] {
@@ -289,8 +294,12 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   if (names.includes("Bash") && !localSandbox && sandbox?.enabled !== false && options.engineHostShell !== true) {
     throw new Error(`the ${engine} engine has no OS sandbox for the shell on this host — run the step in a container.`);
   }
-  const model = String(options.model ?? "");
-  if (!model) throw new Error(`the ${engine} engine needs a model`);
+  const written = String(options.model ?? "").trim();
+  if (!written) throw new Error(`the ${engine} engine needs a model`);
+  // The same model words a step takes (FOL-753): a retired tier word is
+  // refused, a pinned family (`opus-5.5`) is its full id.
+  if (retiredModelWord(written)) throw new Error(retiredModelMessage(written));
+  const model = resolveModel(written);
   const limits = commandLimitsOf(options.commandLimits);
   // Tools the host brings, as EngineTool objects: they sit beside the
   // built-in ones and go through canUseTool and the hooks like them.
@@ -324,7 +333,10 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     ...(typeof options.keepOutputDir === "string" && path.isAbsolute(options.keepOutputDir) && listed.includes("Read") ? { keepOutputDir: options.keepOutputDir } : {}),
     userAgent: typeof options.userAgent === "string" && /^[!-~][ -~]{0,199}$/.test(options.userAgent) && !/claude|anthropic/i.test(options.userAgent) ? options.userAgent : "foldrun-engine",
     ...mcpClientOf(options.mcpClient),
-    model: env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`] || TIER_DEFAULTS[model] || model,
+    // Only a bare family is remapped, as admission reads it (wireModelOf).
+    // A set remap wins even when it names the family itself; the
+    // runtime's default only when it is unset.
+    model: familyRemap(model, env) ?? (Object.hasOwn(TIER_DEFAULTS, model) ? TIER_DEFAULTS[model] : undefined) ?? model,
     systemPrompt: typeof options.systemPrompt === "string" ? options.systemPrompt : "",
     ...(typeof options.systemTail === "string" && options.systemTail ? { systemTail: options.systemTail } : {}),
     // Bash says the limits it keeps here (Codex): the model plans its commands from the description.

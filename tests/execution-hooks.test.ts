@@ -46,7 +46,7 @@ async function withHooks(fake: Fake, refuse: (step: number, admits: number, mode
     const ws = path.join(root, "acme/workspaces/desk");
     for (const a of ["worker", "fixer", "pricey"]) {
       fs.mkdirSync(path.join(ws, "agents", a), { recursive: true });
-      fs.writeFileSync(path.join(ws, "agents", a, "agent.md"), `---\nname: ${a}\ndescription: works\n${a === "pricey" ? "model: max\n" : ""}---\n\nWork.\n`);
+      fs.writeFileSync(path.join(ws, "agents", a, "agent.md"), `---\nname: ${a}\ndescription: works\n${a === "pricey" ? "model: opus\n" : ""}---\n\nWork.\n`);
     }
     fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
     fs.mkdirSync(path.join(ws, "flows"), { recursive: true });
@@ -186,18 +186,18 @@ test("admission is asked for the model the step will run on: the agent's own whe
     const run = startFlowRun("acme", "desk", [step({ agent: "pricey" })], "f");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "completed");
-    assert.equal(calls.admit[0].model, resolveModel("max"));
+    assert.equal(calls.admit[0].model, resolveModel("opus"));
   });
 });
 
 test("a retry on another model is admitted again; refused, the run ends refused, said as the reason", async () => {
-  await withHooks(async () => bad(), (_s, admits, model) => (admits === 2 && model === resolveModel("max") ? "Max models are paid from bought credit only" : null), async (calls) => {
-    const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] }), step({ group: 2 })], "f");
+  await withHooks(async () => bad(), (_s, admits, model) => (admits === 2 && model === resolveModel("opus") ? "Max models are paid from bought credit only" : null), async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["haiku", "opus"] }), step({ group: 2 })], "f");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "failed");
     const change = calls.admit.find((c) => c.modelChange);
     assert.ok(change, "re-admitted for the second model");
-    assert.equal(change!.model, resolveModel("max"));
+    assert.equal(change!.model, resolveModel("opus"));
     assert.equal(done!.steps[0].tries?.length, 1, "the second attempt never ran");
     assert.match(done!.billingRefused ?? "", /bought credit only/);
     assert.equal(done!.steps[1].status === "completed", false);
@@ -234,20 +234,32 @@ test("the untagged meter bills a step with no rows at all from its own figures, 
 
 // Codex round 2 on B3b-1: each test below fails on 5cf1f42.
 
-test("admission names the model as sent on the wire: a tier the gateway maps is asked under the mapped id", async () => {
+test("admission names the model as sent on the wire: a family the gateway maps is asked under the mapped id", async () => {
   const before = process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
   process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-fable-5-2";
   try {
     await withHooks(async () => ok(), () => null, async (calls) => {
-      const run = startFlowRun("acme", "desk", [step({ model: "max" })], "f");
+      const run = startFlowRun("acme", "desk", [step({ model: "opus" })], "f");
       await waitForRun("acme", "desk", run.id, 20_000);
       assert.equal(calls.admit[0].wireModel, "claude-fable-5-2");
-      assert.equal(calls.admit[0].model, "opus", "the resolved tier too, for a supply's own table");
+      assert.equal(calls.admit[0].model, "opus", "the resolved family too, for a supply's own table");
     });
   } finally {
     if (before === undefined) delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
     else process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = before;
   }
+});
+
+test("a step that still names a retired tier word fails before it runs, saying the family to write (FOL-753)", async () => {
+  let ran = 0;
+  await withHooks(async () => (ran++, ok()), () => null, async () => {
+    const run = startFlowRun("acme", "desk", [step({ model: "max" })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.equal(ran, 0, "no sandbox, no model call");
+    const said = done!.steps[0].events.map((e) => e.text).join("\n");
+    assert.match(said, /model: "max" is no longer a model name.*`opus`/);
+  });
 });
 
 test("the untagged meter bills a legacy row with no seconds at its step's seconds and size, as runListMeter does", () => {
@@ -313,13 +325,13 @@ test("a re-attach never pops an untagged row of an earlier loop cycle", () => {
 
 // Codex round 4 on B3b-1: each test below fails on f148a23.
 
-test("a tier change the host maps to one id is still a model change: admitted again", async () => {
+test("a family change the host maps to one id is still a model change: admitted again", async () => {
   const before = { h: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, o: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL };
   process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "same-model";
   process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = "same-model";
   try {
     await withHooks(async () => bad(), () => null, async (calls) => {
-      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] })], "f");
+      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["haiku", "opus"] })], "f");
       await waitForRun("acme", "desk", run.id, 20_000);
       const change = calls.admit.find((c) => c.modelChange);
       assert.ok(change, "the max attempt was admitted");
@@ -338,7 +350,7 @@ test("admission reads the agent's model as it is when the step starts, not when 
   const fake: Fake = async () => {
     if (++n === 1) {
       const file = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/pricey/agent.md");
-      fs.writeFileSync(file, "---\nname: pricey\ndescription: works\nmodel: fast\n---\n\nWork.\n");
+      fs.writeFileSync(file, "---\nname: pricey\ndescription: works\nmodel: haiku\n---\n\nWork.\n");
     }
     return ok();
   };
@@ -400,7 +412,7 @@ test("a retry whose agent's model changed since the last try is admitted again, 
   const fake: Fake = async () => {
     if (++n === 1) {
       const file = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md");
-      fs.writeFileSync(file, "---\nname: worker\ndescription: works\nmodel: max\n---\n\nWork.\n");
+      fs.writeFileSync(file, "---\nname: worker\ndescription: works\nmodel: opus\n---\n\nWork.\n");
       return bad();
     }
     return ok();
@@ -445,7 +457,7 @@ test("the step runs the agent model its admission funded, even when the file cha
     const before = platform.stepAdmit;
     registerPlatform({
       stepAdmit: async (a) => {
-        if (!a.resume) fs.writeFileSync(path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md"), "---\nname: worker\ndescription: works\nmodel: max\n---\n\nWork.\n");
+        if (!a.resume) fs.writeFileSync(path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md"), "---\nname: worker\ndescription: works\nmodel: opus\n---\n\nWork.\n");
         // Sonnet is funded; Opus is refused.
         return a.model === "opus" ? "opus is bought credit only" : null;
       },
@@ -493,7 +505,7 @@ test("a changed-model retry whose admission was out when a sibling's check ended
     });
     try {
       // worker fails on fast and retries on max; fixer, started after, ends the run while max is asked for.
-      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] }), step({ agent: "fixer", group: 1 })], "f");
+      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["haiku", "opus"] }), step({ agent: "fixer", group: 1 })], "f");
       await waitForRun("acme", "desk", run.id, 20_000);
       assert.ok(!ran.includes("opus"), `the max retry never ran (ran: ${ran.join(", ")})`);
     } finally {
@@ -528,7 +540,7 @@ test("a model-change admission records and runs the model it asked for, not one 
   const fake: Fake = async (a) => {
     models.push(a.input.model);
     if (models.length === 1) {
-      write("fast");
+      write("haiku");
       return bad();
     }
     return ok();
@@ -537,7 +549,7 @@ test("a model-change admission records and runs the model it asked for, not one 
     const before = platform.stepAdmit;
     registerPlatform({
       stepAdmit: async (a) => {
-        if (a.modelChange) write("max");
+        if (a.modelChange) write("opus");
         return a.model === "opus" ? "opus is bought credit only" : null;
       },
     });
@@ -675,7 +687,7 @@ test("a retry approved for another model without a payer still says whose key it
       stepAdmit: async (a) => (a.firstGo && a.model === "opus" && a.supply === "operator" ? "max is not funded on the operator's key" : null),
     });
     try {
-      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["fast", "max"] })], "f");
+      const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["haiku", "opus"] })], "f");
       const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
       assert.deepEqual(sent, ["haiku"], "the max retry never ran");
       assert.match(done!.billingRefused ?? "", /operator's key/);

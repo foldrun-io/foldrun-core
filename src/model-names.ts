@@ -1,69 +1,112 @@
-// Model and effort words: which tier or level a word in `model:` or
-// `effort:` names. Its own module, importing only frontmatter-fields, so a
+// Model and effort words: which model family or level a word in `model:`
+// or `effort:` names. Its own module, importing only frontmatter-fields, so a
 // caller that needs these few functions does not load the whole of store.ts
 // and everything it reaches (FOL-265: foldrun code loaded all of core, about
-// 67 MB, for resolveTier and resolveEffort on every turn).
+// 67 MB, for resolveModel and resolveEffort on every turn).
 import { EFFORT_LEVELS } from "./frontmatter-fields.ts";
 export { EFFORT_LEVELS } from "./frontmatter-fields.ts";
 
-// Model selection. Tiers are the portable default — they keep working as
-// models are renamed. An explicit alias or full model id is passed straight
-// through for callers who want to pin one.
-export const MODEL_TIERS: Record<string, string> = {
-  fast: "haiku",
-  default: "sonnet",
-  max: "opus",
-};
+// Model selection (owner, 6 Dec 2026, FOL-753): a model is named by its
+// real family — `fable`, `opus`, `sonnet`, `haiku` — and a bare family name
+// is that family's latest model (the Agent SDK's own aliases, which a
+// provider block or the platform may point elsewhere through the SDK's
+// ANTHROPIC_DEFAULT_<FAMILY>_MODEL env). A version pins: `opus-5.5` (or
+// `opus-5-5`) is `claude-opus-5-5`. A full id or `provider/model` is passed
+// straight through. The old tier words (`fast`, `default`, `max` and their
+// synonyms) are gone, no alias: `foldrun check` names the family to write
+// instead, and a step that still says one is refused before it runs.
 
-// The same three tiers under every name someone reasonably reaches for.
-// Nobody should have to learn our vocabulary to pick a model, and the
-// alternative to accepting `small` is worse than pedantic: an unrecognised
-// word is passed through as a model id, so `model: small` would reach the
-// provider as a model called "small" and fail the step at run time, on a
-// file that reads perfectly. A synonym table is cheaper than that error.
-const MODEL_ALIASES: Record<string, keyof typeof MODEL_TIERS> = {
-  fast: "fast",
-  small: "fast",
-  cheap: "fast",
-  mini: "fast",
-  light: "fast",
-  low: "fast",
-  haiku: "fast",
+/** The Claude families, newest-largest first. */
+export const CLAUDE_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
+export type ClaudeFamily = (typeof CLAUDE_FAMILIES)[number];
 
-  default: "default",
-  standard: "default",
-  base: "default",
-  balanced: "default",
-  mid: "default",
-  medium: "default",
-  normal: "default",
-  sonnet: "default",
+/** What a step runs on when nothing names a model. The platform may set
+ *  its own (console `models.default`); this is the runtime's. */
+export const DEFAULT_MODEL: ClaudeFamily = "sonnet";
 
-  max: "max",
-  large: "max",
-  big: "max",
-  best: "max",
-  smart: "max",
-  high: "max",
-  deep: "max",
-  opus: "max",
-};
+const FAMILY_SET: ReadonlySet<string> = new Set(CLAUDE_FAMILIES);
 
-export type Tier = keyof typeof MODEL_TIERS;
+// `opus-5.5`, `opus-5-5`, `claude-opus-5-5`, `claude-opus-5-5-20261101`:
+// the family and its version.
+const PINNED = /^(?:claude-)?(fable|opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?(?:-(\d{8}))?$/;
 
-/** Which tier a word names, or null if it names none. Exported because the
- *  provider block keys a remap table by tier and should accept every word
- *  `model:` does — one vocabulary, not two. */
-export function resolveTier(value: unknown): Tier | null {
+/** Which Claude family a model word names — bare (`opus`) or pinned
+ *  (`opus-5.5`, `claude-opus-5-5`) — or null when it names none. */
+export function claudeFamily(value: unknown): ClaudeFamily | null {
   if (typeof value !== "string" || !value.trim()) return null;
-  return MODEL_ALIASES[value.trim().toLowerCase()] ?? null;
+  const word = value.trim().toLowerCase().replace(/\[1m\]$/, "");
+  if (FAMILY_SET.has(word)) return word as ClaudeFamily;
+  const m = PINNED.exec(word);
+  return m ? (m[1] as ClaudeFamily) : null;
 }
 
-export function resolveModel(value: unknown): string {
-  const raw = typeof value === "string" && value.trim() ? value.trim() : "default";
-  const tier = resolveTier(raw);
-  if (tier) return MODEL_TIERS[tier];
-  return raw; // "claude-opus-5" | a provider's own id | …
+/** The SDK env that points a family's alias at another id. */
+export const FAMILY_ENV_NAMES: Readonly<Record<ClaudeFamily, string>> = {
+  fable: "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  sonnet: "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  haiku: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+};
+
+/** What a resolved model is sent as under an env: a bare family the env
+ *  remaps is the env's id, anything else itself. The one place every
+ *  family's remap is read (admission, funding, catalogue, prices). */
+export function wireModelOf(model: string, env: Record<string, string | undefined>): string {
+  return familyRemap(model, env) ?? model;
+}
+
+/** The id an env points a bare family at (trimmed), or undefined when the
+ *  word is not a bare family or its variable is unset or blank. The one
+ *  lookup admission and the engine both use. */
+export function familyRemap(model: string, env: Record<string, string | undefined>): string | undefined {
+  const lower = model.trim().toLowerCase();
+  if (!FAMILY_SET.has(lower)) return undefined;
+  const id = env[FAMILY_ENV_NAMES[lower as ClaudeFamily]]?.trim();
+  return id ? id : undefined;
+}
+
+/** True when the word is a bare family name (the family's latest). */
+export function isLatestFamily(value: unknown): value is ClaudeFamily {
+  return typeof value === "string" && FAMILY_SET.has(value.trim().toLowerCase());
+}
+
+/** The id a model word is sent as. Unset → DEFAULT_MODEL; a bare family →
+ *  itself (the SDK's alias for its latest); `opus-5.5` → `claude-opus-5-5`;
+ *  anything else as written (a full id, `provider/model`, a provider's own
+ *  name). A retired tier word is passed through too: callers refuse it
+ *  first with `retiredModelWord`, never here. */
+export function resolveModel(value?: unknown): string {
+  const raw = typeof value === "string" && value.trim() ? value.trim() : DEFAULT_MODEL;
+  const lower = raw.toLowerCase();
+  if (FAMILY_SET.has(lower)) return lower;
+  // The same shapes claudeFamily reads: `opus-5.5`, `opus-5-5`,
+  // `opus-5-5-20261101` become the full id; `claude-…` is already one.
+  const m = PINNED.exec(lower);
+  if (m && !lower.startsWith("claude-")) return `claude-${m[1]}-${m[2]}${m[3] ? `-${m[3]}` : ""}${m[4] ? `-${m[4]}` : ""}`;
+  return raw;
+}
+
+// The words `model:` took before 6 Dec 2026, each with the family it ran
+// on, so `foldrun check` and a refused step can say what to write instead.
+// `haiku`, `sonnet` and `opus` were synonyms too; they are family names now.
+const RETIRED: Readonly<Record<string, ClaudeFamily>> = {
+  fast: "haiku", small: "haiku", cheap: "haiku", mini: "haiku", light: "haiku", low: "haiku",
+  default: "sonnet", standard: "sonnet", base: "sonnet", balanced: "sonnet", mid: "sonnet", medium: "sonnet", normal: "sonnet",
+  max: "opus", large: "opus", big: "opus", best: "opus", smart: "opus", high: "opus", deep: "opus",
+};
+
+/** The family a retired tier word (`fast`, `default`, `max`, `small`, …)
+ *  ran on, or null when the word is not one. */
+export function retiredModelWord(value: unknown): ClaudeFamily | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const word = value.trim().toLowerCase();
+  return Object.hasOwn(RETIRED, word) ? RETIRED[word]! : null;
+}
+
+/** The sentence every surface says about a retired word. */
+export function retiredModelMessage(value: string): string {
+  const family = retiredModelWord(value);
+  return `model: "${value}" is no longer a model name — name the model: ${family ? `\`${family}\` (what "${value}" ran on), or ` : ""}fable, opus, sonnet or haiku (the latest of each), a pinned version such as opus-5.5, or provider/model`;
 }
 
 // Effort is the other half of model selection, and the orthogonal one: the

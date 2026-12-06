@@ -1,7 +1,7 @@
 ---
 name: house-style
 agent: notetaker
-model: fast
+model: haiku
 ---
 
 ## uses a real number

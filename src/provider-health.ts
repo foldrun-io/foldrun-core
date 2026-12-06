@@ -193,15 +193,15 @@ export interface ProviderInUse {
   workspace: string | null;
   /** Human-readable origin: "account", "rank-desk", "rank-desk/writer". */
   declaredIn: string;
-  /** The model id a run would send for the cheapest tier, which is what a
+  /** The model id a run would send for the cheapest model, which is what a
    *  health check should spend. */
   model: string;
 }
 
-/** The cheapest tier's id for a provider block: what it calls `fast`, or
- *  our own fast model when it remaps nothing. */
+/** The cheapest model's id for a provider block: what it calls `haiku`, or
+ *  our own smallest model when it remaps nothing. */
 function cheapestModel(spec: ProviderSpec): string {
-  return spec.models.fast || spec.models.default || spec.models.max || "claude-haiku-4-5-20251001";
+  return spec.models.haiku || spec.models.sonnet || spec.models.opus || spec.models.fable || "claude-haiku-4-5-20251001";
 }
 
 function frontmatterOf(file: string): Record<string, unknown> {

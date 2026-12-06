@@ -51,6 +51,7 @@ import { webProblems, webWarnings, runnerEngines } from "./providers.ts";
 import { readLimits } from "./limits.ts";
 import { parseAlerts } from "./alerts.ts";
 import { parseTelemetry } from "./otel-config.ts";
+import { retiredModelWord, retiredModelMessage } from "./model-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { networkProblems } from "./network.ts";
 import { actionProblems } from "./web-actions.ts";
@@ -610,10 +611,12 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
   // a setting that does not do what the file says — a guardrail under
   // governance: guards nothing — so the deploy refuses it as check does
   // (config/conflict, config/misplaced; Codex debate, 21 Oct 2026). A flow
-  // that dedupes and debounces is refused the same way (FOL-686).
+  // that dedupes and debounces is refused the same way (FOL-686), and so
+  // is a retired model word (`model: fast`, FOL-753): every step on it would
+  // fail before it starts.
   for (const f of files) {
     const kind = schemaKindOf(f.path);
-    if (kind !== "agent" && kind !== "flow" && kind !== "agents-md") continue;
+    if (kind !== "agent" && kind !== "flow" && kind !== "agents-md" && kind !== "eval") continue;
     if (!opensFrontmatter(f.content)) continue;
     let front: Record<string, unknown>;
     try {
@@ -622,7 +625,7 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
       continue; // unparseable frontmatter is its own report
     }
     for (const p of frontmatterProblems(kind, front, () => null)) {
-      if (p.level === "error" && (p.rule === "config/conflict" || p.rule === "config/misplaced" || p.rule === "config/idempotency-with-debounce")) at(f.path, `${p.message} [${p.rule}]`);
+      if (p.level === "error" && (p.rule === "config/conflict" || p.rule === "config/misplaced" || p.rule === "config/idempotency-with-debounce" || (p.rule === "config/invalid-value" && p.key === "model"))) at(f.path, `${p.message} [${p.rule}]`);
     }
   }
 
@@ -693,6 +696,10 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
     if (parsed.steps.length === 0) at(f.path, "no steps");
     for (const fp of parsed.frontProblems) at(f.path, fp);
     for (const s of parsed.steps) {
+      // A step's own `model:` (or list) on a retired tier word: the runner
+      // refuses the step, so the deploy refuses the file (FOL-753).
+      const retired = [...(s.models ?? []), s.model].find((m) => typeof m === "string" && retiredModelWord(m));
+      if (retired) at(`${f.path}${s.line ? `:${s.line}` : ""}`, retiredModelMessage(retired));
       const target = s.subflow ?? s.agent;
       const known = s.subflow ? flowNames.has(target) : agents.has(target);
       if (!known) {
