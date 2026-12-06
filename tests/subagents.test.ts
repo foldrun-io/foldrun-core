@@ -271,7 +271,7 @@ test("buildSubagentSpecs: resolved from agent.md, cut to the parent, with every 
   };
   try {
     agent("lead", "tools: [read, write]\nsubagents: [researcher, silent, nothing, lead, ghost]\n");
-    agent("researcher", "description: Reads sources\ntools: [read, code]\nmodel: fast\n", "You research.");
+    agent("researcher", "description: Reads sources\ntools: [read, code]\nmodel: haiku\n", "You research.");
     agent("silent", "tools: [read]\n");
     agent("nothing", "description: Only shells\ntools: [code]\n");
     const lines: string[] = [];

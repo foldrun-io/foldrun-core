@@ -12,7 +12,7 @@
 //   ---
 //   name: writer-quality
 //   agent: writer            # or `flow: publish`
-//   model: fast              # the judge's model, not the agent's
+//   model: haiku             # the judge's model, not the agent's
 //   ---
 //
 //   ## mentions the audience
@@ -248,7 +248,7 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
     file,
     agent: typeof data.agent === "string" ? data.agent : null,
     flow: typeof data.flow === "string" ? data.flow : null,
-    model: resolveModel(data.model ?? defaults.model ?? "fast"),
+    model: resolveModel(data.model ?? defaults.model ?? "haiku"),
     effort: resolveEffort(data.effort ?? defaults.effort ?? "low"),
     trigger,
     sample,
@@ -464,7 +464,7 @@ export function promoteRunToEval(
     // A flow eval costs a whole run and touches real systems, so it waits
     // for a person to press Run rather than following every push.
     const front =
-      `---\nname: ${evalName}\n${target.kind}: ${target.name}\nmodel: fast\n` +
+      `---\nname: ${evalName}\n${target.kind}: ${target.name}\nmodel: haiku\n` +
       (target.kind === "flow" ? "trigger: manual\n" : "") +
       `---\n`;
     content = `${front}\n${caseText}`;

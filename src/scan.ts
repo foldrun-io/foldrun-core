@@ -35,7 +35,7 @@ import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
-import { parseFlow, resolveEffort, parseMaxOutputTokens, type FlowStep } from "./store.ts";
+import { parseFlow, resolveEffort, parseMaxOutputTokens, DEFAULT_MODEL, type FlowStep } from "./store.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
 import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
@@ -1310,7 +1310,7 @@ function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullab
   const byName = new Map<string, { model: string; raw: unknown }>();
   const ownProvider = new Set<string>();
   for (const a of agents) {
-    const model = typeof a.data.model === "string" && a.data.model.trim() ? a.data.model.trim() : "default";
+    const model = typeof a.data.model === "string" && a.data.model.trim() ? a.data.model.trim() : DEFAULT_MODEL;
     const effort = resolveEffort(a.data.effort);
     byName.set(a.name, { model, raw: a.data.effort });
     // An agent with its own provider: runs there, not on the account's choice.
@@ -1340,7 +1340,7 @@ function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullab
       const effort = resolveEffort(from === "step" ? st.effort : from === "flow" ? info.effort : agent?.raw);
       if (!effort) return;
       // Every model an attempt can reach: `model: [a, b]` (FOL-661) names one per attempt, retry: n gives n + 1.
-      const models = st.models?.length ? st.models.slice(0, (st.retry ?? 0) + 1) : [st.model ?? info.model ?? agent?.model ?? "default"];
+      const models = st.models?.length ? st.models.slice(0, (st.retry ?? 0) + 1) : [st.model ?? info.model ?? agent?.model ?? DEFAULT_MODEL];
       if (from === "step") {
         // The step's own `effort:` line, within this step's lines.
         const from = st.line ?? 1;
@@ -1378,7 +1378,7 @@ function scanOutputs(agents: AgentFacts[], flows: FlowFacts[], ceilingOf: NonNul
   const byName = new Map<string, { model: string; raw: unknown }>();
   const ownProvider = new Set<string>();
   for (const a of agents) {
-    const model = typeof a.data.model === "string" && a.data.model.trim() ? a.data.model.trim() : "default";
+    const model = typeof a.data.model === "string" && a.data.model.trim() ? a.data.model.trim() : DEFAULT_MODEL;
     byName.set(a.name, { model, raw: a.data.max_output_tokens });
     if (a.data.provider) {
       ownProvider.add(a.name);
@@ -1403,7 +1403,7 @@ function scanOutputs(agents: AgentFacts[], flows: FlowFacts[], ceilingOf: NonNul
       const n = from === "step" ? st.maxOutputTokens : from === "flow" ? info.maxOutputTokens : parseMaxOutputTokens(agent?.raw);
       if (!n) return;
       // Every model an attempt can reach: `model: [a, b]` (FOL-661) names one per attempt, retry: n gives n + 1.
-      const models = st.models?.length ? st.models.slice(0, (st.retry ?? 0) + 1) : [st.model ?? info.model ?? agent?.model ?? "default"];
+      const models = st.models?.length ? st.models.slice(0, (st.retry ?? 0) + 1) : [st.model ?? info.model ?? agent?.model ?? DEFAULT_MODEL];
       if (from === "step") {
         const to = steps[i + 1]?.line ?? fl.lines.length + 1;
         let at: number | undefined;

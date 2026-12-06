@@ -1230,10 +1230,10 @@ const ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 // Model and effort words live in model-names.ts (FOL-265); exported from
 // here too, as before.
-export { MODEL_TIERS, resolveTier, resolveModel, resolveEffort, isEffortWord } from "./model-names.ts";
+export { CLAUDE_FAMILIES, DEFAULT_MODEL, claudeFamily, isLatestFamily, resolveModel, retiredModelWord, retiredModelMessage, resolveEffort, isEffortWord } from "./model-names.ts";
 export { EFFORT_LEVELS } from "./frontmatter-fields.ts";
-export type { Tier, Effort } from "./model-names.ts";
-import { MODEL_TIERS, resolveTier, resolveEffort, type Tier } from "./model-names.ts";
+export type { ClaudeFamily, Effort } from "./model-names.ts";
+import { CLAUDE_FAMILIES, DEFAULT_MODEL, isLatestFamily, resolveEffort, retiredModelWord, retiredModelMessage, type ClaudeFamily } from "./model-names.ts";
 
 const RATE_UNIT_SECONDS: Record<string, number> = {
   s: 1, sec: 1, second: 1,
@@ -1338,7 +1338,7 @@ export interface FlowStep {
   inputs?: string[];
   /** Overrides the agent's own model for this step only. */
   model?: string;
-  /** `model: [fast, default, max]` (FOL-661): one model per attempt — attempt n runs on entry n, the last entry
+  /** `model: [haiku, sonnet, opus]` (FOL-661): one model per attempt — attempt n runs on entry n, the last entry
    *  repeats. `model` holds the first. Start a step cheap and move up only after a failed try, or make try 3 cheaper. */
   models?: string[];
   /** Overrides the agent's own effort for this step only — the expensive
@@ -1797,7 +1797,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         name,
         description: data.description ?? "",
         ...resolveOwner(data.owner, workspaceFront.owner, accountFront.owner),
-        model: data.model ?? "default",
+        model: data.model ?? DEFAULT_MODEL,
         effort: data.effort ?? null,
         ...(parseMaxOutputTokens(data.max_output_tokens) ? { maxOutputTokens: parseMaxOutputTokens(data.max_output_tokens) } : {}),
         tools,
@@ -2223,14 +2223,17 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         if (/^\[/.test(value)) {
           const inner = /^\[(.*)\]$/.exec(value)?.[1];
           const list = inner === undefined ? [] : inner.split(",").map((m) => unquote(m.trim()));
-          if (inner === undefined || !list.length || list.some((m) => !m || /[\s[\]"']/.test(m))) problem("one model, or a list of them, one per attempt: [fast, default, max]");
+          if (inner === undefined || !list.length || list.some((m) => !m || /[\s[\]"']/.test(m))) problem("one model, or a list of them, one per attempt: [haiku, sonnet, opus]");
           else {
+            const retired = list.find((m) => retiredModelWord(m));
+            if (retired) problem(retiredModelMessage(retired));
             step.model = list[0];
             // A later model: line replaces an earlier one, list and all (Codex r2).
             if (list.length > 1) step.models = list;
             else delete step.models;
           }
         } else {
+          if (retiredModelWord(value)) problem(retiredModelMessage(value));
           step.model = value;
           delete step.models;
         }
@@ -6184,14 +6187,14 @@ export function listRuns(tenant: string, workspace: string): RunRecord[] {
  *     base_url: https://openrouter.ai/api
  *     token: ${OPENROUTER_API_KEY}
  *     models:
- *       fast: google/gemini-2.5-flash
- *       max: anthropic/claude-opus-4.1
+ *       haiku: google/gemini-2.5-flash
+ *       opus: anthropic/claude-opus-4.1
  *     headers:
  *       X-Title: foldrun
  *
- * `models:` is what makes tiers portable rather than merely renamed-proof:
- * without it `model: fast` means the literal string "haiku" on every
- * endpoint, which is only true on one of them. `headers:` is the escape
+ * `models:` points a Claude family's alias at the gateway's own id:
+ * without it `model: haiku` is sent as the literal string "haiku" on every
+ * endpoint, which only Anthropic's understands. `headers:` is the escape
  * hatch for whatever a gateway wants that our schema will never have —
  * routing preferences, attribution, tags. Both are the gateway's business,
  * so neither grows a per-vendor branch in here.
@@ -6207,8 +6210,9 @@ export interface ProviderSpec {
   baseUrl: string;
   /** May still contain `${SECRET}` — resolving needs a tenant. */
   token: string;
-  /** Tier → the id this gateway calls that tier. Absent tiers keep ours. */
-  models: Partial<Record<Tier, string>>;
+  /** Claude family → the id this gateway calls that family's latest
+   *  (`opus: my-big-model`). Absent families keep ours. */
+  models: Partial<Record<ClaudeFamily, string>>;
   /** Header name → value; values may contain `${SECRET}`. */
   headers: Record<string, string>;
   /** Extra request fields for a translated (`format: openai`) endpoint,
@@ -6263,13 +6267,14 @@ export function parseProvider(raw: unknown): ProviderSpec | null {
     warnings.push(`provider.base_url looks like a Chat-Completions endpoint — add \`format: openai\` to reach it through the translator`);
   }
 
-  const models: Partial<Record<Tier, string>> = {};
+  const models: Partial<Record<ClaudeFamily, string>> = {};
   if (block.models && typeof block.models === "object" && !Array.isArray(block.models)) {
     for (const [key, value] of Object.entries(block.models as Record<string, unknown>)) {
-      const tier = resolveTier(key);
+      const tier = isLatestFamily(key) ? (key.trim().toLowerCase() as ClaudeFamily) : null;
       if (!tier) {
+        const was = retiredModelWord(key);
         warnings.push(
-          `provider.models: "${key}" is not a tier — use ${Object.keys(MODEL_TIERS).join(", ")}. Ignored.`,
+          `provider.models: "${key}" is not a model family — use ${CLAUDE_FAMILIES.join(", ")}${was ? ` ("${key}" was ${was})` : ""}. Ignored.`,
         );
         continue;
       }
@@ -6281,7 +6286,7 @@ export function parseProvider(raw: unknown): ProviderSpec | null {
       models[tier] = id;
     }
   } else if (block.models !== undefined) {
-    warnings.push("provider.models: expected a map of tier → model id — ignored");
+    warnings.push("provider.models: expected a map of family (fable, opus, sonnet, haiku) → model id — ignored");
   }
 
   // `params:` — the provider's own request fields, passed through as
@@ -6345,12 +6350,12 @@ export function parseProvider(raw: unknown): ProviderSpec | null {
   return { name: preset?.name ?? null, format, auth, baseUrl, token, models, headers, params, warnings, fallback };
 }
 
-/** The env the SDK reads for a tier remap. Our tier names are ours; these
- *  are the SDK's, and this function is the only place the two meet. */
-const TIER_ENV: Record<Tier, string> = {
-  fast: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-  default: "ANTHROPIC_DEFAULT_SONNET_MODEL",
-  max: "ANTHROPIC_DEFAULT_OPUS_MODEL",
+/** The env the SDK reads to point a family's alias at another id. */
+const FAMILY_ENV: Record<ClaudeFamily, string> = {
+  fable: "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  sonnet: "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  haiku: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 };
 
 /**
@@ -6376,7 +6381,7 @@ export function providerEnvFor(spec: {
    *  ANTHROPIC_AUTH_TOKEN as a bearer, and blanks the other so it cannot
    *  fall back to Anthropic's own endpoint with the wrong credential. */
   auth?: AuthShape;
-  models: Partial<Record<Tier, string>>;
+  models: Partial<Record<ClaudeFamily, string>>;
   headers: Record<string, string>;
 }): Record<string, string> {
   const env: Record<string, string> = {};
@@ -6391,7 +6396,7 @@ export function providerEnvFor(spec: {
     }
   }
   for (const [tier, id] of Object.entries(spec.models)) {
-    if (id) env[TIER_ENV[tier as Tier]] = id;
+    if (id && tier in FAMILY_ENV) env[FAMILY_ENV[tier as ClaudeFamily]] = id;
   }
   const lines = Object.entries(spec.headers).map(([k, v]) => `${k}: ${v}`);
   if (lines.length) env.ANTHROPIC_CUSTOM_HEADERS = lines.join("\n");

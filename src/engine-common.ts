@@ -31,9 +31,11 @@ export function addUsage(into: Usage, u: Partial<Record<keyof Usage, unknown>> |
   }
 }
 
-/** The tier names an agent may write, where the environment names no model
- *  for them. The SDK's binary resolves these itself; here it is said. */
+/** Each Claude family's latest, where the environment names no model for
+ *  it (ANTHROPIC_DEFAULT_<FAMILY>_MODEL). The SDK's binary resolves these
+ *  itself; here it is said. */
 export const TIER_DEFAULTS: Record<string, string> = {
+  fable: "claude-fable-5-2",
   haiku: "claude-haiku-5-5",
   sonnet: "claude-sonnet-5-5",
   opus: "claude-opus-5-5",
@@ -185,7 +187,7 @@ const EFFORT_WORDS = ["low", "medium", "high", "xhigh", "max"];
  * Sonnet 4.6, `xhigh` is new on Opus 4.7, Opus 4.5 takes low to high; a
  * word a model lacks runs as the nearest below it has. An older Claude
  * (Sonnet 4.5, Haiku 4.5: no `effort` parameter) is sent none. Another provider's
- * model, or a tier the gateway resolves, is sent the word: foldrun's
+ * model, or a family the gateway resolves, is sent the word: foldrun's
  * gateway fits it to what that provider runs (model-supply.ts
  * shapeRequest), and a provider's own endpoint is fitted by the caller
  * (fitEffortFor in engine-loop.ts).

@@ -88,24 +88,24 @@ Two knobs, set anywhere from a whole agent down to one step of one flow —
 nearest wins, and the run trace names the winner:
 
 ```yaml
-model: fast        # a tier (fast | default | max), an exact id, or "@preset/…"
+model: haiku       # fable | opus | sonnet | haiku (the latest), a pinned version (opus-5.5), an exact id, or "@preset/…"
 effort: high       # low | medium | high | xhigh | max
 ```
 
-Tiers keep files from rotting when models are renamed; an exact id pins one;
-synonyms all land (`small`, `cheap`, `large`, `best`…). Effort is the
-orthogonal axis — `fast` + `max` is the cheap model told to take its time.
+A bare family name is that family's latest, so files do not rot when a new
+model ships; a version (`opus-5.5`) or an exact id pins one. Effort is the
+orthogonal axis — `haiku` + `effort: max` is the cheap model told to take its time.
 
 A `provider:` block points the runtime at any endpoint speaking the Anthropic
 Messages API — OpenRouter's Anthropic skin runs 400+ models through it, a
-LiteLLM in front covers the rest — and remaps what the tiers mean there:
+LiteLLM in front covers the rest — and points each Claude family at the gateway's own model:
 
 ```yaml
 provider:
   base_url: https://openrouter.ai/api
   token: ${OPENROUTER_API_KEY}
   models:
-    fast: google/gemini-2.5-flash
+    haiku: google/gemini-2.5-flash
 ```
 
 The runtime then asks the gateway what each model can actually do, and uses

@@ -12,7 +12,7 @@
 //   flow: weekly-digest          # or agent: writer — that agent's steps
 //   trigger: runs
 //   sample: 25                   # percent of finished runs graded (default 25)
-//   model: fast                  # the judge
+//   model: haiku                 # the judge
 //   ---
 //
 //   ## cites its sources

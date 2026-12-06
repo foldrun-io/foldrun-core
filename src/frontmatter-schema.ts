@@ -4,7 +4,7 @@
 
 import { FRONTMATTER, JOBS, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 import { jobFold } from "./matter.ts";
-import { resolveEffort, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, parseMaxOutputTokens, MAX_OUTPUT_TOKENS_CAP, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
+import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, parseMaxOutputTokens, MAX_OUTPUT_TOKENS_CAP, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
 import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
 import { SECRET_NAME } from "./secrets.ts";
@@ -35,10 +35,18 @@ function maxOutputProblem(v: unknown): string | null {
   return parseMaxOutputTokens(v) === undefined ? `${shown(v)} is not a number of tokens, 1 to ${MAX_OUTPUT_TOKENS_CAP}; the model's own limit applies` : null;
 }
 
+/** `model:` — a retired tier word (`fast`, `default`, `max`, …) is refused
+ *  with the family it ran on (FOL-753, 6 Dec 2026); a step would fail on it. */
+function modelProblem(v: unknown): string | null {
+  if (typeof v !== "string") return null; // a list is a step option, checked by the flow parser
+  return retiredModelWord(v) ? retiredModelMessage(v.trim()) : null;
+}
+
 /** Why a value is wrong, or null — per kind, per field: the rules a list of
  *  values cannot say (aliases, durations, cron, budgets). */
 const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => string | null>>> = {
   "agent": {
+    model: modelProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the step runs at the model's default`),
     max_output_tokens: maxOutputProblem,
     apis: apisProblem,
@@ -54,6 +62,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     compute: computeProblem,
   },
   "flow": {
+    model: modelProblem,
     schedule: cronProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max`),
     max_output_tokens: maxOutputProblem,
@@ -80,6 +89,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     network: (v) => toolSiteProblems(v)[0] ?? null,
   },
   "eval": {
+    model: modelProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the judge runs at none`),
   },
 };
@@ -187,7 +197,10 @@ export function frontmatterProblems(
       : spec.values && typeof value === "string" && !spec.values.includes(value.trim())
         ? `"${value}" is not one of ${spec.values.join(", ")} — as written it is ignored`
         : null;
-    if (why) out.push({ key, rule: "config/invalid-value", level: "warn", message: `\`${key}:\` ${why.replace(/^\w+: /, "")}` });
+    // A retired model word fails every step that reaches it (FOL-753): an
+    // error, so a deploy stops on it; the other values are ignored or fall
+    // back, so they warn.
+    if (why) out.push({ key, rule: "config/invalid-value", level: key === "model" ? "error" : "warn", message: `\`${key}:\` ${why.replace(/^\w+: /, "")}` });
   }
   // A cron every field of which is in range, on a day no month has —
   // `0 0 30 2 *`. The scheduler's own cronCanFire decides (30 Oct 2026), so

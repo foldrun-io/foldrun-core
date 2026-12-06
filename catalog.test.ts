@@ -206,15 +206,15 @@ test("a step override rescues the agent's bad default", () => {
   assert.deepEqual(lintFlowModels(flow, AGENTS, readCatalog(BASE)), []);
 });
 
-test("a tier remapped by the provider block is checked as the wire id", () => {
+test("a family remapped by the provider block is checked as the wire id", () => {
   seed([TOOLLESS, TOOLED]);
-  const agents = [{ name: "writer", model: "fast", usesTools: true }];
+  const agents = [{ name: "writer", model: "haiku", usesTools: true }];
   const flow = parseFlow("f.md", `---\nname: f\n---\n\n1. [[writer]] — go\n`);
-  // fast → the gateway's toolless model: the lint must see through the tier.
-  const bad = lintFlowModels(flow, agents, readCatalog(BASE), { fast: "acme/prose-only" });
+  // haiku → the gateway's toolless model: the lint must see through the family.
+  const bad = lintFlowModels(flow, agents, readCatalog(BASE), { haiku: "acme/prose-only" });
   assert.equal(bad.length, 1);
   // Remapped to a capable one instead: clean.
-  const good = lintFlowModels(flow, agents, readCatalog(BASE), { fast: "acme/agentic" });
+  const good = lintFlowModels(flow, agents, readCatalog(BASE), { haiku: "acme/agentic" });
   assert.deepEqual(good, []);
   // Unmapped, "haiku" is unknown to this catalogue: no opinion, no warning.
   assert.deepEqual(lintFlowModels(flow, agents, readCatalog(BASE)), []);

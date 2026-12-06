@@ -14,7 +14,7 @@
 // environment), the operator lists it, and the price list names the model.
 
 import { providerPreset, type WireFormat } from "./providers.ts";
-import { PROVIDER_NAME_ALIASES } from "./model-names.ts";
+import { PROVIDER_NAME_ALIASES, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
 
 export type SupplyProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "moonshot" | "zai" | "qwen" | "minimax" | "mimo";
@@ -421,7 +421,24 @@ export function supplyModelId(name: string): string {
  *  translates), the operator's tier map as door names. Else the preset's
  *  endpoint and format and the tier map as the provider's ids. The key is a
  *  placeholder only, either way. */
+/** Which of the operator's tier ids (console `models.supply.<p>.tiers`,
+ *  keyed fast/default/max until the model catalogue replaces them) each
+ *  Claude family's alias runs on at a provider: `fable` and `opus` its
+ *  largest, `sonnet` its middle, `haiku` its smallest (FOL-753). */
+export const SUPPLY_TIER_OF_FAMILY: Readonly<Record<ClaudeFamily, "fast" | "default" | "max">> = { fable: "max", opus: "max", sonnet: "default", haiku: "fast" };
+
+/** The operator's tier map as the provider block's family map. */
+export function supplyFamilyModels(tiers: Partial<Record<"fast" | "default" | "max", string>>): Partial<Record<ClaudeFamily, string>> {
+  const out: Partial<Record<ClaudeFamily, string>> = {};
+  for (const [family, tier] of Object.entries(SUPPLY_TIER_OF_FAMILY) as [ClaudeFamily, "fast" | "default" | "max"][]) {
+    const id = tiers[tier];
+    if (typeof id === "string" && id) out[family] = id;
+  }
+  return out;
+}
+
 export function supplyProviderBlock(provider: SupplyProviderName, tiers: Partial<Record<"fast" | "default" | "max", string>>, via?: "login", door?: boolean): Record<string, unknown> {
+  const families = supplyFamilyModels(tiers);
   if (!door) {
     const p = SUPPLY_PROVIDERS[provider];
     const preset = p.preset ? providerPreset(p.preset) : undefined;
@@ -435,10 +452,10 @@ export function supplyProviderBlock(provider: SupplyProviderName, tiers: Partial
       format: p.format,
       auth: p.auth,
       token: supplyToken(provider, via),
-      ...(Object.keys(tiers).length ? { models: tiers } : {}),
+      ...(Object.keys(families).length ? { models: families } : {}),
     };
   }
-  const models = Object.fromEntries(Object.entries(tiers).filter(([, id]) => typeof id === "string" && id).map(([tier, id]) => [tier, supplyModelName(provider, id as string)]));
+  const models = Object.fromEntries(Object.entries(families).map(([family, id]) => [family, supplyModelName(provider, id as string)]));
   return {
     base_url: SUPPLY_DOOR,
     format: "anthropic",

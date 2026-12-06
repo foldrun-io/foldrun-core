@@ -81,7 +81,10 @@ import {
   whenRowsPath,
   parseApis,
   resolveModel,
-  resolveTier,
+  isLatestFamily,
+  retiredModelWord,
+  retiredModelMessage,
+  DEFAULT_MODEL,
   parseProvider,
   providerEnvFor,
   resolveEffort,
@@ -3290,16 +3293,16 @@ async function runStepBody(
     // A step moved to another provider by its model (modelRoute): a judge
     // pinned to a full id of another provider would go to this step's
     // endpoint and fail as a FAIL verdict — it grades with the step's own
-    // model instead, said so (Codex review). A tier word follows the step.
+    // model instead, said so (Codex review). A family's latest follows the step.
     // Through foldrun's door (one door, 23 Nov 2026) the names are the
     // door's (`provider/model`); the lease is still for this step's provider.
-    if (modelRoute && judgeModel && !resolveTier(judgeModel)) {
+    if (modelRoute && judgeModel && !isLatestFamily(judgeModel)) {
       const named = (m: string) => (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, m) : m);
       const j = providerOfModel(judgeModel);
       if (j && j.provider === modelRoute.provider) judgeModel = named(j.model);
       else {
         push("info", `judge: ${judgeModel} is not on ${SUPPLY_TITLES[modelRoute.provider]}, which this step runs on — verify: judge: grades with the step's model (${modelRoute.model})`);
-        // Named, not left unset: unset is the judge's own default (fast).
+        // Named, not left unset: unset is the judge's own default (haiku).
         judgeModel = named(modelRoute.model);
       }
     }
@@ -3487,6 +3490,16 @@ async function runStepBody(
     }
     if (!commandStep && !onSupply && [...Object.values(providerEnv), ...Object.values(fallbackEnv ?? {})].some((v) => typeof v === "string" && v.includes("foldrun-supply:"))) {
       push("error", "a provider: block or model key may not carry a foldrun-supply: token — it stands for the platform's own credentials, which only the platform grants");
+      step.status = "failed";
+      save();
+      return;
+    }
+    // A retired tier word (`fast`, `default`, `max`, … before 6 Dec 2026,
+    // FOL-753) is refused before a sandbox, with the family to write: sent
+    // on, it would reach the provider as a model called "max".
+    const retiredWord = commandStep ? undefined : [...(step.models ?? []), step.model, modelOverride, front.model].find((m) => typeof m === "string" && retiredModelWord(m));
+    if (retiredWord) {
+      push("error", retiredModelMessage(retiredWord));
       step.status = "failed";
       save();
       return;
@@ -7838,17 +7851,17 @@ function driveRunInner(
       // flow, then the agent's own), for the platform to fund it right.
       // As sent on the wire: a tier the platform's gateway maps (opus to
       // its own id) is asked for under that id, as runStep sends it.
-      // Both: what the runner resolved (a tier word or an id), which a
+      // Both: what the runner resolved (a family or an id), which a
       // platform supply's own tier table maps (the platform's to apply), and
       // the host's own mapping of it, sent when no supply or block is on it.
       const modelFor = (s: StepRecord, listed?: string): { resolved: string; wire: string; own?: string } | undefined => {
         // The agent's file as it is now: runStep reads it at the start, and an
         // edit between groups must not admit one model and run another.
         // (A file that names none is the default: pinned as that too.)
-        const own = listed ?? s.model ?? modelOverride ? undefined : (listAgents(tenant, workspace).find((a) => a.name === s.agent)?.model ?? "default");
+        const own = listed ?? s.model ?? modelOverride ? undefined : (listAgents(tenant, workspace).find((a) => a.name === s.agent)?.model ?? DEFAULT_MODEL);
         const m = resolveModel(listed ?? s.model ?? modelOverride ?? own ?? "");
         if (!m) return undefined;
-        const wire = ({ haiku: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, sonnet: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL, opus: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL } as Record<string, string | undefined>)[m] || m;
+        const wire = ({ haiku: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, sonnet: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL, opus: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL, fable: process.env.ANTHROPIC_DEFAULT_FABLE_MODEL } as Record<string, string | undefined>)[m] || m;
         return { resolved: m, wire, ...(own ? { own } : {}) };
       };
       const modelKey = (m: { resolved: string; wire: string; own?: string } | undefined) => (m ? `${m.resolved}|${m.wire}` : undefined);

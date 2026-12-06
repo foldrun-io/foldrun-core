@@ -189,7 +189,7 @@ test("gatherConsults reads personas and reports what does not exist", () => {
     fs.mkdirSync(path.join(ws, "agents/researcher"), { recursive: true });
     fs.writeFileSync(
       path.join(ws, "agents/researcher/agent.md"),
-      "---\nname: researcher\nmodel: fast\n---\n\nYou research things thoroughly.\n",
+      "---\nname: researcher\nmodel: haiku\n---\n\nYou research things thoroughly.\n",
     );
     const { consults, missing } = gatherConsults(ws, ["researcher", "nobody", "../escape"]);
     assert.equal(consults.length, 1);

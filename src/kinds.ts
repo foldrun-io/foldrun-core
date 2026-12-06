@@ -138,7 +138,7 @@ export const KINDS: Record<Kind, KindMeta> = {
     template: (name) => `---
 name: ${name}
 description: What this agent is for, in one line.
-model: fast
+model: haiku
 effort: high
 tools: [write]
 ---

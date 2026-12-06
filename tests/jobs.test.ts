@@ -152,7 +152,9 @@ test("judge: in AGENTS.md sets every eval's judge model unless the eval names on
     fs.rmSync(root, { recursive: true, force: true });
   }
   const { parseJudge } = await import("../src/judge-verdict.ts");
-  assert.match(parseJudge({ model: "fast", temperature: 1 }).problems.join(), /temperature — not a key/);
+  assert.match(parseJudge({ model: "haiku", temperature: 1 }).problems.join(), /temperature — not a key/);
+  assert.match(parseJudge({ model: "fast" }).problems.join(), /no longer a model name.*`haiku`/, "FOL-753");
+  assert.deepEqual(parseJudge({ model: "opus-5.5" }).problems, []);
 });
 
 test("writers: a trailing comment, a deeper same-named key, an indentless list, an inline block", async () => {
