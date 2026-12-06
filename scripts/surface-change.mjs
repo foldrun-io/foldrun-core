@@ -235,13 +235,30 @@ function hasDefault(p) {
   return false;
 }
 
+/** The same parameter, name and optionality unchanged, whose type is one
+ *  object literal that only gained optional members — an options object a
+ *  caller builds (FOL-447: `connectMcp(url, { client? })` was read as a
+ *  changed parameter and cost a major). Safe for a function a consumer
+ *  CALLS; a callback they implement would be contravariant, but a callback
+ *  is not an object literal here, so it still reads as changed. */
+function widenedOptions(p, q) {
+  const m = /^([A-Za-z_$][\w$]*)(\??)\s*:\s*([\s\S]*)$/;
+  const x = m.exec(p);
+  const y = m.exec(q);
+  if (!x || !y || x[1] !== y[1] || x[2] !== y[2] || hasDefault(x[3]) || hasDefault(y[3])) return false;
+  const tb = x[3].trim();
+  const ta = y[3].trim();
+  if (!wholeObject(tb) || !wholeObject(ta)) return false;
+  return objectChange(`interface P ${tb}`, `interface P ${ta}`).additive;
+}
+
 function paramsChange(b, a) {
   if (!balanced(b) || !balanced(a)) return { additive: false, why: "its parameters could not be read" };
   const before = topLevel(b, ",");
   const after = topLevel(a, ",");
   if (after.length < before.length) return { additive: false, why: "it takes fewer parameters" };
   for (let i = 0; i < before.length; i++) {
-    if (after[i] !== before[i]) return { additive: false, why: `parameter ${i + 1} changed` };
+    if (after[i] !== before[i] && !widenedOptions(before[i], after[i])) return { additive: false, why: `parameter ${i + 1} changed` };
   }
   for (const p of after.slice(before.length)) {
     // Optional (`x?:`), defaulted (`x = 1`) or a rest parameter (`...xs`).

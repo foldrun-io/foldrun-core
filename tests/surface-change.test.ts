@@ -35,6 +35,18 @@ test("a function that only gains optional trailing parameters widened; anything 
   assert.match(changeOf(fn("a: string"), fn("a: string | number")).why, /parameter 1 changed/);
 });
 
+test("an options object parameter that only gains optional members widened; a required one, a removal, a retyped one or a callback is a break (FOL-447)", () => {
+  assert.deepEqual(changeOf(fn("url: string, o: { a?: number }"), fn("url: string, o: { a?: number; client?: { name: string } }")), { additive: true });
+  assert.deepEqual(changeOf(fn("o?: { a?: number }"), fn("o?: { a?: number, b?: string }")), { additive: true });
+  assert.match(changeOf(fn("o: { a?: number }"), fn("o: { a?: number; b: string }")).why, /parameter 1 changed/, "a required member");
+  assert.match(changeOf(fn("o: { a?: number; b?: string }"), fn("o: { a?: number }")).why, /parameter 1 changed/, "a removed member");
+  assert.match(changeOf(fn("o: { a?: number }"), fn("o: { a?: string }")).why, /parameter 1 changed/, "a retyped member");
+  assert.match(changeOf(fn("o: { a?: number }"), fn("o?: { a?: number; b?: string }")).why, /parameter 1 changed/, "optionality changed");
+  assert.match(changeOf(fn("o: { a?: number }"), fn("p: { a?: number; b?: string }")).why, /parameter 1 changed/, "renamed");
+  assert.match(changeOf(fn("cb: (o: { a?: number }) => void"), fn("cb: (o: { a?: number; b?: string }) => void")).why, /parameter 1 changed/, "a callback's argument is not widened for its implementer");
+  assert.match(changeOf(fn("o: { a?: number }"), fn("o: { a?: number; b?: string } | null")).why, /parameter 1 changed/, "a union is not one object");
+});
+
 test("a widened union, a changed class or a changed kind is a break — the conservative reading", () => {
   assert.equal(changeOf({ kind: "type", sig: 'type L = "a" | "b";' }, { kind: "type", sig: 'type L = "a" | "b" | "c";' }).additive, false);
   assert.equal(changeOf({ kind: "class", sig: "class A" }, { kind: "class", sig: "class A extends B" }).additive, false);
