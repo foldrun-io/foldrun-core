@@ -3508,8 +3508,10 @@ async function runStepBody(
     // (resolveModel maps it), said once in the trail; check and the deploy
     // refuse it, so no new file says it (M1c: stored projects keep running).
     // The value that wins, as below (step, then flow, then what admission
-    // funded, then the agent's file), and every model a list names.
-    const retiredWord = commandStep ? undefined : [...(step.models ?? []), step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model].find((m) => typeof m === "string" && retiredModelWord(m));
+    // funded, then the agent's file).
+    // Only this attempt's model is said (a list's later entry is for a later try).
+    const attemptModel = commandStep ? undefined : step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model;
+    const retiredWord = typeof attemptModel === "string" && retiredModelWord(attemptModel) ? attemptModel : undefined;
     if (retiredWord) push("info", `${retiredModelMessage(retiredWord)} — this step ran on ${retiredModelWord(retiredWord)}`);
     // Chosen, but not to be had now: failed with why, before a sandbox —
     // never onto the account's stored key or the operator's.
