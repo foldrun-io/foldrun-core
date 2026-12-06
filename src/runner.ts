@@ -36,7 +36,7 @@ import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, provide
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { explainRefusal, isRefusalStatus, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
-import { platform, type MailFace } from "./platform.ts";
+import { platform } from "./platform.ts";
 import { healthKey } from "./secret-health.ts";
 import { TEST_WRITES_DIR, overlayTestWrites, restoreDivertedDirs, snapshotDivertedDirs, testHeadline, testModeEnv, withholdSecrets } from "./test-mode.ts";
 

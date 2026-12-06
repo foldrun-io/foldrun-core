@@ -246,7 +246,8 @@ export interface MailResult {
 export async function readMailFace(tenant: string): Promise<{ face: MailFace | null } | null> {
   try {
     return { face: (await platform.mailFace?.(tenant)) ?? null };
-  } catch {
+  } catch (err) {
+    opsError("mail.face_unreadable", err, { tenant, outcome: "not_sent" });
     return null;
   }
 }
@@ -321,8 +322,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
     return { ok: false, error: "the team's brand could not be read; not sent", sent: [], suppressed: [] };
   }
-  // The platform's caps hold when either credential is the platform's.
-  const capOf = () => Math.min(platformMailAllowance(m.tenant, m.category, ownKey), platformMailAllowance(m.tenant, m.category, m.mail.key));
+  const capOf = () => platformMailAllowance(m.tenant, m.category, ownKey);
   const allowance = capOf();
   if (allowance !== Infinity) {
     const n = recipients(m.to).length;
