@@ -238,3 +238,12 @@ test("a wrapped error (drizzle's \"Failed query\") still gives the driver's SQLS
   assert.equal(errorClass(loop), "platform_error", "a cause that points at itself ends");
   assert.equal(opsLine("error", "x.y", { idle: 2, waiting: 5 }).waiting, 5);
 });
+
+test("errorFields of null, undefined or a plain value is NotAnError (the cause chain skips them)", () => {
+  for (const v of [null, undefined, "x", 5]) {
+    const f = errorFields(v);
+    assert.equal(f.errorName, "NotAnError", String(v));
+    assert.equal(f.errorClass, "platform_error", String(v));
+    assert.equal(f.code, undefined);
+  }
+});

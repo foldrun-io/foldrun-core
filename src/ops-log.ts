@@ -271,7 +271,7 @@ function causeChain(err: unknown): unknown[] {
       break;
     }
   }
-  return out.length ? out : [err];
+  return out;
 }
 
 function errorClassOf(err: unknown): ErrorClass {
