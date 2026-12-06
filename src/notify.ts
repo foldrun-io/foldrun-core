@@ -485,7 +485,7 @@ export function approvalLinks(
   /** The team's own address (platform.mailFace), else the install's. */
   origin: string | null = null,
 ): { approveUrl: string; rejectUrl: string; links: StepLinks[] } | null {
-  const base = origin ?? publicUrl();
+  const base = origin ? origin.replace(/\/+$/, "") : publicUrl();
   if (!base) {
     if (!warnedNoPublicUrl) {
       warnedNoPublicUrl = true;
@@ -816,7 +816,9 @@ export async function sendRunNotification(
   // A CloudAgent team's links and commands are its own (platform.mailFace).
   // Read once: the mail wears the face its text was written for. Unreadable:
   // the install's for a webhook, and no mail at all (never one as foldrun).
-  const read = await readMailFace(tenant);
+  // Read only where it changes what is sent: a mail, or a gate's links. A
+  // webhook-only failure alert does not wait on the brand store.
+  const read = config.email || run.status === "awaiting-approval" ? await readMailFace(tenant) : { face: null };
   const faceUnread = read === null;
   const face = read?.face ?? null;
   const cli = face?.cli ?? "foldrun";

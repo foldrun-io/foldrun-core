@@ -313,8 +313,10 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
   let origin: string | null;
   try {
     const face = message.face !== undefined ? message.face : ((await platform.mailFace?.(message.tenant)) ?? null);
-    m = face ? { ...message, mail: { ...face.sender({ ...message.mail }) } } : message;
-    origin = face?.origin ?? null;
+    // The face picks the From only: the credential stays the caller's, so the
+    // platform's caps and the account's mail health follow the key it chose.
+    m = face ? { ...message, mail: { key: message.mail.key, from: face.sender({ ...message.mail }).from } } : message;
+    origin = face?.origin ? face.origin.replace(/\/+$/, "") : null;
   } catch (err) {
     opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
     return { ok: false, error: "the team's brand could not be read; not sent", sent: [], suppressed: [] };
@@ -370,7 +372,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     if (capped && all.length > allowance) return { ok: false, error: overCap, sent: [], suppressed: [] };
     if (capped) notePlatformSent(m.tenant, m.category, all.length);
     if (all.length) await post(all, {}, "");
-    return { ok: all.length > 0 && sent.length === all.length, status, error, sent, suppressed };
+    return { ok: all.length > 0 && sent.length === all.length, status, error, sent, suppressed, from: m.mail.from };
   }
 
   for (const to of all) {

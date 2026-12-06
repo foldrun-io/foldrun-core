@@ -64,7 +64,8 @@ export interface MailFace {
   origin: string | null;
   /** The command a person types, in a command the mail names. */
   cli: string;
-  /** The sender for this team's mail, given the one core picked. */
+  /** The sender for this team's mail, given the one core picked: only its
+   *  `from` is used — the credential stays the one core picked. */
   sender(mail: { key: string; from: string }): { key: string; from: string };
 }
 

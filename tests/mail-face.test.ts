@@ -14,10 +14,11 @@ process.env.FOLDRUN_SECRET_KEY ??= "mail-face-test-install-key";
 process.env.FOLDRUN_PUBLIC_URL = "https://dash.foldrun.io";
 
 function captureResend() {
-  const sent: { from: string; text: string; headers?: Record<string, string> }[] = [];
+  const sent: { from: string; text: string; headers?: Record<string, string>; key?: string }[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
-    sent.push(JSON.parse(String(init?.body)));
+    const auth = String((init?.headers as Record<string, string> | undefined)?.authorization ?? "");
+    sent.push({ ...JSON.parse(String(init?.body)), key: auth.replace(/^Bearer /, "") });
     return new Response(JSON.stringify({ id: "m1" }), { status: 200 });
   }) as typeof fetch;
   return { sent, restore: () => (globalThis.fetch = real) };
@@ -102,7 +103,7 @@ test("resetPlatform drops the mail face (Codex)", async () => {
   assert.equal(platform.mailFace, undefined);
 });
 
-test("a face that moves a team's own key onto the platform's keeps the platform's caps (Codex r2)", async (t) => {
+test("a face picks the From only: the credential stays the caller's (Codex r2, r3)", async (t) => {
   const was = process.env.FOLDRUN_RESEND_API_KEY;
   process.env.FOLDRUN_RESEND_API_KEY = "re_platform";
   t.after(() => (was === undefined ? delete process.env.FOLDRUN_RESEND_API_KEY : (process.env.FOLDRUN_RESEND_API_KEY = was)));
@@ -110,10 +111,9 @@ test("a face that moves a team's own key onto the platform's keeps the platform'
   t.after(() => resetPlatform());
   const cap = captureResend();
   t.after(cap.restore);
-  const many = Array.from({ length: 60 }, (_, i) => `p${i}@example.test`);
-  const r = await sendMail({ tenant: "ca-team", mail: { key: "re_team_own", from: "Team <t@team.example>" }, to: many, category: "low-balance", subject: "s", text: "t\n" });
-  assert.equal(r.ok, false, "over the platform's recipient limit");
-  assert.equal(cap.sent.length, 0);
+  const r = await sendMail({ tenant: "ca-team", mail: { key: "re_team_own", from: "Team <t@team.example>" }, to: "a@example.test", category: "low-balance", subject: "s", text: "t\n" });
+  assert.equal(r.ok, true);
+  assert.equal(cap.sent[0].key, "re_team_own", "sent on the caller's key");
 });
 
 test("the sender a mail went from is in its answer (Codex r2)", async (t) => {
@@ -123,4 +123,18 @@ test("the sender a mail went from is in its answer (Codex r2)", async (t) => {
   t.after(cap.restore);
   const r = await sendMail({ tenant: "ca-team", mail: install, face: cloudagent, to: "a@example.test", category: "low-balance", subject: "s", text: "t\n" });
   assert.equal(r.from, "CloudAgent <hi@mail.cloudagent.ir>");
+});
+
+test("a face's origin with a trailing slash makes single-slash links; required mail reports its sender (Codex r3)", async (t) => {
+  registerPlatform({ mailFace: async () => ({ ...cloudagent, origin: "https://dash.cloudagent.ir/" }), mailPreference: async () => true });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  const r = await sendMail({ tenant: "ca-team", mail: install, to: "a@example.test", category: "low-balance", subject: "s", text: "t\n" });
+  assert.match(cap.sent[0].text, /https:\/\/dash\.cloudagent\.ir\/unsubscribe\?/);
+  assert.equal(r.from, "CloudAgent <hi@mail.cloudagent.ir>");
+  const req = await sendMail({ tenant: "ca-team", mail: install, to: "a@example.test", category: "security", subject: "s", text: "t" });
+  assert.equal(req.from, "CloudAgent <hi@mail.cloudagent.ir>");
+  const run = { id: "r1", flow: "f", status: "awaiting-approval", steps: [{ index: 0, agent: "a", status: "awaiting-approval" }] } as never;
+  assert.match(approvalLinks("ca-team", "ws", run, null, "https://dash.cloudagent.ir/")!.approveUrl, /^https:\/\/dash\.cloudagent\.ir\/[^/]/);
 });
