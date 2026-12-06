@@ -9,7 +9,7 @@ import path from "node:path";
 import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
 import { checkMcpSpecs, grantedServer, type McpSpec } from "./mcp-specs.ts";
 import { COMPACTION_DEFAULTS, MIN_CONTEXT_WINDOW, compactionFor } from "./engine-compact.ts";
-import { resolveModel, retiredModelWord, retiredModelMessage, familyRemap } from "./model-names.ts";
+import { resolveModel, familyRemap } from "./model-names.ts";
 
 export const DEFAULT_MAX_TOKENS = 16_000;
 
@@ -296,9 +296,8 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   }
   const written = String(options.model ?? "").trim();
   if (!written) throw new Error(`the ${engine} engine needs a model`);
-  // The same model words a step takes (FOL-753): a retired tier word is
-  // refused, a pinned family (`opus-5.5`) is its full id.
-  if (retiredModelWord(written)) throw new Error(retiredModelMessage(written));
+  // The same model words a step takes (FOL-753): a retired tier word runs
+  // on its family (resolveModel), a pinned family (`opus-5.5`) is its full id.
   const model = resolveModel(written);
   const limits = commandLimitsOf(options.commandLimits);
   // Tools the host brings, as EngineTool objects: they sit beside the

@@ -20,7 +20,7 @@ import path from "node:path";
 import { configMatter } from "./matter.ts";
 import { z } from "zod";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
-import { resolveModel, resolveEffort, retiredModelWord, retiredModelMessage, type Effort } from "./store.ts";
+import { resolveModel, resolveEffort, type Effort } from "./store.ts";
 import { executeStep } from "./step-exec.ts";
 import { refNames } from "./refs.ts";
 
@@ -54,12 +54,7 @@ export function gatherConsults(
     }
     const parsed = configMatter(fs.readFileSync(file, "utf8"));
     // A colleague whose file still says a retired tier word (FOL-753) is
-    // not consulted: sent, its question would reach a model called "fast".
-    const written = (parsed.data as { model?: unknown }).model;
-    if (typeof written === "string" && retiredModelWord(written)) {
-      refused.push({ name, reason: retiredModelMessage(written.trim()) });
-      continue;
-    }
+    // consulted on its family: resolveModel maps the word.
     consults.push({
       name,
       systemPrompt:

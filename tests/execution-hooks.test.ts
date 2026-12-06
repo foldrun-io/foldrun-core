@@ -250,15 +250,15 @@ test("admission names the model as sent on the wire: a family the gateway maps i
   }
 });
 
-test("a step that still names a retired tier word fails before it runs, saying the family to write (FOL-753)", async () => {
+test("a step still stored on a retired tier word runs on its family, saying the family to write (FOL-753 M1c)", async () => {
   let ran = 0;
   await withHooks(async () => (ran++, ok()), () => null, async () => {
     const run = startFlowRun("acme", "desk", [step({ model: "max" })], "f");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
-    assert.equal(done?.status, "failed");
-    assert.equal(ran, 0, "no sandbox, no model call");
+    assert.equal(done?.status, "completed");
+    assert.equal(ran, 1);
     const said = done!.steps[0].events.map((e) => e.text).join("\n");
-    assert.match(said, /model: "max" is no longer a model name.*`opus`/);
+    assert.match(said, /model: "max" is no longer a model name.*`opus`.*runs on opus/);
   });
 });
 

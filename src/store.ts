@@ -6270,13 +6270,18 @@ export function parseProvider(raw: unknown): ProviderSpec | null {
   const models: Partial<Record<ClaudeFamily, string>> = {};
   if (block.models && typeof block.models === "object" && !Array.isArray(block.models)) {
     for (const [key, value] of Object.entries(block.models as Record<string, unknown>)) {
-      const tier = isLatestFamily(key) ? (key.trim().toLowerCase() as ClaudeFamily) : null;
+      // A retired tier key still stored (`max: gpt-5`, FOL-753) is used for
+      // its family, as resolveModel runs `model: max` on it — said so; a
+      // family key written beside it wins.
+      const was = retiredModelWord(key);
+      const tier = isLatestFamily(key) ? (key.trim().toLowerCase() as ClaudeFamily) : was;
       if (!tier) {
-        const was = retiredModelWord(key);
-        warnings.push(
-          `provider.models: "${key}" is not a model family — use ${CLAUDE_FAMILIES.join(", ")}${was ? ` ("${key}" was ${was})` : ""}. Ignored.`,
-        );
+        warnings.push(`provider.models: "${key}" is not a model family — use ${CLAUDE_FAMILIES.join(", ")}. Ignored.`);
         continue;
+      }
+      if (was) {
+        warnings.push(`provider.models: "${key}" is no longer a model name — write ${was}; used for ${was} meanwhile`);
+        if (Object.keys(block.models as Record<string, unknown>).some((k) => k.trim().toLowerCase() === was)) continue;
       }
       const id = typeof value === "string" ? value.trim() : "";
       if (!id) {

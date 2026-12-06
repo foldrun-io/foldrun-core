@@ -222,7 +222,7 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
   // problem stops grading; check and the deploy refuse the word instead
   // (config/invalid-value on model:).
   const writtenModel = typeof data.model === "string" ? data.model : undefined;
-  const usable = (m: unknown): string | undefined => (typeof m === "string" && m.trim() && !retiredModelWord(m) ? m : undefined);
+  const usable = (m: unknown): string | undefined => (typeof m === "string" && m.trim() ? (retiredModelWord(m) ?? m) : undefined);
   const sample = parseSample(data.sample, problems);
   const improve = parseImprove(data.improve, problems);
   if (trigger !== "runs") {

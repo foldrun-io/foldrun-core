@@ -271,8 +271,8 @@ test("the old tier words are retired: each names the family it ran on, none is a
   for (const w of ["max", "large", "big", "best", "smart", "high", "deep"]) assert.equal(retiredModelWord(w), "opus", w);
   for (const w of ["opus", "haiku", "sonnet", "fable", "opus-5.5", "gpt-6"]) assert.equal(retiredModelWord(w), null, w);
   assert.match(retiredModelMessage("max"), /no longer a model name.*`opus`/);
-  // Passed through, never mapped: a caller refuses it first.
-  assert.equal(resolveModel("max"), "max");
+  // A word still stored runs on its family; check and the deploy refuse it (FOL-753 M1c).
+  assert.equal(resolveModel("max"), "opus");
 });
 
 test("a step's own model and effort are parsed, and beat the flow's", () => {
@@ -342,11 +342,13 @@ test("a gateway renames a Claude family's latest, keyed by the family", () => {
   assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, undefined);
 });
 
-test("an old tier key in models: is refused with the family it was", () => {
+test("an old tier key still stored in models: is used for its family, said so; a family key beside it wins (FOL-753 M1c)", () => {
   const spec = parseProvider({ base_url: "https://x.test", models: { fast: "a/b", max: "c/d" } })!;
-  assert.deepEqual(spec.models, {});
+  assert.deepEqual(spec.models, { haiku: "a/b", opus: "c/d" });
   assert.equal(spec.warnings.length, 2);
-  assert.match(spec.warnings[0], /"fast" is not a model family.*was haiku/);
+  assert.match(spec.warnings[0], /"fast" is no longer a model name — write haiku/);
+  const both = parseProvider({ base_url: "https://x.test", models: { max: "old", opus: "new" } })!;
+  assert.deepEqual(both.models, { opus: "new" });
 });
 
 test("a models: key that is not a tier is reported, not guessed at", () => {
