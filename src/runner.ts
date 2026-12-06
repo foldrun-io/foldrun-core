@@ -6979,7 +6979,7 @@ export function createFlowRun(
 }
 
 /** Every agent a run will touch starts from an empty outputs/ (see createFlowRun). Run again where the run is
- *  DRIVEN, before its first step (FOL-399): the pod that makes the record is not always the one that drives it,
+ *  first DRIVEN, before its first step (FOL-399): the pod that makes the record is not always the one that drives it,
  *  each with its own disk, so the files an earlier run's copy-back left on the driving pod's disk were archived
  *  as this run's ("a failed run looks like it produced a patch"). A snapshot run and a run that has already
  *  started (a resume, an approval) are left alone: their earlier steps' files are the work. */
@@ -7252,7 +7252,6 @@ function driveRunInner(
   }
   const pDir = workspaceDir(tenant, workspace);
   const runRoot = pDir;
-  resetAgentOutputs(runRoot, run);
   /**
    * Persist the run — carrying forward a stop that arrived while we were busy.
    *
@@ -7531,6 +7530,8 @@ function driveRunInner(
       // as it starts — a deploy's revision is its commit, and an edit through
       // /source makes one too. A re-run comes through here as well.
       const firstDrive = !run.drivenAt;
+      // The first pick-up is the start: whatever an earlier run's copy-back left on THIS disk is cleared (FOL-399).
+      if (firstDrive) resetAgentOutputs(runRoot, run);
       run.drivenAt ??= new Date().toISOString();
       if (run.revision === undefined) run.revision = await latestRevisionId(tenant, workspace);
       // FOL-669: a budget gate's answer is its claim (budget-answer.ts). One
