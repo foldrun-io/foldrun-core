@@ -101,3 +101,26 @@ test("resetPlatform drops the mail face (Codex)", async () => {
   const { platform } = await import("../src/platform.ts");
   assert.equal(platform.mailFace, undefined);
 });
+
+test("a face that moves a team's own key onto the platform's keeps the platform's caps (Codex r2)", async (t) => {
+  const was = process.env.FOLDRUN_RESEND_API_KEY;
+  process.env.FOLDRUN_RESEND_API_KEY = "re_platform";
+  t.after(() => (was === undefined ? delete process.env.FOLDRUN_RESEND_API_KEY : (process.env.FOLDRUN_RESEND_API_KEY = was)));
+  registerPlatform({ mailFace: async () => ({ ...cloudagent, sender: () => ({ key: "re_platform", from: "CloudAgent <x@cloudagent.ir>" }) }), mailPreference: async () => true });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  const many = Array.from({ length: 60 }, (_, i) => `p${i}@example.test`);
+  const r = await sendMail({ tenant: "ca-team", mail: { key: "re_team_own", from: "Team <t@team.example>" }, to: many, category: "low-balance", subject: "s", text: "t\n" });
+  assert.equal(r.ok, false, "over the platform's recipient limit");
+  assert.equal(cap.sent.length, 0);
+});
+
+test("the sender a mail went from is in its answer (Codex r2)", async (t) => {
+  registerPlatform({ mailPreference: async () => true });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  const r = await sendMail({ tenant: "ca-team", mail: install, face: cloudagent, to: "a@example.test", category: "low-balance", subject: "s", text: "t\n" });
+  assert.equal(r.from, "CloudAgent <hi@mail.cloudagent.ir>");
+});
