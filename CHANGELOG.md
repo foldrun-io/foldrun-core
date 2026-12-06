@@ -13,6 +13,33 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.0.0] — 2026-12-06
+
+### Breaking changes
+
+- `sendPlainNotification` from `@foldrun/core` — parameter 4 changed
+- `sendPlainNotificationOutcome` from `@foldrun/core` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `PlatformHooks` from `@foldrun/core`
+- `approvalLinks` from `@foldrun/core`
+
+### New in the public API
+
+- `MailFace` from `@foldrun/core`
+
+- fix(models): the trail says what a retired word runs on, not that it ran ([19880ab](https://github.com/foldrun-io/foldrun-core/commit/19880ab))
+- fix(models): the run trail names only this attempt's retired word ([2263776](https://github.com/foldrun-io/foldrun-core/commit/2263776))
+- fix(models): a stored retired model word runs on its family instead of failing; check and deploy still refuse it ([da3b61c](https://github.com/foldrun-io/foldrun-core/commit/da3b61c))
+- fix(mail): log an unreadable face where it is read; one cap lookup ([3baa158](https://github.com/foldrun-io/foldrun-core/commit/3baa158))
+- fix(mail): the face picks the From only; origins without a trailing slash ([96d33d9](https://github.com/foldrun-io/foldrun-core/commit/96d33d9))
+- fix(mail): one face read per notification, caps on either key, sender reported ([90d1d53](https://github.com/foldrun-io/foldrun-core/commit/90d1d53))
+- fix(mail): read the face once per mail; question mails; reset; caps by own key ([91f1cf6](https://github.com/foldrun-io/foldrun-core/commit/91f1cf6))
+- feat(mail): a team's own mail face — sender, links and CLI word per team ([3a1d670](https://github.com/foldrun-io/foldrun-core/commit/3a1d670))
+
 ## [46.0.0] — 2026-12-06
 
 ### Breaking changes
