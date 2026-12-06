@@ -1230,10 +1230,10 @@ const ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 // Model and effort words live in model-names.ts (FOL-265); exported from
 // here too, as before.
-export { CLAUDE_FAMILIES, DEFAULT_MODEL, claudeFamily, isLatestFamily, resolveModel, retiredModelWord, retiredModelMessage, resolveEffort, isEffortWord } from "./model-names.ts";
+export { CLAUDE_FAMILIES, DEFAULT_MODEL, FAMILY_ENV_NAMES, wireModelOf, claudeFamily, isLatestFamily, resolveModel, retiredModelWord, retiredModelMessage, resolveEffort, isEffortWord } from "./model-names.ts";
 export { EFFORT_LEVELS } from "./frontmatter-fields.ts";
 export type { ClaudeFamily, Effort } from "./model-names.ts";
-import { CLAUDE_FAMILIES, DEFAULT_MODEL, isLatestFamily, resolveEffort, retiredModelWord, retiredModelMessage, type ClaudeFamily } from "./model-names.ts";
+import { CLAUDE_FAMILIES, DEFAULT_MODEL, FAMILY_ENV_NAMES, isLatestFamily, resolveEffort, retiredModelWord, retiredModelMessage, type ClaudeFamily } from "./model-names.ts";
 
 const RATE_UNIT_SECONDS: Record<string, number> = {
   s: 1, sec: 1, second: 1,
@@ -6351,12 +6351,7 @@ export function parseProvider(raw: unknown): ProviderSpec | null {
 }
 
 /** The env the SDK reads to point a family's alias at another id. */
-const FAMILY_ENV: Record<ClaudeFamily, string> = {
-  fable: "ANTHROPIC_DEFAULT_FABLE_MODEL",
-  opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
-  sonnet: "ANTHROPIC_DEFAULT_SONNET_MODEL",
-  haiku: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-};
+const FAMILY_ENV: Readonly<Record<ClaudeFamily, string>> = FAMILY_ENV_NAMES;
 
 /**
  * The whole of a provider block as the env the Agent SDK reads. The one

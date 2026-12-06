@@ -55,6 +55,8 @@ import {
   runVerdict,
   writeWorkspaceFile,
   resolveModel,
+  retiredModelWord,
+  retiredModelMessage,
   resolveEffort,
   assertSafeName,
   type Effort,
@@ -216,6 +218,10 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
 
   const trigger: EvalInfo["trigger"] = data.trigger === "manual" ? "manual" : data.trigger === "runs" ? "runs" : "deploy";
   const problems: string[] = [];
+  // A retired tier word (FOL-753) is reported and never sent: the judge's
+  // default grades instead.
+  const writtenModel = typeof data.model === "string" ? data.model : undefined;
+  if (writtenModel && retiredModelWord(writtenModel)) problems.push(retiredModelMessage(writtenModel.trim()));
   const sample = parseSample(data.sample, problems);
   const improve = parseImprove(data.improve, problems);
   if (trigger !== "runs") {
@@ -248,7 +254,7 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
     file,
     agent: typeof data.agent === "string" ? data.agent : null,
     flow: typeof data.flow === "string" ? data.flow : null,
-    model: resolveModel(data.model ?? defaults.model ?? "haiku"),
+    model: resolveModel((writtenModel && !retiredModelWord(writtenModel) ? writtenModel : undefined) ?? defaults.model ?? "haiku"),
     effort: resolveEffort(data.effort ?? defaults.effort ?? "low"),
     trigger,
     sample,

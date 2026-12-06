@@ -610,10 +610,12 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
   // a setting that does not do what the file says — a guardrail under
   // governance: guards nothing — so the deploy refuses it as check does
   // (config/conflict, config/misplaced; Codex debate, 21 Oct 2026). A flow
-  // that dedupes and debounces is refused the same way (FOL-686).
+  // that dedupes and debounces is refused the same way (FOL-686), and so
+  // is a retired model word (`model: fast`, FOL-753): every step on it would
+  // fail before it starts.
   for (const f of files) {
     const kind = schemaKindOf(f.path);
-    if (kind !== "agent" && kind !== "flow" && kind !== "agents-md") continue;
+    if (kind !== "agent" && kind !== "flow" && kind !== "agents-md" && kind !== "eval") continue;
     if (!opensFrontmatter(f.content)) continue;
     let front: Record<string, unknown>;
     try {
@@ -622,7 +624,7 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
       continue; // unparseable frontmatter is its own report
     }
     for (const p of frontmatterProblems(kind, front, () => null)) {
-      if (p.level === "error" && (p.rule === "config/conflict" || p.rule === "config/misplaced" || p.rule === "config/idempotency-with-debounce")) at(f.path, `${p.message} [${p.rule}]`);
+      if (p.level === "error" && (p.rule === "config/conflict" || p.rule === "config/misplaced" || p.rule === "config/idempotency-with-debounce" || (p.rule === "config/invalid-value" && p.key === "model"))) at(f.path, `${p.message} [${p.rule}]`);
     }
   }
 

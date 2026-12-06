@@ -48,15 +48,18 @@ export interface CompletionContext {
   title: string;
 }
 
+// Each family's latest (FOL-753); a pinned version or another provider's
+// model comes from the vocabulary below.
 const MODELS: Completion[] = [
-  { label: "fast", hint: "haiku — cheap, for checks and triage" },
-  { label: "default", hint: "sonnet — the working default" },
-  { label: "max", hint: "opus — the most capable" },
+  { label: "haiku", hint: "the latest Haiku — cheap, for checks and triage" },
+  { label: "sonnet", hint: "the latest Sonnet — the working default" },
+  { label: "opus", hint: "the latest Opus — the most capable" },
+  { label: "fable", hint: "the latest Fable — the largest" },
 ];
 
 // Effort is the other knob, and the one people miss: it decides how long the
-// model thinks, not which model thinks. `fast` + `max` is a real pairing —
-// the cheap model, told to take its time — and no single tier can say it.
+// model thinks, not which model thinks. `haiku` + `effort: max` is a real
+// pairing — the cheap model, told to take its time.
 const EFFORTS: Completion[] = [
   { label: "low", hint: "minimal thinking, fastest" },
   { label: "medium", hint: "moderate" },

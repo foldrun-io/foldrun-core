@@ -40,6 +40,22 @@ export function claudeFamily(value: unknown): ClaudeFamily | null {
   return m ? (m[1] as ClaudeFamily) : null;
 }
 
+/** The SDK env that points a family's alias at another id. */
+export const FAMILY_ENV_NAMES: Readonly<Record<ClaudeFamily, string>> = {
+  fable: "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  sonnet: "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  haiku: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+};
+
+/** What a resolved model is sent as under an env: a bare family the env
+ *  remaps is the env's id, anything else itself. The one place every
+ *  family's remap is read (admission, funding, catalogue, prices). */
+export function wireModelOf(model: string, env: Record<string, string | undefined>): string {
+  const lower = model.trim().toLowerCase();
+  return (FAMILY_SET.has(lower) ? env[FAMILY_ENV_NAMES[lower as ClaudeFamily]] : undefined) || model;
+}
+
 /** True when the word is a bare family name (the family's latest). */
 export function isLatestFamily(value: unknown): value is ClaudeFamily {
   return typeof value === "string" && FAMILY_SET.has(value.trim().toLowerCase());
@@ -54,8 +70,10 @@ export function resolveModel(value?: unknown): string {
   const raw = typeof value === "string" && value.trim() ? value.trim() : DEFAULT_MODEL;
   const lower = raw.toLowerCase();
   if (FAMILY_SET.has(lower)) return lower;
-  const m = /^(fable|opus|sonnet|haiku)-(\d+)(?:\.(\d+))?$/.exec(lower);
-  if (m) return `claude-${m[1]}-${m[2]}${m[3] ? `-${m[3]}` : ""}`;
+  // The same shapes claudeFamily reads: `opus-5.5`, `opus-5-5`,
+  // `opus-5-5-20261101` become the full id; `claude-…` is already one.
+  const m = PINNED.exec(lower);
+  if (m && !lower.startsWith("claude-")) return `claude-${m[1]}-${m[2]}${m[3] ? `-${m[3]}` : ""}${m[4] ? `-${m[4]}` : ""}`;
   return raw;
 }
 
@@ -72,7 +90,8 @@ const RETIRED: Readonly<Record<string, ClaudeFamily>> = {
  *  ran on, or null when the word is not one. */
 export function retiredModelWord(value: unknown): ClaudeFamily | null {
   if (typeof value !== "string" || !value.trim()) return null;
-  return RETIRED[value.trim().toLowerCase()] ?? null;
+  const word = value.trim().toLowerCase();
+  return Object.hasOwn(RETIRED, word) ? RETIRED[word]! : null;
 }
 
 /** The sentence every surface says about a retired word. */

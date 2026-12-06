@@ -47,9 +47,13 @@ export function parseJudge(raw: unknown): { model?: string; effort?: string; pro
   const o = raw as Record<string, unknown>;
   const problems: string[] = [];
   for (const k of Object.keys(o)) if (k !== "model" && k !== "effort") problems.push(`judge: ${k} — not a key; the keys are model and effort`);
-  const model = typeof o.model === "string" && o.model.trim() ? o.model.trim() : undefined;
-  if (o.model !== undefined && !model) problems.push("judge: model — a family (haiku, sonnet, opus, fable), a pinned version or a model id");
-  else if (model && retiredModelWord(model)) problems.push(`judge: ${retiredModelMessage(model)}`);
+  const written = typeof o.model === "string" && o.model.trim() ? o.model.trim() : undefined;
+  if (o.model !== undefined && !written) problems.push("judge: model — a family (haiku, sonnet, opus, fable), a pinned version or a model id");
+  else if (written && retiredModelWord(written)) problems.push(`judge: ${retiredModelMessage(written)}`);
+  // A retired word is never handed on: sent, it reaches the provider as a
+  // model called "fast" and fails the verdict (FOL-753). The judge's own
+  // default grades instead; check reports the word.
+  const model = written && !retiredModelWord(written) ? written : undefined;
   const effort = typeof o.effort === "string" && (EFFORT_LEVELS as readonly string[]).includes(o.effort.trim()) ? o.effort.trim() : undefined;
   if (o.effort !== undefined && !effort) problems.push(`judge: effort ${String(o.effort)} — low, medium, high, xhigh or max`);
   return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), problems };

@@ -41,7 +41,7 @@ name: digest-quality
 flow: digest
 trigger: runs
 sample: 100
-model: fast
+model: haiku
 ---
 
 ## cites a source

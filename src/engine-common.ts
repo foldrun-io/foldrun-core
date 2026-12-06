@@ -9,6 +9,7 @@ import path from "node:path";
 import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
 import { checkMcpSpecs, grantedServer, type McpSpec } from "./mcp-specs.ts";
 import { COMPACTION_DEFAULTS, MIN_CONTEXT_WINDOW, compactionFor } from "./engine-compact.ts";
+import { resolveModel, retiredModelWord, retiredModelMessage } from "./model-names.ts";
 
 export const DEFAULT_MAX_TOKENS = 16_000;
 
@@ -219,7 +220,9 @@ export function takesEffort(model: string): boolean {
  * provider's endpoint has no such field.
  */
 export function showsThinking(model: string): boolean {
-  return /^claude-(fable|mythos|opus|sonnet)-5(-\d+)?$|^claude-haiku-5-5$/.test(model);
+  // A dated id (`claude-fable-5-2-20261101`, what a pinned version may
+  // resolve to) is the same model.
+  return /^claude-(fable|mythos|opus|sonnet)-5(-\d+)?(-\d{8})?$|^claude-haiku-5-5(-\d{8})?$/.test(model);
 }
 
 export function hookFns(hooks: unknown, event: string): HookFn[] {
@@ -291,8 +294,12 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   if (names.includes("Bash") && !localSandbox && sandbox?.enabled !== false && options.engineHostShell !== true) {
     throw new Error(`the ${engine} engine has no OS sandbox for the shell on this host — run the step in a container.`);
   }
-  const model = String(options.model ?? "");
-  if (!model) throw new Error(`the ${engine} engine needs a model`);
+  const written = String(options.model ?? "").trim();
+  if (!written) throw new Error(`the ${engine} engine needs a model`);
+  // The same model words a step takes (FOL-753): a retired tier word is
+  // refused, a pinned family (`opus-5.5`) is its full id.
+  if (retiredModelWord(written)) throw new Error(retiredModelMessage(written));
+  const model = resolveModel(written);
   const limits = commandLimitsOf(options.commandLimits);
   // Tools the host brings, as EngineTool objects: they sit beside the
   // built-in ones and go through canUseTool and the hooks like them.

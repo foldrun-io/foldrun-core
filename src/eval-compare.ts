@@ -24,7 +24,7 @@
 //   · Nothing here writes the eval's latest result or its history.
 
 import { runEval, type EvalInfo, type EvalResult } from "./evals.ts";
-import { resolveEffort, retiredModelWord, retiredModelMessage, type Effort } from "./store.ts";
+import { resolveEffort, resolveModel, retiredModelWord, retiredModelMessage, type Effort } from "./store.ts";
 import { loadFlow } from "./runner.ts";
 
 export const MAX_CONFIGS = 4;
@@ -130,7 +130,8 @@ export function planComparison(info: EvalInfo, body: unknown): ComparePlan {
     }
     return { model: r.model.trim(), effort, agent };
   });
-  const keys = configs.map(configLabel);
+  // Two spellings of one model (`opus-5.5`, `claude-opus-5-5`) are one setting.
+  const keys = configs.map((c) => configLabel({ ...c, model: resolveModel(c.model) }));
   if (new Set(keys).size !== keys.length) throw refuse("two settings are the same — each one should differ", 400);
   const repeat = b.repeat === undefined ? 1 : Number(b.repeat);
   if (!Number.isInteger(repeat) || repeat < 1 || repeat > MAX_REPEAT) throw refuse(`repeat is a whole number from 1 to ${MAX_REPEAT}`, 400);

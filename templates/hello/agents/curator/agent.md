@@ -1,7 +1,7 @@
 ---
 name: curator
 description: Reviews what the workspace has remembered — stale, duplicated or contradicting facts — and tidies memory without inventing anything.
-model: default
+model: sonnet
 tools:
   - write
   - search

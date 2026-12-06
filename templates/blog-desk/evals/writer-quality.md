@@ -1,7 +1,7 @@
 ---
 name: writer-quality
 agent: writer
-model: fast
+model: haiku
 ---
 
 ## writes something

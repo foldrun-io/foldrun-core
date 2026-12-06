@@ -11,7 +11,7 @@ import type { DeployFile } from "./store.ts";
 import type { ScanFinding, ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
 import { SUPPLY_TITLES, effortRunsAs, supplyFamilyModels } from "./model-supply.ts";
-import { claudeFamily, isLatestFamily, parseProvider } from "./store.ts";
+import { claudeFamily, isLatestFamily, parseProvider, resolveModel } from "./store.ts";
 
 /** What the checks read of a workspace, at most. Data (state/ and memory/,
  *  what agents write) past these is left out and named; the rest past its
@@ -67,14 +67,15 @@ function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions
   return {
     effortRunsAs: (model, effort) => {
       const family = isLatestFamily(model) ? claudeFamily(model) : null;
-      const id = family ? supplyFamilyModels(tiers)[family] : model;
+      const id = family ? supplyFamilyModels(tiers)[family] : resolveModel(model);
       if (!id) return null; // a Claude family the provider does not remap: Claude takes every level
       const runs = effortRunsAs(provider, id, effort);
       return runs ? { effort: runs, model: id, on } : null;
     },
     outputCeiling: (model) => {
       const family = isLatestFamily(model) ? claudeFamily(model) : null;
-      const id = family ? supplyFamilyModels(tiers)[family] : model;
+      // A pinned family (`opus-5.5`) is looked up by the id it is sent as.
+      const id = family ? supplyFamilyModels(tiers)[family] : resolveModel(model);
       const ceiling = id ? answer.ceilings?.[id] : undefined;
       return id && ceiling ? { ceiling, model: id, on } : null;
     },

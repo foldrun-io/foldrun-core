@@ -1,7 +1,7 @@
 ---
 name: notetaker
 description: Reads the house style, writes one short note, checks its length, and records what it learned.
-model: fast
+model: haiku
 tools:
   - write
   - wordcount

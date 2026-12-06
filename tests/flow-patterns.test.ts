@@ -195,8 +195,14 @@ test("gatherConsults reads personas and reports what does not exist", () => {
     assert.equal(consults.length, 1);
     assert.match(consults[0].systemPrompt, /You research things thoroughly/);
     assert.match(consults[0].systemPrompt, /being consulted/);
-    assert.equal(consults[0].model, "haiku", "the fast tier resolved");
+    assert.equal(consults[0].model, "haiku", "the family, as written");
     assert.deepEqual(missing, ["nobody", "../escape"]);
+    // A colleague still on a retired tier word is refused, said why (FOL-753).
+    fs.mkdirSync(path.join(ws, "agents/old"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "agents/old/agent.md"), "---\nname: old\nmodel: cheap\n---\n\nOld.\n");
+    const again = gatherConsults(ws, ["old"]);
+    assert.equal(again.consults.length, 0);
+    assert.match(again.refused?.[0]?.reason ?? "", /"cheap" is no longer a model name.*`haiku`/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

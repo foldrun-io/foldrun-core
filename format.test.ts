@@ -23,6 +23,7 @@ import {
   claudeFamily,
   retiredModelWord,
   retiredModelMessage,
+  wireModelOf,
   resolveEffort,
   isEffortWord,
   parseProvider,
@@ -306,6 +307,15 @@ test("unset effort is null, and so is a word we don't know", () => {
   assert.equal(isEffortWord(undefined), false);
   assert.equal(isEffortWord("ludicrous"), true);
   assert.equal(isEffortWord("max"), false);
+});
+
+test("pins in every shape resolve to one id; a family's remap is read for all four; inherited names are not retired words", () => {
+  for (const w of ["opus-5.5", "opus-5-5", "claude-opus-5-5"]) assert.equal(resolveModel(w), "claude-opus-5-5", w);
+  assert.equal(resolveModel("opus-5-5-20261101"), "claude-opus-5-5-20261101");
+  assert.equal(wireModelOf("fable", { ANTHROPIC_DEFAULT_FABLE_MODEL: "gw/big" }), "gw/big");
+  assert.equal(wireModelOf("haiku", { ANTHROPIC_DEFAULT_HAIKU_MODEL: "gw/small" }), "gw/small");
+  assert.equal(wireModelOf("claude-opus-5-5", { ANTHROPIC_DEFAULT_OPUS_MODEL: "gw/x" }), "claude-opus-5-5", "a pin is not remapped");
+  for (const w of ["constructor", "__proto__", "toString"]) assert.equal(retiredModelWord(w), null, w);
 });
 
 test("model and effort are separate axes — `max` is an effort, never a model", () => {

@@ -1,7 +1,7 @@
 ---
 name: researcher
 description: Finds one thing worth writing about, and says why.
-model: fast
+model: haiku
 tools:
   - web
   - read
