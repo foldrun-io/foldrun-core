@@ -52,8 +52,17 @@ export const FAMILY_ENV_NAMES: Readonly<Record<ClaudeFamily, string>> = {
  *  remaps is the env's id, anything else itself. The one place every
  *  family's remap is read (admission, funding, catalogue, prices). */
 export function wireModelOf(model: string, env: Record<string, string | undefined>): string {
+  return familyRemap(model, env) ?? model;
+}
+
+/** The id an env points a bare family at (trimmed), or undefined when the
+ *  word is not a bare family or its variable is unset or blank. The one
+ *  lookup admission and the engine both use. */
+export function familyRemap(model: string, env: Record<string, string | undefined>): string | undefined {
   const lower = model.trim().toLowerCase();
-  return (FAMILY_SET.has(lower) ? env[FAMILY_ENV_NAMES[lower as ClaudeFamily]] : undefined) || model;
+  if (!FAMILY_SET.has(lower)) return undefined;
+  const id = env[FAMILY_ENV_NAMES[lower as ClaudeFamily]]?.trim();
+  return id ? id : undefined;
 }
 
 /** True when the word is a bare family name (the family's latest). */
