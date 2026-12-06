@@ -77,7 +77,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 /** An API route as the app names it: one of its own patterns, the ids still
  *  `{braces}` — never the path a caller sent (that holds the ids and names of
  *  their things). The caller passes the pattern or the word `unmatched`. */
-const ROUTE = /^\/[A-Za-z0-9_\-./{}]{0,119}$/;
+const ROUTE = /^(\/[A-Za-z0-9_\-./{}]{0,119}|unmatched)$/;
 /** A request method. */
 const METHOD = /^[A-Z]{3,7}$/;
 /** A country, as the edge names it: two letters, lower-cased. The edge's own
