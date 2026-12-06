@@ -12,7 +12,8 @@
 // Never a header, an env value, a query string, a credential in a URL or a
 // secret's value — at most a secret's NAME, as the files already say it.
 
-import matter from "./matter.ts";
+import { configMatter } from "./matter.ts";
+import { grantedOwnToolNames } from "./tool-names.ts";
 import type { ScanFile } from "./scan.ts";
 import { parseApis, parseToolDef, type ApiSpec } from "./store.ts";
 import { readRemotes } from "./a2a-remotes.ts";
@@ -32,9 +33,9 @@ export interface ConnectionRemote {
 
 export interface ConnectionMcp {
   name: string;
-  /** http: a URL (scheme, host, path; no query or user); stdio: a program run in the sandbox. */
+  /** http: a URL shown by its origin alone; stdio: a program run in the sandbox. */
   transport: "http" | "stdio";
-  /** The URL, or the program's name (its first word, never its arguments). */
+  /** The origin, or the program's file name (never its arguments or env). */
   target: string;
   /** It sends headers or env the files name: shown, never their values. */
   authenticated: boolean;
@@ -46,7 +47,7 @@ export interface ConnectionMcp {
 export interface ConnectionApi {
   name: string;
   kind: ApiKind;
-  /** The base URL or target, without query or credentials. */
+  /** The base URL's origin: a path or query may hold a token. */
   target: string;
   methods: string[];
   authenticated: boolean;
@@ -69,24 +70,35 @@ export interface Connections {
 
 const front = (content: string): Record<string, unknown> | null => {
   try {
-    const d = matter(content).data;
+    // configMatter: the job blocks (guardrail: network:) read as flat keys, as the runner reads them.
+    const d = configMatter(content).data;
     return d && typeof d === "object" ? (d as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 };
 
-/** A URL as shown: scheme, host, port and path; never user, password, query or fragment. */
+/** A URL as shown: its origin (scheme, host, port) and nothing else — a
+ *  path, query or userinfo may hold a token. A template whose host is a
+ *  variable (`${FOLDRUN_API_URL}/x`) shows the variable's name alone; anything
+ *  else that does not parse shows nothing. */
 export function shownUrl(raw: string): string {
   try {
     const u = new URL(raw);
-    if (u.protocol !== "http:" && u.protocol !== "https:" && u.protocol !== "ws:" && u.protocol !== "wss:" && u.protocol !== "grpc:" && u.protocol !== "grpcs:") return "";
-    return `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
+    if (!["http:", "https:", "ws:", "wss:", "grpc:", "grpcs:"].includes(u.protocol) || !u.host) return "";
+    return `${u.protocol}//${u.host}`;
   } catch {
-    // A template (`${FOLDRUN_API_URL}/x`) or a bare host: up to the first ?, # or @-userinfo.
-    const s = raw.split(/[?#]/)[0]!.replace(/\/\/[^/@]*@/, "//");
-    return /\$\{/.test(s) ? s : s.slice(0, 200);
+    const v = /^\$\{([A-Z][A-Z0-9_]*)\}/.exec(raw.trim());
+    return v ? `\${${v[1]}}` : "";
   }
+}
+
+/** A stdio server's program, shown by its file name: the first word that is
+ *  not an `ENV=value` assignment, and only when it reads as a program name. */
+export function shownProgram(command: string): string {
+  const word = command.trim().split(/\s+/).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) ?? "";
+  const base = word.split("/").pop() ?? "";
+  return /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(base) ? base : "program";
 }
 
 function agentOf(path: string): string | null {
@@ -107,15 +119,13 @@ function apiKind(spec: ApiSpec): ApiKind {
   return "http";
 }
 
-/** Names in `tools:` (bare, `[[link]]`, or `{name: …}` maps). */
-function toolNames(raw: unknown): string[] {
-  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
-  const out: string[] = [];
-  for (const t of list) {
-    if (typeof t === "string") out.push(t.trim().replace(/^\[\[|\]\]$/g, "").trim());
-    else if (t && typeof t === "object") out.push(...Object.keys(t as object));
+/** A list of hosts, or none when the value cannot be read (a cyclic YAML alias). */
+function safeSites(read: () => readonly string[]): string[] {
+  try {
+    return [...read()].filter((h) => typeof h === "string");
+  } catch {
+    return [];
   }
-  return out.filter(Boolean);
 }
 
 /**
@@ -132,21 +142,22 @@ export function projectConnections(files: ScanFile[]): Connections {
     if (!sites.has(host)) sites.set(host, new Set());
     sites.get(host)!.add(from);
   };
-  const key = (name: string, target: string) => `${name}\u0000${target}`;
+  // One row per name, target and file: two files may grant the same endpoint differently.
+  const key = (name: string, target: string, file = "") => `${name}\u0000${target}\u0000${file}`;
   const addMcp = (name: string, spec: Record<string, unknown>, file: string, agent: string | null) => {
     const url = typeof spec.url === "string" ? spec.url : "";
-    const command = typeof spec.command === "string" ? spec.command.trim().split(/\s+/)[0] ?? "" : "";
+    const command = typeof spec.command === "string" ? spec.command.trim() : "";
     if (!url && !command) return;
-    const target = url ? shownUrl(url) : command.split("/").pop()!;
+    const target = url ? shownUrl(url) : shownProgram(command);
     const has = (v: unknown) => Boolean(v && typeof v === "object" && Object.keys(v as object).length);
-    const k = key(name, target);
+    const k = key(name, target, file);
     const row = mcps.get(k) ?? { name, transport: url ? "http" : "stdio", target, authenticated: has(spec.headers) || has(spec.env) || /[?@]|\$\{/.test(url), agents: [], file };
     if (agent && !row.agents.includes(agent)) row.agents.push(agent);
     mcps.set(k, row);
   };
   const addApi = (spec: ApiSpec, file: string, agent: string | null) => {
     const target = shownUrl(spec.base);
-    const k = key(spec.name, target);
+    const k = key(spec.name, target, file);
     const row = apis.get(k) ?? {
       name: spec.name,
       kind: apiKind(spec),
@@ -161,7 +172,7 @@ export function projectConnections(files: ScanFile[]): Connections {
   };
 
   // Tools first, so an agent naming one in `tools:` is added to its row.
-  const toolDefs = new Map<string, { file: string; def: ReturnType<typeof parseToolDef> }>();
+  const toolDefs = new Map<string, { file: string; def: ReturnType<typeof parseToolDef>; sites: string[] }>();
   for (const f of files) {
     const tool = toolOf(f.path);
     if (!tool) continue;
@@ -173,10 +184,12 @@ export function projectConnections(files: ScanFile[]): Connections {
     } catch {
       def = null;
     }
-    // A project's own tool shadows the team's of the same name.
-    if (!toolDefs.has(tool) || !f.path.startsWith("library/")) toolDefs.set(tool, { file: f.path, def });
-    for (const h of toolSites(data.network)) addSite(h, `tool ${tool}`);
+    // Indexed by the name it declares, as the runner keys it; a project's own
+    // tool shadows the team's of the same name.
+    const name = typeof def?.name === "string" && def.name ? def.name : tool;
+    if (!toolDefs.has(name) || !f.path.startsWith("library/")) toolDefs.set(name, { file: f.path, def, sites: safeSites(() => toolSites(data.network)) });
   }
+  const grantedTools = new Set<string>();
 
   for (const f of files) {
     const data = front(f.content);
@@ -184,7 +197,7 @@ export function projectConnections(files: ScanFile[]): Connections {
     const agent = agentOf(f.path);
     if (agent) {
       for (const r of readRemotes(data.remotes).remotes) {
-        const k = key(r.name, r.card);
+        const k = key(r.name, r.card, f.path);
         const row = remotes.get(k) ?? { name: r.name, card: shownUrl(r.card), origin: r.origin, ...(r.secret ? { secret: r.secret } : {}), agents: [], file: f.path };
         if (!row.agents.includes(agent)) row.agents.push(agent);
         remotes.set(k, row);
@@ -201,16 +214,28 @@ export function projectConnections(files: ScanFile[]): Connections {
         inline = [];
       }
       for (const a of inline) addApi(a, f.path, agent);
-      for (const name of toolNames(data.tools)) {
+      let granted: string[] = [];
+      try {
+        granted = grantedOwnToolNames(data as Parameters<typeof grantedOwnToolNames>[0]);
+      } catch {
+        granted = [];
+      }
+      for (const name of granted) {
+        grantedTools.add(name);
         const t = toolDefs.get(name);
         if (!t?.def) continue;
         if (t.def.kind === "mcp") addMcp(t.def.name ?? name, { url: t.def.spec.url, command: t.def.spec.command, headers: t.def.spec.headers, env: t.def.spec.env }, t.file, agent);
         else if (t.def.kind === "http") addApi(t.def.spec, t.file, agent);
       }
     }
-    const from = agent ?? (f.path === "AGENTS.md" || f.path === "project.md" ? "project" : f.path === "team/AGENTS.md" ? "team" : null);
-    if (from) for (const h of readNetwork(data.network).setting?.allow ?? []) addSite(h, from);
+    // The runner reads the first config file that exists: project.md only without AGENTS.md.
+    const config = f.path === "AGENTS.md" || (f.path === "project.md" && !files.some((x) => x.path === "AGENTS.md"));
+    const from = agent ?? (config ? "project" : f.path === "team/AGENTS.md" ? "team" : null);
+    if (from) for (const h of safeSites(() => readNetwork(data.network).setting?.allow ?? [])) addSite(h, from);
   }
+
+  // A tool's network: opens sites only for an agent that is granted it.
+  for (const [name, t] of toolDefs) if (grantedTools.has(name)) for (const h of t.sites) addSite(h, `tool ${name}`);
 
   // A tool nobody grants still reaches out when granted: listed, with no agents.
   for (const [name, t] of toolDefs) {

@@ -25,14 +25,14 @@ test("remotes, MCP servers, APIs and sites, each with the agents that name it; n
   ]);
   assert.deepEqual(c.remotes.map((r) => [r.name, r.origin, r.secret, r.agents]), [["checker", "https://agents.example.com", "CHECKER_KEY", ["a"]]]);
   const docs = c.mcpServers.find((m) => m.name === "docs")!;
-  assert.equal(docs.target, "https://mcp.example.com/mcp");
+  assert.equal(docs.target, "https://mcp.example.com");
   assert.equal(docs.authenticated, true);
   const local = c.mcpServers.find((m) => m.name === "local")!;
   assert.deepEqual([local.transport, local.target], ["stdio", "npx"]);
   assert.deepEqual(c.mcpServers.find((m) => m.name === "mcp-tool")?.agents, [], "a tool nobody grants is listed with no agents");
   assert.ok(!c.mcpServers.some((m) => m.name === "nope"), "knowledge is not configuration");
   const crm = c.apis.find((a) => a.name === "crm")!;
-  assert.deepEqual([crm.kind, crm.target, crm.methods, crm.authenticated, crm.agents], ["http", "https://api.crm.test/v2", ["GET", "POST"], true, ["a"]]);
+  assert.deepEqual([crm.kind, crm.target, crm.methods, crm.authenticated, crm.agents], ["http", "https://api.crm.test", ["GET", "POST"], true, ["a"]]);
   assert.deepEqual(c.apis.find((a) => a.name === "gql")?.agents.sort(), ["a", "b"]);
   assert.equal(c.apis.find((a) => a.name === "gql")?.kind, "graphql");
   assert.deepEqual(c.sites, [{ host: "api.extra.test", from: ["a"] }, { host: "shared.example.com", from: ["project"] }]);
@@ -47,14 +47,31 @@ test("a project's tool shadows the team's; the team's own network is from team",
     f("agents/a/agent.md", "name: a\ntools: [t]"),
     f("team/AGENTS.md", "network: [team.example.com]"),
   ]);
-  assert.deepEqual(c.mcpServers.map((m) => m.target), ["https://own.example.com/mcp"]);
+  assert.deepEqual(c.mcpServers.map((m) => m.target), ["https://own.example.com"]);
   assert.deepEqual(c.sites, [{ host: "team.example.com", from: ["team"] }]);
 });
 
 test("a broken file is skipped, URLs are shown bare, and the files read are named", () => {
   assert.deepEqual(projectConnections([{ path: "agents/x/agent.md", content: "---\nname: [\n---\n" }]), { remotes: [], mcpServers: [], apis: [], sites: [] });
-  assert.equal(shownUrl("https://a:b@h.test:8443/p/q?x=1#f"), "https://h.test:8443/p/q");
+  assert.equal(shownUrl("https://a:b@h.test:8443/p/q?x=1#f"), "https://h.test:8443", "origin only: a path may hold a token");
+  assert.equal(shownUrl("${BASE}/hooks/tok"), "${BASE}");
   assert.equal(shownUrl("javascript:alert(1)"), "");
   assert.ok(readsConnections("agents/a/agent.md") && readsConnections("tools/t/tool.md") && readsConnections("AGENTS.md"));
   assert.ok(!readsConnections("knowledge/AGENTS.md") && !readsConnections("storage/x.md"));
+});
+
+test("Codex round 1: origins only, no inline env, the runner's grants, declared names, odd YAML", () => {
+  const c = projectConnections([
+    { path: "agents/a/agent.md", content: "---\nname: a\ntools: [crm, read]\ndisallowedTools: [crm]\nmcpServers:\n  loc: {command: \"TOKEN=marker launcher --key x\"}\n  web: {url: \"https://u:p@mcp.example.com/hooks/marker?k=v\"}\n  bad: {url: \"user@host/marker\"}\n---\nx\n" },
+    { path: "agents/b/agent.md", content: "---\nname: b\ntools: [\"[[crm]]\"]\nnetwork:\n  level: &a [*a]\n---\nx\n" },
+    { path: "tools/client.md", content: "---\nname: crm\ntransport: http\nbase: https://api.crm.test/v1/secretpath\nnetwork: [only.when.granted]\n---\n" },
+  ]);
+  const json = JSON.stringify(c);
+  for (const leak of ["marker", "secretpath", "u:p", "k=v"]) assert.ok(!json.includes(leak), leak);
+  assert.equal(c.mcpServers.find((m) => m.name === "loc")!.target, "launcher");
+  assert.equal(c.mcpServers.find((m) => m.name === "web")!.target, "https://mcp.example.com");
+  assert.equal(c.mcpServers.find((m) => m.name === "bad")!.target, "");
+  const crm = c.apis.find((a) => a.name === "crm")!;
+  assert.deepEqual(crm.agents, ["b"], "a denies it; b links it");
+  assert.ok(c.sites.some((s) => s.host === "only.when.granted"));
 });
