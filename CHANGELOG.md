@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.4.0] — 2026-12-06
+
+### New in the public API
+
+- `resetAgentOutputs` from `@foldrun/core`
+- `PROXY_WARNING_OFF` from `@foldrun/core/local-sandbox`
+- `insideNodeEnv` from `@foldrun/core/local-sandbox`
+
+- fix(runs): the outputs reset waits for the run's first pick-up, so a re-attach or a refused run is left alone (FOL-399) ([8c19bcf](https://github.com/foldrun-io/foldrun-core/commit/8c19bcf))
+- fix(runs): a run's outputs/ are cleared where the run is driven, before its first step, not only where its record is made (FOL-399) ([51d6187](https://github.com/foldrun-io/foldrun-core/commit/51d6187))
+- fix(sandbox): the one warning of NODE_USE_ENV_PROXY is turned off inside the local walls, as in the cloud (FOL-395) ([4828ec5](https://github.com/foldrun-io/foldrun-core/commit/4828ec5))
+
 ## [47.3.0] — 2026-12-06
 
 ### Widened in the public API
