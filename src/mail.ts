@@ -26,7 +26,7 @@
 
 import { opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
-import { platform } from "./platform.ts";
+import { platform, type MailFace } from "./platform.ts";
 import { installKey, publicUrl } from "./webhook.ts";
 
 export type MailCategory =
@@ -193,16 +193,16 @@ export function readUnsubscribeToken(
 
 /** The page a person opens, and the URL a mail client POSTs to. Null when
  *  the install does not know its own address — then there is no link. */
-export function unsubscribeLinks(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now()): { page: string; oneClick: string } | null {
-  const base = publicUrl();
+export function unsubscribeLinks(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now(), origin: string | null = null): { page: string; oneClick: string } | null {
+  const base = origin ?? publicUrl();
   if (!base) return null;
   const token = encodeURIComponent(unsubscribeToken(claim, now));
   return { page: `${base}/unsubscribe?token=${token}`, oneClick: `${base}/v1/unsubscribe?token=${token}` };
 }
 
 /** The RFC 8058 pair, for a mail whose category may be turned off. */
-export function unsubscribeHeaders(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now()): Record<string, string> {
-  const links = unsubscribeLinks(claim, now);
+export function unsubscribeHeaders(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now(), origin: string | null = null): Record<string, string> {
+  const links = unsubscribeLinks(claim, now, origin);
   if (!links) return {};
   return { "List-Unsubscribe": `<${links.oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
 }
@@ -220,6 +220,10 @@ export interface MailMessage {
   category: MailCategory;
   /** The workspace the mail is about, for per-workspace preferences. */
   workspace?: string | null;
+  /** The team's mail face (platform.mailFace) when the caller already read
+   *  it to write the text: the mail then wears the same one its text was
+   *  written for. Absent: read here. */
+  face?: MailFace | null;
 }
 
 export interface MailResult {
@@ -233,6 +237,19 @@ export interface MailResult {
   sent: string[];
   /** Recipients who turned this category off. */
   suppressed: string[];
+  /** The sender the mail went from (after the team's face), when one was picked. */
+  from?: string;
+}
+
+/** The team's mail face, read once (platform.mailFace): `{ face }`, or null
+ *  when it could not be read — thrown or rejected alike. */
+export async function readMailFace(tenant: string): Promise<{ face: MailFace | null } | null> {
+  try {
+    return { face: (await platform.mailFace?.(tenant)) ?? null };
+  } catch (err) {
+    opsError("mail.face_unreadable", err, { tenant, outcome: "not_sent" });
+    return null;
+  }
 }
 
 const recipients = (to: string | string[]) =>
@@ -288,8 +305,25 @@ function notePlatformSent(tenant: string, category: string, n: number, now = new
   platformSent.set(k, (platformSent.get(k) ?? 0) + n);
 }
 
-export async function sendMail(m: MailMessage): Promise<MailResult> {
-  const allowance = platformMailAllowance(m.tenant, m.category, m.mail.key);
+export async function sendMail(message: MailMessage): Promise<MailResult> {
+  // The team's own face (platform.mailFace: CloudAgent's sender and address
+  // for a CloudAgent team): its sender, and where its unsubscribe links go.
+  // The credential as the caller picked it, before the face may change it.
+  const ownKey = message.mail.key;
+  let m: MailMessage;
+  let origin: string | null;
+  try {
+    const face = message.face !== undefined ? message.face : ((await platform.mailFace?.(message.tenant)) ?? null);
+    // The face picks the From only: the credential stays the caller's, so the
+    // platform's caps and the account's mail health follow the key it chose.
+    m = face ? { ...message, mail: { key: message.mail.key, from: face.sender({ ...message.mail }).from } } : message;
+    origin = face?.origin ? face.origin.replace(/\/+$/, "") : null;
+  } catch (err) {
+    opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
+    return { ok: false, error: "the team's brand could not be read; not sent", sent: [], suppressed: [] };
+  }
+  const capOf = () => platformMailAllowance(m.tenant, m.category, ownKey);
+  const allowance = capOf();
   if (allowance !== Infinity) {
     const n = recipients(m.to).length;
     if (n > PLATFORM_MAX_RECIPIENTS) {
@@ -338,7 +372,7 @@ export async function sendMail(m: MailMessage): Promise<MailResult> {
     if (capped && all.length > allowance) return { ok: false, error: overCap, sent: [], suppressed: [] };
     if (capped) notePlatformSent(m.tenant, m.category, all.length);
     if (all.length) await post(all, {}, "");
-    return { ok: all.length > 0 && sent.length === all.length, status, error, sent, suppressed };
+    return { ok: all.length > 0 && sent.length === all.length, status, error, sent, suppressed, from: m.mail.from };
   }
 
   for (const to of all) {
@@ -349,20 +383,20 @@ export async function sendMail(m: MailMessage): Promise<MailResult> {
     // Counted only for someone who takes this mail: an opted-out recipient
     // must not use up the day's allowance for the ones who want it.
     if (capped) {
-      if (platformMailAllowance(m.tenant, m.category, m.mail.key) < 1) {
+      if (capOf() < 1) {
         error = overCap;
         continue;
       }
       notePlatformSent(m.tenant, m.category, 1);
     }
     const claim = { tenant: m.tenant, email: to, category: m.category, workspace: mailCategory(m.category)?.perWorkspace ? workspace : null };
-    const links = unsubscribeLinks(claim);
+    const links = unsubscribeLinks(claim, Date.now(), origin);
     const label = mailCategory(m.category)?.label.toLowerCase() ?? m.category;
     const footer = links
       ? `\n\n—\nStop ${label}${claim.workspace ? ` from ${claim.workspace}` : ""}: ${links.page}\n`
       : "";
-    await post([to], unsubscribeHeaders(claim), footer);
+    await post([to], unsubscribeHeaders(claim, Date.now(), origin), footer);
   }
   const wanted = all.length - suppressed.length;
-  return { ok: sent.length === wanted, status, error, sent, suppressed };
+  return { ok: sent.length === wanted, status, error, sent, suppressed, from: m.mail.from };
 }

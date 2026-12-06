@@ -58,6 +58,17 @@ export interface TriggerWindow {
   prev: number | null;
 }
 
+/** platform.mailFace's answer. */
+export interface MailFace {
+  /** Where the mail's links go, or null: the install's own address. */
+  origin: string | null;
+  /** The command a person types, in a command the mail names. */
+  cli: string;
+  /** The sender for this team's mail, given the one core picked: only its
+   *  `from` is used — the credential stays the one core picked. */
+  sender(mail: { key: string; from: string }): { key: string; from: string };
+}
+
 export interface PlatformHooks {
   /** Is this a hosted install? The ONE question every commercial surface —
    *  the wallet, top-ups, plan limits, whatever is added next that assumes
@@ -331,6 +342,14 @@ export interface PlatformHooks {
    *  its hosts is refused before any step runs, never run wider. */
   holdsRunHosts?(isolation: string): boolean;
   /**
+   * The face a team's mail wears (CloudAgent plan, owner 6 Dec 2026: a
+   * CloudAgent team never sees foldrun): the sender its mail goes from,
+   * where the mail's links go and the CLI's word in a command it names.
+   * Absent or null: the install's own, as always. Throws when the team's
+   * brand cannot be read; the mail is then not sent, never sent as foldrun.
+   */
+  mailFace?(tenant: string): Promise<MailFace | null>;
+  /**
    * An operator setting, by the environment variable that used to hold it
    * (30 Oct 2026): the platform answers with the operator's value where one
    * is set (its settings store) and the variable otherwise, spelled as the
@@ -564,4 +583,5 @@ export function resetPlatform(): void {
   delete platform.records;
   delete platform.extractText;
   delete platform.modelPrice;
+  delete platform.mailFace;
 }

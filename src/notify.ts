@@ -44,8 +44,8 @@ import { publicUrl } from "./webhook.ts";
 import { approveLinkPath, approveLinkTtlMs } from "./approvals.ts";
 import { noteSecretUse, healthKey } from "./secret-health.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
-import { platform } from "./platform.ts";
-import { sendMail, type MailCategory } from "./mail.ts";
+import { platform, type MailFace } from "./platform.ts";
+import { readMailFace, sendMail, type MailCategory } from "./mail.ts";
 
 /**
  * The platform's own mail: an invite, a password reset, a low balance.
@@ -482,8 +482,10 @@ export function approvalLinks(
   run: RunRecord,
   /** Who the notification is going to, when it is going to one address. */
   recipient: string | null = null,
+  /** The team's own address (platform.mailFace), else the install's. */
+  origin: string | null = null,
 ): { approveUrl: string; rejectUrl: string; links: StepLinks[] } | null {
-  const base = publicUrl();
+  const base = origin ? origin.replace(/\/+$/, "") : publicUrl();
   if (!base) {
     if (!warnedNoPublicUrl) {
       warnedNoPublicUrl = true;
@@ -543,7 +545,7 @@ export async function sendPlainNotification(
    *  `extra` — fields the webhook body gains (bodies only ever gain fields);
    *  `accountWide` — about the whole account, sent through `workspace`'s
    *  notify: only for want of an account one (FOL-683). */
-  opts: { asking?: boolean; extra?: Record<string, unknown>; accountWide?: boolean } = {},
+  opts: { asking?: boolean; extra?: Record<string, unknown>; accountWide?: boolean; face?: MailFace | null | "unread" } = {},
 ): Promise<boolean> {
   return (await sendPlainNotificationOutcome(tenant, workspace, msg, opts)).ok;
 }
@@ -561,7 +563,9 @@ export async function sendPlainNotificationOutcome(
   /** FOL-159, its own trailing argument so the signature only widened:
    *  `asking` — a question an agent asked, which also matches `events: [asking]`;
    *  `extra` — fields the webhook body gains (bodies only ever gain fields). */
-  opts: { asking?: boolean; extra?: Record<string, unknown>; accountWide?: boolean } = {},
+  /** `face` — the team's mail face the text was written with (readMailFace):
+   *  the mail wears it; "unread": no mail (a webhook still goes). */
+  opts: { asking?: boolean; extra?: Record<string, unknown>; accountWide?: boolean; face?: MailFace | null | "unread" } = {},
 ): Promise<{ ok: boolean; retrying: boolean; missed?: boolean }> {
   const no = { ok: false, retrying: false };
   const body = {
@@ -605,10 +609,11 @@ export async function sendPlainNotificationOutcome(
   try {
     if (config.email) {
       const mail = notifyMail(tenant, workspace);
-      if (!mail) return mark(no);
+      if (!mail || opts.face === "unread") return mark(no);
       const r = await sendMail({
         tenant,
         mail,
+        ...(opts.face !== undefined ? { face: opts.face } : {}),
         to: config.email,
         category: "run-alerts",
         workspace,
@@ -667,17 +672,21 @@ export async function sendTestNotification(
           "email is configured but there is no mail credential — set RESEND_API_KEY (and EMAIL_FROM) on the account, or FOLDRUN_RESEND_API_KEY on the platform",
       };
     }
-    const r = await sendMail({ tenant, mail, to: config.email, category: "run-alerts", workspace, subject: headline, text: `${headline}\n\n${detail}\n` });
+    // The team's mail face, read once: the mail wears it and the answer names it (platform.mailFace).
+    const read = await readMailFace(tenant);
+    if (!read) return { ok: false, destination: config.email, detail: "not sent: the team's brand could not be read just now — try again" };
+    const face = read.face;
+    const r = await sendMail({ tenant, mail, face, to: config.email, category: "run-alerts", workspace, subject: headline, text: `${headline}\n\n${detail}\n` });
     if (r.status !== undefined) noteMailUse(tenant, r.status);
     if (r.suppressed.length && !r.sent.length && !r.error) {
       return {
         ok: false,
         destination: config.email,
-        detail: `not sent: ${r.suppressed.join(", ")} turned run alerts off — turn them back on in Profile → Notifications (or by \`foldrun notifications set run-alerts on\`)`,
+        detail: `not sent: ${r.suppressed.join(", ")} turned run alerts off — turn them back on in Profile → Notifications (or by \`${face?.cli ?? "foldrun"} notifications set run-alerts on\`)`,
       };
     }
     return r.ok
-      ? { ok: true, destination: `${config.email} (from ${mail.from})`, detail: `accepted by Resend for delivery${r.suppressed.length ? ` — not to ${r.suppressed.join(", ")}, who turned run alerts off` : ""}` }
+      ? { ok: true, destination: `${config.email} (from ${r.from ?? mail.from})`, detail: `accepted by Resend for delivery${r.suppressed.length ? ` — not to ${r.suppressed.join(", ")}, who turned run alerts off` : ""}` }
       : { ok: false, destination: config.email, detail: `${r.status ? `HTTP ${r.status} from Resend — ` : ""}${r.error ?? "not sent"}` };
   }
 
@@ -804,7 +813,16 @@ export async function sendRunNotification(
 
   // An emailed link is minted for its reader: a named approver's mail
   // carries links that decide as them. A webhook has no reader.
-  const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null) : null;
+  // A CloudAgent team's links and commands are its own (platform.mailFace).
+  // Read once: the mail wears the face its text was written for. Unreadable:
+  // the install's for a webhook, and no mail at all (never one as foldrun).
+  // Read only where it changes what is sent: a mail, or a gate's links. A
+  // webhook-only failure alert does not wait on the brand store.
+  const read = config.email || run.status === "awaiting-approval" ? await readMailFace(tenant) : { face: null };
+  const faceUnread = read === null;
+  const face = read?.face ?? null;
+  const cli = face?.cli ?? "foldrun";
+  const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null, face?.origin ?? null) : null;
   const body = { ...baseBody, ...(links ?? {}) };
 
   try {
@@ -820,9 +838,14 @@ export async function sendRunNotification(
       // the approval requests (they decide from the dashboard), or the
       // other way round.
       const category: MailCategory = run.status === "awaiting-approval" && !onEvent ? "approvals" : "run-alerts";
+      if (faceUnread) {
+        opsLog("error", "notify.email_failed", { tenant, workspace, reason: "brand_unreadable" });
+        return false;
+      }
       const r = await sendMail({
           tenant,
           mail,
+          face,
           to: config.email,
           category,
           workspace,
@@ -835,7 +858,7 @@ export async function sendRunNotification(
             `${headline}\n` +
             (summary ? `\n${summary}\n` : soFar ? `\n${soFar}\n` : "") +
             (asks.length ? `\n${asks.map((a) => `Question: ${a}`).join("\n")}\n` : "") +
-            (budgetGate ? `\nThe run asks before it starts its next ${budgetGate.steps === 1 ? "step" : `${budgetGate.steps} steps`}. Continue (once, or with more) or stop on the run's page, or: foldrun approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · foldrun approve ${run.id} (once) · foldrun reject ${run.id}\n` : "") +
+            (budgetGate ? `\nThe run asks before it starts its next ${budgetGate.steps === 1 ? "step" : `${budgetGate.steps} steps`}. Continue (once, or with more) or stop on the run's page, or: ${cli} approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · ${cli} approve ${run.id} (once) · ${cli} reject ${run.id}\n` : "") +
             `\nworkspace: ${workspace}\nrun: ${run.id}\nflow: ${run.flow}\n` +
             `cost: $${runCost(run).toFixed(4)}\nstarted: ${run.startedAt}\nfinished: ${run.finishedAt ?? "-"}\n` +
             (links
