@@ -26,7 +26,7 @@
 
 import { opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
-import { platform } from "./platform.ts";
+import { platform, type MailFace } from "./platform.ts";
 import { installKey, publicUrl } from "./webhook.ts";
 
 export type MailCategory =
@@ -193,16 +193,16 @@ export function readUnsubscribeToken(
 
 /** The page a person opens, and the URL a mail client POSTs to. Null when
  *  the install does not know its own address — then there is no link. */
-export function unsubscribeLinks(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now()): { page: string; oneClick: string } | null {
-  const base = publicUrl();
+export function unsubscribeLinks(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now(), origin: string | null = null): { page: string; oneClick: string } | null {
+  const base = origin ?? publicUrl();
   if (!base) return null;
   const token = encodeURIComponent(unsubscribeToken(claim, now));
   return { page: `${base}/unsubscribe?token=${token}`, oneClick: `${base}/v1/unsubscribe?token=${token}` };
 }
 
 /** The RFC 8058 pair, for a mail whose category may be turned off. */
-export function unsubscribeHeaders(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now()): Record<string, string> {
-  const links = unsubscribeLinks(claim, now);
+export function unsubscribeHeaders(claim: Omit<UnsubscribeClaim, "expiresAt">, now = Date.now(), origin: string | null = null): Record<string, string> {
+  const links = unsubscribeLinks(claim, now, origin);
   if (!links) return {};
   return { "List-Unsubscribe": `<${links.oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
 }
@@ -288,7 +288,18 @@ function notePlatformSent(tenant: string, category: string, n: number, now = new
   platformSent.set(k, (platformSent.get(k) ?? 0) + n);
 }
 
-export async function sendMail(m: MailMessage): Promise<MailResult> {
+export async function sendMail(message: MailMessage): Promise<MailResult> {
+  // The team's own face (platform.mailFace: CloudAgent's sender and address
+  // for a CloudAgent team): its sender, and where its unsubscribe links go.
+  let face: MailFace | null = null;
+  try {
+    face = (await platform.mailFace?.(message.tenant)) ?? null;
+  } catch (err) {
+    opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
+    return { ok: false, error: "the team's brand could not be read; not sent", sent: [], suppressed: [] };
+  }
+  const m: MailMessage = face ? { ...message, mail: face.sender(message.mail) } : message;
+  const origin = face?.origin ?? null;
   const allowance = platformMailAllowance(m.tenant, m.category, m.mail.key);
   if (allowance !== Infinity) {
     const n = recipients(m.to).length;
@@ -356,12 +367,12 @@ export async function sendMail(m: MailMessage): Promise<MailResult> {
       notePlatformSent(m.tenant, m.category, 1);
     }
     const claim = { tenant: m.tenant, email: to, category: m.category, workspace: mailCategory(m.category)?.perWorkspace ? workspace : null };
-    const links = unsubscribeLinks(claim);
+    const links = unsubscribeLinks(claim, Date.now(), origin);
     const label = mailCategory(m.category)?.label.toLowerCase() ?? m.category;
     const footer = links
       ? `\n\n—\nStop ${label}${claim.workspace ? ` from ${claim.workspace}` : ""}: ${links.page}\n`
       : "";
-    await post([to], unsubscribeHeaders(claim), footer);
+    await post([to], unsubscribeHeaders(claim, Date.now(), origin), footer);
   }
   const wanted = all.length - suppressed.length;
   return { ok: sent.length === wanted, status, error, sent, suppressed };

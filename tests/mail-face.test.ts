@@ -1,0 +1,74 @@
+// A team's mail wears its own face (CloudAgent plan, owner 6 Dec 2026: a
+// CloudAgent team never sees foldrun): the platform's mailFace hook picks
+// the sender, the address the mail's links go to and the CLI's word.
+//
+//   node --test tests/mail-face.test.ts
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { sendMail } from "../src/mail.ts";
+import { approvalLinks } from "../src/notify.ts";
+import { registerPlatform, resetPlatform, type MailFace } from "../src/platform.ts";
+
+process.env.FOLDRUN_SECRET_KEY ??= "mail-face-test-install-key";
+process.env.FOLDRUN_PUBLIC_URL = "https://dash.foldrun.io";
+
+function captureResend() {
+  const sent: { from: string; text: string; headers?: Record<string, string> }[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ id: "m1" }), { status: 200 });
+  }) as typeof fetch;
+  return { sent, restore: () => (globalThis.fetch = real) };
+}
+
+const install = { key: "re_install", from: "foldrun <hello@foldrun.io>" };
+const cloudagent: MailFace = {
+  origin: "https://dash.cloudagent.ir",
+  cli: "koder",
+  sender: (m) => (m.key === install.key ? { ...m, from: "CloudAgent <hi@mail.cloudagent.ir>" } : m),
+};
+
+test("a CloudAgent team's optional mail: its sender, and its unsubscribe link on its own address", async (t) => {
+  registerPlatform({ mailFace: async (tenant) => (tenant === "ca-team" ? cloudagent : null), mailPreference: async () => true });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  const r = await sendMail({ tenant: "ca-team", mail: install, to: "a@example.test", category: "low-balance", subject: "low", text: "body\n" });
+  assert.equal(r.ok, true);
+  assert.equal(cap.sent[0].from, "CloudAgent <hi@mail.cloudagent.ir>");
+  assert.match(cap.sent[0].text, /https:\/\/dash\.cloudagent\.ir\/unsubscribe\?token=/);
+  assert.match(cap.sent[0].headers?.["List-Unsubscribe"] ?? "", /https:\/\/dash\.cloudagent\.ir\/v1\/unsubscribe/);
+  assert.doesNotMatch(JSON.stringify(cap.sent[0]), /foldrun/i);
+});
+
+test("another team's mail is exactly as before", async (t) => {
+  registerPlatform({ mailFace: async (tenant) => (tenant === "ca-team" ? cloudagent : null), mailPreference: async () => true });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  await sendMail({ tenant: "acme", mail: install, to: "a@example.test", category: "low-balance", subject: "low", text: "body\n" });
+  assert.equal(cap.sent[0].from, install.from);
+  assert.match(cap.sent[0].text, /https:\/\/dash\.foldrun\.io\/unsubscribe\?token=/);
+});
+
+test("a team whose brand cannot be read gets no mail, never foldrun's", async (t) => {
+  registerPlatform({ mailFace: async () => { throw new Error("brand record unreadable"); } });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  const r = await sendMail({ tenant: "ca-team", mail: install, to: "a@example.test", category: "security", subject: "s", text: "t" });
+  assert.equal(r.ok, false);
+  assert.equal(cap.sent.length, 0);
+});
+
+test("approval links go to the team's own address when one is given", () => {
+  const run = { id: "r1", flow: "f", status: "awaiting-approval", steps: [{ index: 0, agent: "a", status: "awaiting-approval" }] } as never;
+  const own = approvalLinks("ca-team", "ws", run, null, "https://dash.cloudagent.ir");
+  assert.ok(own, "links are made");
+  assert.match(own.approveUrl, /^https:\/\/dash\.cloudagent\.ir\//);
+  const before = approvalLinks("acme", "ws", run, null);
+  assert.ok(before);
+  assert.match(before.approveUrl, /^https:\/\/dash\.foldrun\.io\//);
+});

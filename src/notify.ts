@@ -482,8 +482,10 @@ export function approvalLinks(
   run: RunRecord,
   /** Who the notification is going to, when it is going to one address. */
   recipient: string | null = null,
+  /** The team's own address (platform.mailFace), else the install's. */
+  origin: string | null = null,
 ): { approveUrl: string; rejectUrl: string; links: StepLinks[] } | null {
-  const base = publicUrl();
+  const base = origin ?? publicUrl();
   if (!base) {
     if (!warnedNoPublicUrl) {
       warnedNoPublicUrl = true;
@@ -669,15 +671,17 @@ export async function sendTestNotification(
     }
     const r = await sendMail({ tenant, mail, to: config.email, category: "run-alerts", workspace, subject: headline, text: `${headline}\n\n${detail}\n` });
     if (r.status !== undefined) noteMailUse(tenant, r.status);
+    // The sender and the CLI's word as the team's mail wears them (platform.mailFace).
+    const face = (await Promise.resolve(platform.mailFace?.(tenant)).catch(() => null)) ?? null;
     if (r.suppressed.length && !r.sent.length && !r.error) {
       return {
         ok: false,
         destination: config.email,
-        detail: `not sent: ${r.suppressed.join(", ")} turned run alerts off — turn them back on in Profile → Notifications (or by \`foldrun notifications set run-alerts on\`)`,
+        detail: `not sent: ${r.suppressed.join(", ")} turned run alerts off — turn them back on in Profile → Notifications (or by \`${face?.cli ?? "foldrun"} notifications set run-alerts on\`)`,
       };
     }
     return r.ok
-      ? { ok: true, destination: `${config.email} (from ${mail.from})`, detail: `accepted by Resend for delivery${r.suppressed.length ? ` — not to ${r.suppressed.join(", ")}, who turned run alerts off` : ""}` }
+      ? { ok: true, destination: `${config.email} (from ${(face ? face.sender(mail) : mail).from})`, detail: `accepted by Resend for delivery${r.suppressed.length ? ` — not to ${r.suppressed.join(", ")}, who turned run alerts off` : ""}` }
       : { ok: false, destination: config.email, detail: `${r.status ? `HTTP ${r.status} from Resend — ` : ""}${r.error ?? "not sent"}` };
   }
 
@@ -804,7 +808,11 @@ export async function sendRunNotification(
 
   // An emailed link is minted for its reader: a named approver's mail
   // carries links that decide as them. A webhook has no reader.
-  const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null) : null;
+  // A CloudAgent team's links and commands are its own (platform.mailFace).
+  // Unreadable: the install's, and sendMail then refuses the mail itself.
+  const face = (await Promise.resolve(platform.mailFace?.(tenant)).catch(() => null)) ?? null;
+  const cli = face?.cli ?? "foldrun";
+  const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null, face?.origin ?? null) : null;
   const body = { ...baseBody, ...(links ?? {}) };
 
   try {
@@ -835,7 +843,7 @@ export async function sendRunNotification(
             `${headline}\n` +
             (summary ? `\n${summary}\n` : soFar ? `\n${soFar}\n` : "") +
             (asks.length ? `\n${asks.map((a) => `Question: ${a}`).join("\n")}\n` : "") +
-            (budgetGate ? `\nThe run asks before it starts its next ${budgetGate.steps === 1 ? "step" : `${budgetGate.steps} steps`}. Continue (once, or with more) or stop on the run's page, or: foldrun approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · foldrun approve ${run.id} (once) · foldrun reject ${run.id}\n` : "") +
+            (budgetGate ? `\nThe run asks before it starts its next ${budgetGate.steps === 1 ? "step" : `${budgetGate.steps} steps`}. Continue (once, or with more) or stop on the run's page, or: ${cli} approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · ${cli} approve ${run.id} (once) · ${cli} reject ${run.id}\n` : "") +
             `\nworkspace: ${workspace}\nrun: ${run.id}\nflow: ${run.flow}\n` +
             `cost: $${runCost(run).toFixed(4)}\nstarted: ${run.startedAt}\nfinished: ${run.finishedAt ?? "-"}\n` +
             (links
