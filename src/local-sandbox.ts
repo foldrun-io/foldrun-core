@@ -167,6 +167,17 @@ export function packageCacheEnv(cache: string): Record<string, string> {
  *  sandboxes set the same (`proxyEnv`, network.ts). */
 export const INSIDE_NODE_ENV: Readonly<Record<string, string>> = { NODE_USE_ENV_PROXY: "1" };
 
+/** What Node's own proxy support prints once per process ("EnvHttpProxyAgent is experimental"), onto stderr: a
+ *  program whose output is read as data (a CLI's --json, a test) then fails on it (FOL-395; the cloud's `proxyEnv`
+ *  already turns that one warning off). Added to the person's own NODE_OPTIONS, never replacing them. */
+export const PROXY_WARNING_OFF = "--disable-warning=UNDICI-EHPA";
+
+/** The Node variables a command inside the walls gets: the proxy switch, and its one warning off. */
+export function insideNodeEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const have = env.NODE_OPTIONS ?? "";
+  return { ...INSIDE_NODE_ENV, NODE_OPTIONS: have.split(/\s+/).includes(PROXY_WARNING_OFF) ? have : `${have} ${PROXY_WARNING_OFF}`.trim() };
+}
+
 /** Run inside, after the runtime set its proxy: its NO_PROXY lists `::1`
  *  bare, and Node 22.21's fetch matches `[::1]` with its brackets, so with
  *  NODE_USE_ENV_PROXY on, a request to http://[::1]:port went to the proxy
@@ -1947,7 +1958,7 @@ function handleOf(w: Walls): LocalSandbox {
       // has the helper folder for PATH: the person's own goes inside.
       // Package managers keep their downloads in the sandbox's cache: their
       // usual folders in the home are not writable inside.
-      const withCache = { ...env, ...packageCacheEnv(w.cache), ...INSIDE_NODE_ENV };
+      const withCache = { ...env, ...packageCacheEnv(w.cache), ...insideNodeEnv(env) };
       const { inner, outer } = carry(withCache.PATH === w.hostEnv.PATH ? { ...withCache, PATH: w.personPath } : withCache);
       // An unguessable id per command: what the walls refuse it is filed
       // under this, so one command's refusals are never told of another.
