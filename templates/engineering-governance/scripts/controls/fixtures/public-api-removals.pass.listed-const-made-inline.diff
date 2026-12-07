@@ -1,0 +1,8 @@
+diff --git a/src/api/limits.ts b/src/api/limits.ts
+index f7c16bf..c2fcf8a 100644
+--- a/src/api/limits.ts
++++ b/src/api/limits.ts
+@@ -1,2 +1 @@
+-const limit = 10;
+-export { limit };
++export const limit = 10;

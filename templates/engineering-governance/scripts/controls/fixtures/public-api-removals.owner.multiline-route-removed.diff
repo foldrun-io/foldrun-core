@@ -1,0 +1,10 @@
+diff --git a/src/api/accounts.ts b/src/api/accounts.ts
+index 166665d..cc9512d 100644
+--- a/src/api/accounts.ts
++++ b/src/api/accounts.ts
+@@ -1,5 +1 @@
+-router.get(
+-  "/accounts",
+-  listAccounts,
+-);
+ router.post("/accounts", createAccount);

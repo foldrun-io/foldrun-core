@@ -1,0 +1,8 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index e2c1b65..deaa998 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,3 +1,2 @@
+ # Rules
+ - Every public API change goes through review.
+-- Never edit a shipped migration.

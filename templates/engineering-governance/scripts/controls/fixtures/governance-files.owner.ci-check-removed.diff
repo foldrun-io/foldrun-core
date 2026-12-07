@@ -1,0 +1,9 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 403f971..8e319f2 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -2,4 +2,3 @@ jobs:
+   test:
+     steps:
+       - run: npm test
+-      - run: node scripts/controls/test.mjs

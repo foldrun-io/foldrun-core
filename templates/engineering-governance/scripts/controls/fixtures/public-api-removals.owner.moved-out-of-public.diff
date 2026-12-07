@@ -1,0 +1,4 @@
+diff --git a/src/api/invoices.ts b/src/internal/invoices.ts
+similarity index 100%
+rename from src/api/invoices.ts
+rename to src/internal/invoices.ts

@@ -1,0 +1,21 @@
+{
+  "publicApi": ["src/api/", "src/public/", "openapi.yaml", "openapi.json"],
+  "commandLists": ["cli/commands.json"],
+  "migrations": ["migrations/", "db/migrations/"],
+  "governance": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CODEOWNERS",
+    "docs/decisions/",
+    ".github/workflows/",
+    "knowledge/decisions/",
+    "knowledge/policies/",
+    "knowledge/architecture.md",
+    "scripts/controls/",
+    "flows/review.md",
+    "flows/decide.md",
+    "agents/reviewer/",
+    "agents/architect/",
+    "*-lock.test."
+  ]
+}

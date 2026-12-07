@@ -1,0 +1,8 @@
+diff --git a/src/api/money.ts b/src/api/money.ts
+index 5cf2185..4ccc02a 100644
+--- a/src/api/money.ts
++++ b/src/api/money.ts
+@@ -1 +1,2 @@
+-export type Currency = string;
++const Currency = "USD";
++export { Currency };

@@ -1,0 +1,10 @@
+diff --git a/src/api/index.ts b/src/api/index.ts
+index 9e0904f..ded3720 100644
+--- a/src/api/index.ts
++++ b/src/api/index.ts
+@@ -1,5 +1,4 @@
+ const handlers = {
+   current,
+-  legacy,
+ };
+ export { handlers };

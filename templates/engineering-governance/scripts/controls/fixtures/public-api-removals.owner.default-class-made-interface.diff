@@ -1,0 +1,7 @@
+diff --git a/src/api/invoice.ts b/src/api/invoice.ts
+index 81d80ea..ac4425e 100644
+--- a/src/api/invoice.ts
++++ b/src/api/invoice.ts
+@@ -1 +1 @@
+-export default class Invoice {}
++export default interface Invoice {}

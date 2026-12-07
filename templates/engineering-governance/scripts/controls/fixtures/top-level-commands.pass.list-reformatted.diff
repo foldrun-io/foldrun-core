@@ -1,0 +1,7 @@
+diff --git a/cli/commands.json b/cli/commands.json
+index 5d814ab..308b6d2 100644
+--- a/cli/commands.json
++++ b/cli/commands.json
+@@ -1 +1 @@
+-["run","deploy"]
++["run", "deploy"]
