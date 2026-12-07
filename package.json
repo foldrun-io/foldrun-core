@@ -1,6 +1,6 @@
 {
   "name": "@foldrun/core",
-  "version": "47.5.1",
+  "version": "47.5.2",
   "description": "Agents are just folders. The format, the runner, the checks.",
   "license": "FSL-1.1-ALv2",
   "type": "module",
