@@ -10,6 +10,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  doorSentence,
+  modelErrorForPerson,
   captureRefusalHeaders,
   explainRefusal,
   headersFrom,
@@ -48,7 +50,7 @@ test("a 402 with overage disabled names the window, the utilisation and the rese
   assert.equal(
     said,
     "the subscription refused this burst — the 5-hour window is 35% used but overage is off (out of credits); " +
-      "it resets at 14:00 Sydney — no second supply is configured",
+      "it resets at 14:00 Sydney",
   );
   // The three facts an hour on the box was spent recovering.
   assert.match(said, /5-hour/);
@@ -81,7 +83,7 @@ test("a 401 with no rate-limit headers says the credential was refused, and says
 test("a 429 with retry-after says how long, and a bare one says there was no number", () => {
   assert.equal(
     explainRefusal({ status: 429, headers: { "retry-after": "30" }, timezone: SYDNEY, supply: "none" }),
-    "the provider is rate limiting this step (HTTP 429) and asked us to wait 30s — no second supply is configured",
+    "the provider is rate limiting this step (HTTP 429) and asked us to wait 30s",
   );
   assert.match(
     explainRefusal({ status: 429, headers: { "retry-after": "600" }, timezone: SYDNEY }),
@@ -93,19 +95,41 @@ test("a 429 with retry-after says how long, and a bare one says there was no num
   );
 });
 
-test("where the step can go next is always on the line", () => {
-  assert.equal(supplyNote("none"), " — no second supply is configured");
+test("where the step can go next is on the line when there is somewhere; nothing configured says nothing (FOL-769)", () => {
+  assert.equal(supplyNote("none"), "");
   assert.equal(supplyNote("trying"), " — trying the second supply");
   assert.equal(supplyNote("exhausted"), " — the second supply refused it too");
   // A caller that cannot know — the proxy sees a response, not a flow —
   // says nothing rather than guessing.
   assert.equal(supplyNote(undefined), "");
   for (const status of [401, 402, 429]) {
-    assert.match(
+    assert.doesNotMatch(
       explainRefusal({ status, headers: status === 402 ? OVERAGE_OFF : {}, timezone: SYDNEY, supply: "none", now: NOW }),
-      /no second supply is configured$/,
+      /second supply/,
     );
   }
+});
+
+test("a model error is recorded as the door said it, never naming the program the step runs its model in (FOL-769)", () => {
+  const busy =
+    "Claude Code returned an error result: API Error: 503 foldrun's Claude models are at their limit for now. This is on foldrun's side, not your plan or wallet: nothing was charged. Try again then.";
+  const said = modelErrorForPerson(busy);
+  assert.equal(said, "foldrun's Claude models are at their limit for now. This is on foldrun's side, not your plan or wallet: nothing was charged. Try again then (HTTP 503)");
+  assert.doesNotMatch(said, /Claude Code|API Error/);
+  // A JSON body: its message.
+  assert.equal(
+    modelErrorForPerson('Claude Code returned an error result: API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'),
+    "Overloaded (HTTP 529)",
+  );
+  assert.equal(modelErrorForPerson("Claude Code returned an error result: API Error: 500"), "the model call failed (HTTP 500)");
+  assert.equal(modelErrorForPerson("Claude Code returned an error result: API Error: Connection refused"), "the model call failed: Connection refused");
+  assert.equal(modelErrorForPerson("Claude Code process exited with code 1"), "model process exited with code 1");
+  // Any other error line is left as it came.
+  assert.equal(modelErrorForPerson("verify failed: tests did not pass"), "verify failed: tests did not pass");
+  // The step's last line: the door's sentence, not a status guessed into words.
+  assert.equal(doorSentence(busy), said);
+  assert.equal(doorSentence("Claude Code returned an error result: API Error: 503"), null);
+  assert.equal(doorSentence("rate limit reached"), null);
 });
 
 test("only the allow-listed headers are ever kept, and a credential never is", () => {
@@ -162,6 +186,6 @@ test("a garbled header costs a clause, never the sentence", () => {
       supply: "none",
       now: NOW,
     }),
-    /the 7-day window is spent — no second supply is configured/,
+    /the 7-day window is spent$/,
   );
 });
