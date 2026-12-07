@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.5.1] — 2026-12-07
+
+- build(deps): Bump @anthropic-ai/claude-agent-sdk (#379) ([55663fd](https://github.com/foldrun-io/foldrun-core/commit/55663fd))
+- build(deps): Bump the actions group with 2 updates (#378) ([31a85f0](https://github.com/foldrun-io/foldrun-core/commit/31a85f0))
+
 ## [47.5.0] — 2026-12-07
 
 - feat(models): a family's own id in a provider's map wins over its tier (FOL-753) (#377) ([32a6e00](https://github.com/foldrun-io/foldrun-core/commit/32a6e00))
