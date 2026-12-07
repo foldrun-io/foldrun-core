@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.5.2] — 2026-12-07
+
+- fix(runner): a run's model error says what the door said, never the program the step runs its model in (FOL-769) ([baa9e0f](https://github.com/foldrun-io/foldrun-core/commit/baa9e0f))
+
 ## [47.5.1] — 2026-12-07
 
 - build(deps): Bump @anthropic-ai/claude-agent-sdk (#379) ([55663fd](https://github.com/foldrun-io/foldrun-core/commit/55663fd))
