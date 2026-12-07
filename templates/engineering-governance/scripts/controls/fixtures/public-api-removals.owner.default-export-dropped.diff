@@ -1,0 +1,7 @@
+diff --git a/src/api/invoice.ts b/src/api/invoice.ts
+index 6bdfbeb..463602f 100644
+--- a/src/api/invoice.ts
++++ b/src/api/invoice.ts
+@@ -1 +1 @@
+-export default function invoice() {}
++export function invoice() {}

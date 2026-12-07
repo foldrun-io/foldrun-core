@@ -1,0 +1,4 @@
+diff --git a/migrations/001.sql b/migrations/002.sql
+similarity index 100%
+copy from migrations/001.sql
+copy to migrations/002.sql

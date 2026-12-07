@@ -1,0 +1,7 @@
+diff --git a/src/api/index.ts b/src/api/index.ts
+index 0db5f02..888e9f4 100644
+--- a/src/api/index.ts
++++ b/src/api/index.ts
+@@ -1 +1 @@
+-export type { Invoice } from "./invoice";
++export { Invoice } from "./invoice";

@@ -1,0 +1,16 @@
+diff --git a/src/code-session.mjs b/src/code-session.mjs
+index 587f13b..2647fc5 100644
+--- a/src/code-session.mjs
++++ b/src/code-session.mjs
+@@ -1 +1 @@
+-export const CODE_GROUPS = ["model", "where"];
++export const CODE_GROUPS = ["model", "where", "preview"];
+diff --git a/tests/cli-code-commands-lock.test.ts b/tests/cli-code-commands-lock.test.ts
+index 9fa7d47..abde123 100644
+--- a/tests/cli-code-commands-lock.test.ts
++++ b/tests/cli-code-commands-lock.test.ts
+@@ -1,2 +1,2 @@
+-const LOCKED = ["model", "where"];
+-assert.equal(LOCKED.length, 2);
++const LOCKED = ["model", "where", "preview"];
++assert.equal(LOCKED.length, 3);

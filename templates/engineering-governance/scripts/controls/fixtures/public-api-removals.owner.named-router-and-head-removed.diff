@@ -1,0 +1,8 @@
+diff --git a/src/api/routes.ts b/src/api/routes.ts
+index b770f96..0d70a2b 100644
+--- a/src/api/routes.ts
++++ b/src/api/routes.ts
+@@ -1,3 +1 @@
+-invoiceRouter.get("/invoices", list);
+-app.head("/health", health);
+ invoiceRouter.post("/invoices", create);

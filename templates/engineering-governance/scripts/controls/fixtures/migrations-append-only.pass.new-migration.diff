@@ -1,0 +1,7 @@
+diff --git a/migrations/0042_add_invoice_due_date.sql b/migrations/0042_add_invoice_due_date.sql
+new file mode 100644
+index 0000000..9bd7202
+--- /dev/null
++++ b/migrations/0042_add_invoice_due_date.sql
+@@ -0,0 +1 @@
++ALTER TABLE invoices ADD COLUMN due_date date;

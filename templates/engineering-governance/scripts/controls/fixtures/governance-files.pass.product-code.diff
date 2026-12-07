@@ -1,0 +1,7 @@
+diff --git a/src/billing/tax.ts b/src/billing/tax.ts
+index de8ef74..eab302e 100644
+--- a/src/billing/tax.ts
++++ b/src/billing/tax.ts
+@@ -1 +1 @@
+-export const GST = 0.1;
++export const GST = 0.10;

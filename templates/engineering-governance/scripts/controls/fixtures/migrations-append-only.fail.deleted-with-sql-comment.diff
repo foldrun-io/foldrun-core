@@ -1,0 +1,8 @@
+diff --git a/migrations/001.sql b/migrations/001.sql
+deleted file mode 100644
+index 5875613..0000000
+--- a/migrations/001.sql
++++ /dev/null
+@@ -1,2 +0,0 @@
+--- Create invoices
+-CREATE TABLE invoices (id int);

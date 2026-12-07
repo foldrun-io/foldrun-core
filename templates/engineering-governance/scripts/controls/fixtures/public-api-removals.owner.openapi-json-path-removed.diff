@@ -1,0 +1,11 @@
+diff --git a/openapi.json b/openapi.json
+index 580050d..a9dec27 100644
+--- a/openapi.json
++++ b/openapi.json
+@@ -1,6 +1,5 @@
+ {
+   "paths": {
+-    "/invoices": {},
+     "/customers": {}
+   }
+ }

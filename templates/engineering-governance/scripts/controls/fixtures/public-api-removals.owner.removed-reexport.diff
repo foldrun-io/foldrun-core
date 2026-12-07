@@ -1,0 +1,7 @@
+diff --git a/src/api/index.ts b/src/api/index.ts
+index 0fb988e..78d5488 100644
+--- a/src/api/index.ts
++++ b/src/api/index.ts
+@@ -1,2 +1 @@
+-export { getInvoice } from "./invoices";
+ export { listCustomers } from "./customers";

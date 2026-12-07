@@ -1,0 +1,10 @@
+diff --git a/src/api/index.ts b/src/api/index.ts
+index 5173d7b..934a721 100644
+--- a/src/api/index.ts
++++ b/src/api/index.ts
+@@ -1,4 +1,4 @@
+ const all = {
+   current,
++  invoice,
+ };
+-export { invoice };
