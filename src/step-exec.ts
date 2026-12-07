@@ -1118,7 +1118,11 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       const u = m.usage;
       const turnKey = m.id ?? `turn-${anonymousTurns++}`;
       if (u) turns.set(turnKey, { u, price: priceOf(message) });
-      if (opts.capture && u) {
+      // "<synthetic>" is the model process's own stand-in for a call that
+      // failed (its error, written as a reply): no model was asked, so it is
+      // not a model call on the trace, and its name is the program's, not a
+      // model's (FOL-769).
+      if (opts.capture && u && m.model !== "<synthetic>") {
         const t = usageFromSdk(u);
         const prior = spans.get(turnKey);
         const span: ModelCall = {
