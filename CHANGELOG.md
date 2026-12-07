@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.5.0] — 2026-12-07
+
+- feat(models): a family's own id in a provider's map wins over its tier (FOL-753) (#377) ([32a6e00](https://github.com/foldrun-io/foldrun-core/commit/32a6e00))
+- feat(templates): engineering-governance, principles, decisions and rules with one review flow (#375) ([39ed1e0](https://github.com/foldrun-io/foldrun-core/commit/39ed1e0))
+
 ## [47.4.0] — 2026-12-06
 
 ### New in the public API
