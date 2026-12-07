@@ -763,3 +763,19 @@ test("tools: [debate, review]: the prompt names only what the attempt was grante
     }
   }
 });
+
+test("a family's own id in the tier map wins over its tier: fable runs on Fable, not on max's Opus (FOL-753)", async () => {
+  const { supplyFamilyModels, supplyProviderBlock } = await import("../src/model-supply.ts");
+  const tiers = { fast: "claude-haiku-5-5", default: "claude-sonnet-5-5", max: "claude-opus-5-5" };
+  // Without its own id, fable stays on max as before (no setting changes behaviour silently).
+  assert.equal(supplyFamilyModels(tiers).fable, "claude-opus-5-5");
+  const withFable = { ...tiers, fable: "claude-fable-5-2" };
+  const fam = supplyFamilyModels(withFable);
+  assert.deepEqual(fam, { fable: "claude-fable-5-2", opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-5-5" });
+  // The block the step runs with carries it, door and direct alike.
+  const door = supplyProviderBlock("anthropic", withFable, "login", true) as { models: Record<string, string> };
+  assert.equal(door.models.fable, "claude-fable-5-2");
+  assert.equal(door.models.opus, "claude-opus-5-5");
+  // An empty own id does not hide the tier.
+  assert.equal(supplyFamilyModels({ ...tiers, fable: "" }).fable, "claude-opus-5-5");
+});

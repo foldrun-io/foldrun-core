@@ -309,7 +309,7 @@ export type SupplyAnswer =
   | {
       kind: "foldrun";
       provider: SupplyProviderName;
-      tiers: Partial<Record<"fast" | "default" | "max", string>>;
+      tiers: SupplyTiers;
       /** The price list's output ceiling per model id: the most one reply
        *  may be on the platform's key, told to the runtime up front. */
       ceilings?: Record<string, number>;
@@ -422,23 +422,31 @@ export function supplyModelId(name: string): string {
  *  translates), the operator's tier map as door names. Else the preset's
  *  endpoint and format and the tier map as the provider's ids. The key is a
  *  placeholder only, either way. */
-/** Which of the operator's tier ids (console `models.supply.<p>.tiers`,
- *  keyed fast/default/max until the model catalogue replaces them) each
- *  Claude family's alias runs on at a provider: `fable` and `opus` its
- *  largest, `sonnet` its middle, `haiku` its smallest (FOL-753). */
+/** The operator's map for one provider (console `models.supply.<p>.tiers`):
+ *  the tier words `fast`, `default`, `max`, and a family's own id
+ *  (`fable=claude-fable-5-2`), which wins over its tier (FOL-753). */
+export type SupplyTiers = Partial<Record<"fast" | "default" | "max" | ClaudeFamily, string>>;
+
+/** Which tier each Claude family's alias runs on at a provider when the map
+ *  names no id of the family's own: `fable` and `opus` its largest,
+ *  `sonnet` its middle, `haiku` its smallest (FOL-753). */
 export const SUPPLY_TIER_OF_FAMILY: Readonly<Record<ClaudeFamily, "fast" | "default" | "max">> = { fable: "max", opus: "max", sonnet: "default", haiku: "fast" };
 
-/** The operator's tier map as the provider block's family map. */
-export function supplyFamilyModels(tiers: Partial<Record<"fast" | "default" | "max", string>>): Partial<Record<ClaudeFamily, string>> {
+/** The operator's map as the provider block's family map: a family's own id
+ *  (`fable=…`), else its tier's. Without `fable=`, fable runs on `max` as
+ *  before — on Anthropic that is Opus, so the console names Fable's id
+ *  (6 Dec 2026: asked for fable, prod ran and billed Opus). */
+export function supplyFamilyModels(tiers: SupplyTiers): Partial<Record<ClaudeFamily, string>> {
   const out: Partial<Record<ClaudeFamily, string>> = {};
   for (const [family, tier] of Object.entries(SUPPLY_TIER_OF_FAMILY) as [ClaudeFamily, "fast" | "default" | "max"][]) {
-    const id = tiers[tier];
+    const own = tiers[family];
+    const id = typeof own === "string" && own ? own : tiers[tier];
     if (typeof id === "string" && id) out[family] = id;
   }
   return out;
 }
 
-export function supplyProviderBlock(provider: SupplyProviderName, tiers: Partial<Record<"fast" | "default" | "max", string>>, via?: "login", door?: boolean): Record<string, unknown> {
+export function supplyProviderBlock(provider: SupplyProviderName, tiers: SupplyTiers, via?: "login", door?: boolean): Record<string, unknown> {
   const families = supplyFamilyModels(tiers);
   if (!door) {
     const p = SUPPLY_PROVIDERS[provider];
