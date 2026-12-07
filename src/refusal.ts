@@ -218,11 +218,13 @@ function reasonWord(raw: string | undefined): string | null {
  *  be tried, or one that has been tried and refused as well. */
 export type SupplyState = "none" | "trying" | "exhausted";
 
-/** The clause that says whether there is anywhere else to go. Always on a
- *  refusal the runner finalises: the absence of a fallback is a state to
- *  state, not a silence to notice. */
+/** The clause that says whether there is anywhere else to go, when there
+ *  is: a second supply being tried, or tried and refused too. None
+ *  configured says nothing (FOL-769). */
 export function supplyNote(state: SupplyState | undefined): string {
-  if (state === "none") return " — no second supply is configured";
+  // Nothing else to try is the ordinary state and says nothing to a person
+  // about how foldrun is supplied (FOL-769): no clause.
+  if (state === "none") return "";
   if (state === "trying") return " — trying the second supply";
   if (state === "exhausted") return " — the second supply refused it too";
   return "";
@@ -317,4 +319,45 @@ export function refusalFromLine(text: string): string | null {
   if (at < 0) return null;
   const said = text.slice(at + REFUSAL_MARK.length).trim();
   return said || null;
+}
+
+/** A model error as a person may read it (FOL-769, owner 8 Dec 2026: "user
+ *  shouldnt know we use claude code logins"). The step's model process
+ *  reports a failed call as "Claude Code returned an error result: API
+ *  Error: 503 <what the door said>"; the run's trace, failure line and
+ *  headline showed that whole, naming the program foldrun runs inside the
+ *  sandbox. What a person reads is the door's own sentence and the status;
+ *  a JSON body is read for its message. Only those wrappers change: any
+ *  other error line is returned as it came. Read the raw line, not this, to
+ *  decide anything (isProviderRefusal, isModelConnectionLost). */
+export function modelErrorForPerson(text: string): string {
+  const raw = text.replace(/^Claude Code returned an error result:\s*/i, "");
+  const wrapped = raw !== text;
+  const api = /^API Error:\s*(\d{3})\b\s*([\s\S]*)$/i.exec(raw);
+  if (api) {
+    const status = api[1]!;
+    let said = api[2]!.trim();
+    if (said.startsWith("{")) {
+      try {
+        const body = JSON.parse(said) as { error?: { message?: unknown }; message?: unknown };
+        const message = body?.error?.message ?? body?.message;
+        said = typeof message === "string" ? message.trim() : "";
+      } catch {
+        // not JSON after all: the words as they came
+      }
+    }
+    said = said.replace(/\s+/g, " ").replace(/\.+$/, "");
+    return said ? `${said} (HTTP ${status})` : `the model call failed (HTTP ${status})`;
+  }
+  const bare = /^API Error:\s*([\s\S]+)$/i.exec(raw);
+  if (bare) return `the model call failed: ${bare[1]!.trim()}`;
+  const named = raw.replace(/\bClaude Code process\b/g, "model process");
+  return wrapped ? `the model reported: ${named}` : named;
+}
+
+/** The door's own sentence in a model error, when it carried one: what the
+ *  step's last line says instead of a status guessed into words. */
+export function doorSentence(text: string): string | null {
+  const api = /API Error:\s*(\d{3})\b\s*(\S[\s\S]*)$/i.exec(text);
+  return api ? modelErrorForPerson(`API Error: ${api[1]} ${api[2]}`) : null;
 }

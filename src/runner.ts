@@ -35,7 +35,7 @@ import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, gra
 import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
-import { explainRefusal, isRefusalStatus, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
+import { doorSentence, explainRefusal, modelErrorForPerson, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
 import { platform } from "./platform.ts";
 import { healthKey } from "./secret-health.ts";
 import { TEST_WRITES_DIR, overlayTestWrites, restoreDivertedDirs, snapshotDivertedDirs, testHeadline, testModeEnv, withholdSecrets } from "./test-mode.ts";
@@ -3944,7 +3944,9 @@ async function runStepBody(
       if (!commandStep && type === "error" && isModelConnectionLost(text)) lastDrop = text;
       const why = refusalFromLine(text);
       if (why) refusalWhy = why;
-      push(type, text, extra);
+      // Decided on the line as it came; recorded as a person may read it
+      // (FOL-769): never the program the step runs its model in.
+      push(type, type === "error" && !commandStep ? modelErrorForPerson(text) : text, extra);
     };
     // The second supply: the block's own fallback when it declared one (a
     // BYOK step's provider is the customer's arrangement, and so is its
@@ -4137,10 +4139,14 @@ async function runStepBody(
     const sayWhy = (status: StepRecord["status"]) => {
       if (status !== "failed" || !lastRefusal) return;
       const said = Number(lastRefusal.match(/API Error: (\d{3})/)?.[1] ?? NaN);
+      // The headers' reading first; else what the door itself said (a 503
+      // "busy, back at …" read as "out of credit (HTTP 402)" until FOL-769);
+      // else the status put into words — 402 only when none was given.
       const why =
         refusalWhy ||
+        doorSentence(lastRefusal) ||
         explainRefusal({
-          status: Number.isFinite(said) && isRefusalStatus(said) ? said : 402,
+          status: Number.isFinite(said) ? said : 402,
           timezone: clock.timezone,
         });
       push("error", `${why}${supplyNote(supplyState)}`);
