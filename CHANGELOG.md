@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.6.2] — 2026-12-08
+
+- fix(pack): the runner tarball keeps LICENSE; the runner tag follows the pack's files list (FOL-762 follow-up) ([aaa0675](https://github.com/foldrun-io/foldrun-core/commit/aaa0675))
+
 ## [47.6.1] — 2026-12-08
 
 - fix(run-container): pack the installed core with the OS tar, not npm (FOL-762) ([2b8e3d0](https://github.com/foldrun-io/foldrun-core/commit/2b8e3d0))
