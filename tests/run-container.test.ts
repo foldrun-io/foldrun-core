@@ -1001,6 +1001,10 @@ test("the runner image packs the installed core without running its scripts — 
   fs.mkdirSync(path.join(pkg, "dist"), { recursive: true });
   fs.writeFileSync(path.join(pkg, "dist", "index.js"), "export {};\n");
   // An installed core's prepare: clear dist/, then a build that cannot run here.
+  fs.mkdirSync(path.join(pkg, "node_modules", "x"), { recursive: true });
+  fs.writeFileSync(path.join(pkg, "node_modules", "x", "index.js"), "");
+  fs.mkdirSync(path.join(pkg, "tests"));
+  fs.writeFileSync(path.join(pkg, "tests", "t.ts"), "");
   fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "fake-core", version: "1.0.0", files: ["dist"], scripts: { prepare: "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && exit 1" } }));
   const dest = path.join(dir, "out", "foldrun-core.tgz");
   fs.mkdirSync(path.dirname(dest));
@@ -1010,6 +1014,27 @@ test("the runner image packs the installed core without running its scripts — 
     assert.ok(fs.existsSync(path.join(pkg, "dist", "index.js")), "the install keeps its dist/");
     const list = spawnSh("tar", ["tzf", dest], { encoding: "utf8" }).stdout;
     assert.match(list, /package\/dist\/index\.js/, "the built files are what is packed");
+    assert.match(list, /package\/package\.json/);
+    assert.doesNotMatch(list, /node_modules|tests\//, "only the `files` list goes in, never node_modules");
+    const manifest = JSON.parse(spawnSh("tar", ["xzOf", dest, "package/package.json"], { encoding: "utf8" }).stdout);
+    assert.equal(manifest.scripts, undefined, "no scripts in the packed manifest");
+    assert.ok(!fs.existsSync(`${dest}.part`), "no half-written file is left");
+    // FOL-762: the platform images carry no npm, so packing must not call it.
+    const noNpm = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-nonpm-"));
+    const saved = process.env.PATH;
+    try {
+      for (const bin of ["tar", "gzip"]) {
+        const real = spawnSh("sh", ["-c", `command -v ${bin}`], { encoding: "utf8" }).stdout.trim();
+        if (real) fs.symlinkSync(real, path.join(noNpm, bin));
+      }
+      process.env.PATH = noNpm;
+      const again = path.join(path.dirname(dest), "again.tgz");
+      packInstalledCore(pkg, again);
+      assert.ok(fs.statSync(again).size > 0, "packs with no npm on PATH");
+    } finally {
+      process.env.PATH = saved;
+      fs.rmSync(noNpm, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
