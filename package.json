@@ -54,7 +54,8 @@
     "index.ts",
     "templates",
     "README.md",
-    "LICENSING.md"
+    "LICENSING.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
