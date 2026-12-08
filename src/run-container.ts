@@ -1738,36 +1738,52 @@ export function runnerImageTag(variant: RunnerVariant = "full"): string {
 }
 
 /**
- * `npm pack` an installed, already built core into `dest`, running none of
- * its scripts. Its `prepare` (npm run build: clear dist/, then tsc) used to
- * run on every pack, and in an install with no TypeScript — every CLI from
- * npm — it failed half way: each container step failed with "npm pack
- * failed", and the first one deleted the install's own dist/.
+ * Pack an installed, already built core into `dest` (a .tgz with a `package/`
+ * root, what `npm pack` makes), running none of its scripts. Its `prepare`
+ * (npm run build: clear dist/, then tsc) used to run on every `npm pack`, and
+ * in an install with no TypeScript — every CLI from npm — it failed half way:
+ * each container step failed with "npm pack failed", and the first one deleted
+ * the install's own dist/.
+ *
+ * The OS `tar`, not npm (FOL-762): the platform images carry no npm, whose
+ * bundled tar was twenty HIGH findings. The package.json `files` list says
+ * what goes in, as npm reads it; node_modules never does.
  */
 export function packInstalledCore(pkgDir: string, dest: string): void {
   const out = path.dirname(dest);
-  // A copy with no scripts, because npm 10 (Node 22's) runs `prepare` on a
-  // pack even with --ignore-scripts; npm 11 does not. The copy leaves out
-  // node_modules, which a pack never takes anyway.
-  const copy = fs.mkdtempSync(path.join(out, ".core-pack-"));
+  const stage = fs.mkdtempSync(path.join(out, ".core-pack-"));
   try {
-    fs.cpSync(pkgDir, copy, { recursive: true, filter: (src) => path.basename(src) !== "node_modules" });
-    const manifest = path.join(copy, "package.json");
-    const pkg = JSON.parse(fs.readFileSync(manifest, "utf8")) as Record<string, unknown>;
+    const root = path.join(stage, "package");
+    fs.mkdirSync(root);
+    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as Record<string, unknown>;
+    const files = Array.isArray(pkg.files) ? (pkg.files as string[]) : null;
     delete pkg.scripts;
-    fs.writeFileSync(manifest, JSON.stringify(pkg, null, 2) + "\n");
-    const pack = spawnSync("npm", ["pack", copy, "--pack-destination", out, "--ignore-scripts"], { encoding: "utf8" });
-    if (pack.status !== 0) throw new Error(`npm pack failed:\n${pack.stderr}`);
-    const tarball = pack.stdout.trim().split("\n").at(-1)!;
-    fs.renameSync(path.join(out, tarball), dest);
+    const keep = (src: string) => path.basename(src) !== "node_modules";
+    if (files) {
+      for (const entry of files) {
+        if (/[*?[\]{}!]/.test(entry)) throw new Error(`pack: "files" entry ${entry} is a pattern, which this packer does not read`);
+        const from = path.resolve(pkgDir, entry);
+        if (from !== pkgDir && !from.startsWith(pkgDir + path.sep)) throw new Error(`pack: "files" entry ${entry} leaves the package`);
+        if (!fs.existsSync(from)) continue;
+        fs.mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
+        fs.cpSync(from, path.join(root, entry), { recursive: true, filter: keep });
+      }
+    } else {
+      fs.cpSync(pkgDir, root, { recursive: true, filter: keep });
+    }
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+    const tmp = `${dest}.part`;
+    const pack = spawnSync("tar", ["-czf", tmp, "-C", stage, "package"], { encoding: "utf8" });
+    if (pack.status !== 0) throw new Error(`tar failed:\n${pack.stderr}`);
+    fs.renameSync(tmp, dest);
   } finally {
-    fs.rmSync(copy, { recursive: true, force: true });
+    fs.rmSync(stage, { recursive: true, force: true });
   }
 }
 
 /**
  * Build the runner image if this exact (core version, driver, dockerfile)
- * has not been built before. `npm pack` of the installed core, so the image
+ * has not been built before. A pack of the installed core, so the image
  * runs the same bytes the server does.
  */
 /**
