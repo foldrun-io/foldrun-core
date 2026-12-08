@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.6.0] — 2026-12-08
+
+- feat(mail): a brand's own mail account sends the install's mail, capped as the platform's (FOL-539) (#383) ([bfc2f63](https://github.com/foldrun-io/foldrun-core/commit/bfc2f63))
+
 ## [47.5.2] — 2026-12-07
 
 - fix(runner): a run's model error says what the door said, never the program the step runs its model in (FOL-769) ([baa9e0f](https://github.com/foldrun-io/foldrun-core/commit/baa9e0f))
