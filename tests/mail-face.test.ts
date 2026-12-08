@@ -138,3 +138,33 @@ test("a face's origin with a trailing slash makes single-slash links; required m
   const run = { id: "r1", flow: "f", status: "awaiting-approval", steps: [{ index: 0, agent: "a", status: "awaiting-approval" }] } as never;
   assert.match(approvalLinks("ca-team", "ws", run, null, "https://dash.cloudagent.ir/")!.approveUrl, /^https:\/\/dash\.cloudagent\.ir\/[^/]/);
 });
+
+test("FOL-539: a brand with its own mail account sends the install's mail on its own key, capped as the platform's; an account's own key is never swapped", async (t) => {
+  const was = { a: process.env.FOLDRUN_RESEND_API_KEY, b: process.env.FOLDRUN_CLOUDAGENT_RESEND_API_KEY };
+  process.env.FOLDRUN_RESEND_API_KEY = install.key;
+  process.env.FOLDRUN_CLOUDAGENT_RESEND_API_KEY = "re_cloudagent";
+  t.after(() => {
+    for (const [k, v] of [["FOLDRUN_RESEND_API_KEY", was.a], ["FOLDRUN_CLOUDAGENT_RESEND_API_KEY", was.b]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  });
+  const own: MailFace = { ...cloudagent, sender: (m) => (m.key === install.key ? { key: "re_cloudagent", from: "CloudAgent <hi@cloudagent.ir>" } : m) };
+  // A face that offers a key that is not the install's is not followed.
+  const rogue: MailFace = { ...cloudagent, sender: (m) => ({ key: "re_someone_else", from: m.from }) };
+  registerPlatform({ mailFace: async (tenant) => (tenant === "ca-team" ? own : tenant === "rogue" ? rogue : null), mailPreference: async () => true });
+  t.after(() => resetPlatform());
+  const cap = captureResend();
+  t.after(cap.restore);
+  await sendMail({ tenant: "ca-team", mail: install, to: "a@example.test", category: "low-balance", subject: "low", text: "body\n" });
+  assert.equal(cap.sent[0].key, "re_cloudagent");
+  assert.equal(cap.sent[0].from, "CloudAgent <hi@cloudagent.ir>");
+  await sendMail({ tenant: "ca-team", mail: { key: "re_team_own", from: "Team <t@team.test>" }, to: "a@example.test", category: "low-balance", subject: "low", text: "body\n" });
+  assert.equal(cap.sent[1].key, "re_team_own");
+  await sendMail({ tenant: "rogue", mail: install, to: "a@example.test", category: "low-balance", subject: "low", text: "body\n" });
+  assert.equal(cap.sent[2].key, install.key);
+  // The invite cap holds on CloudAgent's key as on the install's: more than ten at once is refused.
+  const { platformMailAllowance } = await import("../src/mail.ts");
+  assert.notEqual(platformMailAllowance("ca-team", "invites", "re_cloudagent"), Infinity);
+  assert.equal(platformMailAllowance("ca-team", "invites", "re_team_own"), Infinity);
+  const many = Array.from({ length: 11 }, (_, i) => `p${i}@example.test`);
+  const r = await sendMail({ tenant: "ca-team", mail: { key: "re_cloudagent", from: "CloudAgent <hi@cloudagent.ir>" }, to: many, category: "invites", subject: "join", text: "body\n" });
+  assert.equal(r.ok, false);
+});
