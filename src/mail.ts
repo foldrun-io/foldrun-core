@@ -290,10 +290,15 @@ const platformDayCap = (category: string) =>
   (category === "invites" ? 25 : 200);
 const platformSent = new Map<string, number>();
 
+/** The install's own mail credentials: its key, and CloudAgent's own key
+ *  (FOLDRUN_CLOUDAGENT_RESEND_API_KEY, FOL-539) — both the platform's, both capped. */
+export function platformMailKeys(): Set<string> {
+  return new Set([process.env.FOLDRUN_RESEND_API_KEY, process.env.FOLDRUN_CLOUDAGENT_RESEND_API_KEY].map((k) => k?.trim()).filter((k): k is string => Boolean(k)));
+}
+
 /** Recipients this account may still send to today on the platform's key. */
 export function platformMailAllowance(tenant: string, category: string, key: string, now = new Date()): number {
-  const platformKey = process.env.FOLDRUN_RESEND_API_KEY;
-  if (!platformKey || key !== platformKey || UNCAPPED.has(category)) return Infinity;
+  if (!platformMailKeys().has(key.trim()) || UNCAPPED.has(category)) return Infinity;
   const used = platformSent.get(`${now.toISOString().slice(0, 10)}|${tenant}|${category === "invites" ? "invites" : "other"}`) ?? 0;
   return Math.max(0, platformDayCap(category) - used);
 }
@@ -314,9 +319,12 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
   let origin: string | null;
   try {
     const face = message.face !== undefined ? message.face : ((await platform.mailFace?.(message.tenant)) ?? null);
-    // The face picks the From only: the credential stays the caller's, so the
-    // platform's caps and the account's mail health follow the key it chose.
-    m = face ? { ...message, mail: { key: message.mail.key, from: face.sender({ ...message.mail }).from } } : message;
+    // The face picks the From, and the key only for the install's own mail (a brand with a mail account of
+    // its own: CloudAgent's key goes with CloudAgent's From, or its sends are refused). An account's own key
+    // is never swapped. The caps follow the key the caller chose: every platform key is capped alike.
+    const worn = face ? face.sender({ ...message.mail }) : null;
+    const platformKey = platformMailKeys().has(message.mail.key.trim());
+    m = worn ? { ...message, mail: { key: platformKey && platformMailKeys().has(worn.key.trim()) ? worn.key : message.mail.key, from: worn.from } } : message;
     origin = face?.origin ? face.origin.replace(/\/+$/, "") : null;
   } catch (err) {
     opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
