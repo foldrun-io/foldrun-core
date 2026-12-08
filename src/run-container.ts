@@ -1727,6 +1727,12 @@ export function runnerImageTag(variant: RunnerVariant = "full"): string {
   // The Dockerfile as it will be built — with the base's digests in it when
   // one is set, so a new base is a new tag.
   const hash = crypto.createHash("sha256").update(DRIVER + "\n" + runnerDockerfile(runnerBase()) + "\n" + ENTRY);
+  // What the pack takes besides dist/ (package.json `files`, packInstalledCore): a change there,
+  // such as LICENSE joining the list, is a new image too.
+  try {
+    const files = (JSON.parse(fs.readFileSync(path.join(corePackageDir(), "package.json"), "utf8")) as { files?: unknown }).files;
+    hash.update("\nfiles " + JSON.stringify(files ?? null));
+  } catch { /* no readable manifest: the dist hash alone, as before */ }
   const dist = path.join(corePackageDir(), "dist");
   if (fs.existsSync(dist)) {
     for (const entry of fs.readdirSync(dist, { recursive: true }).sort()) {
