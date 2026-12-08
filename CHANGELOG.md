@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [47.6.1] — 2026-12-08
+
+- fix(run-container): pack the installed core with the OS tar, not npm (FOL-762) ([2b8e3d0](https://github.com/foldrun-io/foldrun-core/commit/2b8e3d0))
+
 ## [47.6.0] — 2026-12-08
 
 - feat(mail): a brand's own mail account sends the install's mail, capped as the platform's (FOL-539) (#383) ([bfc2f63](https://github.com/foldrun-io/foldrun-core/commit/bfc2f63))
