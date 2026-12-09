@@ -46,6 +46,7 @@ import { noteSecretUse, healthKey } from "./secret-health.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
 import { platform, type MailFace } from "./platform.ts";
 import { readMailFace, sendMail, type MailCategory } from "./mail.ts";
+import { personStopped } from "./failure.ts";
 
 /**
  * The platform's own mail: an invite, a password reset, a low balance.
@@ -722,6 +723,11 @@ export async function sendRunNotification(
   // published" is the news a person needs whether a step crashed or an
   // agent stopped itself. Naming `blocked` turns it on alone; a list
   // without either stays silent.
+  // A run a person stopped did not fail: it is no subscriber's news (publish
+  // below says so) and no `failed` alert. It was sent as one, its status
+  // being stored as failed (9 Dec 2026, a customer counting failures). The
+  // run length limit's stop is a timeout, and still alerts.
+  if (run.status === "failed" && personStopped(run)) return false;
   const blocked = run.status === "completed" && runVerdict(run) === "BLOCKED";
   // A test is not news. An eval case or an adhoc single-agent run is started
   // by a person who is watching it, and a desk that emails "completed" for
