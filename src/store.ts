@@ -5637,7 +5637,10 @@ export function runDisplayStatus(run: Pick<RunRecord, "status" | "stopRequested"
   return run.status === "failed" && run.stopRequested ? "stopped" : run.status;
 }
 
-export function runCost(run: RunRecord): number {
+/** A run's token cost at the models' list prices: its steps' costUsd, summed.
+ *  The one figure the run's answer, its wait verdict and the runs list all
+ *  give as costUsd (a run summary's steps carry it too). Not the bill. */
+export function runCost(run: { steps: readonly { costUsd?: number | null }[] }): number {
   return run.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);
 }
 
