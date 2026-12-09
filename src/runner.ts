@@ -7530,6 +7530,7 @@ function driveRunInner(
           if (s.status === "pending" || s.status === "awaiting-approval" || s.status === "running") {
             const wasRunning = s.status === "running" || !!s.sandbox;
             s.status = s === witness || wasRunning ? "failed" : "skipped";
+            s.placementWait = null; // its sandbox is ended below, and any wait for a machine with it
             if (s.status === "skipped") s.skipReason ??= "run refused before it started";
             else s.finishedAt ??= at;
           }
@@ -10156,6 +10157,7 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
         if (step.status === "running") {
           interrupted.push(step.agent);
           step.status = "failed";
+          step.placementWait = null; // its sandbox is reaped below, and any wait for a machine with it
           step.events.push({
             t: new Date(now).toISOString(),
             type: "error",

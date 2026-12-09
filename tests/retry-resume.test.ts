@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { keepInterruptedCalls, createFlowRun, driveRun, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
+import { keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
 import { readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -349,6 +349,32 @@ test("a sandbox recovery throws away takes its wait for a machine with it (Codex
     writeRun("acme", "desk", run);
     await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
     assert.equal(atStart, null, "the new attempt does not start under the lost pod's wait");
+  });
+});
+
+test("an abandoned run closed by reconcile, or refused for needs this worker lacks, keeps no wait for a machine (Codex r2)", async () => {
+  await withFake(async () => ({ status: "completed", result: "x", costUsd: 0 }), true, async () => {
+    const since = new Date().toISOString();
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    run.steps[0].status = "running";
+    run.steps[0].sandbox = { kind: "fake", ref: "pod-a", consumed: 0, since };
+    run.steps[0].placementWait = { since, kind: "capacity" };
+    writeRun("acme", "desk", run);
+    reconcileRuns("acme", Date.now() + 7 * 24 * 3600_000);
+    const closed = readRun("acme", "desk", run.id)!;
+    assert.equal(closed.status, "failed");
+    assert.equal(closed.steps[0].placementWait, null);
+
+    const other = createFlowRun("acme", "desk", [step()], "f", "running");
+    other.needs = ["a-feature-from-the-future"];
+    other.steps[0].status = "running";
+    other.steps[0].sandbox = { kind: "fake", ref: "pod-b", consumed: 0, since };
+    other.steps[0].placementWait = { since, kind: "machine" };
+    writeRun("acme", "desk", other);
+    await driveRun("acme", "desk", readRun("acme", "desk", other.id)!);
+    const refused = readRun("acme", "desk", other.id)!;
+    assert.equal(refused.status, "failed");
+    assert.equal(refused.steps[0].placementWait, null);
   });
 });
 
