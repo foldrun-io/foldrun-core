@@ -67,7 +67,7 @@ import { OpIdReused, type HeadIds, type Revision, type WorkspaceRef } from "./re
 import { pruneStateRevisions, type StateRetention } from "./state-retention.ts";
 import type { SweepMarks } from "./blob-sweeper.ts";
 import { setCallsBackend, dropWorkspaceCalls, settleCalls } from "./captured-calls.ts";
-import { openPlain, plainStream, readPlain, readPlainAsync, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
+import { openPlain, plainStream, readPlain, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
 import { dropTenantOutputs, dropWorkspaceOutputs, moveWorkspaceOutputs, settleRunOutputs } from "./run-outputs.ts";
 
 // ------------------------------------------------------------- the backend
@@ -1099,7 +1099,25 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
   // Read off the event loop: a dashboard process runs this too, and a desk can
   // hold thousands of files. From a descriptor opened without following a link,
   // on the inode the scan listed (a swap since is refused: safe-open.ts).
-  if (size <= LARGE_FILE) return sha256Hex(await readPlainAsync(abs, expect));
+  if (size <= LARGE_FILE) {
+    // At most the listed size (Codex, 9 Dec 2026): a file a run grew since the
+    // listing is streamed below rather than read whole into memory, with the
+    // full pass's lanes side by side. The digest is the same main computed.
+    const { fd } = openPlain(abs, expect);
+    try {
+      const buf = Buffer.allocUnsafe(size + 1);
+      let n = 0;
+      for (;;) {
+        const got = await new Promise<number>((res, rej) => fs.read(fd, buf, n, buf.length - n, null, (e, b) => (e ? rej(e) : res(b))));
+        if (!got) break;
+        n += got;
+        if (n >= buf.length) break;
+      }
+      if (n <= size) return sha256Hex(buf.subarray(0, n));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
   const h = crypto.createHash("sha256");
   await pipeline(plainStream(abs, expect), h);
   return h.digest("hex");
@@ -1686,9 +1704,10 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
     for (const [p, e] of Object.entries(target)) {
       const f = scan.files.get(p);
       if (f && f.sha === e.sha && f.mode === e.mode) continue;
+      if (!large(e.size) && !(f && large(f.size))) continue; // small: nothing to decide (Codex r10)
       if (!f && throughLink(dir, p)) continue; // out of reach under a link: the loop below skips it too (Codex r8)
       if (scan.left.has(p) || (f ? !ours(p, f) : !!synced[p])) continue; // this pod's own change: left alone
-      if (large(e.size) || (f && large(f.size))) return "deferred";
+      return "deferred";
     }
     for (const [p, f] of scan.files) if (!(p in target) && ours(p, f) && large(f.size)) return "deferred";
   }
@@ -1769,11 +1788,7 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
     if (busy()) return "skipped"; // a write landed meanwhile: next round
     // Rechecked here (Codex r9): a link removed since the preflight can bring a
     // large file into reach; a lane leaves it for the next pass, never reads it.
-    if (smallOnly && !(Number.isFinite(e.size) && e.size <= LARGE_FILE)) {
-      blocked = true;
-      if (synced[p]) next[p] = synced[p];
-      continue;
-    }
+    if (smallOnly && !(Number.isFinite(e.size) && e.size <= LARGE_FILE)) return "deferred"; // progress kept (finally)
     const bytes = await blobBytes(deps, tenant, e.sha);
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
