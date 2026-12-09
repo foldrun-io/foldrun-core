@@ -18,7 +18,7 @@ import { localRevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, flushRevisions, readAtHead, reconcileWorkspace, syncFromHeads, syncAllFromHeads, syncTenantFromHeads, dropWorkspaceRevisions,
 } from "../src/workspace-revisions.ts";
-import { setMirrorGate, readMirrorBase } from "../src/mirror-base.ts";
+import { setMirrorGate, readMirrorBase, headsSeen } from "../src/mirror-base.ts";
 import type { Deps } from "../src/publish.ts";
 
 const T = "acme";
@@ -574,6 +574,7 @@ test("a workspace deferred on a fresh pod leaves no folder behind (Codex r5)", a
   on(podB);
   assert.equal(await syncFromHeads(T, "bigdesk", { smallOnly: true }), "deferred");
   assert.equal(fs.existsSync(workspaceDir(T, "bigdesk")), false, "nothing made before the pass decides to apply");
+  assert.equal(headsSeen(T, "bigdesk"), false, "no heads-seen marker for a copy not yet applied (Codex r7)");
   assert.equal(await syncFromHeads(T, "bigdesk"), "synced");
   assert.equal(fs.statSync(path.join(workspaceDir(T, "bigdesk"), "memory/n.md")).size, 9 * 1024 * 1024);
 });

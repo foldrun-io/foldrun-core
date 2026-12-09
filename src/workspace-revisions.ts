@@ -1101,7 +1101,8 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
   // on the inode the scan listed (a swap since is refused: safe-open.ts).
   if (size <= LARGE_FILE) {
     // At most the listed size (Codex, 9 Dec 2026): a file a run grew since the
-    // listing is not read whole into memory; it is streamed below instead.
+    // listing is not read whole into memory, nor chased: it is changing, and
+    // the scan leaves it for the next pass (Codex r7).
     const { fd } = openPlain(abs, expect);
     try {
       const buf = Buffer.allocUnsafe(size + 1);
@@ -1112,7 +1113,8 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
         n += got;
         if (n >= buf.length) break;
       }
-      if (n <= size) return sha256Hex(buf.subarray(0, n));
+      if (n > size) throw new Error("grew while read");
+      return sha256Hex(buf.subarray(0, n));
     } finally {
       fs.closeSync(fd);
     }
@@ -1136,7 +1138,7 @@ function shaOnDisk(abs: string): string | null {
     const { fd, st } = openPlain(abs);
     try {
       const h = crypto.createHash("sha256");
-      const buf = Buffer.allocUnsafe(1024 * 1024);
+      const buf = Buffer.allocUnsafe(Math.min(st.size + 1, 1024 * 1024));
       let total = 0;
       for (let n; (n = fs.readSync(fd, buf, 0, Math.min(buf.length, st.size + 1 - total), null)) > 0;) {
         total += n;
@@ -1679,7 +1681,10 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
     if (workspace !== "@library") notifyWorkspaceChanged(tenant, workspace, "delete");
     return "removed";
   }
-  noteHeadsSeen(tenant, workspace);
+  // A fresh copy a full pass's lane may defer is marked seen only once it will
+  // be applied (Codex r7): deleted before its turn, it must leave no marker.
+  const lateSeen = smallOnly && !base;
+  if (!lateSeen) noteHeadsSeen(tenant, workspace);
   const ids = { workspaceHead: heads.workspace?.id ?? null, stateHead: heads.state?.id ?? null };
   if (base && base.workspaceHead === ids.workspaceHead && base.stateHead === ids.stateHead && fs.existsSync(dir)) return "unchanged";
   const m = await manifestsAt(deps, tenant, heads);
@@ -1705,6 +1710,7 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
   }
   // Only once the pass will apply (Codex r5): a deferred workspace whose heads
   // go before its turn would leave an empty folder nothing lists for removal.
+  if (lateSeen) noteHeadsSeen(tenant, workspace);
   fs.mkdirSync(dir, { recursive: true });
   const next: MirrorBase["files"] = {};
   // What this pass has done so far, over the old base: kept if it stops early
