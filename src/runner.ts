@@ -5195,6 +5195,8 @@ async function runStepBody(
           ...(runId && stepIndex !== undefined ? { key: `${runId}#${stepIndex}` } : {}),
           waiting: (why: string, level?: RoomLevel) => {
             step.roomWait = { since: step.roomWait?.since ?? new Date().toISOString(), why, cpus: held.cpus, memGiB: held.memGiB, diskGiB: held.diskGiB, ...(level ? { level } : {}) };
+            // Back at the room gate: no sandbox of this step is waiting for a machine now (an unstarted pod replaced, Codex r4).
+            step.placementWait = null;
             save();
           },
           // Only before anything ran: a later call of this attempt (a

@@ -403,6 +403,35 @@ test("whatever path ends a step, its record keeps no wait for a machine; a runni
   }
 });
 
+test("an ended run keeps no wait for a machine even on a step still marked running; back at the room gate, none either (Codex r4)", async () => {
+  let atRoom: unknown = "unset";
+  let runId = "";
+  const fake: Fake = async (args) => {
+    args.checkpoint?.("pod-1", 0);
+    args.room!.placing!("placement");
+    // The executor drops that pod unstarted and asks for room for a new one.
+    args.room!.waiting("the account's pool is full");
+    atRoom = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    args.checkpoint?.("pod-2", 0);
+    return { status: "completed", result: "ran", costUsd: 0 };
+  };
+  await withFake(fake, true, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, []);
+    assert.equal(atRoom, null);
+    const since = new Date().toISOString();
+    const ended = createFlowRun("acme", "desk", [step()], "f", "running");
+    ended.status = "failed";
+    ended.steps[0].status = "running";
+    ended.steps[0].sandbox = { kind: "fake", ref: "p", consumed: 0, since };
+    ended.steps[0].placementWait = { since, kind: "capacity" };
+    writeRun("acme", "desk", ended);
+    assert.equal(readRun("acme", "desk", ended.id)!.steps[0].placementWait, null);
+  });
+});
+
 // A run waiting in the queue is claimed every 20 s; a look that finds no
 // room must not grow its trail by an attempt's worth of lines each time.
 test("a run claimed again with still no room looks quietly and parks again", async () => {

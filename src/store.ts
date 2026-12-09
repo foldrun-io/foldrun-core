@@ -4878,8 +4878,10 @@ export async function readRunAsync(tenant: string, workspace: string, runId: str
  *  other step loses it on every write, whichever path ended it (9 Dec 2026,
  *  Codex r1-r3 found one recovery path after another that did not clear it). */
 function dropEndedPlacementWaits(run: RunRecord): void {
+  // A run that has ended waits for nothing, whatever a step still says (a run-length stop saves before its steps settle).
+  const over = run.status === "completed" || run.status === "failed";
   for (const s of run.steps ?? []) {
-    if (s.placementWait && !(s.status === "running" || (s.status === "pending" && s.sandbox))) s.placementWait = null;
+    if (s.placementWait && (over || !(s.status === "running" || (s.status === "pending" && s.sandbox)))) s.placementWait = null;
   }
 }
 
