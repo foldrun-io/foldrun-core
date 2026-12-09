@@ -554,3 +554,38 @@ test("downloads: a failed download frees the gate (Codex)", async () => {
   await assert.rejects(mirrorDownloadForTests(10, async () => { throw new Error("x"); }), /x/);
   await mirrorDownloadForTests(100 * 1024 * 1024, async () => {});
 });
+
+test("downloads: never more small files at once than the lanes, however many wait (Codex)", async () => {
+  const was = process.env.FOLDRUN_MIRROR_SYNC_LANES;
+  process.env.FOLDRUN_MIRROR_SYNC_LANES = "2";
+  let now = 0;
+  let max = 0;
+  try {
+    await Promise.all(Array.from({ length: 6 }, () => mirrorDownloadForTests(1024, async () => {
+      now++;
+      max = Math.max(max, now);
+      await new Promise((r) => setTimeout(r, 10));
+      now--;
+    })));
+  } finally {
+    if (was === undefined) delete process.env.FOLDRUN_MIRROR_SYNC_LANES;
+    else process.env.FOLDRUN_MIRROR_SYNC_LANES = was;
+  }
+  assert.equal(max, 2);
+});
+
+test("downloads: a sync asked for one workspace does not wait behind a full pass's large download (Codex)", async () => {
+  fs.mkdirSync(workspaceDir(T, "solo"), { recursive: true });
+  fs.writeFileSync(path.join(workspaceDir(T, "solo"), "AGENTS.md"), "---\nname: solo\n---\n");
+  writeWorkspaceFile(T, "solo", "memory/n.md", "solo\n", { by: "user:a" });
+  await flushRevisions();
+  on(podB);
+  let release!: () => void;
+  const held = mirrorDownloadForTests(100 * 1024 * 1024, () => new Promise<void>((r) => (release = r)));
+  await new Promise((r) => setTimeout(r, 5));
+  const r = await Promise.race([syncFromHeads(T, "solo"), new Promise((x) => setTimeout(() => x("held"), 2000))]);
+  release();
+  await held;
+  assert.equal(r, "synced");
+  assert.equal(fs.readFileSync(path.join(workspaceDir(T, "solo"), "memory/n.md"), "utf8"), "solo\n");
+});

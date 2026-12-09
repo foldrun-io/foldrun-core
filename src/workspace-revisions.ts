@@ -1600,19 +1600,19 @@ function threeWay(headM: Manifest, scan: { files: Map<string, FolderFile>; left:
  * A workspace whose heads are gone (deleted, renamed away) is removed here
  * only if this pod's copy came from them.
  */
-export function syncFromHeads(tenant: string, workspace: string): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
+export function syncFromHeads(tenant: string, workspace: string, opts: { fullPass?: boolean } = {}): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
   // In turn with this workspace's commits and reconciles here (the same
   // chain): a reconcile must never scan a folder a sync is half way through,
   // or the files it already brought would read as this pod's changes (Codex
   // review).
   if (!S.backend || !mirrorOn()) return Promise.resolve("skipped");
   const k = key(tenant, workspace);
-  const next = (chains.get(k) ?? Promise.resolve()).catch(() => {}).then(() => syncNow(tenant, workspace));
+  const next = (chains.get(k) ?? Promise.resolve()).catch(() => {}).then(() => syncNow(tenant, workspace, opts.fullPass === true));
   chains.set(k, next);
   return next;
 }
 
-async function syncNow(tenant: string, workspace: string): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
+async function syncNow(tenant: string, workspace: string, fullPass = false): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
   const deps = S.backend;
   if (!deps || !mirrorOn()) return "skipped";
   const k = key(tenant, workspace);
@@ -1724,7 +1724,9 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
       continue;
     }
     if (busy()) return "skipped"; // a write landed meanwhile: next round
-    const bytes = await mirrorDownload(e.size, () => blobBytes(deps, tenant, e.sha));
+    // A full pass's lanes share the download gate; a sync asked for one
+    // workspace goes straight to the store, as before the lanes (Codex).
+    const bytes = fullPass ? await mirrorDownload(e.size, () => blobBytes(deps, tenant, e.sha)) : await blobBytes(deps, tenant, e.sha);
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
     // Never through a link: a folder on the way that is a symlink could lead
@@ -1884,7 +1886,7 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
     while (next < groups.length) {
       for (const w of groups[next++]) {
         try {
-          const r = await syncFromHeads(w.tenant, w.workspace);
+          const r = await syncFromHeads(w.tenant, w.workspace, { fullPass: true });
           if (r === "synced") out.synced++;
           else if (r === "removed") out.removed++;
         } catch (err) {
@@ -1898,17 +1900,18 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
   return out;
 }
 
-/** Large files download alone (9 Dec 2026, Codex): a file up to LARGE_FILE
- *  shares the sync lanes with others, so the lanes hold at most lanes x 8 MiB;
+/** A full pass's downloads (9 Dec 2026, Codex): a file up to LARGE_FILE
+ *  shares the gate with at most lanes - 1 others, so it holds lanes x 8 MiB;
  *  a larger one waits until nothing else is downloading and goes by itself, as
  *  every file did in the sequential sync, and newcomers wait behind it. Held in
  *  processState, so every bundle of the process shares the one gate. A download
- *  that never ends holds this as the sequential sync was held: no new stall. */
+ *  that never ends holds the full pass as the sequential pass was held; a sync
+ *  asked for one workspace never enters this gate, so it is not held. */
 const DL = processState("mirror-downloads", () => ({ small: 0, large: false, waiting: [] as Array<{ large: boolean; go: () => void }> }));
 function mirrorAdmit(): void {
   while (DL.waiting.length > 0) {
     const w = DL.waiting[0];
-    if (DL.large || (w.large && DL.small > 0)) return;
+    if (DL.large || (w.large && DL.small > 0) || (!w.large && DL.small >= mirrorSyncLanes())) return;
     DL.waiting.shift();
     if (w.large) DL.large = true;
     else DL.small++;
