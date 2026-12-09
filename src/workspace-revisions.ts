@@ -1696,6 +1696,8 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
   // that would download, overwrite or remove a file past LARGE_FILE is left
   // untouched here and synced after the lanes, alone, as every workspace was
   // before them (9 Dec 2026, Codex). Lanes x 8 MiB at most, with no gate held.
+  // A folder a writer made meanwhile is marked before deferring (Codex r11).
+  const deferNow = (): "deferred" => { if (lateSeen && fs.existsSync(dir)) noteHeadsSeen(tenant, workspace); return "deferred"; };
   if (smallOnly) {
     const large = (n: number) => !(Number.isFinite(n) && n <= LARGE_FILE);
     // The same ownership tests as the loops below: only a file this pass would
@@ -1707,9 +1709,9 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
       if (!large(e.size) && !(f && large(f.size))) continue; // small: nothing to decide (Codex r10)
       if (!f && throughLink(dir, p)) continue; // out of reach under a link: the loop below skips it too (Codex r8)
       if (scan.left.has(p) || (f ? !ours(p, f) : !!synced[p])) continue; // this pod's own change: left alone
-      return "deferred";
+      return deferNow();
     }
-    for (const [p, f] of scan.files) if (!(p in target) && ours(p, f) && large(f.size)) return "deferred";
+    for (const [p, f] of scan.files) if (!(p in target) && ours(p, f) && large(f.size)) return deferNow();
   }
   // Only once the pass will apply (Codex r5): a deferred workspace whose heads
   // go before its turn would leave an empty folder nothing lists for removal.
