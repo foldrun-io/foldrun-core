@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [48.1.1] — 2026-12-09
+
+- test(fetch): redirect schemes, unparseable Location, a chain turning inward, noRedirects ([d87f741](https://github.com/foldrun-io/foldrun-core/commit/d87f741))
+- test(core): hostile tar and zip archives, one case each ([dc7e741](https://github.com/foldrun-io/foldrun-core/commit/dc7e741))
+
 ## [48.1.0] — 2026-12-09
 
 - perf(mirror): a folder made while a lane decided is marked seen before deferring (Codex r11) ([1f7854a](https://github.com/foldrun-io/foldrun-core/commit/1f7854a))
