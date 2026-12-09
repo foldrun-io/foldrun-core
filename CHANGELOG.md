@@ -13,6 +13,46 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [48.0.0] — 2026-12-09
+
+### Breaking changes
+
+- `runCost` from `@foldrun/core` — parameter 1 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `PlacementKind` from `@foldrun/core`
+
+- placementWait cleared at the first line of output from the sandbox (Codex r7) ([4cece66](https://github.com/foldrun-io/foldrun-core/commit/4cece66))
+- placementWait cleared as the executor returns and saved before the attempt's clean-up awaits (Codex r5) ([dec22d6](https://github.com/foldrun-io/foldrun-core/commit/dec22d6))
+- placementWait dropped on every run write once its step can no longer be waiting (Codex r3) ([127d472](https://github.com/foldrun-io/foldrun-core/commit/127d472))
+- placementWait cleared when reconcile closes an abandoned run and when a run is refused for unknown needs (Codex r2) ([b1fe4c3](https://github.com/foldrun-io/foldrun-core/commit/b1fe4c3))
+- A sandbox waiting for a machine says so on the step (placementWait) ([d1d1d7b](https://github.com/foldrun-io/foldrun-core/commit/d1d1d7b))
+- runCost takes any run with steps' costUsd (a run summary too) ([58ddc5c](https://github.com/foldrun-io/foldrun-core/commit/58ddc5c))
+
+### placementWait
+
+- a go that does not re-attach drops an inherited wait (Codex r6) ([b0eb716](https://github.com/foldrun-io/foldrun-core/commit/b0eb716))
+- none on an ended run, none once back at the room gate (Codex r4) ([3b63760](https://github.com/foldrun-io/foldrun-core/commit/3b63760))
+- kept on a re-attach to the same sandbox, dropped with a sandbox recovery throws away (Codex r1) ([563fab9](https://github.com/foldrun-io/foldrun-core/commit/563fab9))
+
+### Runs
+
+- no failed alert or webhook for a run a person stopped ([92ffabd](https://github.com/foldrun-io/foldrun-core/commit/92ffabd))
+
+### Snapshots
+
+- a pax key is UTF-8, as an extended attribute's name may be (Codex, round 3) ([4422004](https://github.com/foldrun-io/foldrun-core/commit/4422004))
+- names read whole and as written (Codex, round 2) ([15e3e8e](https://github.com/foldrun-io/foldrun-core/commit/15e3e8e))
+- narrow the extended headers (Codex): only path is used ([082ae44](https://github.com/foldrun-io/foldrun-core/commit/082ae44))
+- read the GNU and pax tar formats, and a leading ./ ([12e544b](https://github.com/foldrun-io/foldrun-core/commit/12e544b))
+
 ## [47.6.2] — 2026-12-08
 
 - fix(pack): the runner tarball keeps LICENSE; the runner tag follows the pack's files list (FOL-762 follow-up) ([aaa0675](https://github.com/foldrun-io/foldrun-core/commit/aaa0675))
