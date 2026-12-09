@@ -3885,6 +3885,8 @@ export function isSplicedRecord(step: { rescueOf?: string; subagentOf?: string; 
 /** Which cap holds a step back from starting (27 Oct 2026): its run's,
  *  its workspace's, its account's, or the node's budget for runs. */
 export type RoomLevel = "run" | "workspace" | "account" | "node";
+/** What holds a sandbox that exists but is not placed on a machine yet (StepRecord.placementWait). */
+export type PlacementKind = "placement" | "machine" | "capacity";
 
 /** FOL-669: a run's budget pausing one step before it starts (StepRecord.budgetGate). */
 export interface BudgetGate {
@@ -4281,6 +4283,15 @@ export interface StepRecord {
    *  waits in its driver and while its run waits in the queue; cleared the
    *  moment its sandbox exists. A wait for room never fails the step. */
   roomWait?: { since: string; why: string; cpus: number; memGiB: number; diskGiB?: number; level?: RoomLevel } | null;
+  /** Its sandbox exists but waits for a machine to be placed on (9 Dec
+   *  2026, the burst test: runs waited up to 191 s and said nothing for the
+   *  first 180). Since when, and what is known of the wait: `placement` —
+   *  no machine has room for it yet; `machine` — a machine is being started
+   *  for it; `capacity` — the shared machines are at their size limit.
+   *  Set the moment the cluster says so, cleared once it is placed.
+   *  Unlike `roomWait`, the sandbox is already counted: this is never a
+   *  place in the room gate's line. */
+  placementWait?: { since: string; kind: PlacementKind } | null;
   /** The attempt a step sent back to the queue for room resumes on — a
    *  wait is not a try, so it spends none of its `retry:`. */
   resumeAttempt?: number | null;

@@ -274,6 +274,41 @@ test("a step with no room sends its run back to the queue, spends no retry, and 
   }
 });
 
+// 9 Dec 2026, the burst test: a sandbox that exists but waits for a machine
+// said nothing for 180 s. The executor now says so the moment the cluster
+// does; the step carries it, since when, until it is placed.
+test("a sandbox waiting for a machine is on the step at once, keeps its first moment as it is refined, and is gone once placed", async () => {
+  const seen: ReturnType<typeof readRun>[] = [];
+  let runId = "";
+  const fake: Fake = async (args) => {
+    args.checkpoint?.("pod-1", 0);
+    args.room!.placing!("placement");
+    seen.push(readRun("acme", "desk", runId));
+    await new Promise((r) => setTimeout(r, 15));
+    args.room!.placing!("machine");
+    seen.push(readRun("acme", "desk", runId));
+    args.room!.placing!(null);
+    seen.push(readRun("acme", "desk", runId));
+    args.room!.placing!("capacity");
+    return { status: "completed", result: "ran", costUsd: 0 };
+  };
+  await withFake(fake, true, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, []);
+    const [first, refined, placed] = seen.map((r) => r!.steps[0].placementWait);
+    assert.equal(first?.kind, "placement");
+    assert.ok(first?.since && Date.parse(first.since) > 0);
+    assert.equal(refined?.kind, "machine");
+    assert.equal(refined?.since, first?.since, "refined, not restarted: the wait began at the first word");
+    assert.equal(placed, null, "placed: cleared at once");
+    const done = readRun("acme", "desk", run.id)!;
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[0].placementWait, null, "the attempt over: no wait left on the record, whatever the executor said last");
+  });
+});
+
 // A run waiting in the queue is claimed every 20 s; a look that finds no
 // room must not grow its trail by an attempt's worth of lines each time.
 test("a run claimed again with still no room looks quietly and parks again", async () => {

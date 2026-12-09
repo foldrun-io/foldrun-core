@@ -61,6 +61,7 @@ import { readMailFace } from "./mail.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import {
+  type PlacementKind,
   type RoomLevel,
   accountDir,
   workspaceDir,
@@ -5180,6 +5181,8 @@ async function runStepBody(
             if (g && !g.rentFrom) g.rentFrom = new Date().toISOString();
           }
           if (consumed === 0) step.roomWait = null;
+          // A fresh sandbox: any wait for a machine is this one's, not an earlier attempt's.
+          if (consumed === 0) step.placementWait = null;
           if (consumed === 0) save();
         },
         // The wait for room: its age is the step's place in line, so it is
@@ -5195,6 +5198,15 @@ async function runStepBody(
           // rotated credential, a busy provider, a re-run on the full
           // image) waits for room where it is — its outcome is the step's.
           mayDefer: () => !executed && (mayDefer?.() ?? false),
+          // Its sandbox waiting for a machine (9 Dec 2026): said the moment
+          // the cluster says so, its first moment kept as what is learned
+          // changes, gone once it is placed.
+          placing: (kind: PlacementKind | null) => {
+            const next = kind ? { since: step.placementWait?.since ?? new Date().toISOString(), kind } : null;
+            if (JSON.stringify(next) === JSON.stringify(step.placementWait ?? null)) return;
+            step.placementWait = next;
+            save();
+          },
         },
       });
 
@@ -5357,6 +5369,8 @@ async function runStepBody(
           // A call that ran, or failed, is past waiting; only a step sent
           // back to the queue keeps its place in line.
           if (!out?.deferred) step.roomWait = null;
+          // However the attempt ended, its sandbox waits for no machine now.
+          step.placementWait = null;
           // It ran: the record names it, whether or not a checkpoint said
           // so first. Sent back for room, or an executor that threw before
           // anything started, nothing did.
