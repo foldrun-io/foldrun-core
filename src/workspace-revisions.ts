@@ -67,7 +67,7 @@ import { OpIdReused, type HeadIds, type Revision, type WorkspaceRef } from "./re
 import { pruneStateRevisions, type StateRetention } from "./state-retention.ts";
 import type { SweepMarks } from "./blob-sweeper.ts";
 import { setCallsBackend, dropWorkspaceCalls, settleCalls } from "./captured-calls.ts";
-import { plainStream, readPlain, readPlainAsync, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
+import { openPlain, plainStream, readPlain, readPlainAsync, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
 import { dropTenantOutputs, dropWorkspaceOutputs, moveWorkspaceOutputs, settleRunOutputs } from "./run-outputs.ts";
 
 // ------------------------------------------------------------- the backend
@@ -1112,7 +1112,17 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
 const NOT_A_FILE = "!not-a-regular-file";
 function shaOnDisk(abs: string): string | null {
   try {
-    return sha256Hex(readPlain(abs));
+    // In 1 MiB pieces, never the whole file (Codex, 9 Dec 2026): a run may have
+    // grown it past what the scan saw while the full pass's lanes run side by side.
+    const { fd } = openPlain(abs);
+    try {
+      const h = crypto.createHash("sha256");
+      const buf = Buffer.allocUnsafe(1024 * 1024);
+      for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) h.update(buf.subarray(0, n));
+      return h.digest("hex");
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     if (err instanceof UnsafeFileError) return NOT_A_FILE;
@@ -1650,7 +1660,6 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
   if (base && base.workspaceHead === ids.workspaceHead && base.stateHead === ids.stateHead && fs.existsSync(dir)) return "unchanged";
   const m = await manifestsAt(deps, tenant, heads);
   const target: Record<string, ManifestEntry> = { ...m.authored.files, ...m.state.files };
-  fs.mkdirSync(dir, { recursive: true });
   const scan = (await scanFolder(tenant, workspace)) ?? { files: new Map<string, FolderFile>(), left: new Set<string>() };
   const synced = base?.files ?? {};
   // A full pass's side-by-side lanes read whole files into memory: a workspace
@@ -1670,6 +1679,9 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
     }
     for (const [p, f] of scan.files) if (!(p in target) && ours(p, f) && large(f.size)) return "deferred";
   }
+  // Only once the pass will apply (Codex r5): a deferred workspace whose heads
+  // go before its turn would leave an empty folder nothing lists for removal.
+  fs.mkdirSync(dir, { recursive: true });
   const next: MirrorBase["files"] = {};
   // What this pass has done so far, over the old base: kept if it stops early
   // (a download fails, a write lands), so what it wrote is not later taken for

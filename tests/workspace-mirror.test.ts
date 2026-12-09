@@ -562,3 +562,18 @@ test("a full pass moves a file past 8 MiB only after the lanes, alone (9 Dec 202
   assert.equal(fs.readFileSync(path.join(workspaceDir("beta", "w"), "memory/n.md"), "utf8").length, big.length);
   assert.equal(besideBig, false, "the large file was read with nothing else in flight");
 });
+
+test("a workspace deferred on a fresh pod leaves no folder behind (Codex r5)", async () => {
+  fs.mkdirSync(workspaceDir(T, "bigdesk"), { recursive: true });
+  fs.writeFileSync(path.join(workspaceDir(T, "bigdesk"), "AGENTS.md"), "---\nname: bigdesk\n---\n");
+  writeWorkspaceFile(T, "bigdesk", "memory/n.md", "small\n", { by: "user:a" });
+  await flushRevisions();
+  fs.writeFileSync(path.join(workspaceDir(T, "bigdesk"), "memory/n.md"), "y".repeat(9 * 1024 * 1024));
+  await reconcileWorkspace(T, "bigdesk");
+  await flushRevisions();
+  on(podB);
+  assert.equal(await syncFromHeads(T, "bigdesk", { smallOnly: true }), "deferred");
+  assert.equal(fs.existsSync(workspaceDir(T, "bigdesk")), false, "nothing made before the pass decides to apply");
+  assert.equal(await syncFromHeads(T, "bigdesk"), "synced");
+  assert.equal(fs.statSync(path.join(workspaceDir(T, "bigdesk"), "memory/n.md")).size, 9 * 1024 * 1024);
+});
