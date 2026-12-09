@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { keepInterruptedCalls, createFlowRun, driveRun, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
+import { keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
 import { readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -272,6 +272,170 @@ test("a step with no room sends its run back to the queue, spends no retry, and 
     if (prev === undefined) delete process.env.FOLDRUN_ROOM_PARK_AFTER_SEC;
     else process.env.FOLDRUN_ROOM_PARK_AFTER_SEC = prev;
   }
+});
+
+// 9 Dec 2026, the burst test: a sandbox that exists but waits for a machine
+// said nothing for 180 s. The executor now says so the moment the cluster
+// does; the step carries it, since when, until it is placed.
+test("a sandbox waiting for a machine is on the step at once, keeps its first moment as it is refined, and is gone once placed", async () => {
+  const seen: ReturnType<typeof readRun>[] = [];
+  let runId = "";
+  const fake: Fake = async (args) => {
+    args.checkpoint?.("pod-1", 0);
+    args.room!.placing!("placement");
+    seen.push(readRun("acme", "desk", runId));
+    await new Promise((r) => setTimeout(r, 15));
+    args.room!.placing!("machine");
+    seen.push(readRun("acme", "desk", runId));
+    args.room!.placing!(null);
+    seen.push(readRun("acme", "desk", runId));
+    args.room!.placing!("capacity");
+    return { status: "completed", result: "ran", costUsd: 0 };
+  };
+  await withFake(fake, true, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, []);
+    const [first, refined, placed] = seen.map((r) => r!.steps[0].placementWait);
+    assert.equal(first?.kind, "placement");
+    assert.ok(first?.since && Date.parse(first.since) > 0);
+    assert.equal(refined?.kind, "machine");
+    assert.equal(refined?.since, first?.since, "refined, not restarted: the wait began at the first word");
+    assert.equal(placed, null, "placed: cleared at once");
+    const done = readRun("acme", "desk", run.id)!;
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[0].placementWait, null, "the attempt over: no wait left on the record, whatever the executor said last");
+  });
+});
+
+test("a re-attach to the same sandbox keeps its wait for a machine and when it began (Codex r1)", async () => {
+  const since = new Date(Date.now() - 90_000).toISOString();
+  let atResume: unknown = "unset";
+  let atOutput: unknown = "unset";
+  let runId = "";
+  const fake: Fake = async (args) => {
+    // A re-attaching executor checkpoints the same sandbox at 0 lines.
+    args.checkpoint?.("pod-abc", 0);
+    atResume = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    // Its first line of output: placed, whatever was said (Codex r7).
+    args.checkpoint?.("pod-abc", 1);
+    args.emit?.("info", "a line");
+    atOutput = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    return { status: "completed", result: "carried on", costUsd: 0 };
+  };
+  await withFake(fake, true, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    run.steps[0].status = "running";
+    run.steps[0].attempts = 1;
+    run.steps[0].sandbox = { kind: "fake", ref: "pod-abc", consumed: 0, since };
+    run.steps[0].placementWait = { since, kind: "capacity" };
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    assert.deepEqual(atResume, { since, kind: "capacity" }, "the same pod is still waiting, since the same moment");
+    assert.equal(atOutput, null, "output from it: placed");
+  });
+});
+
+test("a sandbox recovery throws away takes its wait for a machine with it (Codex r1)", async () => {
+  let atStart: unknown = "unset";
+  let runId = "";
+  const fake: Fake = async () => {
+    atStart = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    return { status: "completed", result: "from scratch", costUsd: 0 };
+  };
+  await withFake(fake, false, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    run.steps[0].status = "running";
+    run.steps[0].attempts = 1;
+    run.steps[0].sandbox = { kind: "fake", ref: "pod-gone", consumed: 0, since: new Date().toISOString() };
+    run.steps[0].placementWait = { since: new Date().toISOString(), kind: "placement" };
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    assert.equal(atStart, null, "the new attempt does not start under the lost pod's wait");
+  });
+});
+
+test("an abandoned run closed by reconcile, or refused for needs this worker lacks, keeps no wait for a machine (Codex r2)", async () => {
+  await withFake(async () => ({ status: "completed", result: "x", costUsd: 0 }), true, async () => {
+    const since = new Date().toISOString();
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    run.steps[0].status = "running";
+    run.steps[0].sandbox = { kind: "fake", ref: "pod-a", consumed: 0, since };
+    run.steps[0].placementWait = { since, kind: "capacity" };
+    writeRun("acme", "desk", run);
+    reconcileRuns("acme", Date.now() + 7 * 24 * 3600_000);
+    const closed = readRun("acme", "desk", run.id)!;
+    assert.equal(closed.status, "failed");
+    assert.equal(closed.steps[0].placementWait, null);
+
+    const other = createFlowRun("acme", "desk", [step()], "f", "running");
+    other.needs = ["a-feature-from-the-future"];
+    other.steps[0].status = "running";
+    other.steps[0].sandbox = { kind: "fake", ref: "pod-b", consumed: 0, since };
+    other.steps[0].placementWait = { since, kind: "machine" };
+    writeRun("acme", "desk", other);
+    await driveRun("acme", "desk", readRun("acme", "desk", other.id)!);
+    const refused = readRun("acme", "desk", other.id)!;
+    assert.equal(refused.status, "failed");
+    assert.equal(refused.steps[0].placementWait, null);
+  });
+});
+
+test("whatever path ends a step, its record keeps no wait for a machine; a running one, or one pending to re-attach, keeps it (Codex r3)", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-pw-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    fs.mkdirSync(path.join(root, "acme/workspaces/desk/runs"), { recursive: true });
+    const since = new Date().toISOString();
+    const run = createFlowRun("acme", "desk", [step(), step(), step(), step(), step()], "f", "running");
+    const box = { kind: "fake", ref: "p", consumed: 0, since };
+    const st = ["running", "pending", "skipped", "failed", "pending"] as const;
+    run.steps.forEach((s, i) => {
+      s.status = st[i];
+      s.placementWait = { since, kind: "machine" };
+    });
+    run.steps[1].sandbox = box; // pending to re-attach
+    writeRun("acme", "desk", run);
+    const back = readRun("acme", "desk", run.id)!;
+    assert.deepEqual(back.steps.map((s) => s.placementWait?.kind ?? null), ["machine", "machine", null, null, null]);
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an ended run keeps no wait for a machine even on a step still marked running; back at the room gate, none either (Codex r4)", async () => {
+  let atRoom: unknown = "unset";
+  let runId = "";
+  const fake: Fake = async (args) => {
+    args.checkpoint?.("pod-1", 0);
+    args.room!.placing!("placement");
+    // The executor drops that pod unstarted and asks for room for a new one.
+    args.room!.waiting("the account's pool is full");
+    atRoom = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    args.checkpoint?.("pod-2", 0);
+    return { status: "completed", result: "ran", costUsd: 0 };
+  };
+  await withFake(fake, true, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, []);
+    assert.equal(atRoom, null);
+    const since = new Date().toISOString();
+    const ended = createFlowRun("acme", "desk", [step()], "f", "running");
+    ended.status = "failed";
+    ended.steps[0].status = "running";
+    ended.steps[0].sandbox = { kind: "fake", ref: "p", consumed: 0, since };
+    ended.steps[0].placementWait = { since, kind: "capacity" };
+    writeRun("acme", "desk", ended);
+    assert.equal(readRun("acme", "desk", ended.id)!.steps[0].placementWait, null);
+  });
 });
 
 // A run waiting in the queue is claimed every 20 s; a look that finds no

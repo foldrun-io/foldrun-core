@@ -20,7 +20,7 @@
 
 import { askAllowanceSec } from "./operator.ts";
 import { setLongTimeout } from "./long-timeout.ts";
-import type { RefusedOutput, RoomLevel } from "./store.ts";
+import type { PlacementKind, RefusedOutput, RoomLevel } from "./store.ts";
 import type { PeerInfo } from "./operator.ts";
 import { isHookRecord, type HookRecord } from "./hooks.ts";
 import { platform } from "./platform.ts";
@@ -2383,6 +2383,11 @@ export interface RunInContainerArgs {
     key?: string;
     waiting: (why: string, level?: RoomLevel) => void;
     mayDefer: () => boolean;
+    /** Its sandbox exists and waits for a machine (StepRecord.placementWait):
+     *  called when the cluster says so, again when what is known changes,
+     *  and with null once it is placed. Optional: an executor with no such
+     *  wait never calls it. */
+    placing?: (kind: PlacementKind | null) => void;
   };
   /** A test run: where state/ and storage/ changes go instead of the
    *  workspace, and who to tell about each. See test-mode.ts. */

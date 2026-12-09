@@ -61,6 +61,7 @@ import { readMailFace } from "./mail.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import {
+  type PlacementKind,
   type RoomLevel,
   accountDir,
   workspaceDir,
@@ -5168,6 +5169,8 @@ async function runStepBody(
         // executor calls it before applying each line; the line's own emit
         // saves the record, so this only updates the fields.
         checkpoint: (ref: string, consumed: number, cursor?: "line" | "seq") => {
+          // Another sandbox than the one on the record (not a re-attach to it, which also checkpoints at 0).
+          const fresh = step.sandbox?.ref !== ref;
           step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), ...(cursor ? { cursor } : {}) };
           // With the sandbox, the id it was started with: what a driver that
           // inherits this run keeps when it re-attaches.
@@ -5180,6 +5183,11 @@ async function runStepBody(
             if (g && !g.rentFrom) g.rentFrom = new Date().toISOString();
           }
           if (consumed === 0) step.roomWait = null;
+          // A fresh sandbox: any wait for a machine is this one's, not an earlier attempt's;
+          // a re-attach keeps its wait and the moment it began.
+          if (consumed === 0 && fresh) step.placementWait = null;
+          // Output from it: it was placed, whether or not anyone said so (a driver down meanwhile; Codex r7).
+          if (consumed > 0) step.placementWait = null;
           if (consumed === 0) save();
         },
         // The wait for room: its age is the step's place in line, so it is
@@ -5189,12 +5197,23 @@ async function runStepBody(
           ...(runId && stepIndex !== undefined ? { key: `${runId}#${stepIndex}` } : {}),
           waiting: (why: string, level?: RoomLevel) => {
             step.roomWait = { since: step.roomWait?.since ?? new Date().toISOString(), why, cpus: held.cpus, memGiB: held.memGiB, diskGiB: held.diskGiB, ...(level ? { level } : {}) };
+            // Back at the room gate: no sandbox of this step is waiting for a machine now (an unstarted pod replaced, Codex r4).
+            step.placementWait = null;
             save();
           },
           // Only before anything ran: a later call of this attempt (a
           // rotated credential, a busy provider, a re-run on the full
           // image) waits for room where it is — its outcome is the step's.
           mayDefer: () => !executed && (mayDefer?.() ?? false),
+          // Its sandbox waiting for a machine (9 Dec 2026): said the moment
+          // the cluster says so, its first moment kept as what is learned
+          // changes, gone once it is placed.
+          placing: (kind: PlacementKind | null) => {
+            const next = kind ? { since: step.placementWait?.since ?? new Date().toISOString(), kind } : null;
+            if (JSON.stringify(next) === JSON.stringify(step.placementWait ?? null)) return;
+            step.placementWait = next;
+            save();
+          },
         },
       });
 
@@ -5319,7 +5338,14 @@ async function runStepBody(
         let out: Awaited<ReturnType<typeof runIsolated>> | undefined;
         try {
           attemptRan.add(step); // reached the executor (FOL-661)
+          // A go that does not re-attach starts a sandbox of its own: an inherited wait is not its (Codex r6).
+          if (!a.resume && step.placementWait) {
+            step.placementWait = null;
+            save();
+          }
           out = await runIsolated(a);
+          // The executor is done with its sandbox: no wait for a machine goes into the outcome's save (Codex r5).
+          step.placementWait = null;
           // Its bytes, now: whatever this go leads to next (a retry in a
           // fresh sandbox, a re-run on full, a throw in the clean-up), what
           // it moved is counted once, here (Codex, 3 Dec 2026). Once per go:
@@ -5357,6 +5383,12 @@ async function runStepBody(
           // A call that ran, or failed, is past waiting; only a step sent
           // back to the queue keeps its place in line.
           if (!out?.deferred) step.roomWait = null;
+          // However the attempt ended, its sandbox waits for no machine now:
+          // on the record before the clean-up below awaits anything (Codex r5).
+          if (step.placementWait) {
+            step.placementWait = null;
+            save();
+          }
           // It ran: the record names it, whether or not a checkpoint said
           // so first. Sent back for room, or an executor that threw before
           // anything started, nothing did.
@@ -7513,6 +7545,7 @@ function driveRunInner(
           if (s.status === "pending" || s.status === "awaiting-approval" || s.status === "running") {
             const wasRunning = s.status === "running" || !!s.sandbox;
             s.status = s === witness || wasRunning ? "failed" : "skipped";
+            s.placementWait = null; // its sandbox is ended below, and any wait for a machine with it
             if (s.status === "skipped") s.skipReason ??= "run refused before it started";
             else s.finishedAt ??= at;
           }
@@ -7612,6 +7645,7 @@ function driveRunInner(
         }
         step.status = "failed";
         step.sandbox = null;
+        step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
         // A billed job ends with a row of its own, even one that never ran:
@@ -7637,6 +7671,7 @@ function driveRunInner(
         if (step.failRun) {
           step.status = "failed";
           step.sandbox = null;
+          step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           step.finishedAt ??= new Date().toISOString();
           step.events.push({ t: new Date().toISOString(), type: "error", text: `verify ends the run: ${step.failRun} (the worker driving this step restarted after its check; it is not run again)` });
           continue;
@@ -7651,6 +7686,7 @@ function driveRunInner(
           orphaned = true;
           step.status = "failed";
           step.sandbox = null;
+          step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           step.finishedAt ??= new Date().toISOString();
           step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted mid-step (platform restart) — not run again by itself, since the command may have started and acted" });
           await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
@@ -7659,6 +7695,7 @@ function driveRunInner(
         if (!resumable) {
           orphaned = true;
           step.sandbox = null;
+          step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           // Run again from the start: the gone attempt's questions are
           // nobody's now (FOL-655), closed before the new one can ask.
           await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
@@ -9181,6 +9218,7 @@ function driveRunInner(
                   }
                   kid.status = "failed";
                   kid.sandbox = null;
+                  kid.placementWait = null;
                   kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job ended before it was picked up again after a restart" });
                   await closeAttemptQuestions(kid, tenant, run.id, run.steps.indexOf(kid));
                   const left = step.delegations?.find((d) => d.id === kid.delegation);
@@ -10134,6 +10172,7 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
         if (step.status === "running") {
           interrupted.push(step.agent);
           step.status = "failed";
+          step.placementWait = null; // its sandbox is reaped below, and any wait for a machine with it
           step.events.push({
             t: new Date(now).toISOString(),
             type: "error",

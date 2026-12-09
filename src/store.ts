@@ -3885,6 +3885,8 @@ export function isSplicedRecord(step: { rescueOf?: string; subagentOf?: string; 
 /** Which cap holds a step back from starting (27 Oct 2026): its run's,
  *  its workspace's, its account's, or the node's budget for runs. */
 export type RoomLevel = "run" | "workspace" | "account" | "node";
+/** What holds a sandbox that exists but is not placed on a machine yet (StepRecord.placementWait). */
+export type PlacementKind = "placement" | "machine" | "capacity";
 
 /** FOL-669: a run's budget pausing one step before it starts (StepRecord.budgetGate). */
 export interface BudgetGate {
@@ -4281,6 +4283,15 @@ export interface StepRecord {
    *  waits in its driver and while its run waits in the queue; cleared the
    *  moment its sandbox exists. A wait for room never fails the step. */
   roomWait?: { since: string; why: string; cpus: number; memGiB: number; diskGiB?: number; level?: RoomLevel } | null;
+  /** Its sandbox exists but waits for a machine to be placed on (9 Dec
+   *  2026, the burst test: runs waited up to 191 s and said nothing for the
+   *  first 180). Since when, and what is known of the wait: `placement` —
+   *  no machine has room for it yet; `machine` — a machine is being started
+   *  for it; `capacity` — the shared machines are at their size limit.
+   *  Set the moment the cluster says so, cleared once it is placed.
+   *  Unlike `roomWait`, the sandbox is already counted: this is never a
+   *  place in the room gate's line. */
+  placementWait?: { since: string; kind: PlacementKind } | null;
   /** The attempt a step sent back to the queue for room resumes on — a
    *  wait is not a try, so it spends none of its `retry:`. */
   resumeAttempt?: number | null;
@@ -4862,7 +4873,20 @@ export async function readRunAsync(tenant: string, workspace: string, runId: str
  *  written when this resolves; everywhere else (files, a port without the
  *  async write) it IS writeRun. The sync callers (the runner's save) are
  *  untouched. */
+/** A step's wait for a machine lives only while its sandbox can still be
+ *  waiting: running, or pending with its sandbox kept to re-attach to. Any
+ *  other step loses it on every write, whichever path ended it (9 Dec 2026,
+ *  Codex r1-r3 found one recovery path after another that did not clear it). */
+function dropEndedPlacementWaits(run: RunRecord): void {
+  // A run that has ended waits for nothing, whatever a step still says (a run-length stop saves before its steps settle).
+  const over = run.status === "completed" || run.status === "failed";
+  for (const s of run.steps ?? []) {
+    if (s.placementWait && (over || !(s.status === "running" || (s.status === "pending" && s.sandbox)))) s.placementWait = null;
+  }
+}
+
 export async function writeRunAsync(tenant: string, workspace: string, run: RunRecord): Promise<void> {
+  dropEndedPlacementWaits(run);
   const port = records(tenant, workspace);
   if (port?.async?.runPut) {
     runFilePath(tenant, workspace, run.id); // the same name checks as writeRun
@@ -4873,6 +4897,7 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
 }
 
 export function writeRun(tenant: string, workspace: string, run: RunRecord) {
+  dropEndedPlacementWaits(run);
   const p = runFilePath(tenant, workspace, run.id);
   const port = records(tenant, workspace);
   if (port) {
@@ -5032,6 +5057,7 @@ export async function readRunStamped(tenant: string, workspace: string, runId: s
  * rename.
  */
 export async function writeRunIfUnchanged(tenant: string, workspace: string, run: RunRecord, stamp: string): Promise<boolean> {
+  dropEndedPlacementWaits(run);
   const port = records(tenant, workspace);
   if (port?.async?.runPutIf) return port.async.runPutIf(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status), stamp);
   if (port) {
