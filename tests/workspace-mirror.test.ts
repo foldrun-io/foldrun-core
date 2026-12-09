@@ -17,6 +17,7 @@ import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, flushRevisions, readAtHead, reconcileWorkspace, syncFromHeads, syncAllFromHeads, syncTenantFromHeads, dropWorkspaceRevisions,
+  withMirrorBytesForTests,
 } from "../src/workspace-revisions.ts";
 import { setMirrorGate, readMirrorBase } from "../src/mirror-base.ts";
 import { sha256Hex } from "../src/manifest.ts";
@@ -528,14 +529,20 @@ test("the sync lanes share a byte budget: a file past it downloads alone (9 Dec 
     async get(...args: Parameters<typeof inner.get>) {
       // Only the files' own bytes count (the manifests are blobs too, read before).
       if (!bigKeys.some((k) => String(args[0]).includes(k))) return inner.get(...args);
+      // Counted from the request to the body's end, the interval the byte
+      // reservation must cover (Codex), with a pause before the end.
       now++;
       max = Math.max(max, now);
-      try {
-        await new Promise((r) => setTimeout(r, 30));
-        return await inner.get(...args);
-      } finally {
-        now--;
-      }
+      const reader = (await inner.get(...args)).getReader();
+      return new ReadableStream<Uint8Array>({
+        async pull(c) {
+          const { done, value } = await reader.read();
+          if (!done) return c.enqueue(value);
+          await new Promise((r) => setTimeout(r, 30));
+          now--;
+          c.close();
+        },
+      });
     },
   });
   setRevisionBackend({ blobs: slowBlobs, revisions: localRevisionStore(path.join(shared, ".revisions")) }, ON);
@@ -554,4 +561,27 @@ test("the sync lanes share a byte budget: a file past it downloads alone (9 Dec 
   }
   for (const t of tenants) assert.equal(fs.readFileSync(path.join(workspaceDir(t, "big"), "memory/blob.md"), "utf8"), `${t}\n`.repeat(2000));
   assert.equal(max, 1, `downloads past the budget never overlap (${max} at once)`);
+});
+
+test("the byte budget admits in arrival order: a large file is not overtaken by smaller ones (Codex)", async () => {
+  const was = process.env.FOLDRUN_MIRROR_SYNC_BYTES;
+  process.env.FOLDRUN_MIRROR_SYNC_BYTES = "10";
+  const order: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  try {
+    const a = withMirrorBytesForTests(6, async () => { order.push("a"); await held; });
+    await new Promise((r) => setTimeout(r, 5));
+    const b = withMirrorBytesForTests(10, async () => { order.push("b"); });
+    await new Promise((r) => setTimeout(r, 5));
+    const c = withMirrorBytesForTests(3, async () => { order.push("c"); }); // would fit beside a, but b came first
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(order, ["a"]);
+    release();
+    await Promise.all([a, b, c]);
+    assert.deepEqual(order, ["a", "b", "c"]);
+  } finally {
+    if (was === undefined) delete process.env.FOLDRUN_MIRROR_SYNC_BYTES;
+    else process.env.FOLDRUN_MIRROR_SYNC_BYTES = was;
+  }
 });
