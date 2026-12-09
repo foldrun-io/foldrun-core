@@ -29,6 +29,19 @@ function raw(name: string, opts: { type?: string; content?: Buffer; mode?: numbe
   const pad = Buffer.alloc((512 - (content.length % 512)) % 512, 0);
   return Buffer.concat([h, content, pad]);
 }
+/** A pax header's body: "<length> <key>=<value>\n" records, the length counting the whole record. */
+function pax(records: Record<string, string>): Buffer {
+  return Buffer.from(
+    Object.entries(records)
+      .map(([k, v]) => {
+        const body = ` ${k}=${v}\n`;
+        let n = Buffer.byteLength(body) + 1;
+        while (String(n).length + Buffer.byteLength(body) !== n) n = String(n).length + Buffer.byteLength(body);
+        return `${n}${body}`;
+      })
+      .join(""),
+  );
+}
 const archive = (...parts: Buffer[]) => zlib.gzipSync(Buffer.concat([...parts, Buffer.alloc(1024, 0)]));
 const refused = (buf: Buffer, re: RegExp, limits = SNAPSHOT_LIMITS) =>
   assert.throws(() => unpackSnapshot(buf, limits), (e: unknown) => e instanceof SnapshotRefused && re.test((e as Error).message), String(re));
@@ -54,14 +67,14 @@ test("the same folder is the same bytes: order in, time and owner do not change 
   assert.notEqual(a.sha256, packSnapshot([f("x.txt", "1"), f("y/z.txt", "3")]).sha256);
 });
 
-test("links, devices, FIFOs, sparse files and extended headers are refused", () => {
+test("links, devices, FIFOs and sparse files are refused; an extended header's path is held to the path rules", () => {
   refused(archive(raw("link", { type: "2" })), /symbolic link/);
   refused(archive(raw("hard", { type: "1" })), /hard link/);
   refused(archive(raw("dev", { type: "3" })), /character device/);
   refused(archive(raw("blk", { type: "4" })), /block device/);
   refused(archive(raw("fifo", { type: "6" })), /FIFO/);
-  refused(archive(raw("pax", { type: "x", content: Buffer.from("27 path=../../etc/passwd\n") })), /PAX/);
-  refused(archive(raw("././@LongLink", { type: "L", content: Buffer.from("../../x") })), /GNU long name/);
+  refused(archive(raw("pax", { type: "x", content: pax({ path: "../../etc/passwd" }) }), raw("innocent.txt", { content: Buffer.from("x") })), /`\.\.`/);
+  refused(archive(raw("././@LongLink", { type: "L", content: Buffer.from("../../x\0") }), raw("innocent.txt", { content: Buffer.from("x") })), /`\.\.`/);
   refused(archive(raw("sparse", { type: "S" })), /sparse/);
 });
 
@@ -154,4 +167,141 @@ test("folder entries count against the limit too: an archive of folders alone ca
   refused(archive(...dirs), /more than 10 entries/, { ...SNAPSHOT_LIMITS, maxFiles: 10 });
   const ok = unpackSnapshot(archive(raw("a/", { type: "5" }), raw("a/b.txt", { content: Buffer.from("x") })));
   assert.deepEqual(ok.entries.map((e) => e.path), ["a/b.txt"], "a folder entry is allowed, and implied by its files");
+});
+
+// ------------------------------------------------- what `tar` itself writes (9 Dec 2026, a customer's report)
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/** GNU tar calls its format `gnu`, bsdtar (macOS) `gnutar`. */
+const gnuFormat = /GNU tar/.test(execFileSync("tar", ["--version"], { encoding: "utf8" })) ? "gnu" : "gnutar";
+const longName = `${"f".repeat(120)}.txt`; // past ustar's 100-byte name: a GNU long name, or a pax path
+const deep = `${"folder-with-a-long-name/".repeat(6)}deep.txt`; // past 100 bytes in all, short segments
+
+/** A folder on disk, packed by the real `tar` with these arguments. */
+function realTar(args: (dir: string) => string[], opts: { long?: boolean } = {}): Buffer {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "snapshot-tar-"));
+  try {
+    const dir = path.join(root, "proj");
+    fs.mkdirSync(path.join(dir, "src/sub"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "README.md"), "hello\n");
+    fs.writeFileSync(path.join(dir, "src/a.ts"), "export const a = 1;\n");
+    fs.writeFileSync(path.join(dir, "src/sub/run.sh"), "#!/bin/sh\necho hi\n", { mode: 0o755 });
+    fs.mkdirSync(path.join(dir, path.dirname(deep)), { recursive: true });
+    fs.writeFileSync(path.join(dir, deep), "deep\n");
+    if (opts.long) fs.writeFileSync(path.join(dir, longName), "long\n");
+    const out = path.join(root, "x.tgz");
+    // COPYFILE_DISABLE: macOS tar would add ._ files for extended attributes.
+    execFileSync("tar", ["-czf", out, ...args(dir)], { env: { ...process.env, COPYFILE_DISABLE: "1" }, cwd: root });
+    return fs.readFileSync(out);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+const expected = (long: boolean) => ["README.md", deep, ...(long ? [longName] : []), "src/a.ts", "src/sub/run.sh"].sort();
+
+for (const [label, format, long] of [
+  ["tar's default format", null, true],
+  ["the GNU format", gnuFormat, true],
+  ["the pax format", "pax", true],
+  ["the ustar format", "ustar", false],
+] as const) {
+  test(`${label}, made with tar -C dir -czf x.tgz . (a leading ./, and the ./ folder), unpacks`, () => {
+    const buf = realTar((dir) => [...(format ? [`--format=${format}`] : []), "-C", dir, "."], { long });
+    const out = unpackSnapshot(buf);
+    assert.deepEqual(out.entries.map((e) => e.path).sort(), expected(long));
+    assert.equal(out.entries.find((e) => e.path === "src/sub/run.sh")!.mode, 0o755);
+    assert.equal(out.entries.find((e) => e.path === "README.md")!.content.toString(), "hello\n");
+    assert.equal(out.entries.find((e) => e.path === deep)!.content.toString(), "deep\n");
+    if (long) assert.equal(out.entries.find((e) => e.path === longName)!.content.toString(), "long\n");
+    assert.equal(out.bytes, out.entries.reduce((n, e) => n + e.content.length, 0), "bytes counts the files, not the extended headers");
+  });
+  test(`${label}, made from the folder's parent (tar -czf x.tgz proj), unpacks under proj/`, () => {
+    const buf = realTar((dir) => [...(format ? [`--format=${format}`] : []), "-C", path.dirname(dir), "proj"], { long });
+    assert.deepEqual(unpackSnapshot(buf).entries.map((e) => e.path).sort(), expected(long).map((p) => `proj/${p}`).sort());
+  });
+}
+
+test("a leading ./ is taken off once; ./ alone is the folder itself; .., empty and absolute stay refused", () => {
+  const ok = unpackSnapshot(archive(raw("./", { type: "5" }), raw("./sub/", { type: "5" }), raw("./sub/a.txt", { content: Buffer.from("x") })));
+  assert.deepEqual(ok.entries.map((e) => e.path), ["sub/a.txt"]);
+  refused(archive(raw("././a.txt", { content: Buffer.from("x") })), /`\.`/);
+  refused(archive(raw("./../up.txt", { content: Buffer.from("x") })), /`\.\.`/);
+  refused(archive(raw("./a//b.txt", { content: Buffer.from("x") })), /empty/);
+  refused(archive(raw("a/./b.txt", { content: Buffer.from("x") })), /`\.`/);
+  refused(archive(raw("/./a.txt", { content: Buffer.from("x") })), /absolute/);
+  refused(archive(raw(".", { content: Buffer.from("x") })), /`\.`/);
+  refused(archive(raw("./", { content: Buffer.from("x") })), /empty path/);
+  refused(archive(raw("./", { type: "5", size: 3, content: Buffer.from("xyz") })), /folder with a size/);
+  refused(archive(raw("./.git/config", { content: Buffer.from("x") })), /`\.git`/);
+  refused(archive(raw("./a.txt", { content: Buffer.from("1") }), raw("a.txt", { content: Buffer.from("2") })), /twice/);
+});
+
+test("GNU and pax headers: only path and size are used, and both go through every rule", () => {
+  const gnu = "ustar  \u0000";
+  // GNU's bytes 345–499 are times, never a name prefix.
+  assert.deepEqual(unpackSnapshot(archive(raw("a.txt", { magic: gnu, prefix: "/abs", content: Buffer.from("x") }))).entries.map((e) => e.path), ["a.txt"]);
+  // A long name names the next entry; so does a pax path; other pax keys are left alone.
+  const long = `${"d".repeat(150)}/b.txt`;
+  assert.deepEqual(unpackSnapshot(archive(raw("././@LongLink", { type: "L", magic: gnu, content: Buffer.from(`${long}\0`) }), raw(long.slice(0, 99), { magic: gnu, content: Buffer.from("x") }))).entries.map((e) => e.path), [long]);
+  const viaPax = unpackSnapshot(archive(raw("PaxHeader/x", { type: "x", content: pax({ mtime: "1.5", "LIBARCHIVE.xattr.user.k": "dg==", path: long, uname: "me" }) }), raw("cut", { content: Buffer.from("x") })));
+  assert.deepEqual(viaPax.entries.map((e) => e.path), [long]);
+  // Only path is used: a size, a link target, a charset or a key no one listed is refused, not half-read.
+  refused(archive(raw("x", { type: "x", content: pax({ size: String(11 * 1024 * 1024) }) }), raw("big", { size: 0 })), /"size", which this reader does not take/);
+  refused(archive(raw("x", { type: "x", content: pax({ linkpath: "/etc/passwd" }) }), raw("c", { content: Buffer.from("x") })), /"linkpath"/);
+  refused(archive(raw("x", { type: "x", content: pax({ hdrcharset: "BINARY" }) }), raw("c", { content: Buffer.from("x") })), /"hdrcharset"/);
+  refused(archive(raw("x", { type: "x", content: pax({ "SCHILY.realsize": "4096" }) }), raw("sample", { size: 0 })), /sparse/);
+  refused(archive(raw("x", { type: "x", content: Buffer.from("8 a\nb=c\n") }), raw("c", { content: Buffer.from("x") })), /does not parse/);
+  // A name that is not UTF-8 is refused, never turned into another name.
+  refused(archive(raw("x", { type: "x", content: Buffer.concat([Buffer.from("10 path="), Buffer.from([0xff]), Buffer.from("\n")]) }), raw("c", { content: Buffer.from("x") })), /not UTF-8/);
+  refused(archive(raw("L", { type: "L", content: Buffer.from([0xfe, 0]) }), raw("c", { content: Buffer.from("x") })), /not UTF-8/);
+  const latin1 = raw("cafX.txt", { content: Buffer.from("x") }); // a plain header's name, in Latin-1 (0xe9), not UTF-8
+  latin1[3] = 0xe9;
+  latin1.write((latin1.subarray(0, 512).reduce((n, b, i) => n + (i >= 148 && i < 156 ? 32 : b), 0)).toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  refused(archive(latin1), /not UTF-8/);
+  // A long folder name of slashes is one pass, not one per slash (Codex).
+  const slashes = `a${"/".repeat(60_000)}b/`;
+  const t0 = performance.now();
+  refused(archive(raw("x", { type: "x", content: pax({ path: slashes }) }), raw("d", { type: "5" })), /longer than 255/);
+  assert.ok(performance.now() - t0 < 500, "refused at once");
+  refused(archive(raw("L", { type: "L", content: Buffer.alloc(5000, 0x61) }), raw("c", { content: Buffer.from("x") })), /the most is 4096/);
+  // Ambiguity is refused: two headers for one entry, a global path, two names that differ.
+  refused(archive(raw("x", { type: "x", content: pax({ path: "a" }) }), raw("x", { type: "x", content: pax({ path: "b" }) }), raw("c", { content: Buffer.from("x") })), /two pax headers/);
+  refused(archive(raw("L", { type: "L", content: Buffer.from("a\0") }), raw("L", { type: "L", content: Buffer.from("b\0") }), raw("c", { content: Buffer.from("x") })), /two GNU long names/);
+  refused(archive(raw("x", { type: "x", content: pax({ path: "a.txt" }) }), raw("L", { type: "L", content: Buffer.from("b.txt\0") }), raw("c", { content: Buffer.from("x") })), /differently/);
+  refused(archive(raw("g", { type: "g", content: pax({ comment: "3f7bedb" }) }), raw("c", { content: Buffer.from("x") })), /a global pax header — only plain files/);
+  // A header with nothing after it, one that does not parse, a sparse key, one too big.
+  refused(archive(raw("x", { type: "x", content: pax({ path: "a" }) })), /no entry after it/);
+  refused(archive(raw("L", { type: "L", content: Buffer.from("a\0") })), /no entry after it/);
+  refused(archive(raw("x", { type: "x", content: Buffer.from("99 path=a\n") }), raw("c", { content: Buffer.from("x") })), /does not parse/);
+  refused(archive(raw("x", { type: "x", content: Buffer.from("garbage") }), raw("c", { content: Buffer.from("x") })), /does not parse/);
+  refused(archive(raw("x", { type: "x", content: pax({ "GNU.sparse.major": "1" }) }), raw("c", { content: Buffer.from("x") })), /sparse/);
+  refused(archive(raw("x", { type: "x", content: Buffer.alloc(65 * 1024, 0x61) }), raw("c", { content: Buffer.from("x") })), /the most is/);
+  // A long name cannot dress up a link, an absolute path or a repository.
+  refused(archive(raw("x", { type: "x", content: pax({ path: "fine.txt" }) }), raw("l", { type: "2" })), /fine\.txt: a symbolic link/);
+  refused(archive(raw("L", { type: "L", content: Buffer.from("/etc/passwd\0") }), raw("c", { content: Buffer.from("x") })), /absolute/);
+  refused(archive(raw("x", { type: "x", content: pax({ path: ".git/hooks/pre-commit" }) }), raw("c", { content: Buffer.from("x") })), /`\.git`/);
+  refused(archive(raw("K", { type: "K", content: Buffer.from("target\0") }), raw("l", { type: "2" })), /GNU long link/);
+  // What follows an extended header is read from the right place: a pax path, 513 bytes, then the next file.
+  const after = unpackSnapshot(archive(raw("x", { type: "x", content: pax({ path: "one.bin", mtime: "1" }) }), raw("cut", { content: Buffer.alloc(513, 0x41) }), raw("two.txt", { content: Buffer.from("2") })));
+  assert.deepEqual(after.entries.map((e) => [e.path, e.content.length]), [["one.bin", 513], ["two.txt", 1]]);
+  // Codex, round 2: the header's own name is not read when a long name stands for it (cut inside a character);
+  // a leading U+FEFF is part of a name; a pax path is its whole value, a NUL in it included.
+  const cut = `${"a".repeat(99)}é.txt`;
+  const cutHeader = raw("x", { magic: gnu, content: Buffer.from("x") });
+  Buffer.from(cut).copy(cutHeader, 0, 0, 100);
+  cutHeader.write("        ", 148, 8, "ascii");
+  cutHeader.write(cutHeader.subarray(0, 512).reduce((n, b) => n + b, 0).toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  assert.deepEqual(unpackSnapshot(archive(raw("././@LongLink", { type: "L", magic: gnu, content: Buffer.from(`${cut}\0`) }), cutHeader)).entries.map((e) => e.path), [cut]);
+  assert.deepEqual(unpackSnapshot(packSnapshot([f("\uFEFFreport.txt", "1"), f("report.txt", "2")]).archive).entries.map((e) => e.path).sort(), ["report.txt", "\uFEFFreport.txt"].sort());
+  refused(archive(raw("x", { type: "x", content: Buffer.from("13 path=a\0bc\n") }), raw("c", { content: Buffer.from("x") })), /control character/);
+  // An extended attribute's name may be any UTF-8 (Codex, round 3); a key with a space or bytes that are not UTF-8 may not.
+  assert.equal(unpackSnapshot(archive(raw("x", { type: "x", content: pax({ "SCHILY.xattr.user.café": "v" }) }), raw("notes.txt", { content: Buffer.from("") }))).entries.length, 1);
+  refused(archive(raw("x", { type: "x", content: Buffer.from("11 a b=c d\n") }), raw("c", { content: Buffer.from("x") })), /does not parse/);
+  refused(archive(raw("x", { type: "x", content: Buffer.concat([Buffer.from("7 "), Buffer.from([0xff]), Buffer.from("x=1\n")]) }), raw("c", { content: Buffer.from("x") })), /does not parse/);
+  // Extended headers count against the whole: they cannot be a way around maxTotalBytes.
+  refused(archive(raw("x", { type: "x", content: pax({ comment: "c".repeat(300) }) }), raw("c", { content: Buffer.from("x") })), /in all/, { maxFiles: 10, maxFileBytes: 1000, maxTotalBytes: 200, maxCompressedBytes: 100_000 });
 });
