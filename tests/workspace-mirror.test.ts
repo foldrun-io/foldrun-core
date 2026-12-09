@@ -17,10 +17,8 @@ import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, flushRevisions, readAtHead, reconcileWorkspace, syncFromHeads, syncAllFromHeads, syncTenantFromHeads, dropWorkspaceRevisions,
-  withMirrorBytesForTests,
 } from "../src/workspace-revisions.ts";
 import { setMirrorGate, readMirrorBase } from "../src/mirror-base.ts";
-import { sha256Hex } from "../src/manifest.ts";
 import type { Deps } from "../src/publish.ts";
 
 const T = "acme";
@@ -511,77 +509,4 @@ test("a full sync copies accounts side by side and each account's workspaces in 
   for (const t of tenants) for (const w of ["one", "two"]) assert.equal(fs.readFileSync(path.join(workspaceDir(t, w), "memory/n.md"), "utf8"), `${t}/${w}\n`);
   assert.equal(accountsMax, 2, `two accounts side by side, never more than the lanes (${accountsMax} at once)`);
   assert.equal(perAccountMax, 1, "one account's workspaces never at once");
-});
-
-test("the sync lanes share a byte budget: a file past it downloads alone (9 Dec 2026, Codex)", async () => {
-  const tenants = ["acme", "beta"];
-  for (const t of tenants) {
-    fs.mkdirSync(workspaceDir(t, "big"), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir(t, "big"), "AGENTS.md"), "---\nname: big\n---\n");
-    writeWorkspaceFile(t, "big", "memory/blob.md", `${t}\n`.repeat(2000), { by: "user:a" });
-  }
-  await flushRevisions();
-  const inner = bounded(fsBlobStore(path.join(shared, ".objects")), { backoffMs: 1 });
-  const bigKeys = tenants.map((t) => sha256Hex(Buffer.from(`${t}\n`.repeat(2000))));
-  let now = 0;
-  let max = 0;
-  const slowBlobs: typeof inner = Object.assign(Object.create(Object.getPrototypeOf(inner)), inner, {
-    async get(...args: Parameters<typeof inner.get>) {
-      // Only the files' own bytes count (the manifests are blobs too, read before).
-      if (!bigKeys.some((k) => String(args[0]).includes(k))) return inner.get(...args);
-      // Counted from the request to the body's end, the interval the byte
-      // reservation must cover (Codex), with a pause before the end.
-      now++;
-      max = Math.max(max, now);
-      const reader = (await inner.get(...args)).getReader();
-      return new ReadableStream<Uint8Array>({
-        async pull(c) {
-          const { done, value } = await reader.read();
-          if (!done) return c.enqueue(value);
-          await new Promise((r) => setTimeout(r, 30));
-          now--;
-          c.close();
-        },
-      });
-    },
-  });
-  setRevisionBackend({ blobs: slowBlobs, revisions: localRevisionStore(path.join(shared, ".revisions")) }, ON);
-  on(podB);
-  const was = { lanes: process.env.FOLDRUN_MIRROR_SYNC_LANES, bytes: process.env.FOLDRUN_MIRROR_SYNC_BYTES };
-  process.env.FOLDRUN_MIRROR_SYNC_LANES = "2";
-  process.env.FOLDRUN_MIRROR_SYNC_BYTES = "10"; // every file here is larger
-  try {
-    const r = await syncAllFromHeads();
-    assert.equal(r.failed, 0);
-  } finally {
-    for (const [k, v] of [["FOLDRUN_MIRROR_SYNC_LANES", was.lanes], ["FOLDRUN_MIRROR_SYNC_BYTES", was.bytes]] as const) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-  for (const t of tenants) assert.equal(fs.readFileSync(path.join(workspaceDir(t, "big"), "memory/blob.md"), "utf8"), `${t}\n`.repeat(2000));
-  assert.equal(max, 1, `downloads past the budget never overlap (${max} at once)`);
-});
-
-test("the byte budget admits in arrival order: a large file is not overtaken by smaller ones (Codex)", async () => {
-  const was = process.env.FOLDRUN_MIRROR_SYNC_BYTES;
-  process.env.FOLDRUN_MIRROR_SYNC_BYTES = "10";
-  const order: string[] = [];
-  let release!: () => void;
-  const held = new Promise<void>((r) => (release = r));
-  try {
-    const a = withMirrorBytesForTests(6, async () => { order.push("a"); await held; });
-    await new Promise((r) => setTimeout(r, 5));
-    const b = withMirrorBytesForTests(10, async () => { order.push("b"); });
-    await new Promise((r) => setTimeout(r, 5));
-    const c = withMirrorBytesForTests(3, async () => { order.push("c"); }); // would fit beside a, but b came first
-    await new Promise((r) => setTimeout(r, 5));
-    assert.deepEqual(order, ["a"]);
-    release();
-    await Promise.all([a, b, c]);
-    assert.deepEqual(order, ["a", "b", "c"]);
-  } finally {
-    if (was === undefined) delete process.env.FOLDRUN_MIRROR_SYNC_BYTES;
-    else process.env.FOLDRUN_MIRROR_SYNC_BYTES = was;
-  }
 });

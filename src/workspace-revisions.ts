@@ -1648,9 +1648,7 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
   noteHeadsSeen(tenant, workspace);
   const ids = { workspaceHead: heads.workspace?.id ?? null, stateHead: heads.state?.id ?? null };
   if (base && base.workspaceHead === ids.workspaceHead && base.stateHead === ids.stateHead && fs.existsSync(dir)) return "unchanged";
-  // A head's two manifests count as half the byte budget (Codex): at most two
-  // lanes load manifests at once, and never beside a file past the budget.
-  const m = await withMirrorBytes(mirrorBytesBudget() / 2, () => manifestsAt(deps, tenant, heads));
+  const m = await manifestsAt(deps, tenant, heads);
   const target: Record<string, ManifestEntry> = { ...m.authored.files, ...m.state.files };
   fs.mkdirSync(dir, { recursive: true });
   const scan = (await scanFolder(tenant, workspace)) ?? { files: new Map<string, FolderFile>(), left: new Set<string>() };
@@ -1726,10 +1724,7 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
       continue;
     }
     if (busy()) return "skipped"; // a write landed meanwhile: next round
-    // Within the byte budget the sync lanes share (Codex): from here to the
-    // write below nothing awaits, so a downloaded file is on disk before any
-    // other lane runs again.
-    const bytes = await withMirrorBytes(e.size, () => blobBytes(deps, tenant, e.sha));
+    const bytes = await blobBytes(deps, tenant, e.sha);
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
     // Never through a link: a folder on the way that is a symlink could lead
@@ -1903,48 +1898,14 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
   return out;
 }
 
-/** The bytes the sync lanes may be downloading at once (9 Dec 2026, Codex):
- *  FOLDRUN_MIRROR_SYNC_BYTES, 64 MiB by default. A file larger than the budget
- *  waits until nothing else is downloading, then goes alone, as the sequential
- *  sync did; so lanes never hold more than the budget or one file. */
-let mirrorBytesInFlight = 0;
-const mirrorBytesWaiters: Array<() => boolean> = [];
-function mirrorBytesBudget(): number {
-  const n = Number(process.env.FOLDRUN_MIRROR_SYNC_BYTES ?? 64 * 1024 * 1024);
-  return Number.isFinite(n) && n >= 1 ? n : 64 * 1024 * 1024;
-}
-async function withMirrorBytes<T>(size: number, fn: () => Promise<T>): Promise<T> {
-  const budget = mirrorBytesBudget();
-  const want = Math.max(1, Math.min(Number.isFinite(size) ? size : budget, budget));
-  // In arrival order (Codex): a newcomer queues behind anyone already waiting,
-  // so a large file is not starved by smaller ones that would still fit.
-  // The bytes are reserved at admission, so the next waiter sees them at once.
-  if (mirrorBytesWaiters.length > 0 || (mirrorBytesInFlight > 0 && mirrorBytesInFlight + want > budget)) {
-    await new Promise<void>((r) => mirrorBytesWaiters.push(() => {
-      if (mirrorBytesInFlight > 0 && mirrorBytesInFlight + want > budget) return false;
-      mirrorBytesInFlight += want;
-      r();
-      return true;
-    }));
-  } else {
-    mirrorBytesInFlight += want;
-  }
-  try {
-    return await fn();
-  } finally {
-    mirrorBytesInFlight -= want;
-    // Admit waiters from the front while each fits; the first that does not
-    // keeps its place and everyone behind it waits.
-    while (mirrorBytesWaiters.length > 0 && mirrorBytesWaiters[0]()) mirrorBytesWaiters.shift();
-  }
-}
-/** For tests: the byte gate itself. */
-export const withMirrorBytesForTests = withMirrorBytes;
-
-/** How many accounts a full sync copies at once: FOLDRUN_MIRROR_SYNC_LANES, 8 by default. */
+/** How many accounts a full sync copies at once: FOLDRUN_MIRROR_SYNC_LANES, 4
+ *  by default. Each lane downloads one file at a time, so a full sync holds at
+ *  most this many files in memory, and a download that stalls holds up its own
+ *  lane only (the sequential sync stalled whole). No shared byte gate (9 Dec
+ *  2026): Codex round 4 found four faults in one, and the lanes alone bound it. */
 function mirrorSyncLanes(): number {
-  const n = Number(process.env.FOLDRUN_MIRROR_SYNC_LANES ?? 8);
-  return Number.isInteger(n) && n >= 1 ? Math.min(n, 64) : 8;
+  const n = Number(process.env.FOLDRUN_MIRROR_SYNC_LANES ?? 4);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : 4;
 }
 
 /** Every account that still has revision state: a head in the store, a journal
