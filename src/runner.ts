@@ -5336,6 +5336,11 @@ async function runStepBody(
         let out: Awaited<ReturnType<typeof runIsolated>> | undefined;
         try {
           attemptRan.add(step); // reached the executor (FOL-661)
+          // A go that does not re-attach starts a sandbox of its own: an inherited wait is not its (Codex r6).
+          if (!a.resume && step.placementWait) {
+            step.placementWait = null;
+            save();
+          }
           out = await runIsolated(a);
           // The executor is done with its sandbox: no wait for a machine goes into the outcome's save (Codex r5).
           step.placementWait = null;
