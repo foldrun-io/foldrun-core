@@ -1683,7 +1683,9 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
   }
   // A fresh copy a full pass's lane may defer is marked seen only once it will
   // be applied (Codex r7): deleted before its turn, it must leave no marker.
-  const lateSeen = smallOnly && !base;
+  // A folder already here (no base yet) is marked at once, as before: the
+  // marker is what keeps it from republishing a workspace deleted elsewhere (Codex r8).
+  const lateSeen = smallOnly && !base && !fs.existsSync(dir);
   if (!lateSeen) noteHeadsSeen(tenant, workspace);
   const ids = { workspaceHead: heads.workspace?.id ?? null, stateHead: heads.state?.id ?? null };
   if (base && base.workspaceHead === ids.workspaceHead && base.stateHead === ids.stateHead && fs.existsSync(dir)) return "unchanged";
@@ -1703,6 +1705,7 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
     for (const [p, e] of Object.entries(target)) {
       const f = scan.files.get(p);
       if (f && f.sha === e.sha && f.mode === e.mode) continue;
+      if (!f && throughLink(dir, p)) continue; // out of reach under a link: the loop below skips it too (Codex r8)
       if (scan.left.has(p) || (f ? !ours(p, f) : !!synced[p])) continue; // this pod's own change: left alone
       if (large(e.size) || (f && large(f.size))) return "deferred";
     }
