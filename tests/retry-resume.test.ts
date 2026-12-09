@@ -309,6 +309,49 @@ test("a sandbox waiting for a machine is on the step at once, keeps its first mo
   });
 });
 
+test("a re-attach to the same sandbox keeps its wait for a machine and when it began (Codex r1)", async () => {
+  const since = new Date(Date.now() - 90_000).toISOString();
+  let atResume: unknown = "unset";
+  let runId = "";
+  const fake: Fake = async (args) => {
+    // A re-attaching executor checkpoints the same sandbox at 0 lines.
+    args.checkpoint?.("pod-abc", 0);
+    atResume = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    return { status: "completed", result: "carried on", costUsd: 0 };
+  };
+  await withFake(fake, true, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    run.steps[0].status = "running";
+    run.steps[0].attempts = 1;
+    run.steps[0].sandbox = { kind: "fake", ref: "pod-abc", consumed: 0, since };
+    run.steps[0].placementWait = { since, kind: "capacity" };
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    assert.deepEqual(atResume, { since, kind: "capacity" }, "the same pod is still waiting, since the same moment");
+  });
+});
+
+test("a sandbox recovery throws away takes its wait for a machine with it (Codex r1)", async () => {
+  let atStart: unknown = "unset";
+  let runId = "";
+  const fake: Fake = async () => {
+    atStart = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    return { status: "completed", result: "from scratch", costUsd: 0 };
+  };
+  await withFake(fake, false, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    runId = run.id;
+    run.steps[0].status = "running";
+    run.steps[0].attempts = 1;
+    run.steps[0].sandbox = { kind: "fake", ref: "pod-gone", consumed: 0, since: new Date().toISOString() };
+    run.steps[0].placementWait = { since: new Date().toISOString(), kind: "placement" };
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    assert.equal(atStart, null, "the new attempt does not start under the lost pod's wait");
+  });
+});
+
 // A run waiting in the queue is claimed every 20 s; a look that finds no
 // room must not grow its trail by an attempt's worth of lines each time.
 test("a run claimed again with still no room looks quietly and parks again", async () => {

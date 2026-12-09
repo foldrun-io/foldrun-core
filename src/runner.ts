@@ -5169,6 +5169,8 @@ async function runStepBody(
         // executor calls it before applying each line; the line's own emit
         // saves the record, so this only updates the fields.
         checkpoint: (ref: string, consumed: number, cursor?: "line" | "seq") => {
+          // Another sandbox than the one on the record (not a re-attach to it, which also checkpoints at 0).
+          const fresh = step.sandbox?.ref !== ref;
           step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), ...(cursor ? { cursor } : {}) };
           // With the sandbox, the id it was started with: what a driver that
           // inherits this run keeps when it re-attaches.
@@ -5181,8 +5183,9 @@ async function runStepBody(
             if (g && !g.rentFrom) g.rentFrom = new Date().toISOString();
           }
           if (consumed === 0) step.roomWait = null;
-          // A fresh sandbox: any wait for a machine is this one's, not an earlier attempt's.
-          if (consumed === 0) step.placementWait = null;
+          // A fresh sandbox: any wait for a machine is this one's, not an earlier attempt's;
+          // a re-attach keeps its wait and the moment it began.
+          if (consumed === 0 && fresh) step.placementWait = null;
           if (consumed === 0) save();
         },
         // The wait for room: its age is the step's place in line, so it is
@@ -7626,6 +7629,7 @@ function driveRunInner(
         }
         step.status = "failed";
         step.sandbox = null;
+        step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
         // A billed job ends with a row of its own, even one that never ran:
@@ -7651,6 +7655,7 @@ function driveRunInner(
         if (step.failRun) {
           step.status = "failed";
           step.sandbox = null;
+          step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           step.finishedAt ??= new Date().toISOString();
           step.events.push({ t: new Date().toISOString(), type: "error", text: `verify ends the run: ${step.failRun} (the worker driving this step restarted after its check; it is not run again)` });
           continue;
@@ -7665,6 +7670,7 @@ function driveRunInner(
           orphaned = true;
           step.status = "failed";
           step.sandbox = null;
+          step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           step.finishedAt ??= new Date().toISOString();
           step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted mid-step (platform restart) — not run again by itself, since the command may have started and acted" });
           await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
@@ -7673,6 +7679,7 @@ function driveRunInner(
         if (!resumable) {
           orphaned = true;
           step.sandbox = null;
+          step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           // Run again from the start: the gone attempt's questions are
           // nobody's now (FOL-655), closed before the new one can ask.
           await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
@@ -9195,6 +9202,7 @@ function driveRunInner(
                   }
                   kid.status = "failed";
                   kid.sandbox = null;
+                  kid.placementWait = null;
                   kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job ended before it was picked up again after a restart" });
                   await closeAttemptQuestions(kid, tenant, run.id, run.steps.indexOf(kid));
                   const left = step.delegations?.find((d) => d.id === kid.delegation);
