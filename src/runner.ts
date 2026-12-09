@@ -5186,6 +5186,8 @@ async function runStepBody(
           // A fresh sandbox: any wait for a machine is this one's, not an earlier attempt's;
           // a re-attach keeps its wait and the moment it began.
           if (consumed === 0 && fresh) step.placementWait = null;
+          // Output from it: it was placed, whether or not anyone said so (a driver down meanwhile; Codex r7).
+          if (consumed > 0) step.placementWait = null;
           if (consumed === 0) save();
         },
         // The wait for room: its age is the step's place in line, so it is

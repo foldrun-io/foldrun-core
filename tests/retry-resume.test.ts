@@ -312,11 +312,16 @@ test("a sandbox waiting for a machine is on the step at once, keeps its first mo
 test("a re-attach to the same sandbox keeps its wait for a machine and when it began (Codex r1)", async () => {
   const since = new Date(Date.now() - 90_000).toISOString();
   let atResume: unknown = "unset";
+  let atOutput: unknown = "unset";
   let runId = "";
   const fake: Fake = async (args) => {
     // A re-attaching executor checkpoints the same sandbox at 0 lines.
     args.checkpoint?.("pod-abc", 0);
     atResume = readRun("acme", "desk", runId)!.steps[0].placementWait;
+    // Its first line of output: placed, whatever was said (Codex r7).
+    args.checkpoint?.("pod-abc", 1);
+    args.emit?.("info", "a line");
+    atOutput = readRun("acme", "desk", runId)!.steps[0].placementWait;
     return { status: "completed", result: "carried on", costUsd: 0 };
   };
   await withFake(fake, true, async () => {
@@ -329,6 +334,7 @@ test("a re-attach to the same sandbox keeps its wait for a machine and when it b
     writeRun("acme", "desk", run);
     await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
     assert.deepEqual(atResume, { since, kind: "capacity" }, "the same pod is still waiting, since the same moment");
+    assert.equal(atOutput, null, "output from it: placed");
   });
 });
 
