@@ -9,11 +9,12 @@
 //   - the formats `tar` writes are read (9 Dec 2026, a customer's plain
 //     `tar czf` was refused): ustar, GNU (its magic, and its long names,
 //     `././@LongLink` type L) and pax (type x for the next entry, g for all).
-//     Of an extended header only `path` and `size` are used — the long name
-//     goes through every path rule below, as any name does; a global header
-//     that sets either, two headers naming one entry differently, a sparse
-//     key, a header with no entry after it or a malformed record is refused;
-//     every other key (times, owners, extended attributes) is ignored;
+//     Of an extended header only `path` is used — the long name goes through
+//     every path rule below, as any name does. Times, owners and extended
+//     attributes are passed over (PAX_IGNORED); every other key (`size`,
+//     `linkpath`, sparse maps) is refused, and so are global headers (g:
+//     one header meaning something for every entry), two headers for one entry, a header with no entry after
+//     it, a record that does not parse and a name that is not UTF-8;
 //   - every path relative, `/`-separated, no `.`/`..`/empty segment, no
 //     backslash, NUL or control character, ≤ 255 bytes and ≤ 32 levels. One
 //     leading `./` is taken off, and the `./` folder entry skipped: that is
@@ -172,6 +173,28 @@ export function packSnapshot(entries: SnapshotEntry[], limits: SnapshotLimits = 
 
 // ------------------------------------------------------------------ reader
 
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** A name field, NUL-ended, as UTF-8: bytes that are not UTF-8 are refused,
+ *  never turned into U+FFFD (two names would become one). */
+function readName(b: Buffer, start: number, len: number): string {
+  const s = b.subarray(start, start + len);
+  const nul = s.indexOf(0);
+  try {
+    return utf8.decode(s.subarray(0, nul < 0 ? len : nul));
+  } catch {
+    throw new SnapshotRefused("a name that is not UTF-8");
+  }
+}
+
+/** A path without the slashes that end it, in one pass (a regex retries
+ *  from every slash of a long name: Codex). */
+function withoutTrailingSlashes(p: string): string {
+  let end = p.length;
+  while (end > 0 && p.charCodeAt(end - 1) === 0x2f) end--;
+  return p.slice(0, end);
+}
+
 function readString(b: Buffer, start: number, len: number): string {
   const s = b.subarray(start, start + len);
   const nul = s.indexOf(0);
@@ -187,19 +210,28 @@ function readOctal(b: Buffer, start: number, len: number, what: string): number 
   return n;
 }
 
-/** The most one extended header (pax records, a GNU long name) may hold. */
+/** The most one extended header may hold: a pax header (extended attributes
+ *  make it long), and a GNU long name. */
 const MAX_EXTENDED = 64 * 1024;
+const MAX_LONG_NAME = 4096;
+
+/** pax keys that change nothing here, and so are passed over: times, owners,
+ *  a comment, and the extended attributes, ACLs and flags tar records. Any
+ *  other key is refused — `size`, `linkpath`, `charset`, sparse maps
+ *  (`GNU.sparse.*`, `SCHILY.realsize`), and whatever a reader somewhere may
+ *  give a meaning this one does not (Codex). */
+const PAX_IGNORED = new Set(["atime", "mtime", "ctime", "uid", "gid", "uname", "gname", "comment", "SCHILY.dev", "SCHILY.ino", "SCHILY.nlink", "SCHILY.fflags", "LIBARCHIVE.creationtime"]);
+const PAX_IGNORED_PREFIX = ["SCHILY.xattr.", "LIBARCHIVE.xattr.", "SCHILY.acl."];
 
 /**
  * A pax header's records (POSIX pax, "<length> <key>=<value>\n" each, the
- * length counting the whole record), as far as this reader uses them: `path`
- * and `size`. Any other key is left alone, as pax says to — times, owners,
- * charsets and extended attributes change nothing here — except a sparse
- * file's, refused like the GNU sparse type. A record that does not parse is
- * refused: a header half-read could mean something else to another reader.
+ * length counting the whole record), as far as this reader uses them: `path`.
+ * The keys in PAX_IGNORED are passed over; any other is refused, and so is a
+ * record that does not parse: a header half-read could mean something else
+ * to another reader.
  */
-function paxRecords(data: Buffer): { path?: string; size?: number } {
-  const out: { path?: string; size?: number } = {};
+function paxRecords(data: Buffer): { path?: string } {
+  const out: { path?: string } = {};
   let at = 0;
   // A header may be padded with NULs after its last record.
   while (at < data.length && data[at] !== 0) {
@@ -209,16 +241,13 @@ function paxRecords(data: Buffer): { path?: string; size?: number } {
     const len = Number(lenText);
     const end = at + len;
     if (end > data.length || data[end - 1] !== 0x0a) throw new SnapshotRefused("a pax header that does not parse");
-    const record = data.subarray(space + 1, end - 1).toString("utf8");
-    const eq = record.indexOf("=");
-    if (eq <= 0) throw new SnapshotRefused("a pax header that does not parse");
-    const key = record.slice(0, eq);
-    const value = record.slice(eq + 1);
-    if (key === "path") out.path = value;
-    else if (key === "size") {
-      if (!/^[0-9]{1,15}$/.test(value)) throw new SnapshotRefused("a pax header's size is not a number");
-      out.size = Number(value);
-    } else if (key.startsWith("GNU.sparse.")) throw new SnapshotRefused("a sparse file — only plain files and folders");
+    const record = data.subarray(space + 1, end - 1);
+    const eq = record.indexOf(0x3d);
+    const key = eq > 0 ? record.subarray(0, eq).toString("latin1") : "";
+    if (!/^[\x21-\x7e]+$/.test(key)) throw new SnapshotRefused("a pax header that does not parse");
+    if (key === "path") out.path = readName(record, eq + 1, record.length - eq - 1);
+    else if (key.startsWith("GNU.sparse.") || key.startsWith("SCHILY.sparse") || key === "SCHILY.realsize") throw new SnapshotRefused("a sparse file — only plain files and folders");
+    else if (!PAX_IGNORED.has(key) && !PAX_IGNORED_PREFIX.some((p) => key.startsWith(p))) throw new SnapshotRefused(`a pax header with ${JSON.stringify(key)}, which this reader does not take`);
     at = end;
   }
   if (data.subarray(at).some((x) => x !== 0)) throw new SnapshotRefused("a pax header that does not parse");
@@ -249,8 +278,8 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
   // Every entry counts against maxFiles, folders too, before its path is
   // recorded: an archive of folders alone would otherwise pass every limit
   // and fill memory with paths (Codex). Our writer emits no folder entries.
-  // A global pax header counts too; the other extended headers each belong
-  // to the one entry after them, at most one of each kind.
+  // An extended header belongs to the one entry after it, at most one of
+  // each kind (x, L), so there are at most two for each entry counted.
   let count = 0;
   let total = 0;
   /** What the extended headers held, held to maxTotalBytes with the files. */
@@ -258,7 +287,7 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
   let off = 0;
   let ended = false;
   /** What the extended headers before this entry said of it. */
-  let pending: { pax?: { path?: string; size?: number }; longName?: string } = {};
+  let pending: { pax?: { path?: string }; longName?: string } = {};
   const takeData = (size: number, what: string): Buffer => {
     if (size > MAX_EXTENDED) throw new SnapshotRefused(`${what} of ${size} bytes — the most is ${MAX_EXTENDED}`);
     if (off + size > tar.length) throw new SnapshotRefused(`${what}: cut short`);
@@ -282,27 +311,22 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     let sum = 0;
     for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i]!;
     if (readOctal(h, 148, 8, "checksum") !== sum) throw new SnapshotRefused("a header's checksum is wrong");
-    // POSIX ustar and pax: "ustar\0" and a version; GNU: "ustar  \0", whose
+    // POSIX ustar and pax: "ustar\0" and version "00"; GNU: "ustar  \0", whose
     // bytes 345–499 are times and offsets, not a name prefix.
     const magic = h.subarray(257, 265).toString("latin1");
     const gnu = magic === "ustar  \0";
-    if (!gnu && !magic.startsWith("ustar\0")) throw new SnapshotRefused("not a tar archive in the ustar, pax or GNU format");
+    if (!gnu && magic !== "ustar\x0000") throw new SnapshotRefused("not a tar archive in the ustar, pax or GNU format");
     const type = String.fromCharCode(h[156]!);
     const size0 = readOctal(h, 124, 12, "size");
     off += 512;
-    if (type === "x" || type === "g" || type === "L") {
-      if (type === "g") {
-        if (++count > limits.maxFiles) throw new SnapshotRefused(`more than ${limits.maxFiles} entries`);
-        const g = paxRecords(takeData(size0, "a global pax header"));
-        if (g.path !== undefined || g.size !== undefined) throw new SnapshotRefused("a global pax header that sets a path or a size for every entry");
-        continue;
-      }
+    if (type === "x" || type === "L") {
       if (type === "x") {
         if (pending.pax) throw new SnapshotRefused("two pax headers for one entry");
         pending.pax = paxRecords(takeData(size0, "a pax header"));
       } else {
         if (pending.longName !== undefined) throw new SnapshotRefused("two GNU long names for one entry");
-        pending.longName = readString(takeData(size0, "a GNU long name"), 0, size0);
+        if (size0 > MAX_LONG_NAME) throw new SnapshotRefused(`a GNU long name of ${size0} bytes — the most is ${MAX_LONG_NAME}`);
+        pending.longName = readName(takeData(size0, "a GNU long name"), 0, size0);
       }
       if (pending.pax?.path !== undefined && pending.longName !== undefined && pending.pax.path !== pending.longName) {
         throw new SnapshotRefused(`${pending.pax.path}: a pax header and a GNU long name that name one entry differently`);
@@ -311,21 +335,18 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     }
     const said = pending;
     pending = {};
-    const name = readString(h, 0, 100);
-    const prefix = gnu ? "" : readString(h, 345, 155);
+    const name = readName(h, 0, 100);
+    const prefix = gnu ? "" : readName(h, 345, 155);
     const p0 = said.pax?.path ?? said.longName ?? (prefix ? `${prefix}/${name}` : name);
     const isDir = type === "5";
-    const p1 = isDir ? p0.replace(/\/+$/, "") : p0;
+    const p1 = isDir ? withoutTrailingSlashes(p0) : p0;
     if (type !== "0" && type !== "\0" && !isDir) {
-      const what = { "1": "a hard link", "2": "a symbolic link", "3": "a character device", "4": "a block device", "6": "a FIFO", K: "a GNU long link", S: "a sparse file" }[type] ?? `an entry of type ${JSON.stringify(type)}`;
+      const what = { "1": "a hard link", "2": "a symbolic link", "3": "a character device", "4": "a block device", "6": "a FIFO", g: "a global pax header", K: "a GNU long link", S: "a sparse file" }[type] ?? `an entry of type ${JSON.stringify(type)}`;
       throw new SnapshotRefused(`${p1 || "(unnamed)"}: ${what} — only plain files and folders`);
     }
-    // A pax size stands for a size the header cannot hold, where the header
-    // says 0; a header that says another size is read two ways by two readers.
-    if (said.pax?.size !== undefined && size0 !== 0 && size0 !== said.pax.size) throw new SnapshotRefused(`${p1}: a pax size that differs from its header's`);
-    const size = said.pax?.size ?? size0;
     // `tar -C dir -czf x.tgz .` names the folder itself `./` and every entry
     // `./…`: that one leading `./` is no part of the path.
+    const size = size0;
     if (isDir && p1 === ".") {
       if (size !== 0) throw new SnapshotRefused("./: a folder with a size");
       if (++count > limits.maxFiles) throw new SnapshotRefused(`more than ${limits.maxFiles} entries`);

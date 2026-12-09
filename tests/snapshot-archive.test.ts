@@ -249,16 +249,30 @@ test("GNU and pax headers: only path and size are used, and both go through ever
   assert.deepEqual(unpackSnapshot(archive(raw("././@LongLink", { type: "L", magic: gnu, content: Buffer.from(`${long}\0`) }), raw(long.slice(0, 99), { magic: gnu, content: Buffer.from("x") }))).entries.map((e) => e.path), [long]);
   const viaPax = unpackSnapshot(archive(raw("PaxHeader/x", { type: "x", content: pax({ mtime: "1.5", "LIBARCHIVE.xattr.user.k": "dg==", path: long, uname: "me" }) }), raw("cut", { content: Buffer.from("x") })));
   assert.deepEqual(viaPax.entries.map((e) => e.path), [long]);
-  // A pax size is the entry's size, held to the limits like any.
-  refused(archive(raw("x", { type: "x", content: pax({ size: String(11 * 1024 * 1024) }) }), raw("big", { size: 0 })), /most for one file/);
-  refused(archive(raw("x", { type: "x", content: pax({ size: "12" }) }), raw("two-ways", { content: Buffer.from("x") })), /differs from its header/);
-  refused(archive(raw("x", { type: "x", content: pax({ size: "5000" }) }), raw("cut", { size: 0 })), /cut short/);
+  // Only path is used: a size, a link target, a charset or a key no one listed is refused, not half-read.
+  refused(archive(raw("x", { type: "x", content: pax({ size: String(11 * 1024 * 1024) }) }), raw("big", { size: 0 })), /"size", which this reader does not take/);
+  refused(archive(raw("x", { type: "x", content: pax({ linkpath: "/etc/passwd" }) }), raw("c", { content: Buffer.from("x") })), /"linkpath"/);
+  refused(archive(raw("x", { type: "x", content: pax({ hdrcharset: "BINARY" }) }), raw("c", { content: Buffer.from("x") })), /"hdrcharset"/);
+  refused(archive(raw("x", { type: "x", content: pax({ "SCHILY.realsize": "4096" }) }), raw("sample", { size: 0 })), /sparse/);
+  refused(archive(raw("x", { type: "x", content: Buffer.from("8 a\nb=c\n") }), raw("c", { content: Buffer.from("x") })), /does not parse/);
+  // A name that is not UTF-8 is refused, never turned into another name.
+  refused(archive(raw("x", { type: "x", content: Buffer.concat([Buffer.from("10 path="), Buffer.from([0xff]), Buffer.from("\n")]) }), raw("c", { content: Buffer.from("x") })), /not UTF-8/);
+  refused(archive(raw("L", { type: "L", content: Buffer.from([0xfe, 0]) }), raw("c", { content: Buffer.from("x") })), /not UTF-8/);
+  const latin1 = raw("cafX.txt", { content: Buffer.from("x") }); // a plain header's name, in Latin-1 (0xe9), not UTF-8
+  latin1[3] = 0xe9;
+  latin1.write((latin1.subarray(0, 512).reduce((n, b, i) => n + (i >= 148 && i < 156 ? 32 : b), 0)).toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  refused(archive(latin1), /not UTF-8/);
+  // A long folder name of slashes is one pass, not one per slash (Codex).
+  const slashes = `a${"/".repeat(60_000)}b/`;
+  const t0 = performance.now();
+  refused(archive(raw("x", { type: "x", content: pax({ path: slashes }) }), raw("d", { type: "5" })), /longer than 255/);
+  assert.ok(performance.now() - t0 < 500, "refused at once");
+  refused(archive(raw("L", { type: "L", content: Buffer.alloc(5000, 0x61) }), raw("c", { content: Buffer.from("x") })), /the most is 4096/);
   // Ambiguity is refused: two headers for one entry, a global path, two names that differ.
   refused(archive(raw("x", { type: "x", content: pax({ path: "a" }) }), raw("x", { type: "x", content: pax({ path: "b" }) }), raw("c", { content: Buffer.from("x") })), /two pax headers/);
   refused(archive(raw("L", { type: "L", content: Buffer.from("a\0") }), raw("L", { type: "L", content: Buffer.from("b\0") }), raw("c", { content: Buffer.from("x") })), /two GNU long names/);
   refused(archive(raw("x", { type: "x", content: pax({ path: "a.txt" }) }), raw("L", { type: "L", content: Buffer.from("b.txt\0") }), raw("c", { content: Buffer.from("x") })), /differently/);
-  refused(archive(raw("g", { type: "g", content: pax({ path: "a.txt" }) }), raw("c", { content: Buffer.from("x") })), /global pax header/);
-  assert.equal(unpackSnapshot(archive(raw("g", { type: "g", content: pax({ comment: "3f7bedb" }) }), raw("c", { content: Buffer.from("x") }))).entries.length, 1, "git archive's global comment");
+  refused(archive(raw("g", { type: "g", content: pax({ comment: "3f7bedb" }) }), raw("c", { content: Buffer.from("x") })), /a global pax header — only plain files/);
   // A header with nothing after it, one that does not parse, a sparse key, one too big.
   refused(archive(raw("x", { type: "x", content: pax({ path: "a" }) })), /no entry after it/);
   refused(archive(raw("L", { type: "L", content: Buffer.from("a\0") })), /no entry after it/);
@@ -271,6 +285,9 @@ test("GNU and pax headers: only path and size are used, and both go through ever
   refused(archive(raw("L", { type: "L", content: Buffer.from("/etc/passwd\0") }), raw("c", { content: Buffer.from("x") })), /absolute/);
   refused(archive(raw("x", { type: "x", content: pax({ path: ".git/hooks/pre-commit" }) }), raw("c", { content: Buffer.from("x") })), /`\.git`/);
   refused(archive(raw("K", { type: "K", content: Buffer.from("target\0") }), raw("l", { type: "2" })), /GNU long link/);
+  // What follows an extended header is read from the right place: a pax path, 513 bytes, then the next file.
+  const after = unpackSnapshot(archive(raw("x", { type: "x", content: pax({ path: "one.bin", mtime: "1" }) }), raw("cut", { content: Buffer.alloc(513, 0x41) }), raw("two.txt", { content: Buffer.from("2") })));
+  assert.deepEqual(after.entries.map((e) => [e.path, e.content.length]), [["one.bin", 513], ["two.txt", 1]]);
   // Extended headers count against the whole: they cannot be a way around maxTotalBytes.
   refused(archive(raw("x", { type: "x", content: pax({ comment: "c".repeat(300) }) }), raw("c", { content: Buffer.from("x") })), /in all/, { maxFiles: 10, maxFileBytes: 1000, maxTotalBytes: 200, maxCompressedBytes: 100_000 });
 });
