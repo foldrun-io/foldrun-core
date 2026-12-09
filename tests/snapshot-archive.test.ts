@@ -298,6 +298,10 @@ test("GNU and pax headers: only path and size are used, and both go through ever
   assert.deepEqual(unpackSnapshot(archive(raw("././@LongLink", { type: "L", magic: gnu, content: Buffer.from(`${cut}\0`) }), cutHeader)).entries.map((e) => e.path), [cut]);
   assert.deepEqual(unpackSnapshot(packSnapshot([f("\uFEFFreport.txt", "1"), f("report.txt", "2")]).archive).entries.map((e) => e.path).sort(), ["report.txt", "\uFEFFreport.txt"].sort());
   refused(archive(raw("x", { type: "x", content: Buffer.from("13 path=a\0bc\n") }), raw("c", { content: Buffer.from("x") })), /control character/);
+  // An extended attribute's name may be any UTF-8 (Codex, round 3); a key with a space or bytes that are not UTF-8 may not.
+  assert.equal(unpackSnapshot(archive(raw("x", { type: "x", content: pax({ "SCHILY.xattr.user.café": "v" }) }), raw("notes.txt", { content: Buffer.from("") }))).entries.length, 1);
+  refused(archive(raw("x", { type: "x", content: Buffer.from("11 a b=c d\n") }), raw("c", { content: Buffer.from("x") })), /does not parse/);
+  refused(archive(raw("x", { type: "x", content: Buffer.concat([Buffer.from("7 "), Buffer.from([0xff]), Buffer.from("x=1\n")]) }), raw("c", { content: Buffer.from("x") })), /does not parse/);
   // Extended headers count against the whole: they cannot be a way around maxTotalBytes.
   refused(archive(raw("x", { type: "x", content: pax({ comment: "c".repeat(300) }) }), raw("c", { content: Buffer.from("x") })), /in all/, { maxFiles: 10, maxFileBytes: 1000, maxTotalBytes: 200, maxCompressedBytes: 100_000 });
 });

@@ -246,8 +246,15 @@ function paxRecords(data: Buffer): { path?: string } {
     if (end > data.length || data[end - 1] !== 0x0a) throw new SnapshotRefused("a pax header that does not parse");
     const record = data.subarray(space + 1, end - 1);
     const eq = record.indexOf(0x3d);
-    const key = eq > 0 ? record.subarray(0, eq).toString("latin1") : "";
-    if (!/^[\x21-\x7e]+$/.test(key)) throw new SnapshotRefused("a pax header that does not parse");
+    // A key is UTF-8 (an extended attribute's name may be any: Codex), with
+    // no space, control character or `=` in it.
+    let key = "";
+    try {
+      key = eq > 0 ? utf8.decode(record.subarray(0, eq)) : "";
+    } catch {
+      throw new SnapshotRefused("a pax header that does not parse");
+    }
+    if (!/^[^\u0000-\u0020\u007f-\u009f=]+$/u.test(key)) throw new SnapshotRefused("a pax header that does not parse");
     if (key === "path") out.path = readName(record, eq + 1, record.length - eq - 1, true);
     else if (key.startsWith("GNU.sparse.") || key.startsWith("SCHILY.sparse") || key === "SCHILY.realsize") throw new SnapshotRefused("a sparse file — only plain files and folders");
     else if (!PAX_IGNORED.has(key) && !PAX_IGNORED_PREFIX.some((p) => key.startsWith(p))) throw new SnapshotRefused(`a pax header with ${JSON.stringify(key)}, which this reader does not take`);
