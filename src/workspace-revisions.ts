@@ -1724,7 +1724,10 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
       continue;
     }
     if (busy()) return "skipped"; // a write landed meanwhile: next round
-    const bytes = await blobBytes(deps, tenant, e.sha);
+    // Within the byte budget the sync lanes share (Codex): from here to the
+    // write below nothing awaits, so a downloaded file is on disk before any
+    // other lane runs again.
+    const bytes = await withMirrorBytes(e.size, () => blobBytes(deps, tenant, e.sha));
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
     // Never through a link: a folder on the way that is a symlink could lead
@@ -1896,6 +1899,33 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
   };
   await Promise.all(Array.from({ length: Math.min(mirrorSyncLanes(), groups.length) }, lane));
   return out;
+}
+
+/** The bytes the sync lanes may be downloading at once (9 Dec 2026, Codex):
+ *  FOLDRUN_MIRROR_SYNC_BYTES, 64 MiB by default. A file larger than the budget
+ *  waits until nothing else is downloading, then goes alone, as the sequential
+ *  sync did; so lanes never hold more than the budget or one file. */
+let mirrorBytesInFlight = 0;
+const mirrorBytesWaiters: Array<() => void> = [];
+function mirrorBytesBudget(): number {
+  const n = Number(process.env.FOLDRUN_MIRROR_SYNC_BYTES ?? 64 * 1024 * 1024);
+  return Number.isFinite(n) && n >= 1 ? n : 64 * 1024 * 1024;
+}
+async function withMirrorBytes<T>(size: number, fn: () => Promise<T>): Promise<T> {
+  const budget = mirrorBytesBudget();
+  const want = Math.max(1, Math.min(Number.isFinite(size) ? size : budget, budget));
+  while (mirrorBytesInFlight > 0 && mirrorBytesInFlight + want > budget) await new Promise<void>((r) => mirrorBytesWaiters.push(r));
+  mirrorBytesInFlight += want;
+  try {
+    return await fn();
+  } finally {
+    mirrorBytesInFlight -= want;
+    for (const wake of mirrorBytesWaiters.splice(0)) wake();
+  }
+}
+/** For tests: the bytes being downloaded now. */
+export function mirrorBytesInFlightForTests(): number {
+  return mirrorBytesInFlight;
 }
 
 /** How many accounts a full sync copies at once: FOLDRUN_MIRROR_SYNC_LANES, 8 by default. */
