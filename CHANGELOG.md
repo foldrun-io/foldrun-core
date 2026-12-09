@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [48.1.0] — 2026-12-09
+
+- perf(mirror): a folder made while a lane decided is marked seen before deferring (Codex r11) ([1f7854a](https://github.com/foldrun-io/foldrun-core/commit/1f7854a))
+- perf(mirror): scan reads at most the listed size and streams a grown file (same digest as main); a newly reachable large file defers; small files skip the preflight checks (Codex r10) ([bf14d4a](https://github.com/foldrun-io/foldrun-core/commit/bf14d4a))
+- perf(mirror): the scan hashes as on main (a grown file must not consume a reconcile mark); a lane rechecks size before each download (Codex r9) ([869c8fc](https://github.com/foldrun-io/foldrun-core/commit/869c8fc))
+- perf(mirror): an existing folder is marked seen at once; files under a link do not defer (Codex r8) ([9823dba](https://github.com/foldrun-io/foldrun-core/commit/9823dba))
+- perf(mirror): a deferred fresh copy leaves no heads-seen marker; a file grown during the scan is left for the next pass; verify buffer sized to the file (Codex r7) ([782e683](https://github.com/foldrun-io/foldrun-core/commit/782e683))
+- perf(mirror): local reads stop at the size listed or opened; a file grown since is streamed or read as changed (Codex r6) ([d678070](https://github.com/foldrun-io/foldrun-core/commit/d678070))
+- perf(mirror): a deferred workspace makes no folder; local files hashed in 1 MiB pieces (Codex r5) ([4650e5e](https://github.com/foldrun-io/foldrun-core/commit/4650e5e))
+- perf(mirror): defer only files this pass would really move; one lane defers nothing; overlap checked both ways (Codex r4) ([9104639](https://github.com/foldrun-io/foldrun-core/commit/9104639))
+- perf(mirror): no gate; a workspace with a file past 8 MiB to move syncs after the lanes, alone (Codex r3) ([174950f](https://github.com/foldrun-io/foldrun-core/commit/174950f))
+- perf(mirror): only a full pass enters the download gate; small downloads capped at the lanes (Codex) ([aa40280](https://github.com/foldrun-io/foldrun-core/commit/aa40280))
+- perf(mirror): files past 8 MiB download alone; small ones share the lanes (Codex) ([9970510](https://github.com/foldrun-io/foldrun-core/commit/9970510))
+- perf(mirror): lanes only (4 by default), no shared byte gate ([694cec2](https://github.com/foldrun-io/foldrun-core/commit/694cec2))
+- perf(mirror): the byte budget admits in arrival order and covers manifest loads; the test counts bodies to EOF (Codex) ([1915709](https://github.com/foldrun-io/foldrun-core/commit/1915709))
+- perf(mirror): the sync lanes share a byte budget (64 MiB); a file past it downloads alone (Codex) ([b6fc683](https://github.com/foldrun-io/foldrun-core/commit/b6fc683))
+- perf(mirror): a full sync copies accounts side by side (8 lanes), each account's workspaces in turn ([eed83c0](https://github.com/foldrun-io/foldrun-core/commit/eed83c0))
+
 ## [48.0.0] — 2026-12-09
 
 ### Breaking changes
