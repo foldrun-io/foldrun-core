@@ -67,7 +67,7 @@ import { OpIdReused, type HeadIds, type Revision, type WorkspaceRef } from "./re
 import { pruneStateRevisions, type StateRetention } from "./state-retention.ts";
 import type { SweepMarks } from "./blob-sweeper.ts";
 import { setCallsBackend, dropWorkspaceCalls, settleCalls } from "./captured-calls.ts";
-import { openPlain, plainStream, readPlain, readPlainAsync, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
+import { openPlain, plainStream, readPlain, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
 import { dropTenantOutputs, dropWorkspaceOutputs, moveWorkspaceOutputs, settleRunOutputs } from "./run-outputs.ts";
 
 // ------------------------------------------------------------- the backend
@@ -1099,7 +1099,24 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
   // Read off the event loop: a dashboard process runs this too, and a desk can
   // hold thousands of files. From a descriptor opened without following a link,
   // on the inode the scan listed (a swap since is refused: safe-open.ts).
-  if (size <= LARGE_FILE) return sha256Hex(await readPlainAsync(abs, expect));
+  if (size <= LARGE_FILE) {
+    // At most the listed size (Codex, 9 Dec 2026): a file a run grew since the
+    // listing is not read whole into memory; it is streamed below instead.
+    const { fd } = openPlain(abs, expect);
+    try {
+      const buf = Buffer.allocUnsafe(size + 1);
+      let n = 0;
+      for (;;) {
+        const got = await new Promise<number>((res, rej) => fs.read(fd, buf, n, buf.length - n, null, (e, b) => (e ? rej(e) : res(b))));
+        if (!got) break;
+        n += got;
+        if (n >= buf.length) break;
+      }
+      if (n <= size) return sha256Hex(buf.subarray(0, n));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
   const h = crypto.createHash("sha256");
   await pipeline(plainStream(abs, expect), h);
   return h.digest("hex");
@@ -1114,11 +1131,18 @@ function shaOnDisk(abs: string): string | null {
   try {
     // In 1 MiB pieces, never the whole file (Codex, 9 Dec 2026): a run may have
     // grown it past what the scan saw while the full pass's lanes run side by side.
-    const { fd } = openPlain(abs);
+    // Up to the size it had when opened (Codex r6): a file still growing is a
+    // change made here, not a writer to chase on the event loop.
+    const { fd, st } = openPlain(abs);
     try {
       const h = crypto.createHash("sha256");
       const buf = Buffer.allocUnsafe(1024 * 1024);
-      for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) h.update(buf.subarray(0, n));
+      let total = 0;
+      for (let n; (n = fs.readSync(fd, buf, 0, Math.min(buf.length, st.size + 1 - total), null)) > 0;) {
+        total += n;
+        if (total > st.size) return NOT_A_FILE;
+        h.update(buf.subarray(0, n));
+      }
       return h.digest("hex");
     } finally {
       fs.closeSync(fd);
