@@ -17,6 +17,7 @@ import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, flushRevisions, readAtHead, reconcileWorkspace, syncFromHeads, syncAllFromHeads, syncTenantFromHeads, dropWorkspaceRevisions,
+  mirrorDownloadForTests,
 } from "../src/workspace-revisions.ts";
 import { setMirrorGate, readMirrorBase } from "../src/mirror-base.ts";
 import type { Deps } from "../src/publish.ts";
@@ -509,4 +510,47 @@ test("a full sync copies accounts side by side and each account's workspaces in 
   for (const t of tenants) for (const w of ["one", "two"]) assert.equal(fs.readFileSync(path.join(workspaceDir(t, w), "memory/n.md"), "utf8"), `${t}/${w}\n`);
   assert.equal(accountsMax, 2, `two accounts side by side, never more than the lanes (${accountsMax} at once)`);
   assert.equal(perAccountMax, 1, "one account's workspaces never at once");
+});
+
+test("downloads: small files go side by side, a large one goes alone and newcomers wait behind it (Codex)", async () => {
+  const MiB = 1024 * 1024;
+  const order: string[] = [];
+  let now = 0;
+  let largeBeside = false;
+  const gates: Record<string, () => void> = {};
+  const job = (name: string, size: number) => mirrorDownloadForTests(size, async () => {
+    now++;
+    if (size > 8 * MiB && now > 1) largeBeside = true;
+    order.push(`${name}+`);
+    await new Promise<void>((r) => (gates[name] = r));
+    order.push(`${name}-`);
+    now--;
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  const a = job("a", 1 * MiB);
+  const b = job("b", 2 * MiB);
+  await tick();
+  assert.deepEqual(order, ["a+", "b+"], "two small files at once");
+  const big = job("big", 200 * MiB);
+  await tick();
+  const c = job("c", 1 * MiB); // would fit beside a and b, but big came first
+  await tick();
+  assert.deepEqual(order, ["a+", "b+"], "the large file waits for the small ones; the newcomer waits behind it");
+  gates.a(); await tick();
+  gates.b(); await tick();
+  assert.deepEqual(order.slice(4), ["big+"], "the large file alone");
+  gates.big(); await tick();
+  assert.deepEqual(order.slice(6), ["c+"]);
+  gates.c();
+  await Promise.all([a, b, big, c]);
+  assert.equal(largeBeside, false, "a large file never downloads beside another");
+});
+
+test("downloads: a failed download frees the gate (Codex)", async () => {
+  await assert.rejects(mirrorDownloadForTests(100 * 1024 * 1024, async () => { throw new Error("store down"); }), /store down/);
+  let ran = false;
+  await mirrorDownloadForTests(100 * 1024 * 1024, async () => { ran = true; });
+  assert.equal(ran, true);
+  await assert.rejects(mirrorDownloadForTests(10, async () => { throw new Error("x"); }), /x/);
+  await mirrorDownloadForTests(100 * 1024 * 1024, async () => {});
 });

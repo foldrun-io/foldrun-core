@@ -1724,7 +1724,7 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
       continue;
     }
     if (busy()) return "skipped"; // a write landed meanwhile: next round
-    const bytes = await blobBytes(deps, tenant, e.sha);
+    const bytes = await mirrorDownload(e.size, () => blobBytes(deps, tenant, e.sha));
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
     // Never through a link: a folder on the way that is a symlink could lead
@@ -1898,11 +1898,42 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
   return out;
 }
 
+/** Large files download alone (9 Dec 2026, Codex): a file up to LARGE_FILE
+ *  shares the sync lanes with others, so the lanes hold at most lanes x 8 MiB;
+ *  a larger one waits until nothing else is downloading and goes by itself, as
+ *  every file did in the sequential sync, and newcomers wait behind it. Held in
+ *  processState, so every bundle of the process shares the one gate. A download
+ *  that never ends holds this as the sequential sync was held: no new stall. */
+const DL = processState("mirror-downloads", () => ({ small: 0, large: false, waiting: [] as Array<{ large: boolean; go: () => void }> }));
+function mirrorAdmit(): void {
+  while (DL.waiting.length > 0) {
+    const w = DL.waiting[0];
+    if (DL.large || (w.large && DL.small > 0)) return;
+    DL.waiting.shift();
+    if (w.large) DL.large = true;
+    else DL.small++;
+    w.go();
+    if (w.large) return;
+  }
+}
+async function mirrorDownload<T>(size: number, fn: () => Promise<T>): Promise<T> {
+  const large = !(Number.isFinite(size) && size <= LARGE_FILE);
+  await new Promise<void>((go) => { DL.waiting.push({ large, go }); mirrorAdmit(); });
+  try {
+    return await fn();
+  } finally {
+    if (large) DL.large = false;
+    else DL.small--;
+    mirrorAdmit();
+  }
+}
+/** For tests: the download gate itself. */
+export const mirrorDownloadForTests = mirrorDownload;
+
 /** How many accounts a full sync copies at once: FOLDRUN_MIRROR_SYNC_LANES, 4
- *  by default. Each lane downloads one file at a time, so a full sync holds at
- *  most this many files in memory, and a download that stalls holds up its own
- *  lane only (the sequential sync stalled whole). No shared byte gate (9 Dec
- *  2026): Codex round 4 found four faults in one, and the lanes alone bound it. */
+ *  by default, at most 16. Each lane downloads one file at a time; files past
+ *  LARGE_FILE go alone (mirrorDownload). The byte-budget gate was dropped
+ *  (9 Dec 2026): Codex round 4 found four faults in it. */
 function mirrorSyncLanes(): number {
   const n = Number(process.env.FOLDRUN_MIRROR_SYNC_LANES ?? 4);
   return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : 4;
