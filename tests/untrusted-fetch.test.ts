@@ -157,3 +157,38 @@ test("the limit is handed to the seam, so the platform's own guard reads to it t
     resetPlatform();
   }
 });
+
+test("a redirect to a scheme that is not http(s) is never handed to the seam", async () => {
+  for (const to of ["file:///etc/passwd", "ftp://example.com/x", "data:text/plain,hi", "gopher://example.com/", "javascript:alert(1)", "ws://example.com/", "wss://example.com/"]) {
+    await withSeam({ "https://a.example.com/s": redirect(to) }, async (seen) => {
+      await assert.rejects(fetchUntrusted("https://a.example.com/s"), /not followed/, to);
+      assert.deepEqual(seen.map((s) => s.url), ["https://a.example.com/s"], `${to} was not requested`);
+    });
+  }
+});
+
+test("a redirect that cannot be parsed is refused, not followed as written", () =>
+  withSeam({ "https://a.example.com/s": redirect("http://[::1") }, async (seen) => {
+    await assert.rejects(fetchUntrusted("https://a.example.com/s"), /which is not a URL/);
+    assert.equal(seen.length, 1);
+  }));
+
+test("every hop of a public chain goes through the seam; one that turns inward at hop 3 is refused there", () =>
+  withSeam(
+    {
+      "https://a.example.com/1": redirect("https://b.example.com/2", 301),
+      "https://b.example.com/2": redirect("/3", 307),
+      "https://b.example.com/3": redirect("http://10.40.0.1:6443/", 308),
+    },
+    async (seen) => {
+      await assert.rejects(fetchUntrusted("https://a.example.com/1"), /10\.40\.0\.1 is a private or internal address/);
+      assert.deepEqual(seen.map((s) => s.url), ["https://a.example.com/1", "https://b.example.com/2", "https://b.example.com/3", "http://10.40.0.1:6443/"]);
+    },
+  ));
+
+test("noRedirects returns the 3xx itself and requests nothing further", () =>
+  withSeam({ "https://a.example.com/s": redirect("http://10.0.0.5/") }, async (seen) => {
+    const res = await fetchUntrusted("https://a.example.com/s", {}, { noRedirects: true });
+    assert.equal(res.status, 302);
+    assert.equal(seen.length, 1);
+  }));
