@@ -5337,6 +5337,8 @@ async function runStepBody(
         try {
           attemptRan.add(step); // reached the executor (FOL-661)
           out = await runIsolated(a);
+          // The executor is done with its sandbox: no wait for a machine goes into the outcome's save (Codex r5).
+          step.placementWait = null;
           // Its bytes, now: whatever this go leads to next (a retry in a
           // fresh sandbox, a re-run on full, a throw in the clean-up), what
           // it moved is counted once, here (Codex, 3 Dec 2026). Once per go:
@@ -5374,8 +5376,12 @@ async function runStepBody(
           // A call that ran, or failed, is past waiting; only a step sent
           // back to the queue keeps its place in line.
           if (!out?.deferred) step.roomWait = null;
-          // However the attempt ended, its sandbox waits for no machine now.
-          step.placementWait = null;
+          // However the attempt ended, its sandbox waits for no machine now:
+          // on the record before the clean-up below awaits anything (Codex r5).
+          if (step.placementWait) {
+            step.placementWait = null;
+            save();
+          }
           // It ran: the record names it, whether or not a checkpoint said
           // so first. Sent back for room, or an executor that threw before
           // anything started, nothing did.
