@@ -17,7 +17,6 @@ import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, flushRevisions, readAtHead, reconcileWorkspace, syncFromHeads, syncAllFromHeads, syncTenantFromHeads, dropWorkspaceRevisions,
-  mirrorDownloadForTests,
 } from "../src/workspace-revisions.ts";
 import { setMirrorGate, readMirrorBase } from "../src/mirror-base.ts";
 import type { Deps } from "../src/publish.ts";
@@ -512,80 +511,49 @@ test("a full sync copies accounts side by side and each account's workspaces in 
   assert.equal(perAccountMax, 1, "one account's workspaces never at once");
 });
 
-test("downloads: small files go side by side, a large one goes alone and newcomers wait behind it (Codex)", async () => {
-  const MiB = 1024 * 1024;
-  const order: string[] = [];
+test("a full pass moves a file past 8 MiB only after the lanes, alone (9 Dec 2026, Codex)", async () => {
+  const big = "x".repeat(9 * 1024 * 1024);
+  for (const t of ["acme", "beta", "gamma"]) {
+    fs.mkdirSync(workspaceDir(t, "w"), { recursive: true });
+    fs.writeFileSync(path.join(workspaceDir(t, "w"), "AGENTS.md"), "---\nname: w\n---\n");
+    writeWorkspaceFile(t, "w", "memory/n.md", `${t}\n`, { by: "user:a" });
+  }
+  await flushRevisions();
+  // Past the editor's limit: a run's output reaches a workspace this way.
+  fs.writeFileSync(path.join(workspaceDir("beta", "w"), "memory/n.md"), big);
+  await reconcileWorkspace("beta", "w");
+  await flushRevisions();
+  const inner = bounded(fsBlobStore(path.join(shared, ".objects")), { backoffMs: 1 });
+  const { sha256Hex } = await import("../src/manifest.ts");
+  const bigKey = sha256Hex(Buffer.from(big));
   let now = 0;
-  let largeBeside = false;
-  const gates: Record<string, () => void> = {};
-  const job = (name: string, size: number) => mirrorDownloadForTests(size, async () => {
-    now++;
-    if (size > 8 * MiB && now > 1) largeBeside = true;
-    order.push(`${name}+`);
-    await new Promise<void>((r) => (gates[name] = r));
-    order.push(`${name}-`);
-    now--;
-  });
-  const tick = () => new Promise((r) => setTimeout(r, 5));
-  const a = job("a", 1 * MiB);
-  const b = job("b", 2 * MiB);
-  await tick();
-  assert.deepEqual(order, ["a+", "b+"], "two small files at once");
-  const big = job("big", 200 * MiB);
-  await tick();
-  const c = job("c", 1 * MiB); // would fit beside a and b, but big came first
-  await tick();
-  assert.deepEqual(order, ["a+", "b+"], "the large file waits for the small ones; the newcomer waits behind it");
-  gates.a(); await tick();
-  gates.b(); await tick();
-  assert.deepEqual(order.slice(4), ["big+"], "the large file alone");
-  gates.big(); await tick();
-  assert.deepEqual(order.slice(6), ["c+"]);
-  gates.c();
-  await Promise.all([a, b, big, c]);
-  assert.equal(largeBeside, false, "a large file never downloads beside another");
-});
-
-test("downloads: a failed download frees the gate (Codex)", async () => {
-  await assert.rejects(mirrorDownloadForTests(100 * 1024 * 1024, async () => { throw new Error("store down"); }), /store down/);
-  let ran = false;
-  await mirrorDownloadForTests(100 * 1024 * 1024, async () => { ran = true; });
-  assert.equal(ran, true);
-  await assert.rejects(mirrorDownloadForTests(10, async () => { throw new Error("x"); }), /x/);
-  await mirrorDownloadForTests(100 * 1024 * 1024, async () => {});
-});
-
-test("downloads: never more small files at once than the lanes, however many wait (Codex)", async () => {
-  const was = process.env.FOLDRUN_MIRROR_SYNC_LANES;
-  process.env.FOLDRUN_MIRROR_SYNC_LANES = "2";
-  let now = 0;
-  let max = 0;
-  try {
-    await Promise.all(Array.from({ length: 6 }, () => mirrorDownloadForTests(1024, async () => {
+  let besideBig = false;
+  const slowBlobs: typeof inner = Object.assign(Object.create(Object.getPrototypeOf(inner)), inner, {
+    async get(...args: Parameters<typeof inner.get>) {
+      const isBig = String(args[0]).includes(bigKey);
       now++;
-      max = Math.max(max, now);
-      await new Promise((r) => setTimeout(r, 10));
-      now--;
-    })));
+      if (isBig && now > 1) besideBig = true;
+      await new Promise((r) => setTimeout(r, 15));
+      try {
+        return new Response(await new Response(await inner.get(...args)).arrayBuffer()).body!;
+      } finally {
+        now--;
+      }
+    },
+  });
+  setRevisionBackend({ blobs: slowBlobs, revisions: localRevisionStore(path.join(shared, ".revisions")) }, ON);
+  on(podB);
+  const was = process.env.FOLDRUN_MIRROR_SYNC_LANES;
+  process.env.FOLDRUN_MIRROR_SYNC_LANES = "3";
+  let r;
+  try {
+    r = await syncAllFromHeads();
   } finally {
     if (was === undefined) delete process.env.FOLDRUN_MIRROR_SYNC_LANES;
     else process.env.FOLDRUN_MIRROR_SYNC_LANES = was;
   }
-  assert.equal(max, 2);
-});
-
-test("downloads: a sync asked for one workspace does not wait behind a full pass's large download (Codex)", async () => {
-  fs.mkdirSync(workspaceDir(T, "solo"), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir(T, "solo"), "AGENTS.md"), "---\nname: solo\n---\n");
-  writeWorkspaceFile(T, "solo", "memory/n.md", "solo\n", { by: "user:a" });
-  await flushRevisions();
-  on(podB);
-  let release!: () => void;
-  const held = mirrorDownloadForTests(100 * 1024 * 1024, () => new Promise<void>((r) => (release = r)));
-  await new Promise((r) => setTimeout(r, 5));
-  const r = await Promise.race([syncFromHeads(T, "solo"), new Promise((x) => setTimeout(() => x("held"), 2000))]);
-  release();
-  await held;
-  assert.equal(r, "synced");
-  assert.equal(fs.readFileSync(path.join(workspaceDir(T, "solo"), "memory/n.md"), "utf8"), "solo\n");
+  assert.equal(r.failed, 0);
+  assert.equal(r.synced, 3, JSON.stringify(r));
+  assert.equal(fs.readFileSync(path.join(workspaceDir("beta", "w"), "memory/n.md"), "utf8").length, big.length);
+  assert.equal(besideBig, false, "the large file was read with nothing else in flight");
 });

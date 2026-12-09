@@ -1600,19 +1600,19 @@ function threeWay(headM: Manifest, scan: { files: Map<string, FolderFile>; left:
  * A workspace whose heads are gone (deleted, renamed away) is removed here
  * only if this pod's copy came from them.
  */
-export function syncFromHeads(tenant: string, workspace: string, opts: { fullPass?: boolean } = {}): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
+export function syncFromHeads(tenant: string, workspace: string, opts: { smallOnly?: boolean } = {}): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent" | "deferred"> {
   // In turn with this workspace's commits and reconciles here (the same
   // chain): a reconcile must never scan a folder a sync is half way through,
   // or the files it already brought would read as this pod's changes (Codex
   // review).
   if (!S.backend || !mirrorOn()) return Promise.resolve("skipped");
   const k = key(tenant, workspace);
-  const next = (chains.get(k) ?? Promise.resolve()).catch(() => {}).then(() => syncNow(tenant, workspace, opts.fullPass === true));
+  const next = (chains.get(k) ?? Promise.resolve()).catch(() => {}).then(() => syncNow(tenant, workspace, opts.smallOnly === true));
   chains.set(k, next);
   return next;
 }
 
-async function syncNow(tenant: string, workspace: string, fullPass = false): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
+async function syncNow(tenant: string, workspace: string, smallOnly = false): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent" | "deferred"> {
   const deps = S.backend;
   if (!deps || !mirrorOn()) return "skipped";
   const k = key(tenant, workspace);
@@ -1653,6 +1653,19 @@ async function syncNow(tenant: string, workspace: string, fullPass = false): Pro
   fs.mkdirSync(dir, { recursive: true });
   const scan = (await scanFolder(tenant, workspace)) ?? { files: new Map<string, FolderFile>(), left: new Set<string>() };
   const synced = base?.files ?? {};
+  // A full pass's side-by-side lanes read whole files into memory: a workspace
+  // that would download, overwrite or remove a file past LARGE_FILE is left
+  // untouched here and synced after the lanes, alone, as every workspace was
+  // before them (9 Dec 2026, Codex). Lanes x 8 MiB at most, with no gate held.
+  if (smallOnly) {
+    const large = (n: number) => !(Number.isFinite(n) && n <= LARGE_FILE);
+    for (const [p, e] of Object.entries(target)) {
+      const f = scan.files.get(p);
+      if (f && f.sha === e.sha && f.mode === e.mode) continue;
+      if (large(e.size) || (f && large(f.size))) return "deferred";
+    }
+    for (const [p, f] of scan.files) if (!(p in target) && large(f.size)) return "deferred";
+  }
   const next: MirrorBase["files"] = {};
   // What this pass has done so far, over the old base: kept if it stops early
   // (a download fails, a write lands), so what it wrote is not later taken for
@@ -1724,9 +1737,7 @@ async function syncNow(tenant: string, workspace: string, fullPass = false): Pro
       continue;
     }
     if (busy()) return "skipped"; // a write landed meanwhile: next round
-    // A full pass's lanes share the download gate; a sync asked for one
-    // workspace goes straight to the store, as before the lanes (Codex).
-    const bytes = fullPass ? await mirrorDownload(e.size, () => blobBytes(deps, tenant, e.sha)) : await blobBytes(deps, tenant, e.sha);
+    const bytes = await blobBytes(deps, tenant, e.sha);
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
     // Never through a link: a folder on the way that is a symlink could lead
@@ -1881,62 +1892,33 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
     else byTenant.set(w.tenant, [w]);
   }
   const groups = [...byTenant.values()];
-  let next = 0;
-  const lane = async () => {
-    while (next < groups.length) {
-      for (const w of groups[next++]) {
-        try {
-          const r = await syncFromHeads(w.tenant, w.workspace, { fullPass: true });
-          if (r === "synced") out.synced++;
-          else if (r === "removed") out.removed++;
-        } catch (err) {
-          out.failed++;
-          opsError("revisions.mirror_sync_failed", err, { tenant: w.tenant, workspace: w.workspace }, "warn");
-        }
-      }
+  const deferred: typeof todo = [];
+  const one = async (w: (typeof todo)[number], smallOnly: boolean) => {
+    try {
+      const r = await syncFromHeads(w.tenant, w.workspace, { smallOnly });
+      if (r === "synced") out.synced++;
+      else if (r === "removed") out.removed++;
+      else if (r === "deferred") deferred.push(w);
+    } catch (err) {
+      out.failed++;
+      opsError("revisions.mirror_sync_failed", err, { tenant: w.tenant, workspace: w.workspace }, "warn");
     }
   };
+  let next = 0;
+  const lane = async () => {
+    while (next < groups.length) for (const w of groups[next++]) await one(w, true);
+  };
   await Promise.all(Array.from({ length: Math.min(mirrorSyncLanes(), groups.length) }, lane));
+  // Workspaces with a file past LARGE_FILE to move: one after another, after
+  // the lanes, so a large file is never read beside another (Codex).
+  for (const w of deferred) await one(w, false);
   return out;
 }
 
-/** A full pass's downloads (9 Dec 2026, Codex): a file up to LARGE_FILE
- *  shares the gate with at most lanes - 1 others, so it holds lanes x 8 MiB;
- *  a larger one waits until nothing else is downloading and goes by itself, as
- *  every file did in the sequential sync, and newcomers wait behind it. Held in
- *  processState, so every bundle of the process shares the one gate. A download
- *  that never ends holds the full pass as the sequential pass was held; a sync
- *  asked for one workspace never enters this gate, so it is not held. */
-const DL = processState("mirror-downloads", () => ({ small: 0, large: false, waiting: [] as Array<{ large: boolean; go: () => void }> }));
-function mirrorAdmit(): void {
-  while (DL.waiting.length > 0) {
-    const w = DL.waiting[0];
-    if (DL.large || (w.large && DL.small > 0) || (!w.large && DL.small >= mirrorSyncLanes())) return;
-    DL.waiting.shift();
-    if (w.large) DL.large = true;
-    else DL.small++;
-    w.go();
-    if (w.large) return;
-  }
-}
-async function mirrorDownload<T>(size: number, fn: () => Promise<T>): Promise<T> {
-  const large = !(Number.isFinite(size) && size <= LARGE_FILE);
-  await new Promise<void>((go) => { DL.waiting.push({ large, go }); mirrorAdmit(); });
-  try {
-    return await fn();
-  } finally {
-    if (large) DL.large = false;
-    else DL.small--;
-    mirrorAdmit();
-  }
-}
-/** For tests: the download gate itself. */
-export const mirrorDownloadForTests = mirrorDownload;
-
 /** How many accounts a full sync copies at once: FOLDRUN_MIRROR_SYNC_LANES, 4
- *  by default, at most 16. Each lane downloads one file at a time; files past
- *  LARGE_FILE go alone (mirrorDownload). The byte-budget gate was dropped
- *  (9 Dec 2026): Codex round 4 found four faults in it. */
+ *  by default, at most 16. Each lane moves one file of at most LARGE_FILE at a
+ *  time; workspaces with a larger file go after the lanes, alone. No shared
+ *  gate (9 Dec 2026): Codex found faults in each one tried. */
 function mirrorSyncLanes(): number {
   const n = Number(process.env.FOLDRUN_MIRROR_SYNC_LANES ?? 4);
   return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : 4;
