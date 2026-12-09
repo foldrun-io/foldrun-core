@@ -527,17 +527,22 @@ test("a full pass moves a file past 8 MiB only after the lanes, alone (9 Dec 202
   const { sha256Hex } = await import("../src/manifest.ts");
   const bigKey = sha256Hex(Buffer.from(big));
   let now = 0;
+  let bigActive = false;
   let besideBig = false;
   const slowBlobs: typeof inner = Object.assign(Object.create(Object.getPrototypeOf(inner)), inner, {
     async get(...args: Parameters<typeof inner.get>) {
       const isBig = String(args[0]).includes(bigKey);
+      // Both ways (Codex r4): the large read starting beside others, and any
+      // read starting while the large one is in flight.
+      if (bigActive || (isBig && now > 0)) besideBig = true;
       now++;
-      if (isBig && now > 1) besideBig = true;
+      if (isBig) bigActive = true;
       await new Promise((r) => setTimeout(r, 15));
       try {
         return new Response(await new Response(await inner.get(...args)).arrayBuffer()).body!;
       } finally {
         now--;
+        if (isBig) bigActive = false;
       }
     },
   });
