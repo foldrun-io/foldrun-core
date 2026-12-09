@@ -173,13 +173,16 @@ export function packSnapshot(entries: SnapshotEntry[], limits: SnapshotLimits = 
 
 // ------------------------------------------------------------------ reader
 
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+// ignoreBOM: a leading U+FEFF is part of the name, not taken off (Codex).
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** A name field, NUL-ended, as UTF-8: bytes that are not UTF-8 are refused,
- *  never turned into U+FFFD (two names would become one). */
-function readName(b: Buffer, start: number, len: number): string {
+/** A name field as UTF-8: bytes that are not UTF-8 are refused, never turned
+ *  into U+FFFD (two names would become one). A header field ends at its
+ *  first NUL; a pax value is its whole length (`whole`), so a NUL in it
+ *  reaches the path rules instead of cutting the name short (Codex). */
+function readName(b: Buffer, start: number, len: number, whole = false): string {
   const s = b.subarray(start, start + len);
-  const nul = s.indexOf(0);
+  const nul = whole ? -1 : s.indexOf(0);
   try {
     return utf8.decode(s.subarray(0, nul < 0 ? len : nul));
   } catch {
@@ -245,7 +248,7 @@ function paxRecords(data: Buffer): { path?: string } {
     const eq = record.indexOf(0x3d);
     const key = eq > 0 ? record.subarray(0, eq).toString("latin1") : "";
     if (!/^[\x21-\x7e]+$/.test(key)) throw new SnapshotRefused("a pax header that does not parse");
-    if (key === "path") out.path = readName(record, eq + 1, record.length - eq - 1);
+    if (key === "path") out.path = readName(record, eq + 1, record.length - eq - 1, true);
     else if (key.startsWith("GNU.sparse.") || key.startsWith("SCHILY.sparse") || key === "SCHILY.realsize") throw new SnapshotRefused("a sparse file — only plain files and folders");
     else if (!PAX_IGNORED.has(key) && !PAX_IGNORED_PREFIX.some((p) => key.startsWith(p))) throw new SnapshotRefused(`a pax header with ${JSON.stringify(key)}, which this reader does not take`);
     at = end;
@@ -335,9 +338,14 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     }
     const said = pending;
     pending = {};
-    const name = readName(h, 0, 100);
-    const prefix = gnu ? "" : readName(h, 345, 155);
-    const p0 = said.pax?.path ?? said.longName ?? (prefix ? `${prefix}/${name}` : name);
+    // The header's own name only when no long name stands for it: that one
+    // may be cut inside a character (Codex).
+    const ownName = () => {
+      const name = readName(h, 0, 100);
+      const prefix = gnu ? "" : readName(h, 345, 155);
+      return prefix ? `${prefix}/${name}` : name;
+    };
+    const p0 = said.pax?.path ?? said.longName ?? ownName();
     const isDir = type === "5";
     const p1 = isDir ? withoutTrailingSlashes(p0) : p0;
     if (type !== "0" && type !== "\0" && !isDir) {

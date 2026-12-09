@@ -288,6 +288,16 @@ test("GNU and pax headers: only path and size are used, and both go through ever
   // What follows an extended header is read from the right place: a pax path, 513 bytes, then the next file.
   const after = unpackSnapshot(archive(raw("x", { type: "x", content: pax({ path: "one.bin", mtime: "1" }) }), raw("cut", { content: Buffer.alloc(513, 0x41) }), raw("two.txt", { content: Buffer.from("2") })));
   assert.deepEqual(after.entries.map((e) => [e.path, e.content.length]), [["one.bin", 513], ["two.txt", 1]]);
+  // Codex, round 2: the header's own name is not read when a long name stands for it (cut inside a character);
+  // a leading U+FEFF is part of a name; a pax path is its whole value, a NUL in it included.
+  const cut = `${"a".repeat(99)}é.txt`;
+  const cutHeader = raw("x", { magic: gnu, content: Buffer.from("x") });
+  Buffer.from(cut).copy(cutHeader, 0, 0, 100);
+  cutHeader.write("        ", 148, 8, "ascii");
+  cutHeader.write(cutHeader.subarray(0, 512).reduce((n, b) => n + b, 0).toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  assert.deepEqual(unpackSnapshot(archive(raw("././@LongLink", { type: "L", magic: gnu, content: Buffer.from(`${cut}\0`) }), cutHeader)).entries.map((e) => e.path), [cut]);
+  assert.deepEqual(unpackSnapshot(packSnapshot([f("\uFEFFreport.txt", "1"), f("report.txt", "2")]).archive).entries.map((e) => e.path).sort(), ["report.txt", "\uFEFFreport.txt"].sort());
+  refused(archive(raw("x", { type: "x", content: Buffer.from("13 path=a\0bc\n") }), raw("c", { content: Buffer.from("x") })), /control character/);
   // Extended headers count against the whole: they cannot be a way around maxTotalBytes.
   refused(archive(raw("x", { type: "x", content: pax({ comment: "c".repeat(300) }) }), raw("c", { content: Buffer.from("x") })), /in all/, { maxFiles: 10, maxFileBytes: 1000, maxTotalBytes: 200, maxCompressedBytes: 100_000 });
 });
