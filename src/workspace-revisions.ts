@@ -67,7 +67,7 @@ import { OpIdReused, type HeadIds, type Revision, type WorkspaceRef } from "./re
 import { pruneStateRevisions, type StateRetention } from "./state-retention.ts";
 import type { SweepMarks } from "./blob-sweeper.ts";
 import { setCallsBackend, dropWorkspaceCalls, settleCalls } from "./captured-calls.ts";
-import { plainStream, readPlain, readPlainAsync, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
+import { openPlain, plainStream, readPlain, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
 import { dropTenantOutputs, dropWorkspaceOutputs, moveWorkspaceOutputs, settleRunOutputs } from "./run-outputs.ts";
 
 // ------------------------------------------------------------- the backend
@@ -1099,7 +1099,25 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
   // Read off the event loop: a dashboard process runs this too, and a desk can
   // hold thousands of files. From a descriptor opened without following a link,
   // on the inode the scan listed (a swap since is refused: safe-open.ts).
-  if (size <= LARGE_FILE) return sha256Hex(await readPlainAsync(abs, expect));
+  if (size <= LARGE_FILE) {
+    // At most the listed size (Codex, 9 Dec 2026): a file a run grew since the
+    // listing is streamed below rather than read whole into memory, with the
+    // full pass's lanes side by side. The digest is the same main computed.
+    const { fd } = openPlain(abs, expect);
+    try {
+      const buf = Buffer.allocUnsafe(size + 1);
+      let n = 0;
+      for (;;) {
+        const got = await new Promise<number>((res, rej) => fs.read(fd, buf, n, buf.length - n, null, (e, b) => (e ? rej(e) : res(b))));
+        if (!got) break;
+        n += got;
+        if (n >= buf.length) break;
+      }
+      if (n <= size) return sha256Hex(buf.subarray(0, n));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
   const h = crypto.createHash("sha256");
   await pipeline(plainStream(abs, expect), h);
   return h.digest("hex");
@@ -1112,7 +1130,24 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
 const NOT_A_FILE = "!not-a-regular-file";
 function shaOnDisk(abs: string): string | null {
   try {
-    return sha256Hex(readPlain(abs));
+    // In 1 MiB pieces, never the whole file (Codex, 9 Dec 2026): a run may have
+    // grown it past what the scan saw while the full pass's lanes run side by side.
+    // Up to the size it had when opened (Codex r6): a file still growing is a
+    // change made here, not a writer to chase on the event loop.
+    const { fd, st } = openPlain(abs);
+    try {
+      const h = crypto.createHash("sha256");
+      const buf = Buffer.allocUnsafe(Math.min(st.size + 1, 1024 * 1024));
+      let total = 0;
+      for (let n; (n = fs.readSync(fd, buf, 0, Math.min(buf.length, st.size + 1 - total), null)) > 0;) {
+        total += n;
+        if (total > st.size) return NOT_A_FILE;
+        h.update(buf.subarray(0, n));
+      }
+      return h.digest("hex");
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     if (err instanceof UnsafeFileError) return NOT_A_FILE;
@@ -1600,19 +1635,19 @@ function threeWay(headM: Manifest, scan: { files: Map<string, FolderFile>; left:
  * A workspace whose heads are gone (deleted, renamed away) is removed here
  * only if this pod's copy came from them.
  */
-export function syncFromHeads(tenant: string, workspace: string): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
+export function syncFromHeads(tenant: string, workspace: string, opts: { smallOnly?: boolean } = {}): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent" | "deferred"> {
   // In turn with this workspace's commits and reconciles here (the same
   // chain): a reconcile must never scan a folder a sync is half way through,
   // or the files it already brought would read as this pod's changes (Codex
   // review).
   if (!S.backend || !mirrorOn()) return Promise.resolve("skipped");
   const k = key(tenant, workspace);
-  const next = (chains.get(k) ?? Promise.resolve()).catch(() => {}).then(() => syncNow(tenant, workspace));
+  const next = (chains.get(k) ?? Promise.resolve()).catch(() => {}).then(() => syncNow(tenant, workspace, opts.smallOnly === true));
   chains.set(k, next);
   return next;
 }
 
-async function syncNow(tenant: string, workspace: string): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent"> {
+async function syncNow(tenant: string, workspace: string, smallOnly = false): Promise<"unchanged" | "synced" | "skipped" | "removed" | "absent" | "deferred"> {
   const deps = S.backend;
   if (!deps || !mirrorOn()) return "skipped";
   const k = key(tenant, workspace);
@@ -1645,14 +1680,43 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
     if (workspace !== "@library") notifyWorkspaceChanged(tenant, workspace, "delete");
     return "removed";
   }
-  noteHeadsSeen(tenant, workspace);
+  // A fresh copy a full pass's lane may defer is marked seen only once it will
+  // be applied (Codex r7): deleted before its turn, it must leave no marker.
+  // A folder already here (no base yet) is marked at once, as before: the
+  // marker is what keeps it from republishing a workspace deleted elsewhere (Codex r8).
+  const lateSeen = smallOnly && !base && !fs.existsSync(dir);
+  if (!lateSeen) noteHeadsSeen(tenant, workspace);
   const ids = { workspaceHead: heads.workspace?.id ?? null, stateHead: heads.state?.id ?? null };
   if (base && base.workspaceHead === ids.workspaceHead && base.stateHead === ids.stateHead && fs.existsSync(dir)) return "unchanged";
   const m = await manifestsAt(deps, tenant, heads);
   const target: Record<string, ManifestEntry> = { ...m.authored.files, ...m.state.files };
-  fs.mkdirSync(dir, { recursive: true });
   const scan = (await scanFolder(tenant, workspace)) ?? { files: new Map<string, FolderFile>(), left: new Set<string>() };
   const synced = base?.files ?? {};
+  // A full pass's side-by-side lanes read whole files into memory: a workspace
+  // that would download, overwrite or remove a file past LARGE_FILE is left
+  // untouched here and synced after the lanes, alone, as every workspace was
+  // before them (9 Dec 2026, Codex). Lanes x 8 MiB at most, with no gate held.
+  // A folder a writer made meanwhile is marked before deferring (Codex r11).
+  const deferNow = (): "deferred" => { if (lateSeen && fs.existsSync(dir)) noteHeadsSeen(tenant, workspace); return "deferred"; };
+  if (smallOnly) {
+    const large = (n: number) => !(Number.isFinite(n) && n <= LARGE_FILE);
+    // The same ownership tests as the loops below: only a file this pass would
+    // really download, overwrite or remove counts (Codex r4).
+    const ours = (p: string, f: FolderFile) => { const s = synced[p]; return !!s && s.sha === f.sha && s.mode === f.mode; };
+    for (const [p, e] of Object.entries(target)) {
+      const f = scan.files.get(p);
+      if (f && f.sha === e.sha && f.mode === e.mode) continue;
+      if (!large(e.size) && !(f && large(f.size))) continue; // small: nothing to decide (Codex r10)
+      if (!f && throughLink(dir, p)) continue; // out of reach under a link: the loop below skips it too (Codex r8)
+      if (scan.left.has(p) || (f ? !ours(p, f) : !!synced[p])) continue; // this pod's own change: left alone
+      return deferNow();
+    }
+    for (const [p, f] of scan.files) if (!(p in target) && ours(p, f) && large(f.size)) return deferNow();
+  }
+  // Only once the pass will apply (Codex r5): a deferred workspace whose heads
+  // go before its turn would leave an empty folder nothing lists for removal.
+  if (lateSeen) noteHeadsSeen(tenant, workspace);
+  fs.mkdirSync(dir, { recursive: true });
   const next: MirrorBase["files"] = {};
   // What this pass has done so far, over the old base: kept if it stops early
   // (a download fails, a write lands), so what it wrote is not later taken for
@@ -1724,6 +1788,9 @@ async function syncNow(tenant: string, workspace: string): Promise<"unchanged" |
       continue;
     }
     if (busy()) return "skipped"; // a write landed meanwhile: next round
+    // Rechecked here (Codex r9): a link removed since the preflight can bring a
+    // large file into reach; a lane leaves it for the next pass, never reads it.
+    if (smallOnly && !(Number.isFinite(e.size) && e.size <= LARGE_FILE)) return "deferred"; // progress kept (finally)
     const bytes = await blobBytes(deps, tenant, e.sha);
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
@@ -1867,17 +1934,50 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
   // Every workspace looked at, the ones already current included: "all of
   // them failed" means all, not all of the few that needed a sync.
   out.total = todo.length + (all.length - stale.length);
+  // Accounts side by side, each account's workspaces in turn (9 Dec 2026): a
+  // fresh pod copies every workspace before it is ready, and one after another
+  // that was 254 s for 62 workspaces on dev's wake, most of a cold start. An
+  // account's own workspaces stay in turn: its shelf (@library) writes in the
+  // account folder that holds them.
+  const byTenant = new Map<string, typeof todo>();
   for (const w of todo) {
+    const list = byTenant.get(w.tenant);
+    if (list) list.push(w);
+    else byTenant.set(w.tenant, [w]);
+  }
+  const groups = [...byTenant.values()];
+  const deferred: typeof todo = [];
+  const one = async (w: (typeof todo)[number], smallOnly: boolean) => {
     try {
-      const r = await syncFromHeads(w.tenant, w.workspace);
+      const r = await syncFromHeads(w.tenant, w.workspace, { smallOnly });
       if (r === "synced") out.synced++;
       else if (r === "removed") out.removed++;
+      else if (r === "deferred") deferred.push(w);
     } catch (err) {
       out.failed++;
       opsError("revisions.mirror_sync_failed", err, { tenant: w.tenant, workspace: w.workspace }, "warn");
     }
-  }
+  };
+  let next = 0;
+  const lanes = Math.min(mirrorSyncLanes(), groups.length);
+  // One lane overlaps nothing: no deferral, every file in its place (Codex r4).
+  const lane = async () => {
+    while (next < groups.length) for (const w of groups[next++]) await one(w, lanes > 1);
+  };
+  await Promise.all(Array.from({ length: lanes }, lane));
+  // Workspaces with a file past LARGE_FILE to move: one after another, after
+  // the lanes, so a large file is never read beside another (Codex).
+  for (const w of deferred) await one(w, false);
   return out;
+}
+
+/** How many accounts a full sync copies at once: FOLDRUN_MIRROR_SYNC_LANES, 4
+ *  by default, at most 16. Each lane moves one file of at most LARGE_FILE at a
+ *  time; workspaces with a larger file go after the lanes, alone. No shared
+ *  gate (9 Dec 2026): Codex found faults in each one tried. */
+function mirrorSyncLanes(): number {
+  const n = Number(process.env.FOLDRUN_MIRROR_SYNC_LANES ?? 4);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 16) : 4;
 }
 
 /** Every account that still has revision state: a head in the store, a journal
