@@ -67,7 +67,7 @@ import { OpIdReused, type HeadIds, type Revision, type WorkspaceRef } from "./re
 import { pruneStateRevisions, type StateRetention } from "./state-retention.ts";
 import type { SweepMarks } from "./blob-sweeper.ts";
 import { setCallsBackend, dropWorkspaceCalls, settleCalls } from "./captured-calls.ts";
-import { openPlain, plainStream, readPlain, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
+import { openPlain, plainStream, readPlain, readPlainAsync, UnsafeFileError, type PlainOpts } from "./safe-open.ts";
 import { dropTenantOutputs, dropWorkspaceOutputs, moveWorkspaceOutputs, settleRunOutputs } from "./run-outputs.ts";
 
 // ------------------------------------------------------------- the backend
@@ -1099,26 +1099,7 @@ async function hashOf(abs: string, size: number, expect: PlainOpts = {}): Promis
   // Read off the event loop: a dashboard process runs this too, and a desk can
   // hold thousands of files. From a descriptor opened without following a link,
   // on the inode the scan listed (a swap since is refused: safe-open.ts).
-  if (size <= LARGE_FILE) {
-    // At most the listed size (Codex, 9 Dec 2026): a file a run grew since the
-    // listing is not read whole into memory, nor chased: it is changing, and
-    // the scan leaves it for the next pass (Codex r7).
-    const { fd } = openPlain(abs, expect);
-    try {
-      const buf = Buffer.allocUnsafe(size + 1);
-      let n = 0;
-      for (;;) {
-        const got = await new Promise<number>((res, rej) => fs.read(fd, buf, n, buf.length - n, null, (e, b) => (e ? rej(e) : res(b))));
-        if (!got) break;
-        n += got;
-        if (n >= buf.length) break;
-      }
-      if (n > size) throw new Error("grew while read");
-      return sha256Hex(buf.subarray(0, n));
-    } finally {
-      fs.closeSync(fd);
-    }
-  }
+  if (size <= LARGE_FILE) return sha256Hex(await readPlainAsync(abs, expect));
   const h = crypto.createHash("sha256");
   await pipeline(plainStream(abs, expect), h);
   return h.digest("hex");
@@ -1786,6 +1767,13 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
       continue;
     }
     if (busy()) return "skipped"; // a write landed meanwhile: next round
+    // Rechecked here (Codex r9): a link removed since the preflight can bring a
+    // large file into reach; a lane leaves it for the next pass, never reads it.
+    if (smallOnly && !(Number.isFinite(e.size) && e.size <= LARGE_FILE)) {
+      blocked = true;
+      if (synced[p]) next[p] = synced[p];
+      continue;
+    }
     const bytes = await blobBytes(deps, tenant, e.sha);
     if (!bytes) throw new Error(`revisions: blob ${e.sha.slice(0, 12)} is missing`); // no file path: ops lines carry no customer content
     const abs = path.join(dir, p);
