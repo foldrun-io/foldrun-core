@@ -378,6 +378,31 @@ test("an abandoned run closed by reconcile, or refused for needs this worker lac
   });
 });
 
+test("whatever path ends a step, its record keeps no wait for a machine; a running one, or one pending to re-attach, keeps it (Codex r3)", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-pw-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    fs.mkdirSync(path.join(root, "acme/workspaces/desk/runs"), { recursive: true });
+    const since = new Date().toISOString();
+    const run = createFlowRun("acme", "desk", [step(), step(), step(), step(), step()], "f", "running");
+    const box = { kind: "fake", ref: "p", consumed: 0, since };
+    const st = ["running", "pending", "skipped", "failed", "pending"] as const;
+    run.steps.forEach((s, i) => {
+      s.status = st[i];
+      s.placementWait = { since, kind: "machine" };
+    });
+    run.steps[1].sandbox = box; // pending to re-attach
+    writeRun("acme", "desk", run);
+    const back = readRun("acme", "desk", run.id)!;
+    assert.deepEqual(back.steps.map((s) => s.placementWait?.kind ?? null), ["machine", "machine", null, null, null]);
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // A run waiting in the queue is claimed every 20 s; a look that finds no
 // room must not grow its trail by an attempt's worth of lines each time.
 test("a run claimed again with still no room looks quietly and parks again", async () => {

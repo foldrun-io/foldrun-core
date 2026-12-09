@@ -4873,7 +4873,18 @@ export async function readRunAsync(tenant: string, workspace: string, runId: str
  *  written when this resolves; everywhere else (files, a port without the
  *  async write) it IS writeRun. The sync callers (the runner's save) are
  *  untouched. */
+/** A step's wait for a machine lives only while its sandbox can still be
+ *  waiting: running, or pending with its sandbox kept to re-attach to. Any
+ *  other step loses it on every write, whichever path ended it (9 Dec 2026,
+ *  Codex r1-r3 found one recovery path after another that did not clear it). */
+function dropEndedPlacementWaits(run: RunRecord): void {
+  for (const s of run.steps ?? []) {
+    if (s.placementWait && !(s.status === "running" || (s.status === "pending" && s.sandbox))) s.placementWait = null;
+  }
+}
+
 export async function writeRunAsync(tenant: string, workspace: string, run: RunRecord): Promise<void> {
+  dropEndedPlacementWaits(run);
   const port = records(tenant, workspace);
   if (port?.async?.runPut) {
     runFilePath(tenant, workspace, run.id); // the same name checks as writeRun
@@ -4884,6 +4895,7 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
 }
 
 export function writeRun(tenant: string, workspace: string, run: RunRecord) {
+  dropEndedPlacementWaits(run);
   const p = runFilePath(tenant, workspace, run.id);
   const port = records(tenant, workspace);
   if (port) {
@@ -5043,6 +5055,7 @@ export async function readRunStamped(tenant: string, workspace: string, runId: s
  * rename.
  */
 export async function writeRunIfUnchanged(tenant: string, workspace: string, run: RunRecord, stamp: string): Promise<boolean> {
+  dropEndedPlacementWaits(run);
   const port = records(tenant, workspace);
   if (port?.async?.runPutIf) return port.async.runPutIf(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status), stamp);
   if (port) {
