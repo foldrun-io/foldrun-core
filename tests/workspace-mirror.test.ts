@@ -464,3 +464,49 @@ test("a pass over copies already at their heads reads no head per workspace (one
   assert.deepEqual(await syncAllFromHeads(), { synced: 1, removed: 0, failed: 0, total: 1 });
   assert.equal(read("memory/notes.md"), "two\n");
 });
+
+test("a full sync copies accounts side by side and each account's workspaces in turn (9 Dec 2026)", async () => {
+  // Three accounts, two workspaces each, made on pod A and published.
+  const tenants = ["acme", "beta", "gamma"];
+  for (const t of tenants) for (const w of ["one", "two"]) {
+    fs.mkdirSync(workspaceDir(t, w), { recursive: true });
+    fs.writeFileSync(path.join(workspaceDir(t, w), "AGENTS.md"), `---\nname: ${w}\n---\n`);
+    writeWorkspaceFile(t, w, "memory/n.md", `${t}/${w}\n`, { by: "user:a" });
+  }
+  await flushRevisions();
+  // Pod B starts empty. Every head read waits a little and is counted: how many
+  // accounts are in flight at once, and how many workspaces of one account.
+  const store = localRevisionStore(path.join(shared, ".revisions"));
+  const busy = new Map<string, Set<string>>();
+  let accountsMax = 0;
+  let perAccountMax = 0;
+  const slow: typeof store = Object.assign(Object.create(Object.getPrototypeOf(store)), store, {
+    async head(ws: { tenant: string; workspace: string }) {
+      const set = busy.get(ws.tenant) ?? new Set<string>();
+      busy.set(ws.tenant, set);
+      set.add(ws.workspace);
+      accountsMax = Math.max(accountsMax, [...busy.values()].filter((s) => s.size > 0).length);
+      perAccountMax = Math.max(perAccountMax, set.size);
+      await new Promise((r) => setTimeout(r, 20));
+      const out = await store.head(ws as never);
+      set.delete(ws.workspace);
+      return out;
+    },
+  });
+  setRevisionBackend({ blobs: bounded(fsBlobStore(path.join(shared, ".objects")), { backoffMs: 1 }), revisions: slow }, ON);
+  on(podB);
+  const lanesWas = process.env.FOLDRUN_MIRROR_SYNC_LANES;
+  process.env.FOLDRUN_MIRROR_SYNC_LANES = "2"; // two lanes for three accounts: the limit shows
+  let r;
+  try {
+    r = await syncAllFromHeads();
+  } finally {
+    if (lanesWas === undefined) delete process.env.FOLDRUN_MIRROR_SYNC_LANES;
+    else process.env.FOLDRUN_MIRROR_SYNC_LANES = lanesWas;
+  }
+  assert.equal(r.failed, 0);
+  assert.ok(r.synced >= 6, `every workspace synced (${JSON.stringify(r)})`);
+  for (const t of tenants) for (const w of ["one", "two"]) assert.equal(fs.readFileSync(path.join(workspaceDir(t, w), "memory/n.md"), "utf8"), `${t}/${w}\n`);
+  assert.equal(accountsMax, 2, `two accounts side by side, never more than the lanes (${accountsMax} at once)`);
+  assert.equal(perAccountMax, 1, "one account's workspaces never at once");
+});

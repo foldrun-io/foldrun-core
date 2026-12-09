@@ -1867,17 +1867,41 @@ export async function syncAllFromHeads(): Promise<{ synced: number; removed: num
   // Every workspace looked at, the ones already current included: "all of
   // them failed" means all, not all of the few that needed a sync.
   out.total = todo.length + (all.length - stale.length);
+  // Accounts side by side, each account's workspaces in turn (9 Dec 2026): a
+  // fresh pod copies every workspace before it is ready, and one after another
+  // that was 254 s for 62 workspaces on dev's wake, most of a cold start. An
+  // account's own workspaces stay in turn: its shelf (@library) writes in the
+  // account folder that holds them.
+  const byTenant = new Map<string, typeof todo>();
   for (const w of todo) {
-    try {
-      const r = await syncFromHeads(w.tenant, w.workspace);
-      if (r === "synced") out.synced++;
-      else if (r === "removed") out.removed++;
-    } catch (err) {
-      out.failed++;
-      opsError("revisions.mirror_sync_failed", err, { tenant: w.tenant, workspace: w.workspace }, "warn");
-    }
+    const list = byTenant.get(w.tenant);
+    if (list) list.push(w);
+    else byTenant.set(w.tenant, [w]);
   }
+  const groups = [...byTenant.values()];
+  let next = 0;
+  const lane = async () => {
+    while (next < groups.length) {
+      for (const w of groups[next++]) {
+        try {
+          const r = await syncFromHeads(w.tenant, w.workspace);
+          if (r === "synced") out.synced++;
+          else if (r === "removed") out.removed++;
+        } catch (err) {
+          out.failed++;
+          opsError("revisions.mirror_sync_failed", err, { tenant: w.tenant, workspace: w.workspace }, "warn");
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(mirrorSyncLanes(), groups.length) }, lane));
   return out;
+}
+
+/** How many accounts a full sync copies at once: FOLDRUN_MIRROR_SYNC_LANES, 8 by default. */
+function mirrorSyncLanes(): number {
+  const n = Number(process.env.FOLDRUN_MIRROR_SYNC_LANES ?? 8);
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, 64) : 8;
 }
 
 /** Every account that still has revision state: a head in the store, a journal
