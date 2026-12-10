@@ -151,26 +151,41 @@ export function toConverse(req: Json): Json {
       }
     }
     for (const n of notes) content.push({ text: n });
+    // Converse wants a text block beside a document (Codex review).
+    if (content.some((b) => b.document) && !content.some((b) => typeof b.text === "string")) content.push({ text: "(the attached document)" });
     push(role, content);
+  }
+  // A request-level cache_control (Anthropic's automatic caching): a point
+  // after the last message's content (Codex review).
+  if (req.cache_control && messages.length) {
+    const last = messages[messages.length - 1].content as Json[];
+    if (!last.length || !last[last.length - 1].cachePoint) {
+      const p = point();
+      if (p) last.push(p);
+    }
   }
   out.messages = messages;
   if (system.length) out.system = system;
 
+  // Converse needs the tools declared whenever the history holds a tool
+  // call or result, so "none" cannot drop them then (Codex review).
+  const toolHistory = messages.some((m) => (m.content as Json[]).some((b) => b.toolUse || b.toolResult));
   if (tools.some((t) => t.toolSpec)) {
     const toolConfig: Json = { tools };
     const tc = req.tool_choice as Json | undefined;
     if (tc?.type === "any") toolConfig.toolChoice = { any: {} };
     else if (tc?.type === "tool" && tc.name) toolConfig.toolChoice = { tool: { name: String(tc.name) } };
     else if (tc?.type === "auto") toolConfig.toolChoice = { auto: {} };
-    // tool_choice none: the tools are not offered at all.
-    if (tc?.type !== "none") out.toolConfig = toolConfig;
+    // tool_choice none: the tools are not offered — unless the history
+    // needs them declared (then the model may still call one; said here).
+    if (tc?.type !== "none" || toolHistory) out.toolConfig = toolConfig;
   }
 
   const inference: Json = {};
   if (typeof req.max_tokens === "number") inference.maxTokens = req.max_tokens;
   if (typeof req.temperature === "number") inference.temperature = req.temperature;
   if (typeof req.top_p === "number") inference.topP = req.top_p;
-  if (Array.isArray(req.stop_sequences) && req.stop_sequences.length) inference.stopSequences = (req.stop_sequences as unknown[]).filter((s) => typeof s === "string").slice(0, 4);
+  if (Array.isArray(req.stop_sequences) && req.stop_sequences.length) inference.stopSequences = (req.stop_sequences as unknown[]).filter((s) => typeof s === "string");
   if (Object.keys(inference).length) out.inferenceConfig = inference;
   return out;
 }
@@ -315,6 +330,9 @@ export function converseUsage(u: unknown): { input: number; output: number; cach
 
 // ------------------------------------------------------------ the reply
 
+/** Stop reasons that mean the provider failed the reply (Codex review). */
+const FAILED_STOPS = new Set(["malformed_tool_use", "malformed_model_output"]);
+
 const STOP_REASONS: Record<string, string> = {
   end_turn: "end_turn",
   tool_use: "tool_use",
@@ -335,6 +353,8 @@ export class ConverseStreamTranslator {
   private usage: ReturnType<typeof converseUsage> = null;
   private failure: string | null = null;
   private done = false;
+  /** The reply said it was over (its usage, or an error). */
+  private ended = false;
   private readonly id = `msg_${crypto.randomBytes(8).toString("hex")}`;
   private readonly model: string;
   constructor(model: string) {
@@ -375,6 +395,7 @@ export class ConverseStreamTranslator {
     if (ev.error) {
       const e = ev.error as Json;
       this.failure = String(e.message ?? e.type ?? "the provider could not answer");
+      this.ended = true;
       return out;
     }
     if (ev.contentBlockStart) {
@@ -403,9 +424,11 @@ export class ConverseStreamTranslator {
       out.push(...this.close(Number((ev.contentBlockStop as Json).contentBlockIndex ?? 0)));
     } else if (ev.messageStop) {
       const r = String((ev.messageStop as Json).stopReason ?? "end_turn");
+      if (FAILED_STOPS.has(r)) this.failure = `the model's reply was malformed (${r}) — retry`;
       this.stop = STOP_REASONS[r] ?? "end_turn";
     } else if (ev.metadata) {
       this.usage = converseUsage((ev.metadata as Json).usage);
+      this.ended = true;
       out.push(...this.finish());
     }
     return out;
@@ -437,8 +460,10 @@ export class ConverseStreamTranslator {
     return out;
   }
 
-  /** The stream is over (it ended as the format ends): what is left to say. */
+  /** The stream is over: what is left to say. One that stopped before the
+   *  reply said it was over is an error, never a finished answer (Codex). */
   finishStream(): string[] {
+    if (!this.ended && !this.done) this.failure ??= "the provider's reply broke off before it ended — retry";
     return this.finish();
   }
 }
@@ -492,6 +517,7 @@ export function fromConverseEvents(events: Json[], model: string): { message: Js
       }
     } else if (ev.messageStop) {
       const r = String((ev.messageStop as Json).stopReason ?? "end_turn");
+      if (FAILED_STOPS.has(r)) return { error: `the model's reply was malformed (${r}) — retry`, cut: false };
       stop = STOP_REASONS[r] ?? "end_turn";
     } else if (ev.metadata) {
       usage = converseUsage((ev.metadata as Json).usage);

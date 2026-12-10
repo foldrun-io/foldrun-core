@@ -165,3 +165,27 @@ test("fromConverseEvents: a whole message; a reply cut before its usage is said 
   assert.deepEqual(converseUsage({ inputTokens: 3, outputTokens: 4 }), { input: 3, output: 4, cacheRead: 0, cacheWrite: 0 });
   assert.equal(converseUsage({}), null);
 });
+
+test("Codex round 1: cut and malformed replies are errors; tool history keeps its tools; a lone PDF gets a text; request-level caching; every stop sequence", () => {
+  const t = new ConverseStreamTranslator("m");
+  t.feed({ contentBlockDelta: { contentBlockIndex: 0, delta: { text: "half" } } });
+  const tail = t.finishStream().join("");
+  assert.match(tail, /broke off/);
+  assert.doesNotMatch(tail, /message_stop/);
+  const bad = new ConverseStreamTranslator("m");
+  const said = [{ messageStop: { stopReason: "malformed_tool_use" } }, { metadata: { usage: { inputTokens: 1, outputTokens: 1 } } }].flatMap((e) => bad.feed(e)).join("");
+  assert.match(said, /malformed/);
+  assert.doesNotMatch(said, /message_stop/);
+  assert.match(String((fromConverseEvents([{ messageStop: { stopReason: "malformed_model_output" } }, { metadata: { usage: {} } }], "m") as { error: string }).error), /malformed/);
+  const hist = toConverse({ model: "m", tool_choice: { type: "none" }, tools: [{ name: "A", input_schema: { type: "object" } }], messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "t", name: "A", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] },
+  ] });
+  assert.ok(hist.toolConfig, "Converse needs the tools declared beside their history");
+  const pdf = toConverse({ model: "m", messages: [{ role: "user", content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "QQ==" } }] }] });
+  assert.ok((pdf.messages as { content: Record<string, unknown>[] }[])[0].content.some((b) => typeof b.text === "string"));
+  const auto = toConverse({ model: "m", cache_control: { type: "ephemeral" }, messages: [{ role: "user", content: "hi" }] });
+  assert.deepEqual((auto.messages as { content: unknown[] }[])[0].content, [{ text: "hi" }, { cachePoint: { type: "default" } }]);
+  const stops = toConverse({ model: "m", stop_sequences: ["a", "b", "c", "d", "e"], messages: [] });
+  assert.deepEqual((stops.inferenceConfig as { stopSequences: string[] }).stopSequences, ["a", "b", "c", "d", "e"]);
+});
