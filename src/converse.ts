@@ -230,28 +230,42 @@ const FRAME_MAX = 16 * 1024 * 1024;
  */
 export class EventStreamDecoder {
   private buf: Buffer = Buffer.alloc(0);
+  /** Chunks not yet joined, and their length: a large frame arriving in
+   *  many chunks is joined once it is whole, not on every chunk (Codex). */
+  private parts: Buffer[] = [];
+  private partsLen = 0;
+  private need = 12;
 
   feed(chunk: Uint8Array): StreamFrame[] {
-    this.buf = this.buf.length ? Buffer.concat([this.buf, Buffer.from(chunk)]) : Buffer.from(chunk);
+    this.parts.push(Buffer.from(chunk));
+    this.partsLen += chunk.byteLength;
+    if (this.buf.length + this.partsLen < this.need) return [];
+    this.buf = Buffer.concat([this.buf, ...this.parts]);
+    this.parts = [];
+    this.partsLen = 0;
     const out: StreamFrame[] = [];
     while (this.buf.length >= 12) {
       const total = this.buf.readUInt32BE(0);
       const headersLen = this.buf.readUInt32BE(4);
       if (total < 16 || total > FRAME_MAX || headersLen > total - 16) throw new Error("the provider's event stream is malformed");
       if (crc32(this.buf.subarray(0, 8)) !== this.buf.readUInt32BE(8)) throw new Error("the provider's event stream failed its check");
-      if (this.buf.length < total) break;
+      if (this.buf.length < total) {
+        this.need = total;
+        return out;
+      }
       if (crc32(this.buf.subarray(0, total - 4)) !== this.buf.readUInt32BE(total - 4)) throw new Error("the provider's event stream failed its check");
       const headers = parseHeaders(this.buf.subarray(12, 12 + headersLen));
       const payload = Buffer.from(this.buf.subarray(12 + headersLen, total - 4));
       out.push({ headers, payload });
       this.buf = this.buf.subarray(total);
     }
+    this.need = 12;
     return out;
   }
 
   /** Bytes left over that did not make a whole frame. */
   get pending(): number {
-    return this.buf.length;
+    return this.buf.length + this.partsLen;
   }
 }
 
@@ -303,7 +317,9 @@ export function converseEventOf(f: StreamFrame): Json | null {
   try {
     return { [type]: f.payload.length ? (JSON.parse(f.payload.toString("utf8")) as Json) : {} };
   } catch {
-    return null;
+    // An event that cannot be read may have carried part of the answer: the
+    // reply is not trusted past it (Codex review).
+    return { error: { type: "streamError", message: `the provider sent a ${type} event that could not be read` } };
   }
 }
 

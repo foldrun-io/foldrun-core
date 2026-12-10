@@ -189,3 +189,14 @@ test("Codex round 1: cut and malformed replies are errors; tool history keeps it
   const stops = toConverse({ model: "m", stop_sequences: ["a", "b", "c", "d", "e"], messages: [] });
   assert.deepEqual((stops.inferenceConfig as { stopSequences: string[] }).stopSequences, ["a", "b", "c", "d", "e"]);
 });
+
+test("Codex round 2: an unreadable event is an error, not skipped; a big frame in many chunks is read once whole", () => {
+  const broken = frame({ ":event-type": "contentBlockDelta", ":message-type": "event" }, "{not json");
+  assert.deepEqual(converseEventOf(new EventStreamDecoder().feed(broken)[0]), { error: { type: "streamError", message: "the provider sent a contentBlockDelta event that could not be read" } });
+  const big = ev("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "x".repeat(200_000) } });
+  const d = new EventStreamDecoder();
+  let got = 0;
+  for (let i = 0; i < big.length; i += 1000) got += d.feed(big.subarray(i, i + 1000)).length;
+  assert.equal(got, 1);
+  assert.equal(d.pending, 0);
+});
