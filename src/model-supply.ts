@@ -17,7 +17,7 @@ import { providerPreset, type WireFormat } from "./providers.ts";
 import { PROVIDER_NAME_ALIASES, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
 
-export type SupplyProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "moonshot" | "zai" | "qwen" | "minimax" | "mimo";
+export type SupplyProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "moonshot" | "zai" | "qwen" | "minimax" | "mimo" | "bedrock";
 
 export interface SupplyProvider {
   name: SupplyProviderName;
@@ -27,13 +27,16 @@ export interface SupplyProvider {
   /** The endpoint, where the preset has none (a per-account address) or
    *  there is no preset: the one place the platform's key is used. */
   baseUrl?: string;
-  format: WireFormat;
+  /** The provider's wire format. `converse` (Bedrock) is spoken by
+   *  foldrun's door alone (core converse.ts): a step reaches it only
+   *  through the door, never with a provider block of its own. */
+  format: WireFormat | "converse";
   /** The one host the key is granted to. */
   host: string;
   /** The header the key may be filled in, and its exact shape: the whole
    *  value of x-api-key, or "Bearer <key>" in authorization. Anywhere else —
    *  the URL, the body, another header — is refused. */
-  auth: "x-api-key" | "bearer";
+  auth: "x-api-key" | "bearer" | "sigv4";
   /** Paths (the URL's pathname, exact) a call is metered on: POST only. */
   metered: string[];
   /** Paths that cost nothing and may pass unmetered (GET model lists, a
@@ -213,6 +216,22 @@ export const SUPPLY_PROVIDERS: Record<SupplyProviderName, SupplyProvider> = {
       dropDeferredTools: true,
     },
   },
+  // Amazon Bedrock (owner, 10 Dec 2026): models foldrun runs on its own
+  // AWS account (us-east-2), paid from wallet top-ups only (the gateway's
+  // wallet-only gate). No key: the gateway signs each call (SigV4) with the
+  // short-lived credentials of its pod's IAM role. Converse only — the one
+  // Bedrock route that reads a prompt cache back (measured 3 Dec 2026).
+  // The model id goes in the path (/model/<id>/converse-stream); the path
+  // listed here is the route's name, matched by routeRule.
+  bedrock: {
+    name: "bedrock",
+    preset: "",
+    format: "converse",
+    host: "bedrock-runtime.us-east-2.amazonaws.com",
+    auth: "sigv4",
+    metered: ["/model/converse-stream"],
+    free: [],
+  },
 };
 
 export const SUPPLY_PROVIDER_NAMES = Object.keys(SUPPLY_PROVIDERS) as SupplyProviderName[];
@@ -228,6 +247,7 @@ export const SUPPLY_TITLES: Record<SupplyProviderName, string> = {
   qwen: "Alibaba Qwen",
   minimax: "MiniMax",
   mimo: "Xiaomi MiMo",
+  bedrock: "Amazon Bedrock",
 };
 
 export function isSupplyProvider(name: unknown): name is SupplyProviderName {

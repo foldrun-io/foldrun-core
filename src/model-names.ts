@@ -191,6 +191,7 @@ export const PROVIDER_NAME_ALIASES: Readonly<Record<string, string>> = {
   minimax: "minimax",
   mimo: "mimo",
   xiaomi: "mimo",
+  bedrock: "bedrock",
 };
 
 /** The provider a `provider/model` name is, by the list above; null when it
