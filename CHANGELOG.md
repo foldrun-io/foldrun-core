@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [48.2.0] — 2026-12-10
+
+- fix(converse): Codex round 2 — an unreadable event is an error; a large frame is joined once ([f753df8](https://github.com/foldrun-io/foldrun-core/commit/f753df8))
+- fix(converse): Codex round 1 — cut and malformed replies are errors; tool history keeps its tools; a lone PDF gets a text; request-level caching; every stop sequence ([bceb26b](https://github.com/foldrun-io/foldrun-core/commit/bceb26b))
+- feat(supply): Amazon Bedrock as a supply provider, spoken through foldrun's door in Converse (WIP) ([998aa71](https://github.com/foldrun-io/foldrun-core/commit/998aa71))
+
 ## [48.1.1] — 2026-12-09
 
 - test(fetch): redirect schemes, unparseable Location, a chain turning inward, noRedirects ([d87f741](https://github.com/foldrun-io/foldrun-core/commit/d87f741))
