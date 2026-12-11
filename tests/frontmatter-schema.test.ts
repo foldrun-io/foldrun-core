@@ -65,11 +65,14 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
   const runner = src("runner.ts");
   const locale = runner.slice(runner.indexOf("export function agentLocaleOverrides"));
   for (const m of locale.slice(0, locale.indexOf("\nexport function")).matchAll(/pick\("([A-Za-z_]+)"\)/g)) { workspace.add(m[1]!); agent.add(m[1]!); }
-  // listAgents reads an agent.md as `data`.
   const store = src("store.ts");
+  // listWorkspaces reads each project's AGENTS.md as `….data`.
+  const projects = store.slice(store.indexOf("export function listWorkspaces"));
+  for (const m of projects.slice(0, projects.indexOf("\nexport function")).matchAll(/\.data\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) workspace.add(m[1]!);
+  // listAgents reads an agent.md as `data`.
   const list = store.slice(store.indexOf("export function listAgents"));
   for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
-  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture") && workspace.has("judge") && workspace.has("owner") && workspace.has("currency") && workspace.has("deploy_block"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture") && workspace.has("judge") && workspace.has("owner") && workspace.has("currency") && workspace.has("deploy_block") && workspace.has("description"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
   assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
   assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
