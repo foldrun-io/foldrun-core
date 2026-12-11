@@ -92,6 +92,8 @@ test("filter: as the matcher reads it — key order is the same door, a date is 
   assert.notEqual(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01" }));
   assert.notEqual(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01T00:00:00.000Z" }));
   const s = (v: string | null) => deliveryRevision(base, [], [], { "sign:K": v });
+  const { signingUsed } = await_selector;
+  assert.deepEqual(signingUsed("acme", "desk", { signature: null, signingSecret: "LEFTOVER" } as never), {}, "unsigned: a leftover secret is no check");
   assert.notEqual(s(null), s("\u0000unset"));
   assert.notEqual(s(null), s(""));
 });
@@ -136,11 +138,14 @@ test("a stream's source is part of its door", () => {
   assert.equal(two(["A", "B"]), two(["B", "A"]), "headers reordered: the same stream");
 });
 
-test("a filter's lists are sets; a YAML date is not its text; an expanded filter past the size the walk reads is a changed door", () => {
-  assert.equal(deliveryRevision({ ...base, filter: { action: ["opened", "reopened"] } }), deliveryRevision({ ...base, filter: { action: ["reopened", "opened", "opened"] } }));
+test("a filter's lists are sets; a YAML date is not its text; a long value is compared by its hash", () => {
+  assert.equal(deliveryRevision({ ...base, filter: { action: ["opened", "reopened"] } }), deliveryRevision({ ...base, filter: { action: ["reopened", "opened"] } }));
+  assert.notEqual(deliveryRevision({ ...base, filter: { action: ["opened"] } }), deliveryRevision({ ...base, filter: { action: Array(33).fill("opened") } }), "repeats count against the matcher's limit");
   assert.notEqual(deliveryRevision({ ...base, filter: { d: { starts_with: new Date("2026-12-01") } } }), deliveryRevision({ ...base, filter: { d: { starts_with: "2026-12-01" } } }));
   const long = "x".repeat(100_000);
-  assert.match(deliveryRevision({ ...base, filter: { a: [long, long + "1", long + "2"] } }), /^unsupported:/);
+  const big = (tail: string) => deliveryRevision({ ...base, filter: { a: ["opened", long, long + tail] } });
+  assert.equal(big("1"), big("1"), "a long value is compared by its hash: stable");
+  assert.notEqual(big("1"), big("2"));
 });
 
 test("an oauth2 credential: a provider's refresh-token rotation is the same credential, a new consent is not", async () => {
@@ -153,5 +158,9 @@ test("an oauth2 credential: a provider's refresh-token rotation is the same cred
   assert.equal(credentialIdentity(rotated), credentialIdentity(first));
   setOAuth2Secret("acme", "FEED", { token_url: "https://auth.example.com/token", client_id: "c", refresh_token: "r2" }, "desk");
   assert.notEqual(credentialIdentity(getSecret("acme", "FEED", "desk")!.value), credentialIdentity(rotated), "set again: maybe another account");
+  const { setSecret } = await import("../src/secrets.ts");
+  const kept = JSON.parse(rotated.slice("@oauth2 ".length));
+  setSecret("acme", "FEED", "@oauth2 " + JSON.stringify({ ...kept, refresh_token: "someone-else" }), "desk");
+  assert.notEqual(credentialIdentity(getSecret("acme", "FEED", "desk")!.value), credentialIdentity(rotated), "a raw recipe keeping the old consent id is still a new consent");
   assert.equal(credentialIdentity("@oauth2 {\"refresh_token\":\"a\"}"), "@oauth2 {\"refresh_token\":\"a\"}", "no consent id: compared whole");
 });

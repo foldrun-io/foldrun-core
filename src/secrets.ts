@@ -465,6 +465,9 @@ export function setSecret(
   if (typeof name !== "string" || !SECRET_NAME.test(name)) {
     throw new Error(`secret name "${name}" must be UPPER_SNAKE_CASE`);
   }
+  // Every write a person makes is a new consent, whatever the value says:
+  // only the vault's own refresh-token rotation carries one over.
+  value = withNewConsent(value);
   if (value.length > 8192) throw new Error("secret too long");
   const wanted = limitFor(workspace, limit);
   const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
@@ -1127,11 +1130,22 @@ export function setOAuth2Secret(
   if (!isSecureUrl(config.token_url)) {
     throw new Error("token_url must be https — a refresh token over http is a leaked one");
   }
-  setSecret(tenant, name, OAUTH2_PREFIX + JSON.stringify({ ...config, consent: crypto.randomUUID() }), workspace, "oauth2", limit);
+  setSecret(tenant, name, OAUTH2_PREFIX + JSON.stringify(config), workspace, "oauth2", limit);
 }
 
 export function isOAuth2Value(value: string): boolean {
   return value.startsWith(OAUTH2_PREFIX);
+}
+
+function withNewConsent(value: string): string {
+  if (!isOAuth2Value(value)) return value;
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return value;
+    return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: crypto.randomUUID() });
+  } catch {
+    return value;
+  }
 }
 
 function withoutConsent(value: string): string {

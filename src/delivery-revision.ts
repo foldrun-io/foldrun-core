@@ -51,26 +51,23 @@ export type DoorUsed = Record<string, string | null>;
 
 const CANONICAL_NODES = 10_000;
 const CANONICAL_DEPTH = 32;
-const CANONICAL_CHARS = 256_000;
+/** A text longer than this is compared by its hash: the walk's output stays
+ *  small however a YAML alias repeats one long value. */
+const CANONICAL_TEXT = 256;
 
 /** A value as `filter:` compares it, in an encoding no two different
  *  values share: every leaf is its type letter and its text (a YAML date
  *  keeps its own type: an operator that wants a string refuses one), an
  *  array is ["a", …] and a map ["o", [key, value]…] with its keys in one
- *  order (an AND does not depend on it). With `sets`, an array's order and
- *  repeats are dropped too (a filter's allowed values, `in:`, `any:`);
+ *  order (an AND does not depend on it). With `sets`, an array's order is
+ *  dropped too (repeats are kept) (a filter's allowed values, `in:`, `any:`);
  *  without, kept (a stream's protocols and messages). A shape too deep, too
  *  big or cyclic (YAML aliases) throws: no delivery passed it, and the
  *  caller reads that as a change. */
 function canonical(v: unknown, sets: boolean): unknown {
   let nodes = 0;
-  let chars = 0;
   const seen = new Set<object>();
-  const text = (t: string) => {
-    chars += t.length;
-    if (chars > CANONICAL_CHARS) throw new Error("filter too large to compare");
-    return t;
-  };
+  const text = (t: string) => (t.length > CANONICAL_TEXT ? `#${crypto.createHash("sha256").update(t).digest("hex")}` : `=${t}`);
   const walk = (x: unknown, depth: number): unknown => {
     if (++nodes > CANONICAL_NODES || depth > CANONICAL_DEPTH) throw new Error("filter too large to compare");
     if (x === null || x === undefined) return "z";
@@ -85,7 +82,8 @@ function canonical(v: unknown, sets: boolean): unknown {
       let out: unknown;
       if (Array.isArray(x)) {
         const items = x.map((e) => walk(e, depth + 1));
-        out = ["a", ...(sets ? [...new Map(items.map((e) => [JSON.stringify(e), e])).entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, e]) => e) : items)];
+        // Repeats kept: the matcher counts a list's length against its limit.
+        out = ["a", ...(sets ? items.map((e) => [JSON.stringify(e), e] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, e]) => e) : items)];
       } else {
         out = ["o", ...Object.keys(x).sort().map((k) => [text(k), walk((x as Record<string, unknown>)[k], depth + 1)])];
       }
@@ -120,7 +118,8 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
     on: flow.on ?? null,
     path: flow.path ?? null,
     signature: flow.signature ?? null,
-    signingSecret: flow.signingSecret ?? null,
+    // Read only when a signature is checked: a leftover name is no check.
+    signingSecret: flow.signature ? (flow.signingSecret ?? null) : null,
     filter,
     idempotency: flow.idempotency ?? null,
     delivery: flow.delivery ?? null,
@@ -134,8 +133,8 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
 }
 
 /** The value a signing secret has now, under its check's name. */
-export function signingUsed(tenant: string, workspace: string, flow: Pick<FlowInfo, "signingSecret">): DoorUsed {
-  return flow.signingSecret ? { [`sign:${flow.signingSecret}`]: getSecret(tenant, flow.signingSecret, workspace)?.value ?? null } : {};
+export function signingUsed(tenant: string, workspace: string, flow: Pick<FlowInfo, "signature" | "signingSecret">): DoorUsed {
+  return flow.signature && flow.signingSecret ? { [`sign:${flow.signingSecret}`]: getSecret(tenant, flow.signingSecret, workspace)?.value ?? null } : {};
 }
 
 /** What one delivery hook is handed now (its secrets, or why it may not
