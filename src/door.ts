@@ -232,7 +232,8 @@ const variantMod = require(workerData.paths.variant);
     // The request crosses as one string and is parsed in the engine: a key
     // such as __proto__ is an own property there (JSON.parse), and the form
     // and JSON views are built inside the hook's own memory, not the host's.
-    const build = vm.unwrapResult(vm.evalCode(BUILD));
+    // A start hook (on: start) is handed its input as plain JSON, parsed in the engine the same way.
+    const build = vm.unwrapResult(vm.evalCode(workerData.plain ? "(function (raw) { return JSON.parse(raw); })" : BUILD));
     const reqH = vm.unwrapResult(vm.callFunction(build, vm.undefined, vm.newString(workerData.request)));
     let res = vm.unwrapResult(vm.callFunction(def, vm.undefined, reqH, helpers));
     const st = vm.getPromiseState(res);
@@ -256,9 +257,23 @@ const variantMod = require(workerData.paths.variant);
  *  answer. `key` (the account) holds it to that account's share of the
  *  engine; past it, or past the process's, it is not run (`busy`). */
 export async function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutSec">, request: DoorRequest, opts: { key?: string } = {}): Promise<DoorAnswer> {
+  const r = await runInEngine(def, JSON.stringify(request), { ...opts, plain: false });
+  if (r.ok) return { ...readAnswer(r.answer), logs: r.logs, ms: r.ms };
+  return { ok: false, start: false, failure: r.failure, logs: r.logs, ms: r.ms, ...(r.busy ? { busy: true } : {}) };
+}
+
+/** What one engine call gave back, before a hook kind's own answer is read. */
+export type EngineResult = { ok: true; answer: unknown; logs: string[]; ms: number } | { ok: false; failure: string; logs: string[]; ms: number; busy?: boolean };
+
+/** One hook's code in the sandbox (QuickJS in a worker thread), handed one
+ *  JSON payload: delivery hooks (`plain: false`, the request views built in
+ *  the engine) and start hooks (`plain: true`) alike. Never throws. The
+ *  account's and the process's caps are shared by both kinds. `timeoutMs`
+ *  narrows the hook's own timeout (a start chain's remaining budget). */
+export async function runInEngine(def: Pick<HookDef, "name" | "code" | "timeoutSec">, payload: string, opts: { key?: string; plain: boolean; timeoutMs?: number }): Promise<EngineResult> {
   const started = Date.now();
-  const timeoutMs = Math.min(def.timeoutSec, DOOR_LIMITS.timeoutMaxSec) * 1000;
-  const fail = (failure: string, logs: string[] = [], extra: Partial<DoorAnswer> = {}): DoorAnswer => ({ ok: false, start: false, failure, logs, ms: Date.now() - started, ...extra });
+  const timeoutMs = Math.max(1, Math.min(def.timeoutSec * 1000, DOOR_LIMITS.timeoutMaxSec * 1000, opts.timeoutMs ?? Infinity));
+  const fail = (failure: string, logs: string[] = [], extra: { busy?: boolean } = {}): EngineResult => ({ ok: false, failure, logs, ms: Date.now() - started, ...extra });
   if (doorBusy(opts.key)) return fail("busy: too many delivery hooks running at once", [], { busy: true });
   let paths: { core: string; variant: string };
   let wasmModule: WebAssembly.Module | undefined;
@@ -284,11 +299,11 @@ export async function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutS
       else runningBy.set(key, n);
     }
   };
-  return new Promise<DoorAnswer>((resolve) => {
+  return new Promise<EngineResult>((resolve) => {
     let done = false;
     let worker: Worker;
     let kill: ReturnType<typeof setTimeout> | undefined;
-    const finish = (a: DoorAnswer) => {
+    const finish = (a: EngineResult) => {
       if (done) return;
       done = true;
       if (kill) clearTimeout(kill);
@@ -299,7 +314,7 @@ export async function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutS
     try {
       worker = new Worker(WORKER, {
         eval: true,
-        workerData: { paths, wasmModule, code: def.code, request: JSON.stringify(request), timeoutMs, memoryMb: DOOR_LIMITS.memoryMb, logLines: DOOR_LIMITS.logLines },
+        workerData: { paths, wasmModule, code: def.code, request: payload, plain: opts.plain, timeoutMs, memoryMb: DOOR_LIMITS.memoryMb, logLines: DOOR_LIMITS.logLines },
         resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
         // A worker inherits the process environment unless told otherwise:
         // nothing of the platform's reaches even the thread.
@@ -315,9 +330,10 @@ export async function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutS
     }
     // The engine's own deadline interrupts a loop; this is for a worker that
     // never gets that far (the wasm still compiling under load) or hangs.
-    kill = setTimeout(() => finish(fail("timed out")), timeoutMs + 2000);
+    // A start hook's caller is waiting within one budget for the whole chain: a shorter grace (S3).
+    kill = setTimeout(() => finish(fail("timed out")), timeoutMs + (opts.plain ? 500 : 2000));
     worker.once("message", (m: { ok: boolean; answer?: unknown; failure?: string; logs: string[] }) => {
-      finish(m.ok ? { ...readAnswer(m.answer), logs: m.logs, ms: Date.now() - started } : fail(m.failure ?? "failed", m.logs));
+      finish(m.ok ? { ok: true, answer: m.answer, logs: m.logs, ms: Date.now() - started } : fail(m.failure ?? "failed", m.logs));
     });
     worker.once("error", (err: Error) => finish(fail(err.message)));
     worker.once("exit", (code) => finish(fail(`stopped (${code})`)));

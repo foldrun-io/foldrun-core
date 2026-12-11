@@ -87,7 +87,7 @@ const AGENT: FieldSpec[] = [
   { key: "second_model", type: "string", help: "provider/model of ANOTHER provider than model:, who answers tools: [debate, review]; in foldrun code and cloud steps, on foldrun's meter" },
   { key: "disallowedTools", type: ["list", "string"], help: "subtract from what it would otherwise have" },
   { key: "skills", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },
-  { key: "hooks", type: ["list", "string", "object"], help: "hook names; a Claude Code hooks: object is read as none" },
+  { key: "hooks", type: ["list", "string", "object"], help: "hook names — step hooks, and start hooks (on: start) asked before each direct run of this agent; a Claude Code hooks: object is read as none" },
   { key: "scripts", type: "list", help: "programs in scripts/, each a tool" },
   { key: "apis", type: "list", help: "an HTTP API as a tool" },
   { key: "mcpServers", type: "object", help: "MCP servers, name → {command | url, args, env, headers}" },
@@ -124,7 +124,7 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "web", type: "object", validated: true, help: "web.browse defaults" },
   { key: "network", type: ["string", "list", "object"], validated: true, help: "every agent's default network" },
   { key: "limits", type: "object", validated: true, help: "default call limits" },
-  { key: "hooks", type: ["list", "string"], help: "hooks every agent here runs" },
+  { key: "hooks", type: ["list", "string"], help: "hooks every agent here runs, and start hooks (on: start) asked before every new run here" },
   { key: "timezone", type: "string", ...LOCALE, help: "default timezone" },
   { key: "language", type: "string", ...LOCALE, help: "default language" },
   { key: "region", type: "string", ...LOCALE, help: "default region" },
@@ -162,7 +162,7 @@ const FLOW: FieldSpec[] = [
   { key: "on", type: "string", validated: true, help: "trigger: flow — completed | failed | blocked | any" },
   { key: "signature", type: "string", validated: true, help: "standard (the Standard Webhooks spec: webhook-id/-timestamp/-signature) | github | stripe | slack | hmac" },
   { key: "signing_secret", type: "string", help: "the NAME of the vault secret a webhook's signature is checked with — never the value" },
-  { key: "hooks", type: ["list", "string"], help: "trigger: webhook — delivery hooks (on: delivery) that answer at the door before any run: refuse, reply as the sender expects, or start" },
+  { key: "hooks", type: ["list", "string"], help: "start hooks (on: start) asked before each new run of this flow, at every door; and, with trigger: webhook, delivery hooks (on: delivery) that answer at the door before any run: refuse, reply as the sender expects, or start" },
   { key: "delivery", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first step the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },
   { key: "after", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
   { key: "at", type: "string", help: "trigger: once — when" },
@@ -254,11 +254,11 @@ const EVAL: FieldSpec[] = [
 ];
 
 const HOOK: FieldSpec[] = [
-  { key: "on", type: "string", validated: true, help: "tool.call | tool.result | step.start | step.end | delivery (a flow's webhook, before any run)" },
+  { key: "on", type: "string", validated: true, help: "tool.call | tool.result | step.start | step.end | delivery (a flow's webhook, before any run) | start (before any new run, at every door)" },
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
-  { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a delivery hook: 1 to 3, default 1)" },
+  { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a delivery or start hook: 1 to 3, default 1)" },
   { key: "description", type: "string", help: "what it guards" },
-  { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a step hook: among the step's own, in its environment; a delivery hook: from the vault, as req.secrets (never one bound to sites)" },
+  { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a step hook: among the step's own, in its environment; a delivery hook: from the vault, as req.secrets (never one bound to sites); a start hook: none" },
   { key: "name", type: "string", help: "the folder is the name" },
 ];
 
