@@ -21,13 +21,16 @@ function hook(root: string, name: string, front: string) {
 
 function withData<T>(fn: () => T): T {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-asking-hooks-")));
-  const previous = process.env.FOLDRUN_DATA;
+  // FOLDRUN_WORKSPACE pins workspaceDir and accountDir to a real folder: clear it, or this test writes there.
+  const previous = { data: process.env.FOLDRUN_DATA, ws: process.env.FOLDRUN_WORKSPACE };
   process.env.FOLDRUN_DATA = root;
+  delete process.env.FOLDRUN_WORKSPACE;
   try {
     return fn();
   } finally {
-    if (previous === undefined) delete process.env.FOLDRUN_DATA;
-    else process.env.FOLDRUN_DATA = previous;
+    if (previous.data === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = previous.data;
+    if (previous.ws !== undefined) process.env.FOLDRUN_WORKSPACE = previous.ws;
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
@@ -38,7 +41,7 @@ test("the step hooks that may ask: the agent's, the project's and the account's,
     const acct = accountDir("t1");
     fs.mkdirSync(path.join(ws, "agents", "writer"), { recursive: true });
     fs.mkdirSync(path.join(ws, "agents", "reader"), { recursive: true });
-    fs.writeFileSync(path.join(ws, "agents", "writer", "agent.md"), "---\nname: writer\nhooks: [deletes, notes, gate]\n---\nWrites.\n");
+    fs.writeFileSync(path.join(ws, "agents", "writer", "agent.md"), "---\nname: writer\nhooks: [deletes, notes, gate, edits]\n---\nWrites.\n");
     fs.writeFileSync(path.join(ws, "agents", "reader", "agent.md"), "---\nname: reader\n---\nReads.\n");
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nhooks: [project-ask]\n---\n");
     fs.mkdirSync(acct, { recursive: true });
@@ -46,12 +49,19 @@ test("the step hooks that may ask: the agent's, the project's and the account's,
     hook(ws, "deletes", "on: tool.call\ntool: Bash\ncan: [ask]");
     hook(ws, "notes", "on: tool.result");
     hook(ws, "gate", "on: tool.call");
+    hook(ws, "edits", "on: tool.call\ntool: Edit|Write\ncan: [ask]");
     hook(ws, "project-ask", "on: tool.call\ncan: [ask]");
     hook(ws, "door", "on: start");
 
-    assert.deepEqual(askingStepHooks("t1", "desk", "writer").sort(), ["deletes", "project-ask"]);
-    assert.deepEqual(askingStepHooks("t1", "desk", "reader"), ["project-ask"], "AGENTS.md hooks reach every agent of the project");
-    assert.deepEqual(askingStepHooks("t1", "desk", "nobody"), ["project-ask"], "an agent with no file still gets the project's");
+    const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+    assert.deepEqual(askingStepHooks("t1", "desk", "writer").sort(byName), [
+      { name: "deletes", bash: true },
+      { name: "edits", bash: false },
+      { name: "project-ask", bash: true },
+    ], "bash: false for a hook whose tool: cannot match a run: command");
+    assert.deepEqual(askingStepHooks("t1", "desk", "reader"), [{ name: "project-ask", bash: true }], "AGENTS.md hooks reach every agent of the project");
+    assert.deepEqual(askingStepHooks("t1", "desk", "nobody"), [{ name: "project-ask", bash: true }], "an agent with no file still gets the project's");
+    assert.deepEqual(askingStepHooks("t1", "desk", "../other/agents/writer"), [], "a path is not an agent name");
   });
 });
 

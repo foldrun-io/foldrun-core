@@ -10,7 +10,7 @@ import { latestRevisionId } from "./history.ts";
 import { maskPatterns, recordCallIo, redactionsFor, scrubWith } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
-import { hookNames, hookMayAsk, resolveHooks, STEP_HOOK_EVENTS } from "./hooks.ts";
+import { hookNames, hookMayAsk, matchesTool, resolveHooks, STEP_HOOK_EVENTS } from "./hooks.ts";
 import { buildApprover } from "./hook-ask.ts";
 import { compactionInstruction } from "./engine-compact.ts";
 import crypto from "node:crypto";
@@ -1287,15 +1287,23 @@ export function stepHookOpts(
   return { names: stepNames, opts: stepNames.length ? { hookNames: stepNames, hookBase: base } : {} };
 }
 
+/** One step hook that may ask a person to approve a call (FOL-792). */
+export interface AskingHook {
+  name: string;
+  /** Its `tool:` matches Bash: a `run:` step's command can be held by it. */
+  bash: boolean;
+}
+
 /**
  * The step hooks of this agent that may ask a person to approve a call
- * (`can: [ask]` on a `tool.call` hook), by name: the account's and the
- * project's AGENTS.md `hooks:` and the agent's own, resolved as a step
- * resolves them. What the flow canvas marks (FOL-792) and `flow show`
- * prints; the step itself reads the same resolution at run time. A file
- * that does not parse asks nothing here: `check` reports it.
+ * (`can: [ask]` on a `tool.call` hook): the account's and the project's
+ * AGENTS.md `hooks:` and the agent's own, resolved as a step resolves them
+ * (stepHookOpts' names, one resolution). What the flow canvas marks and
+ * `flow show` prints. An agent name that is not one, or a file that does
+ * not parse, asks nothing here: `check` reports it.
  */
-export function askingStepHooks(tenant: string, workspace: string, agent: string): string[] {
+export function askingStepHooks(tenant: string, workspace: string, agent: string): AskingHook[] {
+  if (!isAgentName(agent)) return [];
   const agentDir = path.join(workspaceDir(tenant, workspace), "agents", agent);
   const file = path.join(agentDir, "agent.md");
   let front: Record<string, unknown> = {};
@@ -1304,10 +1312,14 @@ export function askingStepHooks(tenant: string, workspace: string, agent: string
   } catch {
     return [];
   }
-  const { names } = stepHookOpts(agentDir, tenant, front, false, { run_id: null, step: null, agent, workspace });
+  const names = [...new Set([
+    ...hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks),
+    ...hookNames(readAgentsMd(workspaceRootOf(agentDir))?.data?.hooks),
+    ...hookNames(front.hooks),
+  ])];
   if (!names.length) return [];
   const { hooks } = resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names });
-  return hooks.filter(hookMayAsk).map((h) => h.name);
+  return hooks.filter(hookMayAsk).map((h) => ({ name: h.name, bash: matchesTool(h.tool, "Bash") }));
 }
 
 export function agentContext(
