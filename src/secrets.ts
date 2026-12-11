@@ -1152,8 +1152,9 @@ function withNewConsent(value: string): string {
 function withoutConsent(value: string): string {
   if (!isOAuth2Value(value)) return value;
   try {
+    // Written out again either way: a recipe stored with other spacing is
+    // the same grant, and shares its refresh (Codex).
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-    if (config.consent === undefined) return value;
     const { consent: _when, ...rest } = config;
     return OAUTH2_PREFIX + JSON.stringify(rest);
   } catch {
@@ -1168,11 +1169,12 @@ export function credentialIdentity(value: string): string {
   if (!isOAuth2Value(value)) return value;
   try {
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-    // Stored before consent ids: only a provider's rotation has changed it
-    // since (every write a person makes now carries one), so it is compared
-    // without its refresh token too.
+    // Stored before consent ids: compared whole (two such grants of one
+    // client differ only in their refresh token), until its first rotation
+    // gives it an id (replaceOAuth2RefreshToken).
+    if (typeof config.consent !== "string" || !config.consent) return value;
     const { refresh_token: _rotates, ...rest } = config;
-    return (typeof config.consent === "string" && config.consent ? OAUTH2_PREFIX : "@oauth2-before-consent ") + JSON.stringify(rest);
+    return OAUTH2_PREFIX + JSON.stringify(rest);
   } catch {
     return value;
   }
@@ -1220,7 +1222,8 @@ export function tokenCacheKey(kind: "oauth2" | "sa" | "tx", storedValue: string,
 export function replaceOAuth2RefreshToken(tenant: string, name: string, workspace: string | undefined, usedValue: string, refreshToken: string): boolean {
   if (!isOAuth2Value(usedValue)) return false;
   const config = JSON.parse(usedValue.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-  const next = OAUTH2_PREFIX + JSON.stringify({ ...config, refresh_token: refreshToken });
+  // The same consent, carried over; one stored before consent ids gets one now.
+  const next = OAUTH2_PREFIX + JSON.stringify({ ...config, consent: config.consent || crypto.randomUUID(), refresh_token: refreshToken });
   for (const scope of workspace ? [workspace, undefined] : [undefined]) {
     let replaced = false;
     mutateVault(tenant, scope, (all) => {

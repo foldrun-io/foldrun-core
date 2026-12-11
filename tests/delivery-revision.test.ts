@@ -122,13 +122,16 @@ test("a filter that no delivery can have passed (cyclic, or past the size the ma
   assert.notEqual(deliveryRevision({ ...base, filter: { v: "1" } }), deliveryRevision({ ...base, filter: { v: 1 } }));
 });
 
-test("where a chained or storage event must come from is part of its door", () => {
+test("where a chained or storage event must come from is part of its door (only the selectors its trigger reads); a header's case is not", () => {
   const { selectorRevision } = await_selector;
   const st = { ...base, trigger: "storage", path: "incoming/" } as never;
   assert.notEqual(selectorRevision(st), selectorRevision({ ...(st as object), path: "approved/" } as never));
   const ch = { ...base, trigger: "flow", after: "build", on: "completed" } as never;
   assert.notEqual(selectorRevision(ch), selectorRevision({ ...(ch as object), on: "failed" } as never));
   assert.notEqual(selectorRevision({ ...base, trigger: "webhook" } as never), selectorRevision({ ...base, trigger: "email" } as never));
+  assert.equal(selectorRevision(st), selectorRevision({ ...(st as object), after: "leftover" } as never), "a storage flow never reads after:");
+  const hs = (headers: Record<string, string>) => deliveryRevision({ ...base, socket: { protocol: "sse", url: "https://a.example/e", headers, query: {}, protocols: [], send: [], secrets: [] } as never });
+  assert.equal(hs({ Authorization: "x" }), hs({ authorization: "x" }));
 });
 
 test("a stream's source is part of its door", () => {
@@ -163,10 +166,12 @@ test("an oauth2 credential: a provider's refresh-token rotation is the same cred
   const kept = JSON.parse(rotated.slice("@oauth2 ".length));
   setSecret("acme", "FEED", "@oauth2 " + JSON.stringify({ ...kept, refresh_token: "someone-else" }), "desk");
   assert.notEqual(credentialIdentity(getSecret("acme", "FEED", "desk")!.value), credentialIdentity(rotated), "a raw recipe keeping the old consent id is still a new consent");
-  // Stored before consent ids: a rotation keeps its identity too.
+  // Stored before consent ids: compared whole (two such grants of one client differ only in the token)…
   const before = (rt: string) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: rt })}`;
-  assert.equal(credentialIdentity(before("a")), credentialIdentity(before("b")));
-  assert.notEqual(credentialIdentity(before("a")), credentialIdentity(rotated), "and is not a consent-stamped one");
+  assert.notEqual(credentialIdentity(before("a")), credentialIdentity(before("b")));
+  // (Its first rotation gives it a consent id: replaceOAuth2RefreshToken.)
+  const { tokenCacheKey } = await import("../src/secrets.ts");
+  assert.equal(tokenCacheKey("oauth2", before("a")), tokenCacheKey("oauth2", before("a").replace(":", ": ")), "spacing is the same grant for the refresh cache");
 });
 
 test("a stream's headers that differ only in case are refused (which is sent would hang on their order); arrival readings never repeat", async () => {

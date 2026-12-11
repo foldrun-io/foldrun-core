@@ -115,7 +115,14 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
     filter = canonical(flow.filter, true);
     // The secret names are derived in the order headers name them: sorted,
     // so a reordered header is the same stream (protocols and send keep theirs).
-    socket = canonical(flow.socket ? { ...flow.socket, secrets: [...flow.socket.secrets].sort() } : null, false);
+    // Header names are one name whatever their case (refused twice in one
+    // flow), so a change of case alone is the same stream.
+    socket = canonical(
+      flow.socket
+        ? { ...flow.socket, headers: Object.fromEntries(Object.entries(flow.socket.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])), secrets: [...flow.socket.secrets].sort() }
+        : null,
+      false,
+    );
   } catch (err) {
     // Unreadable as a door: a fingerprint no delivery has.
     return `unsupported:${(err as Error).message}:${crypto.randomUUID()}`;
@@ -123,10 +130,11 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
   const shape = {
     // What a delivery must come from, by trigger: a chained flow's run and
     // outcome, a storage flow's prefix (they are checked before the gate).
+    // Only the selectors its own trigger reads: a leftover one is no check.
     trigger: flow.trigger ?? null,
-    after: flow.after ?? null,
-    on: flow.on ?? null,
-    path: flow.path ?? null,
+    after: flow.trigger === "flow" ? (flow.after ?? null) : null,
+    on: flow.trigger === "flow" ? (flow.on ?? null) : null,
+    path: flow.trigger === "storage" ? (flow.path ?? null) : null,
     signature: flow.signature ?? null,
     // Read only when a signature is checked: a leftover name is no check.
     signingSecret: flow.signature ? (flow.signingSecret ?? null) : null,
