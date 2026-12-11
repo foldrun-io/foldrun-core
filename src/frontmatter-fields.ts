@@ -358,9 +358,9 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "on-fail", type: "string", validated: true, help: "the agent ([[name]]) that takes over when this step fails" },
   { key: "onfail", type: "string", validated: true, legacy: true, help: "the older spelling of on-fail" },
   { key: "wait", type: "string", validated: true, help: "pause first (`90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
-  { key: "preview", type: ["string", "list"], validated: true, help: "what the approval box shows: paths under storage/, globs allowed" },
+  { key: "preview", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
   { key: "delegate", type: "string", validated: true, help: "who the step's agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
-  { key: "inputs", type: ["string", "list"], validated: true, help: "the project files the step works from (workspace/… paths or globs), named in its prompt" },
+  { key: "inputs", type: "string", validated: true, help: "the project files the step works from: workspace/… paths or globs, comma-separated, or none" },
   { key: "context", type: "string", values: ["all", "inputs"], validated: true, help: "inputs: hand the step its instruction and inputs: only, not the earlier results" },
   { key: "reuse", type: "boolean", validated: true, help: "a read-only checker given exactly what an earlier run had takes that answer: nothing runs" },
 ];

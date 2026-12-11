@@ -49,11 +49,15 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
       else agent.add(key);
     }
   }
+  // AGENTS.md read straight from its file: readAgentsMd(…)?.data?.x
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/readAgentsMd\([^;]*?\)\??\.data\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) workspace.add(m[1]!);
+  }
   // listAgents reads an agent.md as `data`.
   const store = src("store.ts");
   const list = store.slice(store.indexOf("export function listAgents"));
   for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
-  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
   assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
   assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
