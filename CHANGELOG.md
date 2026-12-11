@@ -13,6 +13,20 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [49.1.0] — 2026-12-11
+
+- test(frontmatter): the guard reads key lists walked as front[k] (FOL-791 Codex r10) ([2ba9717](https://github.com/foldrun-io/foldrun-core/commit/2ba9717))
+- test(frontmatter): the guard reads listWorkspaces' AGENTS.md fields (FOL-791 Codex r9) ([29706fb](https://github.com/foldrun-io/foldrun-core/commit/29706fb))
+- fix(completions): AGENTS.md fields only where the schema says AGENTS.md (flows/AGENTS.md is a flow); the guard counts accountKeys reads (FOL-791 Codex r8) ([1735387](https://github.com/foldrun-io/foldrun-core/commit/1735387))
+- fix(completions): the schema's path decides a file's kind before its name (library/flows/agent.md is a flow); the guard covers readAgentsMdKeys and the picked locale fields (FOL-791 Codex r7) ([6cd847c](https://github.com/foldrun-io/foldrun-core/commit/6cd847c))
+- test(frontmatter): the guard reads AGENTS.md through workspaceFrontmatter too, and variables holding either reader (FOL-791 Codex r6) ([1483a39](https://github.com/foldrun-io/foldrun-core/commit/1483a39))
+- fix(completions): library copies are read as their kind (step options in library/flows); the guard counts workspaceFront reads (FOL-791 Codex r5) ([9b00179](https://github.com/foldrun-io/foldrun-core/commit/9b00179))
+- fix(frontmatter): inputs:/preview: are comma-separated text; the guard reads AGENTS.md straight from readAgentsMd too (FOL-791 Codex r4) ([2dc107c](https://github.com/foldrun-io/foldrun-core/commit/2dc107c))
+- fix(frontmatter): delegate: help says the agent picks follow-ups; the guard checks deploy's reads against both schemas and listAgents' against the agent's (FOL-791 Codex r3) ([c8c97cd](https://github.com/foldrun-io/foldrun-core/commit/c8c97cd))
+- fix(frontmatter): step timeout takes a duration; a bullet is not a step option; the guard checks agent and AGENTS.md reads each against its own schema, agentFront included (FOL-791 Codex r2) ([4386848](https://github.com/foldrun-io/foldrun-core/commit/4386848))
+- fix(frontmatter): case:/loop:/until: help says what the runner does; only a real hook path is a hook; the field guard checks agent fields only (FOL-791 Codex r1) ([af51b73](https://github.com/foldrun-io/foldrun-core/commit/af51b73))
+- feat(frontmatter): step options join the one schema; the editor offers all of them, and hook.md fields (FOL-791) ([a8b30b7](https://github.com/foldrun-io/foldrun-core/commit/a8b30b7))
+
 ## [49.0.0] — 2026-12-11
 
 ### Breaking changes
