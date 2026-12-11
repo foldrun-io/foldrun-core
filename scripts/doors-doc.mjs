@@ -62,6 +62,25 @@ Each *Yes* is proven by tests that run on every change. *—* means the door
 is not for that. \`/v1/messages\` is a model door: it answers one model call
 and never runs an agent.
 
+## In and Out in the dashboard
+
+Direction is who starts the call. **In** is something outside calling
+foldrun; **Out** is foldrun calling something outside. The team and each
+project have the same two sections:
+
+- **Team → In**: *API keys* (personal keys), *Connected apps* (apps you
+  approved by signing in) and *API endpoints* (the shared addresses: REST,
+  MCP, the run socket and the model API).
+- **Project → In**: *Flow endpoints*, every flow's own webhook, email or A2A
+  address, with the token that opens it, the checks at its door and the
+  deliveries that reached it.
+- **Out**: *Event subscriptions* (the team's own events) or *Flow
+  notifications* (a project's \`notify:\`), then *MCP servers*, *Remote
+  agents* and *APIs & services*, what the agents call.
+
+What starts a flow on its own (a schedule, a watch) is under the project's
+*Triggers*, beside Flows: it is not an outside caller.
+
 ${summary}
 
 ${sections}
