@@ -32,16 +32,18 @@ test("every agent field the runner reads is in the schema", () => {
 });
 
 test("every agent field any core file reads is in the schema, not only the runner's (FOL-791)", () => {
-  // A local that is merely named `front` and is not frontmatter: the raw
-  // text (context-tools, network) or a set derived from it (package).
-  const NOT_FIELDS = new Set(["matchAll", "splice", "inline"]);
+  // Reads that are not an agent field, each for a reason: a local merely
+  // named `front` (the raw text in context-tools and network, a derived set
+  // in package, the lines in store), and deploy.ts reading `schedule:` on an
+  // agent only to refuse it.
+  const NOT_FIELDS = new Set(["matchAll", "splice", "inline", "filter", "schedule"]);
   const dir = path.join(import.meta.dirname, "..", "src");
   const read = new Set<string>();
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
     for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\bfront\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) if (!NOT_FIELDS.has(m[1]!)) read.add(m[1]!);
   }
   assert.ok(read.size >= 30, `expected reads across core, found ${[...read]}`);
-  assert.deepEqual(missing(read, ["agent", "agents-md", "flow"]), []);
+  assert.deepEqual(missing(read, ["agent", "agents-md"]), []);
 });
 
 test("step options: parseFlow takes exactly the schema's, and handles each one (FOL-791)", () => {
@@ -114,6 +116,13 @@ test("the editor offers every step option under a flow step, from the schema (FO
   assert.deepEqual(want.filter((k) => !got.has(k)), [], "a step option the editor never offers");
   assert.ok(!got.has("onfail"), "the old spelling is not offered");
   for (const k of want) assert.ok(at(k).includes(k), `typing ${k} offers it`);
+});
+
+test("only a real hook path is read as a hook; a note under knowledge/hooks/ stays a note (FOL-791 Codex r1)", () => {
+  const fields = (p: string) => (completionsAt(p, "---\no", 5, VOCAB)?.items ?? []).map((c) => c.label);
+  assert.ok(fields("hooks/h/hook.md").includes("on"));
+  assert.ok(fields("library/hooks/h/hook.md").includes("on"));
+  assert.ok(!fields("knowledge/hooks/h/hook.md").includes("on"), "a document about hooks is a note");
 });
 
 test("a path maps to its schema", () => {

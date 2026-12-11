@@ -317,7 +317,7 @@ export function fileKind(path: string): FileKind {
   if (/(^|\/)AGENTS\.md$/.test(path) || path === "project.md") return "agent";
   if (/(^|\/)agent\.md$/.test(path)) return "agent";
   if (/(^|\/)SKILL\.md$/.test(path) || /^skills\//.test(path)) return "skill";
-  if (/(?:^|\/)hooks\/[^/]+\/hook\.md$/.test(path)) return "hook";
+  if (schemaKindOf(path) === "hook") return "hook";
   if (/(^|\/)tools\//.test(path)) return "tool";
   if (/^flows\//.test(path)) return "flow";
   if (/^evals\//.test(path)) return "evalFile";
