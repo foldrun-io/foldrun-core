@@ -5,6 +5,7 @@
 // read-only checker over declared files, in a sandbox. Everything here is pure: no file, store or clock is read
 // except where a function takes it as an argument, so each rule has a unit test of its own.
 
+import { hookNames } from "./hooks.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -108,7 +109,8 @@ export function reuseAgentProblem(front: ReuseAgentFront, isStartHook: (name: st
   if (!taken.has("install") && !taken.has("mcp__foldrun_install__install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
   const has = (v: unknown) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v as object).length));
   if (has(front.secrets)) return "it declares secrets:, and a secret's rotation cannot be seen in what is kept";
-  const stepHooks = Array.isArray(front.hooks) ? front.hooks.filter((h) => !(typeof h === "string" && isStartHook(h))) : typeof front.hooks === "string" && isStartHook(front.hooks) ? [] : front.hooks;
+  // Names read as the runner reads them (hookNames: lists, `a, b`, [[links]]); an object (Claude Code's own hooks) stays as written.
+  const stepHooks = Array.isArray(front.hooks) || typeof front.hooks === "string" ? hookNames(front.hooks).filter((h) => !isStartHook(h)) : front.hooks;
   if (has(stepHooks)) return "it has hooks:, which can change what the step sees or answers";
   if (has(front.runtime)) return "it declares runtime:, whose install runs code before the first read";
   for (const k of ["mcpServers", "apis", "remotes", "agents", "subagents", "scripts"] as const) {

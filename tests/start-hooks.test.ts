@@ -202,3 +202,14 @@ test("an account's hooks: that is not a name or list refuses; an agent naming on
   assert.match(reuseAgentProblem(front) ?? "", /hooks:/, "without knowing it is a start hook: refused");
   assert.equal(reuseAgentProblem(front, (n) => n === "office-hours"), null, "a start hook does not stop reuse");
 });
+
+test("linked names in an account's hooks:, and `a, b` read as the runner reads them for reuse", async () => {
+  const { reuseAgentProblem } = await import("../src/step-reuse.ts");
+  const tenant = "links";
+  fs.mkdirSync(path.join(DATA, tenant, "workspaces", "desk"), { recursive: true });
+  fs.writeFileSync(path.join(DATA, tenant, "AGENTS.md"), "---\nhooks:\n  - [[office-hours]]\n---\n");
+  const r = resolveStartHooks({ tenant, workspace: "desk" });
+  assert.ok(!r.problems.some((p) => /a name or a list/.test(p)), JSON.stringify(r.problems));
+  const front = { tools: ["read"], disallowedTools: ["install"], hooks: "first-gate, second-gate" };
+  assert.equal(reuseAgentProblem(front, (n) => n === "first-gate" || n === "second-gate"), null);
+});

@@ -167,7 +167,9 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
   // An account's or project's hooks: is a name or a list of names; anything else is an error, never "none".
   for (const [where, x] of [["the account's AGENTS.md", account], ["the project's AGENTS.md", project]] as const) {
     const h = "hooks" in x ? x.hooks : undefined;
-    if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every((n) => typeof n === "string"))) unreadable.push(`${where}: hooks: is a name or a list of names, so its start hooks are unknown`);
+    // A name, `[[name]]` (YAML reads it as a nested list), or a list of either — as hookNames reads them.
+    const nameLike = (n: unknown): boolean => typeof n === "string" || (Array.isArray(n) && n.length > 0 && n.every((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))));
+    if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every(nameLike))) unreadable.push(`${where}: hooks: is a name or a list of names, so its start hooks are unknown`);
   }
   if (unreadable.length) return { hooks: [], problems: unreadable };
   const names = [...new Set([
