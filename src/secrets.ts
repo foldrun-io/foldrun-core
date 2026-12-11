@@ -690,6 +690,24 @@ export function getSecret(
   return shared === null ? null : { value: shared, scope: "account" };
 }
 
+/** getSecret and the sites of the very record its value came from, in one
+ *  read: a value is never paired with another record's bindings (Codex). */
+export function secretWithSites(
+  tenant: string,
+  name: string,
+  workspace?: string,
+): { value: string; scope: SecretScope; sites: string[] } | null {
+  if (workspace) {
+    const rec = read(tenant, workspace)[name];
+    const own = openRecord(tenant, workspace, name, rec);
+    if (own !== null) return { value: own, scope: "workspace", sites: [...(rec?.sites ?? [])] };
+  }
+  const rec = read(tenant)[name];
+  if (workspace && !usableIn(rec, workspace)) return null;
+  const shared = openRecord(tenant, undefined, name, rec);
+  return shared === null ? null : { value: shared, scope: "account", sites: [...(rec?.sites ?? [])] };
+}
+
 /** May the ACCOUNT's secret `name` be used for this workspace? True when it
  *  is not limited (or not set); for callers that read the account's copy on
  *  a workspace's behalf without getSecret's workspace-first lookup — the
@@ -1603,10 +1621,11 @@ export async function materializeSecrets(
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const link = ctx ? await platform.noteOAuthRefresh(ctx, name, message).catch(() => undefined) : undefined;
+        // Only whose it is: never the subjects or anything else the caller gave (Codex).
+        const link = ctx ? await platform.noteOAuthRefresh({ tenant: ctx.tenant, ...(ctx.workspace !== undefined ? { workspace: ctx.workspace } : {}) }, name, message).catch(() => undefined) : undefined;
         throw new Error(`secret ${name}: ${message}${link ? ` — reconnect it in one click: ${link}` : ""}`);
       }
-      if (ctx) await platform.noteOAuthRefresh(ctx, name, null).catch(() => undefined);
+      if (ctx) await platform.noteOAuthRefresh({ tenant: ctx.tenant, ...(ctx.workspace !== undefined ? { workspace: ctx.workspace } : {}) }, name, null).catch(() => undefined);
     } else if (value.startsWith(TOKEN_EXCHANGE_PREFIX)) {
       out[name] = await materializeTokenExchange(name, value, env, ctx);
     } else if (value.startsWith(SERVICE_ACCOUNT_PREFIX)) {

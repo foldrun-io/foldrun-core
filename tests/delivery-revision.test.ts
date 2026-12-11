@@ -260,7 +260,24 @@ test("a watch's address is in its revision; a large accepted stream still has a 
   assert.equal(deliveryRevision(big), deliveryRevision(big), "stable, never a fresh refusal");
   assert.ok(!String(deliveryRevision(big)).startsWith("unsupported:"));
   const a = await import("../src/arrival.ts");
-  const b = await import("../src/arrival.ts?copy");
+  // A second copy of the module, as a second bundle loads it (the built test runs from .js).
+  const b = await import(new URL(`../src/arrival.${import.meta.url.endsWith(".js") ? "js" : "ts"}?copy`, import.meta.url).href);
   const xs = Array.from({ length: 200 }, (_, i) => (i % 2 ? a : b).arrivalNow());
   for (let i = 1; i < xs.length; i++) assert.ok(xs[i]! > xs[i - 1]!, "two copies of the module share the clock");
+});
+
+test("an OAuth refresh's health note is told whose it is, never the subjects the caller gave", async () => {
+  const { registerPlatform, resetPlatform } = await import("../src/platform.ts");
+  const { materializeSecrets } = await import("../src/secrets.ts");
+  const seen: unknown[] = [];
+  registerPlatform({ noteOAuthRefresh: async (ctx: unknown) => void seen.push(ctx) } as never);
+  try {
+    const rec = `@oauth2 ${JSON.stringify({ token_url: "https://127.0.0.1:1/token", client_id: "c", refresh_token: "r" })}`;
+    await materializeSecrets({ T: rec }, { tenant: "acme", workspace: "desk", subjects: { S: { value: "secret-subject", sites: [] } } }).catch(() => {});
+    assert.ok(seen.length >= 1);
+    assert.ok(!JSON.stringify(seen).includes("secret-subject"));
+    assert.deepEqual(seen[0], { tenant: "acme", workspace: "desk" });
+  } finally {
+    resetPlatform();
+  }
 });

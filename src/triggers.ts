@@ -99,7 +99,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
       // FOL-595: the run it chains on pays for it — the member a person's
       // run was started by stays the payer down the chain.
       const payer = finished.payer;
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished), arrivedAt, ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished), arrivedAt });
       if (!gate.admit) {
         opsLog("info", "trigger.flow_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;
@@ -169,7 +169,7 @@ export async function fireStorageTriggers(
       const body = `by: ${by}\n${hits.map((h) => `- storage/${h}`).join("\n")}`;
       // A deploy that writes forty files under one prefix is one event, not
       // forty runs — which is exactly what `debounce:` is for.
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits }, arrivedAt, ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits }, arrivedAt });
       if (!gate.admit) {
         opsLog("info", "trigger.storage_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;
