@@ -399,6 +399,28 @@ function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: A
 }
 
 /**
+ * May this person decide a tool.call hook's approval (FOL-167)? The same two
+ * rules as a gate — the flow's `approvers:`, and nobody approves a run they
+ * started — and one more: there must be a person. A gate's token-bearing
+ * doors (an emailed link, an event) carry no actor and pass assertMayDecide;
+ * an approval has no such door, so a decision with no address is refused
+ * here rather than waved through. Throws 403 with the rule that refused.
+ */
+export function assertMayDecideApproval(
+  tenant: string,
+  workspace: string,
+  run: RunRecord,
+  decision: "approve" | "reject",
+  actor: { email?: string | null; role?: string | null } | null | undefined,
+): void {
+  const email = (actor?.email ?? "").trim().toLowerCase();
+  if (!email || !email.includes("@")) {
+    throw new ApprovalError("an approval is decided by a person — signed in, or with their own `foldrun login` — not by an API key made by hand", 403);
+  }
+  assertMayDecide(tenant, workspace, run, { decision, by: "", actor: { email, role: actor?.role ?? null } });
+}
+
+/**
  * A gate that ran out of time. `approve_within:` in the flow file stamps a
  * deadline when the run parks; past it, the gate is rejected and the run
  * fails, exactly as if a person had said no.

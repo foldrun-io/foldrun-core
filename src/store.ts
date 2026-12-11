@@ -3753,6 +3753,12 @@ export interface StepQuestion {
   by?: string | null;
   /** true when the wait ran out with no answer. */
   unanswered?: boolean;
+  /** FOL-167: a tool.call hook asked a person to approve a call — this is
+   *  that gate (its id is the question's), not a question to type an answer
+   *  to. Decided only by naming it on POST …/approve. */
+  approval?: { tool: string; hooks: string[] };
+  /** FOL-167: what the person decided on an approval. */
+  decision?: "approve" | "reject";
 }
 
 /** A message a person sent into a running step, and when the agent got it —

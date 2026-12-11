@@ -11,7 +11,7 @@
 import { MAX_TIMER_MS, setLongTimeout } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
-import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, type HookDef, type HookRecord } from "./hooks.ts";
+import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, type HookDef, type HookRecord } from "./hooks.ts";
 import fs from "node:fs";
 import { openPlain } from "./safe-open.ts";
 import os from "node:os";
@@ -23,6 +23,7 @@ import { CAPTURE_CAP, type Effort, type ModelCall } from "./store.ts";
 import { costOf, type TokenPrice } from "./catalog.ts";
 import type { TestEffect } from "./test-mode.ts";
 import type { OperatorEvent, PersonWaits } from "./operator.ts";
+import { notApprovedReason, type Approver } from "./hook-ask.ts";
 import { spawn } from "node:child_process";
 import { checkPaths, checkBashInput, isFilesystemTool, linkWorkspace, workspaceLinkEnv, resolveAgentPath, isWithin } from "./confine.ts";
 import { DELEGATE_TOOLS, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
@@ -168,6 +169,13 @@ export interface ExecOptions {
   /** Time spent waiting for a person's answer (ask_person) stops this
    *  step's `timeout:` clock (FOL-654): the same object the ask tool holds. */
   personWaits?: PersonWaits;
+  /** FOL-167: who a tool.call hook's `ask` goes to (hook-ask.ts buildApprover,
+   *  sharing the try's paid waiting with ask_person). Absent: nobody can
+   *  approve here, and a call a hook asks about does not run. */
+  approve?: Approver;
+  /** The longest one approval may wait, seconds — for the SDK hook's own
+   *  timeout, which must outlast it (a hook the SDK times out is blocked). */
+  approvalWaitSec?: number;
   /** The most this step may spend, in USD, before it is stopped mid-turn.
    *  The runner derives it from the flow's `budget:` and what the run has
    *  already spent; absent means no ceiling on this step. */
@@ -596,6 +604,15 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     }
   }
   const toolHooks = hooks.filter((h) => h.on === "tool.call");
+  // The SDK's own timeout for the PreToolUse callback: every tool.call hook
+  // in turn at its own timeout, the longest wait for a person when one of
+  // them may ask (FOL-167), and a margin for foldrun's own checks. Past it
+  // the call is blocked (onFailure below), so it must never be the shorter.
+  const preToolTimeoutSec = Math.ceil(
+    toolHooks.reduce((sum, h) => sum + h.timeoutSec, 0)
+      + (toolHooks.some(hookMayAsk) ? Math.max(0, opts.approvalWaitSec ?? 0) + 30 : 0)
+      + 60,
+  );
   const resultHooks = hooks.filter((h) => h.on === "tool.result");
 
   // run: (FOL-667) — the command in place of the model, through the gates the agent's own Bash goes through:
@@ -621,6 +638,14 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         if (!again.ok) return refuse(again.reason ?? "the shell check refused the rewrite");
         command = String((v.input as Record<string, unknown>).command ?? "");
         if (!command.trim()) return refuse("a tool.call hook rewrote it to nothing");
+      }
+      // FOL-167: a hook asked a person — about the command as it will run,
+      // every rewrite and check done. No yes, no shell.
+      if (v.decision === "ask") {
+        const asks = v.asks ?? [];
+        if (!opts.approve) return refuse(notApprovedReason({ decision: "none", why: "nobody can approve here" }, asks));
+        const out = await opts.approve({ tool: "Bash", input: { command }, asks });
+        if (out.decision !== "approve") return refuse(notApprovedReason(out, asks));
       }
     }
     // The input files' paths last, over anything declared with the same name (executeStep made them).
@@ -738,7 +763,14 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       // and leave the rest of the decision to canUseTool.
       hooks: {
         PreToolUse: [{
-          hooks: [async (hookInput: HookInput) => {
+          // Fail closed (FOL-167): the SDK's default lets the call go ahead
+          // when this callback throws, answers wrongly or outlasts its
+          // timeout — a guard that breaks must not become an open door. The
+          // timeout outlasts every tool.call hook in turn and, when one may
+          // ask, the longest wait for a person.
+          onFailure: "block" as const,
+          timeout: preToolTimeoutSec,
+          hooks: [async (hookInput: HookInput, _toolUseId: string | undefined, hookOpts?: { signal?: AbortSignal }) => {
             if (hookInput.hook_event_name !== "PreToolUse") return {};
             // A sub-agent's calls come through here too, tagged with its
             // name; anything outside its own list — or from a sub-agent this
@@ -792,28 +824,68 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                 refundCall();
                 return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: v.reason! } };
               }
-              if (v.input) {
-                // A rewritten call is answered "allow", and an allow skips
-                // canUseTool — where the shell and path confinement live. So
-                // the rewrite goes through the same checks here: a hook can
-                // narrow what the agent does, never widen it.
+              const deny = (why: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: why } });
+              // A rewritten call is answered "allow", and an allow skips
+              // canUseTool — where the shell and path confinement live. So
+              // the input it will run with goes through the same checks here:
+              // a hook can narrow what the agent does, never widen it. An
+              // approved call (FOL-167) is answered "allow" too, so it is
+              // checked the same way, rewritten or not.
+              const finalCheck = (final: Record<string, unknown>, what: string): { ok: true; input: Record<string, unknown> } | { ok: false; why: string } => {
                 const again = hookInput.tool_name === "Bash"
-                  ? checkBashInput(v.input as Record<string, unknown>)
+                  ? checkBashInput(final)
                   : isFilesystemTool(hookInput.tool_name)
-                    ? checkPaths(hookInput.tool_name, v.input, { agentDir, workspaceRoot, libraryRoot, configWrites: opts.configWrites })
+                    ? checkPaths(hookInput.tool_name, final, { agentDir, workspaceRoot, libraryRoot, configWrites: opts.configWrites })
                     : { ok: true as const };
                 const granted = opts.allowed.includes(hookInput.tool_name) || fromGrantedMcp(hookInput.tool_name);
                 // The sub-agent guard read the ORIGINAL input: a rewrite of a
                 // delegation could otherwise swap subagent_type for one this
                 // step never declared (or the SDK's general-purpose).
-                const delegation = guardSubagent ? guardSubagent({ agentId, agentType, tool: hookInput.tool_name, input: v.input }) : null;
+                const delegation = guardSubagent ? guardSubagent({ agentId, agentType, tool: hookInput.tool_name, input: final }) : null;
                 if (!again.ok || !granted || delegation) {
-                  refundCall();
-                  const why = !granted ? `Tool ${hookInput.tool_name} is not enabled for this agent.` : delegation ? `the rewritten call: ${delegation}` : `the rewritten call: ${again.reason}`;
-                  emit("error", why, via ? { subagent: via } : undefined);
-                  return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: why } };
+                  return { ok: false, why: !granted ? `Tool ${hookInput.tool_name} is not enabled for this agent.` : delegation ? `${what}: ${delegation}` : `${what}: ${again.reason}` };
                 }
-                return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, updatedInput: again.updatedInput ?? v.input } };
+                return { ok: true, input: (again.updatedInput ?? final) as Record<string, unknown> };
+              };
+              if (v.decision === "ask") {
+                // FOL-167: the person is asked about the call as it will run —
+                // after every rewrite and every check — and only a yes runs
+                // it, with exactly that input, once.
+                const asks = v.asks ?? [];
+                const checked = finalCheck((v.input ?? input) as Record<string, unknown>, "the call");
+                if (!checked.ok) {
+                  refundCall();
+                  emit("error", checked.why, via ? { subagent: via } : undefined);
+                  return deny(checked.why);
+                }
+                const out = opts.approve
+                  ? await opts.approve({ tool: hookInput.tool_name, input: checked.input, asks, ...(via ? { subagent: via } : {}) }, hookOpts?.signal)
+                  : ({ decision: "none", why: "nobody can approve here" } as const);
+                if (out.decision !== "approve" || hookOpts?.signal?.aborted) {
+                  refundCall();
+                  return deny(out.decision === "approve" ? notApprovedReason({ decision: "none", why: "the call was cancelled while it waited" }, asks) : notApprovedReason(out, asks));
+                }
+                // The wait may have been long: a path checked before it may
+                // now resolve elsewhere (a link changed meanwhile). The same
+                // checks again, on the approved input; anything they would
+                // refuse or change now is not what the person approved.
+                const recheck = finalCheck(checked.input, "the approved call");
+                if (!recheck.ok || JSON.stringify(recheck.input) !== JSON.stringify(checked.input)) {
+                  refundCall();
+                  const why = recheck.ok ? "the approved call no longer passes foldrun's checks as it did when it was asked about" : recheck.why;
+                  emit("error", why, via ? { subagent: via } : undefined);
+                  return deny(`${why} — it did not run.`);
+                }
+                return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, updatedInput: checked.input } };
+              }
+              if (v.input) {
+                const checked = finalCheck(v.input, "the rewritten call");
+                if (!checked.ok) {
+                  refundCall();
+                  emit("error", checked.why, via ? { subagent: via } : undefined);
+                  return deny(checked.why);
+                }
+                return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, updatedInput: checked.input } };
               }
             }
             if (!verdict?.updatedInput) return {};

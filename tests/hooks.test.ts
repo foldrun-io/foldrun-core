@@ -333,7 +333,7 @@ test("parseAnswer: shapes", () => {
   assert.match(parseAnswer("tool.call", "{\"decision\":\"allow\"}\ntrailing noise").failure!, /last line of output is not JSON/);
   assert.match(parseAnswer("tool.call", "[1,2]").failure!, /other than a JSON object/);
   assert.match(parseAnswer("tool.call", "null").failure!, /other than a JSON object/);
-  assert.match(parseAnswer("tool.call", "{\"decision\":\"maybe\"}").failure!, /decision must be allow or deny/);
+  assert.match(parseAnswer("tool.call", "{\"decision\":\"maybe\"}").failure!, /decision must be allow, deny or ask/);
   assert.match(parseAnswer("tool.call", "{\"decision\":\"deny\"}").failure!, /a deny needs a reason/);
   assert.match(parseAnswer("tool.call", "{\"decision\":\"deny\",\"reason\":5}").failure!, /reason must be text/);
   assert.match(parseAnswer("tool.call", "{\"input\":[1]}").failure!, /input must be the tool's whole input/);
