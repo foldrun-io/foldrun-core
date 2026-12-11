@@ -1307,9 +1307,10 @@ export function askingStepHooks(tenant: string, workspace: string, agent: string
   if (!isAgentName(agent)) return [];
   const agentDir = path.join(workspaceDir(tenant, workspace), "agents", agent);
   const file = path.join(agentDir, "agent.md");
-  let front: Record<string, unknown> = {};
+  // No agent.md: the step fails "agent not found" before any hook runs.
+  let front: Record<string, unknown>;
   try {
-    if (fs.existsSync(file)) front = configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
+    front = configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
   } catch {
     return [];
   }

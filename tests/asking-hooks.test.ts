@@ -63,7 +63,7 @@ test("the step hooks that may ask: the agent's, the project's and the account's,
     ], "bash: false for a hook whose tool: cannot match a run: command");
     const shared = [{ name: "acct-ask", bash: false }, { name: "project-ask", bash: true }];
     assert.deepEqual(askingStepHooks("t1", "desk", "reader").sort(byName), shared, "the account's and the project's AGENTS.md hooks reach every agent");
-    assert.deepEqual(askingStepHooks("t1", "desk", "nobody").sort(byName), shared, "an agent with no file still gets them");
+    assert.deepEqual(askingStepHooks("t1", "desk", "nobody"), [], "no agent.md: the step fails before any hook runs");
     assert.deepEqual(askingStepHooks("t1", "desk", "../other/agents/writer"), [], "a path is not an agent name");
   });
 });
