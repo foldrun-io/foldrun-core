@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [48.2.1] — 2026-12-11
+
+- docs(doors): In and Out in the dashboard, a section on the generated page (#402) ([63731b4](https://github.com/foldrun-io/foldrun-core/commit/63731b4))
+- fix(runner): jq in the runner image (FOL-785) ([95c07ba](https://github.com/foldrun-io/foldrun-core/commit/95c07ba))
+
 ## [48.2.0] — 2026-12-10
 
 - fix(converse): Codex round 2 — an unreadable event is an error; a large frame is joined once ([f753df8](https://github.com/foldrun-io/foldrun-core/commit/f753df8))
