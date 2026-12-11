@@ -85,10 +85,11 @@ test("a project hook whose hook.md is unreadable shadows the library's start hoo
   fs.rmSync(path.join(lib, "hooks"), { recursive: true });
 });
 
-test("filter: as the matcher reads it — key order is the same door, a date is its day, an unset secret is never a value", () => {
+test("filter: as the matcher reads it — key order is the same door, a date is a date, an unset secret is never a value", () => {
   const f = (filter: unknown) => deliveryRevision({ ...base, filter }, [], [], {});
   assert.equal(f({ a: [1], b: { c: 2, d: 3 } }), f({ b: { d: 3, c: 2 }, a: [1] }));
-  assert.equal(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01" }));
+  // A date and its text are not the same filter everywhere (starts_with wants a string): another door.
+  assert.notEqual(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01" }));
   assert.notEqual(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01T00:00:00.000Z" }));
   const s = (v: string | null) => deliveryRevision(base, [], [], { "sign:K": v });
   assert.notEqual(s(null), s("\u0000unset"));
@@ -133,4 +134,24 @@ test("a stream's source is part of its door", () => {
   assert.notEqual(sock("https://a.example/events"), sock("https://b.example/events"));
   const two = (secrets: string[]) => deliveryRevision({ ...base, socket: { protocol: "sse", url: "https://a.example/e", headers: {}, query: {}, protocols: [], send: [], secrets } as never }, [], [], {});
   assert.equal(two(["A", "B"]), two(["B", "A"]), "headers reordered: the same stream");
+});
+
+test("a filter's lists are sets; a YAML date is not its text; an expanded filter past the size the walk reads is a changed door", () => {
+  assert.equal(deliveryRevision({ ...base, filter: { action: ["opened", "reopened"] } }), deliveryRevision({ ...base, filter: { action: ["reopened", "opened", "opened"] } }));
+  assert.notEqual(deliveryRevision({ ...base, filter: { d: { starts_with: new Date("2026-12-01") } } }), deliveryRevision({ ...base, filter: { d: { starts_with: "2026-12-01" } } }));
+  const long = "x".repeat(100_000);
+  assert.match(deliveryRevision({ ...base, filter: { a: [long, long + "1", long + "2"] } }), /^unsupported:/);
+});
+
+test("an oauth2 credential: a provider's refresh-token rotation is the same credential, a new consent is not", async () => {
+  const { setOAuth2Secret, getSecret, replaceOAuth2RefreshToken, credentialIdentity } = await import("../src/secrets.ts");
+  setOAuth2Secret("acme", "FEED", { token_url: "https://auth.example.com/token", client_id: "c", refresh_token: "r1" }, "desk");
+  const first = getSecret("acme", "FEED", "desk")!.value;
+  assert.ok(replaceOAuth2RefreshToken("acme", "FEED", "desk", first, "r2"));
+  const rotated = getSecret("acme", "FEED", "desk")!.value;
+  assert.notEqual(rotated, first);
+  assert.equal(credentialIdentity(rotated), credentialIdentity(first));
+  setOAuth2Secret("acme", "FEED", { token_url: "https://auth.example.com/token", client_id: "c", refresh_token: "r2" }, "desk");
+  assert.notEqual(credentialIdentity(getSecret("acme", "FEED", "desk")!.value), credentialIdentity(rotated), "set again: maybe another account");
+  assert.equal(credentialIdentity("@oauth2 {\"refresh_token\":\"a\"}"), "@oauth2 {\"refresh_token\":\"a\"}", "no consent id: compared whole");
 });

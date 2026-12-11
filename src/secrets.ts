@@ -1050,6 +1050,10 @@ export interface OAuth2Config {
   client_secret?: string;
   /** Required for the refresh grant; absent for client_credentials. */
   refresh_token?: string;
+  /** One person's consent: set anew each time the secret is set, carried
+   *  over when a provider rotates the refresh token, so a rotation is the
+   *  same credential and a new consent (maybe another account) is not. */
+  consent?: string;
   /** "refresh_token" (default — user-consented) or "client_credentials"
    *  (machine-to-machine: no user, no refresh token, re-exchanged on
    *  expiry). One machinery, two grants. */
@@ -1123,11 +1127,38 @@ export function setOAuth2Secret(
   if (!isSecureUrl(config.token_url)) {
     throw new Error("token_url must be https — a refresh token over http is a leaked one");
   }
-  setSecret(tenant, name, OAUTH2_PREFIX + JSON.stringify(config), workspace, "oauth2", limit);
+  setSecret(tenant, name, OAUTH2_PREFIX + JSON.stringify({ ...config, consent: crypto.randomUUID() }), workspace, "oauth2", limit);
 }
 
 export function isOAuth2Value(value: string): boolean {
   return value.startsWith(OAUTH2_PREFIX);
+}
+
+function withoutConsent(value: string): string {
+  if (!isOAuth2Value(value)) return value;
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (config.consent === undefined) return value;
+    const { consent: _when, ...rest } = config;
+    return OAUTH2_PREFIX + JSON.stringify(rest);
+  } catch {
+    return value;
+  }
+}
+
+/** A stored value as the credential it is, for comparing over time: an
+ *  oauth2 secret with a consent id without its refresh token (a provider's
+ *  rotation is the same credential); anything else as stored. */
+export function credentialIdentity(value: string): string {
+  if (!isOAuth2Value(value)) return value;
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (typeof config.consent !== "string" || !config.consent) return value;
+    const { refresh_token: _rotates, ...rest } = config;
+    return OAUTH2_PREFIX + JSON.stringify(rest);
+  } catch {
+    return value;
+  }
 }
 
 /** A stored recipe rather than a credential to send: an oauth2, service
@@ -1157,7 +1188,9 @@ const inFlight = new Map<string, Promise<string>>();
  * (Codex debate, 22 Oct 2026).
  */
 export function tokenCacheKey(kind: "oauth2" | "sa" | "tx", storedValue: string, tenant?: string): string {
-  return crypto.createHash("sha256").update(JSON.stringify([kind, tenant ?? "", storedValue])).digest("hex");
+  // The consent id names when a grant was stored, not what it can mint: two
+  // copies of one grant share their refresh, as before it existed.
+  return crypto.createHash("sha256").update(JSON.stringify([kind, tenant ?? "", withoutConsent(storedValue)])).digest("hex");
 }
 
 /**

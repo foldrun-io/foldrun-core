@@ -51,31 +51,44 @@ export type DoorUsed = Record<string, string | null>;
 
 const CANONICAL_NODES = 10_000;
 const CANONICAL_DEPTH = 32;
+const CANONICAL_CHARS = 256_000;
 
 /** A value as `filter:` compares it, in an encoding no two different
  *  values share: every leaf is its type letter and its text (a YAML date
- *  is the YYYY-MM-DD text the matcher reads, so it equals that string), an
+ *  keeps its own type: an operator that wants a string refuses one), an
  *  array is ["a", …] and a map ["o", [key, value]…] with its keys in one
- *  order (an AND does not depend on it). A shape too deep, too big or
- *  cyclic (YAML aliases) throws: no delivery passed it, and the caller
- *  reads that as a change. */
-function canonical(v: unknown): unknown {
+ *  order (an AND does not depend on it). With `sets`, an array's order and
+ *  repeats are dropped too (a filter's allowed values, `in:`, `any:`);
+ *  without, kept (a stream's protocols and messages). A shape too deep, too
+ *  big or cyclic (YAML aliases) throws: no delivery passed it, and the
+ *  caller reads that as a change. */
+function canonical(v: unknown, sets: boolean): unknown {
   let nodes = 0;
+  let chars = 0;
   const seen = new Set<object>();
+  const text = (t: string) => {
+    chars += t.length;
+    if (chars > CANONICAL_CHARS) throw new Error("filter too large to compare");
+    return t;
+  };
   const walk = (x: unknown, depth: number): unknown => {
     if (++nodes > CANONICAL_NODES || depth > CANONICAL_DEPTH) throw new Error("filter too large to compare");
     if (x === null || x === undefined) return "z";
-    if (x instanceof Date) return Number.isNaN(x.getTime()) ? "d:invalid" : `s:${x.toISOString().slice(0, 10)}`;
-    if (typeof x === "string") return `s:${x}`;
+    if (x instanceof Date) return Number.isNaN(x.getTime()) ? "d:invalid" : `d:${x.toISOString().slice(0, 10)}`;
+    if (typeof x === "string") return `s:${text(x)}`;
     if (typeof x === "number") return `n:${Object.is(x, -0) ? "-0" : String(x)}`;
     if (typeof x === "boolean") return `b:${x}`;
-    if (typeof x === "bigint") return `i:${x}`;
+    if (typeof x === "bigint") return `i:${text(String(x))}`;
     if (typeof x === "object") {
       if (seen.has(x)) throw new Error("filter refers to itself");
       seen.add(x);
-      const out = Array.isArray(x)
-        ? ["a", ...x.map((e) => walk(e, depth + 1))]
-        : ["o", ...Object.keys(x).sort().map((k) => [k, walk((x as Record<string, unknown>)[k], depth + 1)])];
+      let out: unknown;
+      if (Array.isArray(x)) {
+        const items = x.map((e) => walk(e, depth + 1));
+        out = ["a", ...(sets ? [...new Map(items.map((e) => [JSON.stringify(e), e])).entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, e]) => e) : items)];
+      } else {
+        out = ["o", ...Object.keys(x).sort().map((k) => [text(k), walk((x as Record<string, unknown>)[k], depth + 1)])];
+      }
       seen.delete(x);
       return out;
     }
@@ -91,10 +104,10 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
   let filter: unknown;
   let socket: unknown;
   try {
-    filter = canonical(flow.filter);
+    filter = canonical(flow.filter, true);
     // The secret names are derived in the order headers name them: sorted,
     // so a reordered header is the same stream (protocols and send keep theirs).
-    socket = canonical(flow.socket ? { ...flow.socket, secrets: [...flow.socket.secrets].sort() } : null);
+    socket = canonical(flow.socket ? { ...flow.socket, secrets: [...flow.socket.secrets].sort() } : null, false);
   } catch (err) {
     // Unreadable as a door: a fingerprint no delivery has.
     return `unsupported:${(err as Error).message}:${crypto.randomUUID()}`;
