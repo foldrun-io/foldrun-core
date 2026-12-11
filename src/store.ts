@@ -1727,6 +1727,15 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
   };
   const accountFront = frontOf(path.join(accountDir(tenant), "AGENTS.md"));
   const workspaceFront = frontOf(path.join(workspaceDir(tenant, workspace), "AGENTS.md"));
+  // In/Out S3: a start hook named on an agent does not stop reuse (the project's hook of a name, else the library's).
+  const isStartHookHere = (n: string): boolean => {
+    if (!isOneSegment(n)) return false;
+    for (const root of [workspaceDir(tenant, workspace), path.join(accountDir(tenant), "library")]) {
+      const md = path.join(root, "hooks", n, "hook.md");
+      if (fs.existsSync(md)) return frontOf(md).on === "start";
+    }
+    return false;
+  };
   // The sites each tool's own definition names (`network:` in its tool.md),
   // nearest copy wins — the gallery's, the account library's, the
   // workspace's — read once for every agent below, as the runner reads them.
@@ -1813,7 +1822,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         linkedTools: linkedToolNames(data.tools),
         legacyUse: legacyUseNames(data),
         retiredTools: retiredToolNames(data),
-        reuseProblem: reuseAgentProblem(data),
+        reuseProblem: reuseAgentProblem(data, isStartHookHere),
         consults: refNames(data.agents),
         subagents: refNames(data.subagents),
         ...(data.sandbox === "own" ? { sandbox: "own" as const } : {}),

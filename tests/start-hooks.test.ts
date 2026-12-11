@@ -191,3 +191,14 @@ test("the scanner: the project's hook of a name wins over the library's", async 
   assert.equal(tri([agent, projTool, libStart]), 0, "in either order");
   assert.equal(tri([agent, libStart]), 1, "only the library's start hook: not gated");
 });
+
+test("an account's hooks: that is not a name or list refuses; an agent naming only a start hook may still reuse", async () => {
+  const { reuseAgentProblem } = await import("../src/step-reuse.ts");
+  const tenant = "shape";
+  fs.mkdirSync(path.join(DATA, tenant, "workspaces", "desk"), { recursive: true });
+  fs.writeFileSync(path.join(DATA, tenant, "AGENTS.md"), "---\nhooks: {office-hours: true}\n---\n");
+  assert.match(resolveStartHooks({ tenant, workspace: "desk" }).problems[0]!, /a name or a list of names/);
+  const front = { tools: ["read"], disallowedTools: ["install"], hooks: ["office-hours"] };
+  assert.match(reuseAgentProblem(front) ?? "", /hooks:/, "without knowing it is a start hook: refused");
+  assert.equal(reuseAgentProblem(front, (n) => n === "office-hours"), null, "a start hook does not stop reuse");
+});

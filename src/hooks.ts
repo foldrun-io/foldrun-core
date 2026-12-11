@@ -102,7 +102,13 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     return { error: `hooks/${name}/hook.md: tool: only means something on tool.call and tool.result` };
   }
   // It runs through `node --eval`, one argument, which Linux caps at 128 KB.
-  const code = fs.readFileSync(path.join(dir, "run.mjs"), "utf8");
+  let code: string;
+  try {
+    code = fs.readFileSync(path.join(dir, "run.mjs"), "utf8");
+  } catch (err) {
+    // A named problem, never a throw: the start check and the step both refuse with it (Codex S3 r3).
+    return { error: `hooks/${name}/run.mjs cannot be read (${(err as Error).message})` };
+  }
   if (Buffer.byteLength(code) > HOOK_CODE_MAX) {
     return { error: `hooks/${name}/run.mjs is ${Math.round(Buffer.byteLength(code) / 1024)} KB — a hook is one small self-contained module, at most ${HOOK_CODE_MAX / 1024} KB` };
   }

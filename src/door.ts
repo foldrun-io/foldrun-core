@@ -278,9 +278,9 @@ export type EngineResult = { ok: true; answer: unknown; logs: string[]; ms: numb
  *  the engine) and start hooks (`plain: true`) alike. Never throws. The
  *  account's and the process's caps are shared by both kinds. `timeoutMs`
  *  narrows the hook's own timeout (a start chain's remaining budget). */
-export async function runInEngine(def: Pick<HookDef, "name" | "code" | "timeoutSec">, payload: string, opts: { key?: string; plain: boolean; timeoutMs?: number }): Promise<EngineResult> {
+export async function runInEngine(def: Pick<HookDef, "name" | "code" | "timeoutSec">, payload: string, opts: { key?: string; plain: boolean; timeoutMs?: number; /** An absolute time (ms) past which nothing starts and the worker is ended (start hooks' chain, Codex S3 r3). */ deadline?: number }): Promise<EngineResult> {
   const started = Date.now();
-  const timeoutMs = Math.max(1, Math.min(def.timeoutSec * 1000, DOOR_LIMITS.timeoutMaxSec * 1000, opts.timeoutMs ?? Infinity));
+  let timeoutMs = Math.max(1, Math.min(def.timeoutSec * 1000, DOOR_LIMITS.timeoutMaxSec * 1000, opts.timeoutMs ?? Infinity));
   const fail = (failure: string, logs: string[] = [], extra: { busy?: boolean } = {}): EngineResult => ({ ok: false, failure, logs, ms: Date.now() - started, ...extra });
   if (doorBusy(opts.key)) return fail("busy: too many delivery hooks running at once", [], { busy: true });
   let paths: { core: string; variant: string };
@@ -293,6 +293,12 @@ export async function runInEngine(def: Pick<HookDef, "name" | "code" | "timeoutS
   }
   // Checked again: the compile above may have yielded to other deliveries.
   if (doorBusy(opts.key)) return fail("busy: too many delivery hooks running at once", [], { busy: true });
+  // A compile that ate the caller's time starts no worker; one that ate some of it gets only what is left.
+  if (opts.deadline !== undefined) {
+    const left = opts.deadline - Date.now();
+    if (left <= 0) return fail("out of time before the hook could start");
+    timeoutMs = Math.max(1, Math.min(timeoutMs, left));
+  }
   const key = opts.key;
   running++;
   if (key !== undefined) runningBy.set(key, (runningBy.get(key) ?? 0) + 1);

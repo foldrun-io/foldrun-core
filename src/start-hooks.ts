@@ -136,7 +136,7 @@ export async function runStartHooks(
     // worker is ended by runInEngine's own timer moments later (Codex S3 r2).
     let timer: NodeJS.Timeout | undefined;
     const r = await Promise.race([
-      runInEngine(def, payload, { key, plain: true, timeoutMs: left }),
+      runInEngine(def, payload, { key, plain: true, timeoutMs: left, deadline }),
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), left); timer.unref?.(); }),
     ]).finally(() => clearTimeout(timer));
     if (r === null) return late(def.name);
@@ -164,6 +164,11 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
   const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace));
   const unreadable = [account, project].flatMap((x) => ("error" in x ? [x.error] : []));
   if (args.targetHooks instanceof UnreadableHooks) unreadable.push(args.targetHooks.message);
+  // An account's or project's hooks: is a name or a list of names; anything else is an error, never "none".
+  for (const [where, x] of [["the account's AGENTS.md", account], ["the project's AGENTS.md", project]] as const) {
+    const h = "hooks" in x ? x.hooks : undefined;
+    if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every((n) => typeof n === "string"))) unreadable.push(`${where}: hooks: is a name or a list of names, so its start hooks are unknown`);
+  }
   if (unreadable.length) return { hooks: [], problems: unreadable };
   const names = [...new Set([
     ...hookNames("hooks" in account ? account.hooks : undefined),

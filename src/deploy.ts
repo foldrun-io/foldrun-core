@@ -473,6 +473,17 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
   // user agent behind the runner image's Chrome, which the platform knows
   // from FOLDRUN_RUNNER_ENGINES (the deploy read it from the image).
   const { chrome, chromium } = runnerEngines() ?? {};
+  // In/Out S3: which hooks in the push are on: start (the project's own over the library's), so an agent
+  // naming only those may still run reuse: steps — as the runner holds it.
+  const hookOnIn = new Map<string, { project: boolean; on: unknown }>();
+  for (const f of files) {
+    const hm = /^(library\/)?hooks\/([^/]+)\/hook\.md$/.exec(f.path);
+    if (!hm || (hookOnIn.get(hm[2]!)?.project && hm[1])) continue;
+    let on: unknown;
+    try { on = (configMatter(f.content).data as Record<string, unknown> | undefined)?.on; } catch { on = undefined; }
+    hookOnIn.set(hm[2]!, { project: !hm[1], on });
+  }
+  const isStartHookFile = (n: string) => hookOnIn.get(n)?.on === "start";
   for (const f of files) {
     const m = f.path.match(/^agents\/([^/]+)\/agent\.md$/);
     if (!m) continue;
@@ -483,7 +494,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     let config: Record<string, unknown> = data;
     try { config = configMatter(f.content).data as Record<string, unknown>; } catch { /* front()'s reading stands */ }
     if (grantedOwnToolNames(config).some((t: string) => outwardTools.has(t))) outwardAgents.push(m[1]);
-    reuseAgents[m[1]] = reuseAgentProblem(config);
+    reuseAgents[m[1]] = reuseAgentProblem(config, isStartHookFile);
     for (const w of webWarnings(data, { chrome, chromium })) out.push({ where: f.path, message: w });
     // tools: [debate, review] and second_model: (FOL-418) — warnings, a new rule.
     for (const w of secondModelProblems(data)) out.push({ where: f.path, message: w });
