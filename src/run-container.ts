@@ -138,6 +138,10 @@ export interface ContainerStepInput {
   /** `waitLeftSec`: the step's paid waiting left for answers (FOL-654); a
    *  driver given none lets each question wait its own timeout. */
   ask?: { timeoutSec: number; waitLeftSec?: number };
+  /** FOL-167: a tool.call hook granted `can: [ask]` is among the step's: how
+   *  long one approval may wait, and the step's paid waiting left — one
+   *  allowance with ask_person's (the same `waitLeftSec` when both are set). */
+  hookAsk?: { timeoutSec: number; waitLeftSec?: number };
   /** tools: [peers] — this step's agent and the other steps of its
    *  parallel group, gathered host-side at launch. The driver rebuilds the
    *  colleagues' tools in here over the lease's /peers door. */
@@ -1012,7 +1016,8 @@ try {
   const { buildScriptTools } = await import("@foldrun/core/script-tools");
   const { buildConsultTools } = await import("@foldrun/core/agent-tools");
   const { buildSearchTools, buildHistoryTools, buildDeskTools } = await import("@foldrun/core/context-tools");
-  const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits } = await import("@foldrun/core/operator");
+  const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits, PaidWait } = await import("@foldrun/core/operator");
+  const { buildApprover } = await import("@foldrun/core/hook-ask");
   const { buildDelegateTools } = await import("@foldrun/core/delegate-tools");
   const { buildTextTools } = await import("@foldrun/core/text-tool");
   const { buildSecondTools, SECOND_SERVER } = await import("@foldrun/core/second-tool");
@@ -1133,7 +1138,12 @@ try {
   const channel = httpChannel(env.FOLDRUN_EGRESS);
   // A wait for the person's answer stops the step's timeout: clock (FOL-654).
   const personWaits = new PersonWaits();
-  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, ...(typeof input.ask.waitLeftSec === "number" ? { waitLeftSec: input.ask.waitLeftSec } : {}) }) : { server: null };
+  // One paid allowance for every wait of this try: ask_person's questions and
+  // tool.call hooks' asks draw on the same minutes (FOL-167).
+  const waitLeft = input.ask?.waitLeftSec ?? input.hookAsk?.waitLeftSec;
+  const allowance = new PaidWait(typeof waitLeft === "number" ? waitLeft : undefined);
+  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
+  const approve = input.hookAsk ? buildApprover({ channel, timeoutSec: input.hookAsk.timeoutSec, allowance, emit, waits: personWaits }) : undefined;
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;
   // tools: [text] — a file as text, through the extraction service behind
@@ -1216,6 +1226,7 @@ try {
     env,
     timeoutSec: input.timeoutSec,
     personWaits,
+    ...(approve && input.hookAsk ? { approve, approvalWaitSec: input.hookAsk.timeoutSec } : {}),
     budgetUsd: input.budgetUsd,
     budgetNote: input.budgetNote,
     ...(second.server ? { sideSpend } : {}),
@@ -2706,7 +2717,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       // Only when the step set a `timeout:` — no platform default. A step
       // that names no limit runs until it finishes.
       // Room for the paid waiting the step has left: its waits stop its timeout: clock (FOL-654).
-      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + askAllowanceSec(args.input.ask) + 60) * 1000 : null;
+      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + askAllowanceSec(args.input.ask ?? args.input.hookAsk) + 60) * 1000 : null;
       const backstop = backstopMs
         ? setLongTimeout(() => {
             args.emit("error", `container exceeded its ${Math.round(backstopMs / 1000)}s backstop — killed`);

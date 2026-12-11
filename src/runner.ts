@@ -10,7 +10,8 @@ import { latestRevisionId } from "./history.ts";
 import { maskPatterns, recordCallIo, redactionsFor, scrubWith } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
-import { hookNames, resolveHooks, STEP_HOOK_EVENTS } from "./hooks.ts";
+import { hookNames, hookMayAsk, resolveHooks, STEP_HOOK_EVENTS } from "./hooks.ts";
+import { buildApprover } from "./hook-ask.ts";
 import { compactionInstruction } from "./engine-compact.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -55,7 +56,7 @@ import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-t
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { providerOfName } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
-import { ASK_TOOL, PEER_TOOLS, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
+import { ASK_TOOL, PEER_TOOLS, PaidWait, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { readMailFace } from "./mail.ts";
 import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
@@ -2796,7 +2797,7 @@ export function recordAttempt(
 
 /** A question an agent asked mid-step goes where approvals go (the
  *  workspace's notify:, `awaiting-approval` events), with the way to answer. */
-async function notifyQuestion(tenant: string, workspace: string, runId: string, agent: string, question: string, options?: string[]): Promise<void> {
+async function notifyQuestion(tenant: string, workspace: string, runId: string, agent: string, question: string, options?: string[], approval?: { id: string; tool: string; hooks: string[] }): Promise<void> {
   // The team's own address and CLI word (platform.mailFace: CloudAgent's for
   // a CloudAgent team). Unreadable: the run's page and no command, never foldrun's.
   const read = await readMailFace(tenant);
@@ -2804,6 +2805,21 @@ async function notifyQuestion(tenant: string, workspace: string, runId: string, 
   const face = read?.face ?? null;
   const origin = unread ? "" : (face?.origin ?? process.env.FOLDRUN_PUBLIC_URL ?? "").replace(/\/+$/, "");
   const where = origin ? `${origin}/dashboard/${encodeURIComponent(workspace)}/runs/${encodeURIComponent(runId)}${tenant !== "default" ? `?tenant=${encodeURIComponent(tenant)}` : ""}` : `run ${runId}`;
+  if (approval) {
+    // FOL-167: a call a hook holds for a person. Typed text never decides
+    // it, so the way out is the approve action with its gate id.
+    const decide = unread ? "" : `, or \`${face?.cli ?? "foldrun"} approve ${runId} --gate ${approval.id}\``;
+    await sendPlainNotification(tenant, workspace, {
+      event: "awaiting-approval",
+      headline: `${agent} waits for your approval of one ${approval.tool} call`,
+      detail: `${question}\n\nThe step's sandbox waits, billed, until someone decides. Decide it on ${where}${decide}.`,
+      runId,
+    }, {
+      face: unread ? "unread" : face,
+      extra: { reason: "hook-approval", gate: approval.id, approval: { tool: approval.tool, hooks: approval.hooks, agent } },
+    }).catch(() => false);
+    return;
+  }
   const answer = unread ? "" : `, or \`${face?.cli ?? "foldrun"} answer ${runId} "…"\``;
   await sendPlainNotification(tenant, workspace, {
     event: "awaiting-approval",
@@ -2820,9 +2836,29 @@ async function notifyQuestion(tenant: string, workspace: string, runId: string, 
   }).catch(() => false);
 }
 
+/** One prompt at the terminal at a time: two readline interfaces on one
+ *  stdin both read the same line, so one "approve" typed for the prompt on
+ *  screen would settle another waiting call too (FOL-167, Codex). */
+let terminalTurn: Promise<void> = Promise.resolve();
+
 /** The local stand-in for a person: the terminal, when there is one. */
 async function terminalAsk(question: string, options: string[] | undefined, signal: AbortSignal): Promise<string | null> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return null;
+  const before = terminalTurn;
+  let release!: () => void;
+  terminalTurn = new Promise<void>((r) => (release = r));
+  try {
+    await Promise.race([before, new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener("abort", () => r(), { once: true })))]);
+    if (signal.aborted) return null;
+    return await terminalPrompt(question, options, signal);
+  } finally {
+    // Never before the prompt ahead has let go of stdin: one cancelled while
+    // it queued must not let the next open a second reader beside it (Codex).
+    void before.then(release);
+  }
+}
+
+async function terminalPrompt(question: string, options: string[] | undefined, signal: AbortSignal): Promise<string | null> {
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -3111,13 +3147,19 @@ async function runStepBody(
         rest = { ...others, captured: true };
       }
     }
+    // A hook's reason (a deny, an ask) is the hook's own text, which may quote
+    // a credential it saw: masked like the line it explains (Codex).
+    if (rest?.hook && typeof rest.hook.reason === "string") rest = { ...rest, hook: { ...rest.hook, reason: mask(rest.hook.reason) } };
     step.events.push({ t, type, text: mask(text), ...rest });
     // A person in the loop: the question, its answer, a message delivered —
     // onto the step, so the run page, the API and history show them.
     if (extra?.operator) {
       applyOperatorEvent(step, extra.operator, t);
-      if (extra.operator.kind === "asked" && runId && !testRun) {
-        void notifyQuestion(tenant, path.basename(path.resolve(agentDir, "..", "..")), runId, step.agent, extra.operator.question, extra.operator.options);
+      // A terminal approval (local-…) was never posted anywhere: the person
+      // is at the terminal already, and no link or --gate could reach it.
+      if (extra.operator.kind === "asked" && runId && !testRun && !(extra.operator.approval && extra.operator.id.startsWith("local-"))) {
+        const op = extra.operator;
+        void notifyQuestion(tenant, path.basename(path.resolve(agentDir, "..", "..")), runId, step.agent, op.question, op.options, op.approval ? { id: op.id, ...op.approval } : undefined);
       }
     }
     save();
@@ -4185,6 +4227,15 @@ async function runStepBody(
     // once; resolved and run inside the step (hooks.ts, step-exec.ts).
     const { names: stepHookNames, opts: hookOpts } = stepHookOpts(agentDir, tenant, front, bareStep, { run_id: runId ?? null, step: stepIndex ?? null, agent: step.agent, workspace: path.basename(workspaceRootOf(agentDir)) });
     if (stepHookNames.length) push("info", `hooks: ${stepHookNames.join(", ")}`);
+    // FOL-167: a tool.call hook granted `can: [ask]` may hand a call to a
+    // person. Resolved here only to know that: the executor resolves (and
+    // checks) the hooks again from the files it runs with. The wait is the
+    // agent's `ask: {timeout}` and draws on the step's paid waiting, shared
+    // with ask_person — whether or not the agent has tools: [ask].
+    const hookAsk: { timeoutSec: number; waitLeftSec?: number } | null = stepHookNames.length
+      && resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names: stepHookNames }).hooks.some(hookMayAsk)
+      ? { timeoutSec: askTimeoutSec(front) }
+      : null;
 
     const isolation = process.env.FOLDRUN_RUN_ISOLATION;
     // A snapshot run (Part B3): the folder is on the run record, set when the
@@ -5069,6 +5120,7 @@ async function runStepBody(
           history: historyDigest,
           desks: deskDigest,
           ...(ask ? { ask } : {}),
+          ...(hookAsk ? { hookAsk } : {}),
         },
         env: Object.fromEntries(
           Object.entries({
@@ -5312,6 +5364,7 @@ async function runStepBody(
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
         if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
+        if (a.input.hookAsk) a = { ...a, input: { ...a.input, hookAsk: { ...a.input.hookAsk, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
         // Last in the environment: no declared secret stands in for it.
         const goId = a.resume ? undefined : newAttemptId();
         if (goId) a = { ...a, env: { ...a.env, [ATTEMPT_ID_ENV]: goId } };
@@ -5862,7 +5915,28 @@ async function runStepBody(
       // question goes to the terminal when there is one, else unanswered.
       // A wait at the terminal for the person's answer stops the step's timeout: clock (FOL-654).
       const personWaits = new PersonWaits();
-      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits, waitLeftSec: paidWaitLeftSec(step, step.timeout) }) : null;
+      // One paid allowance for the try's waits: ask_person and hooks' asks (FOL-167).
+      const allowance = new PaidWait(paidWaitLeftSec(step, step.timeout));
+      const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits, allowance }) : null;
+      // A hook's ask, here: the terminal. A flow that names its approvers
+      // asks for people foldrun can identify; a terminal carries no one.
+      const namesApprovers = Boolean(runRecord && readFlow(tenant, path.basename(workspaceRootOf(agentDir)), runRecord.flow)?.approvers?.length);
+      const approve = hookAsk
+        ? buildApprover({
+            channel: null,
+            timeoutSec: hookAsk.timeoutSec,
+            allowance,
+            emit: push,
+            waits: personWaits,
+            local: terminalAsk,
+            redact: mask,
+            ...(namesApprovers
+              ? { localRefusal: "this flow names who may approve it (approvers:), and an answer at this terminal carries no identity to check — run it on the platform" }
+              : runRecord?.startedBy
+                ? { localRefusal: "this run was started by a named person, and nobody approves a run they started — an answer at this terminal could be theirs; decide it on the platform" }
+                : {}),
+          })
+        : undefined;
       // Colleagues in the same group reach each other over the run's own
       // bus here — no proxy, so no person can write in, but a sibling can.
       // Every grouped step gets the inbox (a pod reads the proxy's inbox
@@ -5968,6 +6042,7 @@ async function runStepBody(
         env: { ...hostSafeEnv(), ...clockEnv, ...(testRun ? testModeEnv() : {}), ...declaredEnv(mat.env), ...installEnv, ...modelEnv, ...outputEnv, ...(attempt.id ? { [ATTEMPT_ID_ENV]: attempt.id } : {}) },
         timeoutSec: step.timeout,
         personWaits,
+        ...(approve && hookAsk ? { approve, approvalWaitSec: hookAsk.timeoutSec } : {}),
         budgetUsd: stepBudgetUsd,
         budgetNote: stepBudgetNote,
         ...(secondTools ? { sideSpend } : {}),

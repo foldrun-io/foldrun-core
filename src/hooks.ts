@@ -51,6 +51,14 @@ export const HOOK_TIMEOUT_MAX = 120;
 /** A delivery hook's — the same numbers as door.ts DOOR_LIMITS. */
 export const DOOR_TIMEOUT = { default: 1, max: 3 } as const;
 export const HOOK_CODE_MAX = 100 * 1024;
+/** What a hook may be granted in its hook.md `can:` (FOL-167). `ask`: a
+ *  tool.call hook may answer `decision: "ask"` — the call waits for a person
+ *  to approve it. Only tool.call hooks, for now: a step.start ask would park
+ *  the step, which is not built. */
+export const HOOK_CAN = ["ask"] as const;
+export type HookCan = (typeof HOOK_CAN)[number];
+/** The longest reason an asking hook may give: it is shown to the person. */
+export const ASK_REASON_MAX = 500;
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** A hook's name: its folder's name, never a path. */
@@ -72,10 +80,18 @@ export interface HookDef {
    *  handed in its environment (a step.start check of a webhook's signature
    *  needs the provider's key). Unset: none, as before. */
   secrets?: string[];
+  /** `can:` — what this hook is granted beyond allow and deny (FOL-167).
+   *  `ask` lets a tool.call hook hand the call to a person to approve. The
+   *  grant belongs to the hook folder that resolved (a workspace hook that
+   *  shadows a library one carries only its own hook.md's grant). */
+  can?: HookCan[];
   /** run.mjs as it was when the step started. The hook runs from this copy,
    *  so an agent that edits the file mid-step changes nothing that runs. */
   code: string;
 }
+
+/** May this hook answer `ask`? */
+export const hookMayAsk = (hook: Pick<HookDef, "on" | "can">): boolean => hook.on === "tool.call" && !!hook.can?.includes("ask");
 
 /** Read hook.md, or say in one sentence why it is not a hook. */
 export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { error: string } {
@@ -116,6 +132,13 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (secrets !== undefined && (!Array.isArray(secrets) || secrets.some((x) => typeof x !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(x)))) {
     return { error: `hooks/${name}/hook.md: secrets: is a list of secret names, like [TWILIO_AUTH_TOKEN]` };
   }
+  const can = data.can === undefined ? [] : Array.isArray(data.can) ? data.can : typeof data.can === "string" ? data.can.split(",").map((x) => x.trim()).filter(Boolean) : null;
+  if (can === null || can.some((x) => typeof x !== "string" || !(HOOK_CAN as readonly string[]).includes(x))) {
+    return { error: `hooks/${name}/hook.md: can: is a list of what the hook may do beyond allow and deny — ${HOOK_CAN.join(", ")}` };
+  }
+  if (can.includes("ask") && event !== "tool.call") {
+    return { error: `hooks/${name}/hook.md: can: [ask] is only for a tool.call hook — it asks a person to approve one call` };
+  }
   // A start hook decides from the start alone: it is handed no secret (S3).
   if (event === "start" && secrets !== undefined) {
     return { error: `hooks/${name}/hook.md: a start hook takes no secrets: — it decides from the start itself (who, which door, which flow or agent, the task)` };
@@ -138,6 +161,7 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     timeoutSec: timeout,
     ...(typeof data.description === "string" ? { description: data.description } : {}),
     ...(Array.isArray(secrets) && secrets.length ? { secrets: secrets as string[] } : {}),
+    ...(can.length ? { can: [...new Set(can as HookCan[])] } : {}),
     code,
   };
 }
@@ -213,8 +237,8 @@ export function matchesTool(pattern: string | undefined, tool: string): boolean 
 /** What one hook said, normalised. */
 export interface HookAnswer {
   ok: boolean;
-  /** tool.call */
-  decision?: "allow" | "deny";
+  /** tool.call — `ask` only from a hook granted it (`can: [ask]`). */
+  decision?: "allow" | "deny" | "ask";
   reason?: string;
   input?: Record<string, unknown>;
   /** step.start */
@@ -322,7 +346,7 @@ export async function runHook(
         const why = (thrown ?? lines.slice(-3).join(" ")).slice(0, 500);
         return finish({ ok: false, failure: `exited ${code ?? "on a signal"}${why ? `: ${why}` : ""}` });
       }
-      finish(parseAnswer(hook.on, out));
+      finish(parseAnswer(hook.on, out, { mayAsk: hookMayAsk(hook) }));
     });
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(event));
@@ -330,7 +354,7 @@ export async function runHook(
 }
 
 /** The last JSON object a hook printed, checked against its event's shape. */
-export function parseAnswer(on: HookEvent, stdout: string): Omit<HookAnswer, "ms"> {
+export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: boolean } = {}): Omit<HookAnswer, "ms"> {
   const lines = stdout.trim().split("\n").map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return { ok: true, decision: on === "tool.call" ? "allow" : undefined };
   let a: unknown;
@@ -342,14 +366,30 @@ export function parseAnswer(on: HookEvent, stdout: string): Omit<HookAnswer, "ms
   if (note === null) return { ok: false, failure: "note must be text" };
   if (on === "tool.call") {
     const decision = o.decision ?? "allow";
-    if (decision !== "allow" && decision !== "deny") return { ok: false, failure: `decision must be allow or deny, not ${JSON.stringify(decision)}` };
+    // `ask` (FOL-167) only from a hook its hook.md grants it: a hook that was
+    // not given the right to page a person fails, and a failure denies.
+    if (decision === "ask" && !opts.mayAsk) return { ok: false, failure: "it answered ask, and only a hook with can: [ask] in its hook.md may" };
+    if (decision !== "allow" && decision !== "deny" && decision !== "ask") return { ok: false, failure: `decision must be allow, deny or ask, not ${JSON.stringify(decision)}` };
     const reason = str("reason");
     if (reason === null) return { ok: false, failure: "reason must be text" };
     if (decision === "deny" && !reason) return { ok: false, failure: "a deny needs a reason — the model reads it" };
+    if (decision === "ask" && !reason?.trim()) return { ok: false, failure: "an ask needs a reason — it is what the person is shown" };
     if (o.input !== undefined && (!o.input || typeof o.input !== "object" || Array.isArray(o.input))) return { ok: false, failure: "input must be the tool's whole input, as an object" };
     return { ok: true, decision, ...(reason ? { reason } : {}), ...(o.input ? { input: o.input as Record<string, unknown> } : {}), ...(note ? { note } : {}) };
   }
   if (on === "step.start") {
+    // A decision here used to be dropped: `{"decision":"deny"}` let the step
+    // run (only exit 2 refused it). A deny refuses now; anything else that is
+    // not allow is a wrong answer, and a failure refuses too.
+    if (o.decision !== undefined && o.decision !== "allow") {
+      if (o.decision === "deny") {
+        const why = str("reason");
+        if (!why) return { ok: false, failure: "a deny needs a reason" };
+        return { ok: true, decision: "deny", reason: why };
+      }
+      if (o.decision === "ask") return { ok: false, failure: "ask is only for a tool.call hook (it waits on one call); a step that always needs a person is approve: true in the flow" };
+      return { ok: false, failure: `decision must be allow or deny, not ${JSON.stringify(o.decision)}` };
+    }
     const context = str("context");
     if (context === null) return { ok: false, failure: "context must be text" };
     return { ok: true, ...(context ? { context } : {}), ...(note ? { note } : {}) };
@@ -364,8 +404,13 @@ export function parseAnswer(on: HookEvent, stdout: string): Omit<HookAnswer, "ms
 
 /** What a run of tool.call hooks decided for one call. */
 export interface ToolCallVerdict {
-  decision: "allow" | "deny";
+  /** `ask`: no hook denied, and at least one granted hook wants a person to
+   *  approve the call (FOL-167). The caller asks, on the input after every
+   *  rewrite and every check, and runs the call only on a yes. */
+  decision: "allow" | "deny" | "ask";
   reason?: string;
+  /** With `ask`: each hook that asked, and why — what the person is shown. */
+  asks?: { hook: string; reason: string }[];
   /** The input after every rewrite, when any hook rewrote it. */
   input?: Record<string, unknown>;
   /** One line per hook that did something, for the trail. */
@@ -376,8 +421,8 @@ export interface ToolCallVerdict {
 export interface HookRecord {
   hook: string;
   event: HookEvent;
-  /** deny | rewrite | context | reply | note | error */
-  did: "deny" | "rewrite" | "context" | "reply" | "note" | "error";
+  /** deny | rewrite | context | reply | note | error | ask */
+  did: "deny" | "rewrite" | "context" | "reply" | "note" | "error" | "ask";
   tool?: string;
   reason?: string;
   ms: number;
@@ -389,7 +434,7 @@ export function isHookRecord(x: unknown): x is HookRecord {
   const r = x as Record<string, unknown>;
   return typeof r.hook === "string" && NAME.test(r.hook)
     && typeof r.event === "string" && (HOOK_EVENTS as readonly string[]).includes(r.event)
-    && typeof r.did === "string" && ["deny", "rewrite", "context", "reply", "note", "error"].includes(r.did)
+    && typeof r.did === "string" && ["deny", "rewrite", "context", "reply", "note", "error", "ask"].includes(r.did)
     && typeof r.ms === "number"
     && (r.tool === undefined || typeof r.tool === "string")
     && (r.reason === undefined || typeof r.reason === "string");
@@ -403,6 +448,11 @@ export function isGate(on: HookEvent) {
  * tool.call: every matching hook in order. The first deny ends it — the most
  * restrictive answer wins; a rewrite is handed on to the next hook, so they
  * chain in the order they were turned on. A hook that fails denies.
+ *
+ * An `ask` does not end the chain (FOL-167): the hooks after it still see the
+ * call, may rewrite it, and a later deny still wins — so the person is never
+ * asked about a call that was going to be refused, nor shown an input a later
+ * hook changed. Several asks become one question.
  */
 export async function runToolCallHooks(
   hooks: HookDef[],
@@ -412,6 +462,7 @@ export async function runToolCallHooks(
   const records: HookRecord[] = [];
   let input = call.input;
   let rewritten = false;
+  const asks: { hook: string; reason: string }[] = [];
   for (const hook of hooks) {
     if (hook.on !== "tool.call" || !matchesTool(hook.tool, call.tool)) continue;
     const a = await run(hook, { ...call.base, event: "tool.call", hook: hook.name, tool: { name: call.tool, input } });
@@ -424,6 +475,21 @@ export async function runToolCallHooks(
       records.push({ hook: hook.name, event: "tool.call", did: "deny", tool: call.tool, reason: a.reason, ms: a.ms });
       return { decision: "deny", reason: `hook ${hook.name}: ${a.reason}`, records };
     }
+    if (a.decision === "ask") {
+      // parseAnswer only lets a granted hook say it; checked again here,
+      // where the grant is in hand, so a caller passing its own runner
+      // cannot widen what a hook may do.
+      if (!hookMayAsk(hook)) {
+        const reason = `hook ${hook.name} answered ask without can: [ask] in its hook.md, so the call is refused`;
+        records.push({ hook: hook.name, event: "tool.call", did: "error", tool: call.tool, reason, ms: a.ms });
+        return { decision: "deny", reason, records };
+      }
+      const why = (a.reason ?? "").trim().slice(0, ASK_REASON_MAX);
+      asks.push({ hook: hook.name, reason: why });
+      records.push({ hook: hook.name, event: "tool.call", did: "ask", tool: call.tool, reason: why, ms: a.ms });
+      if (a.input) { input = a.input; rewritten = true; }
+      continue;
+    }
     if (a.input) {
       input = a.input;
       rewritten = true;
@@ -432,6 +498,7 @@ export async function runToolCallHooks(
       records.push({ hook: hook.name, event: "tool.call", did: "note", tool: call.tool, reason: a.note, ms: a.ms });
     }
   }
+  if (asks.length) return { decision: "ask", asks, ...(rewritten ? { input } : {}), records };
   return { decision: "allow", ...(rewritten ? { input } : {}), records };
 }
 
@@ -445,6 +512,7 @@ export function hookLine(r: HookRecord): string {
     case "reply": return `hook ${r.hook} rewrote the step's reply`;
     case "note": return `hook ${r.hook}${what}: ${r.reason}`;
     case "error": return `hook ${r.hook} failed on ${r.event}${what}: ${r.reason}`;
+    case "ask": return `hook ${r.hook} asks a person to approve${what}: ${r.reason}`;
   }
 }
 

@@ -49,8 +49,8 @@ export { ASK_DEFAULT_SEC, ASK_MAX_SEC, askTimeoutSec, parseDuration, UNTIMED_WAI
 
 /** What a trace event carries when a person was involved. */
 export type OperatorEvent =
-  | { kind: "asked"; id: string; question: string; options?: string[] }
-  | { kind: "answered"; id: string; answer: string; by?: string | null }
+  | { kind: "asked"; id: string; question: string; options?: string[]; approval?: ApprovalAsk }
+  | { kind: "answered"; id: string; answer: string; by?: string | null; decision?: "approve" | "reject" }
   | { kind: "unanswered"; id: string }
   | { kind: "message"; text: string; by?: string | null; at: string }
   /** A colleague running beside this step sent it a message (tools: [peers]). */
@@ -119,9 +119,31 @@ export function sessionEnvelopeOf(v: unknown): SessionEnvelope | null {
   return { id: o.id as string, from: o.from as string, fromContext: (o.fromContext as string | null) ?? null, place: o.place as SessionEnvelope["place"], outside: o.outside };
 }
 
+/** What a tool.call hook's `ask` puts to a person (FOL-167): the call as it
+ *  would run, summarised by the executor, and the hooks that asked. */
+export interface ApprovalAsk {
+  /** The tool, as granted (Bash, Write, mcp__crm__update…). */
+  tool: string;
+  /** The hooks that asked, in order. */
+  hooks: string[];
+}
+
+/** How a person's decision on an approval came back. */
+export type ApprovalPoll =
+  | { decision: "approve" | "reject"; by?: string | null; reason?: string | null }
+  /** Nobody may decide it any more (closed, expired, its attempt ended). */
+  | { closed: true };
+
 /** The pod's side of the line. `null` when there is no proxy (the CLI, a
  *  compose install without one): then nobody can answer or write in. */
 export interface OperatorChannel {
+  /** FOL-167: put one call to a person to approve. Resolves with the gate's
+   *  id, and `approval: true` only when the platform took it as an approval
+   *  (an older one takes any post as a plain question, which an answer — any
+   *  text — would settle; such a gate is closed and the call refused). */
+  askApproval?(question: string, approval: ApprovalAsk, signal?: AbortSignal): Promise<{ id: string; approval: boolean }>;
+  /** Waits up to `maxMs` for the decision; null while nobody has decided. */
+  pollApproval?(id: string, maxMs: number, signal?: AbortSignal): Promise<ApprovalPoll | null>;
   /** `signal`: the wait's deadline (FOL-654) — the post ends with it. */
   ask(question: string, options?: string[], signal?: AbortSignal): Promise<{ id: string }>;
   /** Waits up to `maxMs` for this question's answer; null when none came. */
@@ -200,6 +222,39 @@ export function paidWaitLeftSec(step: { waitedSec?: number }, stepTimeoutSec: nu
 export function askAllowanceSec(ask: { timeoutSec: number; waitLeftSec?: number } | null | undefined): number {
   if (!ask || !(ask.timeoutSec > 0)) return 0;
   return typeof ask.waitLeftSec === "number" ? Math.max(0, ask.waitLeftSec) : ask.timeoutSec * ASK_PER_STEP;
+}
+
+/**
+ * A try's paid waiting for people, one allowance for every wait in it
+ * (FOL-654, FOL-167): `ask_person` questions and tool.call hooks' asks draw
+ * from the same minutes. The clock runs while at least one wait is open, and
+ * every open wait ends by the same moment, so two waits at once count once.
+ */
+export class PaidWait {
+  private leftMs: number;
+  private pending = 0;
+  private since = 0;
+  private readonly now: () => number;
+  /** `waitLeftSec` undefined: no step-wide allowance (each wait its own timeout). */
+  constructor(waitLeftSec?: number, now: () => number = Date.now) {
+    this.leftMs = typeof waitLeftSec === "number" ? Math.max(0, waitLeftSec * 1000) : Infinity;
+    this.now = now;
+  }
+  /** What is left, the open waits' running time taken off. */
+  leftNow(): number {
+    return this.leftMs - (this.pending > 0 ? this.now() - this.since : 0);
+  }
+  /** A wait starts: its deadline is its own timeout or the allowance's end, whichever is first. */
+  begin(timeoutSec: number): { startedAt: number; deadline: number } {
+    const t = this.now();
+    if (this.pending++ === 0) this.since = t;
+    return { startedAt: t, deadline: Math.min(t + timeoutSec * 1000, this.since + this.leftMs) };
+  }
+  /** That wait ended (answered, given up, failed). */
+  end(): void {
+    if (this.pending === 0) return;
+    if (--this.pending === 0) this.leftMs -= this.now() - this.since;
+  }
 }
 
 /** The time a step spent waiting for a person's answer (FOL-654). The step's
@@ -282,7 +337,37 @@ export function httpChannel(egress: string | undefined | null, fetchImpl: typeof
           signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
         }),
       );
+      // An approval's question (FOL-167) is settled by a decision, never by a
+      // typed answer: one that came back with a decision is not an answer here.
+      if (body.decision === "approve" || body.decision === "reject") return null;
       return typeof body.answer === "string" ? { answer: body.answer, by: (body.by as string | null) ?? null } : null;
+    },
+    async askApproval(question, approval, signal) {
+      const body = await json(
+        await fetchImpl(`${ep.base}/ask/${ep.token}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(process.env.FOLDRUN_STEP_ATTEMPT_ID ? { "x-foldrun-attempt": process.env.FOLDRUN_STEP_ATTEMPT_ID } : {}) },
+          body: JSON.stringify({ kind: "approval", question, approval }),
+          signal: signal ? AbortSignal.any([AbortSignal.timeout(15_000), signal]) : AbortSignal.timeout(15_000),
+        }),
+      );
+      return { id: String(body.id), approval: body.kind === "approval" };
+    },
+    async pollApproval(id, maxMs, signal) {
+      const wait = Math.max(0, Math.min(maxMs, POLL_MS));
+      const timeout = AbortSignal.timeout(wait + 15_000);
+      const body = await json(
+        await fetchImpl(`${ep.base}/ask/${ep.token}/${encodeURIComponent(id)}?wait=${wait}`, {
+          signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+        }),
+      );
+      if (body.decision === "approve" || body.decision === "reject") {
+        return { decision: body.decision, by: typeof body.by === "string" ? body.by : null, reason: typeof body.reason === "string" ? body.reason : null };
+      }
+      // Closed, or settled any other way (a plain answer an older platform let
+      // through): nobody approved it, and nobody can now.
+      if (body.closed === true || typeof body.answer === "string") return { closed: true };
+      return null;
     },
     async inbox() {
       // Says it renders another session's line as that session's data (FOL-466): the platform hands those only to such a reader.
@@ -421,7 +506,7 @@ export function localPeerBus() {
 /** A terminal (or other local) answer, given up on after `timeoutSec`: the
  *  prompt is told to stop through its signal, and a prompt that ignores it
  *  is not waited for either. Throwing counts as no answer. */
-async function askLocally(
+export async function askLocally(
   local: NonNullable<Parameters<typeof buildAskTool>[0]["local"]>,
   question: string,
   options: string[] | undefined,
@@ -483,16 +568,17 @@ export function buildAskTool(opts: {
    *  most what is left of it, and none starts once it is used up. Undefined:
    *  no step-wide allowance (each question its own timeout). */
   waitLeftSec?: number;
+  /** The try's one allowance, shared with tool.call hooks' asks (FOL-167).
+   *  Given: `waitLeftSec` is not read. */
+  allowance?: PaidWait;
 }) {
   const now = opts.now ?? Date.now;
   let asked = 0;
   // One clock for the allowance, however many asks are open at once (an
   // agent may call the tool in parallel): it runs while at least one is
   // pending, and every pending ask ends by the same moment (FOL-654, Codex).
-  let leftMs = typeof opts.waitLeftSec === "number" ? Math.max(0, opts.waitLeftSec * 1000) : Infinity;
-  let pending = 0;
-  let pendingSince = 0;
-  const leftNow = () => leftMs - (pending > 0 ? now() - pendingSince : 0);
+  const allowance = opts.allowance ?? new PaidWait(opts.waitLeftSec, now);
+  const leftNow = () => allowance.leftNow();
   const ask = tool(
     "ask_person",
     "Ask the person running this desk a question and wait for their answer. Use it for a decision you cannot make safely yourself that came up during the work — not for information you can look up. The sandbox is charged while you wait: put the questions you already know about in one. Give a short list of options when the answer is one of a few choices. Returns the answer, or says nobody answered in time.",
@@ -518,9 +604,7 @@ export function buildAskTool(opts: {
       const cancelled = (extra as { signal?: AbortSignal } | undefined)?.signal;
       // The wait's one deadline, set before the question is even posted: its
       // own timeout, or the allowance's end, whichever comes first.
-      const waitStarted = now();
-      if (pending++ === 0) pendingSince = waitStarted;
-      const deadline = Math.min(waitStarted + opts.timeoutSec * 1000, pendingSince + leftMs);
+      const { startedAt: waitStarted, deadline } = allowance.begin(opts.timeoutSec);
       const waitSec = Math.max(0, (deadline - waitStarted) / 1000);
       const sayWaiting = () =>
         opts.emit("info", `Waiting for your answer — the sandbox keeps billing; up to ${Math.max(1, Math.ceil(Math.max(0, leftNow()) / 60_000))} min of paid waiting left for this step`);
@@ -605,7 +689,7 @@ export function buildAskTool(opts: {
         cancelled?.removeEventListener("abort", endWait);
         endWait();
         expiryTimer.clear();
-        if (--pending === 0) leftMs -= now() - pendingSince;
+        allowance.end();
       }
     },
   );
@@ -818,7 +902,7 @@ export function applyOperatorEvent(
       addWaited(step, earliest, at);
     }
     if (!qs.some((q) => q.id === ev.id && ev.id !== "local")) {
-      qs.push({ id: ev.id, question: ev.question, ...(ev.options?.length ? { options: ev.options } : {}), askedAt: at });
+      qs.push({ id: ev.id, question: ev.question, ...(ev.options?.length ? { options: ev.options } : {}), ...(ev.approval ? { approval: { tool: ev.approval.tool, hooks: [...ev.approval.hooks] } } : {}), askedAt: at });
     }
     return;
   }
@@ -829,6 +913,7 @@ export function applyOperatorEvent(
       q.answer = ev.answer;
       q.answeredAt = at;
       q.by = ev.by ?? null;
+      if (ev.decision) q.decision = ev.decision;
     } else q.unanswered = true;
     addWaited(step, q, at);
     return;
@@ -885,9 +970,11 @@ export function isOperatorEvent(v: unknown): v is OperatorEvent {
   switch (o.kind) {
     case "asked":
       return id && str(o.question, QUESTION_MAX) &&
-        (o.options === undefined || (Array.isArray(o.options) && o.options.length <= OPTIONS_MAX && o.options.every((x) => str(x, OPTION_MAX))));
+        (o.options === undefined || (Array.isArray(o.options) && o.options.length <= OPTIONS_MAX && o.options.every((x) => str(x, OPTION_MAX)))) &&
+        (o.approval === undefined || isApprovalAsk(o.approval));
     case "answered":
-      return id && str(o.answer, ANSWER_MAX) && (o.by === undefined || o.by === null || str(o.by, 200));
+      return id && str(o.answer, ANSWER_MAX) && (o.by === undefined || o.by === null || str(o.by, 200)) &&
+        (o.decision === undefined || o.decision === "approve" || o.decision === "reject");
     case "unanswered":
       return id;
     case "message":
@@ -899,4 +986,12 @@ export function isOperatorEvent(v: unknown): v is OperatorEvent {
     default:
       return false;
   }
+}
+
+/** An approval's shape as it crosses from the sandbox: checked, never trusted. */
+function isApprovalAsk(v: unknown): v is ApprovalAsk {
+  if (!v || typeof v !== "object") return false;
+  const a = v as Record<string, unknown>;
+  return typeof a.tool === "string" && a.tool.length > 0 && a.tool.length <= 200 &&
+    Array.isArray(a.hooks) && a.hooks.length > 0 && a.hooks.length <= 20 && a.hooks.every((h) => typeof h === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(h));
 }

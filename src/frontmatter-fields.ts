@@ -259,6 +259,7 @@ const HOOK: FieldSpec[] = [
   { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a delivery or start hook: 1 to 3, default 1)" },
   { key: "description", type: "string", help: "what it guards" },
   { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a step hook: among the step's own, in its environment; a delivery hook: from the vault, as req.secrets (never one bound to sites); a start hook: none" },
+  { key: "can", type: ["list", "string"], validated: true, help: "what it may do beyond allow and deny — ask: a tool.call hook may hand the call to a person to approve" },
   { key: "name", type: "string", help: "the folder is the name" },
 ];
 
