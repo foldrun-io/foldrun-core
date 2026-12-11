@@ -146,6 +146,7 @@ test("a filter's lists are sets; a YAML date is not its text; a long value is co
   const big = (tail: string) => deliveryRevision({ ...base, filter: { a: ["opened", long, long + tail] } });
   assert.equal(big("1"), big("1"), "a long value is compared by its hash: stable");
   assert.notEqual(big("1"), big("2"));
+  assert.notEqual(big("\ud800"), big("\udc00"), "lone surrogates are not folded together");
 });
 
 test("an oauth2 credential: a provider's refresh-token rotation is the same credential, a new consent is not", async () => {

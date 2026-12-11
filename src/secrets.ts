@@ -467,8 +467,9 @@ export function setSecret(
   }
   // Every write a person makes is a new consent, whatever the value says:
   // only the vault's own refresh-token rotation carries one over.
-  value = withNewConsent(value);
   if (value.length > 8192) throw new Error("secret too long");
+  // (After the length check: the id is the vault's, not the caller's allowance.)
+  value = withNewConsent(value);
   const wanted = limitFor(workspace, limit);
   const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
   mutateVault(tenant, workspace, (all) => {

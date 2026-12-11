@@ -67,7 +67,16 @@ const CANONICAL_TEXT = 256;
 function canonical(v: unknown, sets: boolean): unknown {
   let nodes = 0;
   const seen = new Set<object>();
-  const text = (t: string) => (t.length > CANONICAL_TEXT ? `#${crypto.createHash("sha256").update(t).digest("hex")}` : `=${t}`);
+  // Hashed as UTF-16 code units (no lone surrogate folds into U+FFFD, the
+  // matcher compares JS strings exactly), once per walk however often an
+  // alias repeats it.
+  const digests = new Map<string, string>();
+  const text = (t: string) => {
+    if (t.length <= CANONICAL_TEXT) return `=${t}`;
+    let d = digests.get(t);
+    if (!d) digests.set(t, (d = `#${crypto.createHash("sha256").update(Buffer.from(t, "utf16le")).digest("hex")}`));
+    return d;
+  };
   const walk = (x: unknown, depth: number): unknown => {
     if (++nodes > CANONICAL_NODES || depth > CANONICAL_DEPTH) throw new Error("filter too large to compare");
     if (x === null || x === undefined) return "z";
