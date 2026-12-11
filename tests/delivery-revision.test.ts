@@ -163,5 +163,17 @@ test("an oauth2 credential: a provider's refresh-token rotation is the same cred
   const kept = JSON.parse(rotated.slice("@oauth2 ".length));
   setSecret("acme", "FEED", "@oauth2 " + JSON.stringify({ ...kept, refresh_token: "someone-else" }), "desk");
   assert.notEqual(credentialIdentity(getSecret("acme", "FEED", "desk")!.value), credentialIdentity(rotated), "a raw recipe keeping the old consent id is still a new consent");
-  assert.equal(credentialIdentity("@oauth2 {\"refresh_token\":\"a\"}"), "@oauth2 {\"refresh_token\":\"a\"}", "no consent id: compared whole");
+  // Stored before consent ids: a rotation keeps its identity too.
+  const before = (rt: string) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: rt })}`;
+  assert.equal(credentialIdentity(before("a")), credentialIdentity(before("b")));
+  assert.notEqual(credentialIdentity(before("a")), credentialIdentity(rotated), "and is not a consent-stamped one");
+});
+
+test("a stream's headers that differ only in case are refused (which is sent would hang on their order); arrival readings never repeat", async () => {
+  const { socketTriggerProblems } = await import("../src/socket-trigger.ts");
+  const p = socketTriggerProblems({ trigger: "websocket", url: "wss://a.example/", headers: { Authorization: "Bearer ${A}", authorization: "Bearer ${B}" } });
+  assert.ok(p.some((m) => /same header/.test(m)), p.join("; "));
+  const { arrivalNow } = await import("../src/arrival.ts");
+  const xs = Array.from({ length: 1000 }, () => arrivalNow());
+  assert.ok(xs.every((x, i) => i === 0 || x > xs[i - 1]!));
 });

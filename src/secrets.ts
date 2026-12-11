@@ -1168,9 +1168,11 @@ export function credentialIdentity(value: string): string {
   if (!isOAuth2Value(value)) return value;
   try {
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-    if (typeof config.consent !== "string" || !config.consent) return value;
+    // Stored before consent ids: only a provider's rotation has changed it
+    // since (every write a person makes now carries one), so it is compared
+    // without its refresh token too.
     const { refresh_token: _rotates, ...rest } = config;
-    return OAUTH2_PREFIX + JSON.stringify(rest);
+    return (typeof config.consent === "string" && config.consent ? OAUTH2_PREFIX : "@oauth2-before-consent ") + JSON.stringify(rest);
   } catch {
     return value;
   }

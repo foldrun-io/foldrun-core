@@ -23,6 +23,7 @@ import type { FlowInfo } from "./store.ts";
 import { getSecret } from "./secrets.ts";
 import { doorSecrets } from "./triggers.ts";
 import { installKey, webhookToken } from "./webhook.ts";
+export { arrivalNow } from "./arrival.ts";
 
 /** A hook's `on:` from its hook.md alone, or null: cheap, never its code.
  *  The project's hook of the name shadows the library's as the resolver has

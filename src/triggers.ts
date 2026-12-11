@@ -17,6 +17,7 @@ import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { platform } from "./platform.ts";
 import { refusalCode } from "./trigger-log.ts";
+import { arrivalNow } from "./arrival.ts";
 import { listFlows, readRun, runVerdict, type FlowInfo, type FlowStep, type RunRecord } from "./store.ts";
 import { getSecret, signingSecretShown, secretSites, isOAuth2Value, isFileValue, isSshValue, isTokenExchangeValue } from "./secrets.ts";
 
@@ -82,6 +83,8 @@ export function chainFields(finished: RunRecord): Record<string, unknown> {
  * logged failure of that flow, not of the run that finished.
  */
 export async function fireChainedFlows(tenant: string, workspace: string, finished: RunRecord): Promise<string[]> {
+  // One reading for the event, before any flow's admission awaits.
+  const arrivedAt = arrivalNow();
   const flows = chainedFlows(tenant, workspace, finished);
   if (flows.length === 0) return [];
   const started: string[] = [];
@@ -96,7 +99,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
       // FOL-595: the run it chains on pays for it — the member a person's
       // run was started by stays the payer down the chain.
       const payer = finished.payer;
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished), ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished), arrivedAt, ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
       if (!gate.admit) {
         opsLog("info", "trigger.flow_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;
@@ -144,6 +147,7 @@ export async function fireStorageTriggers(
   by: string,
 ): Promise<string[]> {
   if (paths.length === 0) return [];
+  const arrivedAt = arrivalNow();
   let flows: FlowInfo[];
   try {
     flows = listFlows(tenant, workspace).filter((f) => f.trigger === "storage" && f.steps.length > 0);
@@ -165,7 +169,7 @@ export async function fireStorageTriggers(
       const body = `by: ${by}\n${hits.map((h) => `- storage/${h}`).join("\n")}`;
       // A deploy that writes forty files under one prefix is one event, not
       // forty runs — which is exactly what `debounce:` is for.
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits }, ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits }, arrivedAt, ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
       if (!gate.admit) {
         opsLog("info", "trigger.storage_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;

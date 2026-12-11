@@ -149,6 +149,16 @@ export function socketTriggerProblems(data: Record<string, unknown>): string[] {
     if (v !== undefined && v !== null && !isMap(v)) out.push(`${k}: is a map of name: value — e.g. ${k === "headers" ? "authorization: Bearer ${TOKEN}" : "token: ${TOKEN}"}`);
     else if (isMap(v)) for (const [n, x] of Object.entries(v)) if (x !== null && typeof x === "object") out.push(`${k}: ${n.slice(0, 40)} is a list or a map — each value is one string`);
   }
+  // Header names are one name whatever their case: two spellings would leave
+  // which one is sent to their order in the file.
+  if (isMap(data.headers)) {
+    const seen = new Map<string, string>();
+    for (const n of Object.keys(data.headers)) {
+      const low = n.toLowerCase();
+      if (seen.has(low)) out.push(`headers: ${seen.get(low)!.slice(0, 40)} and ${n.slice(0, 40)} are the same header — write it once`);
+      else seen.set(low, n);
+    }
+  }
   const spec = socketTriggerOf(data)!;
   if (plain && spec.secrets.length) out.push(`${spec.secrets.join(", ")} would go over plain ${scheme}:// — a secret goes only over ${protocol === "sse" ? "https" : "wss"}://`);
   if (protocol === "sse") {
