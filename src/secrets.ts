@@ -470,13 +470,12 @@ export function setSecret(
   }
   // Every write a person makes is a new consent, whatever the value says:
   // only the vault's own refresh-token rotation carries one over.
-  // The caller's allowance, without the vault's own consent id: a stored
-  // value can always be passed back (a copy, a restore) (Codex).
-  if (withoutConsent(value).length > 8192) throw new Error("secret too long");
   // A copy keeps its id (one the vault could have made); one with none, or
-  // with anything else there, is given one. Stored as written out again, so
-  // only the id's fixed size is past the caller's allowance (Codex).
+  // with anything else there, is given one. Stored as written out again.
   value = limit.keepConsent && hasConsent(value) ? withConsentKept(value) : withNewConsent(value);
+  // The allowance on what is stored, less only the vault's own id: a stored
+  // value can always be passed back (a copy, a restore) (Codex).
+  if (lengthWithoutConsent(value) > 8192) throw new Error("secret too long");
   const wanted = limitFor(workspace, limit);
   const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
   mutateVault(tenant, workspace, (all) => {
@@ -1156,6 +1155,20 @@ function withNewConsent(value: string): string {
   }
 }
 
+/** How long a value to be stored is, the vault's consent id left out: only
+ *  a recipe written out by the vault (an object) has one to leave out. */
+function lengthWithoutConsent(value: string): number {
+  if (!isOAuth2Value(value)) return value.length;
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return value.length;
+    const { consent: _id, ...rest } = config;
+    return (OAUTH2_PREFIX + JSON.stringify(rest)).length;
+  } catch {
+    return value.length;
+  }
+}
+
 /** A consent id the vault could have made: a UUID. */
 const CONSENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -1212,17 +1225,19 @@ export function credentialIdentity(
    *  "account"): it tells apart two grants stored before consent ids. */
   where = "",
 ): string {
-  if (!isOAuth2Value(value)) return value;
+  // Each kind tagged: no value of one kind can read as another's identity (Codex).
+  if (!isOAuth2Value(value)) return JSON.stringify(["value", value]);
   try {
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return JSON.stringify(["value", value]);
     const { refresh_token: _rotates, ...rest } = config;
-    if (typeof config.consent === "string" && config.consent) return OAUTH2_PREFIX + JSON.stringify(rest);
+    if (typeof config.consent === "string" && config.consent) return JSON.stringify(["oauth2", rest]);
     // Stored before consent ids: only a provider's rotation can have changed
     // that record since (a person's write now stamps an id), so it is the
     // record (where it is) and its client, not its current refresh token.
-    return `@oauth2-record ${JSON.stringify([where, rest])}`;
+    return JSON.stringify(["oauth2-record", where, rest]);
   } catch {
-    return value;
+    return JSON.stringify(["value", value]);
   }
 }
 

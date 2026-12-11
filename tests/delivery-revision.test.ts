@@ -234,3 +234,11 @@ test("given a snapshot of the subjects, an exchange uses it alone: not env, not 
   const tx = `@token-exchange ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", subject_secret: "SUBJ3" })}`;
   await assert.rejects(materializeSecrets({ TX: tx, SUBJ3: "an-env-token" }, { tenant: "acme", workspace: "desk", subjects: {} }), /subject SUBJ3 is not set/);
 });
+
+test("identities are tagged by kind: a plain value never reads as a grant's identity; an oversized non-recipe is refused as written", async () => {
+  const { credentialIdentity, setSecret } = await import("../src/secrets.ts");
+  const legacy = `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: "r" })}`;
+  const id = credentialIdentity(legacy, "workspace");
+  assert.notEqual(credentialIdentity(id), id, "the identity itself stored as a plain value is another credential");
+  assert.throws(() => setSecret("acme", "PAD", `@oauth2 [${" ".repeat(9000)}]`, "desk", "oauth2"), /too long/);
+});
