@@ -24,7 +24,7 @@ function hook(name: string, on: string, code = "export default () => ({ start: t
   fs.writeFileSync(path.join(ws, "hooks", name, "hook.md"), `---\non: ${on}\n${extra}---\n`);
   fs.writeFileSync(path.join(ws, "hooks", name, "run.mjs"), code);
 }
-const base = { name: "deb", signature: null, signingSecret: null, filter: null, idempotency: null, delivery: undefined, hooks: ["shape", "gate"] } as const;
+const base = { name: "deb", trigger: "webhook", signature: null, signingSecret: null, filter: null, idempotency: null, delivery: undefined, hooks: ["shape", "gate"] } as const;
 
 test("the webhook door's fingerprint, worked out again from disk, matches while nothing changed", () => {
   hook("shape", "delivery");
@@ -132,6 +132,10 @@ test("where a chained or storage event must come from is part of its door (only 
   assert.equal(selectorRevision(st), selectorRevision({ ...(st as object), after: "leftover" } as never), "a storage flow never reads after:");
   const hs = (headers: Record<string, string>) => deliveryRevision({ ...base, socket: { protocol: "sse", url: "https://a.example/e", headers, query: {}, protocols: [], send: [], secrets: [] } as never });
   assert.equal(hs({ Authorization: "x" }), hs({ authorization: "x" }));
+  const qs = (query: Record<string, string>) => deliveryRevision({ ...base, socket: { protocol: "sse", url: "https://a.example/e", headers: {}, query, protocols: [], send: [], secrets: [] } as never });
+  assert.notEqual(qs({ a: "1", b: "2" }), qs({ b: "2", a: "1" }), "the query is written in its order");
+  const storageWith = (extra: object) => selectorRevision({ ...base, trigger: "storage", path: "in/", ...extra } as never);
+  assert.equal(storageWith({ signature: "hmac", signingSecret: "K" }), storageWith({}), "a webhook's settings are nothing to a storage flow");
 });
 
 test("a stream's source is part of its door", () => {
@@ -169,7 +173,13 @@ test("an oauth2 credential: a provider's refresh-token rotation is the same cred
   // Stored before consent ids: compared whole (two such grants of one client differ only in the token)…
   const before = (rt: string) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: rt })}`;
   assert.notEqual(credentialIdentity(before("a")), credentialIdentity(before("b")));
-  // (Its first rotation gives it a consent id: replaceOAuth2RefreshToken.)
+  // Its first rotation writes the id it was read with: the same credential, and the
+  // vault and the egress proxy's checkpoint hold the same bytes after it.
+  const { rotatedOAuth2Value } = await import("../src/secrets.ts");
+  const once = rotatedOAuth2Value(before("a"), "a2");
+  assert.equal(credentialIdentity(once), credentialIdentity(before("a")));
+  assert.equal(credentialIdentity(rotatedOAuth2Value(once, "a3")), credentialIdentity(before("a")), "and every rotation after");
+  assert.equal(rotatedOAuth2Value(before("a"), "a2"), once, "deterministic");
   const { tokenCacheKey } = await import("../src/secrets.ts");
   assert.equal(tokenCacheKey("oauth2", before("a")), tokenCacheKey("oauth2", before("a").replace(":", ": ")), "spacing is the same grant for the refresh cache");
 });

@@ -119,7 +119,13 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
     // flow), so a change of case alone is the same stream.
     socket = canonical(
       flow.socket
-        ? { ...flow.socket, headers: Object.fromEntries(Object.entries(flow.socket.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])), secrets: [...flow.socket.secrets].sort() }
+        ? {
+            ...flow.socket,
+            headers: Object.fromEntries(Object.entries(flow.socket.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
+            // The query in its order: the address is written in it (Codex).
+            query: Object.entries(flow.socket.query ?? {}),
+            secrets: [...flow.socket.secrets].sort(),
+          }
         : null,
       false,
     );
@@ -135,12 +141,13 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
     after: flow.trigger === "flow" ? (flow.after ?? null) : null,
     on: flow.trigger === "flow" ? (flow.on ?? null) : null,
     path: flow.trigger === "storage" ? (flow.path ?? null) : null,
-    signature: flow.signature ?? null,
+    // A webhook's own settings: elsewhere a leftover line does nothing.
+    signature: flow.trigger === "webhook" ? (flow.signature ?? null) : null,
     // Read only when a signature is checked: a leftover name is no check.
-    signingSecret: flow.signature ? (flow.signingSecret ?? null) : null,
+    signingSecret: flow.trigger === "webhook" && flow.signature ? (flow.signingSecret ?? null) : null,
     filter,
     idempotency: flow.idempotency ?? null,
-    delivery: flow.delivery ?? null,
+    delivery: flow.trigger === "webhook" ? (flow.delivery ?? null) : null,
     socket,
     start: [...new Set(startHooks)].sort(),
     door: doorHooks.map((h) => ({ name: h.name, scope: h.scope, on: h.on, timeoutSec: h.timeoutSec, secrets: h.secrets ?? null, code: h.code })),

@@ -1162,6 +1162,23 @@ function withoutConsent(value: string): string {
   }
 }
 
+/** The consent id of a recipe stored before consent ids: derived from the
+ *  whole recipe as stored then, so it is the same each time it is read (two
+ *  such grants of one client still differ) and is carried into the recipe
+ *  its first rotation writes. */
+function legacyConsent(value: string): string {
+  return `legacy:${crypto.createHash("sha256").update(value).digest("hex").slice(0, 32)}`;
+}
+
+/** The recipe a provider's refresh-token rotation leaves: the same consent
+ *  (a derived one for a recipe stored before consent ids), the new token.
+ *  One function, so the vault and the egress proxy's checkpoint hold the
+ *  same bytes (Codex). */
+export function rotatedOAuth2Value(usedValue: string, refreshToken: string): string {
+  const config = JSON.parse(usedValue.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+  return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: config.consent || legacyConsent(usedValue), refresh_token: refreshToken });
+}
+
 /** A stored value as the credential it is, for comparing over time: an
  *  oauth2 secret with a consent id without its refresh token (a provider's
  *  rotation is the same credential); anything else as stored. */
@@ -1169,12 +1186,11 @@ export function credentialIdentity(value: string): string {
   if (!isOAuth2Value(value)) return value;
   try {
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-    // Stored before consent ids: compared whole (two such grants of one
-    // client differ only in their refresh token), until its first rotation
-    // gives it an id (replaceOAuth2RefreshToken).
-    if (typeof config.consent !== "string" || !config.consent) return value;
+    // Stored before consent ids: its derived id, the one its first rotation
+    // writes, so that rotation is the same credential.
+    const consent = typeof config.consent === "string" && config.consent ? config.consent : legacyConsent(value);
     const { refresh_token: _rotates, ...rest } = config;
-    return OAUTH2_PREFIX + JSON.stringify(rest);
+    return OAUTH2_PREFIX + JSON.stringify({ ...rest, consent });
   } catch {
     return value;
   }
@@ -1221,9 +1237,7 @@ export function tokenCacheKey(kind: "oauth2" | "sa" | "tx", storedValue: string,
  */
 export function replaceOAuth2RefreshToken(tenant: string, name: string, workspace: string | undefined, usedValue: string, refreshToken: string): boolean {
   if (!isOAuth2Value(usedValue)) return false;
-  const config = JSON.parse(usedValue.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-  // The same consent, carried over; one stored before consent ids gets one now.
-  const next = OAUTH2_PREFIX + JSON.stringify({ ...config, consent: config.consent || crypto.randomUUID(), refresh_token: refreshToken });
+  const next = rotatedOAuth2Value(usedValue, refreshToken);
   for (const scope of workspace ? [workspace, undefined] : [undefined]) {
     let replaced = false;
     mutateVault(tenant, scope, (all) => {
@@ -1525,7 +1539,7 @@ export async function materializeSecrets(
           // a copy already updated, or changed since, is left alone), and the
           // access token is cached under the config as it is now stored, so
           // the next run does not refresh again.
-          const next = OAUTH2_PREFIX + JSON.stringify({ ...config, refresh_token: live.rotated });
+          const next = rotatedOAuth2Value(value, live.rotated);
           try {
             if (ctx?.onRotate) await ctx.onRotate(name, value, next);
             else if (ctx) replaceOAuth2RefreshToken(ctx.tenant, name, ctx.workspace, value, live.rotated);
