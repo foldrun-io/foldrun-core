@@ -1,29 +1,35 @@
 // What a delivery was checked against at its door, as one fingerprint.
 //
 // A debounced burst is started later, from the flow as deployed then. If a
-// deploy in between changed what a delivery must pass at the door (a
-// signature or its secret, `filter:`, `idempotency:`, how it is handed over,
-// the stream it came from, which hooks are start hooks, a delivery hook's
-// definition, code or secrets), the burst's delivery never passed the checks
-// of the flow that would run it. The door stores this fingerprint with the
-// burst; the scheduler computes it again at fire and drops a burst whose
-// fingerprint differs (In/Out S3, 12 Dec 2026).
+// deploy or a rotation in between changed what a delivery must pass at the
+// door (the flow's token, a signature and its secret, `filter:`,
+// `idempotency:`, how it is handed over, the stream it came from and its
+// credentials, which hooks are start hooks, a delivery hook's definition,
+// code or the secrets it may hold), the burst's delivery never passed the
+// checks of the flow that would run it. The door stores this fingerprint
+// with the burst; the scheduler computes it again at fire and drops a burst
+// whose fingerprint differs (In/Out S3, 12 Dec 2026).
+//
+// What each check USED is recorded by the door itself, under its own name
+// (`token`, `sign:NAME`, `hook:NAME`, `socket`), so no check's value can
+// stand in for another's. The fingerprint is an HMAC under the install's
+// key: a stored one cannot be used to test guesses at a secret.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { configMatter } from "./matter.ts";
-import { resolveHooks, type HookDef } from "./hooks.ts";
+import { isHookName, resolveHooks, type HookDef } from "./hooks.ts";
 import type { FlowInfo } from "./store.ts";
 import { getSecret } from "./secrets.ts";
-
-const HOOK_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
+import { doorSecrets } from "./triggers.ts";
+import { installKey, webhookToken } from "./webhook.ts";
 
 /** A hook's `on:` from its hook.md alone, or null: cheap, never its code.
  *  The project's hook of the name shadows the library's as the resolver has
  *  it: a project folder whose hook.md cannot be read answers null, never the
- *  library's copy. */
+ *  library's copy. A name the resolver refuses answers null too. */
 export function hookOnOf(workspaceRoot: string, libraryRoot: string, name: string): unknown {
-  if (!HOOK_NAME.test(name)) return null;
+  if (!isHookName(name)) return null;
   for (const root of [workspaceRoot, libraryRoot]) {
     const dir = path.join(root, "hooks", name);
     if (!fs.existsSync(dir)) continue;
@@ -39,52 +45,77 @@ export function hookOnOf(workspaceRoot: string, libraryRoot: string, name: strin
 type DoorHook = Pick<HookDef, "name" | "scope" | "on" | "timeoutSec" | "secrets" | "code">;
 type DoorFlow = Pick<FlowInfo, "signature" | "signingSecret" | "filter" | "idempotency" | "delivery" | "socket">;
 
+/** What each check at the door used, by check: `token`, `sign:NAME`,
+ *  `hook:NAME`, `socket`. Values are only ever hashed under the install key. */
+export type DoorUsed = Record<string, string | null>;
+
+const CANONICAL_NODES = 10_000;
+const CANONICAL_DEPTH = 32;
+
 /** A value as `filter:` compares it: a YAML date as its YYYY-MM-DD text
- *  (trigger-filter.ts), a map's keys in one order (an AND does not depend on
- *  it). Arrays keep their order. */
+ *  (trigger-filter.ts), a map's keys in one order (an AND does not depend
+ *  on it), a number that JSON cannot write as itself spelled out. Arrays
+ *  keep their order. A shape too deep, too big or cyclic (YAML aliases)
+ *  throws: no delivery passed it, and the caller reads that as a change. */
 function canonical(v: unknown): unknown {
-  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
-  if (Array.isArray(v)) return v.map(canonical);
-  if (v && typeof v === "object") {
-    const o = v as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(o).sort().map((k) => [k, canonical(o[k])]));
-  }
-  return v ?? null;
-}
-
-/** The secret values a delivery was checked with, by name. */
-export type DoorSecretValues = Record<string, string | null>;
-
-/** The names of the secrets a delivery to `flow` is checked with: its
- *  signing secret and each delivery hook's `secrets:`. */
-export function doorSecretNames(flow: Pick<FlowInfo, "signingSecret">, doorHooks: readonly Pick<HookDef, "secrets">[] = []): string[] {
-  return [...new Set([...(flow.signingSecret ? [flow.signingSecret] : []), ...doorHooks.flatMap((h) => h.secrets ?? [])])].sort();
-}
-
-/** Those secrets' values as stored now (null: not set). Read once at the
- *  door and handed to the checks, so the fingerprint is of what they used. */
-export function doorSecretValues(tenant: string, workspace: string, names: readonly string[]): DoorSecretValues {
-  return Object.fromEntries(names.map((n) => [n, getSecret(tenant, n, workspace)?.value ?? null]));
+  let nodes = 0;
+  const seen = new Set<object>();
+  const walk = (x: unknown, depth: number): unknown => {
+    if (++nodes > CANONICAL_NODES || depth > CANONICAL_DEPTH) throw new Error("filter too large to compare");
+    if (x instanceof Date) return Number.isNaN(x.getTime()) ? { $date: "invalid" } : x.toISOString().slice(0, 10);
+    if (typeof x === "number" && !Number.isFinite(x)) return { $number: String(x) };
+    if (typeof x === "bigint") return { $bigint: String(x) };
+    if (x && typeof x === "object") {
+      if (seen.has(x)) throw new Error("filter refers to itself");
+      seen.add(x);
+      const out = Array.isArray(x)
+        ? x.map((e) => walk(e, depth + 1))
+        : Object.fromEntries(Object.keys(x).sort().map((k) => [k, walk((x as Record<string, unknown>)[k], depth + 1)]));
+      seen.delete(x);
+      return out;
+    }
+    return x ?? null;
+  };
+  return walk(v, 0);
 }
 
 /** The fingerprint of what a delivery to `flow` was checked against: the
  *  flow's own door settings, which of its hooks were start hooks, each
- *  delivery hook that ran (code included) and the secret values used. A
- *  value is kept only inside a one-way hash. */
-export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = [], doorHooks: readonly DoorHook[] = [], secrets: DoorSecretValues = {}): string {
+ *  delivery hook that ran (code included) and what each check used. */
+export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = [], doorHooks: readonly DoorHook[] = [], used: DoorUsed = {}): string {
+  let filter: unknown;
+  let socket: unknown;
+  try {
+    filter = canonical(flow.filter);
+    socket = canonical(flow.socket ?? null);
+  } catch (err) {
+    // Unreadable as a door: a fingerprint no delivery has.
+    return `unsupported:${(err as Error).message}:${crypto.randomUUID()}`;
+  }
   const shape = {
     signature: flow.signature ?? null,
     signingSecret: flow.signingSecret ?? null,
-    filter: canonical(flow.filter),
+    filter,
     idempotency: flow.idempotency ?? null,
     delivery: flow.delivery ?? null,
-    socket: canonical(flow.socket ?? null),
+    socket,
     start: [...new Set(startHooks)].sort(),
     door: doorHooks.map((h) => ({ name: h.name, scope: h.scope, on: h.on, timeoutSec: h.timeoutSec, secrets: h.secrets ?? null, code: h.code })),
-    // [name, value or null] pairs: an unset secret never reads as any value.
-    secrets: Object.keys(secrets).sort().map((n) => [n, secrets[n] ?? null]),
+    // [check, value or null] pairs: an unset value never reads as any value.
+    used: Object.keys(used).sort().map((k) => [k, used[k] ?? null]),
   };
-  return crypto.createHash("sha256").update(JSON.stringify(shape)).digest("hex").slice(0, 32);
+  return crypto.createHmac("sha256", installKey()).update("foldrun delivery revision v1\0").update(JSON.stringify(shape)).digest("hex").slice(0, 32);
+}
+
+/** The value a signing secret has now, under its check's name. */
+export function signingUsed(tenant: string, workspace: string, flow: Pick<FlowInfo, "signingSecret">): DoorUsed {
+  return flow.signingSecret ? { [`sign:${flow.signingSecret}`]: getSecret(tenant, flow.signingSecret, workspace)?.value ?? null } : {};
+}
+
+/** What one delivery hook is handed now (its secrets, or why it may not
+ *  have them: a site binding, a structured value), as the door asks. */
+export function hookSecretsUsed(tenant: string, workspace: string, hook: Pick<HookDef, "name" | "secrets">): DoorUsed {
+  return { [`hook:${hook.name}`]: JSON.stringify(doorSecrets(tenant, workspace, hook.secrets ?? [])) };
 }
 
 /** What a webhook delivery to `flow` would be checked against now, read
@@ -96,7 +127,7 @@ export function webhookDeliveryRevisionNow(
   workspace: string,
   workspaceRoot: string,
   libraryRoot: string,
-  flow: DoorFlow & Pick<FlowInfo, "hooks">,
+  flow: DoorFlow & Pick<FlowInfo, "hooks" | "name">,
 ): { revision: string } | { unreadable: string } {
   const named = flow.hooks ?? [];
   const startOnes = new Set(named.filter((n) => hookOnOf(workspaceRoot, libraryRoot, n) === "start"));
@@ -104,5 +135,13 @@ export function webhookDeliveryRevisionNow(
   const r = doorNames.length ? resolveHooks({ workspaceRoot, libraryRoot, names: doorNames }) : { hooks: [], missing: [], errors: [] };
   if (r.errors.length) return { unreadable: r.errors.join("; ") };
   if (r.missing.length) return { revision: `missing:${r.missing.join(",")}` };
-  return { revision: deliveryRevision(flow, startOnes, r.hooks, doorSecretValues(tenant, workspace, doorSecretNames(flow, r.hooks))) };
+  const used: DoorUsed = { token: webhookToken(tenant, workspace, flow.name), ...signingUsed(tenant, workspace, flow) };
+  for (const h of r.hooks) Object.assign(used, hookSecretsUsed(tenant, workspace, h));
+  return { revision: deliveryRevision(flow, startOnes, r.hooks, used) };
+}
+
+/** What an email delivery to `flow` would be checked against now: its
+ *  settings and the token its address carries. */
+export function emailDeliveryRevisionNow(tenant: string, workspace: string, flow: DoorFlow & Pick<FlowInfo, "name">): string {
+  return deliveryRevision(flow, [], [], { token: webhookToken(tenant, workspace, flow.name) });
 }

@@ -6,7 +6,9 @@ import path from "node:path";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-delrev-"));
 process.env.FOLDRUN_DATA = root;
-const { deliveryRevision, webhookDeliveryRevisionNow: nowOf, hookOnOf } = await import("../src/delivery-revision.ts");
+const { deliveryRevision, webhookDeliveryRevisionNow: nowOf, hookOnOf, hookSecretsUsed } = await import("../src/delivery-revision.ts");
+const { webhookToken, rotateWebhook } = await import("../src/webhook.ts");
+const { setSecretSites } = await import("../src/secrets.ts");
 const webhookDeliveryRevisionNow = (...a: Parameters<typeof nowOf>) => {
   const r = nowOf(...a);
   return "revision" in r ? r.revision : `UNREADABLE ${r.unreadable}`;
@@ -21,13 +23,13 @@ function hook(name: string, on: string, code = "export default () => ({ start: t
   fs.writeFileSync(path.join(ws, "hooks", name, "hook.md"), `---\non: ${on}\n${extra}---\n`);
   fs.writeFileSync(path.join(ws, "hooks", name, "run.mjs"), code);
 }
-const base = { signature: null, signingSecret: null, filter: null, idempotency: null, delivery: undefined, hooks: ["shape", "gate"] } as const;
+const base = { name: "deb", signature: null, signingSecret: null, filter: null, idempotency: null, delivery: undefined, hooks: ["shape", "gate"] } as const;
 
 test("the webhook door's fingerprint, worked out again from disk, matches while nothing changed", () => {
   hook("shape", "delivery");
   hook("gate", "start");
   const door = resolveHooks({ workspaceRoot: ws, libraryRoot: lib, names: ["shape"] });
-  const atDoor = deliveryRevision(base, ["gate"], door.hooks, {});
+  const atDoor = deliveryRevision(base, ["gate"], door.hooks, { token: webhookToken("acme", "desk", "deb"), ...hookSecretsUsed("acme", "desk", door.hooks[0]!) });
   assert.equal(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), atDoor);
   assert.equal(hookOnOf(ws, lib, "gate"), "start");
 });
@@ -87,9 +89,30 @@ test("filter: as the matcher reads it — key order is the same door, a date is 
   assert.equal(f({ a: [1], b: { c: 2, d: 3 } }), f({ b: { d: 3, c: 2 }, a: [1] }));
   assert.equal(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01" }));
   assert.notEqual(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01T00:00:00.000Z" }));
-  const s = (v: string | null) => deliveryRevision(base, [], [], { K: v });
+  const s = (v: string | null) => deliveryRevision(base, [], [], { "sign:K": v });
   assert.notEqual(s(null), s("\u0000unset"));
   assert.notEqual(s(null), s(""));
+});
+
+test("a rotated webhook token, and a hook secret newly bound to sites, are a changed door", () => {
+  hook("shape", "delivery", "export default () => ({ start: true })", "secrets: [HOOK_KEY]\n");
+  hook("gate", "start");
+  setSecret("acme", "HOOK_KEY", "k", "desk");
+  const was = webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
+  setSecretSites("acme", "HOOK_KEY", ["api.example.com"], "desk");
+  assert.notEqual(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), was, "the hook may not hold it any more");
+  setSecretSites("acme", "HOOK_KEY", [], "desk");
+  assert.equal(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), was);
+  rotateWebhook("acme", "desk", "deb");
+  assert.notEqual(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), was, "the old URL's token");
+  hook("shape", "delivery");
+});
+
+test("a filter that no delivery can have passed (cyclic, or past the size the matcher reads) is a changed door; infinity is not null", () => {
+  const loop: Record<string, unknown> = {};
+  loop.self = loop;
+  assert.match(deliveryRevision({ ...base, filter: loop }), /^unsupported:/);
+  assert.notEqual(deliveryRevision({ ...base, filter: { v: Infinity } }), deliveryRevision({ ...base, filter: { v: null } }));
 });
 
 test("a stream's source is part of its door", () => {
