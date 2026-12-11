@@ -32,12 +32,11 @@ test("every agent field the runner reads is in the schema", () => {
 });
 
 test("every agent and AGENTS.md field any core file reads is in its own schema, not only the runner's (FOL-791)", () => {
-  // Reads that are not a field, each for a reason: a local merely named
-  // `front` (the raw text in context-tools and network, a derived set in
-  // package, the lines in store), and deploy.ts reading `schedule:` on an
-  // agent only to refuse it.
-  const NOT_FIELDS = new Set(["matchAll", "splice", "inline", "filter", "schedule"]);
-  // deploy.ts checks these on every config file it reads, but only AGENTS.md takes them.
+  // A local merely named `front` that is not frontmatter: the raw text
+  // (context-tools, network), a derived set (package), the lines (store).
+  const NOT_FIELDS = new Set(["matchAll", "splice", "inline", "filter"]);
+  // deploy.ts checks every config file, agent and AGENTS.md alike: what it
+  // reads must be in both schemas, but for these, which only AGENTS.md takes.
   const WORKSPACE_ONLY = new Set(["alerts", "telemetry", "judge"]);
   const dir = path.join(import.meta.dirname, "..", "src");
   const agent = new Set<string>(), workspace = new Set<string>();
@@ -45,10 +44,16 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
     for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\b(front|agentFront|accountFront|wsFront)\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
       const [, obj, key] = m as unknown as [string, string, string];
       if (NOT_FIELDS.has(key)) continue;
-      (obj === "accountFront" || obj === "wsFront" || WORKSPACE_ONLY.has(key) ? workspace : agent).add(key);
+      if (obj === "accountFront" || obj === "wsFront") workspace.add(key);
+      else if (f === "deploy.ts") { workspace.add(key); if (!WORKSPACE_ONLY.has(key)) agent.add(key); }
+      else agent.add(key);
     }
   }
-  assert.ok(agent.size >= 30 && agent.has("language") && agent.has("region"), `expected reads across core, found ${[...agent]}`);
+  // listAgents reads an agent.md as `data`.
+  const store = src("store.ts");
+  const list = store.slice(store.indexOf("export function listAgents"));
+  for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
   assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
   assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
