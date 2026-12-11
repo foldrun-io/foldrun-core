@@ -5,6 +5,7 @@
 // read-only checker over declared files, in a sandbox. Everything here is pure: no file, store or clock is read
 // except where a function takes it as an argument, so each rule has a unit test of its own.
 
+import { hookNames } from "./hooks.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -91,7 +92,9 @@ export interface ReuseAgentFront {
 
 /** Why an agent cannot run a `reuse:` step, read from its own frontmatter (check's view; the runner decides on
  *  the effective grants, which also count AGENTS.md and the tools' own secrets). null when it can. */
-export function reuseAgentProblem(front: ReuseAgentFront): string | null {
+/** `isStartHook`: a name in `hooks:` that is an on: start hook — asked at the door before the run, never in the
+ *  step, so it does not stop reuse (the runner's stepHookOpts drops it the same way, In/Out S3). */
+export function reuseAgentProblem(front: ReuseAgentFront, isStartHook: (name: string) => boolean = () => false): string | null {
   // Denials read as the runner reads them (tool-names.ts toolDenials).
   const den = toolDenials(front.disallowedTools);
   const refs = refList(front.tools).filter((r) => r.mode !== "ask" && !deniedRef(r, den));
@@ -106,7 +109,9 @@ export function reuseAgentProblem(front: ReuseAgentFront): string | null {
   if (!taken.has("install") && !taken.has("mcp__foldrun_install__install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
   const has = (v: unknown) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v as object).length));
   if (has(front.secrets)) return "it declares secrets:, and a secret's rotation cannot be seen in what is kept";
-  if (has(front.hooks)) return "it has hooks:, which can change what the step sees or answers";
+  // Names read as the runner reads them (hookNames: lists, `a, b`, [[links]]); an object (Claude Code's own hooks) stays as written.
+  const stepHooks = Array.isArray(front.hooks) || typeof front.hooks === "string" ? hookNames(front.hooks).filter((h) => !isStartHook(h)) : front.hooks;
+  if (has(stepHooks)) return "it has hooks:, which can change what the step sees or answers";
   if (has(front.runtime)) return "it declares runtime:, whose install runs code before the first read";
   for (const k of ["mcpServers", "apis", "remotes", "agents", "subagents", "scripts"] as const) {
     // A denied inline script never runs (runner.ts), so only the kept ones count.

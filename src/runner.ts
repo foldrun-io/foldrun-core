@@ -10,7 +10,7 @@ import { latestRevisionId } from "./history.ts";
 import { maskPatterns, recordCallIo, redactionsFor, scrubWith } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
-import { hookNames } from "./hooks.ts";
+import { hookNames, resolveHooks, STEP_HOOK_EVENTS } from "./hooks.ts";
 import { compactionInstruction } from "./engine-compact.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1278,7 +1278,12 @@ export function stepHookOpts(
         ...hookNames(readAgentsMd(workspaceRootOf(agentDir))?.data?.hooks),
         ...hookNames(front.hooks),
       ])];
-  return { names, opts: names.length ? { hookNames: names, hookBase: base } : {} };
+  // Only step hooks: a start or delivery hook named in the same lists is the door's (S3), so it neither runs
+  // here nor stops the step being reused. A name that is missing or does not parse stays: the step refuses it.
+  const r = names.length ? resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names }) : null;
+  const notStep = new Set((r?.hooks ?? []).filter((h) => !STEP_HOOK_EVENTS.has(h.on)).map((h) => h.name));
+  const stepNames = names.filter((n) => !notStep.has(n));
+  return { names: stepNames, opts: stepNames.length ? { hookNames: stepNames, hookBase: base } : {} };
 }
 
 export function agentContext(

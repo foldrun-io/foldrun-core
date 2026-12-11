@@ -26,6 +26,7 @@
       "./flow-patterns",
       "./history",
       "./door",
+      "./start-hooks",
       "./hooks",
       "./kinds",
       "./layout",

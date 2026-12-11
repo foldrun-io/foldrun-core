@@ -35,12 +35,16 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import matter from "./matter.ts";
 
 /** `delivery` is a flow's, at its webhook's door before any run (door.ts);
- *  the four others are a step's. */
-export const HOOK_EVENTS = ["tool.call", "tool.result", "step.start", "step.end", "delivery"] as const;
+ *  `start` is asked before any new run is made at a door (start-hooks.ts,
+ *  In/Out S3); the four others are a step's. */
+export const HOOK_EVENTS = ["tool.call", "tool.result", "step.start", "step.end", "delivery", "start"] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
+/** The events a step fires: a hook of another event named in a step's
+ *  `hooks:` (a start hook on an agent, for its direct runs) is not a step hook. */
+export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set(["tool.call", "tool.result", "step.start", "step.end"]);
 
 /** Events that decide something before it happens: a failure refuses. */
-const GATES: ReadonlySet<HookEvent> = new Set(["tool.call", "step.start", "delivery"]);
+const GATES: ReadonlySet<HookEvent> = new Set(["tool.call", "step.start", "delivery", "start"]);
 
 export const HOOK_TIMEOUT_DEFAULT = { gate: 30, watch: 60 } as const;
 export const HOOK_TIMEOUT_MAX = 120;
@@ -98,7 +102,13 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     return { error: `hooks/${name}/hook.md: tool: only means something on tool.call and tool.result` };
   }
   // It runs through `node --eval`, one argument, which Linux caps at 128 KB.
-  const code = fs.readFileSync(path.join(dir, "run.mjs"), "utf8");
+  let code: string;
+  try {
+    code = fs.readFileSync(path.join(dir, "run.mjs"), "utf8");
+  } catch (err) {
+    // A named problem, never a throw: the start check and the step both refuse with it (Codex S3 r3).
+    return { error: `hooks/${name}/run.mjs cannot be read (${(err as Error).message})` };
+  }
   if (Buffer.byteLength(code) > HOOK_CODE_MAX) {
     return { error: `hooks/${name}/run.mjs is ${Math.round(Buffer.byteLength(code) / 1024)} KB — a hook is one small self-contained module, at most ${HOOK_CODE_MAX / 1024} KB` };
   }
@@ -106,14 +116,18 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (secrets !== undefined && (!Array.isArray(secrets) || secrets.some((x) => typeof x !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(x)))) {
     return { error: `hooks/${name}/hook.md: secrets: is a list of secret names, like [TWILIO_AUTH_TOKEN]` };
   }
-  // A delivery hook answers a sender that is waiting on the line: a second
-  // by default, three at most (door.ts DOOR_LIMITS).
-  const door = event === "delivery";
+  // A start hook decides from the start alone: it is handed no secret (S3).
+  if (event === "start" && secrets !== undefined) {
+    return { error: `hooks/${name}/hook.md: a start hook takes no secrets: — it decides from the start itself (who, which door, which flow or agent, the task)` };
+  }
+  // A delivery or start hook answers a caller that is waiting on the line: a
+  // second by default, three at most (door.ts DOOR_LIMITS).
+  const door = event === "delivery" || event === "start";
   const deflt = door ? DOOR_TIMEOUT.default : GATES.has(event) ? HOOK_TIMEOUT_DEFAULT.gate : HOOK_TIMEOUT_DEFAULT.watch;
   const max = door ? DOOR_TIMEOUT.max : HOOK_TIMEOUT_MAX;
   const timeout = data.timeout === undefined ? deflt : Number(data.timeout);
   if (!Number.isFinite(timeout) || timeout <= 0 || timeout > max) {
-    return { error: `hooks/${name}/hook.md: timeout: is seconds, 1 to ${max}${door ? " for a delivery hook" : ""}` };
+    return { error: `hooks/${name}/hook.md: timeout: is seconds, 1 to ${max}${door ? ` for a ${event} hook` : ""}` };
   }
   return {
     name,
@@ -248,6 +262,7 @@ export async function runHook(
   // Never as Node: a delivery hook is customer code on the web server and
   // runs only in door.ts's engine.
   if (hook.on === "delivery") return Promise.resolve(done({ ok: false, failure: "a delivery hook runs at a webhook's door (runDoorHook), never as a step's process" }));
+  if (hook.on === "start") return Promise.resolve(done({ ok: false, failure: "a start hook runs at a door before a run exists (runStartHooks), never as a step's process" }));
   return new Promise((resolve) => {
     let out = "";
     let err = "";
