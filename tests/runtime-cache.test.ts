@@ -310,7 +310,9 @@ test("a health check that times out is inconclusive — the entry is used, not r
       fs.mkdirSync(bin, { recursive: true });
       fs.writeFileSync(path.join(bin, "python"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
       assert.equal(checkEntry(root, { python: true, packages: ["pandas"], npm: [] }), null);
-      // One that answers and fails is still broken.
+      // One that answers and fails is still broken. Time enough to answer:
+      // at 200 ms a loaded pre-push timed this one out too (11 Dec 2026).
+      process.env.FOLDRUN_RUNTIME_CHECK_TIMEOUT_MS = "30000";
       fs.writeFileSync(path.join(bin, "python"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       assert.match(checkEntry(root, { python: true, packages: ["pandas"], npm: [] }) ?? "", /no longer runs/);
     } finally {
