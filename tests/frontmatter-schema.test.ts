@@ -41,10 +41,10 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
   const dir = path.join(import.meta.dirname, "..", "src");
   const agent = new Set<string>(), workspace = new Set<string>();
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
-    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\b(front|agentFront|accountFront|wsFront)\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\b(front|agentFront|accountFront|wsFront|workspaceFront)\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
       const [, obj, key] = m as unknown as [string, string, string];
       if (NOT_FIELDS.has(key)) continue;
-      if (obj === "accountFront" || obj === "wsFront") workspace.add(key);
+      if (obj === "accountFront" || obj === "wsFront" || obj === "workspaceFront") workspace.add(key);
       else if (f === "deploy.ts") { workspace.add(key); if (!WORKSPACE_ONLY.has(key)) agent.add(key); }
       else agent.add(key);
     }
@@ -57,7 +57,7 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
   const store = src("store.ts");
   const list = store.slice(store.indexOf("export function listAgents"));
   for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
-  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
   assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
   assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
@@ -126,7 +126,9 @@ test("the editor offers exactly the schema's fields for each kind of file, and A
 
 test("the editor offers every step option under a flow step, from the schema (FOL-791)", () => {
   const flow = "---\ntrigger: manual\n---\n\n1. [[a]] — do it.\n   ";
-  const at = (q: string) => (completionsAt("flows/f.md", flow + q, flow.length + q.length, VOCAB)?.items ?? []).map((c) => c.label);
+  const atIn = (file: string, q: string) => (completionsAt(file, flow + q, flow.length + q.length, VOCAB)?.items ?? []).map((c) => c.label);
+  const at = (q: string) => atIn("flows/f.md", q);
+  assert.ok(atIn("library/flows/f.md", "on-f").includes("on-fail"), "a library flow takes the same step options");
   const want = STEP_OPTIONS.filter((o) => !o.legacy).map((o) => o.key);
   const got = new Set([..."abcdefghijklmnopqrstuvwxyz", ...want].flatMap(at));
   assert.deepEqual(want.filter((k) => !got.has(k)), [], "a step option the editor never offers");
