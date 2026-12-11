@@ -96,7 +96,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
       // FOL-595: the run it chains on pays for it — the member a person's
       // run was started by stays the payer down the chain.
       const payer = finished.payer;
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished) });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished), ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
       if (!gate.admit) {
         opsLog("info", "trigger.flow_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;
@@ -165,7 +165,7 @@ export async function fireStorageTriggers(
       const body = `by: ${by}\n${hits.map((h) => `- storage/${h}`).join("\n")}`;
       // A deploy that writes forty files under one prefix is one event, not
       // forty runs — which is exactly what `debounce:` is for.
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits } });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits }, ...(flow.debounce ? { deliveryRevision: (await import("./delivery-revision.ts")).selectorRevision(flow) } : {}) });
       if (!gate.admit) {
         opsLog("info", "trigger.storage_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;
@@ -281,10 +281,13 @@ export function verifyWebhookSignature(
   rawBody: string,
   header: (name: string) => string | null,
   now = Date.now(),
+  /** The signing secret's value as the caller read it (null: not set), so
+   *  what is verified and what the caller records are one read. Unset: read here. */
+  signingValue?: string | null,
 ): SignatureVerdict {
   if (!flow.signature) return { ok: true, reason: "no signature required" };
   if (!flow.signingSecret) return { ok: false, reason: `signature: ${flow.signature} needs signing_secret: \${NAME}` };
-  const secret = getSecret(tenant, flow.signingSecret, workspace);
+  const secret = signingValue === undefined ? getSecret(tenant, flow.signingSecret, workspace) : signingValue === null ? null : { value: signingValue };
   if (!secret) return { ok: false, reason: `signing secret ${signingSecretShown(flow.signingSecret)} is not set` };
   const hmac = (data: string) => crypto.createHmac("sha256", secret.value).update(data).digest("hex");
   const fresh = (ts: number) => Math.abs(now / 1000 - ts) <= 300;

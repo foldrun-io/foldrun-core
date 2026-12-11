@@ -43,7 +43,7 @@ export function hookOnOf(workspaceRoot: string, libraryRoot: string, name: strin
 }
 
 type DoorHook = Pick<HookDef, "name" | "scope" | "on" | "timeoutSec" | "secrets" | "code">;
-type DoorFlow = Pick<FlowInfo, "signature" | "signingSecret" | "filter" | "idempotency" | "delivery" | "socket">;
+type DoorFlow = Pick<FlowInfo, "trigger" | "after" | "on" | "path" | "signature" | "signingSecret" | "filter" | "idempotency" | "delivery" | "socket">;
 
 /** What each check at the door used, by check: `token`, `sign:NAME`,
  *  `hook:NAME`, `socket`. Values are only ever hashed under the install key. */
@@ -52,29 +52,34 @@ export type DoorUsed = Record<string, string | null>;
 const CANONICAL_NODES = 10_000;
 const CANONICAL_DEPTH = 32;
 
-/** A value as `filter:` compares it: a YAML date as its YYYY-MM-DD text
- *  (trigger-filter.ts), a map's keys in one order (an AND does not depend
- *  on it), a number that JSON cannot write as itself spelled out. Arrays
- *  keep their order. A shape too deep, too big or cyclic (YAML aliases)
- *  throws: no delivery passed it, and the caller reads that as a change. */
+/** A value as `filter:` compares it, in an encoding no two different
+ *  values share: every leaf is its type letter and its text (a YAML date
+ *  is the YYYY-MM-DD text the matcher reads, so it equals that string), an
+ *  array is ["a", …] and a map ["o", [key, value]…] with its keys in one
+ *  order (an AND does not depend on it). A shape too deep, too big or
+ *  cyclic (YAML aliases) throws: no delivery passed it, and the caller
+ *  reads that as a change. */
 function canonical(v: unknown): unknown {
   let nodes = 0;
   const seen = new Set<object>();
   const walk = (x: unknown, depth: number): unknown => {
     if (++nodes > CANONICAL_NODES || depth > CANONICAL_DEPTH) throw new Error("filter too large to compare");
-    if (x instanceof Date) return Number.isNaN(x.getTime()) ? { $date: "invalid" } : x.toISOString().slice(0, 10);
-    if (typeof x === "number" && !Number.isFinite(x)) return { $number: String(x) };
-    if (typeof x === "bigint") return { $bigint: String(x) };
-    if (x && typeof x === "object") {
+    if (x === null || x === undefined) return "z";
+    if (x instanceof Date) return Number.isNaN(x.getTime()) ? "d:invalid" : `s:${x.toISOString().slice(0, 10)}`;
+    if (typeof x === "string") return `s:${x}`;
+    if (typeof x === "number") return `n:${Object.is(x, -0) ? "-0" : String(x)}`;
+    if (typeof x === "boolean") return `b:${x}`;
+    if (typeof x === "bigint") return `i:${x}`;
+    if (typeof x === "object") {
       if (seen.has(x)) throw new Error("filter refers to itself");
       seen.add(x);
       const out = Array.isArray(x)
-        ? x.map((e) => walk(e, depth + 1))
-        : Object.fromEntries(Object.keys(x).sort().map((k) => [k, walk((x as Record<string, unknown>)[k], depth + 1)]));
+        ? ["a", ...x.map((e) => walk(e, depth + 1))]
+        : ["o", ...Object.keys(x).sort().map((k) => [k, walk((x as Record<string, unknown>)[k], depth + 1)])];
       seen.delete(x);
       return out;
     }
-    return x ?? null;
+    return `?:${typeof x}`;
   };
   return walk(v, 0);
 }
@@ -87,12 +92,20 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
   let socket: unknown;
   try {
     filter = canonical(flow.filter);
-    socket = canonical(flow.socket ?? null);
+    // The secret names are derived in the order headers name them: sorted,
+    // so a reordered header is the same stream (protocols and send keep theirs).
+    socket = canonical(flow.socket ? { ...flow.socket, secrets: [...flow.socket.secrets].sort() } : null);
   } catch (err) {
     // Unreadable as a door: a fingerprint no delivery has.
     return `unsupported:${(err as Error).message}:${crypto.randomUUID()}`;
   }
   const shape = {
+    // What a delivery must come from, by trigger: a chained flow's run and
+    // outcome, a storage flow's prefix (they are checked before the gate).
+    trigger: flow.trigger ?? null,
+    after: flow.after ?? null,
+    on: flow.on ?? null,
+    path: flow.path ?? null,
     signature: flow.signature ?? null,
     signingSecret: flow.signingSecret ?? null,
     filter,
@@ -138,6 +151,12 @@ export function webhookDeliveryRevisionNow(
   const used: DoorUsed = { token: webhookToken(tenant, workspace, flow.name), ...signingUsed(tenant, workspace, flow) };
   for (const h of r.hooks) Object.assign(used, hookSecretsUsed(tenant, workspace, h));
   return { revision: deliveryRevision(flow, startOnes, r.hooks, used) };
+}
+
+/** What a chained or storage event for `flow` was (or would be now)
+ *  checked against: its trigger, source and filter. No token, no hooks. */
+export function selectorRevision(flow: DoorFlow): string {
+  return deliveryRevision(flow);
 }
 
 /** What an email delivery to `flow` would be checked against now: its

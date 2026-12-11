@@ -9,6 +9,7 @@ process.env.FOLDRUN_DATA = root;
 const { deliveryRevision, webhookDeliveryRevisionNow: nowOf, hookOnOf, hookSecretsUsed } = await import("../src/delivery-revision.ts");
 const { webhookToken, rotateWebhook } = await import("../src/webhook.ts");
 const { setSecretSites } = await import("../src/secrets.ts");
+const await_selector = await import("../src/delivery-revision.ts");
 const webhookDeliveryRevisionNow = (...a: Parameters<typeof nowOf>) => {
   const r = nowOf(...a);
   return "revision" in r ? r.revision : `UNREADABLE ${r.unreadable}`;
@@ -113,9 +114,23 @@ test("a filter that no delivery can have passed (cyclic, or past the size the ma
   loop.self = loop;
   assert.match(deliveryRevision({ ...base, filter: loop }), /^unsupported:/);
   assert.notEqual(deliveryRevision({ ...base, filter: { v: Infinity } }), deliveryRevision({ ...base, filter: { v: null } }));
+  assert.notEqual(deliveryRevision({ ...base, filter: { v: Infinity } }), deliveryRevision({ ...base, filter: { v: { $number: "Infinity" } } }), "a literal map is not a number");
+  assert.notEqual(deliveryRevision({ ...base, filter: { v: [1] } }), deliveryRevision({ ...base, filter: { v: { 0: 1 } } }));
+  assert.notEqual(deliveryRevision({ ...base, filter: { v: "1" } }), deliveryRevision({ ...base, filter: { v: 1 } }));
+});
+
+test("where a chained or storage event must come from is part of its door", () => {
+  const { selectorRevision } = await_selector;
+  const st = { ...base, trigger: "storage", path: "incoming/" } as never;
+  assert.notEqual(selectorRevision(st), selectorRevision({ ...(st as object), path: "approved/" } as never));
+  const ch = { ...base, trigger: "flow", after: "build", on: "completed" } as never;
+  assert.notEqual(selectorRevision(ch), selectorRevision({ ...(ch as object), on: "failed" } as never));
+  assert.notEqual(selectorRevision({ ...base, trigger: "webhook" } as never), selectorRevision({ ...base, trigger: "email" } as never));
 });
 
 test("a stream's source is part of its door", () => {
   const sock = (url: string) => deliveryRevision({ ...base, socket: { protocol: "sse", url, headers: {}, query: {}, protocols: [], send: [], secrets: [] } as never }, [], [], {});
   assert.notEqual(sock("https://a.example/events"), sock("https://b.example/events"));
+  const two = (secrets: string[]) => deliveryRevision({ ...base, socket: { protocol: "sse", url: "https://a.example/e", headers: {}, query: {}, protocols: [], send: [], secrets } as never }, [], [], {});
+  assert.equal(two(["A", "B"]), two(["B", "A"]), "headers reordered: the same stream");
 });
