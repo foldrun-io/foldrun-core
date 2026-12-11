@@ -126,3 +126,45 @@ test("a start hook named among a step's hooks is not a step hook: it neither run
   // acct-gate (account) and proj-gate, flow-gate (start) are left out; the tool.call hook stays.
   assert.deepEqual(names, ["a-step-hook"]);
 });
+
+test("an AGENTS.md or agent.md that cannot be read refuses, never reads as no policy", async () => {
+  const { agentHooks, UnreadableHooks } = await import("../src/start-hooks.ts");
+  const tenant = "broken";
+  const ws = path.join(DATA, tenant, "workspaces", "desk");
+  fs.mkdirSync(path.join(ws, "agents", "a"), { recursive: true });
+  fs.writeFileSync(path.join(DATA, tenant, "AGENTS.md"), "---\nhooks: [acct-gate\n---\n");
+  const r = resolveStartHooks({ tenant, workspace: "desk" });
+  assert.deepEqual(r.hooks, []);
+  assert.match(r.problems[0]!, /AGENTS\.md cannot be read/);
+  fs.writeFileSync(path.join(DATA, tenant, "AGENTS.md"), "---\nhooks: []\n---\n");
+  assert.deepEqual(resolveStartHooks({ tenant, workspace: "desk" }).problems, []);
+  fs.writeFileSync(path.join(ws, "agents", "a", "agent.md"), "---\nname: a\nhooks: [x\n---\n");
+  const h = agentHooks(tenant, "desk", "a");
+  assert.ok(h instanceof UnreadableHooks);
+  assert.match(resolveStartHooks({ tenant, workspace: "desk", targetHooks: h }).problems[0]!, /agent\.md cannot be read/);
+  assert.equal(agentHooks(tenant, "desk", "none"), undefined, "no agent.md: no hooks, no problem");
+});
+
+test("a real U+FFFD at the byte limit is kept", () => {
+  const pre = "a".repeat(START_LIMITS.taskBytes - 3);
+  const t = startTask(pre + "�" + "more");
+  assert.equal(t.task, pre + "�");
+  assert.equal(t.taskTruncated, true);
+});
+
+test("a delivery hook's request that cannot be made into JSON is a failed answer, not a throw", async () => {
+  const { runDoorHook } = await import("../src/door.ts");
+  const a = await runDoorHook(def("export default () => ({ start: true })"), { json: { n: 1n } } as never);
+  assert.equal(a.ok, false);
+  assert.match(a.failure ?? "", /could not be handed/);
+});
+
+test("the scanner: a start hook named on an agent does not gate its tools", async () => {
+  const { scanFiles } = await import("../src/scan.ts");
+  const agent = (hooks: string) => ({ path: "agents/r/agent.md", content: `---\nname: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: open\nhooks: [${hooks}]\n---\n\nYou read.\n` });
+  const gate = { path: "hooks/office-hours/hook.md", content: "---\non: start\n---\n" };
+  const guard = { path: "hooks/guard/hook.md", content: "---\non: tool.call\n---\n" };
+  const tri = (files: { path: string; content: string }[]) => scanFiles(files).filter((f) => f.rule === "security/lethal-trifecta").length;
+  assert.equal(tri([agent("office-hours"), gate]), 1, "a start hook guards no leg");
+  assert.equal(tri([agent("guard"), guard]), 0, "a tool hook gates");
+});

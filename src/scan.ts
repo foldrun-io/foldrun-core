@@ -976,7 +976,7 @@ interface AgentLegs {
   gated: boolean;
 }
 
-function scanAgents(agents: AgentFacts[], outward: Set<string>, toolDefs: Map<string, ToolFacts>, push: Push, networks: { account?: unknown; workspace?: unknown }): Map<string, AgentLegs> {
+function scanAgents(agents: AgentFacts[], outward: Set<string>, toolDefs: Map<string, ToolFacts>, push: Push, networks: { account?: unknown; workspace?: unknown }, startHooks: Set<string> = new Set()): Map<string, AgentLegs> {
   const byName = new Map(agents.map((a) => [a.name, a]));
   const legs = new Map<string, AgentLegs>();
   for (const a of agents) {
@@ -1007,7 +1007,8 @@ function scanAgents(agents: AgentFacts[], outward: Set<string>, toolDefs: Map<st
     const writeApis = apis.filter((x: any) => WRITE_METHODS.test(JSON.stringify(x?.methods ?? x?.method ?? "")));
     const writes = [...outwardTools.map((t) => `outward tool ${t}`), ...writeApis.map((x: any) => `writes to api ${x?.name ?? "?"}`), ...remotes.map((r) => `outside agent ${r.name}`)];
     const outLeg = [...(openNet ? ["an open network"] : []), ...writes];
-    const gated = refNames(d.hooks).length > 0 || d.permissionMode === "plan";
+    // A start hook (on: start) decides whether a run is made, never what a step's tools do: it guards no leg.
+    const gated = refNames(d.hooks).some((n) => !startHooks.has(n)) || d.permissionMode === "plan";
     legs.set(a.name, { privateLeg, outLeg, writes, gated });
 
     if (untrusted.length && privateLeg.length && outLeg.length && !gated) {
@@ -1541,7 +1542,12 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   }
   // project.md is the older name the runtime still reads (Codex review, FOL-58).
   const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");
-  const legs = scanAgents(agents, outward, toolDefs, push, { account: options.accountNetwork, workspace: workspaceMd ? frontOf(workspaceMd.content, "AGENTS.md")?.network : undefined });
+  // Hooks this scan can read that are start hooks: named on an agent, they do not gate its tools.
+  const startHooks = new Set(files.filter(isText).flatMap((f) => {
+    const m = /^(?:library\/)?hooks\/([^/]+)\/hook\.md$/.exec(f.path);
+    return m && frontOf(f.content, f.path)?.on === "start" ? [m[1]!] : [];
+  }));
+  const legs = scanAgents(agents, outward, toolDefs, push, { account: options.accountNetwork, workspace: workspaceMd ? frontOf(workspaceMd.content, "AGENTS.md")?.network : undefined }, startHooks);
   scanPublishedFlows(flows, legs, a2aTree(files.filter((f) => isText(f) && !RUNTIME_WRITTEN.test(f.path)), { accountNetwork: options.accountNetwork }), push);
   // A workspace that names its own provider: does not run on the account's
   // choice, so the account's models say nothing about its efforts.

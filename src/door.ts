@@ -257,7 +257,15 @@ const variantMod = require(workerData.paths.variant);
  *  answer. `key` (the account) holds it to that account's share of the
  *  engine; past it, or past the process's, it is not run (`busy`). */
 export async function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutSec">, request: DoorRequest, opts: { key?: string } = {}): Promise<DoorAnswer> {
-  const r = await runInEngine(def, JSON.stringify(request), { ...opts, plain: false });
+  // Busy before the request is made into text, and that inside the never-throws boundary (Codex S3 r1).
+  if (doorBusy(opts.key)) return { ok: false, start: false, failure: "busy: too many delivery hooks running at once", logs: [], ms: 0, busy: true };
+  let payload: string;
+  try {
+    payload = JSON.stringify(request);
+  } catch (err) {
+    return { ok: false, start: false, failure: `the request could not be handed to the hook (${(err as Error).message})`, logs: [], ms: 0 };
+  }
+  const r = await runInEngine(def, payload, { ...opts, plain: false });
   if (r.ok) return { ...readAnswer(r.answer), logs: r.logs, ms: r.ms };
   return { ok: false, start: false, failure: r.failure, logs: r.logs, ms: r.ms, ...(r.busy ? { busy: true } : {}) };
 }

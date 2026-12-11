@@ -18,7 +18,6 @@ import path from "node:path";
 import { configMatter } from "./matter.ts";
 import { runInEngine } from "./door.ts";
 import { hookNames, resolveHooks, type HookDef } from "./hooks.ts";
-import { readAgentsMdKeys } from "./agents-md.ts";
 import { accountDir, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
 
@@ -94,9 +93,10 @@ export const START_LIMITS = {
 export function startTask(text: string): { task: string; taskTruncated: boolean } {
   const b = Buffer.from(text ?? "", "utf8");
   if (b.length <= START_LIMITS.taskBytes) return { task: text ?? "", taskTruncated: false };
-  let cut = b.subarray(0, START_LIMITS.taskBytes).toString("utf8");
-  if (cut.endsWith("�")) cut = cut.slice(0, -1);
-  return { task: cut, taskTruncated: true };
+  // Back to a character boundary in bytes: never a half character, and a real U+FFFD in the text is kept.
+  let end = START_LIMITS.taskBytes;
+  while (end > 0 && (b[end]! & 0xc0) === 0x80) end--;
+  return { task: b.subarray(0, end).toString("utf8"), taskTruncated: true };
 }
 
 /** A start hook's answer: exactly `{ allow: true }` or `{ refuse: "why" }`. */
@@ -123,11 +123,17 @@ export async function runStartHooks(
   const budget = opts.budgetMs ?? START_LIMITS.budgetMs;
   const logs: string[] = [];
   const payload = JSON.stringify(input);
+  // One absolute deadline for the chain: the engine's start-up, every hook and the last answer all count.
+  const deadline = started + budget;
+  const late = (hook: string): StartAnswer => ({ ok: false, allow: false, failure: `the start hooks took longer than ${budget / 1000} s together`, hook, logs, ms: Date.now() - started });
+  // Held to the account's share of the engine unless told otherwise.
+  const key = opts.key ?? input.account;
   for (const def of defs) {
-    const left = budget - (Date.now() - started);
-    if (left <= 0) return { ok: false, allow: false, failure: `the start hooks took longer than ${budget / 1000} s together`, hook: def.name, logs, ms: Date.now() - started };
-    const r = await runInEngine(def, payload, { key: opts.key, plain: true, timeoutMs: left });
+    const left = deadline - Date.now();
+    if (left <= 0) return late(def.name);
+    const r = await runInEngine(def, payload, { key, plain: true, timeoutMs: left });
     logs.push(...r.logs);
+    if (r.ok && Date.now() > deadline) return late(def.name);
     if (!r.ok) return { ok: false, allow: false, failure: r.failure, hook: def.name, ...(r.busy ? { busy: true } : {}), logs, ms: Date.now() - started };
     const a = readStartAnswer(r.answer);
     if ("bad" in a) return { ok: false, allow: false, failure: a.bad, hook: def.name, logs, ms: Date.now() - started };
@@ -145,9 +151,15 @@ export async function runStartHooks(
  *  as a step is. The runtime, `foldrun check`, the hook test and the
  *  dashboard read the same list. */
 export function resolveStartHooks(args: { tenant: string; workspace: string; targetHooks?: unknown }): { hooks: HookDef[]; problems: string[] } {
+  // An AGENTS.md that is there but cannot be read is a problem, never "no policy" (fail closed, Codex S3 r1).
+  const account = agentsMdHooks(accountDir(args.tenant));
+  const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace));
+  const unreadable = [account, project].flatMap((x) => ("error" in x ? [x.error] : []));
+  if (args.targetHooks instanceof UnreadableHooks) unreadable.push(args.targetHooks.message);
+  if (unreadable.length) return { hooks: [], problems: unreadable };
   const names = [...new Set([
-    ...hookNames(readAgentsMdKeys(accountDir(args.tenant)).hooks),
-    ...hookNames(readAgentsMdKeys(workspaceDir(args.tenant, args.workspace)).hooks),
+    ...hookNames("hooks" in account ? account.hooks : undefined),
+    ...hookNames("hooks" in project ? project.hooks : undefined),
     ...hookNames(args.targetHooks),
   ])];
   if (!names.length) return { hooks: [], problems: [] };
@@ -158,12 +170,33 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
   };
 }
 
-/** An agent's own `hooks:` as written in its agent.md (for its direct runs), or undefined. */
+/** An agent.md or AGENTS.md whose frontmatter cannot be read: its hooks are unknown, so a start is refused. */
+export class UnreadableHooks extends Error {}
+
+/** An agent's own `hooks:` as written in its agent.md (for its direct runs);
+ *  undefined when it has no agent.md, an UnreadableHooks when it has one that
+ *  does not parse (resolveStartHooks refuses then). */
 export function agentHooks(tenant: string, workspace: string, agent: string): unknown {
+  const file = path.join(workspaceDir(tenant, workspace), "agents", agent, "agent.md");
+  if (!fs.existsSync(file)) return undefined;
   try {
-    const file = path.join(workspaceDir(tenant, workspace), "agents", agent, "agent.md");
     return (configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown> | undefined)?.hooks;
-  } catch {
-    return undefined;
+  } catch (err) {
+    return new UnreadableHooks(`agents/${agent}/agent.md cannot be read (${(err as Error).message}), so its start hooks are unknown`);
   }
+}
+
+/** The `hooks:` of a directory's AGENTS.md: none when there is no file, an error when it does not parse. */
+function agentsMdHooks(dir: string): { hooks: unknown } | { error: string } {
+  // The same files, in the same order, as readAgentsMdKeys; only a parse error is told apart.
+  for (const name of ["AGENTS.md", "project.md"]) {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) continue;
+    try {
+      return { hooks: (configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown> | undefined)?.hooks };
+    } catch (err) {
+      return { error: `${path.basename(dir)}/${name} cannot be read (${(err as Error).message}), so its start hooks are unknown` };
+    }
+  }
+  return { hooks: undefined };
 }
