@@ -340,7 +340,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "case", type: "string", validated: true, help: "a branch: runs when a line of the previous group's result begins with this marker; the first case that matches wins" },
   { key: "else", type: "boolean", validated: true, help: "the branch that runs when no `case:` matched" },
   { key: "retry", type: "number", validated: true, help: "run again on failure, up to 5 times" },
-  { key: "timeout", type: "number", validated: true, help: "seconds before the step is cut off" },
+  { key: "timeout", type: ["number", "string"], validated: true, help: "how long before the step is cut off: seconds, or a duration (90s, 15m, 2h)" },
   { key: "verify", type: "string", validated: true, help: "the step fails unless this passes: a shell command, or contains:/not-contains:/matches:/file:/judge:" },
   { key: "run", type: "string", validated: true, help: "run this shell command in the agent's sandbox instead of the model; exit 0 passes" },
   { key: "output", type: "string", values: ["json"], validated: true, help: "the reply ends with one JSON value, handed to the next step as data" },

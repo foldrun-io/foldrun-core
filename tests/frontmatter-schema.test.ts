@@ -31,19 +31,26 @@ test("every agent field the runner reads is in the schema", () => {
   assert.deepEqual(missing(read, ["agent", "agents-md"]), []);
 });
 
-test("every agent field any core file reads is in the schema, not only the runner's (FOL-791)", () => {
-  // Reads that are not an agent field, each for a reason: a local merely
-  // named `front` (the raw text in context-tools and network, a derived set
-  // in package, the lines in store), and deploy.ts reading `schedule:` on an
+test("every agent and AGENTS.md field any core file reads is in its own schema, not only the runner's (FOL-791)", () => {
+  // Reads that are not a field, each for a reason: a local merely named
+  // `front` (the raw text in context-tools and network, a derived set in
+  // package, the lines in store), and deploy.ts reading `schedule:` on an
   // agent only to refuse it.
   const NOT_FIELDS = new Set(["matchAll", "splice", "inline", "filter", "schedule"]);
+  // deploy.ts checks these on every config file it reads, but only AGENTS.md takes them.
+  const WORKSPACE_ONLY = new Set(["alerts", "telemetry", "judge"]);
   const dir = path.join(import.meta.dirname, "..", "src");
-  const read = new Set<string>();
+  const agent = new Set<string>(), workspace = new Set<string>();
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
-    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\bfront\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) if (!NOT_FIELDS.has(m[1]!)) read.add(m[1]!);
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\b(front|agentFront|accountFront|wsFront)\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      const [, obj, key] = m as unknown as [string, string, string];
+      if (NOT_FIELDS.has(key)) continue;
+      (obj === "accountFront" || obj === "wsFront" || WORKSPACE_ONLY.has(key) ? workspace : agent).add(key);
+    }
   }
-  assert.ok(read.size >= 30, `expected reads across core, found ${[...read]}`);
-  assert.deepEqual(missing(read, ["agent", "agents-md"]), []);
+  assert.ok(agent.size >= 30 && agent.has("language") && agent.has("region"), `expected reads across core, found ${[...agent]}`);
+  assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
+  assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
 
 test("step options: parseFlow takes exactly the schema's, and handles each one (FOL-791)", () => {
@@ -115,6 +122,7 @@ test("the editor offers every step option under a flow step, from the schema (FO
   const got = new Set([..."abcdefghijklmnopqrstuvwxyz", ...want].flatMap(at));
   assert.deepEqual(want.filter((k) => !got.has(k)), [], "a step option the editor never offers");
   assert.ok(!got.has("onfail"), "the old spelling is not offered");
+  assert.deepEqual(at("-"), [], "a markdown bullet is not an option");
   for (const k of want) assert.ok(at(k).includes(k), `typing ${k} offers it`);
 });
 

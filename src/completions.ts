@@ -792,7 +792,7 @@ export function completionsAt(
 
   // 6. An indented option under a flow step — the body's steps, never a
   //    line inside the frontmatter.
-  if (kind === "flow" && !insideFrontmatter && /^\s+[a-z_-]*$/.test(line)) {
+  if (kind === "flow" && !insideFrontmatter && /^\s+(?:[a-z][a-z_-]*)?$/.test(line)) {
     const partial = line.trim();
     return {
       from: cursor - partial.length,
