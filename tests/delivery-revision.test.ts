@@ -250,3 +250,17 @@ test("a consent field that is not the vault's id is a grant from before ids: tol
   const v = (rt: string) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", consent: "mine", refresh_token: rt })}`;
   assert.notEqual(credentialIdentity(v("a"), "account"), credentialIdentity(v("b"), "workspace"));
 });
+
+test("a watch's address is in its revision; a large accepted stream still has a stable one; the arrival clock is one per process", async () => {
+  const { deliveryRevision } = await import("../src/delivery-revision.ts");
+  const w = (url: string) => ({ name: "w", trigger: "watch", url, steps: [] }) as never;
+  assert.notEqual(deliveryRevision(w("https://a.example/")), deliveryRevision(w("https://b.example/")));
+  const query = Object.fromEntries(Array.from({ length: 4000 }, (_, i) => [`k${i}`, "v"]));
+  const big = { name: "s", trigger: "websocket", steps: [], socket: { url: "wss://a.example/", headers: {}, query, secrets: [] } } as never;
+  assert.equal(deliveryRevision(big), deliveryRevision(big), "stable, never a fresh refusal");
+  assert.ok(!String(deliveryRevision(big)).startsWith("unsupported:"));
+  const a = await import("../src/arrival.ts");
+  const b = await import("../src/arrival.ts?copy");
+  const xs = Array.from({ length: 200 }, (_, i) => (i % 2 ? a : b).arrivalNow());
+  for (let i = 1; i < xs.length; i++) assert.ok(xs[i]! > xs[i - 1]!, "two copies of the module share the clock");
+});

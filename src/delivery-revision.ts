@@ -44,7 +44,7 @@ export function hookOnOf(workspaceRoot: string, libraryRoot: string, name: strin
 }
 
 type DoorHook = Pick<HookDef, "name" | "scope" | "on" | "timeoutSec" | "secrets" | "code">;
-type DoorFlow = Pick<FlowInfo, "trigger" | "after" | "on" | "path" | "signature" | "signingSecret" | "filter" | "idempotency" | "delivery" | "socket">;
+type DoorFlow = Pick<FlowInfo, "trigger" | "after" | "on" | "path" | "url" | "signature" | "signingSecret" | "filter" | "idempotency" | "delivery" | "socket">;
 
 /** What each check at the door used, by check: `token`, `sign:NAME`,
  *  `hook:NAME`, `socket`. Values are only ever hashed under the install key. */
@@ -65,7 +65,7 @@ const CANONICAL_TEXT = 256;
  *  without, kept (a stream's protocols and messages). A shape too deep, too
  *  big or cyclic (YAML aliases) throws: no delivery passed it, and the
  *  caller reads that as a change. */
-function canonical(v: unknown, sets: boolean): unknown {
+function canonical(v: unknown, sets: boolean, budget = CANONICAL_NODES): unknown {
   let nodes = 0;
   const seen = new Set<object>();
   // Hashed as UTF-16 code units (no lone surrogate folds into U+FFFD, the
@@ -79,7 +79,7 @@ function canonical(v: unknown, sets: boolean): unknown {
     return d;
   };
   const walk = (x: unknown, depth: number): unknown => {
-    if (++nodes > CANONICAL_NODES || depth > CANONICAL_DEPTH) throw new Error("filter too large to compare");
+    if (++nodes > budget || depth > CANONICAL_DEPTH) throw new Error("filter too large to compare");
     if (x === null || x === undefined) return "z";
     if (x instanceof Date) return Number.isNaN(x.getTime()) ? "d:invalid" : `d:${x.toISOString().slice(0, 10)}`;
     if (typeof x === "string") return `s:${text(x)}`;
@@ -129,6 +129,9 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
           }
         : null,
       false,
+      // A stream's settings as accepted, whatever their size: the budget is
+      // for a filter, which the matcher walks (Codex).
+      Infinity,
     );
   } catch (err) {
     // Unreadable as a door: a fingerprint no delivery has.
@@ -142,6 +145,8 @@ export function deliveryRevision(flow: DoorFlow, startHooks: Iterable<string> = 
     after: flow.trigger === "flow" ? (flow.after ?? null) : null,
     on: flow.trigger === "flow" ? (flow.on ?? null) : null,
     path: flow.trigger === "storage" ? (flow.path ?? null) : null,
+    // A watch's address: content fetched from another one is not its (Codex).
+    url: flow.trigger === "watch" ? (flow.url ?? null) : null,
     // A webhook's own settings: elsewhere a leftover line does nothing.
     signature: flow.trigger === "webhook" ? (flow.signature ?? null) : null,
     // Read only when a signature is checked: a leftover name is no check.
