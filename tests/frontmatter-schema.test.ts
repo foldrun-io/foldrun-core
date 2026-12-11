@@ -13,7 +13,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { FRONTMATTER, frontmatterProblems, schemaKindOf, type SchemaKind } from "../src/frontmatter-schema.ts";
 import { FLOW_TRIGGERS as STORE_TRIGGERS, EFFORT_LEVELS as STORE_EFFORTS } from "../src/store.ts";
-import { FLOW_TRIGGERS, EFFORT_LEVELS } from "../src/frontmatter-fields.ts";
+import { FLOW_TRIGGERS, EFFORT_LEVELS, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
+import { STEP_OPTION_KEYS } from "../src/store.ts";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { cronProblem, parseCron } from "../src/cron.ts";
 import { nearestField } from "../src/scan.ts";
@@ -28,6 +29,68 @@ test("every agent field the runner reads is in the schema", () => {
   const read = reads(src("runner.ts"), "front");
   assert.ok(read.size >= 15, `expected the runner's reads, found ${[...read]}`);
   assert.deepEqual(missing(read, ["agent", "agents-md"]), []);
+});
+
+test("every agent and AGENTS.md field any core file reads is in its own schema, not only the runner's (FOL-791)", () => {
+  // A local merely named `front` that is not frontmatter: the raw text
+  // (context-tools, network), a derived set (package), the lines (store).
+  const NOT_FIELDS = new Set(["matchAll", "splice", "inline", "filter"]);
+  // deploy.ts checks every config file, agent and AGENTS.md alike: what it
+  // reads must be in both schemas, but for these, which only AGENTS.md takes.
+  const WORKSPACE_ONLY = new Set(["alerts", "telemetry", "judge"]);
+  const dir = path.join(import.meta.dirname, "..", "src");
+  const agent = new Set<string>(), workspace = new Set<string>();
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\b(front|agentFront|accountFront|accountKeys|wsFront|workspaceFront)\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      const [, obj, key] = m as unknown as [string, string, string];
+      if (NOT_FIELDS.has(key)) continue;
+      if (obj === "accountFront" || obj === "accountKeys" || obj === "wsFront" || obj === "workspaceFront") workspace.add(key);
+      else if (f === "deploy.ts") { workspace.add(key); if (!WORKSPACE_ONLY.has(key)) agent.add(key); }
+      else agent.add(key);
+    }
+  }
+  // AGENTS.md read through its readers: readAgentsMd(…)?.data?.x,
+  // readAgentsMdKeys(…).x, the merged workspaceFrontmatter(…).x, any
+  // variable holding one, and the locale fields agentLocaleOverrides picks.
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
+    const text = fs.readFileSync(path.join(dir, f), "utf8");
+    // A call's arguments, one level of parentheses deep: never a definition's body.
+    const args = String.raw`\((?:[^()]|\([^()]*\))*\)`;
+    const reader = String.raw`(?:readAgentsMd${args}\??\.data|readAgentsMdKeys${args}|workspaceFrontmatter${args})`;
+    for (const m of text.matchAll(new RegExp(reader + String.raw`\??\.([A-Za-z_][A-Za-z0-9_]*)`, "g"))) workspace.add(m[1]!);
+    for (const v of text.matchAll(new RegExp(String.raw`(?:const|let)\s+([A-Za-z_]\w*)\s*=\s*(?:[^;=]*?\?\s*\{\}\s*:\s*)?` + reader + String.raw`\s*;`, "g"))) {
+      for (const m of text.matchAll(new RegExp(String.raw`\b${v[1]}\??\.([A-Za-z_][A-Za-z0-9_]*)`, "g"))) workspace.add(m[1]!);
+    }
+  }
+  const runner = src("runner.ts");
+  const locale = runner.slice(runner.indexOf("export function agentLocaleOverrides"));
+  for (const m of locale.slice(0, locale.indexOf("\nexport function")).matchAll(/pick\("([A-Za-z_]+)"\)/g)) { workspace.add(m[1]!); agent.add(m[1]!); }
+  const store = src("store.ts");
+  // listWorkspaces reads each project's AGENTS.md as `….data`.
+  const projects = store.slice(store.indexOf("export function listWorkspaces"));
+  for (const m of projects.slice(0, projects.indexOf("\nexport function")).matchAll(/\.data\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) workspace.add(m[1]!);
+  // A key list walked as front[k] (step-reuse): every literal in a `for … of [ … ]` beside one.
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/for \(const (\w+) of \[([^\]]*)\][^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*\bfront\[\1\]/g)) {
+      for (const k of m[2]!.matchAll(/"([A-Za-z_]\w*)"/g)) agent.add(k[1]!);
+    }
+  }
+  // listAgents reads an agent.md as `data`.
+  const list = store.slice(store.indexOf("export function listAgents"));
+  for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && agent.has("mcpServers") && agent.has("remotes") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture") && workspace.has("judge") && workspace.has("owner") && workspace.has("currency") && workspace.has("deploy_block") && workspace.has("description"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
+  assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
+  assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
+});
+
+test("step options: parseFlow takes exactly the schema's, and handles each one (FOL-791)", () => {
+  assert.deepEqual([...STEP_OPTION_KEYS].sort(), STEP_OPTIONS.map((o) => o.key).sort());
+  const store = src("store.ts");
+  const body = store.slice(store.indexOf("export function parseFlow"));
+  const handled = new Set([...body.slice(0, body.indexOf("\nexport function")).matchAll(/\bkey === "([a-z_-]+)"/g)].map((m) => m[1]!));
+  assert.deepEqual(STEP_OPTIONS.map((o) => o.key).filter((k) => !handled.has(k)), [], "a schema option parseFlow never reads");
+  assert.deepEqual([...handled].filter((k) => !STEP_OPTION_KEYS.has(k)), [], "an option parseFlow reads that the schema lacks");
+  for (const o of STEP_OPTIONS) assert.ok(o.help.length > 10, `${o.key} has a help line`);
 });
 
 test("every flow field parseFlow reads is in the schema", () => {
@@ -71,6 +134,7 @@ test("the editor offers exactly the schema's fields for each kind of file, and A
     ["tools/t/tool.md", "tool"],
     ["skills/s/SKILL.md", "skill"],
     ["evals/e.md", "eval"],
+    ["hooks/h/hook.md", "hook"],
   ];
   for (const [file, kind] of cases) {
     const want = new Set(FRONTMATTER[kind].filter((f) => !f.legacy).map((f) => f.key));
@@ -79,6 +143,28 @@ test("the editor offers exactly the schema's fields for each kind of file, and A
   }
   assert.ok(!offered("flows/f.md").has("language"), "no run reads language: on a flow");
   assert.ok(!offered("AGENTS.md").has("model"), "AGENTS.md does not set an agent's model");
+  assert.ok(offered("flows/AGENTS.md").has("trigger"), "a flow named AGENTS.md is a flow");
+});
+
+test("the editor offers every step option under a flow step, from the schema (FOL-791)", () => {
+  const flow = "---\ntrigger: manual\n---\n\n1. [[a]] — do it.\n   ";
+  const atIn = (file: string, q: string) => (completionsAt(file, flow + q, flow.length + q.length, VOCAB)?.items ?? []).map((c) => c.label);
+  const at = (q: string) => atIn("flows/f.md", q);
+  assert.ok(atIn("library/flows/f.md", "on-f").includes("on-fail"), "a library flow takes the same step options");
+  assert.ok(atIn("library/flows/agent.md", "on-f").includes("on-fail"), "a library flow named agent.md is still a flow");
+  const want = STEP_OPTIONS.filter((o) => !o.legacy).map((o) => o.key);
+  const got = new Set([..."abcdefghijklmnopqrstuvwxyz", ...want].flatMap(at));
+  assert.deepEqual(want.filter((k) => !got.has(k)), [], "a step option the editor never offers");
+  assert.ok(!got.has("onfail"), "the old spelling is not offered");
+  assert.deepEqual(at("-"), [], "a markdown bullet is not an option");
+  for (const k of want) assert.ok(at(k).includes(k), `typing ${k} offers it`);
+});
+
+test("only a real hook path is read as a hook; a note under knowledge/hooks/ stays a note (FOL-791 Codex r1)", () => {
+  const fields = (p: string) => (completionsAt(p, "---\no", 5, VOCAB)?.items ?? []).map((c) => c.label);
+  assert.ok(fields("hooks/h/hook.md").includes("on"));
+  assert.ok(fields("library/hooks/h/hook.md").includes("on"));
+  assert.ok(!fields("knowledge/hooks/h/hook.md").includes("on"), "a document about hooks is a note");
 });
 
 test("a path maps to its schema", () => {

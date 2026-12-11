@@ -10,7 +10,7 @@
 // renders them.
 
 import { PROVIDERS } from "./providers.ts";
-import { FRONTMATTER, JOBS, fieldsOfJob, schemaKindOf, type Job, type SchemaKind } from "./frontmatter-fields.ts";
+import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type Job, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
   agents: string[];
@@ -276,6 +276,10 @@ const FIELDS: Record<string, Completion[]> = {
   ],
   // memory/ and knowledge/ are OKF bundles — `type` is the spec's one
   // required field, the rest are its v0.2 provenance and lifecycle signals.
+  // A hook's hook.md: every field comes from the schema (fieldsFor), templates only add an insert.
+  hook: [
+    { label: "on", insert: "on: tool.call", hint: "tool.call | tool.result | step.start | step.end | delivery" },
+  ],
   note: [
     { label: "type", insert: "type: Fact", hint: "required by OKF" },
     // `title`, not `name`: a bundle carries the format's fields and no
@@ -308,7 +312,18 @@ const FIELDS: Record<string, Completion[]> = {
 
 export type FileKind = keyof typeof FIELDS;
 
+/** AGENTS.md takes its own fields, not an agent's: by the schema's path
+ *  when it knows the file (flows/AGENTS.md is a flow), else by the name. */
+function isAgentsMd(path: string): boolean {
+  const schema = schemaKindOf(path);
+  return schema ? schema === "agents-md" : /(^|\/)AGENTS\.md$/.test(path) || path === "project.md";
+}
+
 export function fileKind(path: string): FileKind {
+  // A file the schema knows (library/ copies included) is read as that kind,
+  // before any guess from its file name: library/flows/agent.md is a flow.
+  const schema = schemaKindOf(path);
+  if (schema) return ({ agent: "agent", "agents-md": "agent", flow: "flow", tool: "tool", skill: "skill", eval: "evalFile", hook: "hook" } as const)[schema];
   // AGENTS.md configures the whole workspace, so it takes the agent fields.
   if (/(^|\/)AGENTS\.md$/.test(path) || path === "project.md") return "agent";
   if (/(^|\/)agent\.md$/.test(path)) return "agent";
@@ -320,7 +335,7 @@ export function fileKind(path: string): FileKind {
 }
 
 /** Which frontmatter schema a completion kind offers. */
-const SCHEMA_OF: Partial<Record<FileKind, SchemaKind>> = { agent: "agent", flow: "flow", tool: "tool", skill: "skill", evalFile: "eval" };
+const SCHEMA_OF: Partial<Record<FileKind, SchemaKind>> = { agent: "agent", flow: "flow", tool: "tool", skill: "skill", evalFile: "eval", hook: "hook" };
 
 /**
  * The fields to offer at the start of a frontmatter line: the hand-written
@@ -330,7 +345,7 @@ const SCHEMA_OF: Partial<Record<FileKind, SchemaKind>> = { agent: "agent", flow:
  * longer reads is dropped. AGENTS.md takes its own set, not an agent's.
  */
 function fieldsFor(path: string, kind: FileKind): Completion[] {
-  const agentsMd = /(^|\/)AGENTS\.md$/.test(path) || path === "project.md";
+  const agentsMd = isAgentsMd(path);
   const schema = agentsMd ? FRONTMATTER["agents-md"] : SCHEMA_OF[kind] ? FRONTMATTER[SCHEMA_OF[kind]!] : null;
   if (!schema) return FIELDS[kind];
   const offered = schema.filter((f) => !f.legacy);
@@ -367,7 +382,8 @@ const ASSERTIONS: Completion[] = [
   { label: "judge", hint: "a model grades against this sentence" },
 ];
 
-const STEP_OPTIONS: Completion[] = [
+/** Insert templates for the common step options; the schema adds the rest (STEP_OPTIONS below). */
+const STEP_OPTION_TEMPLATES: Completion[] = [
   { label: "when", insert: "when: ", hint: "skip unless prior results mention it" },
   { label: "retry", insert: "retry: 1" },
   { label: "timeout", insert: "timeout: 300", hint: "seconds" },
@@ -380,6 +396,17 @@ const STEP_OPTIONS: Completion[] = [
   { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "the longest one reply may be, this step only" },
   { label: "approve", insert: "approve: true", hint: "pause for a human" },
 ];
+
+/** Every step option the schema has (frontmatter-fields.ts), never a hand
+ *  list that falls behind: a template where one is written, else the bare
+ *  key with the schema's help. */
+const STEP_OPTIONS: Completion[] = (() => {
+  const offered = STEP_OPTION_SCHEMA.filter((o) => !o.legacy);
+  const keys = new Set(offered.map((o) => o.key));
+  const curated = STEP_OPTION_TEMPLATES.filter((c) => keys.has(c.label));
+  const have = new Set(curated.map((c) => c.label));
+  return [...curated, ...offered.filter((o) => !have.has(o.key)).map((o) => ({ label: o.key, insert: `${o.key}: `, hint: o.help }))];
+})();
 
 // Header and query-parameter names, for the indented lines under `headers:`
 // and `query:`. Each inserts a working pair, because a bare key teaches
@@ -761,7 +788,7 @@ export function completionsAt(
     const header = before.slice(0, lineStart).split("\n").reverse().find((l) => /^\S/.test(l));
     const job = JOBS.find((j) => new RegExp(`^${j.name}\\s*:\\s*$`).test(header ?? ""));
     if (job) {
-      const schemaKind = /(^|\/)AGENTS\.md$/.test(path) || path === "project.md" ? "agents-md" : SCHEMA_OF[kind];
+      const schemaKind = isAgentsMd(path) ? "agents-md" : SCHEMA_OF[kind];
       const keys = new Set(schemaKind ? fieldsOfJob(schemaKind, job.name) : []);
       const partial = nested[2] ?? "";
       return {
@@ -775,7 +802,7 @@ export function completionsAt(
 
   // 6. An indented option under a flow step — the body's steps, never a
   //    line inside the frontmatter.
-  if (kind === "flow" && !insideFrontmatter && /^\s+[a-z]*$/.test(line) && line.trim().length >= 0) {
+  if (kind === "flow" && !insideFrontmatter && /^\s+(?:[a-z][a-z_-]*)?$/.test(line)) {
     const partial = line.trim();
     return {
       from: cursor - partial.length,
