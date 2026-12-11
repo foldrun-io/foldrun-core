@@ -41,10 +41,10 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
   const dir = path.join(import.meta.dirname, "..", "src");
   const agent = new Set<string>(), workspace = new Set<string>();
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
-    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\b(front|agentFront|accountFront|wsFront|workspaceFront)\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\b(front|agentFront|accountFront|accountKeys|wsFront|workspaceFront)\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
       const [, obj, key] = m as unknown as [string, string, string];
       if (NOT_FIELDS.has(key)) continue;
-      if (obj === "accountFront" || obj === "wsFront" || obj === "workspaceFront") workspace.add(key);
+      if (obj === "accountFront" || obj === "accountKeys" || obj === "wsFront" || obj === "workspaceFront") workspace.add(key);
       else if (f === "deploy.ts") { workspace.add(key); if (!WORKSPACE_ONLY.has(key)) agent.add(key); }
       else agent.add(key);
     }
@@ -69,7 +69,7 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
   const store = src("store.ts");
   const list = store.slice(store.indexOf("export function listAgents"));
   for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
-  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture") && workspace.has("judge") && workspace.has("owner") && workspace.has("currency"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture") && workspace.has("judge") && workspace.has("owner") && workspace.has("currency") && workspace.has("deploy_block"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
   assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
   assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
@@ -134,6 +134,7 @@ test("the editor offers exactly the schema's fields for each kind of file, and A
   }
   assert.ok(!offered("flows/f.md").has("language"), "no run reads language: on a flow");
   assert.ok(!offered("AGENTS.md").has("model"), "AGENTS.md does not set an agent's model");
+  assert.ok(offered("flows/AGENTS.md").has("trigger"), "a flow named AGENTS.md is a flow");
 });
 
 test("the editor offers every step option under a flow step, from the schema (FOL-791)", () => {

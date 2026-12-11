@@ -312,6 +312,13 @@ const FIELDS: Record<string, Completion[]> = {
 
 export type FileKind = keyof typeof FIELDS;
 
+/** AGENTS.md takes its own fields, not an agent's: by the schema's path
+ *  when it knows the file (flows/AGENTS.md is a flow), else by the name. */
+function isAgentsMd(path: string): boolean {
+  const schema = schemaKindOf(path);
+  return schema ? schema === "agents-md" : /(^|\/)AGENTS\.md$/.test(path) || path === "project.md";
+}
+
 export function fileKind(path: string): FileKind {
   // A file the schema knows (library/ copies included) is read as that kind,
   // before any guess from its file name: library/flows/agent.md is a flow.
@@ -338,7 +345,7 @@ const SCHEMA_OF: Partial<Record<FileKind, SchemaKind>> = { agent: "agent", flow:
  * longer reads is dropped. AGENTS.md takes its own set, not an agent's.
  */
 function fieldsFor(path: string, kind: FileKind): Completion[] {
-  const agentsMd = /(^|\/)AGENTS\.md$/.test(path) || path === "project.md";
+  const agentsMd = isAgentsMd(path);
   const schema = agentsMd ? FRONTMATTER["agents-md"] : SCHEMA_OF[kind] ? FRONTMATTER[SCHEMA_OF[kind]!] : null;
   if (!schema) return FIELDS[kind];
   const offered = schema.filter((f) => !f.legacy);
@@ -781,7 +788,7 @@ export function completionsAt(
     const header = before.slice(0, lineStart).split("\n").reverse().find((l) => /^\S/.test(l));
     const job = JOBS.find((j) => new RegExp(`^${j.name}\\s*:\\s*$`).test(header ?? ""));
     if (job) {
-      const schemaKind = /(^|\/)AGENTS\.md$/.test(path) || path === "project.md" ? "agents-md" : SCHEMA_OF[kind];
+      const schemaKind = isAgentsMd(path) ? "agents-md" : SCHEMA_OF[kind];
       const keys = new Set(schemaKind ? fieldsOfJob(schemaKind, job.name) : []);
       const partial = nested[2] ?? "";
       return {
