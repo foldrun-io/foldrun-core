@@ -69,10 +69,16 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
   // listWorkspaces reads each project's AGENTS.md as `….data`.
   const projects = store.slice(store.indexOf("export function listWorkspaces"));
   for (const m of projects.slice(0, projects.indexOf("\nexport function")).matchAll(/\.data\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) workspace.add(m[1]!);
+  // A key list walked as front[k] (step-reuse): every literal in a `for … of [ … ]` beside one.
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/for \(const (\w+) of \[([^\]]*)\][^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*\bfront\[\1\]/g)) {
+      for (const k of m[2]!.matchAll(/"([A-Za-z_]\w*)"/g)) agent.add(k[1]!);
+    }
+  }
   // listAgents reads an agent.md as `data`.
   const list = store.slice(store.indexOf("export function listAgents"));
   for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
-  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture") && workspace.has("judge") && workspace.has("owner") && workspace.has("currency") && workspace.has("deploy_block") && workspace.has("description"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && agent.has("mcpServers") && agent.has("remotes") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture") && workspace.has("judge") && workspace.has("owner") && workspace.has("currency") && workspace.has("deploy_block") && workspace.has("description"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
   assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
   assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
