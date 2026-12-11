@@ -214,8 +214,11 @@ test("a captured subject is held to the sites its own record was bound to, not t
 test("a copy keeps its consent id; a copy with none is given one; a recipe the caller may store can always be stored again", async () => {
   const { setSecret, getSecret } = await import("../src/secrets.ts");
   const recipe = (extra: object) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: "r", ...extra })}`;
-  setSecret("acme", "COPY_A", recipe({ consent: "keep-me" }), "desk", "oauth2", { keepConsent: true });
-  assert.match(getSecret("acme", "COPY_A", "desk")!.value, /"consent":"keep-me"/);
+  const id = "0b9c3a52-6f1e-4c39-9d2a-1f2e3d4c5b6a";
+  setSecret("acme", "COPY_A", recipe({ consent: id }), "desk", "oauth2", { keepConsent: true });
+  assert.ok(getSecret("acme", "COPY_A", "desk")!.value.includes(`"consent":"${id}"`));
+  setSecret("acme", "COPY_C", recipe({ consent: "x".repeat(5000) }), "desk", "oauth2", { keepConsent: true });
+  assert.ok(!getSecret("acme", "COPY_C", "desk")!.value.includes("xxxx"), "not an id the vault makes: replaced");
   setSecret("acme", "COPY_B", recipe({}), "desk", "oauth2", { keepConsent: true });
   assert.match(getSecret("acme", "COPY_B", "desk")!.value, /"consent":"[0-9a-f-]{36}"/, "stored before ids: given one");
   const near = recipe({ scope: "x".repeat(8192 - recipe({ scope: "" }).length) });
@@ -224,4 +227,10 @@ test("a copy keeps its consent id; a copy with none is given one; a recipe the c
   const stored = getSecret("acme", "NEAR", "desk")!.value;
   assert.ok(stored.length > 8192, "the vault's id on top");
   setSecret("acme", "NEAR", stored, "desk", "oauth2", { keepConsent: true });
+});
+
+test("given a snapshot of the subjects, an exchange uses it alone: not env, not the vault", async () => {
+  const { materializeSecrets } = await import("../src/secrets.ts");
+  const tx = `@token-exchange ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", subject_secret: "SUBJ3" })}`;
+  await assert.rejects(materializeSecrets({ TX: tx, SUBJ3: "an-env-token" }, { tenant: "acme", workspace: "desk", subjects: {} }), /subject SUBJ3 is not set/);
 });

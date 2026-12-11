@@ -473,8 +473,10 @@ export function setSecret(
   // The caller's allowance, without the vault's own consent id: a stored
   // value can always be passed back (a copy, a restore) (Codex).
   if (withoutConsent(value).length > 8192) throw new Error("secret too long");
-  // A copy keeps its id; one with none (stored before ids) is given one.
-  if (!limit.keepConsent || !hasConsent(value)) value = withNewConsent(value);
+  // A copy keeps its id (one the vault could have made); one with none, or
+  // with anything else there, is given one. Stored as written out again, so
+  // only the id's fixed size is past the caller's allowance (Codex).
+  value = limit.keepConsent && hasConsent(value) ? withConsentKept(value) : withNewConsent(value);
   const wanted = limitFor(workspace, limit);
   const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
   mutateVault(tenant, workspace, (all) => {
@@ -1154,13 +1156,28 @@ function withNewConsent(value: string): string {
   }
 }
 
+/** A consent id the vault could have made: a UUID. */
+const CONSENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 function hasConsent(value: string): boolean {
   if (!isOAuth2Value(value)) return true;
   try {
     const c = (JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config).consent;
-    return typeof c === "string" && c.length > 0;
+    return typeof c === "string" && CONSENT_ID.test(c);
   } catch {
     return true;
+  }
+}
+
+/** The recipe written out again, its consent id kept. */
+function withConsentKept(value: string): string {
+  if (!isOAuth2Value(value)) return value;
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return value;
+    return OAUTH2_PREFIX + JSON.stringify(config);
+  } catch {
+    return value;
   }
 }
 
@@ -1950,12 +1967,15 @@ async function materializeTokenExchange(
   }
   // The subject: declared beside this secret, else the vault at this scope.
   const subjectName = config.subject_secret;
-  let subjectValue: string | undefined = env[subjectName];
-  // The caller's own read when it gave one (what it fingerprinted): no second read.
-  // (Its bindings from that same read too: never another record's.)
+  // The caller's own read when it gave one (what it fingerprinted) is the
+  // only answer, value and bindings both: no second read, nor env (Codex).
   const captured = ctx?.subjects && Object.hasOwn(ctx.subjects, subjectName) ? ctx.subjects[subjectName] : undefined;
-  if (subjectValue === undefined && ctx?.subjects) subjectValue = captured?.value;
-  else if (subjectValue === undefined && ctx) subjectValue = getSecret(ctx.tenant, subjectName, ctx.workspace)?.value;
+  let subjectValue: string | undefined;
+  if (ctx?.subjects) subjectValue = captured?.value;
+  else {
+    subjectValue = env[subjectName];
+    if (subjectValue === undefined && ctx) subjectValue = getSecret(ctx.tenant, subjectName, ctx.workspace)?.value;
+  }
   if (subjectValue === undefined) throw new Error(`secret ${name}: its subject ${subjectName} is not set — declare it in secrets: beside ${name}`);
   if (isTokenExchangeValue(subjectValue)) throw new Error(`secret ${name}: its subject ${subjectName} is itself a token exchange — the subject must be a token`);
   // Only a token may be sent as the subject: a file, ssh key, header set,
@@ -1967,7 +1987,7 @@ async function materializeTokenExchange(
   // A subject bound to sites goes to those sites alone: an exchange whose
   // token URL is not one of them would carry it elsewhere (Codex review).
   if (ctx) {
-    const bound = captured && subjectValue === captured.value ? captured.sites : (secretSites(ctx.tenant, [subjectName], ctx.workspace)[subjectName] ?? []);
+    const bound = ctx.subjects ? (captured?.sites ?? []) : (secretSites(ctx.tenant, [subjectName], ctx.workspace)[subjectName] ?? []);
     const host = new URL(config.token_url).host;
     if (bound.length && !bound.some((site) => siteCovers(site, host))) {
       throw new Error(`secret ${name}: its subject ${subjectName} is bound to ${bound.join(", ")} — the exchange's token URL (${host}) is not one of them; bind the subject to it too`);
