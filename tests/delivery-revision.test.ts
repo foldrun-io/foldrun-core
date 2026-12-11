@@ -6,7 +6,11 @@ import path from "node:path";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-delrev-"));
 process.env.FOLDRUN_DATA = root;
-const { deliveryRevision, webhookDeliveryRevisionNow, hookOnOf } = await import("../src/delivery-revision.ts");
+const { deliveryRevision, webhookDeliveryRevisionNow: nowOf, hookOnOf } = await import("../src/delivery-revision.ts");
+const webhookDeliveryRevisionNow = (...a: Parameters<typeof nowOf>) => {
+  const r = nowOf(...a);
+  return "revision" in r ? r.revision : `UNREADABLE ${r.unreadable}`;
+};
 const { setSecret } = await import("../src/secrets.ts");
 const { resolveHooks } = await import("../src/hooks.ts");
 
@@ -23,7 +27,7 @@ test("the webhook door's fingerprint, worked out again from disk, matches while 
   hook("shape", "delivery");
   hook("gate", "start");
   const door = resolveHooks({ workspaceRoot: ws, libraryRoot: lib, names: ["shape"] });
-  const atDoor = deliveryRevision(base, ["gate"], door.hooks, "");
+  const atDoor = deliveryRevision(base, ["gate"], door.hooks, {});
   assert.equal(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), atDoor);
   assert.equal(hookOnOf(ws, lib, "gate"), "start");
 });
@@ -52,11 +56,43 @@ test("anything the door checks changes it: settings, the start/delivery split, a
   assert.ok(!one.includes("one") && !one.includes("two"));
 });
 
-test("a delivery hook that cannot be read gives a fingerprint no delivery has", () => {
+test("a delivery hook that cannot be read says so (the scheduler waits, then refuses); one that is gone is a changed door", () => {
   hook("shape", "delivery");
   hook("gate", "start");
+  const was = webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
   fs.rmSync(path.join(ws, "hooks", "shape", "run.mjs"));
-  const a = webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
-  assert.notEqual(a, webhookDeliveryRevisionNow("acme", "desk", ws, lib, base));
+  assert.ok("unreadable" in nowOf("acme", "desk", ws, lib, base));
+  fs.rmSync(path.join(ws, "hooks", "shape"), { recursive: true });
+  const gone = webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
+  assert.notEqual(gone, was);
+  assert.match(gone, /^missing:shape$/);
   hook("shape", "delivery");
+});
+
+test("a project hook whose hook.md is unreadable shadows the library's start hook of the name, as the resolver does", () => {
+  hook("shape", "delivery");
+  fs.mkdirSync(path.join(lib, "hooks", "gate"), { recursive: true });
+  fs.writeFileSync(path.join(lib, "hooks", "gate", "hook.md"), "---\non: start\n---\n");
+  fs.writeFileSync(path.join(lib, "hooks", "gate", "run.mjs"), "export default () => ({ allow: true })");
+  hook("gate", "start");
+  fs.rmSync(path.join(ws, "hooks", "gate", "hook.md"));
+  assert.equal(hookOnOf(ws, lib, "gate"), null);
+  assert.ok("unreadable" in nowOf("acme", "desk", ws, lib, base), "taken as a delivery hook, which cannot be read");
+  hook("gate", "start");
+  fs.rmSync(path.join(lib, "hooks"), { recursive: true });
+});
+
+test("filter: as the matcher reads it — key order is the same door, a date is its day, an unset secret is never a value", () => {
+  const f = (filter: unknown) => deliveryRevision({ ...base, filter }, [], [], {});
+  assert.equal(f({ a: [1], b: { c: 2, d: 3 } }), f({ b: { d: 3, c: 2 }, a: [1] }));
+  assert.equal(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01" }));
+  assert.notEqual(f({ day: new Date("2026-10-01T00:00:00Z") }), f({ day: "2026-10-01T00:00:00.000Z" }));
+  const s = (v: string | null) => deliveryRevision(base, [], [], { K: v });
+  assert.notEqual(s(null), s("\u0000unset"));
+  assert.notEqual(s(null), s(""));
+});
+
+test("a stream's source is part of its door", () => {
+  const sock = (url: string) => deliveryRevision({ ...base, socket: { protocol: "sse", url, headers: {}, query: {}, protocols: [], send: [], secrets: [] } as never }, [], [], {});
+  assert.notEqual(sock("https://a.example/events"), sock("https://b.example/events"));
 });
