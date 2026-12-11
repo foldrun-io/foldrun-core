@@ -13,6 +13,32 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [50.0.0] — 2026-12-11
+
+### Breaking changes
+
+- `HookAnswer` from `@foldrun/core/hooks` — decision changed
+- `ToolCallVerdict` from `@foldrun/core/hooks` — decision changed
+- `HookRecord` from `@foldrun/core/hooks` — did changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepQuestion` from `@foldrun/core`
+- `HookDef` from `@foldrun/core/hooks`
+- `parseAnswer` from `@foldrun/core/hooks`
+
+### New in the public API
+
+- `assertMayDecideApproval` from `@foldrun/core`
+- `HOOK_CAN` from `@foldrun/core/hooks`
+- `HookCan` from `@foldrun/core/hooks`
+- `ASK_REASON_MAX` from `@foldrun/core/hooks`
+- `hookMayAsk` from `@foldrun/core/hooks`
+
+- feat(hooks): a tool.call hook may ask a person to approve one call (FOL-167) ([1abb190](https://github.com/foldrun-io/foldrun-core/commit/1abb190))
+
 ## [49.1.0] — 2026-12-11
 
 - test(frontmatter): the guard reads key lists walked as front[k] (FOL-791 Codex r10) ([2ba9717](https://github.com/foldrun-io/foldrun-core/commit/2ba9717))
