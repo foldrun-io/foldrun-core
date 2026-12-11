@@ -200,3 +200,28 @@ test("a token exchange given its subjects looks them up there only: never the va
   // An empty map: the subject is missing as the caller read it, so the vault is not asked.
   await assert.rejects(materializeSecrets({ TX: tx }, { tenant: "acme", workspace: "desk", subjects: {} }), /subject SUBJ is not set/);
 });
+
+test("a captured subject is held to the sites its own record was bound to, not to whatever the vault says later", async () => {
+  const { materializeSecrets } = await import("../src/secrets.ts");
+  const tx = `@token-exchange ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", subject_secret: "SUBJ2" })}`;
+  // Captured as bound elsewhere: refused before any request, though the vault has no SUBJ2 at all now.
+  await assert.rejects(
+    materializeSecrets({ TX: tx }, { tenant: "acme", workspace: "desk", subjects: { SUBJ2: { value: "a-token-value", sites: ["other.example.com"] } } }),
+    /bound to other\.example\.com/,
+  );
+});
+
+test("a copy keeps its consent id; a copy with none is given one; a recipe the caller may store can always be stored again", async () => {
+  const { setSecret, getSecret } = await import("../src/secrets.ts");
+  const recipe = (extra: object) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: "r", ...extra })}`;
+  setSecret("acme", "COPY_A", recipe({ consent: "keep-me" }), "desk", "oauth2", { keepConsent: true });
+  assert.match(getSecret("acme", "COPY_A", "desk")!.value, /"consent":"keep-me"/);
+  setSecret("acme", "COPY_B", recipe({}), "desk", "oauth2", { keepConsent: true });
+  assert.match(getSecret("acme", "COPY_B", "desk")!.value, /"consent":"[0-9a-f-]{36}"/, "stored before ids: given one");
+  const near = recipe({ scope: "x".repeat(8192 - recipe({ scope: "" }).length) });
+  assert.equal(near.length, 8192);
+  setSecret("acme", "NEAR", near, "desk", "oauth2");
+  const stored = getSecret("acme", "NEAR", "desk")!.value;
+  assert.ok(stored.length > 8192, "the vault's id on top");
+  setSecret("acme", "NEAR", stored, "desk", "oauth2", { keepConsent: true });
+});
