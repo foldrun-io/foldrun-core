@@ -13,6 +13,49 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [49.0.0] — 2026-12-11
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowInfo` from `@foldrun/core`
+
+### New in the public API
+
+- `EngineResult` from `@foldrun/core/door`
+- `runInEngine` from `@foldrun/core/door`
+- `@foldrun/core/start-hooks`
+- `StartDoor` from `@foldrun/core/start-hooks`
+- `START_DOORS` from `@foldrun/core/start-hooks`
+- `StartCaller` from `@foldrun/core/start-hooks`
+- `StartInput` from `@foldrun/core/start-hooks`
+- `StartAnswer` from `@foldrun/core/start-hooks`
+- `START_LIMITS` from `@foldrun/core/start-hooks`
+- `startTask` from `@foldrun/core/start-hooks`
+- `readStartAnswer` from `@foldrun/core/start-hooks`
+- `runStartHooks` from `@foldrun/core/start-hooks`
+- `resolveStartHooks` from `@foldrun/core/start-hooks`
+- `UnreadableHooks` from `@foldrun/core/start-hooks`
+- `agentHooks` from `@foldrun/core/start-hooks`
+- `flowStartHooks` from `@foldrun/core/start-hooks`
+- `STEP_HOOK_EVENTS` from `@foldrun/core/hooks`
+
+- fix(start-hooks): linked names in inherited hooks:, reuse reads names as the runner does ([763b440](https://github.com/foldrun-io/foldrun-core/commit/763b440))
+- fix(start-hooks): a malformed hooks: refuses, unreadable hook code is a problem, the engine stops at the deadline, start hooks do not stop reuse: ([7d49d4c](https://github.com/foldrun-io/foldrun-core/commit/7d49d4c))
+- fix(start-hooks): unknown hooks refuse (unparsable flow, unreadable file, bad agent name), the wait held to the deadline, scanner precedence ([75a8219](https://github.com/foldrun-io/foldrun-core/commit/75a8219))
+- fix(start-hooks): fail closed on an unreadable AGENTS.md, one deadline, the account's share, a start hook gates no tools ([8f23dcc](https://github.com/foldrun-io/foldrun-core/commit/8f23dcc))
+- feat(hooks): on: start — a hook asked before any new run, at every door ([786b868](https://github.com/foldrun-io/foldrun-core/commit/786b868))
+
+### test
+
+- runtime-cache gives the failing-python probe time to answer under load ([3636061](https://github.com/foldrun-io/foldrun-core/commit/3636061))
+- feed send test no longer races the reply; admitTrigger takes startHooks ([8ef3332](https://github.com/foldrun-io/foldrun-core/commit/8ef3332))
+
 ## [48.2.1] — 2026-12-11
 
 - docs(doors): In and Out in the dashboard, a section on the generated page (#402) ([63731b4](https://github.com/foldrun-io/foldrun-core/commit/63731b4))
