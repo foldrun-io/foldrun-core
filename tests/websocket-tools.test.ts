@@ -388,9 +388,12 @@ test("send and read: one socket for the step, a reply waited for, the rest read 
     ws.on("message", (data) => {
       const m = JSON.parse(data.toString()) as { op: string; id?: number };
       if (m.op === "sub") {
+        // Both ticks before the ack: when the reply matches, both are in the
+        // queue on any machine (a tick sent after the ack raced the reply
+        // under a loaded pre-push, 11 Dec 2026).
         ws.send(JSON.stringify({ type: "tick", n: 1 }));
-        ws.send(JSON.stringify({ type: "ack", id: m.id }));
         ws.send(JSON.stringify({ type: "tick", n: 2 }));
+        ws.send(JSON.stringify({ type: "ack", id: m.id }));
       }
     });
   });
