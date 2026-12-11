@@ -49,15 +49,23 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
       else agent.add(key);
     }
   }
-  // AGENTS.md read straight from its file: readAgentsMd(…)?.data?.x
+  // AGENTS.md read through its two readers: readAgentsMd(…)?.data?.x, the
+  // merged workspaceFrontmatter(…).x, and any variable holding either.
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
-    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/readAgentsMd\([^;]*?\)\??\.data\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) workspace.add(m[1]!);
+    const text = fs.readFileSync(path.join(dir, f), "utf8");
+    // A call's arguments, one level of parentheses deep: never a definition's body.
+    const args = String.raw`\((?:[^()]|\([^()]*\))*\)`;
+    const reader = String.raw`(?:readAgentsMd${args}\??\.data|workspaceFrontmatter${args})`;
+    for (const m of text.matchAll(new RegExp(reader + String.raw`\??\.([A-Za-z_][A-Za-z0-9_]*)`, "g"))) workspace.add(m[1]!);
+    for (const v of text.matchAll(new RegExp(String.raw`(?:const|let)\s+([A-Za-z_]\w*)\s*=\s*(?:[^;=]*?\?\s*\{\}\s*:\s*)?` + reader + String.raw`\s*;`, "g"))) {
+      for (const m of text.matchAll(new RegExp(String.raw`\b${v[1]}\??\.([A-Za-z_][A-Za-z0-9_]*)`, "g"))) workspace.add(m[1]!);
+    }
   }
   // listAgents reads an agent.md as `data`.
   const store = src("store.ts");
   const list = store.slice(store.indexOf("export function listAgents"));
   for (const k of reads(list.slice(0, list.indexOf("\nexport function")), "data")) agent.add(k);
-  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
+  assert.ok(agent.has("language") && agent.has("region") && agent.has("owner") && workspace.has("language") && workspace.has("region") && workspace.has("provider") && workspace.has("notify") && workspace.has("web") && workspace.has("runtime") && workspace.has("capture"), `expected reads across core, found ${[...agent]} / ${[...workspace]}`);
   assert.deepEqual(missing(agent, ["agent"]), [], "an agent field core reads that the agent schema lacks");
   assert.deepEqual(missing(workspace, ["agents-md"]), [], "an AGENTS.md field core reads that its schema lacks");
 });
