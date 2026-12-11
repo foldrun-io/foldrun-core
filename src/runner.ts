@@ -1299,8 +1299,9 @@ export interface AskingHook {
  * (`can: [ask]` on a `tool.call` hook): the account's and the project's
  * AGENTS.md `hooks:` and the agent's own, resolved as a step resolves them
  * (stepHookOpts' names, one resolution). What the flow canvas marks and
- * `flow show` prints. An agent name that is not one, or a file that does
- * not parse, asks nothing here: `check` reports it.
+ * `flow show` prints. An agent name that is not one, a file that does not
+ * parse, or a hook that is missing or broken (the step is refused before
+ * any hook runs) asks nothing here: `check` reports it.
  */
 export function askingStepHooks(tenant: string, workspace: string, agent: string): AskingHook[] {
   if (!isAgentName(agent)) return [];
@@ -1318,7 +1319,9 @@ export function askingStepHooks(tenant: string, workspace: string, agent: string
     ...hookNames(front.hooks),
   ])];
   if (!names.length) return [];
-  const { hooks } = resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names });
+  const { hooks, missing, errors } = resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names });
+  // A hook that is missing or broken refuses the whole step before any hook runs: nothing can ask.
+  if (missing.length || errors.length) return [];
   return hooks.filter(hookMayAsk).map((h) => ({ name: h.name, bash: matchesTool(h.tool, "Bash") }));
 }
 

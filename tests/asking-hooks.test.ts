@@ -45,23 +45,36 @@ test("the step hooks that may ask: the agent's, the project's and the account's,
     fs.writeFileSync(path.join(ws, "agents", "reader", "agent.md"), "---\nname: reader\n---\nReads.\n");
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nhooks: [project-ask]\n---\n");
     fs.mkdirSync(acct, { recursive: true });
-    fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [door]\n---\n");
+    fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [door, acct-ask]\n---\n");
     hook(ws, "deletes", "on: tool.call\ntool: Bash\ncan: [ask]");
     hook(ws, "notes", "on: tool.result");
     hook(ws, "gate", "on: tool.call");
     hook(ws, "edits", "on: tool.call\ntool: Edit|Write\ncan: [ask]");
     hook(ws, "project-ask", "on: tool.call\ncan: [ask]");
     hook(ws, "door", "on: start");
+    hook(ws, "acct-ask", "on: tool.call\ntool: Write\ncan: [ask]");
 
     const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
     assert.deepEqual(askingStepHooks("t1", "desk", "writer").sort(byName), [
+      { name: "acct-ask", bash: false },
       { name: "deletes", bash: true },
       { name: "edits", bash: false },
       { name: "project-ask", bash: true },
     ], "bash: false for a hook whose tool: cannot match a run: command");
-    assert.deepEqual(askingStepHooks("t1", "desk", "reader"), [{ name: "project-ask", bash: true }], "AGENTS.md hooks reach every agent of the project");
-    assert.deepEqual(askingStepHooks("t1", "desk", "nobody"), [{ name: "project-ask", bash: true }], "an agent with no file still gets the project's");
+    const shared = [{ name: "acct-ask", bash: false }, { name: "project-ask", bash: true }];
+    assert.deepEqual(askingStepHooks("t1", "desk", "reader").sort(byName), shared, "the account's and the project's AGENTS.md hooks reach every agent");
+    assert.deepEqual(askingStepHooks("t1", "desk", "nobody").sort(byName), shared, "an agent with no file still gets them");
     assert.deepEqual(askingStepHooks("t1", "desk", "../other/agents/writer"), [], "a path is not an agent name");
+  });
+});
+
+test("a missing or broken hook refuses the step before any hook runs: nothing asks", () => {
+  withData(() => {
+    const ws = workspaceDir("t1", "desk");
+    fs.mkdirSync(path.join(ws, "agents", "w"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "agents", "w", "agent.md"), "---\nhooks: [asks, gone]\n---\n");
+    hook(ws, "asks", "on: tool.call\ncan: [ask]");
+    assert.deepEqual(askingStepHooks("t1", "desk", "w"), []);
   });
 });
 
