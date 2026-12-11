@@ -13,7 +13,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { FRONTMATTER, frontmatterProblems, schemaKindOf, type SchemaKind } from "../src/frontmatter-schema.ts";
 import { FLOW_TRIGGERS as STORE_TRIGGERS, EFFORT_LEVELS as STORE_EFFORTS } from "../src/store.ts";
-import { FLOW_TRIGGERS, EFFORT_LEVELS } from "../src/frontmatter-fields.ts";
+import { FLOW_TRIGGERS, EFFORT_LEVELS, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
+import { STEP_OPTION_KEYS } from "../src/store.ts";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { cronProblem, parseCron } from "../src/cron.ts";
 import { nearestField } from "../src/scan.ts";
@@ -28,6 +29,29 @@ test("every agent field the runner reads is in the schema", () => {
   const read = reads(src("runner.ts"), "front");
   assert.ok(read.size >= 15, `expected the runner's reads, found ${[...read]}`);
   assert.deepEqual(missing(read, ["agent", "agents-md"]), []);
+});
+
+test("every agent field any core file reads is in the schema, not only the runner's (FOL-791)", () => {
+  // A local that is merely named `front` and is not frontmatter: the raw
+  // text (context-tools, network) or a set derived from it (package).
+  const NOT_FIELDS = new Set(["matchAll", "splice", "inline"]);
+  const dir = path.join(import.meta.dirname, "..", "src");
+  const read = new Set<string>();
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
+    for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/\bfront\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) if (!NOT_FIELDS.has(m[1]!)) read.add(m[1]!);
+  }
+  assert.ok(read.size >= 30, `expected reads across core, found ${[...read]}`);
+  assert.deepEqual(missing(read, ["agent", "agents-md", "flow"]), []);
+});
+
+test("step options: parseFlow takes exactly the schema's, and handles each one (FOL-791)", () => {
+  assert.deepEqual([...STEP_OPTION_KEYS].sort(), STEP_OPTIONS.map((o) => o.key).sort());
+  const store = src("store.ts");
+  const body = store.slice(store.indexOf("export function parseFlow"));
+  const handled = new Set([...body.slice(0, body.indexOf("\nexport function")).matchAll(/\bkey === "([a-z_-]+)"/g)].map((m) => m[1]!));
+  assert.deepEqual(STEP_OPTIONS.map((o) => o.key).filter((k) => !handled.has(k)), [], "a schema option parseFlow never reads");
+  assert.deepEqual([...handled].filter((k) => !STEP_OPTION_KEYS.has(k)), [], "an option parseFlow reads that the schema lacks");
+  for (const o of STEP_OPTIONS) assert.ok(o.help.length > 10, `${o.key} has a help line`);
 });
 
 test("every flow field parseFlow reads is in the schema", () => {
@@ -71,6 +95,7 @@ test("the editor offers exactly the schema's fields for each kind of file, and A
     ["tools/t/tool.md", "tool"],
     ["skills/s/SKILL.md", "skill"],
     ["evals/e.md", "eval"],
+    ["hooks/h/hook.md", "hook"],
   ];
   for (const [file, kind] of cases) {
     const want = new Set(FRONTMATTER[kind].filter((f) => !f.legacy).map((f) => f.key));
@@ -79,6 +104,16 @@ test("the editor offers exactly the schema's fields for each kind of file, and A
   }
   assert.ok(!offered("flows/f.md").has("language"), "no run reads language: on a flow");
   assert.ok(!offered("AGENTS.md").has("model"), "AGENTS.md does not set an agent's model");
+});
+
+test("the editor offers every step option under a flow step, from the schema (FOL-791)", () => {
+  const flow = "---\ntrigger: manual\n---\n\n1. [[a]] — do it.\n   ";
+  const at = (q: string) => (completionsAt("flows/f.md", flow + q, flow.length + q.length, VOCAB)?.items ?? []).map((c) => c.label);
+  const want = STEP_OPTIONS.filter((o) => !o.legacy).map((o) => o.key);
+  const got = new Set([..."abcdefghijklmnopqrstuvwxyz", ...want].flatMap(at));
+  assert.deepEqual(want.filter((k) => !got.has(k)), [], "a step option the editor never offers");
+  assert.ok(!got.has("onfail"), "the old spelling is not offered");
+  for (const k of want) assert.ok(at(k).includes(k), `typing ${k} offers it`);
 });
 
 test("a path maps to its schema", () => {

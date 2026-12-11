@@ -324,6 +324,47 @@ export const FRONTMATTER: Readonly<Record<SchemaKind, readonly FieldSpec[]>> = {
   hook: HOOK,
 };
 
+/**
+ * The options a flow step takes: the lines indented under a numbered step
+ * (`retry: 2`, `verify: …`). Not frontmatter, but the same rule: one list.
+ * parseFlow reads exactly these (store.ts STEP_OPTION_KEYS is this list), the
+ * editor offers them (completions.ts), and the docs must name each
+ * (foldrun-web consistency test). An indented `word: rest` that is not one of
+ * them is a line of the instruction, never an unknown option. parseFlow
+ * validates every value itself, so each is `validated`.
+ */
+export const STEP_OPTIONS: readonly FieldSpec[] = [
+  { key: "approve", type: "boolean", validated: true, help: "stop for a person to approve before the step runs (`N!.` is the same)" },
+  { key: "ask", type: "string", validated: true, help: "ask a person this before the step runs and hand it the answer; the run parks, free" },
+  { key: "when", type: "string", validated: true, help: "run only if a line of the previous result begins with this (or `rows of <csv>`)" },
+  { key: "case", type: "string", validated: true, help: "a branch: run when the previous step's result is this value" },
+  { key: "else", type: "boolean", validated: true, help: "the branch that runs when no `case:` matched" },
+  { key: "retry", type: "number", validated: true, help: "run again on failure, up to 5 times" },
+  { key: "timeout", type: "number", validated: true, help: "seconds before the step is cut off" },
+  { key: "verify", type: "string", validated: true, help: "the step fails unless this passes: a shell command, or contains:/not-contains:/matches:/file:/judge:" },
+  { key: "run", type: "string", validated: true, help: "run this shell command in the agent's sandbox instead of the model; exit 0 passes" },
+  { key: "output", type: "string", values: ["json"], validated: true, help: "the reply ends with one JSON value, handed to the next step as data" },
+  { key: "schema", type: ["object", "string"], validated: true, help: "with output: json — the JSON Schema the value must satisfy (inline, a block, or a file)" },
+  { key: "each", type: "string", validated: true, help: "fan out: once per line, per JSON item, or per CSV row (`rows of <path>`)" },
+  { key: "max", type: "number", validated: true, help: "cap how many runs `each:` makes" },
+  { key: "parallel", type: "number", validated: true, help: "how many `each:` runs go at once (default all)" },
+  { key: "loop", type: "number", validated: true, help: "repeat the step, at most 5 times, until `until:` holds" },
+  { key: "until", type: "string", validated: true, help: "with loop: the condition that ends the repeat" },
+  { key: "model", type: ["string", "list"], validated: true, help: "this step's model; a list is one per attempt (cheap first)" },
+  { key: "effort", type: "string", values: EFFORT_LEVELS, validated: true, help: "how hard to think, this step only" },
+  { key: "max_output_tokens", type: "number", validated: true, help: "the longest one reply may be, in tokens, this step only" },
+  { key: "max_turns", type: "number", validated: true, help: "the most model turns before the step is stopped" },
+  { key: "limits", type: "object", validated: true, help: "this step's call limits, over the agent's, key by key (`{web.search: 10}`)" },
+  { key: "on-fail", type: "string", validated: true, help: "the agent ([[name]]) that takes over when this step fails" },
+  { key: "onfail", type: "string", validated: true, legacy: true, help: "the older spelling of on-fail" },
+  { key: "wait", type: "string", validated: true, help: "pause first (`90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
+  { key: "preview", type: ["string", "list"], validated: true, help: "what the approval box shows: paths under storage/, globs allowed" },
+  { key: "delegate", type: "string", validated: true, help: "hand the step to whichever of these agents fits, up to 5" },
+  { key: "inputs", type: ["string", "list"], validated: true, help: "the project files the step works from (workspace/… paths or globs), named in its prompt" },
+  { key: "context", type: "string", values: ["all", "inputs"], validated: true, help: "inputs: hand the step its instruction and inputs: only, not the earlier results" },
+  { key: "reuse", type: "boolean", validated: true, help: "a read-only checker given exactly what an earlier run had takes that answer: nothing runs" },
+];
+
 /** Which schema a workspace-relative path is read with, or null. */
 export function schemaKindOf(p: string): SchemaKind | null {
   // A library entry is `library/<kind>/<path>`; read it as `<kind>/<path>`.

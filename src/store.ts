@@ -23,7 +23,7 @@
 import { opsError } from "./ops-log.ts";
 import { readCompute } from "./resources.ts";
 import { expandPlatformVars } from "./host-env.ts";
-import { FLOW_TRIGGERS } from "./frontmatter-fields.ts";
+import { FLOW_TRIGGERS, STEP_OPTIONS } from "./frontmatter-fields.ts";
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -1865,10 +1865,7 @@ const OPTION_RE = /^(\s+)([a-z_-]+):(.*)$/;
  *  publish" is prose that happens to contain a colon, and it used to be
  *  swallowed as an unknown option, silently, along with any typo of a real
  *  key. The consistency suite reads this list against the docs. */
-export const STEP_OPTION_KEYS: ReadonlySet<string> = new Set([
-  "approve", "ask", "case", "context", "delegate", "each", "effort", "else", "inputs", "limits", "loop", "max", "max_output_tokens", "max_turns", "model",
-  "on-fail", "onfail", "output", "parallel", "preview", "retry", "reuse", "run", "schema", "timeout", "until", "verify", "wait", "when",
-]);
+export const STEP_OPTION_KEYS: ReadonlySet<string> = new Set(STEP_OPTIONS.map((o) => o.key));
 
 /** A line that opens a markdown block rather than continuing a sentence:
  *  a heading, a bullet, a numbered item, a quote, a rule, or a paragraph
