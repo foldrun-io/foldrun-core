@@ -1287,6 +1287,29 @@ export function stepHookOpts(
   return { names: stepNames, opts: stepNames.length ? { hookNames: stepNames, hookBase: base } : {} };
 }
 
+/**
+ * The step hooks of this agent that may ask a person to approve a call
+ * (`can: [ask]` on a `tool.call` hook), by name: the account's and the
+ * project's AGENTS.md `hooks:` and the agent's own, resolved as a step
+ * resolves them. What the flow canvas marks (FOL-792) and `flow show`
+ * prints; the step itself reads the same resolution at run time. A file
+ * that does not parse asks nothing here: `check` reports it.
+ */
+export function askingStepHooks(tenant: string, workspace: string, agent: string): string[] {
+  const agentDir = path.join(workspaceDir(tenant, workspace), "agents", agent);
+  const file = path.join(agentDir, "agent.md");
+  let front: Record<string, unknown> = {};
+  try {
+    if (fs.existsSync(file)) front = configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  const { names } = stepHookOpts(agentDir, tenant, front, false, { run_id: null, step: null, agent, workspace });
+  if (!names.length) return [];
+  const { hooks } = resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names });
+  return hooks.filter(hookMayAsk).map((h) => h.name);
+}
+
 export function agentContext(
   agentDir: string,
   tenant: string,
