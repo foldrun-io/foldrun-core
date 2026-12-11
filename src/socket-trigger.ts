@@ -153,7 +153,8 @@ export function socketTriggerProblems(data: Record<string, unknown>): string[] {
   // which one is sent to their order in the file.
   if (isMap(data.headers)) {
     const seen = new Map<string, string>();
-    for (const n of Object.keys(data.headers)) {
+    // (Those sent: a null value is no header.)
+    for (const n of Object.keys(strMap(data.headers))) {
       const low = n.toLowerCase();
       if (seen.has(low)) out.push(`headers: ${seen.get(low)!.slice(0, 40)} and ${n.slice(0, 40)} are the same header — write it once`);
       else seen.set(low, n);

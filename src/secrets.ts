@@ -470,6 +470,9 @@ export function setSecret(
   }
   // Every write a person makes is a new consent, whatever the value says:
   // only the vault's own refresh-token rotation carries one over.
+  // Bounded before any work on it: the caller's allowance and room for the
+  // vault's own id ( ,"consent":"<uuid>" ).
+  if (value.length > 8192 + 64) throw new Error("secret too long");
   // A copy keeps its id (one the vault could have made); one with none, or
   // with anything else there, is given one. Stored as written out again.
   value = limit.keepConsent && hasConsent(value) ? withConsentKept(value) : withNewConsent(value);
@@ -1231,7 +1234,8 @@ export function credentialIdentity(
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
     if (!config || typeof config !== "object" || Array.isArray(config)) return JSON.stringify(["value", value]);
     const { refresh_token: _rotates, ...rest } = config;
-    if (typeof config.consent === "string" && config.consent) return JSON.stringify(["oauth2", rest]);
+    // Only an id the vault makes: anything else there was the caller's text, from before ids.
+    if (typeof config.consent === "string" && CONSENT_ID.test(config.consent)) return JSON.stringify(["oauth2", rest]);
     // Stored before consent ids: only a provider's rotation can have changed
     // that record since (a person's write now stamps an id), so it is the
     // record (where it is) and its client, not its current refresh token.

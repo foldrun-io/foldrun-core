@@ -188,6 +188,8 @@ test("a stream's headers that differ only in case are refused (which is sent wou
   const { socketTriggerProblems } = await import("../src/socket-trigger.ts");
   const p = socketTriggerProblems({ trigger: "websocket", url: "wss://a.example/", headers: { Authorization: "Bearer ${A}", authorization: "Bearer ${B}" } });
   assert.ok(p.some((m) => /same header/.test(m)), p.join("; "));
+  const nulled = socketTriggerProblems({ trigger: "websocket", url: "wss://a.example/", headers: { Authorization: null, authorization: "Bearer ${B}" } });
+  assert.ok(!nulled.some((m) => /same header/.test(m)), "a null header is not sent: no clash");
   const { arrivalNow } = await import("../src/arrival.ts");
   const xs = Array.from({ length: 1000 }, () => arrivalNow());
   assert.ok(xs.every((x, i) => i === 0 || x > xs[i - 1]!));
@@ -241,4 +243,10 @@ test("identities are tagged by kind: a plain value never reads as a grant's iden
   const id = credentialIdentity(legacy, "workspace");
   assert.notEqual(credentialIdentity(id), id, "the identity itself stored as a plain value is another credential");
   assert.throws(() => setSecret("acme", "PAD", `@oauth2 [${" ".repeat(9000)}]`, "desk", "oauth2"), /too long/);
+});
+
+test("a consent field that is not the vault's id is a grant from before ids: told apart by where it is stored", async () => {
+  const { credentialIdentity } = await import("../src/secrets.ts");
+  const v = (rt: string) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", consent: "mine", refresh_token: rt })}`;
+  assert.notEqual(credentialIdentity(v("a"), "account"), credentialIdentity(v("b"), "workspace"));
 });
