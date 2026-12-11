@@ -1415,7 +1415,7 @@ const OS_TEMPLATE = `FROM ${NODE_BASE} AS base
 # node image already carried.
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \\
- && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates bash util-linux tar openssh-client sshpass git curl \\
+ && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates bash util-linux tar openssh-client sshpass git curl jq \\
  && rm -rf /var/lib/apt/lists/* \\
  && useradd -m -u 10001 agent
 # npm 11 over the node image's npm 10 (see RUNNER_NPM): the scan reads npm's own bundled packages.
