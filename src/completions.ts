@@ -313,13 +313,14 @@ const FIELDS: Record<string, Completion[]> = {
 export type FileKind = keyof typeof FIELDS;
 
 export function fileKind(path: string): FileKind {
+  // A file the schema knows (library/ copies included) is read as that kind,
+  // before any guess from its file name: library/flows/agent.md is a flow.
+  const schema = schemaKindOf(path);
+  if (schema) return ({ agent: "agent", "agents-md": "agent", flow: "flow", tool: "tool", skill: "skill", eval: "evalFile", hook: "hook" } as const)[schema];
   // AGENTS.md configures the whole workspace, so it takes the agent fields.
   if (/(^|\/)AGENTS\.md$/.test(path) || path === "project.md") return "agent";
   if (/(^|\/)agent\.md$/.test(path)) return "agent";
   if (/(^|\/)SKILL\.md$/.test(path) || /^skills\//.test(path)) return "skill";
-  // A file the schema knows (library/ copies included) is read as that kind.
-  const schema = schemaKindOf(path);
-  if (schema) return ({ agent: "agent", "agents-md": "agent", flow: "flow", tool: "tool", skill: "skill", eval: "evalFile", hook: "hook" } as const)[schema];
   if (/(^|\/)tools\//.test(path)) return "tool";
   if (/^flows\//.test(path)) return "flow";
   if (/^evals\//.test(path)) return "evalFile";
