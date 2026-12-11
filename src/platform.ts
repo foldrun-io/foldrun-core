@@ -202,7 +202,7 @@ export interface PlatformHooks {
      *  caller makes an admitted start through the platform's startDelivery
      *  whenever the answer names a `request`, so a throttled flow's window
      *  is started with its run, not at admission (FOL-729). */
-    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown; fence?: () => boolean; startsThroughGate?: boolean; /** In/Out S3: the flow's own hooks the door took as start hooks, kept with a debounced burst. */ startHooks?: string[] },
+    opts?: { deliveryKey?: string | null; body?: string; tag?: string; fields?: unknown; fence?: () => boolean; startsThroughGate?: boolean; /** In/Out S3: the flow's own hooks the door took as start hooks, kept with a debounced burst. */ startHooks?: string[]; /** deliveryRevision() of what the door checked this delivery against; a debounced burst is dropped at fire if the flow's differs then. Unset: the platform computes it from `flow` (no delivery hooks). */ deliveryRevision?: string },
   ): Promise<TriggerAdmission>;
   /** An admitted trigger whose start then threw. Undoes what admitTrigger
    *  recorded — the delivery as seen, the throttle window — so the sender's
