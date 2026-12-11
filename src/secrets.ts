@@ -432,6 +432,9 @@ export interface SecretLimit {
    *  For a credential made for one resource (an MCP server, FOL-677), whose
    *  token must never be usable at a host an earlier value was bound to. */
   sites?: string[];
+  /** The value is a copy of a grant already stored (an import, a restore, a
+   *  second scope): its oauth2 consent id is kept as it is, not made anew. */
+  keepConsent?: boolean;
 }
 
 /** A list as stored: trimmed, de-duplicated, sorted; every name a safe one
@@ -469,7 +472,7 @@ export function setSecret(
   // only the vault's own refresh-token rotation carries one over.
   if (value.length > 8192) throw new Error("secret too long");
   // (After the length check: the id is the vault's, not the caller's allowance.)
-  value = withNewConsent(value);
+  if (!limit.keepConsent) value = withNewConsent(value);
   const wanted = limitFor(workspace, limit);
   const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
   mutateVault(tenant, workspace, (all) => {
@@ -1162,35 +1165,33 @@ function withoutConsent(value: string): string {
   }
 }
 
-/** The consent id of a recipe stored before consent ids: derived from the
- *  whole recipe as stored then, so it is the same each time it is read (two
- *  such grants of one client still differ) and is carried into the recipe
- *  its first rotation writes. */
-function legacyConsent(value: string): string {
-  return `legacy:${crypto.createHash("sha256").update(value).digest("hex").slice(0, 32)}`;
-}
-
-/** The recipe a provider's refresh-token rotation leaves: the same consent
- *  (a derived one for a recipe stored before consent ids), the new token.
- *  One function, so the vault and the egress proxy's checkpoint hold the
- *  same bytes (Codex). */
+/** The recipe a provider's refresh-token rotation leaves: the same recipe
+ *  (its consent id with it, when it has one) and the new token. One function
+ *  for the vault and the egress proxy's checkpoint, and the same bytes as
+ *  before consent ids, so a proxy of either version agrees (Codex). */
 export function rotatedOAuth2Value(usedValue: string, refreshToken: string): string {
   const config = JSON.parse(usedValue.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-  return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: config.consent || legacyConsent(usedValue), refresh_token: refreshToken });
+  return OAUTH2_PREFIX + JSON.stringify({ ...config, refresh_token: refreshToken });
 }
 
 /** A stored value as the credential it is, for comparing over time: an
  *  oauth2 secret with a consent id without its refresh token (a provider's
  *  rotation is the same credential); anything else as stored. */
-export function credentialIdentity(value: string): string {
+export function credentialIdentity(
+  value: string,
+  /** Where the value is stored (a vault record: its scope, e.g. "workspace" or
+   *  "account"): it tells apart two grants stored before consent ids. */
+  where = "",
+): string {
   if (!isOAuth2Value(value)) return value;
   try {
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-    // Stored before consent ids: its derived id, the one its first rotation
-    // writes, so that rotation is the same credential.
-    const consent = typeof config.consent === "string" && config.consent ? config.consent : legacyConsent(value);
     const { refresh_token: _rotates, ...rest } = config;
-    return OAUTH2_PREFIX + JSON.stringify({ ...rest, consent });
+    if (typeof config.consent === "string" && config.consent) return OAUTH2_PREFIX + JSON.stringify(rest);
+    // Stored before consent ids: only a provider's rotation can have changed
+    // that record since (a person's write now stamps an id), so it is the
+    // record (where it is) and its client, not its current refresh token.
+    return `@oauth2-record ${JSON.stringify([where, rest])}`;
   } catch {
     return value;
   }
@@ -1519,6 +1520,9 @@ export async function materializeSecrets(
      *  keeps it itself and has it written by a process that can. `next` is
      *  the stored value with the new refresh token. */
     onRotate?: (name: string, usedValue: string, next: string) => unknown;
+    /** A token exchange's subjects as the caller read them: looked up there,
+     *  never read from the vault again, never made live on their own. */
+    subjects?: Record<string, string>;
   },
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = { ...env };
@@ -1923,7 +1927,7 @@ async function materializeTokenExchange(
   name: string,
   value: string,
   env: Record<string, string>,
-  ctx?: { tenant: string; workspace?: string },
+  ctx?: { tenant: string; workspace?: string; subjects?: Record<string, string> },
 ): Promise<string> {
   let config: TokenExchangeConfig;
   try {
@@ -1934,7 +1938,9 @@ async function materializeTokenExchange(
   // The subject: declared beside this secret, else the vault at this scope.
   const subjectName = config.subject_secret;
   let subjectValue: string | undefined = env[subjectName];
-  if (subjectValue === undefined && ctx) subjectValue = getSecret(ctx.tenant, subjectName, ctx.workspace)?.value;
+  // The caller's own read when it gave one (what it fingerprinted): no second read.
+  if (subjectValue === undefined && ctx?.subjects) subjectValue = Object.hasOwn(ctx.subjects, subjectName) ? ctx.subjects[subjectName] : undefined;
+  else if (subjectValue === undefined && ctx) subjectValue = getSecret(ctx.tenant, subjectName, ctx.workspace)?.value;
   if (subjectValue === undefined) throw new Error(`secret ${name}: its subject ${subjectName} is not set — declare it in secrets: beside ${name}`);
   if (isTokenExchangeValue(subjectValue)) throw new Error(`secret ${name}: its subject ${subjectName} is itself a token exchange — the subject must be a token`);
   // Only a token may be sent as the subject: a file, ssh key, header set,

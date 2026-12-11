@@ -83,7 +83,8 @@ function canonical(v: unknown, sets: boolean): unknown {
     if (x === null || x === undefined) return "z";
     if (x instanceof Date) return Number.isNaN(x.getTime()) ? "d:invalid" : `d:${x.toISOString().slice(0, 10)}`;
     if (typeof x === "string") return `s:${text(x)}`;
-    if (typeof x === "number") return `n:${Object.is(x, -0) ? "-0" : String(x)}`;
+    // (-0 is 0 to the matcher's ===.)
+    if (typeof x === "number") return `n:${x === 0 ? "0" : String(x)}`;
     if (typeof x === "boolean") return `b:${x}`;
     if (typeof x === "bigint") return `i:${text(String(x))}`;
     if (typeof x === "object") {

@@ -120,6 +120,7 @@ test("a filter that no delivery can have passed (cyclic, or past the size the ma
   assert.notEqual(deliveryRevision({ ...base, filter: { v: Infinity } }), deliveryRevision({ ...base, filter: { v: { $number: "Infinity" } } }), "a literal map is not a number");
   assert.notEqual(deliveryRevision({ ...base, filter: { v: [1] } }), deliveryRevision({ ...base, filter: { v: { 0: 1 } } }));
   assert.notEqual(deliveryRevision({ ...base, filter: { v: "1" } }), deliveryRevision({ ...base, filter: { v: 1 } }));
+  assert.equal(deliveryRevision({ ...base, filter: { v: -0 } }), deliveryRevision({ ...base, filter: { v: 0 } }), "-0 is 0 to the matcher");
 });
 
 test("where a chained or storage event must come from is part of its door (only the selectors its trigger reads); a header's case is not", () => {
@@ -170,16 +171,15 @@ test("an oauth2 credential: a provider's refresh-token rotation is the same cred
   const kept = JSON.parse(rotated.slice("@oauth2 ".length));
   setSecret("acme", "FEED", "@oauth2 " + JSON.stringify({ ...kept, refresh_token: "someone-else" }), "desk");
   assert.notEqual(credentialIdentity(getSecret("acme", "FEED", "desk")!.value), credentialIdentity(rotated), "a raw recipe keeping the old consent id is still a new consent");
-  // Stored before consent ids: compared whole (two such grants of one client differ only in the token)…
+  // Stored before consent ids: the record (where it is stored) and its client, not its current token…
   const before = (rt: string) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: rt })}`;
-  assert.notEqual(credentialIdentity(before("a")), credentialIdentity(before("b")));
-  // Its first rotation writes the id it was read with: the same credential, and the
-  // vault and the egress proxy's checkpoint hold the same bytes after it.
+  assert.notEqual(credentialIdentity(before("a"), "workspace"), credentialIdentity(before("b"), "account"), "two records of one client: another grant");
+  // …so its rotations (the same bytes an older proxy writes: nothing added) are the same credential.
   const { rotatedOAuth2Value } = await import("../src/secrets.ts");
   const once = rotatedOAuth2Value(before("a"), "a2");
-  assert.equal(credentialIdentity(once), credentialIdentity(before("a")));
-  assert.equal(credentialIdentity(rotatedOAuth2Value(once, "a3")), credentialIdentity(before("a")), "and every rotation after");
-  assert.equal(rotatedOAuth2Value(before("a"), "a2"), once, "deterministic");
+  assert.equal(once, before("a2"), "byte for byte what a proxy from before consent ids writes");
+  assert.equal(credentialIdentity(once, "workspace"), credentialIdentity(before("a"), "workspace"));
+  assert.equal(credentialIdentity(rotatedOAuth2Value(once, "a3"), "workspace"), credentialIdentity(before("a"), "workspace"), "and every rotation after");
   const { tokenCacheKey } = await import("../src/secrets.ts");
   assert.equal(tokenCacheKey("oauth2", before("a")), tokenCacheKey("oauth2", before("a").replace(":", ": ")), "spacing is the same grant for the refresh cache");
 });
@@ -191,4 +191,12 @@ test("a stream's headers that differ only in case are refused (which is sent wou
   const { arrivalNow } = await import("../src/arrival.ts");
   const xs = Array.from({ length: 1000 }, () => arrivalNow());
   assert.ok(xs.every((x, i) => i === 0 || x > xs[i - 1]!));
+});
+
+test("a token exchange given its subjects looks them up there only: never the vault again, never made live on their own", async () => {
+  const { materializeSecrets, setSecret } = await import("../src/secrets.ts");
+  setSecret("acme", "SUBJ", "vault-subject-value", "desk");
+  const tx = `@token-exchange ${JSON.stringify({ token_url: "https://127.0.0.1:1/token", client_id: "c", subject_secret: "SUBJ" })}`;
+  // An empty map: the subject is missing as the caller read it, so the vault is not asked.
+  await assert.rejects(materializeSecrets({ TX: tx }, { tenant: "acme", workspace: "desk", subjects: {} }), /subject SUBJ is not set/);
 });
