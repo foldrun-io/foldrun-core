@@ -18,7 +18,7 @@ import path from "node:path";
 import { configMatter } from "./matter.ts";
 import { runInEngine } from "./door.ts";
 import { hookNames, resolveHooks, type HookDef } from "./hooks.ts";
-import { accountDir, workspaceDir } from "./store.ts";
+import { accountDir, isOneSegment, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
 
 /** rest, mcp, socket (the run socket a program opens), a2a, webhook, email,
@@ -131,7 +131,15 @@ export async function runStartHooks(
   for (const def of defs) {
     const left = deadline - Date.now();
     if (left <= 0) return late(def.name);
-    const r = await runInEngine(def, payload, { key, plain: true, timeoutMs: left });
+    // The wait itself is held to the deadline: an engine slow to start (or a
+    // worker past its own timer) never keeps the caller past the budget; the
+    // worker is ended by runInEngine's own timer moments later (Codex S3 r2).
+    let timer: NodeJS.Timeout | undefined;
+    const r = await Promise.race([
+      runInEngine(def, payload, { key, plain: true, timeoutMs: left }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), left); timer.unref?.(); }),
+    ]).finally(() => clearTimeout(timer));
+    if (r === null) return late(def.name);
     logs.push(...r.logs);
     if (r.ok && Date.now() > deadline) return late(def.name);
     if (!r.ok) return { ok: false, allow: false, failure: r.failure, hook: def.name, ...(r.busy ? { busy: true } : {}), logs, ms: Date.now() - started };
@@ -177,12 +185,34 @@ export class UnreadableHooks extends Error {}
  *  undefined when it has no agent.md, an UnreadableHooks when it has one that
  *  does not parse (resolveStartHooks refuses then). */
 export function agentHooks(tenant: string, workspace: string, agent: string): unknown {
-  const file = path.join(workspaceDir(tenant, workspace), "agents", agent, "agent.md");
-  if (!fs.existsSync(file)) return undefined;
+  // One path segment, as the runner holds a direct run's agent: never another project's agent.md (Codex S3 r2).
+  if (!isOneSegment(agent)) return new UnreadableHooks(`${JSON.stringify(agent)} is not an agent's name`);
+  const r = readHooksOf(path.join(workspaceDir(tenant, workspace), "agents", agent, "agent.md"), `agents/${agent}/agent.md`);
+  return "error" in r ? new UnreadableHooks(r.error) : r.missing ? undefined : r.hooks;
+}
+
+/** A flow's own `hooks:` for the start check: an UnreadableHooks when its
+ *  frontmatter did not parse (its hooks are unknown, so its starts are
+ *  refused), else what it wrote. */
+export function flowStartHooks(flow: { hooks?: unknown; frontUnreadable?: true; frontProblems?: string[] }): unknown {
+  return flow.frontUnreadable ? new UnreadableHooks(`the flow's frontmatter cannot be read (${flow.frontProblems?.[0] ?? "it does not parse"}), so its start hooks are unknown`) : flow.hooks;
+}
+
+/** One file's frontmatter `hooks:`: missing only when the file is not there
+ *  (ENOENT); any other failure to read or parse it is an error (Codex S3 r2:
+ *  existsSync says false for a file it may not look at). */
+function readHooksOf(file: string, label: string): { hooks: unknown; missing?: false } | { missing: true } | { error: string } {
+  let raw: string;
   try {
-    return (configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown> | undefined)?.hooks;
+    raw = fs.readFileSync(file, "utf8");
   } catch (err) {
-    return new UnreadableHooks(`agents/${agent}/agent.md cannot be read (${(err as Error).message}), so its start hooks are unknown`);
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" || (err as NodeJS.ErrnoException).code === "ENOTDIR") return { missing: true };
+    return { error: `${label} cannot be read (${(err as Error).message}), so its start hooks are unknown` };
+  }
+  try {
+    return { hooks: (configMatter(raw).data as Record<string, unknown> | undefined)?.hooks };
+  } catch (err) {
+    return { error: `${label} cannot be read (${(err as Error).message}), so its start hooks are unknown` };
   }
 }
 
@@ -190,13 +220,9 @@ export function agentHooks(tenant: string, workspace: string, agent: string): un
 function agentsMdHooks(dir: string): { hooks: unknown } | { error: string } {
   // The same files, in the same order, as readAgentsMdKeys; only a parse error is told apart.
   for (const name of ["AGENTS.md", "project.md"]) {
-    const file = path.join(dir, name);
-    if (!fs.existsSync(file)) continue;
-    try {
-      return { hooks: (configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown> | undefined)?.hooks };
-    } catch (err) {
-      return { error: `${path.basename(dir)}/${name} cannot be read (${(err as Error).message}), so its start hooks are unknown` };
-    }
+    const r = readHooksOf(path.join(dir, name), `${path.basename(dir)}/${name}`);
+    if ("error" in r) return r;
+    if (!r.missing) return { hooks: r.hooks };
   }
   return { hooks: undefined };
 }

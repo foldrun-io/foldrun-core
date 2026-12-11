@@ -1625,6 +1625,9 @@ export interface FlowInfo {
    *  whose `[[target]]` is malformed. Errors, the way a bad step option is,
    *  rather than a silent default. */
   frontProblems: string[];
+  /** The frontmatter block itself did not parse (YAML): every field read as
+   *  unset, so what it named (its `hooks:` among them) is unknown, not none. */
+  frontUnreadable?: true;
 
   steps: FlowStep[];
 }
@@ -2390,6 +2393,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     ...resolveOwner(data.owner, undefined, undefined, "flow"),
     a2a: parseA2aPublish(data.a2a),
     frontProblems,
+    ...(frontError ? { frontUnreadable: true as const } : {}),
     steps,
   };
 }

@@ -168,3 +168,26 @@ test("the scanner: a start hook named on an agent does not gate its tools", asyn
   assert.equal(tri([agent("office-hours"), gate]), 1, "a start hook guards no leg");
   assert.equal(tri([agent("guard"), guard]), 0, "a tool hook gates");
 });
+
+test("an agent name is one path segment; a flow whose frontmatter does not parse has unknown hooks", async () => {
+  const { agentHooks, flowStartHooks, UnreadableHooks } = await import("../src/start-hooks.ts");
+  const { parseFlow } = await import("../src/store.ts");
+  assert.ok(agentHooks("acme", "desk", "../../other/agents/a") instanceof UnreadableHooks);
+  const broken = parseFlow("f.md", "---\nhooks: [gate\n---\n\n1. [[a]] — go\n");
+  assert.equal(broken.frontUnreadable, true);
+  assert.ok(flowStartHooks(broken) instanceof UnreadableHooks);
+  const fine = parseFlow("f.md", "---\nhooks: [gate]\n---\n\n1. [[a]] — go\n");
+  assert.deepEqual(flowStartHooks(fine), ["gate"]);
+  assert.equal(fine.frontUnreadable, undefined);
+});
+
+test("the scanner: the project's hook of a name wins over the library's", async () => {
+  const { scanFiles } = await import("../src/scan.ts");
+  const agent = { path: "agents/r/agent.md", content: "---\nname: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: open\nhooks: [guard]\n---\n\nYou read.\n" };
+  const libStart = { path: "library/hooks/guard/hook.md", content: "---\non: start\n---\n" };
+  const projTool = { path: "hooks/guard/hook.md", content: "---\non: tool.call\n---\n" };
+  const tri = (files: { path: string; content: string }[]) => scanFiles(files).filter((f) => f.rule === "security/lethal-trifecta").length;
+  assert.equal(tri([agent, libStart, projTool]), 0, "the project's tool.call guard is the one that runs: gated");
+  assert.equal(tri([agent, projTool, libStart]), 0, "in either order");
+  assert.equal(tri([agent, libStart]), 1, "only the library's start hook: not gated");
+});

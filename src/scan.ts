@@ -1543,10 +1543,16 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   // project.md is the older name the runtime still reads (Codex review, FOL-58).
   const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");
   // Hooks this scan can read that are start hooks: named on an agent, they do not gate its tools.
-  const startHooks = new Set(files.filter(isText).flatMap((f) => {
-    const m = /^(?:library\/)?hooks\/([^/]+)\/hook\.md$/.exec(f.path);
-    return m && frontOf(f.content, f.path)?.on === "start" ? [m[1]!] : [];
-  }));
+  // The project's hook of a name wins over the library's, as resolveHooks has it (Codex S3 r2).
+  const hookOn = new Map<string, { project: boolean; on: unknown }>();
+  for (const f of files.filter(isText)) {
+    const m = /^(library\/)?hooks\/([^/]+)\/hook\.md$/.exec(f.path);
+    if (!m) continue;
+    const project = !m[1];
+    if (hookOn.get(m[2]!)?.project && !project) continue;
+    hookOn.set(m[2]!, { project, on: frontOf(f.content, f.path)?.on });
+  }
+  const startHooks = new Set([...hookOn].filter(([, h]) => h.on === "start").map(([n]) => n));
   const legs = scanAgents(agents, outward, toolDefs, push, { account: options.accountNetwork, workspace: workspaceMd ? frontOf(workspaceMd.content, "AGENTS.md")?.network : undefined }, startHooks);
   scanPublishedFlows(flows, legs, a2aTree(files.filter((f) => isText(f) && !RUNTIME_WRITTEN.test(f.path)), { accountNetwork: options.accountNetwork }), push);
   // A workspace that names its own provider: does not run on the account's
