@@ -13,6 +13,15 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [51.1.0] — 2026-12-12
+
+### New in the public API
+
+- `AskingHook` from `@foldrun/core`
+- `askingStepHooks` from `@foldrun/core`
+
+- feat(hooks): askingStepHooks — where a hook may ask for approval (FOL-792) (#409) ([94d405e](https://github.com/foldrun-io/foldrun-core/commit/94d405e))
+
 ## [51.0.0] — 2026-12-12
 
 ### Breaking changes
