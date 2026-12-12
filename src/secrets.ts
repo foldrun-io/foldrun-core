@@ -1254,10 +1254,11 @@ export function credentialIdentity(
     const { refresh_token: _rotates, ...rest } = config;
     // Only an id the vault makes: anything else there was the caller's text, from before ids.
     if (typeof config.consent === "string" && CONSENT_ID.test(config.consent)) return JSON.stringify(["oauth2", rest]);
-    // Stored before consent ids: only a provider's rotation can have changed
-    // that record since (a person's write now stamps an id), so it is the
-    // record (where it is) and its client, not its current refresh token.
-    return JSON.stringify(["oauth2-record", where, rest]);
+    // Stored before consent ids: nothing tells a rotation from a reconnect
+    // (a writer from before ids makes none), so the whole recipe, token too:
+    // a rotation reads as a new grant until the grant is saved again and
+    // given an id — never another account's taken as this one (Codex).
+    return JSON.stringify(["oauth2-untracked", where, config]);
   } catch {
     return JSON.stringify(["value", value]);
   }

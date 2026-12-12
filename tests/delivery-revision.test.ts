@@ -178,8 +178,9 @@ test("an oauth2 credential: a provider's refresh-token rotation is the same cred
   const { rotatedOAuth2Value } = await import("../src/secrets.ts");
   const once = rotatedOAuth2Value(before("a"), "a2");
   assert.equal(once, before("a2"), "byte for byte what a proxy from before consent ids writes");
-  assert.equal(credentialIdentity(once, "workspace"), credentialIdentity(before("a"), "workspace"));
-  assert.equal(credentialIdentity(rotatedOAuth2Value(once, "a3"), "workspace"), credentialIdentity(before("a"), "workspace"), "and every rotation after");
+  // Nothing tells its rotation from a reconnect to another account by a writer of then: a new grant, conservatively.
+  assert.notEqual(credentialIdentity(once, "workspace"), credentialIdentity(before("a"), "workspace"));
+  assert.notEqual(credentialIdentity(before("a"), "workspace"), credentialIdentity(before("a"), "account"), "and where it is stored still counts");
   const { tokenCacheKey } = await import("../src/secrets.ts");
   assert.equal(tokenCacheKey("oauth2", before("a")), tokenCacheKey("oauth2", before("a").replace(":", ": ")), "spacing is the same grant for the refresh cache");
 });

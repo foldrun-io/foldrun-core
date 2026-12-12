@@ -19,7 +19,7 @@ import { platform } from "./platform.ts";
 import { refusalCode } from "./trigger-log.ts";
 import { arrivalNow } from "./arrival.ts";
 import { listFlows, readRun, runVerdict, type FlowInfo, type FlowStep, type RunRecord } from "./store.ts";
-import { getSecret, signingSecretShown, secretSites, isOAuth2Value, isFileValue, isSshValue, isTokenExchangeValue } from "./secrets.ts";
+import { getSecret, signingSecretShown, secretWithSites, isOAuth2Value, isFileValue, isSshValue, isTokenExchangeValue } from "./secrets.ts";
 
 /** The last step's result — the same reading runner.ts makes, kept local so
  *  this module never imports the runner (the queue imports both). */
@@ -417,11 +417,11 @@ const OWNER_ONLY_SECRETS = new Set(["RESEND_API_KEY", "EMAIL_FROM"]);
  */
 export function doorSecrets(tenant: string, workspace: string, names: string[]): { secrets: Record<string, string> } | { error: string } {
   const out: Record<string, string> = {};
-  const bound = secretSites(tenant, names, workspace);
   for (const name of names) {
     if (OWNER_ONLY_SECRETS.has(name)) return { error: `secret ${name} is the platform's mail sender — a delivery hook may not hold it` };
-    if (bound[name]?.length) return { error: `secret ${name} is bound to ${bound[name]!.join(", ")} — a delivery hook may not hold a bound secret; store the signing key under its own name` };
-    const got = getSecret(tenant, name, workspace);
+    // Value and bindings from one read of one record (Codex).
+    const got = secretWithSites(tenant, name, workspace);
+    if (got?.sites.length) return { error: `secret ${name} is bound to ${got.sites.join(", ")} — a delivery hook may not hold a bound secret; store the signing key under its own name` };
     if (!got) return { error: `secret ${name} is not set` };
     if (isOAuth2Value(got.value) || isFileValue(got.value) || isSshValue(got.value) || isTokenExchangeValue(got.value)) {
       return { error: `secret ${name} is not a plain value — a delivery hook takes a plain key` };
