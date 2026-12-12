@@ -168,7 +168,7 @@ export function buildApprover(opts: {
       }
       let id: string;
       try {
-        const posted = await remote.askApproval!(question, approval, stop);
+        const posted = await remote.askApproval!(question, approval, stop, Math.max(1, (deadline - now()) / 1000));
         id = posted.id;
         if (!posted.approval) {
           // An older platform took it as a plain question, which any typed
