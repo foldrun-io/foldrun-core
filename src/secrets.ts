@@ -334,6 +334,25 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+/** Whether a vault scope can be read now: absent counts (nothing set), a
+ *  file or store that fails to answer does not. read() answers such a vault
+ *  as empty, which a recheck would take for secrets removed (Codex). */
+export function vaultReadable(tenant: string, workspace?: string): boolean {
+  const store = inStore(tenant, workspace);
+  try {
+    if (store) {
+      store.read(tenant, workspace);
+      return true;
+    }
+    const file = secretsFile(tenant, workspace);
+    if (!fs.existsSync(file)) return true;
+    JSON.parse(fs.readFileSync(file, "utf8"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function readFile(file: string): SecretsFile {
   if (!fs.existsSync(file)) return {};
   try {
@@ -472,7 +491,7 @@ export function setSecret(
   // only the vault's own refresh-token rotation carries one over.
   // Bounded before any work on it: the caller's allowance and room for the
   // vault's own id ( ,"consent":"<uuid>" ).
-  if (value.length > 8192 + 64) throw new Error("secret too long");
+  if (value.length > 8192 + 96) throw new Error("secret too long");
   // A copy keeps its id (one the vault could have made); one with none, or
   // with anything else there, is given one. Stored as written out again.
   value = limit.keepConsent && hasConsent(value) ? withConsentKept(value) : withNewConsent(value);
@@ -1170,7 +1189,7 @@ function withNewConsent(value: string): string {
   try {
     const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
     if (!config || typeof config !== "object" || Array.isArray(config)) return value;
-    return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: crypto.randomUUID() });
+    return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: newConsentId() });
   } catch {
     return value;
   }
@@ -1190,14 +1209,32 @@ function lengthWithoutConsent(value: string): number {
   }
 }
 
-/** A consent id the vault could have made: a UUID. */
-const CONSENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A consent id: a UUID and this install's MAC of it, so only the vault
+ *  makes one — a field a person wrote into a recipe before ids, whatever it
+ *  looks like, is not one (Codex). */
+const CONSENT_ID = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([0-9a-f]{16})$/;
+
+function consentMac(id: string): string {
+  return crypto.createHmac("sha256", installKeyMaterial()).update(`foldrun consent v1\0${id}`).digest("hex").slice(0, 16);
+}
+
+function newConsentId(): string {
+  const id = crypto.randomUUID();
+  return `${id}.${consentMac(id)}`;
+}
+
+/** A consent id this vault made. */
+function isConsentId(c: unknown): boolean {
+  if (typeof c !== "string") return false;
+  const m = CONSENT_ID.exec(c);
+  return Boolean(m && crypto.timingSafeEqual(Buffer.from(m[2]!), Buffer.from(consentMac(m[1]!))));
+}
 
 function hasConsent(value: string): boolean {
   if (!isOAuth2Value(value)) return true;
   try {
     const c = (JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config).consent;
-    return typeof c === "string" && CONSENT_ID.test(c);
+    return isConsentId(c);
   } catch {
     return true;
   }
@@ -1253,7 +1290,7 @@ export function credentialIdentity(
     if (!config || typeof config !== "object" || Array.isArray(config)) return JSON.stringify(["value", value]);
     const { refresh_token: _rotates, ...rest } = config;
     // Only an id the vault makes: anything else there was the caller's text, from before ids.
-    if (typeof config.consent === "string" && CONSENT_ID.test(config.consent)) return JSON.stringify(["oauth2", rest]);
+    if (isConsentId(config.consent)) return JSON.stringify(["oauth2", rest]);
     // Stored before consent ids: nothing tells a rotation from a reconnect
     // (a writer from before ids makes none), so the whole recipe, token too:
     // a rotation reads as a new grant until the grant is saved again and

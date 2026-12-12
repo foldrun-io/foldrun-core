@@ -18,9 +18,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { configMatter } from "./matter.ts";
-import { isHookName, resolveHooks, type HookDef } from "./hooks.ts";
+import { isHookName, pathState, resolveHooks, type HookDef } from "./hooks.ts";
 import type { FlowInfo } from "./store.ts";
-import { getSecret } from "./secrets.ts";
+import { getSecret, vaultReadable } from "./secrets.ts";
 import { doorSecrets } from "./triggers.ts";
 import { installKey, webhookToken } from "./webhook.ts";
 export { arrivalNow } from "./arrival.ts";
@@ -33,7 +33,9 @@ export function hookOnOf(workspaceRoot: string, libraryRoot: string, name: strin
   if (!isHookName(name)) return null;
   for (const root of [workspaceRoot, libraryRoot]) {
     const dir = path.join(root, "hooks", name);
-    if (!fs.existsSync(dir)) continue;
+    const at = pathState(dir);
+    if (at === "absent") continue;
+    if (at === "unreadable") throw new Error(`hooks/${name}: its folder could not be read`);
     try {
       return (configMatter(fs.readFileSync(path.join(dir, "hook.md"), "utf8")).data as Record<string, unknown> | undefined)?.on ?? null;
     } catch {
@@ -186,7 +188,15 @@ export function webhookDeliveryRevisionNow(
   flow: DoorFlow & Pick<FlowInfo, "hooks" | "name">,
 ): { revision: string } | { unreadable: string } {
   const named = flow.hooks ?? [];
-  const startOnes = new Set(named.filter((n) => hookOnOf(workspaceRoot, libraryRoot, n) === "start"));
+  // A vault or hook folder that fails to answer is a passing fault, never a
+  // changed door (Codex).
+  if (!vaultReadable(tenant) || !vaultReadable(tenant, workspace)) return { unreadable: "the vault could not be read" };
+  let startOnes: Set<string>;
+  try {
+    startOnes = new Set(named.filter((n) => hookOnOf(workspaceRoot, libraryRoot, n) === "start"));
+  } catch (err) {
+    return { unreadable: (err as Error).message };
+  }
   const doorNames = named.filter((n) => !startOnes.has(n));
   const r = doorNames.length ? resolveHooks({ workspaceRoot, libraryRoot, names: doorNames }) : { hooks: [], missing: [], errors: [] };
   if (r.errors.length) return { unreadable: r.errors.join("; ") };

@@ -217,13 +217,22 @@ test("a captured subject is held to the sites its own record was bound to, not t
 test("a copy keeps its consent id; a copy with none is given one; a recipe the caller may store can always be stored again", async () => {
   const { setSecret, getSecret } = await import("../src/secrets.ts");
   const recipe = (extra: object) => `@oauth2 ${JSON.stringify({ token_url: "https://auth.example.com/token", client_id: "c", refresh_token: "r", ...extra })}`;
-  const id = "0b9c3a52-6f1e-4c39-9d2a-1f2e3d4c5b6a";
+  // An id the vault made (taken from a stored grant) is kept by a copy…
+  setSecret("acme", "ORIGINAL", recipe({}), "desk", "oauth2");
+  const id = (JSON.parse(getSecret("acme", "ORIGINAL", "desk")!.value.slice("@oauth2 ".length)) as { consent: string }).consent;
   setSecret("acme", "COPY_A", recipe({ consent: id }), "desk", "oauth2", { keepConsent: true });
   assert.ok(getSecret("acme", "COPY_A", "desk")!.value.includes(`"consent":"${id}"`));
+  // …one that only looks like it (a UUID written into a recipe before ids) is not.
+  const typed = "0b9c3a52-6f1e-4c39-9d2a-1f2e3d4c5b6a";
+  setSecret("acme", "COPY_T", recipe({ consent: typed }), "desk", "oauth2", { keepConsent: true });
+  assert.ok(!getSecret("acme", "COPY_T", "desk")!.value.includes(typed));
+  const { credentialIdentity } = await import("../src/secrets.ts");
+  const legacyTyped = (rt: string) => recipe({ consent: typed, refresh_token: rt });
+  assert.notEqual(credentialIdentity(legacyTyped("a"), "workspace"), credentialIdentity(legacyTyped("b"), "workspace"), "untracked: its token counts");
   setSecret("acme", "COPY_C", recipe({ consent: "x".repeat(5000) }), "desk", "oauth2", { keepConsent: true });
   assert.ok(!getSecret("acme", "COPY_C", "desk")!.value.includes("xxxx"), "not an id the vault makes: replaced");
   setSecret("acme", "COPY_B", recipe({}), "desk", "oauth2", { keepConsent: true });
-  assert.match(getSecret("acme", "COPY_B", "desk")!.value, /"consent":"[0-9a-f-]{36}"/, "stored before ids: given one");
+  assert.match(getSecret("acme", "COPY_B", "desk")!.value, /"consent":"[0-9a-f-]{36}\.[0-9a-f]{16}"/, "stored before ids: given one");
   const near = recipe({ scope: "x".repeat(8192 - recipe({ scope: "" }).length) });
   assert.equal(near.length, 8192);
   setSecret("acme", "NEAR", near, "desk", "oauth2");
@@ -281,4 +290,40 @@ test("an OAuth refresh's health note is told whose it is, never the subjects the
   } finally {
     resetPlatform();
   }
+});
+
+test("a hook folder that cannot be looked at, or a vault that cannot be read, is unreadable — never a changed door", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { webhookDeliveryRevisionNow } = await import("../src/delivery-revision.ts");
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "fr-hooks-"));
+  const lib = fs.mkdtempSync(path.join(os.tmpdir(), "fr-lib-"));
+  fs.mkdirSync(path.join(ws, "hooks"), { recursive: true });
+  fs.chmodSync(path.join(ws, "hooks"), 0o000);
+  try {
+    if (process.getuid?.() === 0) return; // root looks through any mode
+    const r = webhookDeliveryRevisionNow("acme", "desk", ws, lib, { name: "f", trigger: "webhook", hooks: ["guard"] } as never);
+    assert.ok("unreadable" in r, JSON.stringify(r));
+  } finally {
+    fs.chmodSync(path.join(ws, "hooks"), 0o755);
+  }
+});
+
+test("a vault file that cannot be read is unreadable for the recheck, not secrets removed", async () => {
+  const fs = await import("node:fs");
+  const { vaultFilePath, vaultReadable, setSecret } = await import("../src/secrets.ts");
+  const { webhookDeliveryRevisionNow } = await import("../src/delivery-revision.ts");
+  setSecret("vaultcheck", "CHECK_KEY", "v");
+  const file = vaultFilePath("vaultcheck");
+  const before = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, "{ not json");
+  try {
+    assert.equal(vaultReadable("vaultcheck"), false);
+    const r = webhookDeliveryRevisionNow("vaultcheck", "desk", "/nonexistent-ws", "/nonexistent-lib", { name: "f", trigger: "webhook" } as never);
+    assert.ok("unreadable" in r);
+  } finally {
+    fs.writeFileSync(file, before);
+  }
+  assert.equal(vaultReadable("vaultcheck"), true);
 });
