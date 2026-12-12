@@ -344,12 +344,13 @@ export function vaultReadable(tenant: string, workspace?: string): boolean {
       store.read(tenant, workspace);
       return true;
     }
-    const file = secretsFile(tenant, workspace);
-    if (!fs.existsSync(file)) return true;
-    JSON.parse(fs.readFileSync(file, "utf8"));
+    // Read straight away: only a confirmed absence is an empty vault (a
+    // folder that cannot be looked into is not) (Codex).
+    JSON.parse(fs.readFileSync(secretsFile(tenant, workspace), "utf8"));
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === "ENOENT" || code === "ENOTDIR";
   }
 }
 
@@ -1186,13 +1187,15 @@ export function isOAuth2Value(value: string): boolean {
 
 function withNewConsent(value: string): string {
   if (!isOAuth2Value(value)) return value;
+  let config: OAuth2Config;
   try {
-    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-    if (!config || typeof config !== "object" || Array.isArray(config)) return value;
-    return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: newConsentId() });
+    config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
   } catch {
-    return value;
+    return value; // not a recipe the vault can read: stored as given
   }
+  if (!config || typeof config !== "object" || Array.isArray(config)) return value;
+  // No id could be made (no install key): the write fails, never stored without one (Codex).
+  return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: newConsentId() });
 }
 
 /** How long a value to be stored is, the vault's consent id left out: only

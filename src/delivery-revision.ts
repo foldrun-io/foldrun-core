@@ -188,9 +188,7 @@ export function webhookDeliveryRevisionNow(
   flow: DoorFlow & Pick<FlowInfo, "hooks" | "name">,
 ): { revision: string } | { unreadable: string } {
   const named = flow.hooks ?? [];
-  // A vault or hook folder that fails to answer is a passing fault, never a
-  // changed door (Codex).
-  if (!vaultReadable(tenant) || !vaultReadable(tenant, workspace)) return { unreadable: "the vault could not be read" };
+  // A hook folder that fails to answer is a passing fault, never a changed door (Codex).
   let startOnes: Set<string>;
   try {
     startOnes = new Set(named.filter((n) => hookOnOf(workspaceRoot, libraryRoot, n) === "start"));
@@ -201,6 +199,10 @@ export function webhookDeliveryRevisionNow(
   const r = doorNames.length ? resolveHooks({ workspaceRoot, libraryRoot, names: doorNames }) : { hooks: [], missing: [], errors: [] };
   if (r.errors.length) return { unreadable: r.errors.join("; ") };
   if (r.missing.length) return { revision: `missing:${r.missing.join(",")}` };
+  // The vault, only when a check reads a secret from it: one that fails to
+  // answer is a passing fault, never secrets removed (Codex).
+  const needsVault = Boolean(flow.signature && flow.signingSecret) || r.hooks.some((h) => (h.secrets ?? []).length > 0);
+  if (needsVault && (!vaultReadable(tenant) || !vaultReadable(tenant, workspace))) return { unreadable: "the vault could not be read" };
   const used: DoorUsed = { token: webhookToken(tenant, workspace, flow.name), ...signingUsed(tenant, workspace, flow) };
   for (const h of r.hooks) Object.assign(used, hookSecretsUsed(tenant, workspace, h));
   return { revision: deliveryRevision(flow, startOnes, r.hooks, used) };

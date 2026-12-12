@@ -320,8 +320,10 @@ test("a vault file that cannot be read is unreadable for the recheck, not secret
   fs.writeFileSync(file, "{ not json");
   try {
     assert.equal(vaultReadable("vaultcheck"), false);
-    const r = webhookDeliveryRevisionNow("vaultcheck", "desk", "/nonexistent-ws", "/nonexistent-lib", { name: "f", trigger: "webhook" } as never);
-    assert.ok("unreadable" in r);
+    const r = webhookDeliveryRevisionNow("vaultcheck", "desk", "/nonexistent-ws", "/nonexistent-lib", { name: "f", trigger: "webhook", signature: "github", signingSecret: "CHECK_KEY" } as never);
+    assert.ok("unreadable" in r, "a signed door reads the vault: asked again later");
+    const unsigned = webhookDeliveryRevisionNow("vaultcheck", "desk", "/nonexistent-ws", "/nonexistent-lib", { name: "f", trigger: "webhook" } as never);
+    assert.ok("revision" in unsigned, "a door that reads no secret is not held up by the vault");
   } finally {
     fs.writeFileSync(file, before);
   }
