@@ -334,6 +334,26 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+/** Whether a vault scope can be read now: absent counts (nothing set), a
+ *  file or store that fails to answer does not. read() answers such a vault
+ *  as empty, which a recheck would take for secrets removed (Codex). */
+export function vaultReadable(tenant: string, workspace?: string): boolean {
+  const store = inStore(tenant, workspace);
+  try {
+    if (store) {
+      store.read(tenant, workspace);
+      return true;
+    }
+    // Read straight away: only a confirmed absence is an empty vault (a
+    // folder that cannot be looked into is not) (Codex).
+    JSON.parse(fs.readFileSync(secretsFile(tenant, workspace), "utf8"));
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
 function readFile(file: string): SecretsFile {
   if (!fs.existsSync(file)) return {};
   try {
@@ -432,6 +452,9 @@ export interface SecretLimit {
    *  For a credential made for one resource (an MCP server, FOL-677), whose
    *  token must never be usable at a host an earlier value was bound to. */
   sites?: string[];
+  /** The value is a copy of a grant already stored (an import, a restore, a
+   *  second scope): its oauth2 consent id is kept as it is, not made anew. */
+  keepConsent?: boolean;
 }
 
 /** A list as stored: trimmed, de-duplicated, sorted; every name a safe one
@@ -465,7 +488,17 @@ export function setSecret(
   if (typeof name !== "string" || !SECRET_NAME.test(name)) {
     throw new Error(`secret name "${name}" must be UPPER_SNAKE_CASE`);
   }
-  if (value.length > 8192) throw new Error("secret too long");
+  // Every write a person makes is a new consent, whatever the value says:
+  // only the vault's own refresh-token rotation carries one over.
+  // Bounded before any work on it: the caller's allowance and room for the
+  // vault's own id ( ,"consent":"<uuid>" ).
+  if (value.length > 8192 + 96) throw new Error("secret too long");
+  // A copy keeps its id (one the vault could have made); one with none, or
+  // with anything else there, is given one. Stored as written out again.
+  value = limit.keepConsent && hasConsent(value) ? withConsentKept(value) : withNewConsent(value);
+  // The allowance on what is stored, less only the vault's own id: a stored
+  // value can always be passed back (a copy, a restore) (Codex).
+  if (lengthWithoutConsent(value) > 8192) throw new Error("secret too long");
   const wanted = limitFor(workspace, limit);
   const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
   mutateVault(tenant, workspace, (all) => {
@@ -675,6 +708,24 @@ export function getSecret(
   if (workspace && !usableIn(rec, workspace)) return null;
   const shared = openRecord(tenant, undefined, name, rec);
   return shared === null ? null : { value: shared, scope: "account" };
+}
+
+/** getSecret and the sites of the very record its value came from, in one
+ *  read: a value is never paired with another record's bindings (Codex). */
+export function secretWithSites(
+  tenant: string,
+  name: string,
+  workspace?: string,
+): { value: string; scope: SecretScope; sites: string[] } | null {
+  if (workspace) {
+    const rec = read(tenant, workspace)[name];
+    const own = openRecord(tenant, workspace, name, rec);
+    if (own !== null) return { value: own, scope: "workspace", sites: [...(rec?.sites ?? [])] };
+  }
+  const rec = read(tenant)[name];
+  if (workspace && !usableIn(rec, workspace)) return null;
+  const shared = openRecord(tenant, undefined, name, rec);
+  return shared === null ? null : { value: shared, scope: "account", sites: [...(rec?.sites ?? [])] };
 }
 
 /** May the ACCOUNT's secret `name` be used for this workspace? True when it
@@ -1050,6 +1101,10 @@ export interface OAuth2Config {
   client_secret?: string;
   /** Required for the refresh grant; absent for client_credentials. */
   refresh_token?: string;
+  /** One person's consent: set anew each time the secret is set, carried
+   *  over when a provider rotates the refresh token, so a rotation is the
+   *  same credential and a new consent (maybe another account) is not. */
+  consent?: string;
   /** "refresh_token" (default — user-consented) or "client_credentials"
    *  (machine-to-machine: no user, no refresh token, re-exchanged on
    *  expiry). One machinery, two grants. */
@@ -1130,6 +1185,125 @@ export function isOAuth2Value(value: string): boolean {
   return value.startsWith(OAUTH2_PREFIX);
 }
 
+function withNewConsent(value: string): string {
+  if (!isOAuth2Value(value)) return value;
+  let config: OAuth2Config;
+  try {
+    config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+  } catch {
+    return value; // not a recipe the vault can read: stored as given
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) return value;
+  // No id could be made (no install key): the write fails, never stored without one (Codex).
+  return OAUTH2_PREFIX + JSON.stringify({ ...config, consent: newConsentId() });
+}
+
+/** How long a value to be stored is, the vault's consent id left out: only
+ *  a recipe written out by the vault (an object) has one to leave out. */
+function lengthWithoutConsent(value: string): number {
+  if (!isOAuth2Value(value)) return value.length;
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return value.length;
+    const { consent: _id, ...rest } = config;
+    return (OAUTH2_PREFIX + JSON.stringify(rest)).length;
+  } catch {
+    return value.length;
+  }
+}
+
+/** A consent id: a UUID and this install's MAC of it, so only the vault
+ *  makes one — a field a person wrote into a recipe before ids, whatever it
+ *  looks like, is not one (Codex). */
+const CONSENT_ID = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([0-9a-f]{16})$/;
+
+function consentMac(id: string): string {
+  return crypto.createHmac("sha256", installKeyMaterial()).update(`foldrun consent v1\0${id}`).digest("hex").slice(0, 16);
+}
+
+function newConsentId(): string {
+  const id = crypto.randomUUID();
+  return `${id}.${consentMac(id)}`;
+}
+
+/** A consent id this vault made. */
+function isConsentId(c: unknown): boolean {
+  if (typeof c !== "string") return false;
+  const m = CONSENT_ID.exec(c);
+  return Boolean(m && crypto.timingSafeEqual(Buffer.from(m[2]!), Buffer.from(consentMac(m[1]!))));
+}
+
+function hasConsent(value: string): boolean {
+  if (!isOAuth2Value(value)) return true;
+  try {
+    const c = (JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config).consent;
+    return isConsentId(c);
+  } catch {
+    return true;
+  }
+}
+
+/** The recipe written out again, its consent id kept. */
+function withConsentKept(value: string): string {
+  if (!isOAuth2Value(value)) return value;
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return value;
+    return OAUTH2_PREFIX + JSON.stringify(config);
+  } catch {
+    return value;
+  }
+}
+
+function withoutConsent(value: string): string {
+  if (!isOAuth2Value(value)) return value;
+  try {
+    // Written out again either way: a recipe stored with other spacing is
+    // the same grant, and shares its refresh (Codex).
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    const { consent: _when, ...rest } = config;
+    return OAUTH2_PREFIX + JSON.stringify(rest);
+  } catch {
+    return value;
+  }
+}
+
+/** The recipe a provider's refresh-token rotation leaves: the same recipe
+ *  (its consent id with it, when it has one) and the new token. One function
+ *  for the vault and the egress proxy's checkpoint, and the same bytes as
+ *  before consent ids, so a proxy of either version agrees (Codex). */
+export function rotatedOAuth2Value(usedValue: string, refreshToken: string): string {
+  const config = JSON.parse(usedValue.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+  return OAUTH2_PREFIX + JSON.stringify({ ...config, refresh_token: refreshToken });
+}
+
+/** A stored value as the credential it is, for comparing over time: an
+ *  oauth2 secret with a consent id without its refresh token (a provider's
+ *  rotation is the same credential); anything else as stored. */
+export function credentialIdentity(
+  value: string,
+  /** Where the value is stored (a vault record: its scope, e.g. "workspace" or
+   *  "account"): it tells apart two grants stored before consent ids. */
+  where = "",
+): string {
+  // Each kind tagged: no value of one kind can read as another's identity (Codex).
+  if (!isOAuth2Value(value)) return JSON.stringify(["value", value]);
+  try {
+    const config = JSON.parse(value.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
+    if (!config || typeof config !== "object" || Array.isArray(config)) return JSON.stringify(["value", value]);
+    const { refresh_token: _rotates, ...rest } = config;
+    // Only an id the vault makes: anything else there was the caller's text, from before ids.
+    if (isConsentId(config.consent)) return JSON.stringify(["oauth2", rest]);
+    // Stored before consent ids: nothing tells a rotation from a reconnect
+    // (a writer from before ids makes none), so the whole recipe, token too:
+    // a rotation reads as a new grant until the grant is saved again and
+    // given an id — never another account's taken as this one (Codex).
+    return JSON.stringify(["oauth2-untracked", where, config]);
+  } catch {
+    return JSON.stringify(["value", value]);
+  }
+}
+
 /** A stored recipe rather than a credential to send: an oauth2, service
  *  account or token-exchange config (refresh tokens, client secrets, private
  *  keys), or a value only the run layer can make usable (@file, @ssh, @api,
@@ -1157,7 +1331,9 @@ const inFlight = new Map<string, Promise<string>>();
  * (Codex debate, 22 Oct 2026).
  */
 export function tokenCacheKey(kind: "oauth2" | "sa" | "tx", storedValue: string, tenant?: string): string {
-  return crypto.createHash("sha256").update(JSON.stringify([kind, tenant ?? "", storedValue])).digest("hex");
+  // The consent id names when a grant was stored, not what it can mint: two
+  // copies of one grant share their refresh, as before it existed.
+  return crypto.createHash("sha256").update(JSON.stringify([kind, tenant ?? "", withoutConsent(storedValue)])).digest("hex");
 }
 
 /**
@@ -1169,8 +1345,7 @@ export function tokenCacheKey(kind: "oauth2" | "sa" | "tx", storedValue: string,
  */
 export function replaceOAuth2RefreshToken(tenant: string, name: string, workspace: string | undefined, usedValue: string, refreshToken: string): boolean {
   if (!isOAuth2Value(usedValue)) return false;
-  const config = JSON.parse(usedValue.slice(OAUTH2_PREFIX.length)) as OAuth2Config;
-  const next = OAUTH2_PREFIX + JSON.stringify({ ...config, refresh_token: refreshToken });
+  const next = rotatedOAuth2Value(usedValue, refreshToken);
   for (const scope of workspace ? [workspace, undefined] : [undefined]) {
     let replaced = false;
     mutateVault(tenant, scope, (all) => {
@@ -1452,6 +1627,10 @@ export async function materializeSecrets(
      *  keeps it itself and has it written by a process that can. `next` is
      *  the stored value with the new refresh token. */
     onRotate?: (name: string, usedValue: string, next: string) => unknown;
+    /** A token exchange's subjects as the caller read them, each with the
+     *  sites its record is bound to: looked up there, never read from the
+     *  vault again, never made live on their own. */
+    subjects?: Record<string, { value: string; sites: string[] }>;
   },
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = { ...env };
@@ -1472,7 +1651,7 @@ export async function materializeSecrets(
           // a copy already updated, or changed since, is left alone), and the
           // access token is cached under the config as it is now stored, so
           // the next run does not refresh again.
-          const next = OAUTH2_PREFIX + JSON.stringify({ ...config, refresh_token: live.rotated });
+          const next = rotatedOAuth2Value(value, live.rotated);
           try {
             if (ctx?.onRotate) await ctx.onRotate(name, value, next);
             else if (ctx) replaceOAuth2RefreshToken(ctx.tenant, name, ctx.workspace, value, live.rotated);
@@ -1483,10 +1662,11 @@ export async function materializeSecrets(
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const link = ctx ? await platform.noteOAuthRefresh(ctx, name, message).catch(() => undefined) : undefined;
+        // Only whose it is: never the subjects or anything else the caller gave (Codex).
+        const link = ctx ? await platform.noteOAuthRefresh({ tenant: ctx.tenant, ...(ctx.workspace !== undefined ? { workspace: ctx.workspace } : {}) }, name, message).catch(() => undefined) : undefined;
         throw new Error(`secret ${name}: ${message}${link ? ` — reconnect it in one click: ${link}` : ""}`);
       }
-      if (ctx) await platform.noteOAuthRefresh(ctx, name, null).catch(() => undefined);
+      if (ctx) await platform.noteOAuthRefresh({ tenant: ctx.tenant, ...(ctx.workspace !== undefined ? { workspace: ctx.workspace } : {}) }, name, null).catch(() => undefined);
     } else if (value.startsWith(TOKEN_EXCHANGE_PREFIX)) {
       out[name] = await materializeTokenExchange(name, value, env, ctx);
     } else if (value.startsWith(SERVICE_ACCOUNT_PREFIX)) {
@@ -1856,7 +2036,7 @@ async function materializeTokenExchange(
   name: string,
   value: string,
   env: Record<string, string>,
-  ctx?: { tenant: string; workspace?: string },
+  ctx?: { tenant: string; workspace?: string; subjects?: Record<string, { value: string; sites: string[] }> },
 ): Promise<string> {
   let config: TokenExchangeConfig;
   try {
@@ -1866,8 +2046,15 @@ async function materializeTokenExchange(
   }
   // The subject: declared beside this secret, else the vault at this scope.
   const subjectName = config.subject_secret;
-  let subjectValue: string | undefined = env[subjectName];
-  if (subjectValue === undefined && ctx) subjectValue = getSecret(ctx.tenant, subjectName, ctx.workspace)?.value;
+  // The caller's own read when it gave one (what it fingerprinted) is the
+  // only answer, value and bindings both: no second read, nor env (Codex).
+  const captured = ctx?.subjects && Object.hasOwn(ctx.subjects, subjectName) ? ctx.subjects[subjectName] : undefined;
+  let subjectValue: string | undefined;
+  if (ctx?.subjects) subjectValue = captured?.value;
+  else {
+    subjectValue = env[subjectName];
+    if (subjectValue === undefined && ctx) subjectValue = getSecret(ctx.tenant, subjectName, ctx.workspace)?.value;
+  }
   if (subjectValue === undefined) throw new Error(`secret ${name}: its subject ${subjectName} is not set — declare it in secrets: beside ${name}`);
   if (isTokenExchangeValue(subjectValue)) throw new Error(`secret ${name}: its subject ${subjectName} is itself a token exchange — the subject must be a token`);
   // Only a token may be sent as the subject: a file, ssh key, header set,
@@ -1879,7 +2066,7 @@ async function materializeTokenExchange(
   // A subject bound to sites goes to those sites alone: an exchange whose
   // token URL is not one of them would carry it elsewhere (Codex review).
   if (ctx) {
-    const bound = secretSites(ctx.tenant, [subjectName], ctx.workspace)[subjectName] ?? [];
+    const bound = ctx.subjects ? (captured?.sites ?? []) : (secretSites(ctx.tenant, [subjectName], ctx.workspace)[subjectName] ?? []);
     const host = new URL(config.token_url).host;
     if (bound.length && !bound.some((site) => siteCovers(site, host))) {
       throw new Error(`secret ${name}: its subject ${subjectName} is bound to ${bound.join(", ")} — the exchange's token URL (${host}) is not one of them; bind the subject to it too`);

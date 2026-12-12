@@ -17,8 +17,9 @@ import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { platform } from "./platform.ts";
 import { refusalCode } from "./trigger-log.ts";
+import { arrivalNow } from "./arrival.ts";
 import { listFlows, readRun, runVerdict, type FlowInfo, type FlowStep, type RunRecord } from "./store.ts";
-import { getSecret, signingSecretShown, secretSites, isOAuth2Value, isFileValue, isSshValue, isTokenExchangeValue } from "./secrets.ts";
+import { getSecret, signingSecretShown, secretWithSites, isOAuth2Value, isFileValue, isSshValue, isTokenExchangeValue } from "./secrets.ts";
 
 /** The last step's result — the same reading runner.ts makes, kept local so
  *  this module never imports the runner (the queue imports both). */
@@ -82,6 +83,8 @@ export function chainFields(finished: RunRecord): Record<string, unknown> {
  * logged failure of that flow, not of the run that finished.
  */
 export async function fireChainedFlows(tenant: string, workspace: string, finished: RunRecord): Promise<string[]> {
+  // One reading for the event, before any flow's admission awaits.
+  const arrivedAt = arrivalNow();
   const flows = chainedFlows(tenant, workspace, finished);
   if (flows.length === 0) return [];
   const started: string[] = [];
@@ -96,7 +99,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
       // FOL-595: the run it chains on pays for it — the member a person's
       // run was started by stays the payer down the chain.
       const payer = finished.payer;
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished) });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "previous_run", fields: chainFields(finished), arrivedAt });
       if (!gate.admit) {
         opsLog("info", "trigger.flow_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;
@@ -144,6 +147,7 @@ export async function fireStorageTriggers(
   by: string,
 ): Promise<string[]> {
   if (paths.length === 0) return [];
+  const arrivedAt = arrivalNow();
   let flows: FlowInfo[];
   try {
     flows = listFlows(tenant, workspace).filter((f) => f.trigger === "storage" && f.steps.length > 0);
@@ -165,7 +169,7 @@ export async function fireStorageTriggers(
       const body = `by: ${by}\n${hits.map((h) => `- storage/${h}`).join("\n")}`;
       // A deploy that writes forty files under one prefix is one event, not
       // forty runs — which is exactly what `debounce:` is for.
-      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits } });
+      const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits }, arrivedAt });
       if (!gate.admit) {
         opsLog("info", "trigger.storage_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
         continue;
@@ -281,10 +285,13 @@ export function verifyWebhookSignature(
   rawBody: string,
   header: (name: string) => string | null,
   now = Date.now(),
+  /** The signing secret's value as the caller read it (null: not set), so
+   *  what is verified and what the caller records are one read. Unset: read here. */
+  signingValue?: string | null,
 ): SignatureVerdict {
   if (!flow.signature) return { ok: true, reason: "no signature required" };
   if (!flow.signingSecret) return { ok: false, reason: `signature: ${flow.signature} needs signing_secret: \${NAME}` };
-  const secret = getSecret(tenant, flow.signingSecret, workspace);
+  const secret = signingValue === undefined ? getSecret(tenant, flow.signingSecret, workspace) : signingValue === null ? null : { value: signingValue };
   if (!secret) return { ok: false, reason: `signing secret ${signingSecretShown(flow.signingSecret)} is not set` };
   const hmac = (data: string) => crypto.createHmac("sha256", secret.value).update(data).digest("hex");
   const fresh = (ts: number) => Math.abs(now / 1000 - ts) <= 300;
@@ -410,11 +417,11 @@ const OWNER_ONLY_SECRETS = new Set(["RESEND_API_KEY", "EMAIL_FROM"]);
  */
 export function doorSecrets(tenant: string, workspace: string, names: string[]): { secrets: Record<string, string> } | { error: string } {
   const out: Record<string, string> = {};
-  const bound = secretSites(tenant, names, workspace);
   for (const name of names) {
     if (OWNER_ONLY_SECRETS.has(name)) return { error: `secret ${name} is the platform's mail sender — a delivery hook may not hold it` };
-    if (bound[name]?.length) return { error: `secret ${name} is bound to ${bound[name]!.join(", ")} — a delivery hook may not hold a bound secret; store the signing key under its own name` };
-    const got = getSecret(tenant, name, workspace);
+    // Value and bindings from one read of one record (Codex).
+    const got = secretWithSites(tenant, name, workspace);
+    if (got?.sites.length) return { error: `secret ${name} is bound to ${got.sites.join(", ")} — a delivery hook may not hold a bound secret; store the signing key under its own name` };
     if (!got) return { error: `secret ${name} is not set` };
     if (isOAuth2Value(got.value) || isFileValue(got.value) || isSshValue(got.value) || isTokenExchangeValue(got.value)) {
       return { error: `secret ${name} is not a plain value — a delivery hook takes a plain key` };

@@ -211,7 +211,15 @@ export function resolveHooks(args: {
     }
     const own = path.join(args.workspaceRoot, "hooks", name);
     const shared = path.join(args.libraryRoot, "hooks", name);
-    const dir = fs.existsSync(own) ? own : fs.existsSync(shared) ? shared : null;
+    // The library only when the project's is confirmed absent: a folder that
+    // cannot be looked at is an error, never a fall to another hook (Codex).
+    const ownAt = pathState(own);
+    const sharedAt = ownAt === "absent" ? pathState(shared) : "absent";
+    if (ownAt === "unreadable" || sharedAt === "unreadable") {
+      errors.push(`hooks/${name}: its folder could not be read`);
+      continue;
+    }
+    const dir = ownAt === "present" ? own : sharedAt === "present" ? shared : null;
     if (!dir) { missing.push(name); continue; }
     const def = readHookDef(dir, dir === own ? "workspace" : "account");
     if ("error" in def) errors.push(def.error);
@@ -524,4 +532,15 @@ export function checkHooksDir(hooksDir: string, scope: HookDef["scope"]): string
     if ("error" in def) problems.push(def.error);
   }
   return problems;
+}
+
+/** Whether a path is there, confirmed absent, or could not be looked at. */
+export function pathState(p: string): "present" | "absent" | "unreadable" {
+  try {
+    fs.statSync(p);
+    return "present";
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unreadable";
+  }
 }
