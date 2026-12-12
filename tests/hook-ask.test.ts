@@ -274,14 +274,14 @@ test("a command step: the command runs only on a yes, with the command as it wil
 // ------------------------------------------------------------- the approver
 
 function fakeChannel(script: { approval?: boolean; polls: (Awaited<ReturnType<NonNullable<OperatorChannel["pollApproval"]>>> | "throw")[] }) {
-  const posted: { question: string; approval: unknown }[] = [];
+  const posted: { question: string; approval: unknown; waitSec?: number }[] = [];
   const closed: string[] = [];
   const ch: OperatorChannel = {
     async ask() { throw new Error("not a plain question"); },
     async poll() { return null; },
     async inbox() { return []; },
     async close(id) { closed.push(id); },
-    async askApproval(question, approval) { posted.push({ question, approval }); return { id: "q-1", approval: script.approval ?? true }; },
+    async askApproval(question, approval, _signal, waitSec) { posted.push({ question, approval, waitSec }); return { id: "q-1", approval: script.approval ?? true }; },
     async pollApproval() {
       const next = script.polls.shift();
       if (next === "throw") throw new Error("dropped");
@@ -307,6 +307,8 @@ test("buildApprover over the platform: approve, reject, closed — and the trace
     const out = await approve(req);
     assert.equal(out.decision, want);
     assert.deepEqual(posted[0].approval, { tool: "Bash", hooks: ["gate"] });
+    // FOL-796: the platform is told how long the call waits (its gate's deadline).
+    assert.ok(posted[0].waitSec! > 29 && posted[0].waitSec! <= 30, String(posted[0].waitSec));
     assert.match(posted[0].question, /^Approve this Bash call\?\nrun: npm run deploy\n\nAsked by hook gate: a deploy needs a person$/);
     assert.equal(waits.waiting, false, "the work clock runs again");
     const ops = events.map((e) => (e.extra as { operator?: { kind: string; decision?: string } } | undefined)?.operator).filter(Boolean);
@@ -376,6 +378,9 @@ test("httpChannel: an approval posts kind approval; a decision comes back typed;
   const ch = httpChannel("http://w:8090/e/abcdefghijklmnop1234", fetchImpl)!;
   assert.deepEqual(await ch.askApproval!("Approve?", { tool: "Bash", hooks: ["gate"] }), { id: "q-9", approval: true });
   assert.deepEqual(JSON.parse(seen[0].body!), { kind: "approval", question: "Approve?", approval: { tool: "Bash", hooks: ["gate"] } });
+  // FOL-796: how long the call will wait goes with the post, whole seconds up.
+  await ch.askApproval!("Approve?", { tool: "Bash", hooks: ["gate"] }, undefined, 59.2);
+  assert.equal(JSON.parse(seen[1].body!).timeoutSec, 60);
   reply = { id: "q-9" };
   assert.equal((await ch.askApproval!("Approve?", { tool: "Bash", hooks: ["gate"] })).approval, false, "an older proxy that does not echo the kind");
   reply = { decision: "approve", by: "ana" };

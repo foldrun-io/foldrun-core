@@ -137,11 +137,14 @@ export type ApprovalPoll =
 /** The pod's side of the line. `null` when there is no proxy (the CLI, a
  *  compose install without one): then nobody can answer or write in. */
 export interface OperatorChannel {
-  /** FOL-167: put one call to a person to approve. Resolves with the gate's
+  /** FOL-167: put one call to a person to approve. `waitSec` is how long the
+   *  call will wait: the platform keeps it as the gate's deadline, so a
+   *  decision saved after it reads "expired", never "approved" (FOL-796).
+   *  Resolves with the gate's
    *  id, and `approval: true` only when the platform took it as an approval
    *  (an older one takes any post as a plain question, which an answer — any
    *  text — would settle; such a gate is closed and the call refused). */
-  askApproval?(question: string, approval: ApprovalAsk, signal?: AbortSignal): Promise<{ id: string; approval: boolean }>;
+  askApproval?(question: string, approval: ApprovalAsk, signal?: AbortSignal, waitSec?: number): Promise<{ id: string; approval: boolean }>;
   /** Waits up to `maxMs` for the decision; null while nobody has decided. */
   pollApproval?(id: string, maxMs: number, signal?: AbortSignal): Promise<ApprovalPoll | null>;
   /** `signal`: the wait's deadline (FOL-654) — the post ends with it. */
@@ -342,12 +345,12 @@ export function httpChannel(egress: string | undefined | null, fetchImpl: typeof
       if (body.decision === "approve" || body.decision === "reject") return null;
       return typeof body.answer === "string" ? { answer: body.answer, by: (body.by as string | null) ?? null } : null;
     },
-    async askApproval(question, approval, signal) {
+    async askApproval(question, approval, signal, waitSec) {
       const body = await json(
         await fetchImpl(`${ep.base}/ask/${ep.token}`, {
           method: "POST",
           headers: { "content-type": "application/json", ...(process.env.FOLDRUN_STEP_ATTEMPT_ID ? { "x-foldrun-attempt": process.env.FOLDRUN_STEP_ATTEMPT_ID } : {}) },
-          body: JSON.stringify({ kind: "approval", question, approval }),
+          body: JSON.stringify({ kind: "approval", question, approval, ...(waitSec !== undefined && waitSec > 0 ? { timeoutSec: Math.ceil(waitSec) } : {}) }),
           signal: signal ? AbortSignal.any([AbortSignal.timeout(15_000), signal]) : AbortSignal.timeout(15_000),
         }),
       );
