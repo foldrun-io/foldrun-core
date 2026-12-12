@@ -13,6 +13,30 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [51.0.0] — 2026-12-12
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `SecretLimit` from `@foldrun/core`
+- `OAuth2Config` from `@foldrun/core`
+- `materializeSecrets` from `@foldrun/core`
+
+### New in the public API
+
+- `vaultReadable` from `@foldrun/core`
+- `secretWithSites` from `@foldrun/core`
+- `rotatedOAuth2Value` from `@foldrun/core`
+- `credentialIdentity` from `@foldrun/core`
+- `pathState` from `@foldrun/core/hooks`
+
+- feat(delivery): a held delivery carries the door checks it passed (#410) ([f91599a](https://github.com/foldrun-io/foldrun-core/commit/f91599a))
+
 ## [50.0.0] — 2026-12-11
 
 ### Breaking changes
