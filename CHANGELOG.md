@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [51.2.0] — 2026-12-12
+
+- feat(hooks): an approval post says how long the call will wait, so the platform can expire a late decision (FOL-796) ([898879a](https://github.com/foldrun-io/foldrun-core/commit/898879a))
+
 ## [51.1.0] — 2026-12-12
 
 ### New in the public API
