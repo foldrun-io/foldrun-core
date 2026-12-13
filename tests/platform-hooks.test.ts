@@ -401,3 +401,12 @@ test("deployProject: deploy.before refuses the write itself; deploy.after hears 
   assert.deepEqual(busy.hooks, []);
   assert.ok(!fs.existsSync(path.join(WS, "knowledge/new.md")), "nothing was written");
 });
+
+test("deploy.before hooks that cannot be read are named as such, never as a hook called \"hooks\"", async () => {
+  const { deployRefusalMessage } = await import("../src/deploy-project.ts");
+  const msg = deployRefusalMessage({ hook: "", reason: "no hook named guard in hooks/ or the library", failed: true });
+  assert.match(msg, /^the deploy\.before hooks could not be read \(no hook named guard/);
+  assert.match(msg, /a change to hooks\/ \(or AGENTS\.md\)/);
+  assert.doesNotMatch(msg, /hooks\/hooks|hook hooks/);
+  assert.match(deployRefusalMessage({ hook: "freeze", reason: "down", failed: true }), /^the deploy\.before hook freeze failed \(down\).*hooks\/freeze\//);
+});

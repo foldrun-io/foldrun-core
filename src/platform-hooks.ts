@@ -302,7 +302,7 @@ export async function askApprovalBefore(tenant: string, workspace: string, run: 
   const t = new Date().toISOString();
   if (problems.length) {
     for (const p of problems) events.push({ t, type: "info", text: `approval.before hooks: ${p}${failClosed ? " — the decision is refused until it is mended" : " — not asked, the rejection stands"}` });
-    if (failClosed) return { allow: false, refuse: { hook: "hooks", reason: problems[0]!, failed: true }, results: [], events };
+    if (failClosed) return { allow: false, refuse: { hook: "", reason: problems[0]!, failed: true }, results: [], events };
   }
   if (!hooks.length) return { allow: true, results: [], events };
   const v = await runPlatformHooks(hooks, "approval.before", input, { key: tenant, failClosed });
@@ -448,7 +448,7 @@ export async function askDeployBefore(tenant: string, workspace: string, input: 
   const notes: string[] = [];
   for (const p of problems) {
     if (!deployProblemMended(p, changed)) {
-      return { allow: false, refuse: { hook: "hooks", reason: `${p} — no deploy goes live until it is mended`, failed: true }, results: [], notes: [`deploy.before hooks: ${p}`] };
+      return { allow: false, refuse: { hook: "", reason: `${p} — no deploy goes live until it is mended`, failed: true }, results: [], notes: [`deploy.before hooks: ${p}`] };
     }
     notes.push(`deploy.before hooks: ${p} — this deploy mends it, so it was not held`);
   }
