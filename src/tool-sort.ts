@@ -102,6 +102,9 @@ function fromFields(data: Record<string, unknown>): FromFields | null {
     if (gql) return { sort: "api", protocol: "graphql", decisive: true, why: `url: with ${gql}:` };
   }
   if (str(data.command)) return { sort: "mcp", decisive: true, why: "command:" };
+  // A url: beside run: is an MCP server, as the runner has always read it
+  // (parseToolDef: command or url first); an old transport: still decides.
+  if (url && str(data.run)) return { sort: "mcp", decisive: false, why: "url: beside run:" };
   if (str(data.run)) return { sort: "code", decisive: true, why: "run:" };
   // base: only: an HTTP API is loaded from its base (parseApis), and an
   // `openapi:` document beside it adds operations — it supplies no base.

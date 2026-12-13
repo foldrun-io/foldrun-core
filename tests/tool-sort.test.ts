@@ -218,3 +218,9 @@ test("the editor no longer offers transport:", () => {
   assert.equal(offered.includes("transport"), false);
   assert.ok(offered.includes("run"));
 });
+
+test("a url: beside run: stays an MCP server, as the runner reads it; an old transport: still decides (13 Dec 2026)", () => {
+  assert.equal(toolSort({ url: "https://x/mcp", run: "run.py" })?.sort, "mcp");
+  assert.equal(toolSort({ transport: "script", url: "https://x/mcp", run: "run.py" })?.sort, "code");
+  assert.equal(toolSort({ run: "run.py" })?.sort, "code");
+});
