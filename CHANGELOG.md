@@ -13,6 +13,57 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [53.0.0] — 2026-12-13
+
+### Breaking changes
+
+- KINDS.tools.file() and every tool starter return (19bf48e)
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `LibraryEntry` from `@foldrun/core`
+
+### Deprecated
+
+Still here and still working; to be removed in a later major. Move off them now.
+
+- `Transport` from `@foldrun/core/kinds`
+- `readTransport` from `@foldrun/core/kinds`
+
+### New in the public API
+
+- `parseMcpDef` from `@foldrun/core`
+- `ToolSortName` from `@foldrun/core`
+- `ToolProtocol` from `@foldrun/core`
+- `ToolLanguage` from `@foldrun/core`
+- `ToolSort` from `@foldrun/core`
+- `INTERPRETER_BY_EXT` from `@foldrun/core`
+- `toolLanguage` from `@foldrun/core`
+- `declaredTransport` from `@foldrun/core`
+- `toolSort` from `@foldrun/core`
+- `toolSortLabel` from `@foldrun/core`
+- `transportFieldProblem` from `@foldrun/core`
+- `@foldrun/core/tool-sort`
+- `ToolSortName` from `@foldrun/core/tool-sort`
+- `ToolProtocol` from `@foldrun/core/tool-sort`
+- `ToolLanguage` from `@foldrun/core/tool-sort`
+- `ToolSort` from `@foldrun/core/tool-sort`
+- `INTERPRETER_BY_EXT` from `@foldrun/core/tool-sort`
+- `toolLanguage` from `@foldrun/core/tool-sort`
+- `declaredTransport` from `@foldrun/core/tool-sort`
+- `toolSort` from `@foldrun/core/tool-sort`
+- `toolSortLabel` from `@foldrun/core/tool-sort`
+- `transportFieldProblem` from `@foldrun/core/tool-sort`
+
+- fix(tools): a url: beside run: stays an MCP server, as the runner reads it ([ccbe011](https://github.com/foldrun-io/foldrun-core/commit/ccbe011))
+- fix(tools): Codex on tools-one-shape — null mcpServers, openapi without base, flat-file advice, library body, own keys ([21aa5d4](https://github.com/foldrun-io/foldrun-core/commit/21aa5d4))
+
+### tools
+
+- one shape — what a tool is follows from its fields; every tool a folder ([19bf48e](https://github.com/foldrun-io/foldrun-core/commit/19bf48e))
+
 ## [52.0.0] — 2026-12-13
 
 ### Breaking changes
