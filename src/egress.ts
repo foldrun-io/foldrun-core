@@ -164,7 +164,15 @@ export interface EgressGrant {
    *  Set for this reason alone: a proxy from before held runs knows no such
    *  purpose and opens nothing for it — a rollout fails closed, never runs a
    *  held step through a proxy that would ignore its list (Codex r2). */
-  purpose?: "browse-job" | "run-hosts";
+  /** "guarded": an ordinary step's lease that carries `hooks` (and
+   *  `runAllow` too, when the run was started with hosts): a proxy from
+   *  before secret.before / network.before knows no such purpose and opens
+   *  nothing, so a rollout never fills a secret past a hook it ignores. */
+  purpose?: "browse-job" | "run-hosts" | "guarded";
+  /** secret.before / network.before hooks for this agent, resolved by the
+   *  runner (platform-hooks.ts leaseHooksFor): the proxy asks them in its
+   *  engine. Written by the worker; a step cannot change it. */
+  hooks?: import("./platform-hooks.ts").LeaseHooks;
   /** FOL-695: the hosts the run was started with (`allowedHosts`), exact
    *  names. Present (even `[]`): every connection this lease opens must be to
    *  one of them, refused otherwise whatever `network`, `enforce` or a
@@ -211,7 +219,10 @@ export interface EgressLease {
   release(): Promise<void>;
 }
 
-export type EgressLogLine = string | { text: string; effect: TestEffect };
+/** A line may carry a test-mode effect, or the record of a hook the proxy
+ *  asked (secret.before, network.before) or a person's decision carried
+ *  (approval.*), for the run page. */
+export type EgressLogLine = string | { text: string; effect: TestEffect } | { text: string; hook: { hook: string; event: string; did: string; reason?: string; ms: number } };
 
 /** A step's traffic as the egress proxy counted it (wire bytes). */
 export interface ProxyTraffic {

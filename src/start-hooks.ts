@@ -167,10 +167,10 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
  *  the flow's or the agent's own (`targetHooks`), then `moreHooks` (the failing
  *  agent's own `hooks:`, for failure.before), each name once. Resolved as
  *  start hooks are. */
-export function resolveRunHooks(args: { tenant: string; workspace: string; targetHooks?: unknown; moreHooks?: unknown; on: "run.before" | "run.after" | "failure.before" }): { hooks: HookDef[]; problems: string[] } {
+export function resolveRunHooks(args: { tenant: string; workspace: string; targetHooks?: unknown; moreHooks?: unknown; on: "run.before" | "run.after" | "failure.before" | import("./platform-hooks.ts").PlatformHookEvent }): { hooks: HookDef[]; problems: string[]; readable?: HookDef[] } {
   // An AGENTS.md that is there but cannot be read is a problem, never "no policy" (fail closed, Codex S3 r1).
-  const account = agentsMdHooks(accountDir(args.tenant));
-  const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace));
+  const account = agentsMdHooks(accountDir(args.tenant), "the account's");
+  const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace), "the project's");
   const unreadable = [account, project].flatMap((x) => ("error" in x ? [x.error] : []));
   if (args.targetHooks instanceof UnreadableHooks) unreadable.push(args.targetHooks.message);
   if (args.moreHooks instanceof UnreadableHooks) unreadable.push(args.moreHooks.message);
@@ -181,19 +181,26 @@ export function resolveRunHooks(args: { tenant: string; workspace: string; targe
     const nameLike = (n: unknown): boolean => typeof n === "string" || (Array.isArray(n) && n.length > 0 && n.every((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))));
     if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every(nameLike))) unreadable.push(`${where}: hooks: is a name or a list of names, so its ${args.on} hooks are unknown`);
   }
-  if (unreadable.length) return { hooks: [], problems: unreadable };
+  // A scope whose hooks: cannot be read adds no names; the others still do.
+  const listed = (x: typeof account, where: string) =>
+    "hooks" in x && !unreadable.some((u) => u.startsWith(where)) ? hookNames(x.hooks) : [];
   const names = [...new Set([
-    ...hookNames("hooks" in account ? account.hooks : undefined),
-    ...hookNames("hooks" in project ? project.hooks : undefined),
-    ...hookNames(args.targetHooks),
+    ...listed(account, "the account's AGENTS.md"),
+    ...listed(project, "the project's AGENTS.md"),
+    ...(args.targetHooks instanceof UnreadableHooks ? [] : hookNames(args.targetHooks)),
     ...(args.moreHooks instanceof UnreadableHooks ? [] : hookNames(args.moreHooks)),
   ])];
-  if (!names.length) return { hooks: [], problems: [] };
-  const r = resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names });
-  return {
-    hooks: r.hooks.filter((h) => h.on === args.on),
-    problems: [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors],
-  };
+  const r = names.length
+    ? resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names })
+    : { hooks: [] as HookDef[], missing: [] as string[], errors: [] as string[] };
+  const found = r.hooks.filter((h) => h.on === args.on);
+  const problems = [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors];
+  // Unknown hooks: none is asked (the caller refuses on problems). `readable`
+  // are the hooks of every scope that does read — for a caller that excuses
+  // one broken scope (a deploy mending it) and must still ask the rest
+  // (Codex r2, 13 Dec 2026).
+  if (unreadable.length) return { hooks: [], problems: [...unreadable, ...problems], readable: found };
+  return { hooks: found, problems };
 }
 
 /** An agent.md or AGENTS.md whose frontmatter cannot be read: its hooks are unknown, so a start is refused. */
@@ -235,10 +242,11 @@ function readHooksOf(file: string, label: string): { hooks: unknown; missing?: f
 }
 
 /** The `hooks:` of a directory's AGENTS.md: none when there is no file, an error when it does not parse. */
-function agentsMdHooks(dir: string): { hooks: unknown } | { error: string } {
+function agentsMdHooks(dir: string, whose: "the account's" | "the project's"): { hooks: unknown } | { error: string } {
   // The same files, in the same order, as readAgentsMdKeys; only a parse error is told apart.
+  // Labelled by whose it is, never by folder name: an account and a project may share a name.
   for (const name of ["AGENTS.md", "project.md"]) {
-    const r = readHooksOf(path.join(dir, name), `${path.basename(dir)}/${name}`);
+    const r = readHooksOf(path.join(dir, name), `${whose} ${name}`);
     if ("error" in r) return r;
     if (!r.missing) return { hooks: r.hooks };
   }

@@ -38,14 +38,19 @@ import matter from "./matter.ts";
  *  `run.before` is asked before any new run is made at a door (start-hooks.ts,
  *  In/Out S3); `run.after` when a run has ended and `failure.before` when an
  *  agent failed, before a retry or a rescue (the runner's, start-hooks.ts
- *  resolveRunHooks); the rest are an agent's, inside its sandbox
- *  (step-exec.ts). One rule for every name: `<thing>.before` / `<thing>.after`
- *  (owner, 13 Dec 2026). */
+ *  resolveRunHooks); the platform's own (platform-hooks.ts): `approval.*`
+ *  when a person decides a gate, `secret.before` and `network.before` in the
+ *  egress proxy, `notify.before` before an alert or `notify:` leaves,
+ *  `deploy.*` around a project deploy; the rest are an agent's, inside its
+ *  sandbox (step-exec.ts). One rule for every name: `<thing>.before` /
+ *  `<thing>.after` (owner, 13 Dec 2026). */
 export const HOOK_EVENTS = [
   "tool.before", "tool.after", "agent.before", "agent.after",
   "model.before", "model.after", "subagent.before", "subagent.after",
   "memory.before", "compaction.before",
   "webhook.before", "run.before", "run.after", "failure.before",
+  "approval.before", "approval.after", "secret.before", "network.before",
+  "notify.before", "deploy.before", "deploy.after",
 ] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 /** The events an agent fires, inside its own sandbox: a hook of another event
@@ -60,10 +65,18 @@ export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set([
  *  start hooks run (door.ts's engine — no filesystem, network, process or
  *  secrets), on what happened, never as the agent's process. */
 export const RUN_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set(["run.before", "run.after", "failure.before"]);
-/** Runs in the sandboxed JavaScript engine, not as a process: a door's or the runner's. */
-export const isEngineHook = (on: HookEvent): boolean => on === "webhook.before" || RUN_HOOK_EVENTS.has(on);
+/** The platform's own events (platform-hooks.ts): asked by the platform where
+ *  the thing happens — a gate decided, the egress proxy filling a secret or
+ *  reaching a site, a notification leaving, a deploy — in the same engine as
+ *  the runner's hooks, never as an agent's process. */
+export const PLATFORM_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set([
+  "approval.before", "approval.after", "secret.before", "network.before",
+  "notify.before", "deploy.before", "deploy.after",
+]);
+/** Runs in the sandboxed JavaScript engine, not as a process: a door's, the runner's or the platform's. */
+export const isEngineHook = (on: HookEvent): boolean => on === "webhook.before" || RUN_HOOK_EVENTS.has(on) || PLATFORM_HOOK_EVENTS.has(on);
 /** A hook that is not an agent's: named on an agent it does not gate its tools, and does not stop reuse. */
-export const isRunHook = (on: unknown): boolean => typeof on === "string" && RUN_HOOK_EVENTS.has(on as HookEvent);
+export const isRunHook = (on: unknown): boolean => typeof on === "string" && (RUN_HOOK_EVENTS.has(on as HookEvent) || PLATFORM_HOOK_EVENTS.has(on as HookEvent));
 
 /** Event names that are gone, and what replaced them (13 Dec 2026: a flow
  *  calls agents, it has no steps). No alias: a hook.md still on an old name
@@ -80,7 +93,7 @@ export const RENAMED_EVENTS: Readonly<Record<string, HookEvent>> = {
 /** Events that decide something before it happens: a failure refuses.
  *  `failure.before` is not one: a broken hook there is recorded and the
  *  retry or rescue goes ahead as the flow wrote it. */
-const GATES: ReadonlySet<HookEvent> = new Set(["tool.before", "agent.before", "webhook.before", "run.before", "model.before", "subagent.before", "memory.before"]);
+const GATES: ReadonlySet<HookEvent> = new Set(["tool.before", "agent.before", "webhook.before", "run.before", "model.before", "subagent.before", "memory.before", "approval.before", "secret.before", "network.before", "notify.before", "deploy.before"]);
 
 export const HOOK_TIMEOUT_DEFAULT = { gate: 30, watch: 60 } as const;
 export const HOOK_TIMEOUT_MAX = 120;
@@ -182,7 +195,7 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     return { error: `hooks/${name}/hook.md: a run.before hook takes no secrets: — it decides from the start itself (who, which door, which flow or agent, the task)` };
   }
   // The runner's hooks run in the same engine as start hooks: no secret reaches it.
-  if ((event === "run.after" || event === "failure.before") && secrets !== undefined) {
+  if ((event === "run.after" || event === "failure.before" || PLATFORM_HOOK_EVENTS.has(event)) && secrets !== undefined) {
     return { error: `hooks/${name}/hook.md: a ${event} hook takes no secrets: — it runs on foldrun's servers, outside any sandbox, and reads only what happened` };
   }
   // A delivery or start hook answers a caller that is waiting on the line, and
@@ -341,6 +354,7 @@ export async function runHook(
   if (hook.on === "webhook.before") return Promise.resolve(done({ ok: false, failure: "a webhook.before hook runs at a webhook's door (runDoorHook), never as an agent's process" }));
   if (hook.on === "run.before") return Promise.resolve(done({ ok: false, failure: "a run.before hook runs at a door before a run exists (runStartHooks), never as an agent's process" }));
   if (hook.on === "run.after" || hook.on === "failure.before") return Promise.resolve(done({ ok: false, failure: `a ${hook.on} hook runs in the runner's engine (runRunHooks), never as an agent's process` }));
+  if (PLATFORM_HOOK_EVENTS.has(hook.on)) return Promise.resolve(done({ ok: false, failure: `a ${hook.on} hook runs in the platform's engine (runPlatformHooks), never as an agent's process` }));
   return new Promise((resolve) => {
     let out = "";
     let err = "";
