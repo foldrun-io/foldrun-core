@@ -254,7 +254,7 @@ const EVAL: FieldSpec[] = [
 ];
 
 const HOOK: FieldSpec[] = [
-  { key: "on", type: "string", validated: true, help: "tool.before | tool.after | agent.before | agent.after | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door)" },
+  { key: "on", type: "string", validated: true, values: ["tool.before", "tool.after", "agent.before", "agent.after", "webhook.before", "run.before"], help: "tool.before | tool.after | agent.before | agent.after | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door)" },
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
   { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a webhook.before or run.before hook: 1 to 3, default 1)" },
   { key: "description", type: "string", help: "what it guards" },
