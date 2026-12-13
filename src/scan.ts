@@ -1641,7 +1641,8 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     if (hookOn.get(m[2]!)?.project && !project) continue;
     hookOn.set(m[2]!, { project, on: frontOf(f.content, f.path)?.on });
   }
-  const startHooks = new Set([...hookOn].filter(([, h]) => h.on === "run.before").map(([n]) => n));
+  // The runner's hooks (hooks.ts RUN_HOOK_EVENTS): named on an agent, they do not gate its tools.
+  const startHooks = new Set([...hookOn].filter(([, h]) => h.on === "run.before" || h.on === "run.after" || h.on === "failure.before").map(([n]) => n));
   const legs = scanAgents(agents, outward, toolDefs, push, { account: options.accountNetwork, workspace: workspaceMd ? frontOf(workspaceMd.content, "AGENTS.md")?.network : undefined }, startHooks);
   scanPublishedFlows(flows, legs, a2aTree(files.filter((f) => isText(f) && !RUNTIME_WRITTEN.test(f.path)), { accountNetwork: options.accountNetwork }), push);
   // A workspace that names its own provider: does not run on the account's

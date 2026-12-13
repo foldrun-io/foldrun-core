@@ -10,7 +10,8 @@ import { latestRevisionId } from "./history.ts";
 import { maskPatterns, recordCallIo, redactionsFor, scrubWith } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
-import { hookNames, hookMayAsk, matchesTool, resolveHooks, STEP_HOOK_EVENTS } from "./hooks.ts";
+import { hookNames, hookMayAsk, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef } from "./hooks.ts";
+import { agentHooks, flowStartHooks, resolveRunHooks, runRunHooks, runTarget, UnreadableHooks, type FailureInput, type RunHookResult } from "./start-hooks.ts";
 import { buildApprover } from "./hook-ask.ts";
 import { compactionInstruction } from "./engine-compact.ts";
 import crypto from "node:crypto";
@@ -119,6 +120,8 @@ import {
   stoppedByText,
   addStepTraffic,
   runStepProblems,
+  runCost,
+  type RunEvent,
 } from "./store.ts";
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
@@ -1285,6 +1288,42 @@ export function stepHookOpts(
   const notStep = new Set((r?.hooks ?? []).filter((h) => !STEP_HOOK_EVENTS.has(h.on)).map((h) => h.name));
   const stepNames = names.filter((n) => !notStep.has(n));
   return { names: stepNames, opts: stepNames.length ? { hookNames: stepNames, hookBase: base } : {} };
+}
+
+/** A run's runner hooks of one event (`run.after`, `failure.before`): the
+ *  account's and project's AGENTS.md `hooks:`, the flow's (or, for a direct
+ *  run, the agent's), then the failing agent's own for failure.before.
+ *  Never throws: a file that cannot be read is a problem, said on the trail. */
+export function runHooksFor(tenant: string, workspace: string, flow: string, on: "run.after" | "failure.before", agent?: string): { hooks: HookDef[]; problems: string[] } {
+  try {
+    const t = runTarget(flow);
+    let target: unknown;
+    if (t.kind === "agent") target = agentHooks(tenant, workspace, t.name);
+    else {
+      try {
+        const f = readFlow(tenant, workspace, t.name);
+        target = f ? flowStartHooks(f) : undefined;
+      } catch (err) {
+        target = new UnreadableHooks(`flows/${t.name}.md cannot be read (${err instanceof Error ? err.message : String(err)})`);
+      }
+    }
+    const more = agent && !(t.kind === "agent" && t.name === agent) ? agentHooks(tenant, workspace, agent) : undefined;
+    return resolveRunHooks({ tenant, workspace, targetHooks: target, moreHooks: more, on });
+  } catch (err) {
+    return { hooks: [], problems: [err instanceof Error ? err.message : String(err)] };
+  }
+}
+
+/** A runner hook's result as a line on an agent's trail, with its record for the run page. */
+export function runHookEvent(r: RunHookResult, on: "run.after" | "failure.before", next?: "retry" | "rescue"): RunEvent | null {
+  const t = new Date().toISOString();
+  const rec = (did: string) => ({ hook: r.hook, event: on, did, ...(r.text ? { reason: r.text } : {}), ms: r.ms });
+  if (r.did === "note") return { t, type: "info", text: `hook ${r.hook} (${on}): ${r.text}`, hook: rec("note") };
+  if (r.did === "refuse") return { t, type: "info", text: `hook ${r.hook} stopped the ${next ?? "retry"}: ${r.text}`, hook: rec("deny") };
+  // A line, not an error: a runner hook that failed changes nothing about how the agent or the run ended, and
+  // nothing that reads an agent's last error (a retry's cause, a rescue's brief) should read the hook's.
+  if (r.did === "error") return { t, type: "info", text: `hook ${r.hook} failed on ${on}: ${r.text}${on === "failure.before" ? ` — the ${next ?? "retry"} goes ahead` : ""}`, hook: rec("error") };
+  return null;
 }
 
 /** One step hook that may ask a person to approve a call (FOL-792). */
@@ -9452,6 +9491,9 @@ function driveRunInner(
                   save();
                   break;
                 }
+                // failure.before: the project's own code may stop this retry
+                // (an error no retry mends). One that fails, the retry goes on.
+                if (await failureHooksRefuse(step, "retry", attempt, attempts)) break;
                 // The retry policy. An attempt the cluster ended for want of
                 // memory or disk is retried one size class up — the same
                 // size would end the same way. Every retry waits: 15 s, 30 s,
@@ -9559,6 +9601,41 @@ function driveRunInner(
           save();
           return run.stopRequested === true;
         };
+        // failure.before (the runner's hook): asked before a failed agent is
+        // retried or handed to its rescuer. True when a hook refused it.
+        async function failureHooksRefuse(step: StepRecord, next: "retry" | "rescue", attempt: number, attempts: number): Promise<boolean> {
+          if (step.subagentOf) return false;
+          const { hooks, problems } = runHooksFor(tenant, workspace, run.flow, "failure.before", step.agent);
+          for (const p of problems) step.events.push({ t: new Date().toISOString(), type: "info", text: `failure.before hooks: ${p} — not asked, the ${next} goes ahead` });
+          if (!hooks.length) {
+            if (problems.length) save();
+            return false;
+          }
+          const input: FailureInput = {
+            account: tenant,
+            project: workspace,
+            run_id: run.id,
+            target: runTarget(run.flow),
+            agent: step.agent,
+            at: run.steps.indexOf(step) + 1,
+            attempt,
+            attempts,
+            next,
+            ...(next === "rescue" && step.onFail ? { rescuer: step.onFail } : {}),
+            error: ([...step.events].reverse().find((e) => e.type === "error" && !e.hook)?.text ?? "").slice(0, 1000),
+            test: run.test === true,
+          };
+          const results = await runRunHooks(hooks, input, { key: tenant });
+          let refused = false;
+          for (const r of results) {
+            const e = runHookEvent(r, "failure.before", next);
+            if (e) step.events.push(e);
+            if (r.did === "refuse") refused = true;
+          }
+          if (refused && next === "retry") step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — a failure.before hook stopped it (${attempts - attempt} left unused)` });
+          save();
+          return refused;
+        }
         const rescueStep = async (step: StepRecord): Promise<void> => {
           if (!step.onFail) return;
           // The check said no attempt can mend this: a rescuer is one more.
@@ -9662,6 +9739,10 @@ function driveRunInner(
             settleRescue(step, resumed);
             return;
           }
+          // failure.before: the project's own code may stop a NEW rescue —
+          // asked only once every other check would start one, and never
+          // about a rescue an earlier drive already started (Codex).
+          if (await failureHooksRefuse(step, "rescue", step.attempts ?? 1, (step.retry ?? 0) + 1)) return;
           step.events.push({
             t: new Date().toISOString(),
             type: "info",
@@ -10068,10 +10149,42 @@ function driveRunInner(
             // same rule as archive(): bookkeeping never fails a finished run
           }
         }
+        // run.after: the run's own hooks watch how it ended — never what it was.
+        // Asked after its summary and files, before the last save; a hook that
+        // fails or is slow is a line on the trail, never a change of outcome.
+        try {
+          await askRunAfter();
+        } catch {
+          // a watcher never fails a finished run
+        }
         save();
       }
     }
   })();
+
+  async function askRunAfter(): Promise<void> {
+    const { hooks, problems } = runHooksFor(tenant, workspace, run.flow, "run.after");
+    if (!hooks.length && !problems.length) return;
+    const last = run.steps.findLast((s) => s.status !== "pending" && s.status !== "skipped") ?? run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
+    const say = (e: RunEvent | null) => { if (e) last?.events.push(e); };
+    for (const p of problems) last?.events.push({ t: new Date().toISOString(), type: "info", text: `run.after hooks: ${p} — not asked` });
+    if (!hooks.length) return;
+    const results = await runRunHooks(hooks, {
+      account: tenant,
+      project: workspace,
+      run_id: run.id,
+      target: runTarget(run.flow),
+      status: run.status,
+      stopped: run.stopRequested === true,
+      test: run.test === true,
+      summary: run.summary ?? null,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt ?? new Date().toISOString(),
+      costUsd: run.steps.some((s) => typeof s.costUsd === "number") ? Math.round(runCost(run) * 1e6) / 1e6 : null,
+      agents: run.steps.filter((s) => !s.subagentOf && s.status !== "pending" && s.status !== "skipped").map((s) => ({ agent: s.agent, status: s.status, ...(typeof s.attempts === "number" ? { attempts: s.attempts } : {}) })),
+    }, { key: tenant });
+    for (const r of results) say(runHookEvent(r, "run.after"));
+  }
 }
 
 // Splice `[[flow:other]]` steps into the parent's step list, renumbering

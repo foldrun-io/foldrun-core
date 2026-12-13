@@ -268,7 +268,7 @@ const FIELDS: Record<string, Completion[]> = {
   // required field, the rest are its v0.2 provenance and lifecycle signals.
   // A hook's hook.md: every field comes from the schema (fieldsFor), templates only add an insert.
   hook: [
-    { label: "on", insert: "on: tool.before", hint: "tool.before | tool.after | agent.before | agent.after | webhook.before | run.before" },
+    { label: "on", insert: "on: tool.before", hint: "tool.before | tool.after | agent.before | agent.after | model.before | model.after | subagent.before | subagent.after | memory.before | compaction.before | webhook.before | run.before | run.after | failure.before" },
   ],
   note: [
     { label: "type", insert: "type: Fact", hint: "required by OKF" },

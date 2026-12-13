@@ -159,28 +159,39 @@ export async function runStartHooks(
  *  as a step is. The runtime, `foldrun check`, the hook test and the
  *  dashboard read the same list. */
 export function resolveStartHooks(args: { tenant: string; workspace: string; targetHooks?: unknown }): { hooks: HookDef[]; problems: string[] } {
+  return resolveRunHooks({ ...args, on: "run.before" });
+}
+
+/** The runner's hooks of one event (`run.before`, `run.after`, `failure.before`)
+ *  that apply here, in order: the account's AGENTS.md `hooks:`, the project's,
+ *  the flow's or the agent's own (`targetHooks`), then `moreHooks` (the failing
+ *  agent's own `hooks:`, for failure.before), each name once. Resolved as
+ *  start hooks are. */
+export function resolveRunHooks(args: { tenant: string; workspace: string; targetHooks?: unknown; moreHooks?: unknown; on: "run.before" | "run.after" | "failure.before" }): { hooks: HookDef[]; problems: string[] } {
   // An AGENTS.md that is there but cannot be read is a problem, never "no policy" (fail closed, Codex S3 r1).
   const account = agentsMdHooks(accountDir(args.tenant));
   const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace));
   const unreadable = [account, project].flatMap((x) => ("error" in x ? [x.error] : []));
   if (args.targetHooks instanceof UnreadableHooks) unreadable.push(args.targetHooks.message);
+  if (args.moreHooks instanceof UnreadableHooks) unreadable.push(args.moreHooks.message);
   // An account's or project's hooks: is a name or a list of names; anything else is an error, never "none".
   for (const [where, x] of [["the account's AGENTS.md", account], ["the project's AGENTS.md", project]] as const) {
     const h = "hooks" in x ? x.hooks : undefined;
     // A name, `[[name]]` (YAML reads it as a nested list), or a list of either — as hookNames reads them.
     const nameLike = (n: unknown): boolean => typeof n === "string" || (Array.isArray(n) && n.length > 0 && n.every((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))));
-    if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every(nameLike))) unreadable.push(`${where}: hooks: is a name or a list of names, so its run.before hooks are unknown`);
+    if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every(nameLike))) unreadable.push(`${where}: hooks: is a name or a list of names, so its ${args.on} hooks are unknown`);
   }
   if (unreadable.length) return { hooks: [], problems: unreadable };
   const names = [...new Set([
     ...hookNames("hooks" in account ? account.hooks : undefined),
     ...hookNames("hooks" in project ? project.hooks : undefined),
     ...hookNames(args.targetHooks),
+    ...(args.moreHooks instanceof UnreadableHooks ? [] : hookNames(args.moreHooks)),
   ])];
   if (!names.length) return { hooks: [], problems: [] };
   const r = resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names });
   return {
-    hooks: r.hooks.filter((h) => h.on === "run.before"),
+    hooks: r.hooks.filter((h) => h.on === args.on),
     problems: [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors],
   };
 }
@@ -232,4 +243,131 @@ function agentsMdHooks(dir: string): { hooks: unknown } | { error: string } {
     if (!r.missing) return { hooks: r.hooks };
   }
   return { hooks: undefined };
+}
+
+// ---- The runner's own hooks: `run.after` and `failure.before`.
+//
+// Asked by the runner about what happened, where start hooks run (the
+// engine: no filesystem, network, process or secrets), never inside an
+// agent's sandbox. A run.after hook watches: what it answers never changes
+// how the run ended. A failure.before hook may stop the retry or the rescue
+// the flow wrote; one that fails is recorded and the retry or rescue goes on.
+
+/** What a run.after hook reads. */
+export interface RunAfterInput {
+  account: string;
+  project: string;
+  run_id: string;
+  target: { kind: "flow" | "agent"; name: string };
+  /** completed | failed — a stop or a refused start is failed, with `stopped`. */
+  status: string;
+  stopped: boolean;
+  test: boolean;
+  /** The run's one-line conclusion, when it has one. */
+  summary: string | null;
+  startedAt: string;
+  finishedAt: string;
+  costUsd: number | null;
+  /** Each agent that ran, in order: its name, status and attempts. */
+  agents: { agent: string; status: string; attempts?: number }[];
+}
+
+/** What a failure.before hook reads. */
+export interface FailureInput {
+  account: string;
+  project: string;
+  run_id: string;
+  target: { kind: "flow" | "agent"; name: string };
+  /** The agent that failed, and its place in the flow (1 is the first). */
+  agent: string;
+  at: number;
+  /** The attempt that failed, and how many the flow allows. */
+  attempt: number;
+  attempts: number;
+  /** What comes next unless the hook refuses it. */
+  next: "retry" | "rescue";
+  /** With next: rescue, the agent the flow hands the failure to. */
+  rescuer?: string;
+  /** The agent's last error line, at most 1,000 characters. */
+  error: string;
+  test: boolean;
+}
+
+/** One runner hook's effect, as the trail keeps it. */
+export interface RunHookResult {
+  hook: string;
+  /** note: it left a line; refuse: it stopped what came next; error: it failed or was busy; none: it said nothing. */
+  did: "note" | "refuse" | "error" | "none";
+  text?: string;
+  ms: number;
+}
+
+/** A run.after answer: nothing, `{}` or `{ note: "…" }`. */
+export function readWatchAnswer(raw: unknown): { note?: string } | { bad: string } {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) return { bad: "answered something other than an object — return {} or { note: \"…\" }" };
+  const note = (raw as Record<string, unknown>).note;
+  if (note === undefined) return {};
+  if (typeof note !== "string") return { bad: "answered a note that is not text" };
+  return note.trim() ? { note: note.trim().slice(0, START_LIMITS.reasonChars) } : {};
+}
+
+/** A failure.before answer: nothing, `{}` or `{ allow: true }` lets the retry or
+ *  rescue go ahead; `{ refuse: "why" }` stops it; a note may ride along. */
+export function readFailureAnswer(raw: unknown): { allow: true; note?: string } | { refuse: string } | { bad: string } {
+  if (raw === undefined || raw === null) return { allow: true };
+  if (typeof raw !== "object" || Array.isArray(raw)) return { bad: "answered something other than an object — return {} or { refuse: \"why\" }" };
+  const a = raw as Record<string, unknown>;
+  if (a.refuse !== undefined) {
+    if (typeof a.refuse !== "string" || !a.refuse.trim()) return { bad: "answered a refuse that is not a sentence" };
+    return { refuse: a.refuse.trim().slice(0, START_LIMITS.reasonChars) };
+  }
+  if (a.allow !== undefined && a.allow !== true) return { bad: "answered allow: false without a reason — return { refuse: \"why\" }" };
+  const w = readWatchAnswer({ note: a.note });
+  if ("bad" in w) return w;
+  return { allow: true, ...(w.note ? { note: w.note } : {}) };
+}
+
+/**
+ * Every runner hook of one event, in order, each held to its own timeout
+ * (1 to 3 s). failure.before: the first refusal ends the chain. Never
+ * throws: a hook that fails or is busy is a result of its own.
+ */
+export async function runRunHooks(
+  defs: Pick<HookDef, "name" | "code" | "timeoutSec" | "on">[],
+  input: RunAfterInput | FailureInput,
+  opts: { key?: string } = {},
+): Promise<RunHookResult[]> {
+  const out: RunHookResult[] = [];
+  let payload: string;
+  try {
+    payload = JSON.stringify(input);
+  } catch (err) {
+    return defs.map((d) => ({ hook: d.name, did: "error" as const, text: `it could not be handed what happened (${(err as Error).message})`, ms: 0 }));
+  }
+  for (const def of defs) {
+    const r = await runInEngine(def, payload, { key: opts.key ?? input.account, plain: true });
+    if (!r.ok) {
+      out.push({ hook: def.name, did: "error", text: r.busy ? "not asked: too many hooks running at once" : `it failed (${r.failure})`, ms: r.ms });
+      continue;
+    }
+    if (def.on === "failure.before") {
+      const a = readFailureAnswer(r.answer);
+      if ("bad" in a) out.push({ hook: def.name, did: "error", text: `it failed (${a.bad})`, ms: r.ms });
+      else if ("refuse" in a) {
+        out.push({ hook: def.name, did: "refuse", text: a.refuse, ms: r.ms });
+        break;
+      } else out.push({ hook: def.name, did: a.note ? "note" : "none", ...(a.note ? { text: a.note } : {}), ms: r.ms });
+      continue;
+    }
+    const a = readWatchAnswer(r.answer);
+    if ("bad" in a) out.push({ hook: def.name, did: "error", text: `it failed (${a.bad})`, ms: r.ms });
+    else out.push({ hook: def.name, did: a.note ? "note" : "none", ...(a.note ? { text: a.note } : {}), ms: r.ms });
+  }
+  return out;
+}
+
+/** The target a run's `flow` names: a flow, or `adhoc:<agent>` for a direct run. */
+export function runTarget(flow: string): { kind: "flow" | "agent"; name: string } {
+  return flow.startsWith("adhoc:") ? { kind: "agent", name: flow.slice("adhoc:".length) } : { kind: "flow", name: flow };
 }

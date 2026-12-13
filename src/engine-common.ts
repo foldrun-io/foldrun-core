@@ -125,6 +125,13 @@ export interface LoopOptions {
   partial: boolean;
   pre: HookFn[];
   post: HookFn[];
+  /** PostToolBatch: once a turn's tool results are in, before the next model
+   *  call — what they add goes with the results; `continue: false` ends the
+   *  loop (the SDK's event and shape). */
+  batch: HookFn[];
+  /** PreCompact: before a summary is asked for. `customInstructions` in an
+   *  answer is added to the summary request (foldrun's own field). */
+  preCompact: HookFn[];
   canUseTool: CanUseTool | null;
   outer: AbortSignal | null;
   /** The conversation so far, before this prompt: earlier user turns, the
@@ -344,6 +351,8 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     partial: options.includePartialMessages === true,
     pre: hookFns(options.hooks, "PreToolUse"),
     post: hookFns(options.hooks, "PostToolUse"),
+    batch: hookFns(options.hooks, "PostToolBatch"),
+    preCompact: hookFns(options.hooks, "PreCompact"),
     canUseTool: typeof options.canUseTool === "function" ? (options.canUseTool as CanUseTool) : null,
     outer: (options.abortController as AbortController | undefined)?.signal ?? null,
     history: readHistory(options.history),

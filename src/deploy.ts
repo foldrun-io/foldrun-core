@@ -60,6 +60,7 @@ import { localeProblems } from "./locale.ts";
 import { entriesNoFollow } from "./paths.ts";
 import { filterIgnored, findingFingerprint, ruleForWhere, scanFiles, scanRule, STRICT_FRONTMATTER_PATH, type ScanFinding, type ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
+import { isRunHook } from "./hooks.ts";
 
 /** Directories a deploy never reads out of a source tree. */
 // `.cache` is what a run's tools leave in an agent's folder (HOME is that
@@ -483,7 +484,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     try { on = (configMatter(f.content).data as Record<string, unknown> | undefined)?.on; } catch { on = undefined; }
     hookOnIn.set(hm[2]!, { project: !hm[1], on });
   }
-  const isStartHookFile = (n: string) => hookOnIn.get(n)?.on === "run.before";
+  const isStartHookFile = (n: string) => isRunHook(hookOnIn.get(n)?.on);
   for (const f of files) {
     const m = f.path.match(/^agents\/([^/]+)\/agent\.md$/);
     if (!m) continue;

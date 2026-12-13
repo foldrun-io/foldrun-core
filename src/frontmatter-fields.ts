@@ -257,11 +257,11 @@ const EVAL: FieldSpec[] = [
 ];
 
 const HOOK: FieldSpec[] = [
-  { key: "on", type: "string", validated: true, values: ["tool.before", "tool.after", "agent.before", "agent.after", "webhook.before", "run.before"], help: "tool.before | tool.after | agent.before | agent.after | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door)" },
+  { key: "on", type: "string", validated: true, values: ["tool.before", "tool.after", "agent.before", "agent.after", "model.before", "model.after", "subagent.before", "subagent.after", "memory.before", "compaction.before", "webhook.before", "run.before", "run.after", "failure.before"], help: "tool.before | tool.after | agent.before | agent.after | model.before | model.after (each model call, and its reply) | subagent.before | subagent.after (work handed to a sub-agent, and back) | memory.before (a lesson saved to memory/) | compaction.before (a long conversation about to be shortened) | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door) | run.after (a run ended) | failure.before (an agent failed, before a retry or rescue)" },
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
-  { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a webhook.before or run.before hook: 1 to 3, default 1)" },
+  { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a webhook.before, run.before, run.after or failure.before hook: 1 to 3, default 1)" },
   { key: "description", type: "string", help: "what it guards" },
-  { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a tool or agent hook: among the agent's own, in its environment; a webhook.before hook: from the vault, as req.secrets (never one bound to sites); a run.before hook: none" },
+  { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a tool or agent hook: among the agent's own, in its environment; a webhook.before hook: from the vault, as req.secrets (never one bound to sites); a run.before, run.after or failure.before hook: none" },
   { key: "can", type: ["list", "string"], validated: true, help: "what it may do beyond allow and deny — ask: a tool.before hook may hand the call to a person to approve" },
   { key: "name", type: "string", help: "the folder is the name" },
 ];
