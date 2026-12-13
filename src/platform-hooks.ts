@@ -180,7 +180,7 @@ export async function runPlatformHooks(
  * another event are left out; a name that resolves to nothing, or a file
  * whose hooks cannot be read, is in `problems`.
  */
-export function platformHooksFor(args: { tenant: string; workspace: string; on: PlatformHookEvent; flow?: string; agent?: string }): { hooks: HookDef[]; problems: string[] } {
+export function platformHooksFor(args: { tenant: string; workspace: string; on: PlatformHookEvent; flow?: string; agent?: string }): { hooks: HookDef[]; problems: string[]; readable?: HookDef[] } {
   try {
     let target: unknown;
     let targetAgent: string | undefined;
@@ -419,9 +419,9 @@ function touchesHook(changed: string[], name: string): boolean {
  * or does not read. The account's AGENTS.md is never mended by a project's
  * deploy, so it always holds.
  */
-function deployProblemMended(problem: string, workspace: string, changed: string[]): boolean {
+function deployProblemMended(problem: string, changed: string[]): boolean {
   const touchesAgentsMd = changed.includes("AGENTS.md") || changed.includes("project.md");
-  if (problem.startsWith(`${workspace}/AGENTS.md`) || problem.startsWith(`${workspace}/project.md`) || problem.startsWith("the project's AGENTS.md")) return touchesAgentsMd;
+  if (problem.startsWith("the project's AGENTS.md") || problem.startsWith("the project's project.md")) return touchesAgentsMd;
   const missing = /^no hook named ([a-z0-9][a-z0-9-]*) in hooks\//.exec(problem);
   if (missing) return touchesHook(changed, missing[1]!) || touchesAgentsMd;
   const broken = /\bhooks\/([a-z0-9][a-z0-9-]*)\b/.exec(problem);
@@ -440,10 +440,14 @@ function deployProblemMended(problem: string, workspace: string, changed: string
  * the whole plan, never the capped list the hook reads.
  */
 export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed]): Promise<PlatformVerdict & { notes: string[] }> {
-  const { hooks, problems } = platformHooksFor({ tenant, workspace, on: "deploy.before" });
+  const found = platformHooksFor({ tenant, workspace, on: "deploy.before" });
+  const { problems } = found;
+  // Every problem mended (below): the hooks of every scope that does read are
+  // still asked — mending the project's AGENTS.md never skips the account's.
+  const hooks = found.hooks.length ? found.hooks : found.readable ?? [];
   const notes: string[] = [];
   for (const p of problems) {
-    if (!deployProblemMended(p, workspace, changed)) {
+    if (!deployProblemMended(p, changed)) {
       return { allow: false, refuse: { hook: "hooks", reason: `${p} — no deploy goes live until it is mended`, failed: true }, results: [], notes: [`deploy.before hooks: ${p}`] };
     }
     notes.push(`deploy.before hooks: ${p} — this deploy mends it, so it was not held`);

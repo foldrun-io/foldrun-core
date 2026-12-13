@@ -4692,6 +4692,12 @@ async function runStepBody(
           if (leaseHooks.broken) push("info", `secret.before / network.before hooks: ${leaseHooks.broken} — every secret and site they would be asked about is refused until it is mended`);
         }
       }
+      // What the hooks guard, for what follows (Codex r2, 13 Dec 2026):
+      // network.before holds only when every connection the sandbox makes
+      // goes through the proxy (a walled sandbox, its browser inside it);
+      // secret.before only when no secret's value is in the sandbox.
+      const guardNet = !!grant.hooks && (!!grant.hooks.network?.length || !!grant.hooks.broken);
+      const guardSecret = !!grant.hooks && (!!grant.hooks.secret?.length || !!grant.hooks.broken);
       const lease = await platform.egress.lease({
         tenant,
         runId: runId ?? "adhoc",
@@ -4745,12 +4751,14 @@ async function runStepBody(
       const browse = browses && lease?.proxy
         ? browseVerdict({
             // FOL-695: a run held to its hosts browses as an enforced list does.
-            level: runHosts && network.level === "open" ? "trusted" : network.level,
-            enforce: lease.enforce === true || !!runHosts,
+            // network.before: every connection goes through the proxy, so a
+            // guarded agent browses walled as a held one does.
+            level: (runHosts || guardNet) && network.level === "open" ? "trusted" : network.level,
+            enforce: lease.enforce === true || !!runHosts || guardNet,
             vendor: clockEnv.FOLDRUN_BROWSER_VENDOR,
             // A run held to its hosts asked for the wall itself: it holds its
             // browser wherever the step is walled, whatever the browse switch.
-            confines: !!isolation && (runHosts ? platform.holdsRunHosts?.(isolation) === true : platform.confinesBrowsing?.(isolation) === true),
+            confines: !!isolation && (runHosts ? platform.holdsRunHosts?.(isolation) === true : guardNet ? platform.wallsRestricted?.(isolation) === true : platform.confinesBrowsing?.(isolation) === true),
             door: !!grant.vendorDoor,
           })
         : null;
@@ -4762,20 +4770,29 @@ async function runStepBody(
         return;
       }
       // secret.before / network.before are asked by the egress proxy. On a
-      // platform install, an agent they guard does not start without a
-      // lease whose proxy carries its traffic: with none, its sandbox would
-      // reach sites and hold secrets no hook was asked about (Codex, 13 Dec
-      // 2026). On a computer of one's own (no isolation, no proxy) they are
-      // not asked, and the trail says so.
-      if (grant.hooks && !lease?.proxy) {
-        if (isolatedRun()) {
-          push("error", "secret.before / network.before hooks guard this agent, and this install has no egress proxy to ask them on its traffic — refused before it ran");
+      // platform install, an agent they guard does not start unless the
+      // proxy is the only way its traffic leaves: a lease with a proxy (else
+      // its sandbox would reach sites and hold secrets no hook was asked
+      // about); for network.before, a sandbox walled to that proxy and a
+      // browser inside the wall, not one that goes direct (Codex, 13 Dec
+      // 2026). On a computer of one's own they are not asked, and the trail
+      // says so (the in-process branch below).
+      if (guardNet || guardSecret) {
+        const walls = !!isolation && platform.wallsRestricted?.(isolation) === true;
+        const why = !lease?.proxy
+          ? "this install has no egress proxy to ask them on its traffic"
+          : guardNet && !walls
+            ? "network.before needs a sandbox whose only way out is the egress proxy, and this install cannot wall one"
+            : guardNet && browses && browse?.kind !== "hosted" && browse?.kind !== "vendor"
+              ? "network.before needs its browser to go through the egress proxy, and this browser reaches sites directly (foldrun's own browser runs inside the walled sandbox: drop browse: <vendor> from the agent's web: block)"
+              : null;
+        if (why) {
+          push("error", `secret.before / network.before hooks guard this agent, and ${why} — refused before it ran`);
           await lease?.release();
           step.status = "failed";
           save();
           return;
         }
-        push("info", "secret.before / network.before hooks are not asked here: there is no egress proxy on this computer");
       }
       if (runHosts && (!lease?.proxy || !lease.ca)) {
         push("error", RUN_HOSTS_UNHELD);
@@ -4838,9 +4855,11 @@ async function runStepBody(
       // A held run has no search door at all (FOL-695): not decided, not said.
       const searchDoor = forward && !runHosts && !!isolation && platform.wallsRestricted?.(isolation) === true
         ? searchDoorWanted({
-            level: network.level,
+            // A guarded agent's walled sandbox reaches no search engine
+            // but through the door, whatever its own level.
+            level: guardNet && network.level === "open" ? "trusted" : network.level,
             defaults: network.defaults,
-            enforce: forward.enforce === true,
+            enforce: forward.enforce === true || guardNet,
             web: scriptSpecs.some((sc) => sc.name === "web"),
             actions: web.actions ?? null,
             provided: searchProvided(web.raw),
@@ -4893,7 +4912,14 @@ async function runStepBody(
       // origin, or crosses inside the remote's spec when there is no proxy —
       // never as an environment variable every program in the sandbox reads.
       const unbound = declared.filter((name) => !bound.includes(name) && !withheld.includes(name) && !remoteOnlySecrets.includes(name));
-      const materialise = (!lease || materialisers.length > 0) && unbound.length > 0;
+      // secret.before is asked where the proxy fills a secret: a value put
+      // in the sandbox would be used with no hook asked (Codex r2), so a
+      // guarded agent's secrets stay names, filled only on the way out.
+      const guardedOut = !!lease && guardSecret && materialisers.length > 0 && unbound.length > 0;
+      const materialise = (!lease || materialisers.length > 0) && unbound.length > 0 && !guardedOut;
+      if (guardedOut) {
+        push("info", `secrets: ${unbound.join(", ")} not put in the sandbox for ${materialisers.join(", ")} — secret.before hooks guard this agent, so a secret is only filled by the egress proxy, which asks them; bind ${unbound.length === 1 ? "it" : "each"} to the sites it is for (foldrun secrets sites NAME host) and send its name, \${NAME}`);
+      }
       if (lease) {
         const boundNote = bound.length ? `${bound.join(", ")} bound to sites — filled by the egress proxy, never in the sandbox` : "";
         push(
@@ -5323,7 +5349,7 @@ async function runStepBody(
         // that walls the sandbox to it (Docker, FOL-215): not from the env,
         // where a declared secret may shadow HTTPS_PROXY.
         // FOL-695: a run held to its hosts is walled whatever its own level.
-        network: { level: network.level, enforced: forward?.enforce === true || !!runHosts, proxy: forward?.proxy ?? null, ...(runHosts ? { held: true as const } : {}) },
+        network: { level: network.level, enforced: forward?.enforce === true || !!runHosts, proxy: forward?.proxy ?? null, ...(runHosts ? { held: true as const } : {}), ...(guardNet ? { guarded: true as const } : {}) },
         // A test run's state/ and storage/ changes come out under the run.
         divert: testRun && runId ? divertFor(runId) : undefined,
         // Read at copy-out: what the host handed back into the sandbox.
@@ -5991,6 +6017,13 @@ async function runStepBody(
       // The size the step's figures stand on is its last go's own.
       if (finalGo?.reserved) step.reserved = { ...finalGo.reserved };
     } else {
+      // secret.before / network.before are asked by the egress proxy, and
+      // an in-process step has none: they are not asked, and the trail says
+      // so rather than leave it to be assumed (Codex r2, 13 Dec 2026).
+      if (runId && runRecord) {
+        const unasked = leaseHooksFor({ tenant, workspace: path.basename(workspaceRootOf(agentDir)), flow: runRecord.flow, agent: step.agent, runId, test: testRun });
+        if (unasked) push("info", "secret.before / network.before hooks are not asked here: this agent runs on this computer, with no egress proxy to ask them on its traffic");
+      }
       // Same withholding as the sandbox path — the in-process step is what
       // `foldrun run --test` drives on a laptop, where there is no proxy
       // and this is the only guard there is.

@@ -78,8 +78,11 @@ export async function deployProject(
   opts: DeployOptions & { door?: DeployHookInput["door"]; who?: DeployHookInput["by"] } = {},
 ): Promise<DeployResult & DeployHooksSaid> {
   const plan = planDeploy(tenant, workspace, files, { keepUntracked: opts.keepUntracked });
-  // What the checks would refuse anyway asks no hook (deployWorkspace says why).
-  if (plan.issues.length > 0 || (plan.blockedBy.length > 0 && !opts.force)) return { ...deployWorkspace(tenant, workspace, files, opts), hooks: [] };
+  // What the checks would refuse anyway asks no hook, and is answered from
+  // this plan: handing it to deployWorkspace would plan again, and a run
+  // that finished in between would let that second plan go live with no
+  // hook asked (Codex r2, 13 Dec 2026).
+  if (plan.issues.length > 0 || (plan.blockedBy.length > 0 && !opts.force)) return { ...plan, applied: false, commit: null, preserved: 0, hooks: [] };
   const by = opts.who ?? { name: opts.by ?? "deploy", role: null, person: false };
   const asked = await askBeforeDeploy(tenant, workspace, { door: opts.door ?? "deploy", by, commit: opts.commit ?? null }, plan);
   if (asked.refusedBy) return { ...plan, applied: false, commit: null, preserved: 0, hooks: asked.hooks, refusedBy: asked.refusedBy };

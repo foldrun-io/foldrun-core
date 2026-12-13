@@ -37,7 +37,7 @@ import { WEBHOOK_EVENT_NAMES } from "./webhook-events.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { readAgentsMd } from "./runner.ts";
-import { accountDir, workspaceDir, runCost, readFlow, runVerdict, type RunRecord } from "./store.ts";
+import { accountDir, workspaceDir, runCost, readFlow, readRun, runVerdict, type RunRecord } from "./store.ts";
 import { getSecret, secretSites, signingSecretShown, accountSecretUsableIn } from "./secrets.ts";
 import { siteCovers } from "./network.ts";
 import { publicUrl } from "./webhook.ts";
@@ -62,23 +62,13 @@ async function notifyHooks(
   workspace: string,
   input: Omit<NotifyHookInput, "account" | "project">,
   onRun?: RunRecord,
-  /** Signed links that decide as the reader (approvalLinks): never handed
-   *  to project code, whose notes and errors are written on the run
-   *  (Codex, 13 Dec 2026). The hook reads and may move a placeholder;
-   *  the real link goes back in only on the body that is sent. */
-  links?: { placeholder: string; url: string }[],
 ): Promise<{ send: boolean; body: Record<string, unknown> }> {
-  // Longest first: a reject link is its approve link with more on the end.
-  const pairs = [...(links ?? [])].sort((a, b) => b.url.length - a.url.length);
-  const swap = (v: unknown, from: "url" | "placeholder", to: "url" | "placeholder"): unknown => {
-    if (typeof v === "string") return pairs.reduce((t, p) => t.split(p[from]).join(p[to]), v);
-    if (Array.isArray(v)) return v.map((x) => swap(x, from, to));
-    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x, from, to)]));
-    return v;
-  };
-  const masked = pairs.length ? { ...input, body: swap(input.body, "url", "placeholder") as Record<string, unknown> } : input;
-  const asked = await askNotifyBefore(tenant, workspace, { account: tenant, project: workspace, ...masked });
-  const v = pairs.length ? { ...asked, body: swap(asked.body, "placeholder", "url") as Record<string, unknown> } : asked;
+  // Signed approval links are never in `input`: they decide as the reader,
+  // so project code neither reads them (its notes are written on the run)
+  // nor places them (a link moved into another URL would hand the reader's
+  // decision to that site). The caller adds them after, where the platform
+  // puts them (Codex, 13 Dec 2026, rounds 1 and 2).
+  const v = await askNotifyBefore(tenant, workspace, { account: tenant, project: workspace, ...input });
   if (onRun && v.events.length) await noteOnRun(tenant, workspace, onRun.id, v.events);
   else for (const e of v.events) opsLog("info", "notify.hook", { tenant, workspace, text: e.text.slice(0, 300) });
   if (v.send && input.channel === "email") {
@@ -660,7 +650,19 @@ export async function sendPlainNotificationOutcome(
   // explicitly also turns it on; leaving `failed` out silences them.
   if (!config.events.includes(msg.event) && !(opts.asking && config.events.includes("asking")) && !config.events.includes("failed")) return told;
   try {
-    const hookBase = { kind: "alert" as const, status: msg.event, run_id: msg.runId ?? null, flow: msg.flow ?? null, test: false };
+    // A message about a run (a question an agent asks, a held tool call)
+    // names the run alone: its flow and whether it is a test come from its
+    // record, so the flow's notify.before is asked as for the run's other
+    // messages (Codex r2, 13 Dec 2026).
+    let about: RunRecord | null = null;
+    if (msg.runId) {
+      try {
+        about = readRun(tenant, workspace, msg.runId);
+      } catch {
+        about = null;
+      }
+    }
+    const hookBase = { kind: "alert" as const, status: msg.event, run_id: msg.runId ?? null, flow: msg.flow ?? about?.flow ?? null, test: about?.test === true };
     if (config.email) {
       const mail = notifyMail(tenant, workspace);
       if (!mail || opts.face === "unread") return mark(no);
@@ -896,12 +898,14 @@ export async function sendRunNotification(
   const face = read?.face ?? null;
   const cli = face?.cli ?? "foldrun";
   const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null, face?.origin ?? null) : null;
-  const body = { ...baseBody, ...(links ?? {}) };
-  // What a notify.before hook reads in place of each signed link.
-  const masks = (links?.links ?? []).flatMap((l) => [
-    { placeholder: `{{approve_url_${l.step + 1}}}`, url: l.approveUrl },
-    { placeholder: `{{reject_url_${l.step + 1}}}`, url: l.rejectUrl },
-  ]);
+  // notify.before reads the message without the signed links; they are put
+  // back after it, in the places the platform gives them (notifyHooks).
+  const body = baseBody;
+  const linkLines = links
+    ? links.links.length === 1
+      ? `\nApprove: ${links.approveUrl}\nReject: ${links.rejectUrl}\n`
+      : links.links.map((l) => `\n${l.step + 1} · ${l.agent}\nApprove: ${l.approveUrl}\nReject: ${l.rejectUrl}\n`).join("")
+    : "";
 
   try {
     if (config.email) {
@@ -941,14 +945,9 @@ export async function sendRunNotification(
             (asks.length ? `\n${asks.map((a) => `Question: ${a}`).join("\n")}\n` : "") +
             (budgetGate ? `\nThe run asks before it starts ${budgetGate.steps === 1 ? "the next agent" : `the next ${budgetGate.steps} agents`}. Continue (once, or with more) or stop on the run's page, or: ${cli} approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · ${cli} approve ${run.id} (once) · ${cli} reject ${run.id}\n` : "") +
             `\nworkspace: ${workspace}\nrun: ${run.id}\nflow: ${run.flow}\n` +
-            `cost: $${runCost(run).toFixed(4)}\nstarted: ${run.startedAt}\nfinished: ${run.finishedAt ?? "-"}\n` +
-            (links
-              ? links.links.length === 1
-                ? `\nApprove: ${links.approveUrl}\nReject: ${links.rejectUrl}\n`
-                : links.links.map((l) => `\n${l.step + 1} · ${l.agent}\nApprove: ${l.approveUrl}\nReject: ${l.rejectUrl}\n`).join("")
-              : ""),
+            `cost: $${runCost(run).toFixed(4)}\nstarted: ${run.startedAt}\nfinished: ${run.finishedAt ?? "-"}\n`,
         },
-      }, run, masks);
+      }, run);
       if (!gate.send) return false;
       const r = await sendMail({
         tenant,
@@ -958,7 +957,8 @@ export async function sendRunNotification(
         category,
         workspace,
         subject: String(gate.body.subject).slice(0, 160),
-        text: String(gate.body.text),
+        // The links last, as the platform writes them, whatever the hook wrote.
+        text: String(gate.body.text) + linkLines,
       });
       if (r.status !== undefined) noteMailUse(tenant, r.status);
       if (!r.ok) {
@@ -981,9 +981,10 @@ export async function sendRunNotification(
       return false;
     }
     // notify.before: the project's own code may stop it or change its body.
-    const gate = await notifyHooks(tenant, workspace, { kind: "run", status: event, channel: "webhook", to: hostOfUrl(target.url), run_id: run.id, flow: run.flow, test: run.test === true, body }, run, masks);
+    const gate = await notifyHooks(tenant, workspace, { kind: "run", status: event, channel: "webhook", to: hostOfUrl(target.url), run_id: run.id, flow: run.flow, test: run.test === true, body }, run);
     if (!gate.send) return false;
-    const r = await platform.deliverWebhook(tenant, workspace, { event, body: JSON.stringify(gate.body), retry: true });
+    // The link fields are the platform's: laid over whatever the hook wrote.
+    const r = await platform.deliverWebhook(tenant, workspace, { event, body: JSON.stringify({ ...gate.body, ...(links ?? {}) }), retry: true });
     if (!r.ok) {
       opsLog("error", "notify.webhook_failed", { tenant, workspace, status: r.statusCode, retrying: r.retrying === true });
       return false;

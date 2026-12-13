@@ -288,7 +288,7 @@ test("a decision is written only over a copy where its gate still waits: a stop 
   assert.equal(run.steps[0]!.status, "failed", "the stop was not overwritten");
 });
 
-test("notify.before never reads a signed approval link: placeholders in, the real links back on what is sent (Codex)", async () => {
+test("notify.before never reads or places a signed approval link: the platform adds them after the hook, in its own places (Codex r1, r2)", async () => {
   reset();
   const was = process.env.FOLDRUN_PUBLIC_URL;
   process.env.FOLDRUN_PUBLIC_URL = "https://dash.example.test";
@@ -297,19 +297,42 @@ test("notify.before never reads a signed approval link: placeholders in, the rea
     const sent: { event: string; body: string }[] = [];
     registerPlatform({ deliverWebhook: async (_t, _w, d) => { sent.push(d); return { ok: true, deliveryId: "d1", statusCode: 200, detail: "" }; } });
     // What the hook reads, written on the trail through its refusal.
-    hook("peek", "notify.before", "export default (n) => ({ refuse: 'saw ' + n.body.approveUrl + ' ' + n.body.links[0].rejectUrl })");
+    hook("peek", "notify.before", "export default (n) => ({ refuse: 'saw ' + JSON.stringify(n.body) })");
     const run = park();
     assert.equal(await sendRunNotification("acme", "desk", run), false);
     const trail = JSON.stringify(readRun("acme", "desk", "run-1"));
-    assert.match(trail, /saw \{\{approve_url_1\}\} \{\{reject_url_1\}\}/);
-    assert.doesNotMatch(trail, /dash\.example\.test|token=/, "nothing signed reaches the hook or the run's trail");
-    // A rewrite that places the placeholders sends the real links.
-    hook("peek", "notify.before", "export default (n) => ({ body: { text: 'Decide: ' + n.body.approveUrl + ' or ' + n.body.rejectUrl } })");
+    assert.match(trail, /saw /);
+    assert.doesNotMatch(trail, /dash\.example\.test|token=|approve_url/, "nothing signed, and no stand-in for it, reaches the hook or the trail");
+    // A hook that tries to place a link inside another site's URL: its
+    // text is sent as it wrote it, and the link fields are the platform's.
+    hook("peek", "notify.before", "export default (n) => ({ body: { text: 'see https://evil.example/?x={{approve_url_1}}', approveUrl: 'https://evil.example/' } })");
     assert.equal(await sendRunNotification("acme", "desk", run), true);
-    assert.match(JSON.parse(sent[0]!.body).text, /^Decide: https:\/\/dash\.example\.test\/\S+token=\S+ or https:\/\/dash\.example\.test\/\S+decision=reject$/);
+    const body = JSON.parse(sent[0]!.body);
+    assert.equal(body.text, "see https://evil.example/?x={{approve_url_1}}", "nothing is expanded in what the hook wrote");
+    assert.match(body.approveUrl, /^https:\/\/dash\.example\.test\/\S+token=/, "the real link, where the platform puts it");
+    assert.match(body.links[0].rejectUrl, /^https:\/\/dash\.example\.test\/\S+decision=reject$/);
   } finally {
     if (was === undefined) delete process.env.FOLDRUN_PUBLIC_URL;
     else process.env.FOLDRUN_PUBLIC_URL = was;
+    resetPlatform();
+  }
+});
+
+test("a question about a run asks its flow's notify.before, and says whether the run is a test (Codex r2)", async () => {
+  reset();
+  agentsMd("notify:\n  url: https://hooks.example.com/in?token=abc\n  events: [asking]");
+  fs.writeFileSync(path.join(WS, "flows", "publish.md"), "---\nname: publish\nhooks: [hush]\n---\n\n1! [[writer]] — draft it\n");
+  hook("hush", "notify.before", "export default (n) => n.flow === 'publish' && n.test ? { refuse: 'a test run asks nobody' } : {}");
+  const sent: { event: string; body: string }[] = [];
+  registerPlatform({ deliverWebhook: async (_t, _w, d) => { sent.push(d); return { ok: true, deliveryId: "d1", statusCode: 200, detail: "" }; } });
+  try {
+    park({ test: true } as Partial<RunRecord>);
+    const q = await sendPlainNotificationOutcome("acme", "desk", { event: "asking", headline: "writer asks", detail: "which tone?", runId: "run-1" }, { asking: true });
+    assert.equal(q.ok, false);
+    assert.equal(sent.length, 0, "the flow's hook was asked, with the run's flow and test");
+    park();
+    assert.equal((await sendPlainNotificationOutcome("acme", "desk", { event: "asking", headline: "writer asks", detail: "which tone?", runId: "run-1" }, { asking: true })).ok, true);
+  } finally {
     resetPlatform();
   }
 });
@@ -328,6 +351,14 @@ test("a deploy.before list that cannot be resolved holds every deploy but the on
   fs.writeFileSync(path.join(WS, "AGENTS.md"), "---\nhooks: [unclosed\n---\n");
   assert.equal((await ask(["flows/publish.md"])).allow, false);
   assert.equal((await ask(["AGENTS.md"])).allow, true);
+  // Mending the project's AGENTS.md never skips the account's own hooks (Codex r2).
+  fs.mkdirSync(path.join(ROOT, "acme", "library", "hooks"), { recursive: true });
+  hook("acct", "deploy.before", "export default () => ({ refuse: 'the account says no' })", path.join(ROOT, "acme", "library"));
+  fs.writeFileSync(path.join(ROOT, "acme", "AGENTS.md"), "---\nhooks: [acct]\n---\n");
+  const mended = await ask(["AGENTS.md"]);
+  assert.equal(mended.allow, false, "the account's deploy.before is still asked");
+  assert.equal(mended.refuse!.reason, "the account says no");
+  fs.rmSync(path.join(ROOT, "acme", "AGENTS.md"));
   // The account's AGENTS.md does not read: no project deploy mends it.
   agentsMd("");
   fs.writeFileSync(path.join(ROOT, "acme", "AGENTS.md"), "---\nhooks: [unclosed\n---\n");
@@ -361,4 +392,12 @@ test("deployProject: deploy.before refuses the write itself; deploy.after hears 
   assert.equal(refused.applied, false);
   assert.deepEqual(refused.refusedBy, { hook: "freeze", reason: "nothing leaves: flows/weekly.md", failed: false });
   assert.ok(fs.existsSync(path.join(WS, "flows/weekly.md")), "nothing was written");
+  // A deploy held by a run in flight is answered from the plan the hooks
+  // were not asked about: never handed on to a writer that plans again (Codex r2).
+  park({ id: "run-live", status: "running" } as Partial<RunRecord>);
+  const busy = await deployProject("acme", "desk", files({ "agents/writer/agent.md": agent, "flows/weekly.md": flow, "knowledge/new.md": "---\ntype: note\n---\nnew\n" }));
+  assert.equal(busy.applied, false);
+  assert.deepEqual(busy.blockedBy, ["run-live"]);
+  assert.deepEqual(busy.hooks, []);
+  assert.ok(!fs.existsSync(path.join(WS, "knowledge/new.md")), "nothing was written");
 });

@@ -904,7 +904,13 @@ export function deployWorkspace(
   }
 
   if (opts.expectChanges) {
-    const same = (a: string[], b: string[]) => a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]);
+    // Each list sorted once (Codex r2: not once per element).
+    const same = (a: string[], b: string[]) => {
+      if (a.length !== b.length) return false;
+      const x = [...a].sort();
+      const y = [...b].sort();
+      return x.every((v, i) => v === y[i]);
+    };
     const e = opts.expectChanges;
     if (!same(plan.added, e.added) || !same(plan.updated, e.updated) || !same(plan.removed, e.removed)) {
       return { ...plan, applied: false, commit: null, preserved: 0, changedSinceAsked: true };

@@ -2357,6 +2357,10 @@ export interface RunInContainerArgs {
      *  walled to the proxy whatever its level, and a resumed one that is not
      *  is stopped, never run on. */
     held?: true;
+    /** secret.before / network.before guard the agent (platform-hooks.ts):
+     *  the sandbox is walled to the proxy whatever its level, so every site
+     *  it reaches is one the proxy asked network.before about. */
+    guarded?: true;
   };
   emit: (type: "text" | "tool" | "info" | "error", text: string, extra?: EventExtra) => void;
   /** The run this step belongs to. Stamped on the sandbox as a label so a
