@@ -11,7 +11,7 @@
 // it.
 
 import crypto from "node:crypto";
-import { readRun, writeRunAsync, readFlow, mayApprove, type FlowInfo, type RunRecord } from "./store.ts";
+import { readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord } from "./store.ts";
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
@@ -274,72 +274,125 @@ export async function decideApproval(
 
   // approval.before: the project's own code may refuse this decision (a
   // second approver, a reason required) — after who may decide was checked,
-  // before anything is written. Its lines go on the first waiting agent.
-  const first = waiting[0]!;
-  const hookInput: ApprovalHookInput | null = d.system ? null : approvalInput(tenant, workspace, run, {
-    gate: { kind: first.s.ask ? "ask" : "approve", agent: first.s.agent ?? null, at: first.i + 1, ...(first.s.ask ? { question: first.s.ask.slice(0, 1000) } : {}) },
+  // before anything is written. Every gate the decision closes is asked
+  // with its own agent's hooks (Codex, 13 Dec 2026: an unnamed approval
+  // decides several); each gate's lines go on its own agent.
+  const gateInput = (s: RunRecord["steps"][number], i: number): ApprovalHookInput => approvalInput(tenant, workspace, run, {
+    gate: { kind: s.ask ? "ask" : "approve", agent: s.agent ?? null, at: i + 1, ...(s.ask ? { question: s.ask.slice(0, 1000) } : {}) },
     decision: d.decision,
     by: { email: d.actor?.email ?? null, role: d.actor?.role ?? null, via: d.by },
     ...(note || reason ? { note: d.decision === "approve" ? note : reason } : {}),
   });
-  if (hookInput) {
-    const v = await askApprovalBefore(tenant, workspace, run, hookInput);
-    if (!v.allow) {
-      await noteOnRun(tenant, workspace, run.id, v.events, first.i);
-      throw new ApprovalError(`${v.refuse?.failed ? `the approval.before hook ${v.refuse.hook} failed, so the decision was not taken` : `hook ${v.refuse?.hook} refused the ${d.decision === "approve" ? "approval" : "rejection"}`}: ${v.refuse?.reason ?? ""}`, 403);
+  const asked = d.system ? null : await askEveryGate(tenant, workspace, run, d.decision, waiting.map(({ s, i }) => ({ i, input: gateInput(s, i) })));
+  const decide = (target: RunRecord, gates: { s: RunRecord["steps"][number]; i: number }[]) => {
+    const now = new Date().toISOString();
+    for (const { s, i } of gates) {
+      if (asked) s.events.push(...(asked.lines.get(i) ?? []));
+      s.status = d.decision === "approve" ? "pending" : "failed";
+      // Record the decision itself, not just its effect on status. `pending`
+      // is also what a step looks like before anyone was asked, so without
+      // this a run that was approved and then interrupted comes back asking
+      // the same person the same question.
+      if (d.decision === "approve") {
+        s.approvedAt = now;
+        // An approval can carry guidance — it rides the step record into the
+        // prompt (see runner.ts), so "yes, but…" is one gesture, not a yes
+        // followed by a chase.
+        if (note) s.approvalNote = note.slice(0, 4000);
+      }
+      s.events.push({
+        t: now,
+        type: d.decision === "approve" ? "info" : "error",
+        text:
+          d.decision === "approve"
+            ? `approved ${d.by} — continuing${note ? ` (with guidance: ${note.slice(0, 200)})` : ""}`
+            : `rejected ${d.by}${reason ? `: ${reason.slice(0, 200)}` : ""}`,
+      });
     }
-    first.s.events.push(...v.events);
-  }
-  const now = new Date().toISOString();
-
-  for (const { s } of waiting) {
-    s.status = d.decision === "approve" ? "pending" : "failed";
-    // Record the decision itself, not just its effect on status. `pending`
-    // is also what a step looks like before anyone was asked, so without
-    // this a run that was approved and then interrupted comes back asking
-    // the same person the same question.
-    if (d.decision === "approve") {
-      s.approvedAt = now;
-      // An approval can carry guidance — it rides the step record into the
-      // prompt (see runner.ts), so "yes, but…" is one gesture, not a yes
-      // followed by a chase.
-      if (note) s.approvalNote = note.slice(0, 4000);
+    // The deadline belonged to the gate that just closed. Leaving it on the
+    // record would hand a later gate in the same run a deadline that has
+    // already passed.
+    if (target.steps.every((s) => s.status !== "awaiting-approval")) target.approveBy = null;
+    // A link decides once. Written as a digest on the record, so a step that
+    // parks again — a loop, a rerun from the gate — is not decided by the
+    // same forwarded mail.
+    if (d.link !== undefined) {
+      target.approvalLinksUsed = [...(target.approvalLinksUsed ?? []), linkDigest(d.link)].slice(-50);
     }
-    s.events.push({
-      t: now,
-      type: d.decision === "approve" ? "info" : "error",
-      text:
-        d.decision === "approve"
-          ? `approved ${d.by} — continuing${note ? ` (with guidance: ${note.slice(0, 200)})` : ""}`
-          : `rejected ${d.by}${reason ? `: ${reason.slice(0, 200)}` : ""}`,
-    });
-  }
-  // The deadline belonged to the gate that just closed. Leaving it on the
-  // record would hand a later gate in the same run a deadline that has
-  // already passed.
-  if (run.steps.every((s) => s.status !== "awaiting-approval")) run.approveBy = null;
-  // A link decides once. Written as a digest on the record, so a step that
-  // parks again — a loop, a rerun from the gate — is not decided by the
-  // same forwarded mail.
-  if (d.link !== undefined) {
-    run.approvalLinksUsed = [...(run.approvalLinksUsed ?? []), linkDigest(d.link)].slice(-50);
-  }
-  await writeRunAsync(tenant, workspace, run);
+  };
 
-  // approval.after: the decision is written; the project's hooks watch it.
-  // Asked before a parked run is lined up again, so their lines land on a
-  // record no worker is driving yet.
-  if (hookInput) await noteOnRun(tenant, workspace, run.id, await askApprovalAfter(tenant, workspace, run, hookInput), first.i);
+  let written = run;
+  if (!asked) {
+    // No hook was asked (a clock's or an event's decision): nothing was
+    // awaited since the read, so the record read is the one written.
+    decide(run, waiting);
+    await writeRunAsync(tenant, workspace, run);
+  } else {
+    // The hooks were awaited: a decision, an expiry or a stop may have landed
+    // meanwhile (Codex, 13 Dec 2026). Written only over a copy on which every
+    // gate the hooks were asked about still waits, and over nothing newer.
+    let done = false;
+    for (let attempt = 0; attempt < 5 && !done; attempt++) {
+      const got = await readRunStamped(tenant, workspace, runId);
+      if (!got) throw new ApprovalError("run not found", 404);
+      const fresh = got.run;
+      if (d.link !== undefined) {
+        const check = checkApproveLink(tenant, workspace, fresh, d.link);
+        if (!check.ok) throw new ApprovalError(check.message, check.status);
+      }
+      const still = waiting.map(({ i }) => ({ s: fresh.steps[i]!, i }));
+      if (still.some(({ s }) => !s || s.status !== "awaiting-approval" || budgetGateOpen(s))) {
+        throw new ApprovalError("the run moved on while the approval hooks were asked — that gate is not waiting any more; nothing was changed", 409);
+      }
+      decide(fresh, still);
+      if (await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp)) {
+        written = fresh;
+        done = true;
+      }
+    }
+    if (!done) throw new ApprovalError("the run kept changing while this decision was written — try again", 409);
+    // approval.after: the decision is written; the project's hooks watch it,
+    // one gate at a time. Asked before a parked run is lined up again, so
+    // their lines land on a record no worker is driving yet.
+    for (const { i, input } of asked.inputs) {
+      await noteOnRun(tenant, workspace, runId, await askApprovalAfter(tenant, workspace, written, input), i);
+    }
+  }
 
   // A parked run has no process polling for this decision — the worker
   // that was driving it gave its slot back at the gate. Line it up again.
   // Runs without the marker still have their starter polling the file, and
   // enqueueing those too would put two drivers on one record.
-  if (run.parkedAt && run.steps.every((s) => s.status !== "awaiting-approval")) {
-    await platform.enqueueResume(tenant, workspace, run.id);
+  if (written.parkedAt && written.steps.every((s) => s.status !== "awaiting-approval")) {
+    await platform.enqueueResume(tenant, workspace, runId);
   }
 
-  return { run, steps: waiting.map(({ i }) => i) };
+  return { run: written, steps: waiting.map(({ i }) => i) };
+}
+
+/**
+ * approval.before for every gate one decision closes, each with its own
+ * agent's hooks, in order; the first refusal refuses the whole decision
+ * (its lines written on that gate's agent) and nothing is decided.
+ */
+async function askEveryGate(
+  tenant: string,
+  workspace: string,
+  run: RunRecord,
+  decision: ApprovalHookInput["decision"],
+  gates: { i: number; input: ApprovalHookInput }[],
+): Promise<{ lines: Map<number, RunEvent[]>; inputs: { i: number; input: ApprovalHookInput }[] }> {
+  const lines = new Map<number, RunEvent[]>();
+  for (const { i, input } of gates) {
+    const v = await askApprovalBefore(tenant, workspace, run, input);
+    if (!v.allow) {
+      await noteOnRun(tenant, workspace, run.id, v.events, i);
+      const who = gates.length > 1 && input.gate.agent ? ` (at ${input.gate.agent})` : "";
+      throw new ApprovalError(`${v.refuse?.failed ? `the approval.before hook ${v.refuse.hook} failed${who}, so the decision was not taken` : `hook ${v.refuse?.hook} refused the ${decision === "approve" ? "approval" : decision === "answer" ? "answer" : "rejection"}${who}`}: ${v.refuse?.reason ?? ""}`, 403);
+    }
+    if (v.events.length) lines.set(i, v.events);
+  }
+  return { lines, inputs: gates };
 }
 
 /**
@@ -372,20 +425,20 @@ async function decideBudget(
   assertMayDecide(tenant, workspace, run, d, { budget: true });
 
   const note = (typeof d.reason === "string" && d.reason.trim()) || (typeof d.note === "string" ? d.note.trim() : "");
-  // approval.before / approval.after, as at any gate (a clock's stop excepted).
-  const at = held[0]!.i;
-  const hookInput: ApprovalHookInput | null = d.system ? null : approvalInput(tenant, workspace, run, {
-    gate: { kind: "budget", agent: held[0]!.s.agent ?? null, at: at + 1, id: gate.id },
-    decision: d.decision,
-    by: { email: d.actor?.email ?? null, role: d.actor?.role ?? null, via: d.by },
-    ...(note ? { note } : {}),
-    ...(d.raise !== undefined ? { raise: d.raise } : {}),
-  });
-  if (hookInput) {
-    const v = await askApprovalBefore(tenant, workspace, run, hookInput);
-    await noteOnRun(tenant, workspace, run.id, v.events, at);
-    if (!v.allow) throw new ApprovalError(`${v.refuse?.failed ? `the approval.before hook ${v.refuse.hook} failed, so the decision was not taken` : `hook ${v.refuse?.hook} refused the ${d.decision === "approve" ? "approval" : "rejection"}`}: ${v.refuse?.reason ?? ""}`, 403);
-  }
+  // approval.before / approval.after, as at any gate (a clock's stop
+  // excepted). One gate may hold several agents (a parallel group): each is
+  // asked with its own agent's hooks (Codex, 13 Dec 2026).
+  const asked = d.system ? null : await askEveryGate(tenant, workspace, run, d.decision, held.map(({ s, i }) => ({
+    i,
+    input: approvalInput(tenant, workspace, run, {
+      gate: { kind: "budget", agent: s.agent ?? null, at: i + 1, id: gate.id },
+      decision: d.decision,
+      by: { email: d.actor?.email ?? null, role: d.actor?.role ?? null, via: d.by },
+      ...(note ? { note } : {}),
+      ...(d.raise !== undefined ? { raise: d.raise } : {}),
+    }),
+  })));
+  if (asked) for (const [i, lines] of asked.lines) await noteOnRun(tenant, workspace, run.id, lines, i);
   const mine: BudgetAnswer = {
     gate: d.gate,
     id: newBudgetAnswerId(),
@@ -406,7 +459,7 @@ async function decideBudget(
   const laid = await layBudgetAnswer(tenant, workspace, run.id, mine);
   if (laid.stopped) throw new ApprovalError("the run was stopped — its budget gate no longer waits", 409);
   if (!laid.run || (laid.steps.length === 0 && laid.shown.length === 0 && !laid.held)) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
-  if (hookInput) await noteOnRun(tenant, workspace, run.id, await askApprovalAfter(tenant, workspace, laid.run, hookInput), at);
+  if (asked) for (const { i, input } of asked.inputs) await noteOnRun(tenant, workspace, run.id, await askApprovalAfter(tenant, workspace, laid.run, input), i);
   return { run: laid.run, steps: laid.steps.length ? laid.steps : laid.shown };
 }
 

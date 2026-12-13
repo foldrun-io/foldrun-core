@@ -4679,14 +4679,13 @@ async function runStepBody(
       // from before these hooks knows no such purpose and opens nothing, so a
       // rollout fails closed, never past them (FOL-695's rule).
       if (runId) {
-        const flowOf = (() => {
-          try {
-            return readRun(tenant, workspaceName, runId)?.flow ?? null;
-          } catch {
-            return null;
-          }
-        })();
-        const leaseHooks = leaseHooksFor({ tenant, workspace: workspaceName, flow: flowOf ?? `adhoc:${step.agent}`, agent: step.agent, runId, test: testRun });
+        // The run's own record, read once above: its flow's hooks are the
+        // ones asked. A run whose record cannot be read has hooks nobody
+        // can name, so the lease refuses everything they might guard
+        // (Codex, 13 Dec 2026: never an ad hoc agent's hooks in its place).
+        const leaseHooks = runRecord
+          ? leaseHooksFor({ tenant, workspace: workspaceName, flow: runRecord.flow, agent: step.agent, runId, test: testRun })
+          : { context: { account: tenant, project: workspaceName, run_id: runId, agent: step.agent, target: { kind: "agent" as const, name: step.agent }, test: testRun }, broken: "the run's record could not be read, so its flow's hooks are not known" };
         if (leaseHooks) {
           grant.hooks = leaseHooks;
           grant.purpose = "guarded";
@@ -4761,6 +4760,22 @@ async function runStepBody(
         step.status = "failed";
         save();
         return;
+      }
+      // secret.before / network.before are asked by the egress proxy. On a
+      // platform install, an agent they guard does not start without a
+      // lease whose proxy carries its traffic: with none, its sandbox would
+      // reach sites and hold secrets no hook was asked about (Codex, 13 Dec
+      // 2026). On a computer of one's own (no isolation, no proxy) they are
+      // not asked, and the trail says so.
+      if (grant.hooks && !lease?.proxy) {
+        if (isolatedRun()) {
+          push("error", "secret.before / network.before hooks guard this agent, and this install has no egress proxy to ask them on its traffic — refused before it ran");
+          await lease?.release();
+          step.status = "failed";
+          save();
+          return;
+        }
+        push("info", "secret.before / network.before hooks are not asked here: there is no egress proxy on this computer");
       }
       if (runHosts && (!lease?.proxy || !lease.ca)) {
         push("error", RUN_HOSTS_UNHELD);

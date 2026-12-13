@@ -27,6 +27,8 @@
       "./history",
       "./door",
       "./start-hooks",
+      "./platform-hooks",
+      "./deploy-project",
       "./hooks",
       "./kinds",
       "./layout",

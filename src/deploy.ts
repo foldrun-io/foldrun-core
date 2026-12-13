@@ -121,6 +121,8 @@ export interface DeployResult extends DeployPlan {
   /** The commit this workspace is now running, when the caller knows it. */
   commit: string | null;
   preserved: number;
+  /** Set when `expectChanges` was given and the project changed since: nothing was written. */
+  changedSinceAsked?: true;
 }
 
 /**
@@ -863,10 +865,16 @@ export interface DeployOptions {
   /** Keep what is not editable source (planDeploy, saveWorkspace): a
    *  restore takes history's tree, and history tracks source only. */
   keepUntracked?: boolean;
+  /** What the deploy.before hooks were asked about (deployProject): the
+   *  deploy is refused (applied: false, `changedSinceAsked`) if the plan
+   *  now changes other paths — checked in the call that writes. */
+  expectChanges?: { added: string[]; updated: string[]; removed: string[] };
 }
 
 /**
- * Deploy a file list to a workspace, if it checks out.
+ * Deploy a file list to a workspace, if it checks out. Asks no deploy.before
+ * or deploy.after hook: every door deploys through deployProject
+ * (deploy-project.ts), which asks them around this call.
  *
  * Returns the plan either way, with `applied` saying whether anything changed.
  * A refused deploy is a normal outcome, not an exception: the caller is a
@@ -892,6 +900,14 @@ export function deployWorkspace(
     const unexpectedRemovals = plan.removed.filter((p) => !ok.has(p));
     if (unexpectedRemovals.length) {
       return { ...plan, applied: false, commit: null, preserved: 0, unexpectedRemovals };
+    }
+  }
+
+  if (opts.expectChanges) {
+    const same = (a: string[], b: string[]) => a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]);
+    const e = opts.expectChanges;
+    if (!same(plan.added, e.added) || !same(plan.updated, e.updated) || !same(plan.removed, e.removed)) {
+      return { ...plan, applied: false, commit: null, preserved: 0, changedSinceAsked: true };
     }
   }
 

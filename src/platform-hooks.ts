@@ -405,9 +405,28 @@ export function deployInput(args: Omit<DeployHookInput, "files"> & { added: stri
 }
 
 /** A hook folder a deploy changes: `hooks/<name>/…` in the project. */
-function touchesHook(input: DeployHookInput, name: string): boolean {
+function touchesHook(changed: string[], name: string): boolean {
   const pre = `hooks/${name}/`;
-  return [...input.files.added, ...input.files.updated, ...input.files.removed].some((p) => p.startsWith(pre));
+  return changed.some((p) => p.startsWith(pre));
+}
+
+/**
+ * A deploy.before hooks: list that cannot be resolved holds the deploy
+ * closed (Codex, 13 Dec 2026: an unreadable AGENTS.md is no policy only to
+ * an attacker) — except a deploy that mends exactly what is broken: the
+ * project's AGENTS.md when it is the project's that does not read, the
+ * hook's own folder (or AGENTS.md, which names it) when a hook is missing
+ * or does not read. The account's AGENTS.md is never mended by a project's
+ * deploy, so it always holds.
+ */
+function deployProblemMended(problem: string, workspace: string, changed: string[]): boolean {
+  const touchesAgentsMd = changed.includes("AGENTS.md") || changed.includes("project.md");
+  if (problem.startsWith(`${workspace}/AGENTS.md`) || problem.startsWith(`${workspace}/project.md`) || problem.startsWith("the project's AGENTS.md")) return touchesAgentsMd;
+  const missing = /^no hook named ([a-z0-9][a-z0-9-]*) in hooks\//.exec(problem);
+  if (missing) return touchesHook(changed, missing[1]!) || touchesAgentsMd;
+  const broken = /\bhooks\/([a-z0-9][a-z0-9-]*)\b/.exec(problem);
+  if (broken && !/^the account's AGENTS\.md/.test(problem)) return touchesHook(changed, broken[1]!) || touchesAgentsMd;
+  return false;
 }
 
 /**
@@ -415,19 +434,26 @@ function touchesHook(input: DeployHookInput, name: string): boolean {
  * deployed NOW (the account's AGENTS.md and the project's), never the copy
  * being deployed, so a deploy cannot switch off the hook that judges it. A
  * refusal is said to the deployer. A hook that fails refuses — unless this
- * deploy changes that hook's own folder, the way to mend it. A name that
- * resolves to nothing is noted and not asked: its event is unknown, and a
- * deploy is how a missing hook comes back.
+ * deploy changes that hook's own folder, the way to mend it. A hooks: list
+ * that cannot be resolved refuses too, unless this deploy mends what is
+ * broken (deployProblemMended). `changed`: every path the deploy changes —
+ * the whole plan, never the capped list the hook reads.
  */
-export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput): Promise<PlatformVerdict & { notes: string[] }> {
+export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed]): Promise<PlatformVerdict & { notes: string[] }> {
   const { hooks, problems } = platformHooksFor({ tenant, workspace, on: "deploy.before" });
-  const notes = problems.map((p) => `deploy.before hooks: ${p} — not asked`);
+  const notes: string[] = [];
+  for (const p of problems) {
+    if (!deployProblemMended(p, workspace, changed)) {
+      return { allow: false, refuse: { hook: "hooks", reason: `${p} — no deploy goes live until it is mended`, failed: true }, results: [], notes: [`deploy.before hooks: ${p}`] };
+    }
+    notes.push(`deploy.before hooks: ${p} — this deploy mends it, so it was not held`);
+  }
   if (!hooks.length) return { allow: true, results: [], notes };
   const results: PlatformHookResult[] = [];
   const deadline = Date.now() + PLATFORM_LIMITS.budgetMs;
   for (const h of hooks) {
     const left = deadline - Date.now();
-    const mendable = touchesHook(input, h.name);
+    const mendable = touchesHook(changed, h.name);
     const v = left > 0
       ? await runPlatformHooks([h], "deploy.before", input, { key: tenant, failClosed: !mendable, budgetMs: left })
       : { allow: mendable, results: [{ hook: h.name, did: "error" as const, text: `the deploy.before hooks took longer than ${PLATFORM_LIMITS.budgetMs / 1000} s together`, ms: 0 }], ...(mendable ? {} : { refuse: { hook: h.name, reason: `the deploy.before hooks took longer than ${PLATFORM_LIMITS.budgetMs / 1000} s together`, failed: true } }) };

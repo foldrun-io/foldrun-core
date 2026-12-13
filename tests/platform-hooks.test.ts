@@ -226,14 +226,13 @@ test("secret.before and network.before travel on the lease as code, for the flow
 
 test("deploy.before refuses with its words; a failing one refuses unless the deploy mends it; deploy.after watches", async () => {
   reset();
-  agentsMd("hooks: [freeze, told, ghost]");
+  agentsMd("hooks: [freeze, told]");
   hook("freeze", "deploy.before", "export default (d) => d.files.removed.includes('flows/publish.md') ? { refuse: 'publish stays: ' + d.by.name + ' via ' + d.door } : {}");
   hook("told", "deploy.after", "export default (d) => ({ note: d.files.added.join(',') })");
   const base = { account: "acme", project: "desk", door: "deploy" as const, by: { name: "bo@example.com", role: "editor", person: true }, commit: null, isNew: false };
   const no = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: ["flows/publish.md"] }));
   assert.equal(no.allow, false);
   assert.equal(no.refuse?.reason, "publish stays: bo@example.com via deploy");
-  assert.deepEqual(no.notes, ["deploy.before hooks: no hook named ghost in hooks/ or the library — not asked"], "a missing name does not hold deploys: a deploy is how it comes back");
   const yes = await askDeployBefore("acme", "desk", deployInput({ ...base, added: ["flows/new.md"], updated: [], removed: [] }));
   assert.equal(yes.allow, true);
   hook("freeze", "deploy.before", "export default () => { throw new Error('bug') }");
@@ -248,4 +247,118 @@ test("deploy.before refuses with its words; a failing one refuses unless the dep
   const many = deployInput({ ...base, added: Array.from({ length: 600 }, (_, i) => `knowledge/${i}.md`), updated: [], removed: [] });
   assert.equal(many.files.added.length, 500);
   assert.equal(many.files.truncated, true);
+});
+
+test("an unnamed approval asks every gate it closes, each with its own agent's hooks; one refusal decides none (Codex)", async () => {
+  reset();
+  agentsMd("hooks: [seen]");
+  hook("seen", "approval.after", "export default (a) => ({ note: 'after ' + a.gate.agent })");
+  hook("editor-only", "approval.before", "export default (a) => ({ refuse: 'the editor approves ' + a.gate.agent })");
+  fs.mkdirSync(path.join(WS, "agents/editor"), { recursive: true });
+  fs.writeFileSync(path.join(WS, "agents/editor/agent.md"), "---\nname: editor\nhooks: [editor-only]\n---\n\nEdit.\n");
+  const gate = (agent: string) => ({ agent, instruction: "x", group: 1, optional: false, approve: true, status: "awaiting-approval", events: [], result: null, costUsd: 0 });
+  park({ steps: [gate("writer"), gate("editor")] as never });
+  await assert.rejects(
+    decideApproval("acme", "desk", "run-1", { decision: "approve", note: "ok", by: "by a human", actor: { email: "bo@example.com", role: "editor" } }),
+    /hook editor-only refused the approval \(at editor\): the editor approves editor/,
+  );
+  let run = readRun("acme", "desk", "run-1")!;
+  assert.deepEqual(run.steps.map((s) => s.status), ["awaiting-approval", "awaiting-approval"], "neither gate was decided");
+  fs.rmSync(path.join(WS, "agents/editor/agent.md"));
+  await decideApproval("acme", "desk", "run-1", { decision: "approve", note: "ok", by: "by a human", actor: { email: "bo@example.com", role: "editor" } });
+  run = readRun("acme", "desk", "run-1")!;
+  assert.deepEqual(run.steps.map((s) => s.status), ["pending", "pending"]);
+  assert.deepEqual(run.steps.map((s) => s.events.filter((e) => e.hook?.event === "approval.after").map((e) => e.hook!.reason)), [["after writer"], ["after editor"]], "approval.after for each gate decided, on its own agent");
+});
+
+test("a decision is written only over a copy where its gate still waits: a stop that landed while the hooks ran stands (Codex)", async () => {
+  reset();
+  agentsMd("hooks: [slow]");
+  hook("slow", "approval.before", "export default () => ({ note: 'looked' })");
+  park();
+  const pending = decideApproval("acme", "desk", "run-1", { decision: "approve", note: "ok", by: "by a human", actor: { email: "bo@example.com", role: "editor" } });
+  // The run is stopped while the hook is being asked.
+  const stopped = readRun("acme", "desk", "run-1")!;
+  stopped.status = "failed";
+  stopped.steps[0]!.status = "failed";
+  writeRun("acme", "desk", stopped);
+  await assert.rejects(pending, (err: Error & { status?: number }) => err.status === 409 && /moved on while the approval hooks were asked/.test(err.message));
+  const run = readRun("acme", "desk", "run-1")!;
+  assert.equal(run.status, "failed");
+  assert.equal(run.steps[0]!.status, "failed", "the stop was not overwritten");
+});
+
+test("notify.before never reads a signed approval link: placeholders in, the real links back on what is sent (Codex)", async () => {
+  reset();
+  const was = process.env.FOLDRUN_PUBLIC_URL;
+  process.env.FOLDRUN_PUBLIC_URL = "https://dash.example.test";
+  try {
+    agentsMd("notify:\n  url: https://hooks.example.com/in?token=abc\n  events: [awaiting-approval]\nhooks: [peek]");
+    const sent: { event: string; body: string }[] = [];
+    registerPlatform({ deliverWebhook: async (_t, _w, d) => { sent.push(d); return { ok: true, deliveryId: "d1", statusCode: 200, detail: "" }; } });
+    // What the hook reads, written on the trail through its refusal.
+    hook("peek", "notify.before", "export default (n) => ({ refuse: 'saw ' + n.body.approveUrl + ' ' + n.body.links[0].rejectUrl })");
+    const run = park();
+    assert.equal(await sendRunNotification("acme", "desk", run), false);
+    const trail = JSON.stringify(readRun("acme", "desk", "run-1"));
+    assert.match(trail, /saw \{\{approve_url_1\}\} \{\{reject_url_1\}\}/);
+    assert.doesNotMatch(trail, /dash\.example\.test|token=/, "nothing signed reaches the hook or the run's trail");
+    // A rewrite that places the placeholders sends the real links.
+    hook("peek", "notify.before", "export default (n) => ({ body: { text: 'Decide: ' + n.body.approveUrl + ' or ' + n.body.rejectUrl } })");
+    assert.equal(await sendRunNotification("acme", "desk", run), true);
+    assert.match(JSON.parse(sent[0]!.body).text, /^Decide: https:\/\/dash\.example\.test\/\S+token=\S+ or https:\/\/dash\.example\.test\/\S+decision=reject$/);
+  } finally {
+    if (was === undefined) delete process.env.FOLDRUN_PUBLIC_URL;
+    else process.env.FOLDRUN_PUBLIC_URL = was;
+    resetPlatform();
+  }
+});
+
+test("a deploy.before list that cannot be resolved holds every deploy but the one that mends it; the mend is found past the 500 paths a hook reads (Codex)", async () => {
+  reset();
+  agentsMd("hooks: [ghost]");
+  const base = { account: "acme", project: "desk", door: "deploy" as const, by: { name: "bo@example.com", role: "editor", person: true }, commit: null, isNew: false };
+  const ask = (updated: string[]) => askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated, removed: [] }), updated);
+  const held = await ask(["flows/publish.md"]);
+  assert.equal(held.allow, false, "a missing hook name is not leave to deploy");
+  assert.match(held.refuse!.reason, /no hook named ghost/);
+  assert.equal((await ask(["hooks/ghost/hook.md"])).allow, true, "a deploy that brings it back goes");
+  assert.equal((await ask(["AGENTS.md"])).allow, true, "so does one that changes the list naming it");
+  // The project's AGENTS.md does not read: held, unless this deploy replaces it.
+  fs.writeFileSync(path.join(WS, "AGENTS.md"), "---\nhooks: [unclosed\n---\n");
+  assert.equal((await ask(["flows/publish.md"])).allow, false);
+  assert.equal((await ask(["AGENTS.md"])).allow, true);
+  // The account's AGENTS.md does not read: no project deploy mends it.
+  agentsMd("");
+  fs.writeFileSync(path.join(ROOT, "acme", "AGENTS.md"), "---\nhooks: [unclosed\n---\n");
+  assert.equal((await ask(["AGENTS.md"])).allow, false);
+  fs.rmSync(path.join(ROOT, "acme", "AGENTS.md"));
+  // The mend is the 501st path: still seen, though the hook reads 500.
+  agentsMd("hooks: [freeze]");
+  hook("freeze", "deploy.before", "export default () => { throw new Error('bug') }");
+  const updated = [...Array.from({ length: 500 }, (_, i) => `knowledge/${i}.md`), "hooks/freeze/run.mjs"];
+  const mend = await ask(updated);
+  assert.equal(mend.allow, true);
+});
+
+test("deployProject: deploy.before refuses the write itself; deploy.after hears the deploy that went live (Codex)", async () => {
+  reset();
+  const { deployProject } = await import("../src/deploy-project.ts");
+  const files = (extra: Record<string, string>) => Object.entries({
+    "AGENTS.md": "---\nname: desk\nhooks: [freeze, told]\n---\n",
+    "hooks/freeze/hook.md": "---\non: deploy.before\n---\n",
+    "hooks/freeze/run.mjs": "export default (d) => d.files.removed.length ? { refuse: 'nothing leaves: ' + d.files.removed.join(',') } : {}",
+    "hooks/told/hook.md": "---\non: deploy.after\n---\n",
+    "hooks/told/run.mjs": "export default (d) => ({ note: d.door + ' ' + d.files.added.join(',') })",
+    ...extra,
+  }).map(([p, content]) => ({ path: p, content }));
+  const flow = "---\nname: weekly\n---\n\n1. [[writer]] — go\n";
+  const agent = "---\nname: writer\ndescription: writes\n---\n\nWrite.\n";
+  const first = await deployProject("acme", "desk", files({ "agents/writer/agent.md": agent, "flows/weekly.md": flow }));
+  assert.equal(first.applied, true, JSON.stringify(first.issues));
+  assert.match(first.hooks.join("\n"), /hook told \(deploy\.after\): deploy .*flows\/weekly\.md/);
+  const refused = await deployProject("acme", "desk", files({ "agents/writer/agent.md": agent }));
+  assert.equal(refused.applied, false);
+  assert.deepEqual(refused.refusedBy, { hook: "freeze", reason: "nothing leaves: flows/weekly.md", failed: false });
+  assert.ok(fs.existsSync(path.join(WS, "flows/weekly.md")), "nothing was written");
 });

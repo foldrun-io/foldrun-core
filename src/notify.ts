@@ -62,8 +62,23 @@ async function notifyHooks(
   workspace: string,
   input: Omit<NotifyHookInput, "account" | "project">,
   onRun?: RunRecord,
+  /** Signed links that decide as the reader (approvalLinks): never handed
+   *  to project code, whose notes and errors are written on the run
+   *  (Codex, 13 Dec 2026). The hook reads and may move a placeholder;
+   *  the real link goes back in only on the body that is sent. */
+  links?: { placeholder: string; url: string }[],
 ): Promise<{ send: boolean; body: Record<string, unknown> }> {
-  const v = await askNotifyBefore(tenant, workspace, { account: tenant, project: workspace, ...input });
+  // Longest first: a reject link is its approve link with more on the end.
+  const pairs = [...(links ?? [])].sort((a, b) => b.url.length - a.url.length);
+  const swap = (v: unknown, from: "url" | "placeholder", to: "url" | "placeholder"): unknown => {
+    if (typeof v === "string") return pairs.reduce((t, p) => t.split(p[from]).join(p[to]), v);
+    if (Array.isArray(v)) return v.map((x) => swap(x, from, to));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x, from, to)]));
+    return v;
+  };
+  const masked = pairs.length ? { ...input, body: swap(input.body, "url", "placeholder") as Record<string, unknown> } : input;
+  const asked = await askNotifyBefore(tenant, workspace, { account: tenant, project: workspace, ...masked });
+  const v = pairs.length ? { ...asked, body: swap(asked.body, "placeholder", "url") as Record<string, unknown> } : asked;
   if (onRun && v.events.length) await noteOnRun(tenant, workspace, onRun.id, v.events);
   else for (const e of v.events) opsLog("info", "notify.hook", { tenant, workspace, text: e.text.slice(0, 300) });
   if (v.send && input.channel === "email") {
@@ -882,6 +897,11 @@ export async function sendRunNotification(
   const cli = face?.cli ?? "foldrun";
   const links = run.status === "awaiting-approval" ? approvalLinks(tenant, workspace, run, config.email ?? null, face?.origin ?? null) : null;
   const body = { ...baseBody, ...(links ?? {}) };
+  // What a notify.before hook reads in place of each signed link.
+  const masks = (links?.links ?? []).flatMap((l) => [
+    { placeholder: `{{approve_url_${l.step + 1}}}`, url: l.approveUrl },
+    { placeholder: `{{reject_url_${l.step + 1}}}`, url: l.rejectUrl },
+  ]);
 
   try {
     if (config.email) {
@@ -928,7 +948,7 @@ export async function sendRunNotification(
                 : links.links.map((l) => `\n${l.step + 1} · ${l.agent}\nApprove: ${l.approveUrl}\nReject: ${l.rejectUrl}\n`).join("")
               : ""),
         },
-      }, run);
+      }, run, masks);
       if (!gate.send) return false;
       const r = await sendMail({
         tenant,
@@ -961,7 +981,7 @@ export async function sendRunNotification(
       return false;
     }
     // notify.before: the project's own code may stop it or change its body.
-    const gate = await notifyHooks(tenant, workspace, { kind: "run", status: event, channel: "webhook", to: hostOfUrl(target.url), run_id: run.id, flow: run.flow, test: run.test === true, body }, run);
+    const gate = await notifyHooks(tenant, workspace, { kind: "run", status: event, channel: "webhook", to: hostOfUrl(target.url), run_id: run.id, flow: run.flow, test: run.test === true, body }, run, masks);
     if (!gate.send) return false;
     const r = await platform.deliverWebhook(tenant, workspace, { event, body: JSON.stringify(gate.body), retry: true });
     if (!r.ok) {

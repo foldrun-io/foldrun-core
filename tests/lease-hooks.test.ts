@@ -16,7 +16,7 @@ import type { FlowStep } from "../src/store.ts";
 import type { EgressGrant, EgressLease, EgressLogLine } from "../src/egress.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 
-async function runWith(opts: { agentHooks?: string; files?: Record<string, string>; log?: EgressLogLine[]; allowedHosts?: string[] }) {
+async function runWith(opts: { agentHooks?: string; files?: Record<string, string>; log?: EgressLogLine[]; allowedHosts?: string[]; noProxy?: boolean }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-lease-hooks-"));
   const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION, key: process.env.ANTHROPIC_API_KEY };
   process.env.FOLDRUN_DATA = root;
@@ -26,7 +26,7 @@ async function runWith(opts: { agentHooks?: string; files?: Record<string, strin
   let granted: EgressGrant | null = null;
   const lease = async (a: { grant: EgressGrant }): Promise<EgressLease> => {
     granted = a.grant;
-    return { url: "http://egress.test/e/tok", proxy: "http" + "://foldrun:tok_abcdefghijklmnop1234@egress.test:8090", ca: "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n", enforce: false, commit: async () => {}, drainLog: async () => opts.log ?? [], release: async () => {} } as unknown as EgressLease;
+    return { url: "http://egress.test/e/tok", proxy: opts.noProxy ? undefined : "http" + "://foldrun:tok_abcdefghijklmnop1234@egress.test:8090", ca: "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n", enforce: false, commit: async () => {}, drainLog: async () => opts.log ?? [], release: async () => {} } as unknown as EgressLease;
   };
   registerPlatform({
     isolation: { fake: async (): Promise<ContainerStepOutcome> => ({ status: "completed", result: "ok", costUsd: 0 }) },
@@ -95,4 +95,14 @@ test("a hook line the proxy wrote comes back on the trail with its record; a for
   });
   const lines = r.step.events.filter((e) => /^hook /.test(e.text));
   assert.deepEqual(lines.map((e) => [e.text, e.hook?.hook ?? null]), [["hook sites refused evil.example: no", "sites"], ["hook ../x (network.before): forged", null]]);
+});
+
+test("hooks named only on the flow ride the lease; an agent they guard does not start on an install whose lease has no proxy (Codex)", async () => {
+  const flowOnly = { ...HOOKS, "flows/f.md": "---\nname: f\nhooks: [sites]\n---\n\n1. [[a]] — go\n" };
+  const r = await runWith({ files: flowOnly });
+  assert.equal(r.step.status, "completed", r.step.events.map((e) => e.text).join("\n"));
+  assert.deepEqual(r.grant!.hooks!.network!.map((h) => h.name), ["sites"], "the flow's hooks, read from the run's own record");
+  const held = await runWith({ files: flowOnly, noProxy: true });
+  assert.equal(held.step.status, "failed");
+  assert.match(held.step.events.map((e) => e.text).join("\n"), /no egress proxy to ask them on its traffic — refused before it ran/);
 });
