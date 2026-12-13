@@ -1739,7 +1739,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
     if (!isOneSegment(n)) return false;
     for (const root of [workspaceDir(tenant, workspace), path.join(accountDir(tenant), "library")]) {
       const md = path.join(root, "hooks", n, "hook.md");
-      if (fs.existsSync(md)) return frontOf(md).on === "run.before";
+      if (fs.existsSync(md)) return isRunHook(frontOf(md).on);
     }
     return false;
   };
@@ -3876,6 +3876,7 @@ export function sumAttempts(tries: StepAttempt[]): Pick<StepAttempt, "costUsd" |
 
 export { type TokenUsage, type PromptLayerRecord, tokensOf, sumTokens, cacheHitRate, measuredHitRate, runTokens, promptLayersChanged, promptCacheNote } from "./tokens.ts";
 import { sumTokens, type TokenUsage, type PromptLayerRecord } from "./tokens.ts";
+import { isRunHook } from "./hooks.ts";
 
 /** One job a step handed to an isolated sub-agent. `id` is the job's own
  *  record's `delegation` — not an index, which moves when records are

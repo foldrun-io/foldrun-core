@@ -1802,3 +1802,58 @@ both("an earlier attempt's wait does not lengthen this attempt's timeout: (FOL-6
   assert.equal(r.out?.status, "failed", String(r.error));
   assert.ok(r.events.some((e) => /timed out after 1s/.test(e.text)), JSON.stringify(r.events.map((e) => e.text)));
 });
+
+// ---- The engine's own hooks on foldrun's loop (13 Dec 2026): model.before
+// before each request after a tool batch (PostToolBatch), model.after on each
+// reply, compaction.before before a summary (PreCompact). engine-hooks.test.ts
+// holds step-exec's half.
+const hookFile = (name: string, on: string, code: string): Record<string, string> => ({
+  [`../../hooks/${name}/hook.md`]: `---\non: ${on}\n---\n`,
+  [`../../hooks/${name}/run.mjs`]: code,
+});
+
+both("model.before adds to the next request after a tool batch, and a refusal there ends the agent before it is sent", async ({ step }) => {
+  const ADD = `let s = ""; for await (const c of process.stdin) s += c; const e = JSON.parse(s);
+console.log(JSON.stringify({ context: "call " + e.call + " after " + (e.after_tools ?? []).join(",") }));`;
+  const r = await step([
+    { content: [use("t1", "Read", { file_path: "a.txt" })] },
+    { content: [say("done")] },
+  ], { files: { "a.txt": "hello", ...hookFile("note", "model.before", ADD) }, hookNames: ["note"] } as never);
+  assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
+  assert.equal(r.requests.length, 2);
+  assert.match(JSON.stringify(r.requests[0].body.messages[0]), /do the task\\n\\ncall 1/);
+  const second = r.requests[1].body.messages.at(-1);
+  assert.equal(second.role, "user");
+  assert.equal(second.content[0].type, "tool_result");
+  assert.ok(second.content.some((b: { type: string; text?: string }) => b.type === "text" && b.text === "call 2 after Read"), JSON.stringify(second.content));
+
+  const STOP = `let s = ""; for await (const c of process.stdin) s += c; const e = JSON.parse(s);
+console.log(JSON.stringify(e.call > 1 ? { decision: "deny", reason: "one request only" } : {}));`;
+  const stopped = await step([
+    { content: [use("t1", "Read", { file_path: "a.txt" })] },
+    { content: [say("never")] },
+  ], { files: { "a.txt": "hello", ...hookFile("stop", "model.before", STOP) }, hookNames: ["stop"] } as never);
+  assert.equal(stopped.out!.status, "failed");
+  assert.equal(stopped.requests.length, 1, "the second request was never sent");
+  assert.ok(stopped.events.some((e) => e.type === "error" && /one request only/.test(e.text)));
+});
+
+both("model.after sees each reply once, and compaction.before's words reach the summary request", async ({ step }) => {
+  const LOG = `import fs from "node:fs"; let s = ""; for await (const c of process.stdin) s += c;
+fs.appendFileSync(process.cwd() + "/../../after.log", s + "\\n"); console.log("{}");`;
+  const KEEP = `console.log(JSON.stringify({ context: "Keep the word PINEAPPLE." }));`;
+  const r = await step([
+    ...threeReads(50_000),
+    { content: [say("## Goal\nRead the big file.")] },
+    { content: [say("It is all x.")] },
+  ], { files: { "big.txt": BIG, ...hookFile("after", "model.after", LOG), ...hookFile("keep", "compaction.before", KEEP) }, hookNames: ["after", "keep"], contextWindow: 60_000 } as never);
+  assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
+  const summaryAt = r.requests.findIndex((q) => /context summarization assistant/.test(JSON.stringify(q.body.system ?? "")));
+  assert.ok(summaryAt > 0);
+  assert.match(r.requests[summaryAt].body.messages[0].content[0].text, /What the summary must keep[\s\S]*Keep the word PINEAPPLE\./);
+  const replies = fs.readFileSync(path.join(r.root, "after.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  // Three reads and the answer: the summary is not one of the agent's replies.
+  assert.deepEqual(replies.map((x) => x.call), [1, 2, 3, 4]);
+  assert.equal(replies[3].text, "It is all x.");
+  assert.ok(r.events.some((e) => (e.extra?.hook as { event?: string } | undefined)?.event === "compaction.before"));
+});

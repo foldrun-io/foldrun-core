@@ -418,7 +418,7 @@ test("readHookDef / resolveHooks / checkHooksDir", () => {
     const r = resolveHooks({ workspaceRoot: w.ws, libraryRoot: lib, names: ["good", "shared", "good", "nope", "bad-on"] });
     assert.deepEqual(r.hooks.map((h) => `${h.name}:${h.scope}`), ["good:workspace", "shared:account"]);
     assert.deepEqual(r.missing, ["nope"]);
-    assert.match(r.errors[0], /run.end is not available yet/);
+    assert.match(r.errors[0], /a run that ended is on: run.after/);
     const problems = checkHooksDir(path.join(w.ws, "hooks"), "workspace");
     assert.equal(problems.length, 3);
     assert.ok(problems.some((p) => /tool: only means something/.test(p)));

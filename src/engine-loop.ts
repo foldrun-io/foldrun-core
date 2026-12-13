@@ -511,11 +511,21 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     const older = (c: number) => messages.slice(0, c).reduce((n, m) => n + estimateTokens(m), 0);
     for (const later of cutPoints(messages)) if (later > cut && older(cut) < 1_024) cut = later;
     if (older(cut) < 1_024) return { ok: false, why: "there was too little older to summarise" };
+    // PreCompact hooks (the SDK's event): told before a summary is asked for;
+    // what they say the summary must keep is added to the request for it.
+    const keep: string[] = [];
+    for (const hook of o.preCompact) {
+      const out = await hook({ hook_event_name: "PreCompact", session_id: sessionId, cwd: o.cwd, trigger: "auto", custom_instructions: null, foldrun_trigger: trigger }, undefined, { signal });
+      const said = (out as { customInstructions?: unknown } | undefined)?.customInstructions;
+      if (typeof said === "string" && said.trim()) keep.push(said.trim());
+    }
+    if (signal.aborted || interrupted()) return { ok: false, why: "stopped" };
     // No thinking summary on this one: nobody reads it (Codex).
     const ask = { ...o, systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, systemTail: undefined, tools: [], serverTools: undefined, partial: false, thinkingDisplay: null, effort: null };
     // The request itself must fit: the conversation's text is held to the
     // window less the reply's reserve and the prompts, newest part kept.
-    const request = [{ role: "user", content: [{ type: "text", text: summaryRequest(messages.slice(0, cut), previousSummary(messages), Math.max(4_000, (room - 3_000) * 4)) }] }];
+    const guidance = keep.length ? `\n\nWhat the summary must keep, as the person's own rules say:\n${keep.join("\n").slice(0, 8_000)}` : "";
+    const request = [{ role: "user", content: [{ type: "text", text: summaryRequest(messages.slice(0, cut), previousSummary(messages), Math.max(4_000, (room - 3_000) * 4 - guidance.length)) + guidance }] }];
     let reply: Turn;
     const track: { turn?: Turn } = {};
     try {
@@ -750,6 +760,19 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       return { type: "tool_result", tool_use_id: String(p.block.id), content, ...(isError ? { is_error: true } : {}) };
     });
     const context = done.flatMap((d) => d.context);
+    // PostToolBatch hooks (the SDK's event): the batch is in, the next model
+    // call has not gone out. What they add goes with the results; one that
+    // says `continue: false` ends the loop here.
+    for (const hook of o.batch) {
+      const out = (await hook({ hook_event_name: "PostToolBatch", session_id: sessionId, cwd: o.cwd, tool_calls: planned.map((p) => ({ tool_name: String(p.block.name), tool_input: p.decision.input, tool_use_id: String(p.block.id) })) }, undefined, { signal })) as { continue?: boolean; stopReason?: string; hookSpecificOutput?: { additionalContext?: string } } | undefined;
+      if (interrupted() || signal.aborted) return;
+      if (out?.continue === false) {
+        yield { ...result("error_during_execution", null), errors: [out.stopReason || "a hook ended the turn"] };
+        return;
+      }
+      const add = out?.hookSpecificOutput?.additionalContext;
+      if (typeof add === "string" && add) context.push(add);
+    }
     // After the results: what hooks add, then what the person sent meanwhile.
     const content: Block[] = [...results, ...context.map((c) => ({ type: "text", text: c })), ...steered()];
     messages.push({ role: "user", content });

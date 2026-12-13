@@ -11,7 +11,7 @@
 import { MAX_TIMER_MS, setLongTimeout } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
-import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, type HookDef, type HookRecord } from "./hooks.ts";
+import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, type HookDef, type HookEvent, type HookRecord } from "./hooks.ts";
 import fs from "node:fs";
 import { openPlain } from "./safe-open.ts";
 import os from "node:os";
@@ -26,7 +26,7 @@ import type { OperatorEvent, PersonWaits } from "./operator.ts";
 import { notApprovedReason, type Approver } from "./hook-ask.ts";
 import { spawn } from "node:child_process";
 import { checkPaths, checkBashInput, isFilesystemTool, linkWorkspace, workspaceLinkEnv, resolveAgentPath, isWithin } from "./confine.ts";
-import { DELEGATE_TOOLS, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
+import { DELEGATE_TOOLS, delegateToolName, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
 import { hostSafeEnv } from "./host-env.ts";
 import { sandboxShape, sdkLimitEnv, stepCommandLimits } from "./command-limits.ts";
 import { startStepWatchdogThread } from "./step-watchdog.ts";
@@ -603,13 +603,156 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       record({ hook: hook.name, event: "agent.before", did: "note", reason: a.note, ms: a.ms });
     }
   }
+  // The engine's own hooks (13 Dec 2026): each model call and reply, work
+  // handed to a sub-agent and back, a memory saved, a conversation shortened.
+  const hooksOn = (e: HookEvent) => hooks.filter((h) => h.on === e);
+  const modelBefore = hooksOn("model.before");
+  const modelAfter = hooksOn("model.after");
+  const subagentBefore = hooksOn("subagent.before");
+  const subagentAfter = hooksOn("subagent.after");
+  const memoryBefore = hooksOn("memory.before");
+  const compactionBefore = hooksOn("compaction.before");
+  /** A gate's chain (model.before, subagent.before): in order, the first deny
+   *  ends it, a hook that fails refuses, what each adds is kept in order. */
+  const gateChain = async (list: HookDef[], event: HookEvent, payload: Record<string, unknown>, via?: string, tool?: string): Promise<{ deny?: string; context: string[] }> => {
+    const context: string[] = [];
+    for (const hook of list) {
+      const a = await callHook(hook, { ...hookBase, ...(via ? { subagent: via } : {}), event, hook: hook.name, ...payload });
+      if (!a.ok) {
+        record({ hook: hook.name, event, did: "error", ...(tool ? { tool } : {}), reason: `${a.failure}, so it is refused`, ms: a.ms }, via);
+        return { deny: `hook ${hook.name} failed (${a.failure}), so it is refused`, context };
+      }
+      if (a.decision === "deny") {
+        record({ hook: hook.name, event, did: "deny", ...(tool ? { tool } : {}), reason: a.reason, ms: a.ms }, via);
+        return { deny: `hook ${hook.name}: ${a.reason}`, context };
+      }
+      if (a.context) {
+        context.push(a.context);
+        record({ hook: hook.name, event, did: "context", ...(tool ? { tool } : {}), ms: a.ms }, via);
+      } else if (a.note) record({ hook: hook.name, event, did: "note", ...(tool ? { tool } : {}), reason: a.note, ms: a.ms }, via);
+    }
+    return { context };
+  };
+  /** A watcher's chain (model.after, subagent.after): every hook; a failure is a line, never a stop. */
+  const watchChain = async (list: HookDef[], event: HookEvent, payload: Record<string, unknown>, via?: string, tool?: string): Promise<void> => {
+    for (const hook of list) {
+      const a = await callHook(hook, { ...hookBase, ...(via ? { subagent: via } : {}), event, hook: hook.name, ...payload });
+      if (!a.ok) record({ hook: hook.name, event, did: "error", ...(tool ? { tool } : {}), reason: a.failure, ms: a.ms }, via);
+      else if (a.note) record({ hook: hook.name, event, did: "note", ...(tool ? { tool } : {}), reason: a.note, ms: a.ms }, via);
+    }
+  };
+  /** Work handed to a sub-agent: the SDK's Agent call (its own sandbox's
+   *  sub-agents are `delegate_<name>` tools). A sub-agent hands nothing on:
+   *  depth one. */
+  const delegationOf = (tool: string, input: Record<string, unknown>, agentId?: string): { agent: string; field: "prompt" | "job"; task: string; own: boolean } | null => {
+    if (agentId) return null;
+    if ((DELEGATE_TOOLS as readonly string[]).includes(tool)) return { agent: String(input.subagent_type ?? "subagent"), field: "prompt", task: String(input.prompt ?? ""), own: false };
+    const prefix = "mcp__foldrun_delegate__";
+    if (!tool.startsWith(prefix)) return null;
+    const short = tool.slice(prefix.length);
+    const agent = opts.delegateNames?.find((n) => delegateToolName(n) === short) ?? short.replace(/^delegate_/, "");
+    return { agent, field: "job", task: String(input.job ?? ""), own: true };
+  };
+  /** Where a write lands in memory/ — the agent's own or the project's — with
+   *  the text it saves, one per file an edit touches. `set` puts a hook's
+   *  rewrite in place. Bash is not read: a tool.before hook sees the shell. */
+  const memoryRoots = [{ dir: path.join(agentDir, "memory"), label: "memory" }, { dir: path.join(workspaceRoot, "memory"), label: "workspace/memory" }];
+  const memoryLabel = (raw: unknown): string | null => {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const abs = resolveAgentPath(workspaceRoot, agentDir, raw);
+    let real = abs;
+    try { real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); } catch { /* not there yet */ }
+    for (const r of memoryRoots) {
+      let rootReal = r.dir;
+      try { rootReal = fs.realpathSync(r.dir); } catch { /* not there yet */ }
+      for (const [a, root] of [[abs, r.dir], [real, rootReal]] as const) {
+        if (isWithin(root, a) && path.resolve(a) !== path.resolve(root)) return `${r.label}/${path.relative(root, a).split(path.sep).join("/")}`;
+      }
+    }
+    return null;
+  };
+  type MemoryTarget = { path: string; text: Record<string, unknown>; set: (input: Record<string, unknown>, content: string) => Record<string, unknown> };
+  const memoryTargets = (tool: string, input: Record<string, unknown>): MemoryTarget[] => {
+    if (!["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(tool)) return [];
+    const out: MemoryTarget[] = [];
+    const main = memoryLabel(input.file_path ?? input.notebook_path);
+    if (tool === "Write" && main) out.push({ path: main, text: { content: String(input.content ?? "") }, set: (i, c) => ({ ...i, content: c }) });
+    else if (tool === "NotebookEdit" && main) out.push({ path: main, text: { new_source: String(input.new_source ?? "") }, set: (i, c) => ({ ...i, new_source: c }) });
+    else if ((tool === "Edit" || tool === "MultiEdit") && Array.isArray(input.edits)) {
+      (input.edits as unknown[]).forEach((e, n) => {
+        const o = (e && typeof e === "object" ? e : {}) as Record<string, unknown>;
+        const at = tool === "MultiEdit" ? main : memoryLabel(o.file_path);
+        if (!at) return;
+        out.push({ path: at, text: { old_string: String(o.old_string ?? ""), new_string: String(o.new_string ?? "") }, set: (i, c) => ({ ...i, edits: (i.edits as unknown[]).map((x, k) => (k === n ? { ...(x as Record<string, unknown>), new_string: c } : x)) }) });
+      });
+    } else if (tool === "Edit" && main) out.push({ path: main, text: { old_string: String(input.old_string ?? ""), new_string: String(input.new_string ?? "") }, set: (i, c) => ({ ...i, new_string: c }) });
+    return out;
+  };
+  /** memory.before and subagent.before on one call, before tool.before: a
+   *  refusal, or the input after their rewrites (null when unchanged). */
+  const engineGates = async (tool: string, input: Record<string, unknown>, agentId: string | undefined, via: string | undefined): Promise<{ deny: string } | { input: Record<string, unknown> | null }> => {
+    let current = input;
+    let changed = false;
+    if (subagentBefore.length) {
+      const d = delegationOf(tool, current, agentId);
+      if (d) {
+        const g = await gateChain(subagentBefore, "subagent.before", { delegation: { agent: d.agent, task: d.task, sandbox: d.own ? "own" : "shared" } }, via, tool);
+        if (g.deny) return { deny: g.deny };
+        if (g.context.length) {
+          current = { ...current, [d.field]: `${d.task}\n\n${g.context.join("\n\n")}` };
+          changed = true;
+        }
+      }
+    }
+    if (memoryBefore.length) {
+      for (const t of memoryTargets(tool, current)) {
+        for (const hook of memoryBefore) {
+          const a = await callHook(hook, { ...hookBase, ...(via ? { subagent: via } : {}), event: "memory.before", hook: hook.name, memory: { path: t.path, tool, ...t.text } });
+          if (!a.ok) {
+            record({ hook: hook.name, event: "memory.before", did: "error", tool, reason: `${a.failure}, so ${t.path} is not saved`, ms: a.ms }, via);
+            return { deny: `hook ${hook.name} failed (${a.failure}), so ${t.path} is not saved` };
+          }
+          if (a.decision === "deny") {
+            record({ hook: hook.name, event: "memory.before", did: "deny", tool, reason: `${t.path}: ${a.reason}`, ms: a.ms }, via);
+            return { deny: `hook ${hook.name}: ${a.reason} (${t.path} is not saved)` };
+          }
+          if (a.content !== undefined) {
+            current = t.set(current, a.content);
+            // Later hooks see what this one saves instead.
+            t.text = "content" in t.text ? { content: a.content } : "new_source" in t.text ? { new_source: a.content } : { ...t.text, new_string: a.content };
+            changed = true;
+            record({ hook: hook.name, event: "memory.before", did: "rewrite", tool, reason: t.path, ms: a.ms }, via);
+          } else if (a.note) record({ hook: hook.name, event: "memory.before", did: "note", tool, reason: `${t.path}: ${a.note}`, ms: a.ms }, via);
+        }
+      }
+    }
+    return { input: changed ? current : null };
+  };
+  /** The agent's own model calls so far (its sub-agents' are theirs), for model.before / model.after. */
+  let modelCalls = 0;
+  /** The agent's own model requests model.before was asked about: counted
+   *  where they are asked, not from the replies (the SDK's messages may reach
+   *  this loop after its next request went out). */
+  let modelRequests = 1;
+  /** Why a model.before hook ended the agent, when one did. */
+  let hookStop: string | undefined;
+  // model.before, the first call: after agent.before, before anything is paid
+  // for. Not for a run: line, which calls no model.
+  if (modelBefore.length && opts.command === undefined) {
+    const g = await gateChain(modelBefore, "model.before", { call: 1, prompt });
+    if (g.deny) {
+      emit("error", `the model was not called — ${g.deny}`);
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    }
+    if (g.context.length) prompt = `${prompt}\n\n${g.context.join("\n\n")}`;
+  }
   const toolHooks = hooks.filter((h) => h.on === "tool.before");
   // The SDK's own timeout for the PreToolUse callback: every tool.before hook
   // in turn at its own timeout, the longest wait for a person when one of
   // them may ask (FOL-167), and a margin for foldrun's own checks. Past it
   // the call is blocked (onFailure below), so it must never be the shorter.
   const preToolTimeoutSec = Math.ceil(
-    toolHooks.reduce((sum, h) => sum + h.timeoutSec, 0)
+    [...toolHooks, ...subagentBefore, ...memoryBefore].reduce((sum, h) => sum + h.timeoutSec, 0)
       + (toolHooks.some(hookMayAsk) ? Math.max(0, opts.approvalWaitSec ?? 0) + 30 : 0)
       + 60,
   );
@@ -810,11 +953,22 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                 return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: refusal.message } };
               }
             }
+            // memory.before and subagent.before — after foldrun's own checks and
+            // before tool.before, which sees the call as they left it.
+            let engineInput: Record<string, unknown> | null = null;
+            if (subagentBefore.length || memoryBefore.length) {
+              const g = await engineGates(hookInput.tool_name, (verdict?.updatedInput ?? hookInput.tool_input ?? {}) as Record<string, unknown>, agentId, via);
+              if ("deny" in g) {
+                if (counter.active) counter.refund(callKeysFor(hookInput.tool_name, hookInput.tool_input as Record<string, unknown>, opts.toolOwners));
+                return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: g.deny } };
+              }
+              engineInput = g.input;
+            }
             // tool.before hooks — after foldrun's own checks, so a hook never
             // sees a call that was going to be refused anyway, and handed the
             // input as the tool would get it (the workspace/ prefix expanded).
             if (toolHooks.length) {
-              const input = (verdict?.updatedInput ?? hookInput.tool_input ?? {}) as Record<string, unknown>;
+              const input = (engineInput ?? verdict?.updatedInput ?? hookInput.tool_input ?? {}) as Record<string, unknown>;
               // A sub-agent's call says so: a hook that guards the step's own
               // model differently from its delegates can tell them apart.
               const v = await runToolCallHooks(toolHooks, { tool: hookInput.tool_name, input, base: via ? { ...hookBase, subagent: via } : hookBase }, callHook);
@@ -888,6 +1042,20 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                 return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, updatedInput: checked.input } };
               }
             }
+            // A memory or delegation rewrite no tool.before hook changed: answered
+            // "allow", so it goes through the same checks a rewrite does.
+            if (engineInput) {
+              const final = engineInput;
+              const again = isFilesystemTool(hookInput.tool_name) ? checkPaths(hookInput.tool_name, final, { agentDir, workspaceRoot, libraryRoot, configWrites: opts.configWrites }) : { ok: true as const };
+              const delegation = guardSubagent ? guardSubagent({ agentId, agentType, tool: hookInput.tool_name, input: final }) : null;
+              if (!again.ok || delegation) {
+                const why = `the rewritten call: ${delegation ?? again.reason}`;
+                if (counter.active) counter.refund(callKeysFor(hookInput.tool_name, hookInput.tool_input as Record<string, unknown>, opts.toolOwners));
+                emit("error", why, via ? { subagent: via } : undefined);
+                return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: why } };
+              }
+              return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, updatedInput: (again.updatedInput ?? final) as Record<string, unknown> } };
+            }
             if (!verdict?.updatedInput) return {};
             return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, updatedInput: verdict.updatedInput } };
           }],
@@ -896,11 +1064,69 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         // after its next tool call, as context — never as a change to what it
         // may do. A model that is only writing, calling no tools, hears it at
         // the next call it makes.
-        ...(opts.inbox || resultHooks.length
+        // model.before for every model call after the first: the SDK's
+        // PostToolBatch, which foldrun's loop fires the same way. A refusal
+        // ends the agent; what the hooks add goes with the tool results. The
+        // agent's own calls only: a sub-agent's turns are its own business.
+        ...(modelBefore.length
+          ? {
+              PostToolBatch: [{
+                onFailure: "block" as const,
+                timeout: modelBefore.reduce((sum, h) => sum + h.timeoutSec, 0) + 30,
+                hooks: [async (hookInput: HookInput) => {
+                  if (hookInput.hook_event_name !== "PostToolBatch") return {};
+                  if ("agent_id" in hookInput && hookInput.agent_id) return {};
+                  const calls = ((hookInput as { tool_calls?: { tool_name?: unknown }[] }).tool_calls ?? []).map((c) => String(c?.tool_name ?? ""));
+                  const g = await gateChain(modelBefore, "model.before", { call: ++modelRequests, after_tools: calls });
+                  if (g.deny) {
+                    hookStop = g.deny;
+                    endWith("hook");
+                    return { continue: false, stopReason: g.deny };
+                  }
+                  return g.context.length ? { hookSpecificOutput: { hookEventName: "PostToolBatch" as const, additionalContext: g.context.join("\n\n") } } : {};
+                }],
+              }],
+            }
+          : {}),
+        // compaction.before watches a long conversation about to be shortened.
+        // What it says the summary must keep goes to foldrun's own loop; the
+        // SDK summarises by its own rules, and the trail says so.
+        ...(compactionBefore.length
+          ? {
+              PreCompact: [{
+                timeout: compactionBefore.reduce((sum, h) => sum + h.timeoutSec, 0) + 30,
+                hooks: [async (hookInput: HookInput) => {
+                  if (hookInput.hook_event_name !== "PreCompact") return {};
+                  if ("agent_id" in hookInput && hookInput.agent_id) return {};
+                  const trigger = String((hookInput as { foldrun_trigger?: unknown }).foldrun_trigger ?? (hookInput as { trigger?: unknown }).trigger ?? "auto");
+                  const keep: string[] = [];
+                  for (const hook of compactionBefore) {
+                    const a = await callHook(hook, { ...hookBase, event: "compaction.before", hook: hook.name, trigger, calls: modelCalls });
+                    if (!a.ok) record({ hook: hook.name, event: "compaction.before", did: "error", reason: a.failure, ms: a.ms });
+                    else if (a.context) {
+                      keep.push(a.context);
+                      record({ hook: hook.name, event: "compaction.before", did: "context", ms: a.ms });
+                    } else if (a.note) record({ hook: hook.name, event: "compaction.before", did: "note", reason: a.note, ms: a.ms });
+                  }
+                  if (!keep.length) return {};
+                  if (opts.engine === "foldrun") return { customInstructions: keep.join("\n\n") } as Record<string, unknown>;
+                  emit("info", "compaction.before: what the hooks said the summary must keep is on the trail; this agent's model loop summarises by its own rules");
+                  return {};
+                }],
+              }],
+            }
+          : {}),
+        ...(opts.inbox || resultHooks.length || subagentAfter.length
           ? {
               PostToolUse: [{
                 hooks: [async (hookInput: HookInput) => {
                   if (hookInput.hook_event_name !== "PostToolUse") return {};
+                  // subagent.after: the job came back. Watches; the parent reads the result as it is.
+                  if (subagentAfter.length) {
+                    const agentId = "agent_id" in hookInput && hookInput.agent_id ? String(hookInput.agent_id) : undefined;
+                    const d = delegationOf(hookInput.tool_name, (hookInput.tool_input ?? {}) as Record<string, unknown>, agentId);
+                    if (d) await watchChain(subagentAfter, "subagent.after", { delegation: { agent: d.agent, task: d.task, sandbox: d.own ? "own" : "shared" }, result: (hookInput as { tool_response?: unknown }).tool_response ?? null }, undefined, hookInput.tool_name);
+                  }
                   // tool.after hooks watch: the call has happened, so one
                   // that fails is recorded and the step goes on.
                   for (const hook of resultHooks) {
@@ -957,10 +1183,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // call — a crawl, a build — sailed past its timeout: with no message there
   // was nothing to check it against. The backstop timer fires regardless,
   // and a stop is read on a clock rather than between groups.
-  let ended: "timeout" | "stopped" | "pod-lost" | "limits" | null = null;
+  let ended: "timeout" | "stopped" | "pod-lost" | "limits" | "hook" | null = null;
   const startedAt = Date.now();
   const timers: NodeJS.Timeout[] = [];
-  const endWith = (why: "timeout" | "stopped" | "pod-lost" | "limits") => {
+  const endWith = (why: "timeout" | "stopped" | "pod-lost" | "limits" | "hook") => {
     if (ended) return;
     ended = why;
     void q.interrupt().catch(() => {});
@@ -1124,8 +1350,28 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     }
   };
 
+  // model.after: one per model call of the agent's own, once all its blocks
+  // are in (the SDK can send one reply as several messages under one id).
+  type Reply = { id: string; n: number; model?: string; stop?: string | null; usage?: Record<string, number | undefined>; text: string[]; tools: { name: string; input: unknown }[] };
+  let reply: Reply | null = null;
+  const flushReply = async () => {
+    const r = reply;
+    reply = null;
+    if (!r || !modelAfter.length) return;
+    const f = finals.get(r.id);
+    await watchChain(modelAfter, "model.after", {
+      call: r.n,
+      model: r.model ?? null,
+      stop_reason: f?.stop ?? r.stop ?? (r.tools.length ? "tool_use" : null),
+      text: r.text.join("\n").trim(),
+      tool_calls: r.tools,
+      ...(r.usage ? { usage: usageFromSdk(r.usage) } : {}),
+    });
+  };
   try {
   for await (const message of q as AsyncIterable<SDKMessage>) {
+    // A reply is whole once anything but more of it arrives.
+    if (reply && (message.type === "user" || message.type === "result" || (message.type === "assistant" && !(message as { parent_tool_use_id?: string | null }).parent_tool_use_id && (message.message as { id?: string }).id !== reply.id))) await flushReply();
     // The session is up: the first model call is timed from here, not from
     // before the SDK and its MCP servers started.
     if (message.type === "system" && (message as { subtype?: string }).subtype === "init") loopStartedAt = Date.now();
@@ -1189,6 +1435,20 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       const m = message.message as unknown as { id?: string; model?: string; stop_reason?: string | null; usage?: Record<string, number | undefined>; content?: { type?: string }[] };
       const u = m.usage;
       const turnKey = m.id ?? `turn-${anonymousTurns++}`;
+      // The agent's own model calls, counted and kept for model.after.
+      if (!subagentOf(message) && m.model !== "<synthetic>") {
+        if (!reply || reply.id !== turnKey) {
+          modelCalls++;
+          reply = { id: turnKey, n: modelCalls, text: [], tools: [] };
+        }
+        if (m.model) reply.model = m.model;
+        if (m.stop_reason) reply.stop = m.stop_reason;
+        if (u) reply.usage = u;
+        for (const b of (m.content ?? []) as { type?: string; text?: string; name?: string; input?: unknown }[]) {
+          if (b.type === "text" && typeof b.text === "string" && b.text.trim()) reply.text.push(b.text);
+          else if (b.type === "tool_use") reply.tools.push({ name: String(b.name ?? ""), input: b.input ?? {} });
+        }
+      }
       if (u) turns.set(turnKey, { u, price: priceOf(message) });
       // "<synthetic>" is the model process's own stand-in for a call that
       // failed (its error, written as a reply): no model was asked, so it is
@@ -1322,6 +1582,12 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     if (timeoutTimer) clearTimeout(timeoutTimer);
     offWaits?.();
   }
+  // The last reply, however the loop ended: it was made, and paid for.
+  try {
+    await flushReply();
+  } catch {
+    // a watcher never fails the agent
+  }
   // What the step used of each limit, on the trace whenever any is set —
   // so "it stopped searching at 40" is read off the run, not guessed.
   const limitLine = counter.summary();
@@ -1352,6 +1618,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     status = "failed";
   } else if (ended === "limits") {
     emit("error", `stopped: ${counter.refused} calls were refused by this agent's limits and the model kept calling — it is stuck (raise them with \`limits:\` if the work really needs more calls)`);
+    status = "failed";
+  } else if (ended === "hook") {
+    // A model.before hook refused the next model call: its line is on the trail.
+    emit("error", `stopped before the next model call — ${hookStop ?? "a model.before hook refused it"}`);
     status = "failed";
   } else if (ended === "pod-lost") {
     // The runner says what happens next — a re-run on the full image, or a

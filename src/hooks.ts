@@ -36,12 +36,34 @@ import matter from "./matter.ts";
 
 /** `webhook.before` is a flow's, at its webhook's door before any run (door.ts);
  *  `run.before` is asked before any new run is made at a door (start-hooks.ts,
- *  In/Out S3); the four others are a step's. */
-export const HOOK_EVENTS = ["tool.before", "tool.after", "agent.before", "agent.after", "webhook.before", "run.before"] as const;
+ *  In/Out S3); `run.after` when a run has ended and `failure.before` when an
+ *  agent failed, before a retry or a rescue (the runner's, start-hooks.ts
+ *  resolveRunHooks); the rest are an agent's, inside its sandbox
+ *  (step-exec.ts). One rule for every name: `<thing>.before` / `<thing>.after`
+ *  (owner, 13 Dec 2026). */
+export const HOOK_EVENTS = [
+  "tool.before", "tool.after", "agent.before", "agent.after",
+  "model.before", "model.after", "subagent.before", "subagent.after",
+  "memory.before", "compaction.before",
+  "webhook.before", "run.before", "run.after", "failure.before",
+] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
-/** The events a step fires: a hook of another event named in a step's
- *  `hooks:` (a start hook on an agent, for its direct runs) is not a step hook. */
-export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set(["tool.before", "tool.after", "agent.before", "agent.after"]);
+/** The events an agent fires, inside its own sandbox: a hook of another event
+ *  named in an agent's `hooks:` (a start hook on an agent, for its direct runs)
+ *  is not an agent hook. */
+export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set([
+  "tool.before", "tool.after", "agent.before", "agent.after",
+  "model.before", "model.after", "subagent.before", "subagent.after",
+  "memory.before", "compaction.before",
+]);
+/** The events the runner asks about a run, outside any sandbox: they run where
+ *  start hooks run (door.ts's engine — no filesystem, network, process or
+ *  secrets), on what happened, never as the agent's process. */
+export const RUN_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set(["run.before", "run.after", "failure.before"]);
+/** Runs in the sandboxed JavaScript engine, not as a process: a door's or the runner's. */
+export const isEngineHook = (on: HookEvent): boolean => on === "webhook.before" || RUN_HOOK_EVENTS.has(on);
+/** A hook that is not an agent's: named on an agent it does not gate its tools, and does not stop reuse. */
+export const isRunHook = (on: unknown): boolean => typeof on === "string" && RUN_HOOK_EVENTS.has(on as HookEvent);
 
 /** Event names that are gone, and what replaced them (13 Dec 2026: a flow
  *  calls agents, it has no steps). No alias: a hook.md still on an old name
@@ -55,8 +77,10 @@ export const RENAMED_EVENTS: Readonly<Record<string, HookEvent>> = {
   start: "run.before",
 };
 
-/** Events that decide something before it happens: a failure refuses. */
-const GATES: ReadonlySet<HookEvent> = new Set(["tool.before", "agent.before", "webhook.before", "run.before"]);
+/** Events that decide something before it happens: a failure refuses.
+ *  `failure.before` is not one: a broken hook there is recorded and the
+ *  retry or rescue goes ahead as the flow wrote it. */
+const GATES: ReadonlySet<HookEvent> = new Set(["tool.before", "agent.before", "webhook.before", "run.before", "model.before", "subagent.before", "memory.before"]);
 
 export const HOOK_TIMEOUT_DEFAULT = { gate: 30, watch: 60 } as const;
 export const HOOK_TIMEOUT_MAX = 120;
@@ -122,7 +146,7 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (typeof on !== "string" || !(HOOK_EVENTS as readonly string[]).includes(on)) {
     const renamed = typeof on === "string" && Object.hasOwn(RENAMED_EVENTS, on) ? RENAMED_EVENTS[on] : undefined;
     if (renamed) return { error: `hooks/${name}/hook.md: on: ${on} is now on: ${renamed} — the event was renamed; write on: ${renamed}` };
-    return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (run.end is not available yet)" : ""}` };
+    return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (a run that ended is on: run.after)" : ""}` };
   }
   const event = on as HookEvent;
   if (data.tool !== undefined && (typeof data.tool !== "string" || !data.tool.trim())) {
@@ -157,9 +181,14 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (event === "run.before" && secrets !== undefined) {
     return { error: `hooks/${name}/hook.md: a run.before hook takes no secrets: — it decides from the start itself (who, which door, which flow or agent, the task)` };
   }
-  // A delivery or start hook answers a caller that is waiting on the line: a
-  // second by default, three at most (door.ts DOOR_LIMITS).
-  const door = event === "webhook.before" || event === "run.before";
+  // The runner's hooks run in the same engine as start hooks: no secret reaches it.
+  if ((event === "run.after" || event === "failure.before") && secrets !== undefined) {
+    return { error: `hooks/${name}/hook.md: a ${event} hook takes no secrets: — it runs on foldrun's servers, outside any sandbox, and reads only what happened` };
+  }
+  // A delivery or start hook answers a caller that is waiting on the line, and
+  // the runner's own hooks run in the same engine: a second by default, three
+  // at most (door.ts DOOR_LIMITS).
+  const door = isEngineHook(event);
   const deflt = door ? DOOR_TIMEOUT.default : GATES.has(event) ? HOOK_TIMEOUT_DEFAULT.gate : HOOK_TIMEOUT_DEFAULT.watch;
   const max = door ? DOOR_TIMEOUT.max : HOOK_TIMEOUT_MAX;
   const timeout = data.timeout === undefined ? deflt : Number(data.timeout);
@@ -267,6 +296,8 @@ export interface HookAnswer {
   context?: string;
   /** agent.after */
   reply?: string;
+  /** memory.before: what is saved instead. */
+  content?: string;
   /** tool.after / anything: a line for the trail */
   note?: string;
   /** Why it failed — threw, timed out, wrong shape. */
@@ -309,6 +340,7 @@ export async function runHook(
   // runs only in door.ts's engine.
   if (hook.on === "webhook.before") return Promise.resolve(done({ ok: false, failure: "a webhook.before hook runs at a webhook's door (runDoorHook), never as an agent's process" }));
   if (hook.on === "run.before") return Promise.resolve(done({ ok: false, failure: "a run.before hook runs at a door before a run exists (runStartHooks), never as an agent's process" }));
+  if (hook.on === "run.after" || hook.on === "failure.before") return Promise.resolve(done({ ok: false, failure: `a ${hook.on} hook runs in the runner's engine (runRunHooks), never as an agent's process` }));
   return new Promise((resolve) => {
     let out = "";
     let err = "";
@@ -399,7 +431,7 @@ export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: bool
     if (o.input !== undefined && (!o.input || typeof o.input !== "object" || Array.isArray(o.input))) return { ok: false, failure: "input must be the tool's whole input, as an object" };
     return { ok: true, decision, ...(reason ? { reason } : {}), ...(o.input ? { input: o.input as Record<string, unknown> } : {}), ...(note ? { note } : {}) };
   }
-  if (on === "agent.before") {
+  if (on === "agent.before" || on === "model.before" || on === "subagent.before" || on === "memory.before") {
     // A decision here used to be dropped: `{"decision":"deny"}` let the step
     // run (only exit 2 refused it). A deny refuses now; anything else that is
     // not allow is a wrong answer, and a failure refuses too.
@@ -412,6 +444,20 @@ export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: bool
       if (o.decision === "ask") return { ok: false, failure: "ask is only for a tool.before hook (it waits on one call); an agent that always needs a person is approve: true in the flow" };
       return { ok: false, failure: `decision must be allow or deny, not ${JSON.stringify(o.decision)}` };
     }
+    if (on === "memory.before") {
+      // A memory is rewritten by its text, never by the call: the path stays the agent's.
+      if (o.input !== undefined) return { ok: false, failure: "a memory.before hook rewrites what is saved with content, not the call's input" };
+      const content = str("content");
+      if (content === null) return { ok: false, failure: "content must be text" };
+      return { ok: true, ...(content !== undefined ? { content } : {}), ...(note ? { note } : {}) };
+    }
+    const context = str("context");
+    if (context === null) return { ok: false, failure: "context must be text" };
+    return { ok: true, ...(context ? { context } : {}), ...(note ? { note } : {}) };
+  }
+  if (on === "compaction.before") {
+    // Watches, and may say what the summary must keep: added to the request for it.
+    if (o.decision !== undefined) return { ok: false, failure: "a compaction.before hook cannot refuse: a conversation too long for the model is shortened or ends — answer context or a note" };
     const context = str("context");
     if (context === null) return { ok: false, failure: "context must be text" };
     return { ok: true, ...(context ? { context } : {}), ...(note ? { note } : {}) };
@@ -524,13 +570,21 @@ export async function runToolCallHooks(
   return { decision: "allow", ...(rewritten ? { input } : {}), records };
 }
 
+/** What a `context` answer was added to, by event. */
+const CONTEXT_TO: Partial<Record<HookEvent, string>> = {
+  "agent.before": "added context to the agent's task",
+  "model.before": "added context before the model call",
+  "subagent.before": "added context to the job handed over",
+  "compaction.before": "added what the summary must keep",
+};
+
 /** The trail's line for a record. */
 export function hookLine(r: HookRecord): string {
   const what = r.tool ? ` ${r.tool}` : "";
   switch (r.did) {
     case "deny": return `hook ${r.hook} denied${what}: ${r.reason}`;
     case "rewrite": return `hook ${r.hook} rewrote${what}${r.reason ? `: ${r.reason}` : ""}`;
-    case "context": return `hook ${r.hook} added context to the agent's task`;
+    case "context": return `hook ${r.hook} ${CONTEXT_TO[r.event] ?? "added context"}${what && r.event !== "agent.before" ? ` (${r.tool})` : ""}`;
     case "reply": return `hook ${r.hook} rewrote the agent's reply`;
     case "note": return `hook ${r.hook}${what}: ${r.reason}`;
     case "error": return `hook ${r.hook} failed on ${r.event}${what}: ${r.reason}`;
