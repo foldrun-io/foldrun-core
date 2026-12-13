@@ -388,7 +388,7 @@ async function askEveryGate(
     if (!v.allow) {
       await noteOnRun(tenant, workspace, run.id, v.events, i);
       const who = gates.length > 1 && input.gate.agent ? ` (at ${input.gate.agent})` : "";
-      throw new ApprovalError(`${v.refuse?.failed ? `the approval.before hook ${v.refuse.hook} failed${who}, so the decision was not taken` : `hook ${v.refuse?.hook} refused the ${decision === "approve" ? "approval" : decision === "answer" ? "answer" : "rejection"}${who}`}: ${v.refuse?.reason ?? ""}`, 403);
+      throw new ApprovalError(`${v.refuse?.failed ? (v.refuse.hook ? `the approval.before hook ${v.refuse.hook} failed${who}, so the decision was not taken` : `the approval.before hooks could not be read${who}, so the decision was not taken`) : `hook ${v.refuse?.hook} refused the ${decision === "approve" ? "approval" : decision === "answer" ? "answer" : "rejection"}${who}`}: ${v.refuse?.reason ?? ""}`, 403);
     }
     if (v.events.length) lines.set(i, v.events);
   }

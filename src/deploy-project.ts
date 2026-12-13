@@ -31,6 +31,7 @@ export function deployHookLine(r: PlatformHookResult, on: "deploy.before" | "dep
 
 /** The deployer's sentence for a refusal. */
 export function deployRefusalMessage(r: NonNullable<DeployHooksSaid["refusedBy"]>): string {
+  if (r.failed && !r.hook) return `the deploy.before hooks could not be read (${r.reason}), so nothing was deployed — mend it by deploying a change to hooks/ (or AGENTS.md), or in the editor`;
   return r.failed
     ? `the deploy.before hook ${r.hook} failed (${r.reason}), so nothing was deployed — mend it by deploying a change to hooks/${r.hook}/ (or AGENTS.md), or in the editor`
     : `hook ${r.hook} refused this deploy: ${r.reason} — nothing was deployed`;
@@ -59,7 +60,7 @@ export async function askBeforeDeploy(
   });
   const v = await askDeployBefore(tenant, workspace, input, [...plan.added, ...plan.updated, ...plan.removed]);
   const hooks = [...v.notes, ...v.results.map((r) => deployHookLine(r, "deploy.before")).filter((x): x is string => !!x)];
-  return { input, hooks, ...(v.allow ? {} : { refusedBy: { hook: v.refuse?.hook ?? "hooks", reason: v.refuse?.reason ?? "", failed: v.refuse?.failed === true } }) };
+  return { input, hooks, ...(v.allow ? {} : { refusedBy: { hook: v.refuse?.hook ?? "", reason: v.refuse?.reason ?? "", failed: v.refuse?.failed === true } }) };
 }
 
 /** deploy.after, once the deploy is live. Never throws. */

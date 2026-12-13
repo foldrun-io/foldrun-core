@@ -1128,7 +1128,11 @@ export interface AgentInfo {
   owner: string | null;
   /** Which of the three `owner` came from. */
   ownerFrom: OwnerSource | null;
+  /** What it runs on: its own `model:`, else the runtime's default. */
   model: string;
+  /** Its own `model:` as written, as text; absent when the file names none
+   *  (it inherits). An editor starts from this, not from `model`. */
+  declaredModel?: string;
   /** The other half of model selection. listAgents has always returned it;
    *  the interface did not say so, so every consumer had to re-read the file
    *  to show it. */
@@ -1817,6 +1821,8 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         description: data.description ?? "",
         ...resolveOwner(data.owner, workspaceFront.owner, accountFront.owner),
         model: data.model ?? DEFAULT_MODEL,
+        // Text only from a scalar: a mapping or list is not a model name.
+        ...(typeof data.model === "string" || typeof data.model === "number" || typeof data.model === "boolean" ? { declaredModel: String(data.model) } : {}),
         effort: data.effort ?? null,
         ...(parseMaxOutputTokens(data.max_output_tokens) ? { maxOutputTokens: parseMaxOutputTokens(data.max_output_tokens) } : {}),
         tools,

@@ -113,6 +113,33 @@ export function retiredModelMessage(value: string): string {
   return `model: "${value}" is no longer a model name — name the model: ${family ? `\`${family}\` (what "${value}" ran on), or ` : ""}fable, opus, sonnet or haiku (the latest of each), a pinned version such as opus-5.5, or provider/model`;
 }
 
+/** Why a word cannot be written as an agent's `model:` — empty, more than
+ *  one word, or a retired tier word — or null when it can. The one check the
+ *  agents route's PATCH and `foldrun agent link --model` make, so the
+ *  dashboard and the terminal accept the same names. Which models are on
+ *  for an account is the platform's catalogue, checked when a run starts. */
+export function modelWordProblem(value: unknown): string | null {
+  const names = "fable, opus, sonnet or haiku (the latest of each), a pinned version such as opus-5.5, a full model id, or provider/model";
+  if (typeof value !== "string" || !value.trim()) return `model: names a model — ${names}`;
+  const word = value.trim();
+  if (retiredModelWord(word)) return retiredModelMessage(word);
+  // The grammar namedSupplyModel routes by (model-supply.ts), so a name
+  // accepted here is one the runner sends where it says; `[1m]` only on a
+  // Claude name, as claudeFamily reads it. Shown JSON-quoted: a newline or
+  // a terminal escape in it is printed, never acted on.
+  // `[1m]` goes on a bare family or a full claude- id, which the SDK reads;
+  // resolveModel would pass `opus-5.5[1m]` on unresolved, so not on a pin.
+  const stripped = word.replace(/\[1m\]$/i, "");
+  const long = stripped !== word && !word.includes("/") && (isLatestFamily(stripped) || /^claude-/i.test(stripped));
+  const bare = long ? stripped : word;
+  const slash = bare.indexOf("/");
+  const parts = slash < 0 || (slash > 0 && slash < bare.length - 1);
+  if (!parts || !/^[A-Za-z0-9][\w.:/-]{0,199}$/.test(bare)) return `model: ${JSON.stringify(word.slice(0, 60))} is not a model name — ${names}`;
+  // provider/model only for a provider the runner routes by name.
+  if (slash > 0 && !providerOfName(bare)) return `model: ${JSON.stringify(word.slice(0, 60))} names no provider foldrun routes to — ${Object.keys(PROVIDER_NAME_ALIASES).join(", ")} before the slash`;
+  return null;
+}
+
 // Effort is the other half of model selection, and the orthogonal one: the
 // model is which brain, effort is how long it thinks before answering. The
 // five levels are the SDK's own union — we neither invent our own scale nor
