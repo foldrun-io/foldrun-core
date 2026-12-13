@@ -1872,7 +1872,7 @@ function bodyAfterFrontmatter(raw: string): string {
 // non-space or is empty, so the `\s*` before it has exactly one way to
 // match. With `(.*)` both could own the same spaces, which is quadratic on
 // a line of them — and a flow file is customer input.
-const STEP_RE = /^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?([a-z0-9-]+)\]\]\s*(?:[—–-]\s*)?(\S.*|)$/;
+export const STEP_RE = /^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?([a-z0-9-]+)\]\]\s*(?:[—–-]\s*)?(\S.*|)$/;
 
 // One quantifier after the colon; the value is trimmed by unquote(). A key
 // with nothing after it is an option with an empty value, which is what it
@@ -1890,7 +1890,7 @@ export const STEP_OPTION_KEYS: ReadonlySet<string> = new Set(STEP_OPTIONS.map((o
  *  a heading, a bullet, a numbered item, a quote, a rule, or a paragraph
  *  that opens in bold. Tested against the line already trimmed, so it says
  *  "this is a document" whatever margin the list gave it. */
-const MARKDOWN_BLOCK_RE = /^(?:#{1,6}\s|[-*+]\s|>\s|\d+[.)]\s|\*\*|__|---|\|)/;
+export const MARKDOWN_BLOCK_RE = /^(?:#{1,6}\s|[-*+]\s|>\s|\d+[.)]\s|\*\*|__|---|\|)/;
 
 /** The most fan-out instances `parallel:` may run at once — the fan-out's
  *  own hard cap, since more slots than items is no cap. */
