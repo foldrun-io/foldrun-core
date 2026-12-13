@@ -62,6 +62,7 @@ import {
 } from "./store.ts";
 import { startFlowRun, loadFlow } from "./runner.ts";
 import { platform, platformQueues } from "./platform.ts";
+import { agentHooks, checkStartHere, flowStartHooks, type AutoStart } from "./start-hooks.ts";
 import type { FlowStep } from "./store.ts";
 
 export type Assertion =
@@ -583,8 +584,14 @@ async function beginEvalRun(
   model?: string | null,
   effort?: string | null,
   test = true,
+  /** FOL-796: the case is a new run, so its run.before hooks are asked
+   *  (door eval) with the flow or agent it runs and this `test`. */
+  start?: AutoStart,
 ) {
-  if (!runsViaQueue()) return startFlowRun(tenant, workspace, steps, flowName, model, [], effort, null, { test });
+  if (!runsViaQueue()) {
+    if (start) await checkStartHere(tenant, workspace, start, test);
+    return startFlowRun(tenant, workspace, steps, flowName, model, [], effort, null, { test });
+  }
   // The job carries a model override but no effort one, and driveRun cannot
   // re-read a flow called `eval:<name>`. Put the flow's defaults onto the
   // steps that have none — which is what nearest-wins resolves to anyway.
@@ -593,7 +600,7 @@ async function beginEvalRun(
     ...(s.model || !model ? {} : { model }),
     ...(s.effort || !effort ? {} : { effort }),
   }));
-  return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test });
+  return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, ...(start ? { start } : {}) });
 }
 
 // Waits for as long as the run runs. There was a cap here (5 minutes, then
@@ -836,7 +843,12 @@ export async function runEval(
         // Test unless the eval OR the flow says live: an eval that runs a
         // flow written `live: true` was written by someone who knew. A
         // comparison is a test whatever they say.
-        run = await beginEvalRun(tenant, workspace, steps, `eval:${info.name}`, flow.model, flow.effort, opts.forceTest ? true : !(info.live || flow.live));
+        run = await beginEvalRun(tenant, workspace, steps, `eval:${info.name}`, flow.model, flow.effort, opts.forceTest ? true : !(info.live || flow.live), {
+          door: "eval",
+          target: { kind: "flow", name: info.flow },
+          targetHooks: flowStartHooks(flow),
+          task: testCase.task,
+        });
       } else {
         if (!target) throw new Error("this eval names neither an agent nor a flow");
         run = await beginEvalRun(
@@ -847,6 +859,7 @@ export async function runEval(
           undefined,
           undefined,
           opts.forceTest ? true : !info.live,
+          { door: "eval", target: { kind: "agent", name: target }, targetHooks: agentHooks(tenant, workspace, target), task: testCase.task },
         );
       }
       runId = run.id;
@@ -875,6 +888,9 @@ export async function runEval(
       }
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+      // FOL-796: a case its run.before hooks did not allow never started: no run, said so.
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === "start_refused" || code === "start_hooks_busy") error = `not run — ${error}`;
     }
 
     const agentDir = path.join(workspaceDir(tenant, workspace), "agents", target ?? "");

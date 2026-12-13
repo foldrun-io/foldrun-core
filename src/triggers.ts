@@ -18,6 +18,7 @@ import crypto from "node:crypto";
 import { platform } from "./platform.ts";
 import { refusalCode } from "./trigger-log.ts";
 import { arrivalNow } from "./arrival.ts";
+import { flowStartHooks, startHooksBusy, type AutoStart } from "./start-hooks.ts";
 import { listFlows, readRun, runVerdict, type FlowInfo, type FlowStep, type RunRecord } from "./store.ts";
 import { getSecret, signingSecretShown, secretWithSites, isOAuth2Value, isFileValue, isSshValue, isTokenExchangeValue } from "./secrets.ts";
 
@@ -36,6 +37,30 @@ export function withTask(steps: FlowStep[], tag: string, body: string): FlowStep
   const text = body.trim();
   if (!text) return steps;
   return steps.map((s, i) => (i === 0 ? { ...s, instruction: `${s.instruction}\n\n<${tag}>\n${text}\n</${tag}>` } : s));
+}
+
+/** How long an automatic start waits, each time, before asking again when
+ *  the run.before hooks were too busy to be asked (FOL-796): a few short
+ *  tries, so a busy moment does not lose the event, and a lasting one does
+ *  not hold the run that caused it. */
+export const START_BUSY_WAITS_MS = [500, 1_000, 2_000];
+
+/** Make a start, asked again after each wait while its run.before hooks are
+ *  busy; the last busy answer is thrown (the start is not made). */
+export async function whileStartBusy<T>(make: () => Promise<T>, waits: readonly number[] = START_BUSY_WAITS_MS): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await make();
+    } catch (err) {
+      if (!startHooksBusy(err) || i >= waits.length) throw err;
+      await new Promise((r) => setTimeout(r, waits[i]));
+    }
+  }
+}
+
+/** The run.before hooks of a triggered flow's new run (FOL-796). */
+function autoStart(door: AutoStart["door"], flow: FlowInfo, task: string): AutoStart {
+  return { door, target: { kind: "flow", name: flow.name }, targetHooks: flowStartHooks(flow), task };
 }
 
 // ------------------------------------------------------------ trigger: flow
@@ -107,9 +132,10 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
       try {
         // A test run's chain stays a test: the flow after it reads a result
         // nothing real produced, and must not act on it for real either.
-        const run = await platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "previous_run", body), flow.name, flow.model, [
+        // FOL-796: a new run, so its run.before hooks are asked (door flow).
+        const run = await whileStartBusy(() => platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "previous_run", body), flow.name, flow.model, [
           `after:${finished.flow}`,
-        ], null, { ...(finished.test ? { test: true } : {}), ...(payer ? { payer } : {}) });
+        ], null, { ...(finished.test ? { test: true } : {}), ...(payer ? { payer } : {}), start: autoStart("flow", flow, body) }));
         started.push(run.id);
         opsLog("info", "trigger.flow_started", { tenant, workspace, flow: flow.name, runId: run.id, kind: "previous_run", outcome: finished.status });
       } catch (err) {
@@ -175,9 +201,10 @@ export async function fireStorageTriggers(
         continue;
       }
       try {
-        const run = await platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "storage_event", body), flow.name, flow.model, [
+        // FOL-796: a new run, so its run.before hooks are asked (door storage).
+        const run = await whileStartBusy(() => platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "storage_event", body), flow.name, flow.model, [
           "storage",
-        ], null, payer ? { payer } : {});
+        ], null, { ...(payer ? { payer } : {}), start: autoStart("storage", flow, body) }));
         started.push(run.id);
       } catch (err) {
         await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err), ...(gate.window ? { window: gate.window } : {}) });

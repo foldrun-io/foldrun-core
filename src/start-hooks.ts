@@ -23,16 +23,74 @@ import { libraryDir } from "./library.ts";
 
 /** rest, mcp, socket (the run socket a program opens), a2a, webhook, email,
  *  and stream: a WebSocket or SSE connection the platform holds open for a
- *  flow (`trigger: websocket`), each message a delivery. */
-export type StartDoor = "rest" | "mcp" | "socket" | "a2a" | "webhook" | "email" | "stream";
-export const START_DOORS: readonly StartDoor[] = ["rest", "mcp", "socket", "a2a", "webhook", "email", "stream"];
+ *  flow (`trigger: websocket`), each message a delivery. The automatic
+ *  starts (FOL-796): schedule (`trigger: schedule` and `once`), watch (a
+ *  watched page that changed), flow (a flow chained on a run that ended),
+ *  storage (files that landed under a flow's `path:`), and eval (each case
+ *  of an eval, its own run). */
+export type StartDoor = "rest" | "mcp" | "socket" | "a2a" | "webhook" | "email" | "stream" | "schedule" | "watch" | "flow" | "storage" | "eval";
+export const START_DOORS: readonly StartDoor[] = ["rest", "mcp", "socket", "a2a", "webhook", "email", "stream", "schedule", "watch", "flow", "storage", "eval"];
+
+/** FOL-796: an automatic start (nobody on the line) whose run.before hooks are
+ *  asked where the run is admitted: the platform's queue, after its own
+ *  refusals and before the record is written, or here on a laptop. The
+ *  caller is `unattributed`; `test` is the run's own. */
+export interface AutoStart {
+  door: Extract<StartDoor, "schedule" | "watch" | "flow" | "storage" | "eval">;
+  target: { kind: "flow" | "agent"; name: string };
+  /** The flow's or agent's own `hooks:` (flowStartHooks, agentHooks). */
+  targetHooks?: unknown;
+  /** What the run is told: the watched page, the chained run, the files, the case. */
+  task?: string;
+  /** A debounced burst: how many events it collapsed. */
+  collapsed?: number;
+}
+
+/** A start the run.before hooks did not allow, as an error with a status:
+ *  403 `start_refused` (a refusal, or a hook that failed), 503
+ *  `start_hooks_busy` (not asked: too many hooks at once — try again). */
+export function startRefusal(a: Pick<StartAnswer, "busy" | "refuse" | "hook" | "failure">): Error & { status: number; code: string } {
+  if (a.busy) return Object.assign(new Error("too many run.before hooks are running at once — nothing was started"), { status: 503, code: "start_hooks_busy" });
+  const hook = a.refuse?.hook ?? a.hook ?? "(start)";
+  const reason = a.refuse?.reason ?? `it failed (${a.failure ?? "no answer"}), so the start is refused`;
+  return Object.assign(new Error(`refused by the run.before hook ${hook}: ${reason} — nothing was started`), { status: 403, code: "start_refused" });
+}
+
+/** Is this error a start the run.before hooks were too busy to ask about? */
+export function startHooksBusy(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === "start_hooks_busy";
+}
+
+/** An automatic start asked here, with no platform to admit it (a laptop:
+ *  the local runner, a local eval). Throws startRefusal when it may not go. */
+export async function checkStartHere(tenant: string, workspace: string, start: AutoStart, test: boolean): Promise<void> {
+  const { hooks, problems } = resolveStartHooks({ tenant, workspace, targetHooks: start.targetHooks });
+  if (problems.length) throw startRefusal({ hook: "(unreadable)", failure: `hooks: ${problems.join("; ")}` });
+  if (!hooks.length) return;
+  const { task, taskTruncated } = startTask(start.task ?? "");
+  const a = await runStartHooks(hooks, {
+    door: start.door,
+    account: tenant,
+    project: workspace,
+    target: start.target,
+    caller: { kind: "unattributed" },
+    task,
+    taskTruncated,
+    inputs: [],
+    test,
+    ...(start.collapsed !== undefined ? { collapsed: start.collapsed } : {}),
+  });
+  if (!a.allow) throw startRefusal(a);
+}
 
 /** Who is starting it, as the door authenticated them. */
 export interface StartCaller {
   /** person: signed in or their own `foldrun login` key; api-key: a key made by hand;
    *  app: an OAuth app's token; service-account / a2a-key: an A2A key (owned by a
    *  service account, or by a person); flow-token: a webhook's or inbox's token
-   *  (no person); unattributed: a debounced burst firing later, or a message on a held stream. */
+   *  (no person); unattributed: a debounced burst firing later, a message on a
+   *  held stream, or an automatic start (a schedule, a watch, a chained or
+   *  storage run, an eval case). */
   kind: "person" | "api-key" | "app" | "service-account" | "a2a-key" | "flow-token" | "unattributed";
   /** The key's or person's id, when there is one. */
   id?: string;

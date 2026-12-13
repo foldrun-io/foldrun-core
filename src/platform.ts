@@ -19,6 +19,7 @@ import type { EgressHooks } from "./egress.ts";
 import { matchFilter } from "./trigger-filter.ts";
 import type { RecordsPort } from "./records.ts";
 import type { TokenPrice } from "./catalog.ts";
+import type { AutoStart } from "./start-hooks.ts";
 
 export type IsolatedStepRunner = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
 
@@ -97,8 +98,11 @@ export interface PlatformHooks {
      *  `payer` (FOL-595): the member who pays, a user id — a chained or
      *  storage-triggered run inherits the run that caused it. Unset:
      *  unattributed. The local default records nothing.
-     *  `fresh` (FOL-668): every reuse: step runs; its answers are still kept. */
-    opts?: { test?: boolean; payer?: string; fresh?: boolean },
+     *  `fresh` (FOL-668): every reuse: step runs; its answers are still kept.
+     *  `start` (FOL-796): an automatic start whose run.before hooks are asked
+     *  as it is admitted; not allowed, it throws (403 start_refused, 503
+     *  start_hooks_busy) and nothing is made. */
+    opts?: { test?: boolean; payer?: string; fresh?: boolean; start?: AutoStart },
   ): Promise<RunRecord>;
   /** A parked run was approved and has no driver; line it up. Default: nothing —
    *  locally the starter that parked it is still polling the record. */
@@ -477,7 +481,11 @@ const local: PlatformHooks = {
   async enqueueFlowRun(tenant, workspace, steps, flowName, modelOverride, tags = [], startedBy = null, opts = {}) {
     // Imported here, not at the top: runner.ts imports this file.
     const { startFlowRun } = await import("./runner.ts");
-    return startFlowRun(tenant, workspace, steps, flowName, modelOverride ?? null, tags, null, startedBy, opts);
+    // FOL-796: an automatic start (a chained or storage run) asks its
+    // run.before hooks here too, before anything is made.
+    const { start, ...rest } = opts;
+    if (start) await (await import("./start-hooks.ts")).checkStartHere(tenant, workspace, start, rest.test === true);
+    return startFlowRun(tenant, workspace, steps, flowName, modelOverride ?? null, tags, null, startedBy, rest);
   },
   async enqueueResume() {},
   // The flow's own `filter:` holds here too: a laptop has no fleet, but a
