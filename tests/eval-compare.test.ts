@@ -28,7 +28,7 @@ test("planComparison: two to four settings, repeat 1–5, a cap on runs and on s
   bad({ configs: [{ model: "haiku" }, { model: "opus", effort: "huge" }] }, /effort is/);
   bad({ configs: [{ model: "haiku" }, { model: "opus" }], repeat: 9 }, /1 to 5/);
   bad({ configs: [{ model: "haiku" }, { model: "opus" }], maxUsd: 0 }, /spend limit/);
-  bad({ configs: [{ model: "haiku", agent: "writer" }, { model: "opus" }] }, /picks one agent's steps of a flow eval/);
+  bad({ configs: [{ model: "haiku", agent: "writer" }, { model: "opus" }] }, /picks one agent of a flow eval/);
   bad({ configs: [{ model: "haiku; rm -rf" }, { model: "opus" }] }, /model family/);
   bad({ configs: [{ model: "fast" }, { model: "opus" }] }, /no longer a model name/);
   const big = parseEval("b.md", `---\nagent: w\n---\n${Array.from({ length: 16 }, (_, i) => `\n## c${i}\ntask: t\nexpect:\n  - contains: x\n`).join("")}`);

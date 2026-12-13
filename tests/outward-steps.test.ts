@@ -47,7 +47,7 @@ test("retry: on an outward step is a warning — a retry can send twice", () => 
   const [w] = warn({ verify: "test -s ../../storage/sent.md", retry: 2 });
   assert.ok(w, "the rule fired");
   assert.equal(w.level, undefined, "advisory, not an error");
-  assert.match(w.message, /\[\[sender\]\] can act outside this project and this step has retry: 2/);
+  assert.match(w.message, /\[\[sender\]\] can act outside this project and has retry: 2/);
   assert.equal(warn({ verify: "x" }).length, 0, "no retry, nothing to say");
   assert.equal(lintFlow(flow({ verify: "x", retry: 2 }), { agents: ["sender"], outwardAgents: [] }).filter((w) => /has retry:/.test(w.message)).length, 0);
 });

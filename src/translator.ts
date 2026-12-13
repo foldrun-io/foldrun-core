@@ -1220,7 +1220,7 @@ export async function startTranslator(spec: TranslatorSpec): Promise<RunningTran
       const url = new URL(req.url ?? "/", "http://localhost");
       const presented = req.headers["x-api-key"] ?? (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
       const ok = typeof presented === "string" && presented.length === key.length && crypto.timingSafeEqual(Buffer.from(presented), Buffer.from(key));
-      if (!ok) return send(401, errorBody(401, "translator: wrong key for this step"));
+      if (!ok) return send(401, errorBody(401, "translator: wrong key for this agent"));
 
       const raw = await new Promise<string>((resolve, reject) => {
         let body = "";

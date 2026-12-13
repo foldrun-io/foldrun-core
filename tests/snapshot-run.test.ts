@@ -146,7 +146,7 @@ test("FOL-496: a snapshot step offers no sandbox: own sub-agent, and a snapshot 
     await driveRun("acme", "desk", readRun("acme", "desk", two.id)!);
     const after = readRun("acme", "desk", two.id)!;
     assert.equal(after.status, "failed");
-    assert.match(JSON.stringify(after.steps[0]), /one step: this one has more/);
+    assert.match(JSON.stringify(after.steps[0]), /calls one agent: this one calls more/);
     assert.equal(seen, null, "nothing was run");
   }, ["able"]);
 });

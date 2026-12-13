@@ -102,16 +102,16 @@ export function endOf(stopReason: string | null, calls: number): { subtype: stri
     case "stop_sequence":
       return { subtype: "success" };
     case "max_tokens":
-      return { subtype: "error_max_output", error: "the reply was cut off at the output limit (max_output_tokens: in the flow file raises it) — the step did not finish" };
+      return { subtype: "error_max_output", error: "the reply was cut off at the output limit (max_output_tokens: in the flow file raises it) — the agent did not finish" };
     case "refusal":
-      return { subtype: "error_refusal", error: "the model declined to answer (stop reason: refusal) — the step did not finish" };
+      return { subtype: "error_refusal", error: "the model declined to answer (stop reason: refusal) — the agent did not finish" };
     case "model_context_window_exceeded":
-      return { subtype: "error_context_full", error: "the conversation filled the model's context window — the step did not finish" };
+      return { subtype: "error_context_full", error: "the conversation filled the model's context window — the agent did not finish" };
     case "tool_use":
-      if (!calls) return { subtype: "error_empty_tool_turn", error: "the model said it would call a tool and sent none — the step did not finish" };
+      if (!calls) return { subtype: "error_empty_tool_turn", error: "the model said it would call a tool and sent none — the agent did not finish" };
       return { subtype: "success" };
     default:
-      return { subtype: "error_unknown_stop", error: `the model stopped for a reason this engine does not know (${stopReason ?? "none given"}) — the step did not finish` };
+      return { subtype: "error_unknown_stop", error: `the model stopped for a reason this engine does not know (${stopReason ?? "none given"}) — the agent did not finish` };
   }
 }
 
@@ -466,7 +466,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     const { connectMcp } = await import("./engine-mcp.ts");
     mcp = await connectMcp(o.mcpServers, { env: o.env, toolEnv: o.shellEnv, cwd: o.cwd, signal, sandbox: o.localSandbox, ...(o.mcpClient ? { client: o.mcpClient } : {}) });
     for (const t of mcp.tools) {
-      if (byName.has(t.name)) throw new Error(`the MCP tool ${t.name} has the name of a tool the step already has`);
+      if (byName.has(t.name)) throw new Error(`the MCP tool ${t.name} has the name of a tool the agent already has`);
       byName.set(t.name, t);
     }
     o.tools = [...o.tools, ...mcp.tools];

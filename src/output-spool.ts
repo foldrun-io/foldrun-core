@@ -333,7 +333,7 @@ export class Spool {
     const open = this.cur.length > 0 ? " (its last line, not ended yet, is not in the files yet)" : this.curWritten ? " (the last line has not ended yet)" : "";
     const lines = this.lineNo + (this.curWritten && !this.cur.length ? 1 : 0);
     const said = this.full
-      ? `The output up to the keep limit (${Math.round(SPOOL_MAX_BYTES / 1024 / 1024)} MB a command, ${Math.round(SPOOL_STEP_MAX_BYTES / 1024 / 1024)} MB a step) — the first ${last} lines${this.cutLine === last ? `, line ${last} only in part` : ""} — is in ${list}; the ${this.lostBytes} bytes after that were not kept`
+      ? `The output up to the keep limit (${Math.round(SPOOL_MAX_BYTES / 1024 / 1024)} MB a command, ${Math.round(SPOOL_STEP_MAX_BYTES / 1024 / 1024)} MB for the agent's whole run) — the first ${last} lines${this.cutLine === last ? `, line ${last} only in part` : ""} — is in ${list}; the ${this.lostBytes} bytes after that were not kept`
       : `The whole output — ${lines} lines, ${this.chars} characters${open} — is in ${list}`;
     return this.replaced ? `${said} (a � in it may stand for bytes that were not UTF-8)` : said;
   }
@@ -428,7 +428,7 @@ export class Spool {
       if (this.keep.rootReal !== undefined && root !== this.keep.rootReal) throw new Error("the root has moved");
       this.rootReal = root;
       // The step's room is spent: no empty file and a summary pointing at it; the old head and tail instead.
-      if (this.keep.used && SPOOL_STEP_MAX_BYTES - this.keep.used.bytes < 4) throw new Error("the step's room is spent");
+      if (this.keep.used && SPOOL_STEP_MAX_BYTES - this.keep.used.bytes < 4) throw new Error("the agent's room is spent");
       const near = nearestExisting(this.keep.dir);
       if (fs.realpathSync(near) !== this.expected(near)) throw new Error("not where it should be");
       fs.mkdirSync(this.keep.dir, { recursive: true, mode: 0o700 });

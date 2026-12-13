@@ -133,7 +133,7 @@ function hostCodeRefusal(transport: "script" | "mcp"): Omit<ToolTestResult, "ms"
     ok: false,
     transport,
     missingSecrets: [],
-    summary: "this tool runs your own code, which this install runs only inside a step's sandbox — not from here",
+    summary: "this tool runs your own code, which this install runs only inside an agent's sandbox — not from here",
     detail:
       "Test it locally with\n  foldrun tool test <name>\n" +
       "or with a test run of a flow whose agent has it under tools:, e.g.\n" +

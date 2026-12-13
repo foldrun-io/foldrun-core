@@ -284,7 +284,7 @@ export function loadOpenApiDocument(
     }
     const cached = readCache(tenant, source);
     if (!cached) {
-      return { doc: null, error: `${source} is not cached yet — prefetchOpenApi runs before the step assembles` };
+      return { doc: null, error: `${source} is not cached yet — prefetchOpenApi runs before the agent's tools are assembled` };
     }
     return { doc: cached.doc, error: null };
   }

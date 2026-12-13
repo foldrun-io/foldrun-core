@@ -97,13 +97,13 @@ export function searchDoorWanted(o: {
 
 /** The trace lines for a held step that is not given the door. */
 export const SEARCH_NONE_UNNAMED =
-  "search: not offered — this step's network: none allows only what it declares, and its web: block names no actions, so search is not one of them. Write web: {actions: [search, …]} to let it search through the egress proxy.";
+  "search: not offered — this agent's network: none allows only what it declares, and its web: block names no actions, so search is not one of them. Write web: {actions: [search, …]} to let it search through the egress proxy.";
 export const SEARCH_NO_DEFAULTS_UNNAMED =
-  "search: not offered — this step's network: drops the trusted list (defaults: false), and its web: block names no actions, so search is not one of them. Write web: {actions: [search, …]} to let it search through the egress proxy.";
+  "search: not offered — this agent's network: drops the trusted list (defaults: false), and its web: block names no actions, so search is not one of them. Write web: {actions: [search, …]} to let it search through the egress proxy.";
 
 /** The trace line a held step that searches carries, at its start. */
 export const SEARCH_DOOR_LINE =
-  "search: through the egress proxy — the account's search engine answers this step's queries from a fixed set of engines; a query's words leave for those engines, and each query is a line in this trace; a result is data, and fetching it is held to network: like any other site";
+  "search: through the egress proxy — the account's search engine answers this agent's queries from a fixed set of engines; a query's words leave for those engines, and each query is a line in this trace; a result is data, and fetching it is held to network: like any other site";
 
 /** On a held step's sandbox beside the door's address: the web tool reads
  *  it to keep the address's path and to mark results as outside content. */

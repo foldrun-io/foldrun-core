@@ -344,7 +344,7 @@ export function buildHistoryTools(digest: RunDigest[]): ContextToolResult {
   );
   const read = tool(
     "read_run",
-    "One earlier run in full: each step's agent, status and what it replied (long replies trimmed).",
+    "One earlier run in full: each agent, its status and what it replied (long replies trimmed).",
     { id: z.string().describe("A run id from recall_runs") },
     async (args) => {
       const r = digest.find((d) => d.id === args.id);
@@ -387,8 +387,8 @@ export function buildDeskTools(digest: RunDigest[]): ContextToolResult {
     "recall_desk_runs",
     `What the account's OTHER workspaces' runs concluded — newest first, one line each ` +
       `(workspace, id, flow, when, status, cost, summary). The summary is the run's headline: ` +
-      `since every desk's last step opens with its verdict, this is how the week reads at a glance. ` +
-      `Then read_desk_run(id) for a run's steps in full.`,
+      `since every desk's last agent opens with its verdict, this is how the week reads at a glance. ` +
+      `Then read_desk_run(id) for a run's agents in full.`,
     {
       workspace: z.string().optional().describe("Only this workspace"),
       flow: z.string().optional().describe("Only runs of this flow"),
@@ -412,7 +412,7 @@ export function buildDeskTools(digest: RunDigest[]): ContextToolResult {
   );
   const read = tool(
     "read_desk_run",
-    "One run from another workspace in full: each step's agent, status and what it replied (long replies trimmed).",
+    "One run from another workspace in full: each agent, its status and what it replied (long replies trimmed).",
     { id: z.string().describe("A run id from recall_desk_runs") },
     async (args) => {
       const r = digest.find((d) => d.id === args.id);

@@ -67,7 +67,7 @@ fs.writeFileSync(
   JSON.stringify({ candidate: "candidate.diff", files: files.map((f) => f.path), results }, null, 2) + "\n",
 );
 
-if (!held) console.log(`note: the change was read from ${path.basename(root)}/candidate.diff when this step started, not held with the run; start it with --file ./change.diff to fix it`);
+if (!held) console.log(`note: the change was read from ${path.basename(root)}/candidate.diff when the checker started, not held with the run; start it with --file ./change.diff to fix it`);
 console.log(`the change: workspace/${path.relative(path.resolve(root, "..", ".."), candidate).replaceAll("\\", "/")}`);
 console.log(`control results: workspace/${path.relative(path.resolve(root, "..", ".."), path.join(dir, "controls.json")).replaceAll("\\", "/")}`);
 for (const r of results) {

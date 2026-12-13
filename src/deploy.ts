@@ -483,7 +483,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     try { on = (configMatter(f.content).data as Record<string, unknown> | undefined)?.on; } catch { on = undefined; }
     hookOnIn.set(hm[2]!, { project: !hm[1], on });
   }
-  const isStartHookFile = (n: string) => hookOnIn.get(n)?.on === "start";
+  const isStartHookFile = (n: string) => hookOnIn.get(n)?.on === "run.before";
   for (const f of files) {
     const m = f.path.match(/^agents\/([^/]+)\/agent\.md$/);
     if (!m) continue;
@@ -532,7 +532,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     if (!outwardAgents.length && !flow.steps.some((s) => s.reuse)) continue;
     for (const w of lintFlow(flow, { agents: agentNames, outwardAgents, reuseAgents })) {
       if (w.kind === "outward") out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "outward" });
-      else if (w.message.startsWith("reuse: —") && w.message.includes(" cannot run a reused step: ")) out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "reuse" });
+      else if (w.message.startsWith("reuse: —") && w.message.includes(" cannot reuse an answer: ")) out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "reuse" });
     }
   }
   return out;
@@ -704,7 +704,7 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
       at(f.path, err instanceof Error ? err.message : String(err));
       continue;
     }
-    if (parsed.steps.length === 0) at(f.path, "no steps");
+    if (parsed.steps.length === 0) at(f.path, "no agents — a flow names at least one, as 1. [[agent]] — …");
     for (const fp of parsed.frontProblems) at(f.path, fp);
     for (const s of parsed.steps) {
       // A step's own `model:` (or list) on a retired tier word: the runner

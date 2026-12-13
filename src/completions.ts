@@ -81,13 +81,13 @@ const TOOL_GROUPS: Completion[] = [
   { label: "web", hint: "search, fetch, browse, crawl, map, extract, answer, monitor — providers under web:" },
   { label: "docs", hint: "a library's current docs and code examples, pinned to a version (Context7) — gallery" },
   { label: "video", hint: "motion graphics and video from React code: new, compositions, still, render (Remotion) — gallery" },
-  { label: "ask", hint: "ask_person — ask the person running the desk mid-step, and wait for the answer" },
+  { label: "ask", hint: "ask_person — ask the person running the desk mid-run, and wait for the answer" },
   { label: "peers", hint: "peers_list + peers_message — the colleagues running beside it in its parallel group, and a message to one of them" },
   { label: "symbols", hint: "symbols — where a name is defined and every use of it, by a language server (TypeScript, Python, Go)" },
   { label: "text", hint: "extract_text — an image, scanned PDF, office file, audio or video as text (Persian + English OCR, speech)" },
-  { label: "install", hint: "install apt, pip or npm packages mid-step — every agent has it; disallowedTools: [install] removes it" },
+  { label: "install", hint: "install apt, pip or npm packages mid-run — every agent has it; disallowedTools: [install] removes it" },
   { label: "search", hint: "search_files — ranked full-text search over knowledge, memory, state and storage" },
-  { label: "history", hint: "recall_runs + read_run — what this project's earlier runs concluded, and what their steps said" },
+  { label: "history", hint: "recall_runs + read_run — what this project's earlier runs concluded, and what each agent said" },
   { label: "desks", hint: "recall_desk_runs + read_desk_run — the same, for every other project in the account" },
   { label: "debate", hint: "argue an idea with another provider's model — needs second_model:" },
   { label: "review", hint: "another provider's model reviews the code — needs second_model:" },
@@ -178,7 +178,7 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "permissionMode", insert: "permissionMode: plan", hint: "plan = read-only" },
     { label: "disallowedTools", insert: "disallowedTools:\n  - " },
     { label: "subagents", insert: "subagents:\n  - ", hint: "colleagues it may delegate a job to — own context, own tools, no wider than its own" },
-    { label: "limits", insert: "limits:\n  web.search: 40\n  calls: 300", hint: "per step: a call past a limit is refused, never run" },
+    { label: "limits", insert: "limits:\n  web.search: 40\n  calls: 300", hint: "each time the agent runs: a call past a limit is refused, never run" },
     { label: "network", insert: "network:\n  - api.example.com", hint: "sites the sandbox may reach: open | trusted | none, or a list added to the trusted list" },
     {
       label: "provider",
@@ -238,7 +238,7 @@ const FIELDS: Record<string, Completion[]> = {
     {
       label: "websocket",
       insert: "transport: websocket\nurl: wss://stream.example.com\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
-      hint: "a WebSocket: a send and a read tool on one socket for the step",
+      hint: "a WebSocket: a send and a read tool on one socket while the agent runs",
     },
     { label: "protocols", insert: "protocols: [v1.json]", hint: "websocket: subprotocols to offer" },
     {
@@ -263,9 +263,9 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "trigger", insert: "trigger: manual" },
     { label: "schedule", insert: "schedule: \"0 6 * * MON\"" },
     { label: "timezone", insert: "timezone: Australia/Sydney" },
-    { label: "model", insert: "model: sonnet", hint: "every step, unless the step says" },
-    { label: "effort", insert: "effort: high", hint: "every step, unless the step says" },
-    { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "every step's longest reply, unless the step says" },
+    { label: "model", insert: "model: sonnet", hint: "every agent in the flow, unless its line says" },
+    { label: "effort", insert: "effort: high", hint: "every agent in the flow, unless its line says" },
+    { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "every agent's longest reply, unless its line says" },
   ],
   evalFile: [
     { label: "name", insert: "name: " },
@@ -278,7 +278,7 @@ const FIELDS: Record<string, Completion[]> = {
   // required field, the rest are its v0.2 provenance and lifecycle signals.
   // A hook's hook.md: every field comes from the schema (fieldsFor), templates only add an insert.
   hook: [
-    { label: "on", insert: "on: tool.call", hint: "tool.call | tool.result | step.start | step.end | delivery" },
+    { label: "on", insert: "on: tool.before", hint: "tool.before | tool.after | agent.before | agent.after | webhook.before | run.before" },
   ],
   note: [
     { label: "type", insert: "type: Fact", hint: "required by OKF" },
@@ -389,11 +389,11 @@ const STEP_OPTION_TEMPLATES: Completion[] = [
   { label: "timeout", insert: "timeout: 300", hint: "seconds" },
   { label: "verify", insert: "verify: ", hint: "shell command, or contains:/matches:/file:/judge:" },
   { label: "run", insert: "run: ", hint: "run this shell command in the agent's sandbox, no model" },
-  { label: "output", insert: "output: json", hint: "the step returns a JSON value" },
+  { label: "output", insert: "output: json", hint: "the agent returns a JSON value" },
   { label: "each", insert: "each: items", hint: "fan out: lines | items | rows of <csv>" },
   { label: "model", insert: "model: haiku" },
-  { label: "effort", insert: "effort: high", hint: "this step only" },
-  { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "the longest one reply may be, this step only" },
+  { label: "effort", insert: "effort: high", hint: "this agent in this flow only" },
+  { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "the longest one reply may be, this agent in this flow only" },
   { label: "approve", insert: "approve: true", hint: "pause for a human" },
 ];
 
@@ -808,7 +808,7 @@ export function completionsAt(
       from: cursor - partial.length,
       query: partial,
       items: filter(STEP_OPTIONS, partial),
-      title: "Step option",
+      title: "Flow option",
     };
   }
 

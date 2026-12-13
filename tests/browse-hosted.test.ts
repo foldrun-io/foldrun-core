@@ -83,8 +83,8 @@ test("held: the browsing step gets the forward door, a walled network and the co
   assert.equal(args!.env.FOLDRUN_BROWSER_CONFINED, "1");
   assert.ok(args!.env.FOLDRUN_EGRESS_CA, "the CA, for the browser to trust on intercepted hosts");
   assert.deepEqual(args!.network, { level: "trusted", enforced: true, proxy: ("http" + "://foldrun:tok_abcdefghijklmnop1234@egress.test:8090") }, "the executor walls it (filtered)");
-  assert.ok(events.some((e) => /enforced — hosted: the browser runs inside this step's sandbox/.test(e)), events.join("\n"));
-  assert.ok(!events.some((e) => /not enforced in this step/.test(e)));
+  assert.ok(events.some((e) => /enforced — hosted: the browser runs inside this agent's sandbox/.test(e)), events.join("\n"));
+  assert.ok(!events.some((e) => /not enforced for this agent/.test(e)));
 });
 
 test("switch off: exactly as before phase 3 — no proxy, no wall, said as not enforced", async () => {
@@ -94,7 +94,7 @@ test("switch off: exactly as before phase 3 — no proxy, no wall, said as not e
   assert.equal(args!.env.FOLDRUN_BROWSER_CONFINED, undefined);
   assert.equal(args!.env.FOLDRUN_EGRESS_CA, undefined);
   assert.deepEqual(args!.network, { level: "trusted", enforced: false, proxy: null });
-  assert.ok(events.some((e) => /not enforced in this step: it may browse/.test(e)), events.join("\n"));
+  assert.ok(events.some((e) => /not enforced for this agent: it may browse/.test(e)), events.join("\n"));
 });
 
 test("an open list, or a report-only one, is not held even with the wall on", async () => {
@@ -102,7 +102,7 @@ test("an open list, or a report-only one, is not held even with the wall on", as
     const { args, events } = await runAgent({ ...o, confines: true });
     assert.equal(args!.env.HTTPS_PROXY, undefined, o.front);
     assert.equal(args!.env.FOLDRUN_BROWSER_CONFINED, undefined);
-    assert.ok(events.some((e) => /not enforced in this step/.test(e)), events.join("\n"));
+    assert.ok(events.some((e) => /not enforced for this agent/.test(e)), events.join("\n"));
   }
 });
 

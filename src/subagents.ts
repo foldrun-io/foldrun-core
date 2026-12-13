@@ -201,10 +201,10 @@ export function subagentGuard(specs: SubagentSpec[]): (call: GuardedCall) => str
       if (!isDelegate(tool)) return null;
       const to = typeof input.subagent_type === "string" ? input.subagent_type : "";
       if (by.has(to)) return null;
-      return `${to ? `"${to}" is not a sub-agent this step declared` : "name the sub-agent to delegate to"} — subagent_type must be one of: ${declared}`;
+      return `${to ? `"${to}" is not a sub-agent this agent declared` : "name the sub-agent to delegate to"} — subagent_type must be one of: ${declared}`;
     }
     const s = agentType ? by.get(agentType) : undefined;
-    if (!s) return `${agentType ? `"${agentType}"` : "an unnamed sub-agent"} is not declared in subagents: for this step (only ${declared}) — its calls are refused`;
+    if (!s) return `${agentType ? `"${agentType}"` : "an unnamed sub-agent"} is not declared in subagents: for this agent (only ${declared}) — its calls are refused`;
     if (isDelegate(tool)) {
       return `${s.name} is a sub-agent and cannot start another — do the work with your own tools`;
     }

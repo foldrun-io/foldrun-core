@@ -180,7 +180,7 @@ export interface HookDelivery {
    *  a duplicate, a throttled burst, a quarantined flow. Distinct from
    *  `accepted` so "why did nothing run" has an answer in the log, and
    *  distinct from the refusals so nobody hunts for a bad token. */
-  /** `hook-refused`: a delivery hook (on: delivery) refused it at the door;
+  /** `hook-refused`: a delivery hook (on: webhook.before) refused it at the door;
    *  `answered`: a delivery hook replied and started no run (a handshake). */
   outcome: "accepted" | "invalid-token" | "invalid-signature" | "not-webhook" | "no-flow" | "error" | "dropped" | "hook-refused" | "answered";
   runId?: string;

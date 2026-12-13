@@ -389,7 +389,7 @@ export function recordStepOutputs(
     id: `st${sha256Hex(Buffer.from(idSource)).slice(0, 22)}`,
     files,
     by: meta.by ?? (meta.runId ? `run:${meta.runId}` : "run"),
-    message: meta.runId ? `run ${meta.runId}${meta.step !== undefined ? ` step ${meta.step}` : ""}` : "run output",
+    message: meta.runId ? `run ${meta.runId}${meta.step !== undefined ? ` · ${meta.step}` : ""}` : "run output",
     at: new Date().toISOString(),
     baseRev: meta.base ?? undefined,
   });

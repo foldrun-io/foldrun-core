@@ -657,7 +657,7 @@ const write: EngineTool = {
       if ("refuse" in g) return fail(g.refuse);
       note = g.note;
       // While it was checked: stopped, or the file came, went or changed — nothing is written (Codex).
-      if (ctx.signal.aborted) return fail(`${file} was not written: the step was stopped`);
+      if (ctx.signal.aborted) return fail(`${file} was not written: the agent was stopped`);
       if (fs.existsSync(file) !== existed) return fail(`${file} was not written: it ${existed ? "was removed" : "appeared"} while the change was checked — Read it, then write again`);
       const again = staleReason(ctx, file);
       if (again) return fail(again);
@@ -817,7 +817,7 @@ async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promi
       const g = await guardChange(p.file, p.before, p.after, checkOptions(ctx), checkMs(ctx));
       if ("refuse" in g) return fail(`nothing was changed: ${g.refuse}`);
       if (g.note) notes.push(g.note);
-      if (ctx.signal.aborted) return fail("nothing was changed: the step was stopped");
+      if (ctx.signal.aborted) return fail("nothing was changed: the agent was stopped");
     }
     // The checks took time: each file is still as it was read.
     for (const p of plan) {
@@ -965,7 +965,7 @@ const edit: EngineTool = {
       const g = await guardChange(file, before, after, checkOptions(ctx), checkMs(ctx));
       if ("refuse" in g) return fail(g.refuse);
       note = g.note;
-      if (ctx.signal.aborted) return fail(`${file} was not changed: the step was stopped`);
+      if (ctx.signal.aborted) return fail(`${file} was not changed: the agent was stopped`);
       if (!fs.existsSync(file)) return fail(`${file} was not changed: it was removed while the change was checked`);
       const again = unread ? changedSince(file, seenAt) : staleReason(ctx, file);
       if (again) return fail(again);
@@ -1581,8 +1581,8 @@ async function startJob(command: string, line: string, env: Record<string, strin
   const jobs = (ctx.jobs ??= new Map());
   // A finished job the model has read to the end makes room for a new one.
   for (const [id, j] of jobs) if (j.exit && j.read >= j.base + j.out.length && jobs.size >= BG_JOBS_MAX) jobs.delete(id);
-  if (jobs.size >= BG_JOBS_MAX) return fail(`${BG_JOBS_MAX} background jobs are already kept in this step — stop one (${ctx.jobTool ?? "Bash"} with job and stop: true) first`);
-  if (ctx.signal.aborted) return fail("the step was stopped before the command ran");
+  if (jobs.size >= BG_JOBS_MAX) return fail(`${BG_JOBS_MAX} background jobs are already kept for this agent — stop one (${ctx.jobTool ?? "Bash"} with job and stop: true) first`);
+  if (ctx.signal.aborted) return fail("the agent was stopped before the command ran");
   const n = (jobSeq.get(jobs) ?? 0) + 1;
   jobSeq.set(jobs, n);
   const id = `${ctx.jobPrefix ?? "b"}${n}`;
@@ -1636,7 +1636,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   await waitJob(job, BG_FIRST_MS, ctx.signal);
   const news = jobNews(job, ctx);
   return {
-    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with ${ctx.jobTool ?? "Bash"} {job: "${id}", stdin?, wait?, stop?}; it ends with the step.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
+    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with ${ctx.jobTool ?? "Bash"} {job: "${id}", stdin?, wait?, stop?}; it ends when the agent finishes.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
     ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}),
   };
 }
@@ -1665,7 +1665,7 @@ function waitJob(job: BgJob, ms: number, signal: AbortSignal, untilExit = false)
 async function onJob(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
   const id = str(input, "job")!;
   const job = ctx.jobs?.get(id);
-  if (!job) return fail(`no background job ${id} in this step${ctx.jobs?.size ? ` (there are: ${[...ctx.jobs.keys()].join(", ")})` : ""}`);
+  if (!job) return fail(`no background job ${id} for this agent${ctx.jobs?.size ? ` (there are: ${[...ctx.jobs.keys()].join(", ")})` : ""}`);
   if (input.command !== undefined) return fail("give either command (a new command) or job (one already running), not both");
   const stdin = typeof input.stdin === "string" ? input.stdin : null;
   if (input.stdin !== undefined && stdin === null) return fail("stdin is text to write to the job's input");
@@ -1772,7 +1772,7 @@ function bashDescription(limits?: import("./command-limits.ts").CommandLimits): 
     `Stops after timeout milliseconds (default ${Math.min(BASH_DEFAULT_MS, max)}, at most ${max}). ` +
     "Each call is a new shell: a `cd` or a variable does not carry to the next. Use Read, Edit, Glob and Grep for files rather than cat, sed, find and grep. " +
     (background
-      ? "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end with the step. "
+      ? "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end when the agent finishes. "
       : "Background commands are switched off here: run_in_background is refused, so run each command in the foreground with a timeout that fits it, and split one that would take longer than the most allowed. ") +
     "When koder's sandbox keeps a record of a command, lines starting [sandbox] after its output list the refusals the sandbox filed under that command (a line the command printed that starts so is shown as [sandbox?])."
   );
@@ -1830,7 +1830,7 @@ const bash: EngineTool = {
     }
     if (input.run_in_background === true) return startJob(command, line, env, ctx, sbx);
     return new Promise<ToolOutcome>((resolve) => {
-      if (ctx.signal.aborted) return resolve(fail("the step was stopped before the command ran"));
+      if (ctx.signal.aborted) return resolve(fail("the agent was stopped before the command ran"));
       // Its own process group, so a stop or a timeout ends what it started
       // too — a test runner's children, a server it left in the background.
       // Inside the walls the walls are put up by a fixed program, from an
@@ -1951,7 +1951,7 @@ const bash: EngineTool = {
         spool?.close();
         const status =
           why === "timeout" ? `[stopped after ${ms} ms — the command did not finish]`
-          : why === "stopped" ? "[stopped with the step]"
+          : why === "stopped" ? "[stopped with the agent]"
           : code === 0 ? "[exit code 0]"
           : `[exit code ${code ?? `none, signal ${signal}`}]`;
         // Past the keep limit the files stop short: the old view then, with the pointer to what was kept.
@@ -1962,7 +1962,7 @@ const bash: EngineTool = {
         const keptNote = spool && readable ? `\n[${spool.where()}${spool.pageable ? "; Read or Grep it" : "; its lines are too long, or it holds NUL bytes, for Read to page it — use Bash (cut, head -c, tr) on the file"}]` : "";
         const body = capped(out.trimEnd()) + (dropped ? `\n[${dropped} characters of output dropped while it ran]` : "") + keptNote + (leftNote ? `\n${leftNote}` : "");
         if (why === "timeout") return done(`${body}\n[stopped after ${ms} ms — the command did not finish]`.trim(), true);
-        if (why === "stopped") return done(`${body}\n[stopped with the step]`.trim(), true);
+        if (why === "stopped") return done(`${body}\n[stopped with the agent]`.trim(), true);
         if (code === 0) return done(body || "(no output)", false);
         done(`${body}\n[exit code ${code ?? `none, signal ${signal}`}]`.trim(), true);
       };

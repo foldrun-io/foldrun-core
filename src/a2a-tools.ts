@@ -234,7 +234,7 @@ export function readRunHandles(
   try {
     names = fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
   } catch (err) {
-    emit("error", `a2a: the handle folder could not be read (${err instanceof Error ? err.message : String(err)}) — sends this step start afresh`);
+    emit("error", `a2a: the handle folder could not be read (${err instanceof Error ? err.message : String(err)}) — this agent's sends start afresh`);
   }
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
@@ -259,7 +259,7 @@ export function readRunHandles(
         if (full === ownFile) own.add(h.handle);
       }
     } catch (err) {
-      emit("error", `a2a: the handle file ${name} could not be read (${err instanceof Error ? err.message : String(err)}) — its handles are not known this step`);
+      emit("error", `a2a: the handle file ${name} could not be read (${err instanceof Error ? err.message : String(err)}) — its handles are not known to this agent in this run`);
     }
   }
   return { handles, own };
@@ -429,7 +429,7 @@ export function buildA2ATools(
     polls++;
     return true;
   };
-  const POLLS_SPENT = `this step has polled ${pollCap} times, the most it may`;
+  const POLLS_SPENT = `this agent has polled ${pollCap} times in this run, the most it may`;
 
   /** The connection for a remote, its token made live for this request. */
   const connect = async (r: RemoteSpec): Promise<A2AConnection> => {
@@ -636,12 +636,12 @@ export function buildA2ATools(
       const retryable = !!last && (last.state === "refused" || (TERMINAL_STATES.has(last.state) && last.state !== "TASK_STATE_COMPLETED"));
       if (last && !retryable) {
         log.push(`${r.name}: the same request again — handle ${last.handle} returned, nothing sent`);
-        return { kind: "existing", last, again: "This exact request was already sent in this step; nothing was sent again." };
+        return { kind: "existing", last, again: "This exact request was already sent by this agent in this run; nothing was sent again." };
       }
       if (opts.test) return { kind: "done", out: testRefusal(`a2a_send to ${r.name}`) };
       // Reserved before anything is awaited, so calls made at once cannot all
       // pass the cap; given back when nothing was sent.
-      if (sends >= MAX_SENDS_PER_STEP) return { kind: "done", out: reply(`this step has sent ${MAX_SENDS_PER_STEP} messages to outside agents, the most it may`, true) };
+      if (sends >= MAX_SENDS_PER_STEP) return { kind: "done", out: reply(`this agent has sent ${MAX_SENDS_PER_STEP} messages to outside agents in this run, the most it may`, true) };
       sends++;
       let conn: A2AConnection;
       let ep: A2AEndpoint;
@@ -672,7 +672,7 @@ export function buildA2ATools(
       if (!store.add(rec)) {
         sends--;
         log.push(`${r.name}: not sent — the handle file could not be written`);
-        return { kind: "done", out: reply(`${r.name}: not sent — this step could not record the send, so a retry could not tell it had been made. Try again shortly.`, true) };
+        return { kind: "done", out: reply(`${r.name}: not sent — this agent could not record the send, so a retry could not tell it had been made. Try again shortly.`, true) };
       }
       const started = now();
       let result: SendResult;
@@ -751,7 +751,7 @@ export function buildA2ATools(
     // question open and both answer it.
     const sent = await serial<Sent>(`reply\0${rec.handle}`, async () => {
       // Reserved before anything is awaited, as a2a_send's is.
-      if (sends >= MAX_SENDS_PER_STEP) return { kind: "done", out: reply(`this step has sent ${MAX_SENDS_PER_STEP} messages to outside agents, the most it may`, true) };
+      if (sends >= MAX_SENDS_PER_STEP) return { kind: "done", out: reply(`this agent has sent ${MAX_SENDS_PER_STEP} messages to outside agents in this run, the most it may`, true) };
       sends++;
       let conn: A2AConnection;
       let ep: A2AEndpoint;
@@ -908,7 +908,7 @@ export function buildA2ATools(
     missingSecrets: missing,
     drainLog: () => {
       const out = log.splice(0, log.length);
-      if (sends || polls) out.push(`sent ${sends} message${sends === 1 ? "" : "s"}, polled ${polls} time${polls === 1 ? "" : "s"} this step`);
+      if (sends || polls) out.push(`sent ${sends} message${sends === 1 ? "" : "s"}, polled ${polls} time${polls === 1 ? "" : "s"} in this run`);
       return out;
     },
     send,

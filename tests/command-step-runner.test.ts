@@ -49,7 +49,7 @@ test("in this process (no sandbox) a command step is refused, nothing runs", asy
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "failed");
     const s = done!.steps[0]!;
-    assert.ok(s.events.some((e) => e.type === "error" && /^run: a command step runs only in an isolated sandbox/.test(e.text)), JSON.stringify(s.events));
+    assert.ok(s.events.some((e) => e.type === "error" && /^run: a run: line runs only in an isolated sandbox/.test(e.text)), JSON.stringify(s.events));
   });
 });
 
@@ -154,7 +154,7 @@ test("the exit and the acted check read from the command's own start line (a re-
   const events = [
     { type: "info", text: "run: deploy", commandStarted: true as const },
     { type: "info", text: "run: the command exited 0", exitCode: 0 },
-    { type: "info", text: "driver changed mid-step — re-attaching" },
+    { type: "info", text: "driver changed mid-run — re-attaching" },
     { type: "error", text: "verify `test -s x` → failed", check: true },
   ];
   assert.equal(commandExitedZero(events), true);
@@ -170,7 +170,7 @@ test("retry: runs a command again only after a known failed exit, never after an
   assert.equal(commandRetrySafe([started, { exitCode: null, exitSignal: "SIGTERM" }]), true, "known signal (its timeout)");
   assert.equal(commandRetrySafe([started]), false, "no end came back");
   assert.equal(commandRetrySafe([started, { exitCode: 0 }]), false, "exit 0, failed after");
-  assert.equal(commandRetrySafe([{ text: "driver changed mid-step — re-attaching" }]), false, "re-attached: the start may be off this record");
+  assert.equal(commandRetrySafe([{ text: "driver changed mid-run — re-attaching" }]), false, "re-attached: the start may be off this record");
 });
 
 test("the attempt boundary is the launch's own mark, so an earlier cycle's exit 0 is not this one's", () => {

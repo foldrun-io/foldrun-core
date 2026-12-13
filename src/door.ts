@@ -1,4 +1,4 @@
-// Delivery hooks (`on: delivery`): the customer's own code at a webhook's
+// Delivery hooks (`on: webhook.before`): the customer's own code at a webhook's
 // door, before any run exists. foldrun ships no rule per sender — a
 // signature scheme, a GET handshake that echoes a challenge, an immediate
 // reply the sender expects — the hook is all of them: it reads the request
@@ -232,7 +232,7 @@ const variantMod = require(workerData.paths.variant);
     // The request crosses as one string and is parsed in the engine: a key
     // such as __proto__ is an own property there (JSON.parse), and the form
     // and JSON views are built inside the hook's own memory, not the host's.
-    // A start hook (on: start) is handed its input as plain JSON, parsed in the engine the same way.
+    // A start hook (on: run.before) is handed its input as plain JSON, parsed in the engine the same way.
     const build = vm.unwrapResult(vm.evalCode(workerData.plain ? "(function (raw) { return JSON.parse(raw); })" : BUILD));
     const reqH = vm.unwrapResult(vm.callFunction(build, vm.undefined, vm.newString(workerData.request)));
     let res = vm.unwrapResult(vm.callFunction(def, vm.undefined, reqH, helpers));
@@ -258,7 +258,7 @@ const variantMod = require(workerData.paths.variant);
  *  engine; past it, or past the process's, it is not run (`busy`). */
 export async function runDoorHook(def: Pick<HookDef, "name" | "code" | "timeoutSec">, request: DoorRequest, opts: { key?: string } = {}): Promise<DoorAnswer> {
   // Busy before the request is made into text, and that inside the never-throws boundary (Codex S3 r1).
-  if (doorBusy(opts.key)) return { ok: false, start: false, failure: "busy: too many delivery hooks running at once", logs: [], ms: 0, busy: true };
+  if (doorBusy(opts.key)) return { ok: false, start: false, failure: "busy: too many webhook.before hooks running at once", logs: [], ms: 0, busy: true };
   let payload: string;
   try {
     payload = JSON.stringify(request);
@@ -282,7 +282,7 @@ export async function runInEngine(def: Pick<HookDef, "name" | "code" | "timeoutS
   const started = Date.now();
   let timeoutMs = Math.max(1, Math.min(def.timeoutSec * 1000, DOOR_LIMITS.timeoutMaxSec * 1000, opts.timeoutMs ?? Infinity));
   const fail = (failure: string, logs: string[] = [], extra: { busy?: boolean } = {}): EngineResult => ({ ok: false, failure, logs, ms: Date.now() - started, ...extra });
-  if (doorBusy(opts.key)) return fail("busy: too many delivery hooks running at once", [], { busy: true });
+  if (doorBusy(opts.key)) return fail("busy: too many webhook.before hooks running at once", [], { busy: true });
   let paths: { core: string; variant: string };
   let wasmModule: WebAssembly.Module | undefined;
   try {
@@ -292,7 +292,7 @@ export async function runInEngine(def: Pick<HookDef, "name" | "code" | "timeoutS
     return fail((err as Error).message);
   }
   // Checked again: the compile above may have yielded to other deliveries.
-  if (doorBusy(opts.key)) return fail("busy: too many delivery hooks running at once", [], { busy: true });
+  if (doorBusy(opts.key)) return fail("busy: too many webhook.before hooks running at once", [], { busy: true });
   // A compile that ate the caller's time starts no worker; one that ate some of it gets only what is left.
   if (opts.deadline !== undefined) {
     const left = opts.deadline - Date.now();

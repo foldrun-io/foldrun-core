@@ -136,8 +136,8 @@ export function promptCacheNote(
       break;
     }
   }
-  if (prev < 0) return `${head} — the agent's first step in this run`;
+  if (prev < 0) return `${head} — the first time this agent runs in this run`;
   const changed = promptLayersChanged(steps[prev]!.promptLayers, step.promptLayers);
-  if (!changed.length) return `${head} — the same prompt as step ${prev + 1}; the entry had expired or was still being written`;
-  return `${head} — ${changed.join(", ")} changed since step ${prev + 1}`;
+  if (!changed.length) return `${head} — the same prompt as ${prev + 1} · ${step.agent}; the entry had expired or was still being written`;
+  return `${head} — ${changed.join(", ")} changed since ${prev + 1} · ${step.agent}`;
 }

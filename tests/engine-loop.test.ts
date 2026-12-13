@@ -953,7 +953,7 @@ both("a server that does not start refuses the step by name, before a model call
 
 both("a granted MCP tool with no server, or one its server does not offer, refuses the step — it never runs without a tool it was given", async ({ step, loop }) => {
   const base = { cwd: "/tmp", model: "m", env: {} };
-  assert.throws(() => loop({ prompt: "p", options: { ...base, tools: ["mcp__crm__find"] } }), /the tool mcp__crm__find was granted, but the step has no MCP server for it/);
+  assert.throws(() => loop({ prompt: "p", options: { ...base, tools: ["mcp__crm__find"] } }), /the tool mcp__crm__find was granted, but the agent has no MCP server for it/);
   const r = await step([{ content: [say("should not be asked")] }], {
     mcpServers: { kit: echoServer() } as never, mcpNames: ["kit"], allowed: ["mcp__kit__echo", "mcp__kit__gone"],
   });

@@ -93,7 +93,7 @@ test("a stop written by a person lands mid-step", () =>
     assert.equal(out.status, "failed");
     assert.ok(Date.now() - started < 6000, `the stop was read on the poll, not at the next group (${Date.now() - started}ms)`);
     assert.equal(fake.interrupted(), 1);
-    assert.ok(events.some((e) => e === "error: stopped by a person mid-step"), events.join(" | "));
+    assert.ok(events.some((e) => e === "error: stopped by a person while the agent was working"), events.join(" | "));
   }));
 
 test("a step that finishes on its own is untouched by either clock", () =>

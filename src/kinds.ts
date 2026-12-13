@@ -190,7 +190,7 @@ description: What this flow accomplishes, end to end.
 trigger: manual
 ---
 
-1. [[${ctx?.firstAgent ?? "agent-name"}]] — what this step does
+1. [[${ctx?.firstAgent ?? "agent-name"}]] — what this agent does
 `,
   },
 
@@ -232,11 +232,11 @@ tools: [${name}]
     // shared ones live in the account library.
     scopes: ["account", "workspace"],
     placeholder: "no-force-push",
-    hint: "Your code at every tool call, step start or step end — on every model. Folder: hook.md and run.mjs.",
+    hint: "Your code before and after every tool call and every agent — on every model. Folder: hook.md and run.mjs.",
     file: (name) => `hooks/${name}/hook.md`,
     template: (name) => `---
 name: ${name}
-on: tool.call
+on: tool.before
 tool: Bash
 description: What this hook guards, in one line.
 ---
@@ -321,7 +321,7 @@ description: What this skill does, and when an agent should use it.
 
 # ${name}
 
-Step-by-step instructions. Bundle code in this folder's scripts/ if it needs any.
+Instructions, in order. Bundle code in this folder's scripts/ if it needs any.
 `,
   },
 
@@ -590,7 +590,7 @@ headers:
 
 The agent that opts in gets \`${id}_send\` (send a message, optionally
 waiting for a reply that matches) and \`${id}_read\` (what arrived since the
-last read). The socket opens at the first call and closes when the step ends.
+last read). The socket opens at the first call and closes when the agent finishes.
 Secrets go in headers: or query:, over wss:// only — never in a message.
 
 \`\`\`yaml

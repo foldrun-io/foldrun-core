@@ -191,7 +191,7 @@ export function webhookDeliveryRevisionNow(
   // A hook folder that fails to answer is a passing fault, never a changed door (Codex).
   let startOnes: Set<string>;
   try {
-    startOnes = new Set(named.filter((n) => hookOnOf(workspaceRoot, libraryRoot, n) === "start"));
+    startOnes = new Set(named.filter((n) => hookOnOf(workspaceRoot, libraryRoot, n) === "run.before"));
   } catch (err) {
     return { unreadable: (err as Error).message };
   }

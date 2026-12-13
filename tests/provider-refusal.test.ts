@@ -83,7 +83,7 @@ test("a 401 with no rate-limit headers says the credential was refused, and says
 test("a 429 with retry-after says how long, and a bare one says there was no number", () => {
   assert.equal(
     explainRefusal({ status: 429, headers: { "retry-after": "30" }, timezone: SYDNEY, supply: "none" }),
-    "the provider is rate limiting this step (HTTP 429) and asked us to wait 30s",
+    "the provider is rate limiting this agent (HTTP 429) and asked us to wait 30s",
   );
   assert.match(
     explainRefusal({ status: 429, headers: { "retry-after": "600" }, timezone: SYDNEY }),

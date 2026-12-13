@@ -53,7 +53,7 @@ type Emit = (type: "text" | "tool" | "info" | "error", text: string, extra?: Eve
 /** The prompt's lines for the tools granted. */
 export function secondPromptLine(tools: readonly ("debate" | "review")[], model: string): string {
   const lines = [`A model of another provider, ${model}, gives a second opinion. It sees only what you send it, never this conversation; each call is a paid model call.`];
-  if (tools.includes("debate")) lines.push("- **debate(topic, position?, context?)** — it tests your position on a question and says where it is wrong. Use it on a decision worth a second look, not on every step.");
+  if (tools.includes("debate")) lines.push("- **debate(topic, position?, context?)** — it tests your position on a question and says where it is wrong. Use it on a decision worth a second look, not on every move.");
   if (tools.includes("review")) {
     lines.push(
       "- **review(diff | diff_path, paths?, instructions?)** — it reviews a change and lists findings by file and line. Write the diff to a file in your folder (`git diff > outputs/change.diff`) and pass `diff_path: outputs/change.diff`, rather than pasting it; `paths` adds whole files for context.",
@@ -130,11 +130,11 @@ export function buildSecondTools(opts: {
   // this step, since what the budget has left is no longer known (Codex).
   let unknownSpend = false;
   const askOne = async (which: "debate" | "review", input: Record<string, unknown>, maxTokens: number | undefined) => {
-    if (unknownSpend) return fail(`${which}: an earlier debate or review in this step got no answer back and may have been charged, so what the step's budget has left is not known; nothing was sent`);
+    if (unknownSpend) return fail(`${which}: an earlier debate or review in this run got no answer back and may have been charged, so what the agent's budget has left is not known; nothing was sent`);
     const ep = operatorEndpoint(opts.egress);
-    if (!ep) return fail(`${which} needs a platform run: the second model is reached through the step's egress proxy, and this step has none (a local or in-process run). Nothing was sent.`);
+    if (!ep) return fail(`${which} needs a platform run: the second model is reached through the agent's egress proxy, and this agent has none (a local or in-process run). Nothing was sent.`);
     const left = opts.spend.left?.() ?? null;
-    if (left !== null && left <= 0) return fail(`${which}: the step's budget is spent; nothing was sent`);
+    if (left !== null && left <= 0) return fail(`${which}: the agent's budget is spent; nothing was sent`);
     opts.emit?.("info", `${which}: asking ${opts.model}`);
     let res: Response;
     try {

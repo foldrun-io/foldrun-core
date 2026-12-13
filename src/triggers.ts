@@ -418,13 +418,13 @@ const OWNER_ONLY_SECRETS = new Set(["RESEND_API_KEY", "EMAIL_FROM"]);
 export function doorSecrets(tenant: string, workspace: string, names: string[]): { secrets: Record<string, string> } | { error: string } {
   const out: Record<string, string> = {};
   for (const name of names) {
-    if (OWNER_ONLY_SECRETS.has(name)) return { error: `secret ${name} is the platform's mail sender — a delivery hook may not hold it` };
+    if (OWNER_ONLY_SECRETS.has(name)) return { error: `secret ${name} is the platform's mail sender — a webhook.before hook may not hold it` };
     // Value and bindings from one read of one record (Codex).
     const got = secretWithSites(tenant, name, workspace);
-    if (got?.sites.length) return { error: `secret ${name} is bound to ${got.sites.join(", ")} — a delivery hook may not hold a bound secret; store the signing key under its own name` };
+    if (got?.sites.length) return { error: `secret ${name} is bound to ${got.sites.join(", ")} — a webhook.before hook may not hold a bound secret; store the signing key under its own name` };
     if (!got) return { error: `secret ${name} is not set` };
     if (isOAuth2Value(got.value) || isFileValue(got.value) || isSshValue(got.value) || isTokenExchangeValue(got.value)) {
-      return { error: `secret ${name} is not a plain value — a delivery hook takes a plain key` };
+      return { error: `secret ${name} is not a plain value — a webhook.before hook takes a plain key` };
     }
     out[name] = got.value;
   }

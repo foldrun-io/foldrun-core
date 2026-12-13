@@ -83,7 +83,7 @@ const MARKER_RE = /^(\s*\d+)([?!])?(\.?\s+\[\[)/;
 
 function stepAt(raw: string, index: number): FlowStep {
   const s = parseFlow("flow.md", raw).steps[index];
-  if (!s) throw new Error(`no step ${index}`);
+  if (!s) throw new Error(`no agent line ${index} in the flow`);
   return s;
 }
 
@@ -92,7 +92,7 @@ function stepAt(raw: string, index: number): FlowStep {
 function stepSpan(raw: string, index: number) {
   const steps = parseFlow("flow.md", raw).steps;
   const s = steps[index];
-  if (!s?.line) throw new Error(`no step ${index}`);
+  if (!s?.line) throw new Error(`no agent line ${index} in the flow`);
   const first = s.line - 1;
   const lines = raw.split("\n");
   const later = steps.map((t) => (t.line ?? 0) - 1).filter((l) => l > first);
@@ -178,7 +178,7 @@ function setStepOptionsLF(raw: string, index: number, set: PatternOptions): stri
 function setStepApproveLF(raw: string, index: number, on: boolean): string {
   const { lines, first } = stepSpan(raw, index);
   const m = lines[first].match(MARKER_RE);
-  if (!m) throw new Error(`step ${index} is not a step line`);
+  if (!m) throw new Error(`line ${index} is not an agent line`);
   const marker = m[2] ?? "";
   if (on) {
     if (stepAt(raw, index).approve) return raw;
@@ -205,7 +205,7 @@ function insertFlowStepLF(
   let groups = flowGroups(steps);
   if ("column" in o.at) {
     const anchor = groups[o.at.column]?.[0];
-    if (anchor === undefined || anchor === added) throw new Error(`no step ${o.at.column + 1} to run beside`);
+    if (anchor === undefined || anchor === added) throw new Error(`no agents at number ${o.at.column + 1} to run beside`);
     groups = joinGroup(groups, added, anchor);
   } else {
     groups = splitToRail(groups, added, o.at.rail);
@@ -246,7 +246,7 @@ function removeStepImpactLF(raw: string, index: number): RemovalImpact {
  */
 function removeStepLF(raw: string, index: number): string {
   const steps = parseFlow("flow.md", raw).steps;
-  if (!Number.isInteger(index) || !steps[index]) throw new Error(`no step ${index + 1}`);
+  if (!Number.isInteger(index) || !steps[index]) throw new Error(`no agent line ${index + 1} in the flow`);
   const emptied = flowGroups(steps).some((g) => g.length === 1 && g[0] === index);
   const { lines, owned } = stepBlockLines(raw, index);
   const drop = new Set(owned);
@@ -305,7 +305,7 @@ function stepSourceLF(raw: string, index: number): string {
  */
 function duplicateStepLF(raw: string, index: number): string {
   const steps = parseFlow("flow.md", raw).steps;
-  if (!Number.isInteger(index) || !steps[index]) throw new Error(`no step ${index + 1}`);
+  if (!Number.isInteger(index) || !steps[index]) throw new Error(`no agent line ${index + 1} in the flow`);
   const { lines, owned } = stepBlockLines(raw, index);
   const end = owned[owned.length - 1] + 1;
   const out = [...lines.slice(0, end), ...owned.map((i) => lines[i]), ...lines.slice(end)].join("\n");
@@ -329,10 +329,10 @@ function pastedBlocks(text: string): { group: number; lines: string[] }[] {
     } else if (/^\s+\S/.test(line) && blocks.length) {
       blocks[blocks.length - 1].lines.push(line);
     } else {
-      throw new Error(`not a copied step: "${line.trim().slice(0, 60)}" — paste step lines and their indented options`);
+      throw new Error(`not a copied agent line: "${line.trim().slice(0, 60)}" — paste agent lines and their indented options`);
     }
   }
-  if (!blocks.length) throw new Error("nothing to paste — no step line (\"1. [[agent]] — …\")");
+  if (!blocks.length) throw new Error("nothing to paste — no agent line (\"1. [[agent]] — …\")");
   return blocks;
 }
 
@@ -375,7 +375,7 @@ function pasteStepsLF(
 
   const steps = parseFlow("flow.md", merged).steps;
   if (steps.length !== before.length + blocks.length) {
-    throw new Error(`the paste parsed as ${steps.length - before.length} steps, not ${blocks.length}`);
+    throw new Error(`the paste parsed as ${steps.length - before.length} agent lines, not ${blocks.length}`);
   }
   const pasted = steps.map((_, i) => i).slice(before.length);
   const groups = flowGroups(steps);
@@ -383,7 +383,7 @@ function pasteStepsLF(
   const fresh = groups.filter((g) => g.some((i) => i >= before.length));
   let next: Groups;
   if ("column" in at) {
-    if (!old[at.column]) throw new Error(`no step ${at.column + 1} to run beside`);
+    if (!old[at.column]) throw new Error(`no agents at number ${at.column + 1} to run beside`);
     next = old.map((g, k) => (k === at.column ? [...g, ...pasted] : g));
   } else {
     if (!Number.isInteger(at.rail) || at.rail < 0 || at.rail > old.length) throw new Error(`no place ${at.rail} — 0 to ${old.length}`);

@@ -198,7 +198,7 @@ test("what the writer accepts, the listing shows: no file can be saved and be in
 test("a hook's folder is written, listed and refused outside it like every other kind (FOL-739 follow-up)", sandbox(() => {
   // The dashboard's New hook writes hooks/<name>/hook.md and run.mjs through the
   // source route; it was refused as "not an editable path" on dev (6 Dec 2026).
-  writeWorkspaceFile("acme", "desk", "hooks/guard/hook.md", "---\non: tool.call\n---\n\nguard\n");
+  writeWorkspaceFile("acme", "desk", "hooks/guard/hook.md", "---\non: tool.before\n---\n\nguard\n");
   writeWorkspaceFile("acme", "desk", "hooks/guard/run.mjs", "export default () => ({ decision: 'allow' });\n");
   const files = listWorkspaceFiles("acme", "desk");
   assert.ok(files.includes("hooks/guard/hook.md") && files.includes("hooks/guard/run.mjs"), "both halves show in the file tree");

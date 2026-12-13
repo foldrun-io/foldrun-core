@@ -1,4 +1,4 @@
-// Start hooks (`on: start`, In/Out S3): the customer's own code asked, before
+// Start hooks (`on: run.before`, In/Out S3): the customer's own code asked, before
 // any NEW run is made at a door — REST, MCP, the run socket, A2A, a webhook,
 // an email, a held stream — whether this start may happen. After the door's own checks
 // (who is calling, which flow or agent), before the run exists; a replay of a
@@ -125,7 +125,7 @@ export async function runStartHooks(
   const payload = JSON.stringify(input);
   // One absolute deadline for the chain: the engine's start-up, every hook and the last answer all count.
   const deadline = started + budget;
-  const late = (hook: string): StartAnswer => ({ ok: false, allow: false, failure: `the start hooks took longer than ${budget / 1000} s together`, hook, logs, ms: Date.now() - started });
+  const late = (hook: string): StartAnswer => ({ ok: false, allow: false, failure: `the run.before hooks took longer than ${budget / 1000} s together`, hook, logs, ms: Date.now() - started });
   // Held to the account's share of the engine unless told otherwise.
   const key = opts.key ?? input.account;
   for (const def of defs) {
@@ -169,7 +169,7 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
     const h = "hooks" in x ? x.hooks : undefined;
     // A name, `[[name]]` (YAML reads it as a nested list), or a list of either — as hookNames reads them.
     const nameLike = (n: unknown): boolean => typeof n === "string" || (Array.isArray(n) && n.length > 0 && n.every((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))));
-    if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every(nameLike))) unreadable.push(`${where}: hooks: is a name or a list of names, so its start hooks are unknown`);
+    if (h !== undefined && h !== null && typeof h !== "string" && !(Array.isArray(h) && h.every(nameLike))) unreadable.push(`${where}: hooks: is a name or a list of names, so its run.before hooks are unknown`);
   }
   if (unreadable.length) return { hooks: [], problems: unreadable };
   const names = [...new Set([
@@ -180,7 +180,7 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
   if (!names.length) return { hooks: [], problems: [] };
   const r = resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names });
   return {
-    hooks: r.hooks.filter((h) => h.on === "start"),
+    hooks: r.hooks.filter((h) => h.on === "run.before"),
     problems: [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors],
   };
 }
@@ -202,7 +202,7 @@ export function agentHooks(tenant: string, workspace: string, agent: string): un
  *  frontmatter did not parse (its hooks are unknown, so its starts are
  *  refused), else what it wrote. */
 export function flowStartHooks(flow: { hooks?: unknown; frontUnreadable?: true; frontProblems?: string[] }): unknown {
-  return flow.frontUnreadable ? new UnreadableHooks(`the flow's frontmatter cannot be read (${flow.frontProblems?.[0] ?? "it does not parse"}), so its start hooks are unknown`) : flow.hooks;
+  return flow.frontUnreadable ? new UnreadableHooks(`the flow's frontmatter cannot be read (${flow.frontProblems?.[0] ?? "it does not parse"}), so its run.before hooks are unknown`) : flow.hooks;
 }
 
 /** One file's frontmatter `hooks:`: missing only when the file is not there
@@ -214,12 +214,12 @@ function readHooksOf(file: string, label: string): { hooks: unknown; missing?: f
     raw = fs.readFileSync(file, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT" || (err as NodeJS.ErrnoException).code === "ENOTDIR") return { missing: true };
-    return { error: `${label} cannot be read (${(err as Error).message}), so its start hooks are unknown` };
+    return { error: `${label} cannot be read (${(err as Error).message}), so its run.before hooks are unknown` };
   }
   try {
     return { hooks: (configMatter(raw).data as Record<string, unknown> | undefined)?.hooks };
   } catch (err) {
-    return { error: `${label} cannot be read (${(err as Error).message}), so its start hooks are unknown` };
+    return { error: `${label} cannot be read (${(err as Error).message}), so its run.before hooks are unknown` };
   }
 }
 

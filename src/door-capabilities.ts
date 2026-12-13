@@ -61,7 +61,7 @@ export const DOORS: Door[] = [
 ];
 
 const NOT_AN_AGENT_DOOR = "`/v1/messages` is a model door: it answers one model call, never an agent or a flow run.";
-const FLOW_ONLY = (door: string) => `${door} starts a flow. To run one agent this way, give it a one-step flow (\`1. [[agent]] — …\`).`;
+const FLOW_ONLY = (door: string) => `${door} starts a flow. To run one agent this way, give it a flow of one agent (\`1. [[agent]] — …\`).`;
 
 export const DOOR_CAPABILITIES: DoorCapability[] = [
   // ------------------------------------------------------------------ REST
@@ -128,7 +128,7 @@ export const DOOR_CAPABILITIES: DoorCapability[] = [
   },
   {
     door: "a2a", aspect: "result", flows: "supported", agents: "unsupported",
-    note: "`GetTask`, or a blocking `SendMessage`: the result as an artifact (text, and JSON when the last step answers `output: json`).",
+    note: "`GetTask`, or a blocking `SendMessage`: the result as an artifact (text, and JSON when the last agent answers `output: json`).",
     proof: [web("tests/a2a-routes.test.ts", "blocking SendMessage waits, bounded, and answers the finished task")],
   },
   {
@@ -144,7 +144,7 @@ export const DOOR_CAPABILITIES: DoorCapability[] = [
   // --------------------------------------------------------------- webhook
   {
     door: "webhook", aspect: "start", flows: "supported", agents: "unsupported",
-    note: `A delivery starts the flow (after its \`filter:\`, signature and delivery hooks) and is answered \`{ runId }\`. ${FLOW_ONLY("A webhook")}`,
+    note: `A delivery starts the flow (after its \`filter:\`, signature and webhook.before hooks) and is answered \`{ runId }\`. ${FLOW_ONLY("A webhook")}`,
     proof: [web("tests/doors.test.ts", "a webhook starts its flow and answers the run's id"), web("tests/hook-door.test.ts", "respond and start: the sender hears the hook's reply and a run starts")],
   },
   {

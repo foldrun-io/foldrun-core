@@ -288,7 +288,7 @@ test("stepSource: the step line and its indented options, never the prose after"
   assert.equal(stepSource(FLOW, 6), "5. [[publisher]] — one post per line\n   each: lines\n   max: 5\n   on-fail: [[fixer]]");
   assert.equal(stepSource(FLOW, 7), "6!. [[sender]] — send it\n   ask: Which list?");
   assert.equal(stepSource(FLOW, 0), "1. [[triage]] — sort the inbox");
-  assert.throws(() => stepSource(FLOW, 99), /no step/);
+  assert.throws(() => stepSource(FLOW, 99), /no agent line/);
 });
 
 test("Duplicate: the copy runs beside the original, options and marker kept, nothing else moves", () => {
@@ -305,7 +305,7 @@ test("Duplicate: the copy runs beside the original, options and marker kept, not
   assert.equal(parse(gate).steps.filter((x) => x.agent === "sender" && x.approve && x.ask === "Which list?").length, 2);
   assert.ok(errorCount(out) <= errorCount(FLOW));
   assert.equal(applyPatternEdit(FLOW, { op: "duplicate", step: 6 }), out);
-  assert.throws(() => duplicateStep(FLOW, 42), /no step 43/);
+  assert.throws(() => duplicateStep(FLOW, 42), /no agent line 43/);
 });
 
 test("Paste: a copied step round-trips into the same flow at a rail, a column, first and last", () => {
@@ -356,9 +356,9 @@ test("Paste: several blocks keep their parallel groups, into a different flow", 
 
 test("Paste refuses what is not copied steps, and what would add a check error", () => {
   assert.throws(() => pasteSteps(FLOW, "", { rail: 0 }), /nothing to paste/);
-  assert.throws(() => pasteSteps(FLOW, "just some prose", { rail: 0 }), /not a copied step/);
-  assert.throws(() => pasteSteps(FLOW, "1. [[writer]]\nloose prose", { rail: 0 }), /not a copied step/);
-  assert.throws(() => pasteSteps(FLOW, stepSource(FLOW, 0), { column: 9 }), /no step 10/);
+  assert.throws(() => pasteSteps(FLOW, "just some prose", { rail: 0 }), /not a copied agent line/);
+  assert.throws(() => pasteSteps(FLOW, "1. [[writer]]\nloose prose", { rail: 0 }), /not a copied agent line/);
+  assert.throws(() => pasteSteps(FLOW, stepSource(FLOW, 0), { column: 9 }), /no agents at number 10/);
   assert.throws(() => pasteSteps(FLOW, stepSource(FLOW, 0), { rail: 99 }), /no place/);
   // A verify: written as a sentence is a check error the flow did not have.
   assert.throws(() => pasteSteps(FLOW, "1. [[writer]]\n   verify: the reply names the file", { rail: 6 }), /would leave the flow with an error/);

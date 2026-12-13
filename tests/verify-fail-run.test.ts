@@ -249,8 +249,8 @@ test("a step beside it is not retried or rescued once the run is ended, and one 
     assert.equal(done?.status, "failed");
     assert.deepEqual(ran.sort(), ["later", "worker"], "no retry of the sibling, no rescuer");
     const said = done!.steps.find((s) => s.agent === "later")!.events.map((e) => e.text).join("\n");
-    assert.match(said, /not retried — another step's verify: ended the run \(2 left unused\)/);
-    assert.match(said, /not handing to \[\[fixer\]\] \(on-fail\): another step's verify: ended the run/);
+    assert.match(said, /not retried — another agent's verify: ended the run \(2 left unused\)/);
+    assert.match(said, /not handing to \[\[fixer\]\] \(on-fail\): another agent's verify: ended the run/);
   });
 });
 

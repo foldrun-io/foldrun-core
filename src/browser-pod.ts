@@ -274,11 +274,11 @@ export function describeWrites(writes: string[]): string {
 /** The decision, once the pod is gone: re-run on full, or fail and say why. */
 export function podLossDecision(pod: BrowserPodOutcome): { rerun: true; note: string } | { rerun: false; message: string } {
   const writes = pod.writes ?? [];
-  const cause = pod.lost?.cause === "needs-full" ? `a call needed a browser in the step (${pod.lost.detail})` : `browser pod lost (${pod.lost?.detail ?? "connection closed"})`;
-  if (!writes.length) return { rerun: true, note: `${RERAN_ON_FULL} — ${cause}; the step had only read, so it ran again from the start on the full image` };
+  const cause = pod.lost?.cause === "needs-full" ? `a call needed a browser in the agent's sandbox (${pod.lost.detail})` : `browser pod lost (${pod.lost?.detail ?? "connection closed"})`;
+  if (!writes.length) return { rerun: true, note: `${RERAN_ON_FULL} — ${cause}; the agent had only read, so it ran again from the start on the full image` };
   const head = pod.lost?.cause === "needs-full"
-    ? `a call needed a browser in the step after the step had written ${describeWrites(writes)}`
-    : `browser pod died after the step had written ${describeWrites(writes)}`;
+    ? `a call needed a browser in the agent's sandbox after the agent had written ${describeWrites(writes)}`
+    : `browser pod died after the agent had written ${describeWrites(writes)}`;
   return { rerun: false, message: `${head} — not re-run, since doing it again could repeat that; retry:, on-fail: or a person decides (${pod.lost?.detail ?? "connection closed"})` };
 }
 
@@ -290,10 +290,10 @@ export function podLossDecision(pod: BrowserPodOutcome): { rerun: true; note: st
  */
 export function slimBrowseBlocker(env: Record<string, string | undefined>): string | null {
   if (env.FOLDRUN_BROWSER_VENDOR) return `web.browse names ${env.FOLDRUN_BROWSER_VENDOR}`;
-  if (env.FOLDRUN_BROWSER_LIVE === "1") return "web.browse live: sessions run in the step";
+  if (env.FOLDRUN_BROWSER_LIVE === "1") return "web.browse live: sessions run in the agent's sandbox";
   const engine = (env.FOLDRUN_BROWSER_ENGINE ?? "").trim().toLowerCase();
-  if (engine === "lightpanda" || engine === "obscura") return `engine ${engine} runs in the step`;
-  if (env.FOLDRUN_BROWSER_EXTENSIONS) return "extensions load into a browser in the step";
+  if (engine === "lightpanda" || engine === "obscura") return `engine ${engine} runs in the agent's sandbox`;
+  if (env.FOLDRUN_BROWSER_EXTENSIONS) return "extensions load into a browser in the agent's sandbox";
   return null;
 }
 
@@ -330,7 +330,7 @@ export function browserPodLine(p: BrowserPodOutcome & { fallback?: string; failu
         : count;
   if (p.failure) return `${tries}; ${p.failure}`;
   if (p.fallback) return `${tries}; ${p.fallback}${p.lost ? ` (${p.lost.detail})` : ""}`;
-  if (p.lost) return `${tries}; ${p.lost.cause === "needs-full" ? "needed a browser in the step" : "pod lost"}: ${p.lost.detail}`;
+  if (p.lost) return `${tries}; ${p.lost.cause === "needs-full" ? "needed a browser in the agent's sandbox" : "pod lost"}: ${p.lost.detail}`;
   return tries;
 }
 

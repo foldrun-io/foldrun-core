@@ -1,4 +1,4 @@
-// Delivery hooks (on: delivery): customer code at a webhook's door, in a
+// webhook.before hooks (on: webhook.before): customer code at a webhook's door, in a
 // WebAssembly engine on a throwaway worker — refuse, respond, start — with
 // nothing of Node or the platform in reach.
 
@@ -140,17 +140,17 @@ test("several hooks: the first refusal ends it, the first reply is kept, start o
   assert.equal(c.hook, "door");
 });
 
-test("hook.md: on: delivery, its own timeout bounds; never spawned as a step's process", async () => {
+test("hook.md: on: webhook.before, its own timeout bounds; never spawned as a step's process", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-door-"));
   const h = path.join(dir, "sig");
   fs.mkdirSync(h);
   fs.writeFileSync(path.join(h, "run.mjs"), "export default () => ({ start: true })");
-  fs.writeFileSync(path.join(h, "hook.md"), "---\non: delivery\nsecrets: [KEY]\n---\n");
+  fs.writeFileSync(path.join(h, "hook.md"), "---\non: webhook.before\nsecrets: [KEY]\n---\n");
   const d = readHookDef(h, "workspace") as HookDef;
-  assert.equal(d.on, "delivery");
+  assert.equal(d.on, "webhook.before");
   assert.equal(d.timeoutSec, 1);
-  fs.writeFileSync(path.join(h, "hook.md"), "---\non: delivery\ntimeout: 10\n---\n");
-  assert.match((readHookDef(h, "workspace") as { error: string }).error, /1 to 3 for a delivery hook/);
+  fs.writeFileSync(path.join(h, "hook.md"), "---\non: webhook.before\ntimeout: 10\n---\n");
+  assert.match((readHookDef(h, "workspace") as { error: string }).error, /1 to 3 for a webhook.before hook/);
   const spawned = await runHook(d, {}, { cwd: dir, env: {} });
   assert.equal(spawned.ok, false);
   fs.rmSync(dir, { recursive: true, force: true });

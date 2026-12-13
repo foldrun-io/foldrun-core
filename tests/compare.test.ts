@@ -55,7 +55,7 @@ test("steps line up by position where the agents agree, else by agent; extras ar
   const a = run("a", [step({ agent: "researcher" }), step({ agent: "writer" })]);
   const b = run("b", [step({ agent: "researcher" }), step({ agent: "editor" }), step({ agent: "writer" })]);
   const c = compareRuns(a, b);
-  assert.deepEqual(c.steps.map((s) => [s.agent, s.changes[0] ?? ""]), [["researcher", ""], ["editor", "new step: not in the base run"], ["writer", ""]]);
+  assert.deepEqual(c.steps.map((s) => [s.agent, s.changes[0] ?? ""]), [["researcher", ""], ["editor", "new in this run: not in the base run"], ["writer", ""]]);
 });
 
 test("the default baseline is the newest earlier good run of the same flow", () => {

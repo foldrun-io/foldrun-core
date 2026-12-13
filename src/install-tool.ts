@@ -86,7 +86,7 @@ export function buildInstallTool(opts: {
 
   const install = tool(
     "install",
-    "Install a program or library this step needs and does not have: Debian packages with manager \"apt\" (ffmpeg, imagemagick, tesseract-ocr, libcairo2-dev, build-essential), Python packages with \"pip\", Node packages with \"npm\". Use this instead of apt-get, pip or npm in Bash — you are not root and those would fail. What you install is usable by your next command (on PATH, importable) and lasts for this step. Name real packages only; versions as the manager writes them (\"pandas>=2\", \"sharp@^0.34\").",
+    "Install a program or library you need and do not have: Debian packages with manager \"apt\" (ffmpeg, imagemagick, tesseract-ocr, libcairo2-dev, build-essential), Python packages with \"pip\", Node packages with \"npm\". Use this instead of apt-get, pip or npm in Bash — you are not root and those would fail. What you install is usable by your next command (on PATH, importable) and lasts for this step. Name real packages only; versions as the manager writes them (\"pandas>=2\", \"sharp@^0.34\").",
     {
       manager: z.enum(["apt", "pip", "npm"]).describe("apt for Debian programs and system libraries, pip for Python, npm for Node"),
       packages: z.array(z.string()).min(1).max(30).describe("Package names, e.g. [\"ffmpeg\"] or [\"manim\", \"numpy<2\"]"),
@@ -99,7 +99,7 @@ export function buildInstallTool(opts: {
       let how = "";
       if (manager === "apt") {
         if (!opts.socket || !fs.existsSync(opts.socket)) {
-          return text("Debian packages can only be installed inside a run container, and this step is not running in one. Nothing was installed.", true);
+          return text("Debian packages can only be installed inside a run container, and this agent is not running in one. Nothing was installed.", true);
         }
         const r = await askHelper(opts.socket, names);
         if (!r.ok) {
@@ -128,7 +128,7 @@ export function buildInstallTool(opts: {
           opts.emit("error", `install: pip ${names.join(" ")} — ${msg.split("\n")[0]}`);
           // Wheels only: one that exists only as source is not built here.
           const noWheel = /no matching distribution|only-binary|no wheels? (?:with|for)|binary.*not available|doesn't have a wheel|has no wheel/i.test(raw);
-          return text(noWheel ? `${msg}\n\nOnly built wheels are installed mid-step — a source package's build runs its own code. Declare it in the agent's runtime: packages: [${names.join(", ")}] to have it built before the step.` : msg, true);
+          return text(noWheel ? `${msg}\n\nOnly built wheels are installed mid-run — a source package's build runs its own code. Declare it in the agent's runtime: packages: [${names.join(", ")}] to have it built before the agent starts.` : msg, true);
         }
         how = `pip, ${Math.round((Date.now() - t0) / 1000)}s`;
       } else {
@@ -147,8 +147,8 @@ export function buildInstallTool(opts: {
         how = `npm, ${Math.round((Date.now() - t0) / 1000)}s`;
       }
       installed.push(...names.map((n) => `${manager}:${n}`));
-      opts.emit("info", `install: ${manager} ${names.join(" ")} — ready (${how}). To have it before the step starts: runtime: ${RUNTIME_KEY[manager]}: [${names.join(", ")}]`);
-      return text(`Installed ${names.join(", ")} (${manager}). Usable now in this step — run it or import it directly.`);
+      opts.emit("info", `install: ${manager} ${names.join(" ")} — ready (${how}). To have it before the agent starts: runtime: ${RUNTIME_KEY[manager]}: [${names.join(", ")}]`);
+      return text(`Installed ${names.join(", ")} (${manager}). Usable now — run it or import it directly.`);
     },
   );
 

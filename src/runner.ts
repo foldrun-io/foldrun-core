@@ -727,7 +727,7 @@ const workspaceRootOf = (agentDir: string) => path.join(agentDir, "..", "..");
 const SNAPSHOT_NOTE =
   "The folder you were sent to work on is in snapshot/ (inside your working directory). Make your changes there, as files: " +
   "when you finish, foldrun turns what changed in snapshot/ into a patch the person applies. " +
-  "Only snapshot/ (as that patch) and your outputs/ come back from this step; anything you write elsewhere is not kept. " +
+  "Only snapshot/ (as that patch) and your outputs/ come back from this run of the agent; anything you write elsewhere is not kept. " +
   "Do not create links or a .git folder in snapshot/ — links make the patch refused, and .git is left out. " +
   "snapshot/ is the person's own folder: when you write to them, name paths from its top (site/index.html, not snapshot/site/index.html), " +
   "and do not mention snapshot/, outputs/, the sandbox or the patch — to them it is just their folder.";
@@ -964,16 +964,16 @@ export function buildSubagentSpecs(o: {
       const seconds = Object.values(SECOND_TOOL_NAMES) as string[];
       if (tools.some((t) => seconds.includes(t)) && own.second?.model !== o.parentSecondModel) {
         tools = tools.filter((t) => !seconds.includes(t));
-        o.push("info", `subagents: "${sub.name}" names second_model: ${own.second?.model ?? "(none)"}, not this step's — its debate and review are not offered inside this step`);
+        o.push("info", `subagents: "${sub.name}" names second_model: ${own.second?.model ?? "(none)"}, not this agent's — its debate and review are not offered inside this agent`);
       }
       // remotes: are the parent's server and credentials; withheld here
       // (subagents.ts isA2aTool), and the sub-agent and the step are told.
       const remotesWithheld = own.remotes.length > 0;
       if (remotesWithheld) {
-        o.push("info", `subagents: "${sub.name}" declares remotes: (${own.remotes.map((r) => r.name).join(", ")}), which it does not get inside this step — ${SUBAGENT_NO_REMOTES}`);
+        o.push("info", `subagents: "${sub.name}" declares remotes: (${own.remotes.map((r) => r.name).join(", ")}), which it does not get inside this agent — ${SUBAGENT_NO_REMOTES}`);
       }
       if (!tools.length) {
-        o.push("error", `subagents: "${sub.name}" holds none of its tools inside this step — it can only answer from its prompt (use agents: for that)`);
+        o.push("error", `subagents: "${sub.name}" holds none of its tools inside this agent — it can only answer from its prompt (use agents: for that)`);
       }
       const body = withoutAgentRules(matter(fs.readFileSync(path.join(sub.dir, "agent.md"), "utf8")).content);
       out.push({
@@ -1018,7 +1018,7 @@ function subagentModel(value: unknown, name: string, parentProvider: string | nu
   const named = parentProvider ? (namedSupplyModel(raw) ?? (/^claude-/i.test(raw) || pinned ? { provider: "anthropic" as const, model: pinned ?? raw } : null)) : null;
   if (!named) return resolveModel(value);
   if (named.provider === parentProvider) return named.model;
-  push("info", `subagents: "${name}" names ${String(value).trim()}, another provider than this step runs on — inside this step it runs on this step's model; give it sandbox: own to run on its own`);
+  push("info", `subagents: "${name}" names ${String(value).trim()}, another provider than this agent runs on — inside this agent it runs on this agent's model; give it sandbox: own to run on its own`);
   return "inherit";
 }
 
@@ -1058,7 +1058,7 @@ export function buildDelegateSpecs(o: {
       continue;
     }
     if (!o.canRun) {
-      o.push("info", `subagents: "${sub.name}" runs in its own sandbox, which nothing here can start (a sub-agent cannot delegate again, and a step outside a run has no room for it) — not offered`);
+      o.push("info", `subagents: "${sub.name}" runs in its own sandbox, which nothing here can start (a sub-agent cannot delegate again, and an agent outside a run has no room for it) — not offered`);
       continue;
     }
     if (o.outward) {
@@ -1296,7 +1296,7 @@ export interface AskingHook {
 
 /**
  * The step hooks of this agent that may ask a person to approve a call
- * (`can: [ask]` on a `tool.call` hook): the account's and the project's
+ * (`can: [ask]` on a `tool.before` hook): the account's and the project's
  * AGENTS.md `hooks:` and the agent's own, resolved as a step resolves them
  * (stepHookOpts' names, one resolution). What the flow canvas marks and
  * `flow show` prints. An agent name that is not one, a file that does not
@@ -1398,7 +1398,7 @@ export function agentContext(
         // "we don't force any languages") — an English question to an
         // account set to Persian was answered in Persian.
         `When a person writes to you, answer them in the language they wrote in, whatever this setting says. ` +
-        `What you produce on your own account — a document, a page, a report nobody asked for in another language — is in ${languageName(language.language)} unless the step you are given says otherwise; ` +
+        `What you produce on your own account — a document, a page, a report nobody asked for in another language — is in ${languageName(language.language)} unless the task you are given says otherwise; ` +
         `use these currency, units and calendar conventions in anything you produce. ` +
         `Your tools already know: a search asks in it and for this country, the browser reports it, a fetch requests it.`,
     );
@@ -1416,8 +1416,8 @@ export function agentContext(
       // omitting this costs: the checker looked in its own empty outputs/ and
       // reported the draft missing — reviewing nothing, and saying so
       // confidently — while the publisher only found it by guessing at a glob.
-      `Each agent writes to its own \`outputs/\`, so a file an earlier step produced is ` +
-      `at \`../<that-agent>/outputs/\`, not in yours. If a previous step says it wrote ` +
+      `Each agent writes to its own \`outputs/\`, so a file an earlier agent produced is ` +
+      `at \`../<that-agent>/outputs/\`, not in yours. If a previous agent says it wrote ` +
       `something, look there before concluding it does not exist.\n\n` +
       // The distinction agents kept getting wrong, said where they can read
       // it: outputs/ is working text between steps and never leaves the
@@ -1434,7 +1434,7 @@ export function agentContext(
       `\`workspace/storage/\` is the workspace file store: anything you leave there is kept ` +
       `after the run and shown on the Storage page for people to download. Write ` +
       `deliverables people asked for — CSVs, reports, PDFs, images — to \`workspace/storage/\`; ` +
-      `use \`outputs/\` for working text the next step reads. ` +
+      `use \`outputs/\` for working text the next agent reads. ` +
       // A Glob PATTERN that climbs (`../../storage/draft/*.md`) always answered
       // "No files found", even when the file was there. On blog-desk that made
       // every loop pass look like a first pass: the illustrator never saw the
@@ -2136,7 +2136,7 @@ export function agentContext(
   }
 
   parts.add("rules",
-    "Write deliverables for people to workspace/storage/ (kept and downloadable); write working text for later steps to outputs/; " +
+    "Write deliverables for people to workspace/storage/ (kept and downloadable); write working text for later agents to outputs/; " +
       "what the next run needs goes to workspace/state/. Paths are relative to your agent directory, or start with workspace/ " +
       "for the workspace root (workspace/storage/ and the older ../../storage/ are the same place). There is no /tmp for you: a " +
       "directory a tool made outside the workspace, such as a checkout, is reached only through that tool. " +
@@ -2144,7 +2144,7 @@ export function agentContext(
       // a plan or draft an earlier run left: the Write tool refuses a file
       // that exists and has not been Read in this step, before any hook of
       // ours can see the call. Said once here instead of learned per step.
-      "To replace a file that already exists, Read it first — Write refuses a file you have not Read in this step (a new file needs no Read). " +
+      "To replace a file that already exists, Read it first — Write refuses a file you have not Read in this run of the agent (a new file needs no Read). " +
       "Built-in tools are capitalised: Read, Write, Edit, Glob, Grep, Bash.",
   );
 
@@ -2851,7 +2851,7 @@ async function notifyQuestion(tenant: string, workspace: string, runId: string, 
     await sendPlainNotification(tenant, workspace, {
       event: "awaiting-approval",
       headline: `${agent} waits for your approval of one ${approval.tool} call`,
-      detail: `${question}\n\nThe step's sandbox waits, billed, until someone decides. Decide it on ${where}${decide}.`,
+      detail: `${question}\n\nThe agent's sandbox waits, billed, until someone decides. Decide it on ${where}${decide}.`,
       runId,
     }, {
       face: unread ? "unread" : face,
@@ -2938,11 +2938,11 @@ export function operatorBlock(step: Pick<StepRecord, "ask" | "approvalNote" | "a
   if (step.approvalNote) {
     const note = resolveDocLinks(step.approvalNote, workspaceRoot);
     return step.ask
-      ? `\n\n<operator_answer>\nThis step asked a human: ${ask}\nTheir answer:\n${note}\n</operator_answer>`
-      : `\n\n<operator_guidance>\nThe human who approved this step added:\n${note}\n</operator_guidance>`;
+      ? `\n\n<operator_answer>\nYou asked a human: ${ask}\nTheir answer:\n${note}\n</operator_answer>`
+      : `\n\n<operator_guidance>\nThe human who approved this added:\n${note}\n</operator_guidance>`;
   }
   if (step.ask && step.approvedAt) {
-    return `\n\n<operator_answer>\nThis step asked a human: ${ask}\nTheir answer: they approved it with no note — a plain yes.\n</operator_answer>`;
+    return `\n\n<operator_answer>\nYou asked a human: ${ask}\nTheir answer: they approved it with no note — a plain yes.\n</operator_answer>`;
   }
   return "";
 }
@@ -3179,7 +3179,7 @@ async function runStepBody(
       const size = (io.input?.length ?? 0) + (io.output?.length ?? 0);
       if (runId && extra.call && capture === "full" && capturedChars + size > STEP_CAPTURE_LIMIT && !captureFull) {
         captureFull = true;
-        step.events.push({ t, type: "info", text: `capture: this step recorded ${Math.round(capturedChars / 1000)}k characters of tool content — the rest of its calls keep only their names, sizes and times` });
+        step.events.push({ t, type: "info", text: `capture: this agent recorded ${Math.round(capturedChars / 1000)}k characters of tool content — the rest of its calls keep only their names, sizes and times` });
       }
       if (runId && extra.call && capture === "full" && !captureFull && recordCallIo(callsRoot, runId, extra.call, text, io, redact, sink)) {
         capturedChars += size;
@@ -3362,7 +3362,7 @@ async function runStepBody(
         save();
         return;
       }
-      push("info", `network: this run was started with its own hosts — ${runHosts.length ? runHosts.join(", ") : "none"}; every connection this step opens is held to them, whatever else allows it`);
+      push("info", `network: this run was started with its own hosts — ${runHosts.length ? runHosts.join(", ") : "none"}; every connection this agent opens is held to them, whatever else allows it`);
     }
     // A held run fetches no openapi: URL from here (Codex r1: a redirect
     // could lead off the list); a copy fetched earlier is used as it is.
@@ -3390,7 +3390,7 @@ async function runStepBody(
     } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? null, bareStep);
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
-    if (bareStep) push("info", "compaction: this step holds no tools — it only writes the summary");
+    if (bareStep) push("info", "compaction: this agent holds no tools — it only writes the summary");
     disposeRuntime = runtime.dispose;
     canActOutward = outward;
     // Not const: tools: [debate, review] are decided at launch, and the prompt then names only those granted (below).
@@ -3406,7 +3406,7 @@ async function runStepBody(
       const j = providerOfModel(judgeModel);
       if (j && j.provider === modelRoute.provider) judgeModel = named(j.model);
       else {
-        push("info", `judge: ${judgeModel} is not on ${SUPPLY_TITLES[modelRoute.provider]}, which this step runs on — verify: judge: grades with the step's model (${modelRoute.model})`);
+        push("info", `judge: ${judgeModel} is not on ${SUPPLY_TITLES[modelRoute.provider]}, which this agent runs on — verify: judge: grades with the agent's model (${modelRoute.model})`);
         // Named, not left unset: unset is the judge's own default (haiku).
         judgeModel = named(modelRoute.model);
       }
@@ -3577,11 +3577,11 @@ async function runStepBody(
       const why = writtenRule
         ? writtenRule
         : !allowed.includes("Bash")
-          ? "this agent may not use Bash (its tools:, disallowedTools: or permissionMode: plan), and a command step runs with the agent's own rights"
+          ? "this agent may not use Bash (its tools:, disallowedTools: or permissionMode: plan), and a run: line runs with the agent's own rights"
         : step.verify !== undefined && /^\s*judge:/i.test(step.verify)
-          ? "verify: judge: is a model call; a command step checks its work with contains:, matches:, file: or a shell command"
+          ? "verify: judge: is a model call; a run: line checks its work with contains:, matches:, file: or a shell command"
           : !isolatedRun()
-            ? "a command step runs only in an isolated sandbox, and steps here run in this process with no sandbox — set FOLDRUN_RUN_ISOLATION=container (Docker) to run it on this machine"
+            ? "a run: line runs only in an isolated sandbox, and agents here run in this process with no sandbox — set FOLDRUN_RUN_ISOLATION=container (Docker) to run it on this machine"
             : process.env.FOLDRUN_RUN_ISOLATION !== "container" && platform.runsCommands?.(process.env.FOLDRUN_RUN_ISOLATION ?? "") !== true
               ? `the ${process.env.FOLDRUN_RUN_ISOLATION} executor does not say it runs commands, so nothing is sent to it`
               : null;
@@ -3620,7 +3620,7 @@ async function runStepBody(
     // The platform's key only ever crosses the egress proxy, which meters
     // every call: a step that would run without one is refused.
     if (!commandStep && onSupply && !isolatedRun()) {
-      push("error", "foldrun's models run only in the platform's sandbox, where every call is metered — this step would run here, so it is refused");
+      push("error", "foldrun's models run only in the platform's sandbox, where every call is metered — this agent would run here, so it is refused");
       step.status = "failed";
       save();
       return;
@@ -3714,12 +3714,12 @@ async function runStepBody(
     // else the flow does, else the agent's own frontmatter. Which level won
     // goes in the trace — "why did this run on haiku" should be answerable
     // from the run, not by opening three files.
-    const modelSource = step.model ? "step" : modelOverride ? "flow" : "agent";
+    const modelSource = step.model ? "flow line" : modelOverride ? "flow" : "agent";
     // A model named outright goes to foldrun's door by its door name (one
     // door, 23 Nov 2026: the door routes `provider/model`).
     const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model);
     const rawEffort = step.effort ?? effortOverride ?? front.effort;
-    const effortSource = step.effort ? "step" : effortOverride ? "flow" : "agent";
+    const effortSource = step.effort ? "flow line" : effortOverride ? "flow" : "agent";
     let effort = resolveEffort(rawEffort);
     if (isEffortWord(rawEffort)) {
       push(
@@ -3730,7 +3730,7 @@ async function runStepBody(
     }
     push(
       "info",
-      `step started (agent: ${step.agent}, model: ${model} — ${modelSource}` +
+      `started ${step.agent} (model: ${model} — ${modelSource}` +
         `${effort ? `, effort: ${effort} — ${effortSource}` : ""}` +
         // Say it every time, so a limit is never a surprise and its absence
         // is a choice on the record, not an accident.
@@ -3852,7 +3852,7 @@ async function runStepBody(
     if (context) prompt += `\n\n<previous_step_results>\n${context.slice(0, CONTEXT_CHARS)}\n</previous_step_results>`;
     // FOL-668: the files the step's inputs: names (with context: inputs, all it is handed beside its instruction).
     if (step.inputs?.length) {
-      prompt += `\n\n<inputs>\nThe project files this step works from (read them with your tools):\n${step.inputs.map((p) => `workspace/${p}`).join("\n")}\n</inputs>`;
+      prompt += `\n\n<inputs>\nThe project files this agent works from (read them with your tools):\n${step.inputs.map((p) => `workspace/${p}`).join("\n")}\n</inputs>`;
     }
     if (priorData !== undefined) {
       // The value itself, beside the prose that mentioned it. This is the
@@ -3869,12 +3869,12 @@ async function runStepBody(
       // to satisfy it should not have to guess it from the field names.
       const schema = step.schema ?? (step.schemaPath ? readSchemaFile(path.resolve(agentDir, "..", ".."), step.schemaPath) : null);
       prompt +=
-        `\n\n<output>\nThis step returns data. End your reply with exactly one JSON value inside a ` +
-        "```json fenced block — the value the next step will compute on. Prose before it is " +
+        `\n\n<output>\nYou return data. End your reply with exactly one JSON value inside a ` +
+        "```json fenced block — the value the next agent will compute on. Prose before it is " +
         `welcome (lead with a one-line headline); nothing may follow the block. If the instruction ` +
         `names fields, use exactly those names.` +
         (schema && looksLikeSchema(schema)
-          ? ` The value must satisfy this JSON Schema, and the step fails if it does not:\n${JSON.stringify(schema, null, 2).slice(0, 20_000)}`
+          ? ` The value must satisfy this JSON Schema, and the agent fails if it does not:\n${JSON.stringify(schema, null, 2).slice(0, 20_000)}`
           : "") +
         `\n</output>`;
     }
@@ -3882,7 +3882,7 @@ async function runStepBody(
       // Not resolved for links, like the previous step's results: it is
       // whatever the outside world sent, and must not name a file by
       // happening to contain brackets.
-      prompt += `\n\n<event>\nThis step waited for an external event. What arrived:\n${step.eventPayload}\n</event>`;
+      prompt += `\n\n<event>\nThis agent waited for an external event. What arrived:\n${step.eventPayload}\n</event>`;
     }
     prompt += operatorBlock(step, workspaceRoot);
     if (step.delegate?.length) {
@@ -3897,7 +3897,7 @@ async function runStepBody(
     }
     if (step.item) {
       // A fan-out instance: same instruction as its siblings, one item each.
-      prompt += `\n\n<item>\nOf everything above, this instance of the step handles exactly one item — this one:\n${step.item}\n</item>`;
+      prompt += `\n\n<item>\nOf everything above, this instance of the agent handles exactly one item — this one:\n${step.item}\n</item>`;
     }
 
     // tools: [debate, review] — another provider than the one this step's model is actually on (a tier, a
@@ -3920,8 +3920,8 @@ async function runStepBody(
             : providerOfName(wireModel);
       const target = providerOfName(second.model) ?? second.model.split("/")[0];
       const off = !firstProvider
-        ? `the provider of this step's model (${wireModel}) is not known here`
-        : firstProvider === target ? `second_model: ${second.model} is the provider this step's model (${wireModel}) is on` : null;
+        ? `the provider of this agent's model (${wireModel}) is not known here`
+        : firstProvider === target ? `second_model: ${second.model} is the provider this agent's model (${wireModel}) is on` : null;
       if (off) {
         push("info", `${off} — tools: [${second.tools.join(", ")}] not offered`);
         const names = Object.values(SECOND_TOOL_NAMES) as string[];
@@ -4261,12 +4261,12 @@ async function runStepBody(
     ]);
     const limitOwners = toolOwners(apiTools.owners, scriptSpecs);
     const limitOpts = Object.keys(stepLimits).length ? { limits: stepLimits, toolOwners: limitOwners } : {};
-    if (limitOpts.limits) push("info", `limits: ${Object.entries(stepLimits).map(([k, n]) => `${k} ${n}`).join(", ")} — per step; a call past one is refused`);
+    if (limitOpts.limits) push("info", `limits: ${Object.entries(stepLimits).map(([k, n]) => `${k} ${n}`).join(", ")} — each time an agent runs (a retry or fan-out instance counts afresh); a call past one is refused`);
     // `hooks:` — the account's, the workspace's, then the agent's own, each
     // once; resolved and run inside the step (hooks.ts, step-exec.ts).
     const { names: stepHookNames, opts: hookOpts } = stepHookOpts(agentDir, tenant, front, bareStep, { run_id: runId ?? null, step: stepIndex ?? null, agent: step.agent, workspace: path.basename(workspaceRootOf(agentDir)) });
     if (stepHookNames.length) push("info", `hooks: ${stepHookNames.join(", ")}`);
-    // FOL-167: a tool.call hook granted `can: [ask]` may hand a call to a
+    // FOL-167: a tool.before hook granted `can: [ask]` may hand a call to a
     // person. Resolved here only to know that: the executor resolves (and
     // checks) the hooks again from the files it runs with. The wait is the
     // agent's `ask: {timeout}` and draws on the step's paid waiting, shared
@@ -4295,7 +4295,7 @@ async function runStepBody(
       }
     }
     if (snapshotId && (step.subagentOf || (runRecord?.steps.length ?? 1) > 1)) {
-      throw new Error("a run on a sent folder is one step: this one has more, so nothing was run");
+      throw new Error("a run on a sent folder calls one agent: this one calls more, so nothing was run");
     }
     if (snapshotId) {
       const able = isolatedRun() && isolation !== "container" && Boolean(platform.isolation[isolation!]) && platform.holdsSnapshot?.(isolation!) === true;
@@ -4348,7 +4348,7 @@ async function runStepBody(
       });
       if (why && !(reattached && step.pinnedRun)) {
         step.reuseSpoiled = why;
-        push("info", `reuse: not used — ${why}; the step runs fresh and its answer is not kept`);
+        push("info", `reuse: not used — ${why}; the agent runs fresh and its answer is not kept`);
         return null;
       }
       const keep = stepSourceFilter(step.agent);
@@ -4357,7 +4357,7 @@ async function runStepBody(
       if (inputsRefused.length) manifest.problem = `inputs: names the platform's own files (${inputsRefused[0]!.path})`;
       if (manifest.problem && !(reattached && step.pinnedRun)) {
         step.reuseSpoiled = manifest.problem;
-        push("info", `reuse: not used — ${manifest.problem}; the step runs fresh and its answer is not kept`);
+        push("info", `reuse: not used — ${manifest.problem}; the agent runs fresh and its answer is not kept`);
         return null;
       }
       const key = reuseKey({
@@ -4407,10 +4407,10 @@ async function runStepBody(
       try {
         entry = await store.get(key);
       } catch (err) {
-        push("info", `reuse: the kept answers could not be read (${err instanceof Error ? err.message : String(err)}) — the step runs`);
+        push("info", `reuse: the kept answers could not be read (${err instanceof Error ? err.message : String(err)}) — the agent runs`);
       }
       if (!entry) {
-        push("info", "reuse: nothing kept under this key — the step runs");
+        push("info", "reuse: nothing kept under this key — the agent runs");
         return pin;
       }
       const unusable = entryUsable(entry, key, Date.now());
@@ -4425,7 +4425,7 @@ async function runStepBody(
         source.attemptId === entry.attempt &&
         answerDigest({ result: source.result, conclusion: source.conclusion ?? null, data: source.data, hasData: source.data !== undefined }) === entry.resultDigest;
       if (!stands) {
-        push("info", `reuse: the kept answer does not stand (${unusable ?? "its run no longer says the same"}) — the step runs`);
+        push("info", `reuse: the kept answer does not stand (${unusable ?? "its run no longer says the same"}) — the agent runs`);
         return pin;
       }
       // The reply checks again, on the kept answer. Only an assertion that reads the reply gets here (reuseStepProblems
@@ -4434,7 +4434,7 @@ async function runStepBody(
         if (!replyOnlyVerify(step.verify)) return pin;
         const v = await checkVerify(agentDir, step.verify, { env: {}, result: entry.result, conclusion: entry.conclusion ?? null, data: entry.data });
         if (!v.ok) {
-          push("info", `reuse: the kept answer fails verify: now (${v.headline}) — the step runs`);
+          push("info", `reuse: the kept answer fails verify: now (${v.headline}) — the agent runs`);
           return pin;
         }
       }
@@ -4442,7 +4442,7 @@ async function runStepBody(
         const hasData = entry.hasData ?? entry.data !== undefined;
         const errs = !hasData ? ["no data"] : resolvedSchema && looksLikeSchema(resolvedSchema) ? validateSchema(entry.data, resolvedSchema) : [];
         if (errs.length) {
-          push("info", "reuse: the kept answer does not satisfy output: json / schema: now — the step runs");
+          push("info", "reuse: the kept answer does not satisfy output: json / schema: now — the agent runs");
           return pin;
         }
       }
@@ -4460,7 +4460,7 @@ async function runStepBody(
       step.computeSecs = 0;
       step.sandbox = null;
       step.reusedFrom = { run: entry.run, step: entry.step, attempt: entry.attempt, at: entry.at };
-      push("info", `reuse: the answer of run ${entry.run}, step ${entry.step + 1} (${entry.at}) — the same instruction, files and model; nothing was run, nothing charged`);
+      push("info", `reuse: the answer of run ${entry.run}, number ${entry.step + 1} (${entry.at}) — the same instruction, files and model; nothing was run, nothing charged`);
       save();
       return "hit";
     }
@@ -4672,7 +4672,7 @@ async function runStepBody(
       // meters each call. No lease (no FOLDRUN_EGRESS_URL) — refused, and
       // nothing is sent; the marker token alone would only be refused.
       if (step.supply === "foldrun" && !lease) {
-        push("error", "foldrun's models need the platform's egress proxy, and this step has none — refused before it ran");
+        push("error", "foldrun's models need the platform's egress proxy, and this agent has none — refused before it ran");
         step.status = "failed";
         save();
         return;
@@ -4695,7 +4695,7 @@ async function runStepBody(
           })
         : null;
       if (lease && runHosts && browses && browse?.kind !== "hosted") {
-        push("error", "browse: refused before it connected — this run was started with its own hosts, and only foldrun's own browser inside this step's sandbox is held to them. Drop browse: <vendor> from the agent's web: block, or start the run without allowedHosts.");
+        push("error", "browse: refused before it connected — this run was started with its own hosts, and only foldrun's own browser inside this agent's sandbox is held to them. Drop browse: <vendor> from the agent's web: block, or start the run without allowedHosts.");
         await lease.release();
         step.status = "failed";
         save();
@@ -4733,7 +4733,7 @@ async function runStepBody(
             (j) => delegateJob(j.agent, j.job, j.cancelled ?? (() => false), { id: j.id, resume: j.resume }),
           );
         } else {
-          push("error", `subagents: ${delegates.map((d) => d.name).join(", ")} run in their own sandbox, and this install ${canStopAJob ? "has no door to start one from inside a step" : "cannot stop one job's sandbox on its own"} — not offered`);
+          push("error", `subagents: ${delegates.map((d) => d.name).join(", ")} run in their own sandbox, and this install ${canStopAJob ? "has no door to start one from inside an agent's sandbox" : "cannot stop one job's sandbox on its own"} — not offered`);
           offerDelegates([]);
           prompt = prompt.replace(delegateLine, "");
         }
@@ -4791,14 +4791,14 @@ async function runStepBody(
       // Every secret bound to sites, proxy or not: what a local (stdio) MCP
       // server in the sandbox is never handed.
       const boundNames = Object.keys(boundSites).filter((name) => name in liveSecrets && (boundSites[name]?.length ?? 0) > 0);
-      if (withheld.length) push("error", `secrets: ${withheld.join(", ")} bound to sites, and this step has no egress proxy to fill ${withheld.length === 1 ? "it" : "them"} — withheld, never put in the sandbox`);
+      if (withheld.length) push("error", `secrets: ${withheld.join(", ")} bound to sites, and this agent has no egress proxy to fill ${withheld.length === 1 ? "it" : "them"} — withheld, never put in the sandbox`);
       if (forward && !commandStep) grantStdioBound(mcpServers, grant, liveSecrets);
       for (const name of bound) {
         for (const site of boundSites[name]) addGrant(grant, name, liveSecrets[name], site);
         (grant.healthKeys ??= {})[name] = healthKey(name, secretScopes[name] === "workspace" ? "workspace" : "account", workspaceName);
       }
       for (const r of grantRefusals(grant)) {
-        push("error", `secrets: ${r.name} is bound to ${(boundSites[r.name] ?? []).join(", ") || "other sites"} — not filled for ${r.host}, which a tool, MCP server or remote of this step names`);
+        push("error", `secrets: ${r.name} is bound to ${(boundSites[r.name] ?? []).join(", ") || "other sites"} — not filled for ${r.host}, which a tool, MCP server or remote of this agent names`);
       }
       // Which secrets must still be real inside the sandbox: a script tool
       // reads them from its environment, and unless it says `secrets:
@@ -4869,7 +4869,7 @@ async function runStepBody(
         if (!r.secret || r.unavailable || value === undefined) return r;
         if (lease) return { ...r, token: `\${${r.secret}}` };
         // No proxy to fill it: a token bound to sites never rides in the spec.
-        if ((remoteSites[r.secret]?.length ?? 0) > 0) return { ...r, unavailable: `${r.secret} is bound to sites and this step has no egress proxy to fill it — withheld` };
+        if ((remoteSites[r.secret]?.length ?? 0) > 0) return { ...r, unavailable: `${r.secret} is bound to sites and this agent has no egress proxy to fill it — withheld` };
         return testRun ? r : { ...r, token: value };
       });
       for (const name of identitiesHeld) {
@@ -4882,9 +4882,9 @@ async function runStepBody(
           sandboxSecrets.FOLDRUN_IDENTITIES = identityNames.join(",");
           sandboxSecrets.FOLDRUN_IDENTITY_DIR = dir;
           for (const name of identityNames) sandboxSecrets[`${name}_FILE`] = `${dir}/${name.toLowerCase()}.jwt`;
-          push("info", `identity: ${identityNames.join(", ")} — a short-lived token in $NAME_FILE, renewed by the platform while the step runs`);
+          push("info", `identity: ${identityNames.join(", ")} — a short-lived token in $NAME_FILE, renewed by the platform while the agent runs`);
         } else {
-          push("error", `identity: ${identityNames.join(", ")} needs a sandboxed step on the platform — no token here`);
+          push("error", `identity: ${identityNames.join(", ")} needs a sandboxed agent on the platform — no token here`);
         }
       }
       // A client certificate is the proxy's to present, to the exact sites it
@@ -4911,7 +4911,7 @@ async function runStepBody(
       if (modelNamed.length) {
         push(
           "info",
-          `secrets: ${modelNamed.join(", ")} kept away from the model's own settings — ${modelNamed.length === 1 ? "that name is" : "those names are"} what the step's model call uses; ` +
+          `secrets: ${modelNamed.join(", ")} kept away from the model's own settings — ${modelNamed.length === 1 ? "that name is" : "those names are"} what the agent's model call uses; ` +
             "its script and API tools and verify: get the declared value, its own shell the model's. Give the secret another name, or run the model on it with provider:",
         );
       }
@@ -4970,7 +4970,7 @@ async function runStepBody(
         headers: Object.fromEntries(Object.entries(spec.headers ?? {}).map(([k, v]) => [k, withholdIn(v)])),
       });
       if (!lease && providerBound.length) {
-        push("error", `provider: ${providerBound.join(", ")} bound to sites, and this step has no egress proxy to fill ${providerBound.length === 1 ? "it" : "them"} — withheld from the model's environment`);
+        push("error", `provider: ${providerBound.join(", ")} bound to sites, and this agent has no egress proxy to fill ${providerBound.length === 1 ? "it" : "them"} — withheld from the model's environment`);
       }
       // A base URL with no host gets no grant: proxyModelEnv returns the env
       // as it was, so a bound value is withheld from it there too.
@@ -5252,7 +5252,7 @@ async function runStepBody(
         divert: testRun && runId ? divertFor(runId) : undefined,
         // Read at copy-out: what the host handed back into the sandbox.
         handedBack: () => step.handedBack,
-        // A person approved this step before it ran: configuration and code
+        // A person approved this before it ran: configuration and code
         // it changes are kept, listed on the trail (FOL-96).
         configWrites: step.approve === true && Boolean(step.approvedAt),
         test: testRun,
@@ -5524,7 +5524,7 @@ async function runStepBody(
           await lease.release();
         }
         step.status = "pending";
-        push("info", `room: none yet — ${outcome.deferred}; the run waits in the queue and starts this step when there is`);
+        push("info", `room: none yet — ${outcome.deferred}; the run waits in the queue and starts this agent when there is`);
         save();
         return { actedThenFailedCheck: false, deferred: true };
       }
@@ -5536,19 +5536,19 @@ async function runStepBody(
       const paidRan = () => secondGrant !== null && paidSecondRan(step.events.slice(attemptFrom));
       const stopForPaid = () => {
         if (!lastRefusal || !paidRan()) return false;
-        push("info", `the model refused mid-step (${lastRefusal.slice(0, 60)}) after a paid debate or review answered — not run again, which would ask and pay for it twice`);
+        push("info", `the model refused mid-run (${lastRefusal.slice(0, 60)}) after a paid debate or review answered — not run again, which would ask and pay for it twice`);
         lastRefusal = "";
         return true;
       };
       if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid()) {
-        push("info", `the model credential was refused mid-step — waiting for the refreshed one`);
+        push("info", `the model credential was refused mid-run — waiting for the refreshed one`);
         const rotated = await awaitRotatedCredential(credentialUsed);
         // Each retry below is decided after its last wait: a sibling's
         // refused funding (FOL-713 B3b) starts no further go, and the go that
         // ran keeps its own outcome and usage.
         if (rotated && runRefused(runId)) push("info", "not run again — the run's funding was refused");
         else if (rotated) {
-          push("info", "the credential rotated under this step; retrying on the new one");
+          push("info", "the credential rotated under this agent; retrying on the new one");
           credentialUsed = rotated;
           lastRefusal = "";
           const previous = outcome.timing;
@@ -5590,11 +5590,11 @@ async function runStepBody(
       // the post may be up, and a second attempt would post it again.
       for (let n = 1; n <= DROP_RETRIES && outcome.status === "failed" && !outcome.failRun && lastDrop && !runRefused(runId); n++) {
         if (!dropRetrySafe(canActOutward, step.events.slice(attemptFrom))) {
-          push("info", `the model connection dropped after this step's tools ran — not retried: they can act outside the workspace, and another attempt could repeat what they did`);
+          push("info", `the model connection dropped after this agent's tools ran — not retried: they can act outside the workspace, and another attempt could repeat what they did`);
           break;
         }
         const wait = Math.round(retryBaseMs() * 2 * n);
-        push("info", `the model connection dropped (${lastDrop.slice(0, 80)}) — the platform's side, not the step's; running the step again in ${Math.round(wait / 1000)}s (${n} of ${DROP_RETRIES})`);
+        push("info", `the model connection dropped (${lastDrop.slice(0, 80)}) — the platform's side, not the agent's; running the agent again in ${Math.round(wait / 1000)}s (${n} of ${DROP_RETRIES})`);
         await sleep(wait);
         if (runRefused(runId)) {
           push("info", "not run again — the run's funding was refused");
@@ -5617,10 +5617,10 @@ async function runStepBody(
       // connection: never again after an outward tool already ran.
       for (let n = 1; n <= TEXT_CALL_RETRIES && !commandStep && !outcome.failRun && !runRefused(runId) && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
         if (!dropRetrySafe(canActOutward, step.events.slice(attemptFrom))) {
-          push("info", "the model wrote a tool call as text instead of making it — not run again: this step's tools can act outside the workspace and already ran");
+          push("info", "the model wrote a tool call as text instead of making it — not run again: this agent's tools can act outside the workspace and already ran");
           break;
         }
-        push("info", `the model wrote a tool call as text instead of making it, so nothing ran — running the step again with a note (${n} of ${TEXT_CALL_RETRIES})`);
+        push("info", `the model wrote a tool call as text instead of making it, so nothing ran — running the agent again with a note (${n} of ${TEXT_CALL_RETRIES})`);
         attemptFrom = step.events.length;
         lastRefusal = "";
         const previous = outcome.timing;
@@ -5641,7 +5641,7 @@ async function runStepBody(
       if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && (await fallbackFunded())) {
         push(
           "info",
-          `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this step on the fallback provider`,
+          `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this agent on the fallback provider`,
         );
         const supplyBefore = step.supply;
         const first = outcome.timing;
@@ -5933,7 +5933,7 @@ async function runStepBody(
       const stepSecrets = Object.fromEntries(
         Object.entries(held.env).filter(([name, v]) => {
           if (typeof v === "string" && isIdentityValue(v)) {
-            push("error", `identity: ${name} needs a sandboxed step on the platform — no token here`);
+            push("error", `identity: ${name} needs a sandboxed agent on the platform — no token here`);
             return false;
           }
           if (typeof v !== "string" || !isClientCertValue(v) || clientCertOf(v).export) return true;
@@ -6005,7 +6005,7 @@ async function runStepBody(
       // Said, not hidden: on this machine no step has a sandbox, so a job is
       // its own context, tools and secrets — but the same files and network.
       if (delegateTools?.server) {
-        push("info", `subagents: ${delegates.map((d) => d.name).join(", ")} run here in this process — their own tools and secrets, but no sandbox: the same files and network as this step (on the platform each job gets a sandbox of its own)`);
+        push("info", `subagents: ${delegates.map((d) => d.name).join(", ")} run here in this process — their own tools and secrets, but no sandbox: the same files and network as this agent (on the platform each job gets a sandbox of its own)`);
       }
       // @file secrets become 0600 paths here (host run), cleaned up in the
       // finally — once, however many attempts follow.
@@ -6193,19 +6193,19 @@ async function runStepBody(
       const paidRan = () => secondGrant !== null && paidSecondRan(step.events.slice(firstFrom));
       const stopForPaid = () => {
         if (!lastRefusal || !paidRan()) return false;
-        push("info", `the model refused mid-step (${lastRefusal.slice(0, 60)}) after a paid debate or review answered — not run again, which would ask and pay for it twice`);
+        push("info", `the model refused mid-run (${lastRefusal.slice(0, 60)}) after a paid debate or review answered — not run again, which would ask and pay for it twice`);
         lastRefusal = "";
         return true;
       };
       if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid()) {
-        push("info", `the model credential was refused mid-step — waiting for the refreshed one`);
+        push("info", `the model credential was refused mid-run — waiting for the refreshed one`);
         const rotated = await awaitRotatedCredential(credentialUsed);
         // Each retry below is decided after its last wait: a sibling's
         // refused funding (FOL-713 B3b) starts no further go, and the go that
         // ran keeps its own outcome and usage.
         if (rotated && runRefused(runId)) push("info", "not run again — the run's funding was refused");
         else if (rotated) {
-          push("info", "the credential rotated under this step; retrying on the new one");
+          push("info", "the credential rotated under this agent; retrying on the new one");
           credentialUsed = rotated;
           lastRefusal = "";
           outcome = await attemptThrough(localModelEnv, translator);
@@ -6231,7 +6231,7 @@ async function runStepBody(
       if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && (await fallbackFunded())) {
         push(
           "info",
-          `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this step on the fallback provider`,
+          `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this agent on the fallback provider`,
         );
         supplyState = "exhausted";
         const supplyBefore = step.supply;
@@ -6353,7 +6353,7 @@ export function commandRescueSafe(events: { text?: string; commandStarted?: true
  *  when the record shows the executor finished without one, or a restart cut the step. */
 export function commandEndUnknown(events: { text?: string; commandStarted?: true; exitCode?: number | null; exitSignal?: string }[]): boolean {
   const start = events.findLastIndex((e) => e.commandStarted === true);
-  if (start < 0) return events.some((e) => typeof e.text === "string" && /finished without running the command|interrupted mid-step/.test(e.text));
+  if (start < 0) return events.some((e) => typeof e.text === "string" && /finished without running the command|interrupted mid-(?:step|run)/.test(e.text));
   return !events.slice(start + 1).some((e) => e.exitCode !== undefined || typeof e.exitSignal === "string");
 }
 
@@ -6797,7 +6797,7 @@ function jsonItems(data: unknown, step: StepRecord, take: number): string[] {
   if (!list) {
     step.skipReason =
       data === undefined
-        ? "each: items needs an `output: json` step before it that returned an array"
+        ? "each: items needs an agent with `output: json` before it that returned an array"
         : "each: items — the previous data is not an array";
     return [];
   }
@@ -7766,7 +7766,7 @@ function driveRunInner(
         step.sandbox = null;
         step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
         keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
-        step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the step that asked for it was told it failed" });
+        step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the agent that asked for it was told it failed" });
         // A billed job ends with a row of its own, even one that never ran:
         // the platform counts a job over by it, and releases what it held
         // for it (FOL-713 B3b, Codex on B3b-2 round 12). One already owed by
@@ -7792,7 +7792,7 @@ function driveRunInner(
           step.sandbox = null;
           step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           step.finishedAt ??= new Date().toISOString();
-          step.events.push({ t: new Date().toISOString(), type: "error", text: `verify ends the run: ${step.failRun} (the worker driving this step restarted after its check; it is not run again)` });
+          step.events.push({ t: new Date().toISOString(), type: "error", text: `verify ends the run: ${step.failRun} (the worker driving this agent restarted after its check; it is not run again)` });
           continue;
         }
         const resumable = !!step.sandbox && platform.sandboxResumable(step.sandbox.kind);
@@ -7807,7 +7807,7 @@ function driveRunInner(
           step.sandbox = null;
           step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
           step.finishedAt ??= new Date().toISOString();
-          step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted mid-step (platform restart) — not run again by itself, since the command may have started and acted" });
+          step.events.push({ t: new Date().toISOString(), type: "error", text: "run: interrupted mid-run (platform restart) — not run again by itself, since the command may have started and acted" });
           await closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
           continue;
         }
@@ -7826,8 +7826,8 @@ function driveRunInner(
           t: new Date().toISOString(),
           type: "info",
           text: resumable
-            ? `driver changed mid-step — re-attaching to the running sandbox (${step.sandbox!.ref}, ${step.sandbox!.consumed} lines already applied)`
-            : "interrupted mid-step (platform restart) — running again from the start of the step",
+            ? `driver changed mid-run — re-attaching to the running sandbox (${step.sandbox!.ref}, ${step.sandbox!.consumed} lines already applied)`
+            : "interrupted mid-run (platform restart) — running the agent again from the start",
         });
       }
       if (orphaned) {
@@ -8179,12 +8179,12 @@ function driveRunInner(
           if (!run.stopRequested && !run.billingRefused) {
             step.status = "skipped";
             step.skipReason = "run ended by a check";
-            step.events.push({ t: new Date().toISOString(), type: "info", text: "a step's verify: ended the run while this step was being admitted — skipped" });
+            step.events.push({ t: new Date().toISOString(), type: "info", text: "another agent's verify: ended the run while this agent was being admitted — skipped" });
             save();
           } else if (run.stopRequested) {
             step.status = "skipped";
             step.skipReason = "run stopped";
-            step.events.push({ t: new Date().toISOString(), type: "info", text: `run stopped by ${stoppedByText(run)} while this step was being admitted — skipped` });
+            step.events.push({ t: new Date().toISOString(), type: "info", text: `run stopped by ${stoppedByText(run)} while this agent was being admitted — skipped` });
             save();
           } else notStarted(step, run.billingRefused!);
           await closeExecution(step);
@@ -8403,7 +8403,7 @@ function driveRunInner(
           witness?.events.push({
             t: new Date().toISOString(),
             type: "info",
-            text: `run stopped by ${stoppedByText(run)} between groups — ${skipped} remaining step${skipped === 1 ? "" : "s"} skipped`,
+            text: `run stopped by ${stoppedByText(run)} between groups — ${skipped} remaining agent${skipped === 1 ? "" : "s"} skipped`,
           });
           run.status = "failed";
           run.stopRequested = true;
@@ -8737,7 +8737,7 @@ function driveRunInner(
           const resumed = door?.resume
             ? run.steps.find((s) => s.subagentOf === parent.agent && s.jobId === door.id && s.status === "pending" && !!s.sandbox)
             : undefined;
-          if (door?.resume && !resumed) return { status: "failed", result: "this job was no longer running when its step started again (no step of it was left to pick up) — hand it over again if it is still needed" };
+          if (door?.resume && !resumed) return { status: "failed", result: "this job was no longer running when the agent that asked for it started again (nothing of it was left to pick up) — hand it over again if it is still needed" };
           const id = resumed?.delegation ?? `d_${crypto.randomBytes(5).toString("hex")}`;
           // The colleague's last job for this step, when the cluster ended it
           // for want of memory or disk: the same size would end the same
@@ -8774,7 +8774,7 @@ function driveRunInner(
             costUsd: null,
           };
           if (!resumed && up && !said) {
-            child.events.push({ t: new Date().toISOString(), type: "info", text: `size: ${up} asked — a job this step gave ${agent} was ended for want of memory or disk, so this one asks for a size class up` });
+            child.events.push({ t: new Date().toISOString(), type: "info", text: `size: ${up} asked — a job this agent gave ${agent} was ended for want of memory or disk, so this one asks for a size class up` });
           }
           if (resumed) child.status = "running";
           else run.steps.push(child);
@@ -8819,7 +8819,7 @@ function driveRunInner(
           const watch = setInterval(() => {
             if (killedIt || !parentGone() || !child.sandbox?.ref) return;
             killedIt = true;
-            child.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job stopped waiting for it" });
+            child.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the agent that asked for this job stopped waiting for it" });
             try {
               platform.killSandbox?.(child.sandbox);
             } catch {
@@ -8965,7 +8965,7 @@ function driveRunInner(
               `${agent}'s sandbox was ended for want of memory or disk at size: ${ran}${held}, before the job finished. ` +
               `Anything it had already done outside (a form sent, a message posted) still stands, and only the files listed with this reply came back: check what was done before asking for it again. ` +
               (next
-                ? `A job handed to ${agent} again in this step asks for size: ${next} (refused if the account's limits do not allow it). To make it lasting, its agent.md needs \`size: ${next}\`, and a \`resources:\` memory or disk figure there, if any, raised or removed.`
+                ? `A job handed to ${agent} again in this run asks for size: ${next} (refused if the account's limits do not allow it). To make it lasting, its agent.md needs \`size: ${next}\`, and a \`resources:\` memory or disk figure there, if any, raised or removed.`
                 : `Size: heavy, the largest class, has been tried: its agent.md needs \`resources:\` with more memory or disk, or the job must be smaller.`) +
               "\n";
           }
@@ -9055,7 +9055,7 @@ function driveRunInner(
           } catch (err) {
             // A compaction must never summarise a history it could not read: its step fails, no checkpoint.
             if (run.context.compaction === true) throw new Error(`the conversation's earlier runs could not be read, so no summary was made: ${err instanceof Error ? err.message : String(err)}`);
-            note(`conversation ${run.context.id}: the earlier runs could not be read (${err instanceof Error ? err.message : String(err)}) — this step runs without them`);
+            note(`conversation ${run.context.id}: the earlier runs could not be read (${err instanceof Error ? err.message : String(err)}) — this agent runs without them`);
           }
           const messages = messagesBlock(run.sessionMessages);
           if (messages) {
@@ -9097,7 +9097,7 @@ function driveRunInner(
             .map(async (step) => {
               const lead = gate.claim(step);
               if (lead) {
-                step.events.push({ t: new Date().toISOString(), type: "info", text: `prompt cache: waiting for the first ${step.agent} step's reply before starting, so this one reads its prefix` });
+                step.events.push({ t: new Date().toISOString(), type: "info", text: `prompt cache: waiting for the first ${step.agent}'s reply before starting, so this one reads its prefix` });
                 save();
                 await lead;
               }
@@ -9117,7 +9117,7 @@ function driveRunInner(
                   if (!run.stopRequested && !step.sandbox && runEndedByCheck(run.steps)) {
                     step.status = "skipped";
                     step.skipReason = "run ended by a check";
-                    step.events.push({ t: new Date().toISOString(), type: "info", text: "a step's verify: ended the run while this step waited to start — skipped" });
+                    step.events.push({ t: new Date().toISOString(), type: "info", text: "another agent's verify: ended the run while this agent waited to start — skipped" });
                     save();
                     gate.release(step);
                     return;
@@ -9125,7 +9125,7 @@ function driveRunInner(
                   if (run.stopRequested) {
                     step.status = "skipped";
                     step.skipReason = "run stopped";
-                    step.events.push({ t: new Date().toISOString(), type: "info", text: `run stopped by ${stoppedByText(run)} while this step waited to start — skipped` });
+                    step.events.push({ t: new Date().toISOString(), type: "info", text: `run stopped by ${stoppedByText(run)} while this agent waited to start — skipped` });
                     save();
                     gate.release(step);
                     return;
@@ -9187,7 +9187,7 @@ function driveRunInner(
                     type: "error",
                     text:
                       attempt === from
-                        ? `over budget — nothing left to spend before this step (${ceiling.note}); it was not started`
+                        ? `over budget — nothing left to spend before this agent (${ceiling.note}); it was not started`
                         : `over budget — nothing left to spend for attempt ${attempt} (${ceiling.note}); not retried`,
                   });
                   save();
@@ -9338,7 +9338,7 @@ function driveRunInner(
                   kid.status = "failed";
                   kid.sandbox = null;
                   kid.placementWait = null;
-                  kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the step that asked for this job ended before it was picked up again after a restart" });
+                  kid.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the agent that asked for this job ended before it was picked up again after a restart" });
                   await closeAttemptQuestions(kid, tenant, run.id, run.steps.indexOf(kid));
                   const left = step.delegations?.find((d) => d.id === kid.delegation);
                   if (left && left.status === "running") left.status = "failed";
@@ -9384,7 +9384,7 @@ function driveRunInner(
                   step.events.push({
                     t: new Date().toISOString(),
                     type: "info",
-                    text: `stopped by ${stoppedByText(run)} mid-step — its sandbox was destroyed, which is what ended this attempt; not retried`,
+                    text: `stopped by ${stoppedByText(run)} mid-run — its sandbox was destroyed, which is what ended this attempt; not retried`,
                   });
                   save();
                   break;
@@ -9397,7 +9397,7 @@ function driveRunInner(
                     type: "info",
                     text: step.failRun
                       ? `not retried — its verify: ended the run (${attempts - attempt} left unused)`
-                      : `not retried — another step's verify: ended the run (${attempts - attempt} left unused)`,
+                      : `not retried — another agent's verify: ended the run (${attempts - attempt} left unused)`,
                   });
                   save();
                   break;
@@ -9422,7 +9422,7 @@ function driveRunInner(
                     type: "info",
                     text: step.run !== undefined
                       ? `not retried — the command started and is not known to have failed (it exited 0, or how it ended never came back), so another attempt could repeat what it did (${attempts - attempt} left unused)`
-                      : `not retried — this step's tools can act outside the workspace and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
+                      : `not retried — this agent's tools can act outside the workspace and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
                   });
                   save();
                   break;
@@ -9513,7 +9513,7 @@ function driveRunInner(
             s.status = "skipped";
             s.skipReason = "run ended by a check";
             s.roomWait = null;
-            s.events.push({ t: new Date().toISOString(), type: "info", text: "a step's verify: ended the run before this step started — skipped" });
+            s.events.push({ t: new Date().toISOString(), type: "info", text: "another agent's verify: ended the run before this agent started — skipped" });
           }
           save();
         }
@@ -9573,7 +9573,7 @@ function driveRunInner(
             step.events.push({
               t: new Date().toISOString(),
               type: "info",
-              text: `not handing to [[${step.onFail}]] (on-fail): ${step.failRun ? "its" : "another step's"} verify: ended the run`,
+              text: `not handing to [[${step.onFail}]] (on-fail): ${step.failRun ? "its" : "another agent's"} verify: ended the run`,
             });
             save();
             return;
@@ -9598,7 +9598,7 @@ function driveRunInner(
             step.events.push({
               t: new Date().toISOString(),
               type: "info",
-              text: `not handing to [[${step.onFail}]] (on-fail): this step needs an approval, answer or event it never got`,
+              text: `not handing to [[${step.onFail}]] (on-fail): this agent needs an approval, answer or event it never got`,
             });
             save();
             return;
@@ -9677,14 +9677,14 @@ function driveRunInner(
           // was. Fixers used to dig it out of the run record, and stop when
           // they could not (15 Oct 2026).
           const approved = step.approvedAt
-            ? `\nA person approved this step before it ran${step.approvalNote ? " — their answer is below" : ", with no note: a plain yes"}. Act within that approval and nothing wider.`
+            ? `\nA person approved this before it ran${step.approvalNote ? " — their answer is below" : ", with no note: a plain yes"}. Act within that approval and nothing wider.`
             : "";
-          const owesMarker = step.until ? `\nThe step's loop ended without its marker: your reply must end with a line saying ${step.until}.` : "";
+          const owesMarker = step.until ? `\nThe loop ended without its marker: your reply must end with a line saying ${step.until}.` : "";
           const rescue: StepRecord = {
             agent: step.onFail,
             rescueOf: step.agent,
             instruction:
-              `${step.instruction}\n\n<rescue>\nYou are taking this step over: [[${step.agent}]] attempted it and failed. ` +
+              `${step.instruction}\n\n<rescue>\nYou are taking over from [[${step.agent}]]: it attempted this and failed. ` +
               `Its failure, for whatever it is worth:\n${failure}${approved}${owesMarker}\n</rescue>`,
             ...(step.ask ? { ask: step.ask } : {}),
             ...(step.approvedAt ? { approvedAt: step.approvedAt } : {}),
@@ -9784,7 +9784,7 @@ function driveRunInner(
             step.events.push({
               t: new Date().toISOString(),
               type: "info",
-              text: `rescued by [[${step.onFail}]] — its result stands as this step's`,
+              text: `rescued by [[${step.onFail}]] — its result stands as ${step.agent}'s`,
             });
           } else {
             step.events.push({
@@ -9973,7 +9973,7 @@ function driveRunInner(
         const spentAtEnd = runBudgetSpent(run);
         const lastRan = run.steps.findLast((s) => s.status === "completed");
         if (Math.round(spentAtEnd * 1e6) > Math.round(endBudget * 1e6) && lastRan) { // micro-dollars, as budgetReached
-          lastRan.events.push({ t: new Date().toISOString(), type: "info", text: `the run finished over its budget: ${usd(spentAtEnd)} of ${usd(endBudget)} — its last group crossed it, with no step after it to ask before` });
+          lastRan.events.push({ t: new Date().toISOString(), type: "info", text: `the run finished over its budget: ${usd(spentAtEnd)} of ${usd(endBudget)} — its last group crossed it, with no agent after it to ask before` });
         }
       }
     } catch (err) {
@@ -9994,7 +9994,7 @@ function driveRunInner(
         witness?.events.push({
           t: new Date().toISOString(),
           type: "error",
-          text: `run failed between steps: ${text}`,
+          text: `run failed between agents: ${text}`,
         });
       }
     } finally {
@@ -10096,7 +10096,7 @@ function expandSubflows(
       continue;
     }
     // Refused before the expansion drops the step that said it (FOL-667, Codex).
-    if (step.run !== undefined) throw new Error(`run: on [[flow:${step.subflow}]] — a command step runs in an agent's sandbox, not in another flow`);
+    if (step.run !== undefined) throw new Error(`run: on [[flow:${step.subflow}]] — a run: line runs in an agent's sandbox, not in another flow`);
     if (seen.includes(step.subflow)) {
       throw new Error(`flow cycle: ${[...seen, step.subflow].join(" → ")}`);
     }
@@ -10295,13 +10295,13 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
           step.events.push({
             t: new Date(now).toISOString(),
             type: "error",
-            text: "interrupted — the process running this step went away before it finished",
+            text: "interrupted — the process running this agent went away before it finished",
           });
           // Nobody will read an answer now (FOL-655).
           void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         } else if (step.status === "pending") {
           step.status = "skipped";
-          step.skipReason = "the run was interrupted before this step started";
+          step.skipReason = "the run was interrupted before this agent started";
         }
       }
 

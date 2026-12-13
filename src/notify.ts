@@ -864,13 +864,13 @@ export async function sendRunNotification(
             `${headline}\n` +
             (summary ? `\n${summary}\n` : soFar ? `\n${soFar}\n` : "") +
             (asks.length ? `\n${asks.map((a) => `Question: ${a}`).join("\n")}\n` : "") +
-            (budgetGate ? `\nThe run asks before it starts its next ${budgetGate.steps === 1 ? "step" : `${budgetGate.steps} steps`}. Continue (once, or with more) or stop on the run's page, or: ${cli} approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · ${cli} approve ${run.id} (once) · ${cli} reject ${run.id}\n` : "") +
+            (budgetGate ? `\nThe run asks before it starts ${budgetGate.steps === 1 ? "the next agent" : `the next ${budgetGate.steps} agents`}. Continue (once, or with more) or stop on the run's page, or: ${cli} approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · ${cli} approve ${run.id} (once) · ${cli} reject ${run.id}\n` : "") +
             `\nworkspace: ${workspace}\nrun: ${run.id}\nflow: ${run.flow}\n` +
             `cost: $${runCost(run).toFixed(4)}\nstarted: ${run.startedAt}\nfinished: ${run.finishedAt ?? "-"}\n` +
             (links
               ? links.links.length === 1
                 ? `\nApprove: ${links.approveUrl}\nReject: ${links.rejectUrl}\n`
-                : links.links.map((l) => `\nStep ${l.step + 1} (${l.agent})\nApprove: ${l.approveUrl}\nReject: ${l.rejectUrl}\n`).join("")
+                : links.links.map((l) => `\n${l.step + 1} · ${l.agent}\nApprove: ${l.approveUrl}\nReject: ${l.rejectUrl}\n`).join("")
               : ""),
       });
       if (r.status !== undefined) noteMailUse(tenant, r.status);

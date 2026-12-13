@@ -47,7 +47,7 @@ function modelProblem(v: unknown): string | null {
 const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => string | null>>> = {
   "agent": {
     model: modelProblem,
-    effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the step runs at the model's default`),
+    effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the agent runs at the model's default`),
     max_output_tokens: maxOutputProblem,
     apis: apisProblem,
     remotes: remotesProblem,
@@ -164,7 +164,7 @@ export function frontmatterProblems(
       } else if (kind === "agent" && STEP_OPTION_KEYS.has(key)) {
         // `timeout: 3600` on an agent reads like a setting and is not one:
         // it is an option of a flow's step.
-        out.push({ key, rule: "config/unknown-field", level: "warn", message: `\`${key}:\` is not read on an agent — it is a step option: indent it under the step in the flow (\`   ${key}: ${shown(value)}\`). Here it is ignored` });
+        out.push({ key, rule: "config/unknown-field", level: "warn", message: `\`${key}:\` is not read on an agent — it is a flow option: indent it under the agent's line in the flow (\`   ${key}: ${shown(value)}\`). Here it is ignored` });
       } else if (home) {
         const where = fold?.folded.get(key);
         out.push({ key, rule: "config/unknown-field", level: "warn", message: `\`${key}:\`${where ? ` (inside \`${where}:\`)` : ""} is read in ${home}, not in ${kind === "agents-md" ? "AGENTS.md" : kind === "eval" ? "an eval" : `a ${kind}`} — here it is ignored` });

@@ -323,7 +323,7 @@ export function runScript(
       resolve({
         code,
         out:
-          (stopped ? "stopped: the step was stopped\n" : "") +
+          (stopped ? "stopped: the agent was stopped\n" : "") +
           (out.length > MAX_OUTPUT
             ? `${out.slice(0, MAX_OUTPUT)}\n…[truncated]`
             : out || "(no output)"),

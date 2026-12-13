@@ -307,7 +307,7 @@ test("the step's budget is shared: a spool past it keeps nothing more", () => {
   s.write(lines(5000));
   s.close();
   assert.equal(s.truncated, true);
-  assert.match(s.where(), /a step\)/);
+  assert.match(s.where(), /for the agent's whole run\)/);
 });
 
 test("the step's room spent before a spill: no empty file, the caller's own view", () => {

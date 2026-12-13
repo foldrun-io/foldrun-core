@@ -202,7 +202,7 @@ test("a send that cannot be recorded is not sent at all", async () => {
     const t = tools(remotesAt(remote.url), {}, stateDir);
     const r = await t.send({ remote: "checker", text: "quick" });
     assert.equal(r.isError, true, text(r));
-    assert.match(text(r), /not sent — this step could not record the send/);
+    assert.match(text(r), /not sent — this agent could not record the send/);
     assert.equal(remote.sends().length, 0, "nothing reached the remote");
   } finally {
     fs.chmodSync(stateDir, 0o700);
@@ -261,7 +261,7 @@ test("a wait that runs out: the handle is still running, asking again never rese
 
     const again = await t.send({ remote: "checker", text: "slow", wait_seconds: 0 });
     assert.equal(handleOf(again), h);
-    assert.match(text(again), /already sent in this step; nothing was sent again/);
+    assert.match(text(again), /already sent by this agent in this run; nothing was sent again/);
     assert.equal(remote.sends().length, 1);
 
     // The step is retried: a new tool set, the same run and step, the file.
@@ -588,7 +588,7 @@ test("every GetTask is under the step's poll ceiling — a reply's look and a ca
     assert.equal(gets(), 3);
     const over = await t.reply({ handle: done, text: "x" });
     assert.equal(over.isError, true);
-    assert.match(text(over), /Not sent: this step has polled 3 times, the most it may/);
+    assert.match(text(over), /Not sent: this agent has polled 3 times in this run, the most it may/);
     assert.equal(gets(), 3, "no fourth GetTask");
     assert.match(text(await t.status({ handle: done })), /polled 3 times/);
     assert.equal(gets(), 3);

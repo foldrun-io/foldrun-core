@@ -1,4 +1,4 @@
-// Start hooks (on: start, In/Out S3): customer code asked before a new run is
+// run.before hooks (on: run.before, In/Out S3): customer code asked before a new run is
 // made at a door. { allow: true } or { refuse: "why" }; anything else, a throw
 // or a timeout refuses; one budget for the whole chain; no secrets; never a
 // step's process; a start hook named among a step's hooks is not a step hook.
@@ -84,21 +84,21 @@ const hookDir = (root: string, name: string, md: string, code = "export default 
   return dir;
 };
 
-test("hook.md: on: start takes no secrets, and 1 to 3 seconds", () => {
+test("hook.md: on: run.before takes no secrets, and 1 to 3 seconds", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "start-def-"));
-  assert.match((readHookDef(hookDir(root, "a", "on: start\nsecrets: [KEY]"), "workspace") as { error: string }).error, /takes no secrets/);
-  assert.match((readHookDef(hookDir(root, "b", "on: start\ntimeout: 10"), "workspace") as { error: string }).error, /1 to 3 for a start hook/);
-  const ok = readHookDef(hookDir(root, "c", "on: start"), "workspace");
-  assert.ok(!("error" in ok) && ok.on === "start" && ok.timeoutSec === 1);
+  assert.match((readHookDef(hookDir(root, "a", "on: run.before\nsecrets: [KEY]"), "workspace") as { error: string }).error, /takes no secrets/);
+  assert.match((readHookDef(hookDir(root, "b", "on: run.before\ntimeout: 10"), "workspace") as { error: string }).error, /1 to 3 for a run.before hook/);
+  const ok = readHookDef(hookDir(root, "c", "on: run.before"), "workspace");
+  assert.ok(!("error" in ok) && ok.on === "run.before" && ok.timeoutSec === 1);
 });
 
 test("a start hook never runs as a step's process", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "start-run-"));
-  const d = readHookDef(hookDir(root, "s", "on: start"), "workspace");
+  const d = readHookDef(hookDir(root, "s", "on: run.before"), "workspace");
   assert.ok(!("error" in d));
   const a = await runHook(d, {}, { cwd: root });
   assert.equal(a.ok, false);
-  assert.match(a.failure ?? "", /start hook runs at a door/);
+  assert.match(a.failure ?? "", /run.before hook runs at a door/);
 });
 
 test("which start hooks apply: account, project, then the target — start hooks only; a missing name is a problem", () => {
@@ -108,10 +108,10 @@ test("which start hooks apply: account, project, then the target — start hooks
   fs.mkdirSync(path.join(DATA, tenant), { recursive: true });
   fs.writeFileSync(path.join(DATA, tenant, "AGENTS.md"), "---\nhooks: [acct-gate]\n---\n");
   fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nhooks: [proj-gate, a-step-hook]\n---\n");
-  hookDir(ws, "proj-gate", "on: start");
-  hookDir(ws, "a-step-hook", "on: tool.call");
-  hookDir(ws, "flow-gate", "on: start");
-  hookDir(path.join(DATA, tenant, "library"), "acct-gate", "on: start");
+  hookDir(ws, "proj-gate", "on: run.before");
+  hookDir(ws, "a-step-hook", "on: tool.before");
+  hookDir(ws, "flow-gate", "on: run.before");
+  hookDir(path.join(DATA, tenant, "library"), "acct-gate", "on: run.before");
   const r = resolveStartHooks({ tenant, workspace: "desk", targetHooks: ["flow-gate", "proj-gate"] });
   assert.deepEqual(r.hooks.map((h) => h.name), ["acct-gate", "proj-gate", "flow-gate"]);
   assert.deepEqual(r.problems, []);
@@ -123,7 +123,7 @@ test("a start hook named among a step's hooks is not a step hook: it neither run
   const agentDir = path.join(DATA, tenant, "workspaces", "desk", "agents", "writer");
   fs.mkdirSync(agentDir, { recursive: true });
   const { names } = stepHookOpts(agentDir, tenant, { hooks: ["flow-gate", "a-step-hook"] }, false, { run_id: null, step: null, agent: "writer", workspace: "desk" });
-  // acct-gate (account) and proj-gate, flow-gate (start) are left out; the tool.call hook stays.
+  // acct-gate (account) and proj-gate, flow-gate (start) are left out; the tool.before hook stays.
   assert.deepEqual(names, ["a-step-hook"]);
 });
 
@@ -162,8 +162,8 @@ test("a delivery hook's request that cannot be made into JSON is a failed answer
 test("the scanner: a start hook named on an agent does not gate its tools", async () => {
   const { scanFiles } = await import("../src/scan.ts");
   const agent = (hooks: string) => ({ path: "agents/r/agent.md", content: `---\nname: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: open\nhooks: [${hooks}]\n---\n\nYou read.\n` });
-  const gate = { path: "hooks/office-hours/hook.md", content: "---\non: start\n---\n" };
-  const guard = { path: "hooks/guard/hook.md", content: "---\non: tool.call\n---\n" };
+  const gate = { path: "hooks/office-hours/hook.md", content: "---\non: run.before\n---\n" };
+  const guard = { path: "hooks/guard/hook.md", content: "---\non: tool.before\n---\n" };
   const tri = (files: { path: string; content: string }[]) => scanFiles(files).filter((f) => f.rule === "security/lethal-trifecta").length;
   assert.equal(tri([agent("office-hours"), gate]), 1, "a start hook guards no leg");
   assert.equal(tri([agent("guard"), guard]), 0, "a tool hook gates");
@@ -184,10 +184,10 @@ test("an agent name is one path segment; a flow whose frontmatter does not parse
 test("the scanner: the project's hook of a name wins over the library's", async () => {
   const { scanFiles } = await import("../src/scan.ts");
   const agent = { path: "agents/r/agent.md", content: "---\nname: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: open\nhooks: [guard]\n---\n\nYou read.\n" };
-  const libStart = { path: "library/hooks/guard/hook.md", content: "---\non: start\n---\n" };
-  const projTool = { path: "hooks/guard/hook.md", content: "---\non: tool.call\n---\n" };
+  const libStart = { path: "library/hooks/guard/hook.md", content: "---\non: run.before\n---\n" };
+  const projTool = { path: "hooks/guard/hook.md", content: "---\non: tool.before\n---\n" };
   const tri = (files: { path: string; content: string }[]) => scanFiles(files).filter((f) => f.rule === "security/lethal-trifecta").length;
-  assert.equal(tri([agent, libStart, projTool]), 0, "the project's tool.call guard is the one that runs: gated");
+  assert.equal(tri([agent, libStart, projTool]), 0, "the project's tool.before guard is the one that runs: gated");
   assert.equal(tri([agent, projTool, libStart]), 0, "in either order");
   assert.equal(tri([agent, libStart]), 1, "only the library's start hook: not gated");
 });

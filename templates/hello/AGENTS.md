@@ -6,7 +6,7 @@ foldrun_version: "0.1"
 
 # hello
 
-Everything here is deliberately small enough to run in one step. There are no
+Everything here is deliberately small enough to run with one agent. There are no
 API keys and no network calls: the point is to prove the loop — an agent reads
 what it was given, does the work, and writes back what it learned as a
 conformant OKF document.

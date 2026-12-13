@@ -336,7 +336,7 @@ test("a step a person approved before it ran keeps its config and code changes, 
     assert.deepEqual(refused, []);
     assert.deepEqual(kept.map((r) => r.path).sort(), ["agents/w/agent.md", "evals/retro-case.md", "skills/s/SKILL.md"]);
     assert.deepEqual(applied.sort(), ["agents/w/agent.md", "evals/retro-case.md", "skills/s/SKILL.md", "state/cursor.json"]);
-    assert.match(keptLine(kept), /^kept with approval: .*agents\/w\/agent\.md \(config\).*a person approved the step/);
+    assert.match(keptLine(kept), /^kept with approval: .*agents\/w\/agent\.md \(config\).*a person approved it before it ran/);
   } finally {
     t.done();
   }

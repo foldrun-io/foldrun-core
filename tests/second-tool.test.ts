@@ -181,6 +181,6 @@ test("after a call that got no answer back, no more are sent in the step", async
   }) as typeof fetch;
   const { t } = build({ impl });
   assert.match(textOf(await t.call.debate({ topic: "a" })), /did not answer/);
-  assert.match(textOf(await t.call.review({ diff: "x" })), /may have been charged, so what the step's budget has left is not known/);
+  assert.match(textOf(await t.call.review({ diff: "x" })), /may have been charged, so what the agent's budget has left is not known/);
   assert.equal(n, 1);
 });

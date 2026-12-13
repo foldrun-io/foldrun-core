@@ -92,7 +92,7 @@ test("limits: written on one line, read back the same, cleared with null; a bad 
 });
 
 test("an index off the end refuses rather than writing garbage", () => {
-  assert.throws(() => updateFlowStep(FLOW, 9, { model: "fast" }), /no step 9/);
+  assert.throws(() => updateFlowStep(FLOW, 9, { model: "fast" }), /no agent line 9/);
 });
 
 
@@ -146,7 +146,7 @@ test("limits: written on one line, read back the same, cleared with null; a bad 
 });
 
 test("an index off the end refuses rather than writing garbage", () => {
-  assert.throws(() => updateFlowStepInstruction(FLOW, 9, "nope"), /no step 9/);
+  assert.throws(() => updateFlowStepInstruction(FLOW, 9, "nope"), /no agent line 9/);
 });
 
 // ------------------------------------------------- the five newest options

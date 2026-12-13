@@ -85,7 +85,7 @@ export function readResources(raw: unknown): { value: ResourceOverride; problems
   if (r.memory !== undefined && r.memory !== null) {
     const mi = quantityMi(r.memory);
     if (!Number.isFinite(mi)) problems.push(`memory: ${shown(r.memory)} is not a size — write 4Gi or 512Mi${/\d\s*[GM]$/.test(String(shown(r.memory))) ? " (Gi and Mi: G and M are read two ways)" : ""}`);
-    else if (mi < M.min || mi > M.max || mi % M.step !== 0) problems.push(`memory: ${shown(r.memory)} is not 256Mi to 16Gi in steps of 256Mi — the class's memory is used`);
+    else if (mi < M.min || mi > M.max || mi % M.step !== 0) problems.push(`memory: ${shown(r.memory)} is not 256Mi to 16Gi in multiples of 256Mi — the class's memory is used`);
     else value.memory = `${mi}Mi`;
   }
   if (r.disk !== undefined && r.disk !== null) {

@@ -27,29 +27,29 @@ function hook(name: string, on: string, code = "export default () => ({ start: t
 const base = { name: "deb", trigger: "webhook", signature: null, signingSecret: null, filter: null, idempotency: null, delivery: undefined, hooks: ["shape", "gate"] } as const;
 
 test("the webhook door's fingerprint, worked out again from disk, matches while nothing changed", () => {
-  hook("shape", "delivery");
-  hook("gate", "start");
+  hook("shape", "webhook.before");
+  hook("gate", "run.before");
   const door = resolveHooks({ workspaceRoot: ws, libraryRoot: lib, names: ["shape"] });
   const atDoor = deliveryRevision(base, ["gate"], door.hooks, { token: webhookToken("acme", "desk", "deb"), ...hookSecretsUsed("acme", "desk", door.hooks[0]!) });
   assert.equal(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), atDoor);
-  assert.equal(hookOnOf(ws, lib, "gate"), "start");
+  assert.equal(hookOnOf(ws, lib, "gate"), "run.before");
 });
 
 test("anything the door checks changes it: settings, the start/delivery split, a delivery hook's code, a signing secret's value", () => {
-  hook("shape", "delivery");
-  hook("gate", "start");
+  hook("shape", "webhook.before");
+  hook("gate", "run.before");
   const now = () => webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
   const was = now();
   assert.notEqual(webhookDeliveryRevisionNow("acme", "desk", ws, lib, { ...base, filter: { action: ["opened"] } }), was);
   assert.notEqual(webhookDeliveryRevisionNow("acme", "desk", ws, lib, { ...base, idempotency: "x-id" }), was);
   assert.notEqual(webhookDeliveryRevisionNow("acme", "desk", ws, lib, { ...base, delivery: "file" }), was);
-  hook("shape", "delivery", "export default () => ({ start: true, input: 'x' })");
+  hook("shape", "webhook.before", "export default () => ({ start: true, input: 'x' })");
   assert.notEqual(now(), was, "a delivery hook's code");
-  hook("shape", "delivery");
+  hook("shape", "webhook.before");
   assert.equal(now(), was);
-  hook("gate", "delivery");
+  hook("gate", "webhook.before");
   assert.notEqual(now(), was, "a start hook that became a delivery hook");
-  hook("gate", "start");
+  hook("gate", "run.before");
   const signed = { ...base, signature: "github", signingSecret: "GH_SECRET" } as const;
   setSecret("acme", "GH_SECRET", "one", "desk");
   const one = webhookDeliveryRevisionNow("acme", "desk", ws, lib, signed);
@@ -60,8 +60,8 @@ test("anything the door checks changes it: settings, the start/delivery split, a
 });
 
 test("a delivery hook that cannot be read says so (the scheduler waits, then refuses); one that is gone is a changed door", () => {
-  hook("shape", "delivery");
-  hook("gate", "start");
+  hook("shape", "webhook.before");
+  hook("gate", "run.before");
   const was = webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
   fs.rmSync(path.join(ws, "hooks", "shape", "run.mjs"));
   assert.ok("unreadable" in nowOf("acme", "desk", ws, lib, base));
@@ -69,19 +69,19 @@ test("a delivery hook that cannot be read says so (the scheduler waits, then ref
   const gone = webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
   assert.notEqual(gone, was);
   assert.match(gone, /^missing:shape$/);
-  hook("shape", "delivery");
+  hook("shape", "webhook.before");
 });
 
 test("a project hook whose hook.md is unreadable shadows the library's start hook of the name, as the resolver does", () => {
-  hook("shape", "delivery");
+  hook("shape", "webhook.before");
   fs.mkdirSync(path.join(lib, "hooks", "gate"), { recursive: true });
-  fs.writeFileSync(path.join(lib, "hooks", "gate", "hook.md"), "---\non: start\n---\n");
+  fs.writeFileSync(path.join(lib, "hooks", "gate", "hook.md"), "---\non: run.before\n---\n");
   fs.writeFileSync(path.join(lib, "hooks", "gate", "run.mjs"), "export default () => ({ allow: true })");
-  hook("gate", "start");
+  hook("gate", "run.before");
   fs.rmSync(path.join(ws, "hooks", "gate", "hook.md"));
   assert.equal(hookOnOf(ws, lib, "gate"), null);
   assert.ok("unreadable" in nowOf("acme", "desk", ws, lib, base), "taken as a delivery hook, which cannot be read");
-  hook("gate", "start");
+  hook("gate", "run.before");
   fs.rmSync(path.join(lib, "hooks"), { recursive: true });
 });
 
@@ -99,8 +99,8 @@ test("filter: as the matcher reads it — key order is the same door, a date is 
 });
 
 test("a rotated webhook token, and a hook secret newly bound to sites, are a changed door", () => {
-  hook("shape", "delivery", "export default () => ({ start: true })", "secrets: [HOOK_KEY]\n");
-  hook("gate", "start");
+  hook("shape", "webhook.before", "export default () => ({ start: true })", "secrets: [HOOK_KEY]\n");
+  hook("gate", "run.before");
   setSecret("acme", "HOOK_KEY", "k", "desk");
   const was = webhookDeliveryRevisionNow("acme", "desk", ws, lib, base);
   setSecretSites("acme", "HOOK_KEY", ["api.example.com"], "desk");
@@ -109,7 +109,7 @@ test("a rotated webhook token, and a hook secret newly bound to sites, are a cha
   assert.equal(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), was);
   rotateWebhook("acme", "desk", "deb");
   assert.notEqual(webhookDeliveryRevisionNow("acme", "desk", ws, lib, base), was, "the old URL's token");
-  hook("shape", "delivery");
+  hook("shape", "webhook.before");
 });
 
 test("a filter that no delivery can have passed (cyclic, or past the size the matcher reads) is a changed door; infinity is not null", () => {

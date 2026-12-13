@@ -229,7 +229,7 @@ test("no forward proxy: a site-bound secret is withheld — not in the sandbox's
   );
   assert.ok(r.crossed.length > 0, "the step ran");
   assert.ok(!r.crossed.includes(value), "the bound value never crosses into the sandbox");
-  assert.match(r.events, /PIN bound to sites, and this step has no egress proxy to fill it — withheld/);
+  assert.match(r.events, /PIN bound to sites, and this agent has no egress proxy to fill it — withheld/);
 });
 
 test("a site-bound secret is never granted to a host its sites do not cover, whatever an http tool names (fix-secret-binding)", async () => {
@@ -334,7 +334,7 @@ test("no egress lease: a site-bound provider: token is withheld from the model's
   const r = await isolatedRun(PROVIDER("${PIN}"), { proxy: false, noLease: true, secrets: { PIN: value }, sites: { PIN: ["llm.acme.test"] } });
   assert.ok(r.crossed.length > 0, "the step ran");
   assert.ok(!r.crossed.includes(value), "never in the sandbox");
-  assert.match(r.events, /provider: PIN bound to sites, and this step has no egress proxy/);
+  assert.match(r.events, /provider: PIN bound to sites, and this agent has no egress proxy/);
 });
 
 test("inheritCeiling: composed tokens keep the sites every source allows, wildcards included (fix-secret-binding-3, Codex)", async () => {

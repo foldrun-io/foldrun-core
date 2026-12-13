@@ -13,7 +13,7 @@
 // Two tools: `<tool>_send` sends a message, and may wait for a reply that
 // matches (a substring, or a JSON field's value); `<tool>_read` returns the
 // messages that arrived since the last read, waiting a little for the first.
-// The socket opens at the first call and closes when the step ends.
+// The socket opens at the first call and closes when the agent finishes.
 //
 // A WebSocket tool is an HTTP API with one address, as a GraphQL tool is: the
 // same ApiSpec, so the same `${SECRET}` resolution, the same egress grant for
@@ -281,13 +281,13 @@ class Session {
   }
 
   async ensureOpen(): Promise<WsConnection> {
-    if (this.shut) throw new Error("the step is over; the socket is closed");
+    if (this.shut) throw new Error("the agent's turn is over; the socket is closed");
     this.touch();
     // An open still settling (its first frames) is waited for, not skipped.
     if (this.opening) return this.opening;
     if (this.conn?.open) return this.conn;
     if (this.opens >= MAX_OPENS) {
-      throw new Error(`the socket was opened ${MAX_OPENS} times this step and closed each time — not opened again`);
+      throw new Error(`the socket was opened ${MAX_OPENS} times in this run and closed each time — not opened again`);
     }
     this.opens++;
     this.opening = this.connect().finally(() => (this.opening = null));
@@ -313,7 +313,7 @@ class Session {
     // setting of the same name may sit (Codex r10).
     const granted = api.websocket.granted;
     const ungranted = granted ? names.filter((n) => !granted.includes(n)) : [];
-    if (ungranted.length) throw new Error(`${ungranted.join(", ")} ${ungranted.length === 1 ? "is" : "are"} not a secret this step holds — set ${ungranted.length === 1 ? "it" : "them"} (foldrun secrets set) and grant ${ungranted.length === 1 ? "it" : "them"} to the agent`);
+    if (ungranted.length) throw new Error(`${ungranted.join(", ")} ${ungranted.length === 1 ? "is" : "are"} not a secret this agent holds — set ${ungranted.length === 1 ? "it" : "them"} (foldrun secrets set) and grant ${ungranted.length === 1 ? "it" : "them"} to the agent`);
     // Masked before anything can echo: a refresh that fails may repeat a
     // stored recipe's parts in its error (Codex r1).
     const stored: Record<string, string> = {};
@@ -353,7 +353,7 @@ class Session {
       // session can mask (rotated by another run): not repeated (Codex r3).
       throw new Error(`${names.join(", ")} could not be refreshed — sign in again (foldrun secrets) and retry`);
     }
-    if (this.shut) throw new Error("the step is over; the socket is closed");
+    if (this.shut) throw new Error("the agent's turn is over; the socket is closed");
     // A test run withholds a secret from the sandbox; with a lease the
     // proxy holds it and fills its placeholder, as it does for the http
     // tools (runner: apiValues) — never the word TEST_MODE_WITHHELD on the
@@ -401,7 +401,7 @@ class Session {
     }
     // A sandbox with a lease and no forward door (a browsing step's): no way
     // out the proxy would check — not opened (Codex r3).
-    if (leased && !proxy && !guarded) throw new Error("this step's sandbox has no egress door a WebSocket can open through — not opened");
+    if (leased && !proxy && !guarded) throw new Error("this agent's sandbox has no egress door a WebSocket can open through — not opened");
     let socket: () => Promise<net.Socket>;
     if (guarded) {
       if (!platform.connectUntrusted) throw new Error("this install guards the addresses it calls and has no guarded WebSocket connection — not opened");
@@ -426,8 +426,8 @@ class Session {
       throw new Error(message);
     }
     if (this.shut) {
-      conn.destroy(1001, "the step is over");
-      throw new Error("the step is over; the socket is closed");
+      conn.destroy(1001, "the agent's turn is over");
+      throw new Error("the agent's turn is over; the socket is closed");
     }
     conn.unref();
     this.log.push(`open ${shownUrl} → 101${conn.protocol ? ` (${conn.protocol})` : ""} (${Date.now() - started}ms)`);
@@ -447,8 +447,8 @@ class Session {
     // (Codex r4). Callers meanwhile wait on `opening`.
     await new Promise<void>((r) => setImmediate(r));
     if (this.shut) {
-      conn.destroy(1001, "the step is over");
-      throw new Error("the step is over; the socket is closed");
+      conn.destroy(1001, "the agent's turn is over");
+      throw new Error("the agent's turn is over; the socket is closed");
     }
     return conn;
   }
@@ -531,7 +531,7 @@ class Session {
     this.inbox = [];
     this.inboxBytes = 0;
     this.wake();
-    if (this.conn?.open) this.conn.close(1001, "the step is over");
+    if (this.conn?.open) this.conn.close(1001, "the agent's turn is over");
   }
 }
 
@@ -588,7 +588,7 @@ export function websocketTools(
     if (ended) {
       lines.push(
         `The socket closed: ${ended.code}${ended.reason ? ` ${session.mask(ended.reason).slice(0, 200)}` : ""} (${ended.by === "server" ? "the server closed it" : ended.by === "lost" ? "the connection dropped" : "closed here"}). ` +
-          (session.opens < MAX_OPENS ? "The next call opens it again." : "It will not be opened again this step."),
+          (session.opens < MAX_OPENS ? "The next call opens it again." : "It will not be opened again in this run."),
       );
     }
     return lines.length ? `\n\n${lines.join("\n")}` : "";
@@ -599,7 +599,7 @@ export function websocketTools(
   const send = tool(
     names.send,
     `Send one message on the ${api.name} WebSocket. ${api.description} ` +
-      `The socket opens at the first call and stays open for the step. Give \`wait_for\` to wait for a reply that matches ` +
+      `The socket opens at the first call and stays open until the agent finishes. Give \`wait_for\` to wait for a reply that matches ` +
       `(up to ${ceiling}s); without it the call returns once the message is sent, and replies wait for \`${names.read}\`. ${auth}` +
       (api.rate ? ` Rate limit: ${api.rate.count} per ${api.rate.perSec === api.rate.count ? "second" : `${Math.round(api.rate.count / api.rate.perSec)}s`}; a send over it waits its turn.` : "") +
       (api.guide ? `\n\nHow to use it (from its tool.md):\n${api.guide}` : ""),
@@ -610,7 +610,7 @@ export function websocketTools(
       timeout: z.number().optional().describe(`Seconds to wait for wait_for's reply (at most ${ceiling})`),
     },
     async (args) => {
-      if (session.over) return reply("Refused: the step is over; the socket is closed", true);
+      if (session.over) return reply("Refused: the agent's turn is over; the socket is closed", true);
       const problem = matchProblem(args.wait_for);
       if (problem) return reply(`Refused: wait_for — ${problem}`, true);
       // Base64 that does not read cleanly would send other bytes than meant.
@@ -686,7 +686,7 @@ export function websocketTools(
       until: matchShape.optional(),
     },
     async (args) => {
-      if (session.over) return reply("Refused: the step is over; the socket is closed", true);
+      if (session.over) return reply("Refused: the agent's turn is over; the socket is closed", true);
       const problem = matchProblem(args.until);
       if (problem) return reply(`Refused: until — ${problem}`, true);
       const max = Math.max(1, Math.min(args.max ?? READ_DEFAULT, READ_MAX));
@@ -728,7 +728,7 @@ export function websocketTools(
     promptLines: [
       `- **${api.name}** — ${api.description} WebSocket at \`${shownAddress(api.base).replace(/\?…$/, "")}\`: \`${names.send}\` sends a message ` +
         `(and may wait for a matching reply), \`${names.read}\` reads what arrived since the last read. The socket opens at the first call ` +
-        `and closes when the step ends. Credentials are injected for you.${rateNote}`,
+        `and closes when the agent finishes. Credentials are injected for you.${rateNote}`,
     ],
     close: () => session.close(),
     setTestRun: (on: boolean) => {

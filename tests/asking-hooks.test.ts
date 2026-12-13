@@ -35,7 +35,7 @@ function withData<T>(fn: () => T): T {
   }
 }
 
-test("the step hooks that may ask: the agent's, the project's and the account's, and only tool.call ones granted ask", () => {
+test("the step hooks that may ask: the agent's, the project's and the account's, and only tool.before ones granted ask", () => {
   withData(() => {
     const ws = workspaceDir("t1", "desk");
     const acct = accountDir("t1");
@@ -46,13 +46,13 @@ test("the step hooks that may ask: the agent's, the project's and the account's,
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nhooks: [project-ask]\n---\n");
     fs.mkdirSync(acct, { recursive: true });
     fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [door, acct-ask]\n---\n");
-    hook(ws, "deletes", "on: tool.call\ntool: Bash\ncan: [ask]");
-    hook(ws, "notes", "on: tool.result");
-    hook(ws, "gate", "on: tool.call");
-    hook(ws, "edits", "on: tool.call\ntool: Edit|Write\ncan: [ask]");
-    hook(ws, "project-ask", "on: tool.call\ncan: [ask]");
-    hook(ws, "door", "on: start");
-    hook(ws, "acct-ask", "on: tool.call\ntool: Write\ncan: [ask]");
+    hook(ws, "deletes", "on: tool.before\ntool: Bash\ncan: [ask]");
+    hook(ws, "notes", "on: tool.after");
+    hook(ws, "gate", "on: tool.before");
+    hook(ws, "edits", "on: tool.before\ntool: Edit|Write\ncan: [ask]");
+    hook(ws, "project-ask", "on: tool.before\ncan: [ask]");
+    hook(ws, "door", "on: run.before");
+    hook(ws, "acct-ask", "on: tool.before\ntool: Write\ncan: [ask]");
 
     const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
     assert.deepEqual(askingStepHooks("t1", "desk", "writer").sort(byName), [
@@ -73,7 +73,7 @@ test("a missing or broken hook refuses the step before any hook runs: nothing as
     const ws = workspaceDir("t1", "desk");
     fs.mkdirSync(path.join(ws, "agents", "w"), { recursive: true });
     fs.writeFileSync(path.join(ws, "agents", "w", "agent.md"), "---\nhooks: [asks, gone]\n---\n");
-    hook(ws, "asks", "on: tool.call\ncan: [ask]");
+    hook(ws, "asks", "on: tool.before\ncan: [ask]");
     assert.deepEqual(askingStepHooks("t1", "desk", "w"), []);
   });
 });
@@ -83,7 +83,7 @@ test("an agent file that does not parse asks nothing here (check reports it)", (
     const ws = workspaceDir("t1", "desk");
     fs.mkdirSync(path.join(ws, "agents", "broken"), { recursive: true });
     fs.writeFileSync(path.join(ws, "agents", "broken", "agent.md"), "---\nhooks: [a\n  - : :\n---\n");
-    hook(ws, "a", "on: tool.call\ncan: [ask]");
+    hook(ws, "a", "on: tool.before\ncan: [ask]");
     assert.deepEqual(askingStepHooks("t1", "desk", "broken"), []);
   });
 });

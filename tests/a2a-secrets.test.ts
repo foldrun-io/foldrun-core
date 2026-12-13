@@ -290,7 +290,7 @@ test("a shared-sandbox sub-agent never gets the parent's a2a tools — its own r
     assert.ok(specs[0]!.tools.includes("Read"));
     assert.match(specs[0]!.prompt, /remotes: are not available to shared-sandbox sub-agents yet/);
     assert.ok(!/Outside agents/.test(specs[1]!.prompt), "a sub-agent that declares none is not told");
-    assert.ok(lines.some((l) => /"helper" declares remotes: \(partner\), which it does not get inside this step/.test(l)));
+    assert.ok(lines.some((l) => /"helper" declares remotes: \(partner\), which it does not get inside this agent/.test(l)));
 
     // The guard: a delegated call to any a2a tool is refused, whatever the sub-agent declared.
     const guard = subagentGuard(specs);

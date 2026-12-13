@@ -32,8 +32,8 @@ test("tiers: foldrun's own browser is hosted; a proxy-taking vendor is vendor; t
 test("the trace line keeps the step's list and says it is not enforced while the step browses", () => {
   const own = browseNetworkLine(trusted, undefined);
   assert.match(own, /^network: trusted \(agent\) — the trusted list .*added: api\.example\.com/);
-  assert.match(own, /not enforced in this step: it may browse/);
-  assert.match(own, /every other program in this step reach sites directly/);
+  assert.match(own, /not enforced for this agent: it may browse/);
+  assert.match(own, /every other program in its sandbox reach sites directly/);
   assert.match(own, /foldrun's own browser: it is held to network: on an install that confines browsing, with the list enforced/);
   assert.match(browseNetworkLine({ ...trusted, level: "open" } as NetworkPolicy, undefined), /with an open list there is nothing to hold it to/);
   assert.match(browseNetworkLine(trusted, "browserbase"), /Browserbase\) browses from the vendor's network: .* once that vendor is qualified/);
@@ -109,7 +109,7 @@ test("the verdict refuses every vendor under a held list — the never-enforceab
 test("a held step's trace line says enforced — hosted, and what the wall is", () => {
   const line = browseNetworkLine(trusted, undefined, { hosted: true });
   assert.match(line, /^network: trusted \(agent\) — the trusted list/);
-  assert.match(line, /enforced — hosted: the browser runs inside this step's sandbox, whose network reaches only the egress proxy \(which holds the list\), so/);
+  assert.match(line, /enforced — hosted: the browser runs inside this agent's sandbox, whose network reaches only the egress proxy \(which holds the list\), so/);
   // Whether the sandbox may look names up is the platform's to say, on its
   // own dns: line (foldrun-platform run-dns.ts): this line claims neither.
   assert.doesNotMatch(line, /DNS/);

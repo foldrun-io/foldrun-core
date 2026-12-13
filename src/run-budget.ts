@@ -88,7 +88,7 @@ export const usd = (n: number, rate: number | null = creditsRate()): string => f
 
 /** The line a held step's trail gets when the gate opens. */
 export function budgetPauseText(spent: number, ceiling: number, steps: number, rate: number | null = creditsRate()): string {
-  return `paused: the run has spent ${usd(spent, rate)} of its ${usd(ceiling, rate)} budget — waiting for a person to continue (once, or with more) or stop before ${steps === 1 ? "this step starts" : `these ${steps} steps start`}`;
+  return `paused: the run has spent ${usd(spent, rate)} of its ${usd(ceiling, rate)} budget — waiting for a person to continue (once, or with more) or stop before ${steps === 1 ? "this agent starts" : `these ${steps} agents start`}`;
 }
 
 /** The error a stop writes: "over budget" is what failure.ts reads as kind `budget`. */

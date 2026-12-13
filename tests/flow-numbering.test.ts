@@ -22,7 +22,7 @@ test("the medium-desk shape: a gate beside a step, and the number it should have
     "4. [[validator]] — check\n5. [[cta-editor]] — add the CTA\n5! [[publisher]] — publish\n7. [[verifier]] — read back\n",
   );
   assert.ok(m.includes('"publisher" waits for a person but shares number 5 with "cta-editor"'), m.join(" | "));
-  assert.ok(m.includes("step numbers go from 5 to 7; nothing is numbered 6"), m.join(" | "));
+  assert.ok(m.includes("the numbers go from 5 to 7; nothing is numbered 6"), m.join(" | "));
 });
 
 test("ask: and wait: event are gates too", () => {
@@ -40,9 +40,9 @@ test("a gate on its own number, or two gates together, is not warned about", () 
 
 test("parallel steps with consecutive numbers are fine", () => {
   const m = messages("1. [[a]] — x\n2. [[b]] — y\n2. [[c]] — z\n3. [[d]] — w\n");
-  assert.ok(!m.some((x) => x.includes("step numbers go from")), m.join(" | "));
+  assert.ok(!m.some((x) => x.includes("the numbers go from")), m.join(" | "));
 });
 
 test("a wider gap names the whole range", () => {
-  assert.ok(messages("1. [[a]] — x\n4. [[b]] — y\n").includes("step numbers go from 1 to 4; nothing is numbered 2 to 3"));
+  assert.ok(messages("1. [[a]] — x\n4. [[b]] — y\n").includes("the numbers go from 1 to 4; nothing is numbered 2 to 3"));
 });

@@ -336,7 +336,7 @@ async function decideBudget(
   }
   const held = run.steps.map((s, i) => ({ s, i })).filter(({ s }) => budgetGateOpen(s) && s.budgetGate!.id === d.gate);
   if (held.length === 0) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
-  if (d.step !== undefined && !held.some(({ i }) => i === d.step)) throw new ApprovalError(`step ${d.step} is not held by that budget gate`, 409);
+  if (d.step !== undefined && !held.some(({ i }) => i === d.step)) throw new ApprovalError(`${run.steps[d.step]?.agent ?? `entry ${d.step} of the run`} is not held by that budget gate`, 409);
   const gate = held[0].s.budgetGate!;
   const raisedTo = d.decision === "approve" && d.raise !== undefined ? raisedBudget(gate, d.raise) : undefined;
   if (raisedTo !== undefined && raisedTo > BUDGET_MAX_USD) throw new ApprovalError(`the budget would be ${usd(raisedTo)}, past the most a run may have (${usd(BUDGET_MAX_USD)})`, 400);
@@ -399,7 +399,7 @@ function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: A
 }
 
 /**
- * May this person decide a tool.call hook's approval (FOL-167)? The same two
+ * May this person decide a tool.before hook's approval (FOL-167)? The same two
  * rules as a gate — the flow's `approvers:`, and nobody approves a run they
  * started — and one more: there must be a person. A gate's token-bearing
  * doors (an emailed link, an event) carry no actor and pass assertMayDecide;
@@ -549,7 +549,7 @@ export async function deliverEvent(
     .map((s, i) => ({ s, i }))
     .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s) && (opts.step === undefined || opts.step === i));
   if (waiting.length === 0) {
-    throw new ApprovalError(opts.step === undefined ? "this run is not waiting for an event" : `step ${opts.step} is not waiting for an event`, 409);
+    throw new ApprovalError(opts.step === undefined ? "this run is not waiting for an event" : `${run.steps[opts.step]?.agent ?? `entry ${opts.step} of the run`} is not waiting for an event`, 409);
   }
   for (const { s } of waiting) s.eventPayload = payload.slice(0, 20_000);
   await writeRunAsync(tenant, workspace, run);

@@ -153,7 +153,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
         runId: r.id,
         flow: r.flow,
         headline: `${workspace}: a ${r.flow} run cost ${(r.costUsd / mean).toFixed(1)}× its usual`,
-        detail: `Run ${r.id} cost $${r.costUsd.toFixed(2)} against an average of $${mean.toFixed(2)} over its last ${before.length} runs this week — past the ${cfg.costSpike}× in alerts: cost_spike. Its page shows which step spent it.`,
+        detail: `Run ${r.id} cost $${r.costUsd.toFixed(2)} against an average of $${mean.toFixed(2)} over its last ${before.length} runs this week — past the ${cfg.costSpike}× in alerts: cost_spike. Its page shows which agent spent it.`,
       });
     }
   }
@@ -182,7 +182,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
         key: `stale_days/${a.name}/${a.lastRunAt ?? "never"}`,
         once: true,
         headline: `${workspace}: agent ${a.name} has not run in ${days} days`,
-        detail: `${a.lastRunAt ? `Its last step started ${a.lastRunAt.slice(0, 10)}` : "No run kept on record has used it"} — past the ${cfg.staleDays} days in alerts: stale_days. If nothing needs it any more, retire it: delete agents/${a.name}/ and redeploy, so it holds no tools or secrets nobody watches.`,
+        detail: `${a.lastRunAt ? `It last started ${a.lastRunAt.slice(0, 10)}` : "No run kept on record has used it"} — past the ${cfg.staleDays} days in alerts: stale_days. If nothing needs it any more, retire it: delete agents/${a.name}/ and redeploy, so it holds no tools or secrets nobody watches.`,
       });
     }
   }
