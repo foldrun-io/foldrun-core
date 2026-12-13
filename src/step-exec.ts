@@ -36,6 +36,9 @@ import { classifyCall, podAt, readPodEvents, type BrowserPodOutcome, type CallKi
 import { grantedServer } from "./mcp-specs.ts";
 import { toolTitle, validDisplay } from "./tool-titles.ts";
 
+/** The most memory files one call may change while memory.before hooks are on: each is asked about, in turn. */
+const MEMORY_EDITS_ASKED = 20;
+
 export interface ExecUsage {
   inputTokens: number;
   outputTokens: number;
@@ -660,8 +663,20 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const memoryLabel = (raw: unknown): string | null => {
     if (typeof raw !== "string" || !raw.trim()) return null;
     const abs = resolveAgentPath(workspaceRoot, agentDir, raw);
+    // The file the tool will change: the file itself when it exists (a link
+    // into memory/ is a memory write — Codex), else its nearest existing parent.
     let real = abs;
-    try { real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); } catch { /* not there yet */ }
+    try { real = fs.realpathSync(abs); } catch {
+      let dir = path.dirname(abs);
+      const rest = [path.basename(abs)];
+      for (;;) {
+        try { real = path.join(fs.realpathSync(dir), ...rest); break; } catch { /* go up */ }
+        const up = path.dirname(dir);
+        if (up === dir) break;
+        rest.unshift(path.basename(dir));
+        dir = up;
+      }
+    }
     for (const r of memoryRoots) {
       let rootReal = r.dir;
       try { rootReal = fs.realpathSync(r.dir); } catch { /* not there yet */ }
@@ -705,7 +720,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       }
     }
     if (memoryBefore.length) {
-      for (const t of memoryTargets(tool, current)) {
+      const targets = memoryTargets(tool, current);
+      if (targets.length > MEMORY_EDITS_ASKED) return { deny: `one call may change at most ${MEMORY_EDITS_ASKED} memory files while memory.before hooks are on — split it` };
+      for (const t of targets) {
         for (const hook of memoryBefore) {
           const a = await callHook(hook, { ...hookBase, ...(via ? { subagent: via } : {}), event: "memory.before", hook: hook.name, memory: { path: t.path, tool, ...t.text } });
           if (!a.ok) {
@@ -752,7 +769,11 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // them may ask (FOL-167), and a margin for foldrun's own checks. Past it
   // the call is blocked (onFailure below), so it must never be the shorter.
   const preToolTimeoutSec = Math.ceil(
-    [...toolHooks, ...subagentBefore, ...memoryBefore].reduce((sum, h) => sum + h.timeoutSec, 0)
+    // memory.before is asked once per memory file a call edits (at most
+    // MEMORY_EDITS_ASKED), and the engine gates may be asked twice: before
+    // tool.before and again about its rewrite (Codex).
+    toolHooks.reduce((sum, h) => sum + h.timeoutSec, 0)
+      + 2 * (subagentBefore.reduce((sum, h) => sum + h.timeoutSec, 0) + MEMORY_EDITS_ASKED * memoryBefore.reduce((sum, h) => sum + h.timeoutSec, 0))
       + (toolHooks.some(hookMayAsk) ? Math.max(0, opts.approvalWaitSec ?? 0) + 30 : 0)
       + 60,
   );
@@ -979,6 +1000,17 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                 return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: v.reason! } };
               }
               const deny = (why: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: why } });
+              // A tool.before rewrite can move a write into memory/ or change
+              // a delegated job: memory.before and subagent.before are asked
+              // again about what will actually run, before any approval (Codex).
+              if (v.input && (subagentBefore.length || memoryBefore.length) && JSON.stringify(v.input) !== JSON.stringify(input)) {
+                const again = await engineGates(hookInput.tool_name, v.input, agentId, via);
+                if ("deny" in again) {
+                  refundCall();
+                  return deny(again.deny);
+                }
+                if (again.input) v.input = again.input;
+              }
               // A rewritten call is answered "allow", and an allow skips
               // canUseTool — where the shell and path confinement live. So
               // the input it will run with goes through the same checks here:
@@ -1365,7 +1397,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       stop_reason: f?.stop ?? r.stop ?? (r.tools.length ? "tool_use" : null),
       text: r.text.join("\n").trim(),
       tool_calls: r.tools,
-      ...(r.usage ? { usage: usageFromSdk(r.usage) } : {}),
+      // The stream's final delta carries the reply's true output count; the
+      // assistant message may hold only the first one (Codex).
+      ...(r.usage ? { usage: usageFromSdk(f?.output !== undefined ? { ...r.usage, output_tokens: f.output } : r.usage) } : {}),
     });
   };
   try {
@@ -1430,13 +1464,16 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       }
       continue;
     }
-    if (ended) break;
+    // A model.before refusal ends the agent after its tools already ran:
+    // their results still reach the trail (Codex). Anything else ends here.
+    if (ended && !(ended === "hook" && message.type === "user")) break;
     if (message.type === "assistant") {
       const m = message.message as unknown as { id?: string; model?: string; stop_reason?: string | null; usage?: Record<string, number | undefined>; content?: { type?: string }[] };
       const u = m.usage;
       const turnKey = m.id ?? `turn-${anonymousTurns++}`;
       // The agent's own model calls, counted and kept for model.after.
-      if (!subagentOf(message) && m.model !== "<synthetic>") {
+      // A command (`run:`) makes no model call: its stdout is not a reply.
+      if (opts.command === undefined && !subagentOf(message) && m.model !== "<synthetic>") {
         if (!reply || reply.id !== turnKey) {
           modelCalls++;
           reply = { id: turnKey, n: modelCalls, text: [], tools: [] };

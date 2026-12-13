@@ -9664,8 +9664,6 @@ function driveRunInner(
             });
             return;
           }
-          // failure.before: the project's own code may stop the rescue.
-          if (await failureHooksRefuse(step, "rescue", step.attempts ?? 1, (step.retry ?? 0) + 1)) return;
           // A command whose end never came back may have done its work (a log that stalled, a lost sandbox):
           // handing it to a rescuer with "it failed" could do it again (FOL-667, Codex r5).
           // Handed over only on proof: this attempt's command is recorded as started and failed, or as never
@@ -9741,6 +9739,10 @@ function driveRunInner(
             settleRescue(step, resumed);
             return;
           }
+          // failure.before: the project's own code may stop a NEW rescue —
+          // asked only once every other check would start one, and never
+          // about a rescue an earlier drive already started (Codex).
+          if (await failureHooksRefuse(step, "rescue", step.attempts ?? 1, (step.retry ?? 0) + 1)) return;
           step.events.push({
             t: new Date().toISOString(),
             type: "info",
@@ -10179,7 +10181,7 @@ function driveRunInner(
       startedAt: run.startedAt,
       finishedAt: run.finishedAt ?? new Date().toISOString(),
       costUsd: run.steps.some((s) => typeof s.costUsd === "number") ? Math.round(runCost(run) * 1e6) / 1e6 : null,
-      agents: run.steps.filter((s) => !s.subagentOf && s.status !== "pending").map((s) => ({ agent: s.agent, status: s.status, ...(typeof s.attempts === "number" ? { attempts: s.attempts } : {}) })),
+      agents: run.steps.filter((s) => !s.subagentOf && s.status !== "pending" && s.status !== "skipped").map((s) => ({ agent: s.agent, status: s.status, ...(typeof s.attempts === "number" ? { attempts: s.attempts } : {}) })),
     }, { key: tenant });
     for (const r of results) say(runHookEvent(r, "run.after"));
   }

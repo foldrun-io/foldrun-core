@@ -1857,3 +1857,25 @@ fs.appendFileSync(process.cwd() + "/../../after.log", s + "\\n"); console.log("{
   assert.equal(replies[3].text, "It is all x.");
   assert.ok(r.events.some((e) => (e.extra?.hook as { event?: string } | undefined)?.event === "compaction.before"));
 });
+
+both("model.before is asked before a paused turn is carried on, and a refusal there sends nothing more (Codex)", async ({ step }) => {
+  const STOP = `let s = ""; for await (const c of process.stdin) s += c; const e = JSON.parse(s);
+console.log(JSON.stringify(e.call > 1 ? { decision: "deny", reason: "one request only" } : {}));`;
+  const r = await step([
+    { content: [say("part one")], stop: "pause_turn" },
+    { content: [say("never")] },
+  ], { files: hookFile("stop", "model.before", STOP), hookNames: ["stop"] } as never);
+  assert.equal(r.out!.status, "failed");
+  assert.equal(r.requests.length, 1, "the continuation was never sent");
+});
+
+both("a model.before refusal after a tool batch still puts the tools' results on the trail (Codex)", async ({ step }) => {
+  const STOP = `let s = ""; for await (const c of process.stdin) s += c; const e = JSON.parse(s);
+console.log(JSON.stringify(e.call > 1 ? { decision: "deny", reason: "one request only" } : {}));`;
+  const r = await step([
+    { content: [use("t1", "Read", { file_path: "a.txt" })] },
+    { content: [say("never")] },
+  ], { files: { "a.txt": "hello", ...hookFile("stop", "model.before", STOP) }, hookNames: ["stop"] } as never);
+  assert.equal(r.out!.status, "failed");
+  assert.ok(r.events.some((e) => e.type === "tool" && (e.extra as { call?: string; ms?: number } | undefined)?.call === "t1" && typeof (e.extra as { ms?: number }).ms === "number"), "the Read's result reached the trail");
+});
