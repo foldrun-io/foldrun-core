@@ -92,3 +92,21 @@ test("an agent record carries its consults and its skills allowlist", () => {
     },
   );
 });
+
+test("an agent record says the model its file names (declaredModel) apart from what it runs on", () => {
+  withAccount(
+    {
+      "acme/workspaces/desk/AGENTS.md": "---\nname: desk\n---\n",
+      "acme/workspaces/desk/agents/pinned/agent.md": "---\nname: pinned\ndescription: t\nmodel: opus\n---\n\nwork.\n",
+      "acme/workspaces/desk/agents/plain/agent.md": "---\nname: plain\ndescription: t\n---\n\nwork.\n",
+      "acme/workspaces/desk/agents/odd/agent.md": "---\nname: odd\ndescription: t\nmodel: 123\n---\n\nwork.\n",
+    },
+    () => {
+      const by = Object.fromEntries(listAgents("acme", "desk").map((a) => [a.name, a]));
+      assert.equal(by.pinned.declaredModel, "opus");
+      assert.equal(by.plain.declaredModel, undefined, "no model: line — it inherits");
+      assert.equal(by.plain.model, "sonnet");
+      assert.equal(by.odd.declaredModel, "123", "written as text, whatever YAML read");
+    },
+  );
+});
