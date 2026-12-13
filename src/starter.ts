@@ -431,7 +431,7 @@ means those agents run in parallel, and the flow waits for all of them before th
 The dashboard's canvas and the CLI edit the same file: \`foldrun flow show
 <flow>\` draws it, \`foldrun flow add <flow> <pattern>\` inserts a pattern
 (chain, parallel, router, fan-out, loop, approval, ask, wait, rescue,
-subflow), \`foldrun flow rm-step\` removes an agent line, and \`foldrun agent link
+subflow), \`foldrun flow rm --at <n|agent>\` removes an agent line, and \`foldrun agent link
 <agent> --subagent|--consult|--can-ask\` wires agents together.
 
 \`\`\`markdown

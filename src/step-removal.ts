@@ -1,5 +1,5 @@
 // What deleting one step from a flow changes, in words — for the confirm
-// dialog on the canvas and the CLI's `flow rm-step`. Pure over parsed steps
+// dialog on the canvas and the CLI's `flow rm`. Pure over parsed steps
 // and free of the parser and the filesystem, so the browser can import it.
 // The edit itself is flow-patterns.ts removeStep.
 
