@@ -21,7 +21,7 @@
 
 import { refList, refNames } from "./refs.ts";
 import { parseScripts } from "./script-tools.ts";
-import { readTransport } from "./kinds.ts";
+import { toolSort } from "./tool-sort.ts";
 import { TOOL_MAP, exactPlatformDenials, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
 import { resolveNetwork, type NetworkLevel } from "./network.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
@@ -206,8 +206,10 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   // A folder web tool opens the network only as a script (runStep tests
   // scriptSpecs); a workspace's HTTP or MCP tool named web does not.
   const webDef = ctx.toolDefs?.get("web");
-  // The runner's reading of a tool file's transport (store.ts parseToolDef).
-  const webKind = webDef ? readTransport(webDef) ?? (typeof webDef.command === "string" || typeof webDef.url === "string" ? "mcp" : typeof webDef.run === "string" ? "script" : "http") : "script";
+  // The runner's reading of what a tool file is (tool-sort.ts, as store.ts
+  // parseToolDef reads it); nothing at all is read as an HTTP tool there.
+  const webSort = webDef ? toolSort(webDef)?.sort : undefined;
+  const webKind = webDef ? (webSort === "code" ? "script" : webSort === "mcp" ? "mcp" : "http") : "script";
   // Counted as not a script only when it is a usable MCP or HTTP tool; a file
   // the runner would drop (no transport it can use) leaves the gallery's
   // script in place, so it counts as one: the cautious reading.

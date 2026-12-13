@@ -36,6 +36,7 @@ export * from "./src/tool-programs.ts";
 export * from "./src/linkable.ts";
 export * from "./src/refs.ts";
 export * from "./src/tool-names.ts";
+export * from "./src/tool-sort.ts";
 export * from "./src/history.ts";
 export * from "./src/zip.ts";
 export * from "./src/package.ts";

@@ -25,6 +25,7 @@ import { workspaceLinkEnv } from "./confine.ts";
 import { platform } from "./platform.ts";
 import { previewOrKeep, RESULT_KEEP_CHARS } from "./tool-output.ts";
 import { toolSites } from "./network.ts";
+import { INTERPRETER_BY_EXT } from "./tool-sort.ts";
 
 // A script's only clock is the `timeout:` its own tool.md declares. There
 // was a two-minute default and a ten-minute cap here; both were the
@@ -149,29 +150,13 @@ export function commandFor(
   const ext = path.extname(abs).toLowerCase();
   // A prepared runtime (venv, npm prefix) wins over the host interpreter.
   if (overrides[ext]) return { cmd: overrides[ext], args: [abs] };
-  const byExt: Record<string, string> = {
-    ".py": "python3",
-    ".sh": "bash",
-    ".js": "node",
-    ".mjs": "node",
-    ".ts": "node",
-    ".rb": "ruby",
-  };
-  const interp = byExt[ext];
+  const interp = INTERPRETER_BY_EXT[ext];
   return interp ? { cmd: interp, args: [abs] } : { cmd: abs, args: [] };
 }
 
 // Inside the image the interpreter is the distro's, not a host venv path.
 function containerInterpreter(abs: string): string {
-  const byExt: Record<string, string> = {
-    ".py": "python3",
-    ".sh": "bash",
-    ".js": "node",
-    ".mjs": "node",
-    ".ts": "node",
-    ".rb": "ruby",
-  };
-  return byExt[path.extname(abs).toLowerCase()] ?? abs;
+  return INTERPRETER_BY_EXT[path.extname(abs).toLowerCase()] ?? abs;
 }
 
 export function runScript(

@@ -77,7 +77,7 @@ import {
   listRuns,
   liveRuns,
   syncBundleFor,
-  parseToolDef,
+  parseMcpDef,
   type ToolDef,
   readFlow,
   markerPresent,
@@ -1675,7 +1675,7 @@ export function agentContext(
   // Inline servers, Claude Code's field name and shape.
   if (front.mcpServers && typeof front.mcpServers === "object") {
     for (const [name, raw] of Object.entries(front.mcpServers as Record<string, unknown>)) {
-      const def = parseToolDef({ ...(raw as object), type: "mcp" }, name);
+      const def = parseMcpDef(raw, name);
       if (def?.kind === "mcp") {
         mcpServers[name] = mcpConfig(def.spec, tenant, workspace, { secrets: !sharedTurn });
         mcpNames.push(name);

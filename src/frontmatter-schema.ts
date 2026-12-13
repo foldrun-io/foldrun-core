@@ -13,6 +13,7 @@ import { resourcesProblem, computeProblem } from "./resources.ts";
 import { remotesProblem } from "./a2a-remotes.ts";
 import { a2aPublishProblem } from "./a2a-publish.ts";
 import { toolSiteProblems } from "./network.ts";
+import { toolSort } from "./tool-sort.ts";
 
 export { FRONTMATTER, schemaKindOf, type FieldSpec, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 
@@ -253,7 +254,7 @@ function askProblem(v: unknown): string | null {
 }
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-const isGrpcData = (data: Record<string, unknown>) => typeof data.transport === "string" && data.transport.trim().toLowerCase() === "grpc";
+const isGrpcData = (data: Record<string, unknown>) => toolSort(data)?.protocol === "grpc";
 
 /** A gRPC tool's `methods:` entry: `Method`, `Service/Method`,
  *  `pkg.Service/Method` or `pkg.Service.Method`. */

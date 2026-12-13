@@ -1,5 +1,4 @@
 ---
-transport: script
 name: wordcount
 description: Count the words and sentences in a piece of text. Use it to check a draft before saving it.
 run: run.py

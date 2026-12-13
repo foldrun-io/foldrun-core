@@ -28,9 +28,10 @@
 // So the asymmetry is not an oversight. Ours was redundant; OKF's carries
 // information nothing else has.
 //
-// Tools declare `transport:` (http | script | mcp | graphql | websocket | grpc) — how the tool reaches the
-// thing it calls, which is a different question from what the file is. A
-// legacy `type: http` is still read as a transport; see readTransport below.
+// Tools no longer declare how they reach what they call: their fields say it
+// (`run:` is code, `base:` an HTTP API, `command:` an MCP server…), read in
+// one place, tool-sort.ts. An old `transport:` or `type: http` is still read
+// where the fields cannot tell, and `foldrun check` says to delete it.
 //
 // Everything downstream — creation templates, `foldrun init`, the scaffolder,
 // the dashboard's New button — reads this table. Adding a kind means adding a
@@ -203,9 +204,10 @@ trigger: manual
     scopes: ["account", "workspace"],
     placeholder: "uuid-service",
     hint: "Something an agent can call. Pick a type, name it, and the files are written for you.",
-    file: (name) => `tools/${name}.md`,
+    // A folder, as every tool is (owner, 13 Dec 2026): the files it needs
+    // go beside tool.md. No transport: — base: is what makes it an API.
+    file: (name) => `tools/${name}/tool.md`,
     template: (name) => `---
-transport: http
 name: ${name}
 description: What this does, and when to call it.
 base: https://api.example.com/v1
@@ -428,11 +430,13 @@ echo "$input"
 /**
  * A new tool, as the files it starts as.
  *
- * Three transports, two shapes. An API or an MCP server is a definition and
- * nothing else, so it stays one flat file. A script tool is a definition and
- * the code it runs, which cannot be separated without the tool silently
- * resolving to nothing — so it starts as a folder holding both, with `run:`
- * relative to itself and naming no scope.
+ * Every one a folder (owner, 13 Dec 2026), whatever it calls: a script
+ * tool is a definition and the code it runs, which cannot be separated
+ * without the tool silently resolving to nothing, and an API or an MCP
+ * server gains files too (an OpenAPI document, .graphql files). `run:` is
+ * relative to the folder and names no scope. No `transport:` is written:
+ * the fields say what it is (tool-sort.ts). `transport` here only picks
+ * which starter.
  *
  * Returned as a list because "create a tool" is not always one write, and
  * the callers that stamp templates should not have to know which case they
@@ -462,7 +466,6 @@ export function toolStarter(
       {
         file: `tools/${name}/tool.md`,
         content: `---
-transport: script
 name: ${name}
 description: What this does, and when an agent should call it.
 run: ${program}
@@ -508,9 +511,8 @@ ${lang.value === "python" ? "python3" : lang.value === "bash" ? "bash" : "node"}
   if (transport === "mcp") {
     return [
       {
-        file: `tools/${name}.md`,
+        file: `tools/${name}/tool.md`,
         content: `---
-transport: mcp
 name: ${name}
 description: What this server provides, and when an agent should reach for it.
 command: npx
@@ -533,8 +535,9 @@ tools: [${name}]
 }
 
 /**
- * A new GraphQL tool (`transport: graphql`, FOL-679), one flat file like an
- * API's. Its own function beside toolStarter, whose transport list is public
+ * A new GraphQL tool (FOL-679), a folder like every tool: url: with
+ * `mutations: false` is what makes it GraphQL (a url: alone is an MCP
+ * server), and its .graphql files go beside tool.md. Its own function beside toolStarter, whose transport list is public
  * and stays as it is: GraphQL is an HTTP tool to every reader of the
  * definition (store.ts parseToolDef), so the type that names transports did
  * not need to grow.
@@ -542,12 +545,12 @@ tools: [${name}]
 export function graphqlToolStarter(name: string): { file: string; content: string }[] {
   return [
     {
-      file: `tools/${name}.md`,
+      file: `tools/${name}/tool.md`,
       content: `---
-transport: graphql
 name: ${name}
 description: What this API holds, and when an agent should reach for it.
 url: https://api.example.com/graphql
+mutations: false         # a GraphQL endpoint, read-only (true: may send mutations)
 headers:
   Authorization: Bearer \${${envName(name)}_TOKEN}
 # operations:            # named queries, one typed tool each, in .graphql files
@@ -567,8 +570,8 @@ tools: [${name}]
 }
 
 /**
- * A new WebSocket tool (`transport: websocket`, FOL-681), one flat file like
- * a GraphQL tool's, and for the same reason beside toolStarter: to every
+ * A new WebSocket tool (FOL-681): a folder, its wss:// url: what makes it
+ * one, and for the same reason beside toolStarter: to every
  * reader of a definition it is an HTTP tool.
  */
 export function websocketToolStarter(name: string): { file: string; content: string }[] {
@@ -576,9 +579,8 @@ export function websocketToolStarter(name: string): { file: string; content: str
   const id = name.replace(/[^a-zA-Z0-9_]/g, "_");
   return [
     {
-      file: `tools/${name}.md`,
+      file: `tools/${name}/tool.md`,
       content: `---
-transport: websocket
 name: ${name}
 description: What this stream carries, and when an agent should reach for it.
 url: wss://stream.example.com/v1
@@ -602,7 +604,7 @@ tools: [${name}]
 }
 
 /**
- * A new gRPC tool (`transport: grpc`, FOL-680): a folder, its tool.md beside
+ * A new gRPC tool (FOL-680), target: what makes it one: a folder, its tool.md beside
  * the .proto it names, since the .proto files are read from the tool's own
  * folder and a flat tool would share tools/ with every other. Its own
  * function, as graphqlToolStarter is.
@@ -612,7 +614,6 @@ export function grpcToolStarter(name: string): { file: string; content: string }
     {
       file: `tools/${name}/tool.md`,
       content: `---
-transport: grpc
 name: ${name}
 description: What this service does, and when an agent should reach for it.
 target: api.example.com:443   # host:port; TLS unless plaintext: true
@@ -669,16 +670,21 @@ export const docKeyOf = (kind: Kind) => KINDS[kind].docKey;
 
 
 /**
- * How a tool reaches the thing it calls.
+ * How a tool reaches the thing it calls, as an old `transport:` said it.
  *
- * Read from `transport:`, falling back to a legacy `type: http|script|mcp`
- * written before `type:` meant the document. Files written either way keep
- * working; only one of them is what we generate now.
+ * @deprecated read `toolSort` (tool-sort.ts): what a tool is follows from
+ * its fields, and `transport:` is going (owner, 13 Dec 2026).
  */
 export type Transport = "http" | "script" | "mcp";
 
 const TRANSPORTS = new Set<Transport>(["http", "script", "mcp"]);
 
+/**
+ * The old `transport:` (or legacy `type: http|script|mcp`), as written.
+ *
+ * @deprecated use `toolSort` (tool-sort.ts), which reads the tool's fields
+ * and lets this decide only where they cannot.
+ */
 export function readTransport(data: Record<string, unknown>): Transport | null {
   const explicit = typeof data.transport === "string" ? data.transport.toLowerCase() : null;
   if (explicit && TRANSPORTS.has(explicit as Transport)) return explicit as Transport;

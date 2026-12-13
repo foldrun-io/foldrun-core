@@ -32,6 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { readPlainText } from "./safe-open.ts";
+import { toolSort } from "./tool-sort.ts";
 import type * as GraphQL from "graphql";
 
 /** One variable of an operation: what the typed tool takes as an argument. */
@@ -147,9 +148,10 @@ export function graphqlListReader(
   };
 }
 
-/** Is this tool file's frontmatter a GraphQL tool (`transport: graphql`)? */
+/** Is this tool file's frontmatter a GraphQL tool (url: with operations:,
+ *  mutations: or persisted:, or an old `transport: graphql`)? Read by toolSort. */
 export function isGraphqlTool(data: Record<string, unknown>): boolean {
-  return typeof data.transport === "string" && data.transport.trim().toLowerCase() === "graphql";
+  return toolSort(data)?.protocol === "graphql";
 }
 
 /**

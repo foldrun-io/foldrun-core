@@ -94,7 +94,7 @@ test("check: config/websocket names the line; the schema takes the transport and
 
 test("the starter is a tool file that parses, with no problem the check would raise", () => {
   const [f] = websocketToolStarter("price-feed");
-  assert.equal(f!.file, "tools/price-feed.md");
+  assert.equal(f!.file, "tools/price-feed/tool.md");
   assert.match(f!.content, /price_feed_send/);
   const findings = scanFiles([{ path: f!.file, content: f!.content }]);
   assert.deepEqual(findings.filter((x) => x.level !== "info").map((x) => x.rule), []);
