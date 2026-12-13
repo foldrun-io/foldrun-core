@@ -123,7 +123,14 @@ export function modelWordProblem(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return `model: names a model — ${names}`;
   const word = value.trim();
   if (retiredModelWord(word)) return retiredModelMessage(word);
-  if (word.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9._:/@+-]*(\[1m\])?$/.test(word)) return `model: "${word.slice(0, 60)}" is not a model name — ${names}`;
+  // The grammar namedSupplyModel routes by (model-supply.ts), so a name
+  // accepted here is one the runner sends where it says; `[1m]` only on a
+  // Claude name, as claudeFamily reads it. Shown JSON-quoted: a newline or
+  // a terminal escape in it is printed, never acted on.
+  const bare = claudeFamily(word) && !word.includes("/") ? word.replace(/\[1m\]$/i, "") : word;
+  const slash = bare.indexOf("/");
+  const parts = slash < 0 || (slash > 0 && slash < bare.length - 1);
+  if (!parts || !/^[A-Za-z0-9][\w.:/-]{0,199}$/.test(bare)) return `model: ${JSON.stringify(word.slice(0, 60))} is not a model name — ${names}`;
   return null;
 }
 

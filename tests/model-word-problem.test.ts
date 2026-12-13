@@ -16,6 +16,18 @@ test("empty, several words, markup or a retired tier word is refused with the na
   assert.match(modelWordProblem("opus please")!, /"opus please" is not a model name/);
   assert.match(modelWordProblem("opus\nsecrets: [X]")!, /is not a model name/);
   assert.match(modelWordProblem("x".repeat(201))!, /is not a model name/);
+  for (const w of ["openai/", "/gpt-5.5", "bedrock/anthropic.claude-sonnet-4-5-v1:0[1m]", "openai/gpt+5", "a@b"]) assert.match(modelWordProblem(w)!, /is not a model name/, w);
+  // Shown quoted: a newline or an escape is printed, not acted on.
+  assert.doesNotMatch(modelWordProblem("opus\nsecrets: [X]")!, /\n/);
+  assert.match(modelWordProblem("op\u001b[31mus")!, /"op\\u001b\[31mus"/);
   assert.match(modelWordProblem("fast")!, /no longer a model name/);
   assert.match(modelWordProblem("default")!, /no longer a model name/);
+});
+
+test("a provider/model name it accepts is one the runner routes to that provider", async () => {
+  const { namedSupplyModel } = await import("../src/model-supply.ts");
+  for (const w of ["openai/gpt-5.5", "bedrock/anthropic.claude-sonnet-4-5-v1:0"]) {
+    assert.equal(modelWordProblem(w), null, w);
+    assert.ok(namedSupplyModel(w), `${w} is routed by name`);
+  }
 });
