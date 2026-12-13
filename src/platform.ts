@@ -104,6 +104,10 @@ export interface PlatformHooks {
      *  start_hooks_busy) and nothing is made. */
     opts?: { test?: boolean; payer?: string; fresh?: boolean; start?: AutoStart },
   ): Promise<RunRecord>;
+  /** FOL-796: this platform's enqueueFlowRun asks an `opts.start`'s run.before
+   *  hooks itself, inside its admission. Unset on a queue that does not:
+   *  enqueueAutoStart asks them here first, so no start goes unchecked. */
+  asksStartHooks?: boolean;
   /** A parked run was approved and has no driver; line it up. Default: nothing —
    *  locally the starter that parked it is still polling the record. */
   enqueueResume(tenant: string, workspace: string, runId: string): Promise<void>;
@@ -586,6 +590,31 @@ export function platformQueues(): boolean {
   return platform.enqueueFlowRun !== local.enqueueFlowRun;
 }
 
+/**
+ * FOL-796: put an automatic start (a chained or storage run, an eval case)
+ * in line with its run.before hooks asked: by the platform's queue inside
+ * its admission when it says it does (asksStartHooks), by the local runner
+ * when no platform queues, and otherwise here, before the queue is handed
+ * the start — never not at all.
+ */
+export async function enqueueAutoStart(
+  tenant: string,
+  workspace: string,
+  steps: FlowStep[],
+  flowName: string,
+  modelOverride: string | null | undefined,
+  tags: string[],
+  startedBy: string | null,
+  opts: { test?: boolean; payer?: string; fresh?: boolean; start: AutoStart },
+): Promise<RunRecord> {
+  if (platformQueues() && !platform.asksStartHooks) {
+    const { start, ...rest } = opts;
+    await (await import("./start-hooks.ts")).checkStartHere(tenant, workspace, start, rest.test === true);
+    return platform.enqueueFlowRun(tenant, workspace, steps, flowName, modelOverride, tags, startedBy, rest);
+  }
+  return platform.enqueueFlowRun(tenant, workspace, steps, flowName, modelOverride, tags, startedBy, opts);
+}
+
 /** Back to the local defaults — for tests that register and must not leak. */
 export function resetPlatform(): void {
   Object.assign(platform, local, { isolation: {} });
@@ -593,4 +622,5 @@ export function resetPlatform(): void {
   delete platform.extractText;
   delete platform.modelPrice;
   delete platform.mailFace;
+  delete platform.asksStartHooks;
 }

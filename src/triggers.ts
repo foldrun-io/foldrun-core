@@ -15,7 +15,7 @@
 import { verifyStandard } from "./standard-webhooks.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
-import { platform } from "./platform.ts";
+import { enqueueAutoStart, platform } from "./platform.ts";
 import { refusalCode } from "./trigger-log.ts";
 import { arrivalNow } from "./arrival.ts";
 import { flowStartHooks, startHooksBusy, type AutoStart } from "./start-hooks.ts";
@@ -133,7 +133,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
         // A test run's chain stays a test: the flow after it reads a result
         // nothing real produced, and must not act on it for real either.
         // FOL-796: a new run, so its run.before hooks are asked (door flow).
-        const run = await whileStartBusy(() => platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "previous_run", body), flow.name, flow.model, [
+        const run = await whileStartBusy(() => enqueueAutoStart(tenant, workspace, withTask(flow.steps, "previous_run", body), flow.name, flow.model, [
           `after:${finished.flow}`,
         ], null, { ...(finished.test ? { test: true } : {}), ...(payer ? { payer } : {}), start: autoStart("flow", flow, body) }));
         started.push(run.id);
@@ -202,7 +202,7 @@ export async function fireStorageTriggers(
       }
       try {
         // FOL-796: a new run, so its run.before hooks are asked (door storage).
-        const run = await whileStartBusy(() => platform.enqueueFlowRun(tenant, workspace, withTask(flow.steps, "storage_event", body), flow.name, flow.model, [
+        const run = await whileStartBusy(() => enqueueAutoStart(tenant, workspace, withTask(flow.steps, "storage_event", body), flow.name, flow.model, [
           "storage",
         ], null, { ...(payer ? { payer } : {}), start: autoStart("storage", flow, body) }));
         started.push(run.id);

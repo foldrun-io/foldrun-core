@@ -61,7 +61,7 @@ import {
   type Effort,
 } from "./store.ts";
 import { startFlowRun, loadFlow } from "./runner.ts";
-import { platform, platformQueues } from "./platform.ts";
+import { enqueueAutoStart, platform, platformQueues } from "./platform.ts";
 import { agentHooks, checkStartHere, flowStartHooks, type AutoStart } from "./start-hooks.ts";
 import type { FlowStep } from "./store.ts";
 
@@ -600,7 +600,8 @@ async function beginEvalRun(
     ...(s.model || !model ? {} : { model }),
     ...(s.effort || !effort ? {} : { effort }),
   }));
-  return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, ...(start ? { start } : {}) });
+  if (start) return enqueueAutoStart(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, start });
+  return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test });
 }
 
 // Waits for as long as the run runs. There was a cap here (5 minutes, then

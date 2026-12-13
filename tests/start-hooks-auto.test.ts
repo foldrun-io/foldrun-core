@@ -97,6 +97,7 @@ test("through a platform's queue, each case hands its start to enqueueFlowRun: d
   withProject({ publish: PUBLISH }, async (tenant, ws) => {
     const handed: { start?: unknown; test?: boolean }[] = [];
     registerPlatform({
+      asksStartHooks: true,
       async enqueueFlowRun(t, w, steps, flowName, _m, _tags, _by, opts) {
         handed.push({ start: opts?.start, test: opts?.test });
         const run = { id: `run-q${handed.length}`, flow: flowName, status: "completed", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), test: opts?.test, steps: steps.map((s) => ({ agent: s.agent, instruction: s.instruction, group: s.group, optional: s.optional, status: "completed" as const, events: [], result: "hello x", costUsd: 0 })) } as RunRecord;
@@ -113,7 +114,7 @@ test("through a platform's queue, each case hands its start to enqueueFlowRun: d
     assert.equal(handed[1]!.test, true);
     assert.deepEqual({ ...(handed[1]!.start as object), targetHooks: undefined }, { door: "eval", target: { kind: "flow", name: "publish" }, targetHooks: undefined, task: "the first case" });
     // A refusal from the queue is the case's error, and no run.
-    registerPlatform({ enqueueFlowRun: async () => { throw startRefusal({ refuse: { hook: "gate", reason: "no evals today" } }); } });
+    registerPlatform({ asksStartHooks: true, enqueueFlowRun: async () => { throw startRefusal({ refuse: { hook: "gate", reason: "no evals today" } }); } });
     const refused = await runEval(tenant, ws, agentEval());
     assert.equal(refused.cases[0]!.runId, null);
     assert.equal(refused.cases[0]!.error, "not run — refused by the run.before hook gate: no evals today — nothing was started");
@@ -139,6 +140,7 @@ test("through a platform's queue, a chained and a storage run hand their start: 
   }, async (tenant, ws) => {
     const handed: unknown[] = [];
     registerPlatform({
+      asksStartHooks: true,
       async enqueueFlowRun(_t, _w, _steps, flowName, _m, _tags, _by, opts) {
         handed.push(opts?.start);
         return { id: `run-${flowName}`, flow: flowName } as RunRecord;
@@ -155,6 +157,22 @@ test("through a platform's queue, a chained and a storage run hand their start: 
     assert.equal(stored!.door, "storage");
     assert.deepEqual(stored!.target, { kind: "flow", name: "intake" });
     assert.match(stored!.task, /storage\/leads\/a\.csv/);
+  }));
+
+test("a queue that does not say it asks start hooks is never handed an unchecked start: core asks them first", () =>
+  withProject({ publish: PUBLISH, notify: "---\nname: notify\ntrigger: flow\nafter: [[flow:publish]]\nhooks: [gate]\n---\n1. [[writer]] — tell\n" }, async (tenant, ws) => {
+    const handed: unknown[] = [];
+    registerPlatform({
+      async enqueueFlowRun(_t, _w, _steps, flowName, _m, _tags, _by, opts) {
+        handed.push(opts);
+        return { id: `run-${flowName}`, flow: flowName } as RunRecord;
+      },
+    });
+    const r = await runEval(tenant, ws, agentEval());
+    assert.match(r.cases[0]!.error ?? "", /^not run — refused by the run\.before hook gate: .*"door":"eval"/);
+    const finished = { id: "run-p1", flow: "publish", tags: [], status: "completed", startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), steps: [{ agent: "writer", instruction: "x", group: 1, optional: false, status: "completed", events: [], result: "done", costUsd: 0 }] } as unknown as RunRecord;
+    assert.deepEqual(await fireChainedFlows(tenant, ws, finished), []);
+    assert.deepEqual(handed, [], "refused before the queue was handed anything");
   }));
 
 test("busy hooks: a start is asked again after each short wait, then the last busy answer stands; a refusal is not retried", async () => {
