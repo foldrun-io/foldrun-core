@@ -113,6 +113,20 @@ export function retiredModelMessage(value: string): string {
   return `model: "${value}" is no longer a model name — name the model: ${family ? `\`${family}\` (what "${value}" ran on), or ` : ""}fable, opus, sonnet or haiku (the latest of each), a pinned version such as opus-5.5, or provider/model`;
 }
 
+/** Why a word cannot be written as an agent's `model:` — empty, more than
+ *  one word, or a retired tier word — or null when it can. The one check the
+ *  agents route's PATCH and `foldrun agent link --model` make, so the
+ *  dashboard and the terminal accept the same names. Which models are on
+ *  for an account is the platform's catalogue, checked when a run starts. */
+export function modelWordProblem(value: unknown): string | null {
+  const names = "fable, opus, sonnet or haiku (the latest of each), a pinned version such as opus-5.5, a full model id, or provider/model";
+  if (typeof value !== "string" || !value.trim()) return `model: names a model — ${names}`;
+  const word = value.trim();
+  if (retiredModelWord(word)) return retiredModelMessage(word);
+  if (word.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9._:/@+-]*(\[1m\])?$/.test(word)) return `model: "${word.slice(0, 60)}" is not a model name — ${names}`;
+  return null;
+}
+
 // Effort is the other half of model selection, and the orthogonal one: the
 // model is which brain, effort is how long it thinks before answering. The
 // five levels are the SDK's own union — we neither invent our own scale nor
