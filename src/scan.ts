@@ -164,8 +164,8 @@ export const SCAN_RULES: readonly ScanRule[] = [
     help:
       "An agent with all three can be told — by any page it reads — to send what it holds anywhere it can reach. " +
       "Take one leg away: take it off the open network (`network: { level: trusted, allow: [the sites it needs] }` — a bare list only adds sites, " +
-      "and an agent that reads the web stays open), split the reading and the sending into two agents (a step each, or a reader sub-agent with \`sandbox: own\`), " +
-      "or guard its calls with a `hooks:` gate. An approval (`!`) on every outward step is the other answer.",
+      "and an agent that reads the web stays open), split the reading and the sending into two agents (one after the other in a flow, or a reader sub-agent with \`sandbox: own\`), " +
+      "or guard its calls with a `hooks:` gate. An approval (`!`) on every outward agent is the other answer.",
     owasp: ["ASI01", "ASI02", "ASI03"],
   },
   {
@@ -176,8 +176,8 @@ export const SCAN_RULES: readonly ScanRule[] = [
     level: "warn",
     title: "A flow published over A2A runs an agent that holds private data — its answer, or its network, can carry it out",
     help:
-      "An outside agent's message is untrusted input to every step of a published flow, and the flow's answer goes back to that caller — " +
-      "so the answer is a way out too (5 Nov 2026). A step whose agent holds a secret, an API or an MCP server can be told by the caller " +
+      "An outside agent's message is untrusted input to every agent of a published flow, and the flow's answer goes back to that caller — " +
+      "so the answer is a way out too (5 Nov 2026). An agent there that holds a secret, an API or an MCP server can be told by the caller " +
       "to put what it holds or reads in its answer, or to send it to an open network, an outward tool or an API it may write to. A hooks: " +
       "gate guards tool calls, not the answer. Give that agent only what a stranger may see, move the private part to a flow that is not " +
       "published, or do not publish the flow.",
@@ -195,7 +195,7 @@ export const SCAN_RULES: readonly ScanRule[] = [
     title: "A flow published over A2A runs an agent that holds a secret and can run code",
     help:
       "Its answer goes back to the outside caller, and code (Bash) can read every secret in the sandbox's environment — so a caller can ask " +
-      "for the secret in the reply. Take Bash away from that agent (disallowedTools: [Bash], or a step without code), take the secret away " +
+      "for the secret in the reply. Take Bash away from that agent (disallowedTools: [Bash], or an agent without code), take the secret away " +
       "(or bind it to its sites with `foldrun secrets sites NAME host` so it never enters the sandbox), or have an admin accept the risk: " +
       "`a2a: { accept_risk: [<agent>] }` (`foldrun a2a publish <flow> --accept-risk <agent>`). Until one of those, the platform refuses to " +
       "publish the flow and refuses new A2A tasks for it.",
@@ -207,9 +207,9 @@ export const SCAN_RULES: readonly ScanRule[] = [
     level: "warn",
     title: "A flow published over A2A acts outside the project with no person in the way",
     help:
-      "An outside caller can start a published flow as often as its key allows. A step that posts, sends, writes to an API or calls " +
+      "An outside caller can start a published flow as often as its key allows. An agent that posts, sends, writes to an API or calls " +
       "another outside agent, with no approval (`!`) or `ask:` before it or on it, does what any caller asked. Put a gate before the " +
-      "first such step — an approval is a person reading what it will do.",
+      "first such agent — an approval is a person reading what it will do.",
     owasp: ["ASI02", "ASI09"],
   },
   {
@@ -398,7 +398,7 @@ export const SCAN_RULES: readonly ScanRule[] = [
     title: "An effort level the model this account runs on does not have",
     help:
       "Each model takes its own effort levels: GPT-6 and Claude take all five, Gemini stops at high, Kimi has low, high and max. " +
-      "The step still runs, at the nearest level the model has, and the step's log says so. Write the level it has, or choose " +
+      "The agent still runs, at the nearest level the model has, and its log says so. Write the level it has, or choose " +
       "a provider whose model has the one you want (Settings → Models).",
   },
   {
@@ -406,11 +406,11 @@ export const SCAN_RULES: readonly ScanRule[] = [
     id: "config/ask-paid-wait",
     category: "config",
     level: "warn",
-    title: "An agent that may wait long for a person in its sandbox, where a step ask: would wait for free",
+    title: "An agent that may wait long for a person in its sandbox, where an ask: in the flow would wait for free",
     help:
-      "While ask_person waits for an answer the step's sandbox stays up and is charged, for up to the step's `timeout:` (or 30 " +
-      "minutes) in all. A question you know before the work starts goes on the flow step instead, as `ask: <question>`: the run " +
-      "parks with no sandbox until it is answered, costs nothing while it waits, and the answer reaches the step's prompt. Keep " +
+      "While ask_person waits for an answer the agent's sandbox stays up and is charged, for up to the agent's `timeout:` (or 30 " +
+      "minutes) in all. A question you know before the work starts goes in the flow instead, under the agent's line, as `ask: <question>`: the run " +
+      "parks with no sandbox until it is answered, costs nothing while it waits, and the answer reaches the agent's prompt. Keep " +
       "`ask` in tools for the rare question that only comes up halfway through, with a short `ask: {timeout}`.",
   },
   {
@@ -440,8 +440,8 @@ export const SCAN_RULES: readonly ScanRule[] = [
     level: "warn",
     title: "A max_output_tokens above what the account's model allows",
     help:
-      "On foldrun's models one reply may be at most the price list's ceiling for its model. The step still runs, with " +
-      "the ceiling as its limit, and the step's log says so. Write a number at or under the ceiling, or run the agent " +
+      "On foldrun's models one reply may be at most the price list's ceiling for its model. The agent still runs, with " +
+      "the ceiling as its limit, and its log says so. Write a number at or under the ceiling, or run the agent " +
       "on your own key.",
   },
   {
@@ -474,7 +474,7 @@ export const SCAN_RULES: readonly ScanRule[] = [
     help:
       "A secret reaches the sandbox as an environment variable of the same name, so one called LD_PRELOAD, PATH, BASH_ENV, IFS, " +
       "NODE_OPTIONS or PYTHONPATH replaces what every program the agent starts loads or looks up — almost never what was meant, and " +
-      "a value pointing into a folder the agent writes runs whatever is put there. Root's start-up never reads the step's environment, " +
+      "a value pointing into a folder the agent writes runs whatever is put there. Root's start-up never reads the agent's environment, " +
       "so this is the agent's own sandbox at stake, not the platform. Give the secret a name of its own (`STRIPE_KEY`, `CRM_TOKEN`) " +
       "and have the script read that.",
     owasp: ["ASI03", "ASI05"],
@@ -500,12 +500,12 @@ const OWN_RULES = "checks-own-rules";
 
 export const CHECK_RULES: readonly (Omit<ScanRule, "level"> & { level?: ScanLevel })[] = [
   { id: "agent/config", anchor: OWN_RULES, category: "config", title: "An agent's frontmatter or references are wrong", help: "A field foldrun cannot read, or a tool, skill, colleague or hook it names that does not exist. The message says which and what to write." },
-  { id: "flow/config", anchor: OWN_RULES, category: "config", title: "A flow's steps or options are wrong", help: "A step naming no agent, an option value the parser cannot read, a verify: written as prose, or an arrangement that cannot have what its instruction asks for." },
-  { id: "flow/outward-ungated", category: "security", title: "A step that acts outside the project with no check and no approval", help: "Give the step a verify: that reads what it did, or an approval (`!`), so a wrong post or send is caught before it repeats.", owasp: ["ASI02", "ASI09"] },
+  { id: "flow/config", anchor: OWN_RULES, category: "config", title: "A flow's agent lines or options are wrong", help: "An agent line naming no agent, an option value the parser cannot read, a verify: written as prose, or an arrangement that cannot have what its instruction asks for." },
+  { id: "flow/outward-ungated", category: "security", title: "An agent in a flow that acts outside the project with no check and no approval", help: "Give the agent a verify: that reads what it did, or an approval (`!`), so a wrong post or send is caught before it repeats.", owasp: ["ASI02", "ASI09"] },
   { id: "tool/config", anchor: OWN_RULES, category: "config", title: "A tool's definition or program is wrong", help: "A run: program that does not exist, a package it imports that nothing declares, or a leftover type: field." },
   { id: "skill/config", anchor: OWN_RULES, category: "config", title: "A skill does not follow the skill format", help: "SKILL.md needs a name and a description the model can choose it by." },
   { id: "eval/config", anchor: OWN_RULES, category: "config", title: "An eval names nothing, or has no cases", help: "An eval names one agent or flow that exists and holds at least one case." },
-  { id: "hook/config", anchor: OWN_RULES, category: "config", title: "A hook is not a valid hook, or a hooks: name resolves to nothing", help: "hooks/<name>/hook.md with on:, and run.mjs beside it; a run refuses a step whose hook is missing rather than run it unguarded." },
+  { id: "hook/config", anchor: OWN_RULES, category: "config", title: "A hook is not a valid hook, or a hooks: name resolves to nothing", help: "hooks/<name>/hook.md with on:, and run.mjs beside it; a run refuses an agent whose hook is missing rather than run it unguarded." },
   { id: "knowledge/okf", anchor: OWN_RULES, category: "config", title: "A knowledge or memory document is not a conformant OKF bundle entry", help: "Each document needs a type:; dates are YYYY-MM-DD; stale documents are flagged so an agent does not treat them as current." },
   { id: "workspace/config", anchor: OWN_RULES, category: "config", title: "A project or account setting cannot be read", help: "AGENTS.md defaults — limits:, network:, foldrun_version: — that would leave every agent on the level above, and paths a deploy refuses." },
   { id: "library/config", anchor: OWN_RULES, category: "config", title: "A library entry is wrong", help: "The same rules as in a project, for the account's shared library." },
@@ -1132,7 +1132,7 @@ function scanPublishedFlows(flows: FlowFacts[], legs: Map<string, AgentLegs>, tr
         if (!writes.length) continue;
         push(
           "security/published-flow-ungated", fl.file, s.line ?? at, `published ungated ${g} ${s.agent}`,
-          `step ${g} ([[${s.agent}]]) can act outside the project (${writes.slice(0, 2).join(", ")}${writes.length > 2 ? ", …" : ""}) and ${info.name} is published over A2A, ` +
+          `${g} · [[${s.agent}]] can act outside the project (${writes.slice(0, 2).join(", ")}${writes.length > 2 ? ", …" : ""}) and ${info.name} is published over A2A, ` +
             `with no approval or ask: before it — any caller with a key starts it. Put a gate (\`${g}!.\`) on it or before it`,
         );
       }
@@ -1255,7 +1255,7 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
       file,
       line,
       `config/ask-paid-wait ${file} ${key}`,
-      `${who} has ask: {timeout: ${mins(askSec)}m} and no question asked before it starts: while ask_person waits the sandbox is charged, one question up to ${mins(Math.min(askSec, paidWaitAllowanceSec(stepTimeout)))} min and all of a step's waits up to ${mins(paidWaitAllowanceSec(stepTimeout))} min (its timeout: or 30 min) — put a question known before the work on the flow step as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-step.`,
+      `${who} has ask: {timeout: ${mins(askSec)}m} and no question asked before it starts: while ask_person waits the sandbox is charged, one question up to ${mins(Math.min(askSec, paidWaitAllowanceSec(stepTimeout)))} min and all of one agent's waits up to ${mins(paidWaitAllowanceSec(stepTimeout))} min (its timeout: or 30 min) — put a question known before the work in the flow, under the agent's line, as \`ask:\` (the run parks for free), and keep ask_person for questions that come up mid-run.`,
     );
   const used = new Set<string>();
   for (const fl of flows) {
@@ -1271,8 +1271,8 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
       // fresh step with neither the chooser's gate nor its timeout.
       // A `run:` command makes no model call itself, but its rescuer is a model step.
       const uses: Array<{ agent: string | undefined; gated: boolean; how: string; role: string; timeout: number | undefined }> = st.run ? [] : [{ agent: st.agent, gated: Boolean(st.ask), how: "", role: "step", timeout: st.timeout }];
-      if (st.onFail) uses.push({ agent: st.onFail, gated: Boolean(st.ask), how: ` (on-fail: of step ${st.agent})`, role: "on-fail", timeout: st.timeout });
-      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of step ${st.agent})`, role: "delegate", timeout: undefined });
+      if (st.onFail) uses.push({ agent: st.onFail, gated: Boolean(st.ask), how: ` (on-fail: of ${st.agent})`, role: "on-fail", timeout: st.timeout });
+      for (const d of st.delegate ?? []) uses.push({ agent: d, gated: false, how: ` (a delegate: pick of ${st.agent})`, role: "delegate", timeout: undefined });
       for (const u of uses) {
         if (!u.agent) continue;
         used.add(u.agent);
@@ -1348,12 +1348,12 @@ function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullab
         const to = steps[i + 1]?.line ?? fl.lines.length + 1;
         let at: number | undefined;
         for (let n = from; n < to; n++) if (/^\s+effort\s*:/.test(fl.lines[n - 1] ?? "")) at = n;
-        for (const model of models) say(fl.file, at ?? st.line, effort, model, ` (step ${st.agent})`);
+        for (const model of models) say(fl.file, at ?? st.line, effort, model, ` (${st.agent}'s line in the flow)`);
       } else if (from === "flow") {
-        for (const model of models) say(fl.file, flowEffortLine, effort, model, ` (the flow's, on step ${st.agent})`);
+        for (const model of models) say(fl.file, flowEffortLine, effort, model, ` (the flow's, on ${st.agent})`);
       } else if (st.model || info.model) {
         // The agent's own effort, on a model this flow chose for it.
-        for (const model of models) say(fl.file, st.line, effort, model, ` (${st.agent}'s own, on this step's model)`);
+        for (const model of models) say(fl.file, st.line, effort, model, ` (${st.agent}'s own, on the model this flow gives it)`);
       }
     });
   }
@@ -1409,11 +1409,11 @@ function scanOutputs(agents: AgentFacts[], flows: FlowFacts[], ceilingOf: NonNul
         const to = steps[i + 1]?.line ?? fl.lines.length + 1;
         let at: number | undefined;
         for (let k = st.line ?? 1; k < to; k++) if (/^\s+max_output_tokens\s*:/.test(fl.lines[k - 1] ?? "")) at = k;
-        for (const model of models) say(fl.file, at ?? st.line, n, model, ` (step ${st.agent})`);
+        for (const model of models) say(fl.file, at ?? st.line, n, model, ` (${st.agent}'s line in the flow)`);
       } else if (from === "flow") {
-        for (const model of models) say(fl.file, flowLine, n, model, ` (the flow's, on step ${st.agent})`);
+        for (const model of models) say(fl.file, flowLine, n, model, ` (the flow's, on ${st.agent})`);
       } else if (st.model || info.model) {
-        for (const model of models) say(fl.file, st.line, n, model, ` (${st.agent}'s own, on this step's model)`);
+        for (const model of models) say(fl.file, st.line, n, model, ` (${st.agent}'s own, on the model this flow gives it)`);
       }
     });
   }
@@ -1552,7 +1552,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     if (hookOn.get(m[2]!)?.project && !project) continue;
     hookOn.set(m[2]!, { project, on: frontOf(f.content, f.path)?.on });
   }
-  const startHooks = new Set([...hookOn].filter(([, h]) => h.on === "start").map(([n]) => n));
+  const startHooks = new Set([...hookOn].filter(([, h]) => h.on === "run.before").map(([n]) => n));
   const legs = scanAgents(agents, outward, toolDefs, push, { account: options.accountNetwork, workspace: workspaceMd ? frontOf(workspaceMd.content, "AGENTS.md")?.network : undefined }, startHooks);
   scanPublishedFlows(flows, legs, a2aTree(files.filter((f) => isText(f) && !RUNTIME_WRITTEN.test(f.path)), { accountNetwork: options.accountNetwork }), push);
   // A workspace that names its own provider: does not run on the account's

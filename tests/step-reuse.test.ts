@@ -64,8 +64,8 @@ test("check errors on a reuse: problem and warns on context: inputs without inpu
 test("check names the grant that stops an agent from running a reuse: step", () => {
   const f = flow("1. [[c]] — x\n   reuse: true\n   inputs: none");
   const w = lintFlow(f, { agents: ["c"], reuseAgents: { c: "its tools: grant Bash" } });
-  assert.ok(w.some((x) => x.level === "error" && x.message === "reuse: — c cannot run a reused step: its tools: grant Bash"), JSON.stringify(w));
-  assert.ok(!lintFlow(f, { agents: ["c"], reuseAgents: { c: null } }).some((x) => x.message.includes("cannot run a reused step")));
+  assert.ok(w.some((x) => x.level === "error" && x.message === "reuse: — c cannot reuse an answer: its tools: grant Bash"), JSON.stringify(w));
+  assert.ok(!lintFlow(f, { agents: ["c"], reuseAgents: { c: null } }).some((x) => x.message.includes("cannot reuse an answer")));
 });
 
 test("a reusable checker agent is read only, without install, secrets, hooks, runtime or outside tools", () => {
@@ -377,7 +377,7 @@ test("B1: what reuse counts as a reply check is exactly what checkVerify reads a
 test("A2/A3: context: inputs is refused where it would be bypassed or dropped", () => {
   assert.ok((flow("1. [[c]] — x\n   context: inputs\n   inputs: none\n   each: lines").steps[0]!.problems ?? []).some((p) => /each: lines hands every instance/.test(p)));
   assert.ok((flow("1. [[c]] — x\n   context: inputs\n   inputs: none\n   each: items").steps[0]!.problems ?? []).some((p) => /each: items/.test(p)));
-  assert.ok((flow("1. [[flow:other]] — x\n   context: inputs").steps[0]!.problems ?? []).some((p) => /not on a \[\[flow:other\]\] step/.test(p)));
+  assert.ok((flow("1. [[flow:other]] — x\n   context: inputs").steps[0]!.problems ?? []).some((p) => /not on a \[\[flow:other\]\] line/.test(p)));
   assert.deepEqual(contextStepProblems({ agent: "c", instruction: "x", group: 1, optional: false, context: "inputs", each: "rows" } as FlowStep), []);
 });
 

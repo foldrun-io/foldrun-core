@@ -105,7 +105,7 @@ test("paid web actions come from the step's env", () => {
 test("what the step start can see needs a browser in the step", () => {
   assert.equal(slimBrowseBlocker({}), null);
   assert.equal(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "chrome", FOLDRUN_BROWSER_HEADLESS: "0" }), null, "chrome and a window are served by the pod");
-  assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "lightpanda" })!, /lightpanda runs in the step/);
+  assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "lightpanda" })!, /lightpanda runs in the agent's sandbox/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "obscura" })!, /obscura/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_LIVE: "1" })!, /live/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_EXTENSIONS: "ext" })!, /extensions/);
@@ -120,10 +120,10 @@ test("reads only: re-run on full, with the note; anything written: fail, naming 
   assert.ok(rerun.rerun && rerun.note.startsWith(RERAN_ON_FULL));
   const fail = podLossDecision({ reconnects: 3, reconnected: 0, lost: { cause: "lost", detail: "socket hang up" }, writes: ["state/x.csv (Write)", "crm POST"] });
   assert.equal(fail.rerun, false);
-  assert.ok(!fail.rerun && fail.message.startsWith("browser pod died after the step had written state/x.csv (Write) and crm POST"));
+  assert.ok(!fail.rerun && fail.message.startsWith("browser pod died after the agent had written state/x.csv (Write) and crm POST"));
   assert.match(!fail.rerun ? fail.message : "", /retry:, on-fail: or a person decides/);
   const needs = podLossDecision({ reconnects: 0, reconnected: 0, lost: { cause: "needs-full", detail: "engine lightpanda runs inside the step" }, writes: ["a shell command"] });
-  assert.ok(!needs.rerun && /needed a browser in the step after the step had written a shell command/.test(needs.message));
+  assert.ok(!needs.rerun && /needed a browser in the agent's sandbox after the agent had written a shell command/.test(needs.message));
   assert.equal(describeWrites(["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
   assert.equal(describeWrites(["a", "a"]), "a");
 });
@@ -246,7 +246,7 @@ test("the pod dies mid-call after the step wrote: the writes are named", async (
   assert.equal(out.status, "failed");
   assert.deepEqual(out.browserPod?.writes, ["state/leads.csv (Write)", "browse fill/click"]);
   const d = podLossDecision(out.browserPod!);
-  assert.ok(!d.rerun && d.message.startsWith("browser pod died after the step had written state/leads.csv (Write) and browse fill/click"));
+  assert.ok(!d.rerun && d.message.startsWith("browser pod died after the agent had written state/leads.csv (Write) and browse fill/click"));
 });
 
 test("a reconnect that gets through is counted and the step carries on", async () => {
@@ -278,7 +278,7 @@ test("a reconnect that reaches a closing pod, then the call drops again: not cou
   assert.equal(out.browserPod?.reconnected, 0, "a call never got through on it");
   assert.equal(out.browserPod?.closedAgain, 1);
   assert.ok(lines.includes("browser pod: reconnected (try 1 of 3, at 10:15:15Z), but the pod closed again"), lines.join("\n"));
-  assert.ok(lines.includes("browser pod: lost — the call dropped again after the reconnect (browser has been closed, at 10:15:16Z) — stopping the step"), lines.join("\n"));
+  assert.ok(lines.includes("browser pod: lost — the call dropped again after the reconnect (browser has been closed, at 10:15:16Z) — stopping the agent"), lines.join("\n"));
   assert.ok(!lines.some((l) => /lost after 1 reconnect try/.test(l)));
   assert.equal(browserPodLine(out.browserPod!), "1 reconnect, which reached the pod but it closed again; pod lost: browser has been closed");
 });
@@ -487,9 +487,9 @@ test("runner: pod lost after a write — no re-run; the step fails naming what w
     const s = done!.steps[0];
     assert.equal(s.image?.variant, "slim");
     assert.equal(s.image?.pod, true);
-    assert.match(s.browserPod?.failure ?? "", /^browser pod died after the step had written state\/leads\.csv \(Write\)/);
-    assert.ok(s.events.some((e) => e.type === "error" && /browser pod died after the step had written state\/leads\.csv/.test(e.text)));
-    assert.match(s.tries?.[0].error ?? "", /browser pod died after the step had written/);
+    assert.match(s.browserPod?.failure ?? "", /^browser pod died after the agent had written state\/leads\.csv \(Write\)/);
+    assert.ok(s.events.some((e) => e.type === "error" && /browser pod died after the agent had written state\/leads\.csv/.test(e.text)));
+    assert.match(s.tries?.[0].error ?? "", /browser pod died after the agent had written/);
   });
 });
 

@@ -87,7 +87,7 @@ test("resolveHooks: a hook name that is a path is an error, and nothing outside 
   const lib = path.join(root, "acme/library");
   const other = path.join(root, "bigcorp/workspaces/w/hooks/guard");
   fs.mkdirSync(other, { recursive: true });
-  fs.writeFileSync(path.join(other, "hook.md"), "---\non: tool.call\n---\n");
+  fs.writeFileSync(path.join(other, "hook.md"), "---\non: tool.before\n---\n");
   fs.writeFileSync(path.join(other, "run.mjs"), "console.log('{}')\n");
   fs.mkdirSync(path.join(ws, "hooks"), { recursive: true });
   for (const name of ["../../../../bigcorp/workspaces/w/hooks/guard", "../../../../bigcorp", "a/b", ".."]) {

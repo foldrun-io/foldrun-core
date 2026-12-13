@@ -98,9 +98,9 @@ test("reordering renumbers and nothing else", () => {
 
 test("reordering refuses to lose or duplicate a step", () => {
   const src = `---\nname: f\n---\n\n1. [[a]]\n2. [[b]]\n`;
-  assert.throws(() => reorderFlowSteps(src, [[0]]), /expected all 2 steps/);
+  assert.throws(() => reorderFlowSteps(src, [[0]]), /expected all 2 agent lines/);
   assert.throws(() => reorderFlowSteps(src, [[0, 0, 1]]), /appears twice/);
-  assert.throws(() => reorderFlowSteps(src, [[0, 5]]), /no step 5/);
+  assert.throws(() => reorderFlowSteps(src, [[0, 5]]), /no agent line 5/);
 });
 
 // ---------------------------------------------------------------- lint

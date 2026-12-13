@@ -578,7 +578,7 @@ test("a judge pinned to another provider's id grades with the switched step's ow
         const done = await run();
         assert.equal(done.status, "completed", events(done.steps[0]));
         assert.equal((c.calls[0] as unknown as { input: { judgeModel?: string } }).input.judgeModel, want, judge);
-        if (judge === "claude-opus-5-5") assert.match(events(done.steps[0]), /judge: claude-opus-5-5 is not on DeepSeek, .* the step's model \(deepseek-chat\)/);
+        if (judge === "claude-opus-5-5") assert.match(events(done.steps[0]), /judge: claude-opus-5-5 is not on DeepSeek, .* the agent's model \(deepseek-chat\)/);
       },
     );
   }
@@ -688,7 +688,7 @@ test("tools: [debate, review] in a cloud step (FOL-444): the lease is granted th
   await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentProvider: "tools: [read, review]\nsecond_model: anthropic/claude-y\n" }, async (c) => {
     const done = await run();
     assert.equal(c.leases[0]!.secondModel, undefined);
-    assert.match(events(done.steps[0]), /second_model: anthropic\/claude-y is the provider this step's model .* is on — tools: \[review\] not offered/);
+    assert.match(events(done.steps[0]), /second_model: anthropic\/claude-y is the provider this agent's model .* is on — tools: \[review\] not offered/);
   });
   await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentProvider: `${SECOND}disallowedTools: [review]\n` }, async (c) => {
     await run();

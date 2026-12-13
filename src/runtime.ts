@@ -1326,13 +1326,13 @@ function prepareLanguageRuntime(tenant: string, spec: RuntimeSpec): PreparedRunt
     // duplicating it — the work is identical and it is already underway.
     const waited = awaitReady(shared);
     if (waited.ready && !checkEntry(shared, spec)) {
-      const hit = wire(shared, spec, `runtime ${fp}: cached (built by a concurrent step)`);
+      const hit = wire(shared, spec, `runtime ${fp}: cached (built by another agent running at the same time)`);
       return { ...hit, log: [...dropped, ...hit.log] };
     }
     // It failed, and just now: the same declaration would fail the same way
     // here, so say what it said rather than spend another five minutes on it.
     if (!waited.ready && waited.failed !== null) {
-      return { ...EMPTY, log: dropped, error: `runtime ${fp}: a concurrent step's build of this runtime failed — ${waited.failed}` };
+      return { ...EMPTY, log: dropped, error: `runtime ${fp}: another agent's build of this runtime failed — ${waited.failed}` };
     }
     // It never finished. Build privately instead: slower and uncached, but a
     // step that runs is worth more than a cache entry, and a wedged lock must
@@ -1500,7 +1500,7 @@ function prepareLanguageRuntime(tenant: string, spec: RuntimeSpec): PreparedRunt
   // step took the entry over — must not mark ready what the new holder may
   // be clearing out beneath it — nor use it, for the same reason.
   if (held && !ownsBuild(shared, held)) {
-    return fail(`runtime ${fp}: the build was taken over by another step as abandoned (over ${Math.round(buildTimeoutMs() / 1000)}s without a sign of life); run the step again`);
+    return fail(`runtime ${fp}: the build was taken over by another agent as abandoned (over ${Math.round(buildTimeoutMs() / 1000)}s without a sign of life); run the agent again`);
   }
   fs.writeFileSync(ready, JSON.stringify(built));
   const wired = wire(root, spec, "");

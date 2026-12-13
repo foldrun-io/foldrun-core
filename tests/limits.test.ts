@@ -121,7 +121,7 @@ test("a call past a limit is refused, counts toward nothing, and the summary say
   assert.equal(c.take(search), null);
   assert.equal(c.take(search), null);
   const r = c.take(search);
-  assert.equal(r?.message, "limit reached: web.search 2 of 2 in this step — work with what you have, or say what more you would need");
+  assert.equal(r?.message, "limit reached: web.search 2 of 2 in this run — work with what you have, or say what more you would need");
   assert.equal(c.count("web"), 2, "the refused call was not counted under web");
   assert.equal(c.count("calls"), 2);
   assert.equal(c.take(fetch), null, "another action still has room under web");
@@ -186,7 +186,7 @@ test("a refused call never runs: the script's counter file stays at the limit", 
     assert.equal(out.status, "completed");
     assert.equal(fs.readFileSync(counterFile, "utf8").length, 3, "the 4th and 5th calls never ran");
     assert.equal(replies.length, 2);
-    assert.equal(replies[0], "limit reached: lookup 3 of 3 in this step — work with what you have, or say what more you would need");
+    assert.equal(replies[0], "limit reached: lookup 3 of 3 in this run — work with what you have, or say what more you would need");
     assert.equal(events.filter((e) => e.type === "info" && /^limit reached: lookup 3 of 3/.test(e.text)).length, 2, "each refusal is on the trace");
     assert.ok(events.some((e) => e.type === "info" && e.text === "limits: lookup 3/3 — 2 calls refused"), JSON.stringify(events));
   }));
@@ -284,5 +284,5 @@ test("a model that keeps calling past its limits is stopped, and the step fails 
     }, query);
     assert.equal(out.status, "failed");
     assert.equal(asked, DEFAULT_STEP_LIMITS.repeat + REFUSALS_BEFORE_STOP, "25 allowed, 20 refused, then stopped");
-    assert.ok(events.some((e) => e.type === "error" && /^stopped: 20 calls were refused by this step's limits/.test(e.text)), JSON.stringify(events.slice(-3)));
+    assert.ok(events.some((e) => e.type === "error" && /^stopped: 20 calls were refused by this agent's limits/.test(e.text)), JSON.stringify(events.slice(-3)));
   }));

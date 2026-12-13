@@ -189,7 +189,7 @@ export function runHostsProblem(list: unknown): string | null {
 
 /** Said when a run names its hosts on an install that cannot hold a step
  *  to them (Platform.holdsRunHosts). */
-export const RUN_HOSTS_UNHELD = "network: this run was started with its own hosts (allowedHosts), and this install cannot hold a step to them — it needs the hosted sandbox walled to the egress proxy, DNS walled too. Refused before it ran; start it without allowedHosts to run it as the agent's network: allows.";
+export const RUN_HOSTS_UNHELD = "network: this run was started with its own hosts (allowedHosts), and this install cannot hold an agent to them — it needs the hosted sandbox walled to the egress proxy, DNS walled too. Refused before it ran; start it without allowedHosts to run it as the agent's network: allows.";
 
 /** The list as it is kept: lowercase, no trailing dot, each once, sorted. */
 export function normalRunHosts(list: string[]): string[] {
@@ -374,7 +374,7 @@ export function networkLine(policy: NetworkPolicy, enforced: boolean | null): st
   const parts: string[] = [];
   if (policy.defaults) parts.push(`the trusted list (${TRUSTED_SITES.length} sites)`);
   if (policy.added.length) parts.push(`added: ${policy.added.join(", ")}`);
-  if (policy.implied.length) parts.push(`declared by the step: ${policy.implied.join(", ")}`);
+  if (policy.implied.length) parts.push(`declared by the agent: ${policy.implied.join(", ")}`);
   const what = parts.length ? parts.join("; ") : "nothing but the platform's own services";
   return `network: ${policy.level} (${policy.from}) — ${what}${how}`;
 }
@@ -384,7 +384,7 @@ export function refusalText(policy: Pick<NetworkPolicy, "level">, host: string):
   // Only the one site, never "set network: open": that opened the whole web
   // to an agent that needed one more host (FOL-110). The list form adds
   // sites and keeps the level.
-  return `network: ${host} is not a site this step may reach (network: ${policy.level}). To allow it, add just this site to the agent's network: list — network: [${normalHost(host)}] — which keeps network: ${policy.level} for everything else.`;
+  return `network: ${host} is not a site this agent may reach (network: ${policy.level}). To allow it, add just this site to the agent's network: list — network: [${normalHost(host)}] — which keeps network: ${policy.level} for everything else.`;
 }
 
 /** The proxy variables a sandbox's programs read, for a forward-proxy URL

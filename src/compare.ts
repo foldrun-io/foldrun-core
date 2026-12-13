@@ -79,7 +79,7 @@ const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 const moved = (a: number, b: number, floor: number) => Math.abs(b - a) >= floor && (a === 0 ? b > 0 : Math.abs(b - a) / a >= 0.25);
 
 function changes(a: StepSide | null, b: StepSide | null): string[] {
-  if (!a && b) return ["new step: not in the base run"];
+  if (!a && b) return ["new in this run: not in the base run"];
   if (a && !b) return ["not in this run"];
   if (!a || !b) return [];
   const out: string[] = [];

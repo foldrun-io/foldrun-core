@@ -58,6 +58,6 @@ const matches = (name: string, list: readonly string[]) =>
 export function reservedEnvName(name: string): string | null {
   if (matches(name, LOADER_ENV)) return "it tells the loader, the shell or a language runtime what to load into every program the agent starts";
   if (matches(name, SHELL_ENV)) return "every shell and program in the sandbox reads it, and the secret's value replaces the sandbox's own";
-  if (matches(name, PROXY_ENV)) return "the platform sets it to the step's egress proxy, so the secret is exported as FOLDRUN_DECLARED_" + name + " instead";
+  if (matches(name, PROXY_ENV)) return "the platform sets it to the agent's egress proxy, so the secret is exported as FOLDRUN_DECLARED_" + name + " instead";
   return null;
 }

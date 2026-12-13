@@ -265,7 +265,7 @@ test("FOL-19: secrets: naming a model variable is flagged on an agent and a tool
   const agent = frontmatterProblems("agent", { name: "a", secrets: ["ANTHROPIC_API_KEY", "CRM_TOKEN"] }, () => null);
   const hit = agent.find((p) => p.key === "secrets");
   assert.equal(hit?.rule, "config/invalid-value");
-  assert.match(hit?.message ?? "", /`ANTHROPIC_API_KEY` is a name the step's own model call uses/);
+  assert.match(hit?.message ?? "", /`ANTHROPIC_API_KEY` is a name the agent's own model call uses/);
   assert.ok(!/CRM_TOKEN/.test(hit?.message ?? ""));
   assert.equal(frontmatterProblems("agent", { name: "a", secrets: ["CRM_TOKEN"] }, () => null).find((p) => p.key === "secrets"), undefined);
   assert.match(frontmatterProblems("tool", { name: "t", secrets: "ANTHROPIC_BASE_URL" }, () => null).find((p) => p.key === "secrets")?.message ?? "", /ANTHROPIC_BASE_URL/);

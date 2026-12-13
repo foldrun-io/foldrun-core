@@ -122,7 +122,7 @@ test("an npm install lands in the step's directory, on NODE_PATH and PATH, and i
   assert.ok(fs.existsSync(path.join(dir, "npm", "node_modules", "ms", "package.json")));
   assert.ok(env.NODE_PATH!.split(path.delimiter).includes(path.join(dir, "npm", "node_modules")));
   assert.ok(env.PATH!.split(path.delimiter).includes(path.join(dir, "npm", "node_modules", ".bin")));
-  assert.match(events.join("\n"), /install: npm ms@2\.1\.3 — ready \(npm, \d+s\)\. To have it before the step starts: runtime: npm: \[ms@2\.1\.3\]/);
+  assert.match(events.join("\n"), /install: npm ms@2\.1\.3 — ready \(npm, \d+s\)\. To have it before the agent starts: runtime: npm: \[ms@2\.1\.3\]/);
   assert.deepEqual(tool.installed(), ["npm:ms@2.1.3"]);
 });
 

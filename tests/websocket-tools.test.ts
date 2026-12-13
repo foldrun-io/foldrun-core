@@ -437,7 +437,7 @@ test("send and read: one socket for the step, a reply waited for, the rest read 
     assert.deepEqual(srv.closes, [1001], "the step's end closes the socket (drainLog)");
     const after = await client.callTool({ name: "feed_read", arguments: {} });
     assert.equal(after.isError, true);
-    assert.match(text(after), /the step is over/);
+    assert.match(text(after), /the agent's turn is over/);
   } finally {
     await srv.close();
   }
@@ -654,7 +654,7 @@ test(`a server that keeps closing the socket is opened at most ${MAX_OPENS} time
       await sleep(50);
     }
     assert.equal(srv.seen.length, MAX_OPENS);
-    assert.match(last, new RegExp(`opened ${MAX_OPENS} times this step and closed each time — not opened again`));
+    assert.match(last, new RegExp(`opened ${MAX_OPENS} times in this run and closed each time — not opened again`));
     built.drainLog();
   } finally {
     await srv.close();
@@ -1199,11 +1199,11 @@ test("r6: after the step ends a read returns nothing it had queued, and a send i
     built.close();
     const r = await c.callTool({ name: "feed_read", arguments: { wait: 0.1 } });
     assert.equal(r.isError, true);
-    assert.match(text(r), /the step is over/);
+    assert.match(text(r), /the agent's turn is over/);
     assert.doesNotMatch(text(r), /queued/);
     const s = await c.callTool({ name: "feed_send", arguments: { message: "y" } });
     assert.equal(s.isError, true);
-    assert.match(text(s), /the step is over/);
+    assert.match(text(s), /the agent's turn is over/);
   } finally {
     await srv.close();
   }
@@ -1344,7 +1344,7 @@ test("r10: in a sandbox only the names the step was granted are filled — never
     const c = await connectTools(built.tools.map((t) => t.def));
     const r = await c.callTool({ name: "feed_read", arguments: {} });
     assert.equal(r.isError, true);
-    assert.match(text(r), /ANTHROPIC_API_KEY is not a secret this step holds/);
+    assert.match(text(r), /ANTHROPIC_API_KEY is not a secret this agent holds/);
     assert.doesNotMatch(text(r), /sk-model/);
     assert.equal(opened, false);
   } finally {

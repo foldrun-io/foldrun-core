@@ -249,7 +249,7 @@ test("max_turns: reaches the model loop, and the loop's own stop is on the recor
     const out = await executeStep(opts, query);
     assert.equal(seen.maxTurns, 3, "the cap is the SDK's maxTurns");
     assert.equal(out.status, "failed");
-    assert.ok(events.includes("error: stopped after 3 turns (max_turns: in the flow file) — the step did not finish"), events.join(" | "));
+    assert.ok(events.includes("error: stopped after 3 turns (max_turns: in the flow file) — the agent did not finish"), events.join(" | "));
     assert.equal(out.costUsd, 0.002, "what it spent getting there is still counted");
     // Unset: nothing is passed, so the SDK's own default stands.
     await executeStep({ ...opts, maxTurns: undefined }, query);

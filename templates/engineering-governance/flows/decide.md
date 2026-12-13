@@ -12,8 +12,8 @@ queue from Redis to Postgres?". Each run drafts in its own folder.
 
 1. [[checker]] — Say where this run's draft goes, and pass the question on.
    run: node workspace/scripts/controls/draft.mjs start workspace/storage/decisions
-2. [[architect]] — Draft a decision record for the question in the previous step's result, at the draft path it names, with status draft.
-3. [[critic]] — Add your objections to the draft at the path named in the first step's result.
+2. [[architect]] — Draft a decision record for the question in the previous agent's result, at the draft path it names, with status draft.
+3. [[critic]] — Add your objections to the draft at the path named in the first agent's result.
 4. [[architect]] — Answer each objection in the draft: change the recommendation, or say why it stands. Keep the objections and your answers in the file.
 5. [[checker]] — Put this run's draft up for approval.
    run: node workspace/scripts/controls/draft.mjs show workspace/storage/decisions

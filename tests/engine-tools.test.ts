@@ -250,7 +250,7 @@ test("a command past its timeout, or running when the step stops, is ended with 
     const running = Bash.run({ command: `(sleep 2; touch ${marker}) & sleep 30` }, ctx);
     setTimeout(() => stop.abort(), 300);
     const stopped = await running;
-    assert.match(stopped.text, /\[stopped with the step\]/);
+    assert.match(stopped.text, /\[stopped with the agent\]/);
     await new Promise((r) => setTimeout(r, 2500));
     assert.equal(fs.existsSync(marker), false, "the background child was killed with its group");
   }));
@@ -414,7 +414,7 @@ test("Bash run_in_background: a job id at once, its new output on each read, std
     const stopped = await Bash.run({ job: "b2", stop: true }, ctx);
     assert.match(stopped.text, /b2/);
     assert.equal(await groupRunning(pid), false, "the whole group is gone");
-    assert.match((await Bash.run({ job: "b2" }, ctx)).text, /no background job b2 in this step \(there are: b1\)/);
+    assert.match((await Bash.run({ job: "b2" }, ctx)).text, /no background job b2 for this agent \(there are: b1\)/);
     // The wrong shapes say what goes with what.
     assert.match((await Bash.run({ stdin: "x" }, ctx)).text, /stdin goes with job/);
     assert.match((await Bash.run({ job: "b1", command: "ls" }, ctx)).text, /either command .* or job/);

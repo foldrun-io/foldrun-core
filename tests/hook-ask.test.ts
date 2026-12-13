@@ -1,4 +1,4 @@
-// FOL-167: a tool.call hook may answer `ask` — the call waits for a person.
+// FOL-167: a tool.before hook may answer `ask` — the call waits for a person.
 //
 // The hook decides that a person must look; foldrun decides what they see
 // (the call as it would run, every rewrite and check done), how long it may
@@ -75,40 +75,40 @@ async function step(
 // ---------------------------------------------------------------- the hook
 
 test("parseAnswer: ask only from a hook granted it, and always with a reason", () => {
-  assert.match(parseAnswer("tool.call", '{"decision":"ask","reason":"r"}').failure!, /only a hook with can: \[ask\]/);
-  assert.deepEqual(parseAnswer("tool.call", '{"decision":"ask","reason":"r"}', { mayAsk: true }), { ok: true, decision: "ask", reason: "r" });
-  assert.match(parseAnswer("tool.call", '{"decision":"ask"}', { mayAsk: true }).failure!, /an ask needs a reason/);
-  assert.match(parseAnswer("tool.call", '{"decision":"ask","reason":"  "}', { mayAsk: true }).failure!, /an ask needs a reason/);
+  assert.match(parseAnswer("tool.before", '{"decision":"ask","reason":"r"}').failure!, /only a hook with can: \[ask\]/);
+  assert.deepEqual(parseAnswer("tool.before", '{"decision":"ask","reason":"r"}', { mayAsk: true }), { ok: true, decision: "ask", reason: "r" });
+  assert.match(parseAnswer("tool.before", '{"decision":"ask"}', { mayAsk: true }).failure!, /an ask needs a reason/);
+  assert.match(parseAnswer("tool.before", '{"decision":"ask","reason":"  "}', { mayAsk: true }).failure!, /an ask needs a reason/);
   // An asking hook may also rewrite: the person is shown the rewrite.
-  assert.deepEqual(parseAnswer("tool.call", '{"decision":"ask","reason":"r","input":{"command":"ls"}}', { mayAsk: true }), { ok: true, decision: "ask", reason: "r", input: { command: "ls" } });
+  assert.deepEqual(parseAnswer("tool.before", '{"decision":"ask","reason":"r","input":{"command":"ls"}}', { mayAsk: true }), { ok: true, decision: "ask", reason: "r", input: { command: "ls" } });
 });
 
-test("parseAnswer on step.start: a JSON deny refuses (it used to be dropped); ask is refused", () => {
-  assert.deepEqual(parseAnswer("step.start", '{"decision":"deny","reason":"closed on Sundays"}'), { ok: true, decision: "deny", reason: "closed on Sundays" });
-  assert.match(parseAnswer("step.start", '{"decision":"deny"}').failure!, /a deny needs a reason/);
-  assert.match(parseAnswer("step.start", '{"decision":"ask","reason":"r"}').failure!, /only for a tool.call hook/);
-  assert.match(parseAnswer("step.start", '{"decision":"maybe"}').failure!, /decision must be allow or deny/);
-  assert.deepEqual(parseAnswer("step.start", '{"decision":"allow","context":"c"}'), { ok: true, context: "c" });
+test("parseAnswer on agent.before: a JSON deny refuses (it used to be dropped); ask is refused", () => {
+  assert.deepEqual(parseAnswer("agent.before", '{"decision":"deny","reason":"closed on Sundays"}'), { ok: true, decision: "deny", reason: "closed on Sundays" });
+  assert.match(parseAnswer("agent.before", '{"decision":"deny"}').failure!, /a deny needs a reason/);
+  assert.match(parseAnswer("agent.before", '{"decision":"ask","reason":"r"}').failure!, /only for a tool.before hook/);
+  assert.match(parseAnswer("agent.before", '{"decision":"maybe"}').failure!, /decision must be allow or deny/);
+  assert.deepEqual(parseAnswer("agent.before", '{"decision":"allow","context":"c"}'), { ok: true, context: "c" });
 });
 
-test("readHookDef: can: [ask] on a tool.call hook only; nothing else may be granted", () => {
+test("readHookDef: can: [ask] on a tool.before hook only; nothing else may be granted", () => {
   const w = workspace();
   try {
-    const ok = readHookDef(hook(w.ws, "gate", "on: tool.call\ncan: [ask]", "1"), "workspace");
+    const ok = readHookDef(hook(w.ws, "gate", "on: tool.before\ncan: [ask]", "1"), "workspace");
     assert.ok(!("error" in ok) && ok.can?.includes("ask"));
-    const str = readHookDef(hook(w.ws, "gate2", "on: tool.call\ncan: ask", "1"), "workspace");
+    const str = readHookDef(hook(w.ws, "gate2", "on: tool.before\ncan: ask", "1"), "workspace");
     assert.ok(!("error" in str) && str.can?.includes("ask"), "one name on a line reads as a list");
-    const none = readHookDef(hook(w.ws, "plain", "on: tool.call", "1"), "workspace");
+    const none = readHookDef(hook(w.ws, "plain", "on: tool.before", "1"), "workspace");
     assert.ok(!("error" in none) && none.can === undefined);
-    const start = readHookDef(hook(w.ws, "start", "on: step.start\ncan: [ask]", "1"), "workspace");
-    assert.match((start as { error: string }).error, /only for a tool.call hook/);
-    const bad = readHookDef(hook(w.ws, "bad", "on: tool.call\ncan: [approve]", "1"), "workspace");
+    const start = readHookDef(hook(w.ws, "start", "on: agent.before\ncan: [ask]", "1"), "workspace");
+    assert.match((start as { error: string }).error, /only for a tool.before hook/);
+    const bad = readHookDef(hook(w.ws, "bad", "on: tool.before\ncan: [approve]", "1"), "workspace");
     assert.match((bad as { error: string }).error, /can: is a list of what the hook may do/);
   } finally { w.done(); }
 });
 
 test("runToolCallHooks: an ask does not end the chain — a later rewrite is what is asked about, a later deny wins", async () => {
-  const mk = (name: string, can?: "ask"): HookDef => ({ name, dir: "/", scope: "workspace", on: "tool.call", timeoutSec: 1, code: "", ...(can ? { can: [can] } : {}) });
+  const mk = (name: string, can?: "ask"): HookDef => ({ name, dir: "/", scope: "workspace", on: "tool.before", timeoutSec: 1, code: "", ...(can ? { can: [can] } : {}) });
   const rewrite = await runToolCallHooks([mk("asker", "ask"), mk("narrow")], { tool: "Bash", input: { command: "deploy all" }, base: {} }, async (h) =>
     h.name === "asker" ? { ok: true, decision: "ask", reason: "a deploy", ms: 0 } : { ok: true, decision: "allow", input: { command: "deploy staging" }, ms: 0 });
   assert.equal(rewrite.decision, "ask");
@@ -136,8 +136,8 @@ test("runToolCallHooks: an ask does not end the chain — a later rewrite is wha
 test("the SDK PreToolUse matcher fails closed, with a timeout past every hook and the approval wait", async () => {
   const w = workspace();
   try {
-    hook(w.ws, "slow", "on: tool.call\ntimeout: 90", "console.log('{}')");
-    hook(w.ws, "gate", "on: tool.call\ntimeout: 20\ncan: [ask]", ASK_DEPLOY);
+    hook(w.ws, "slow", "on: tool.before\ntimeout: 90", "console.log('{}')");
+    hook(w.ws, "gate", "on: tool.before\ntimeout: 20\ncan: [ask]", ASK_DEPLOY);
     let seen: Matcher | null = null;
     await step(w, ["slow", "gate"], async (_pre, m) => { seen = m; }, { approvalWaitSec: 1800 });
     assert.equal(seen!.onFailure, "block");
@@ -153,7 +153,7 @@ test("the SDK PreToolUse matcher fails closed, with a timeout past every hook an
 test("an approved call runs with exactly the checked input; a rejected or unanswered one does not run", async () => {
   const w = workspace();
   try {
-    hook(w.ws, "gate", "on: tool.call\ncan: [ask]", ASK_DEPLOY);
+    hook(w.ws, "gate", "on: tool.before\ncan: [ask]", ASK_DEPLOY);
     const asked: ApprovalRequest[] = [];
     let answer: "approve" | "reject" | "none" = "approve";
     const approve: Approver = async (req) => {
@@ -185,7 +185,7 @@ test("an approved call runs with exactly the checked input; a rejected or unansw
 test("a call that fails foldrun's checks is refused before anyone is asked; with no approver nothing runs", async () => {
   const w = workspace();
   try {
-    hook(w.ws, "gate", "on: tool.call\ncan: [ask]", ASK_DEPLOY);
+    hook(w.ws, "gate", "on: tool.before\ncan: [ask]", ASK_DEPLOY);
     let calls = 0;
     const approve: Approver = async () => { calls++; return { decision: "approve", by: "x" }; };
     await step(w, ["gate"], async (pre) => {
@@ -213,7 +213,7 @@ test("a call that fails foldrun's checks is refused before anyone is asked; with
 test("an approval that comes after the call was cancelled does not run it", async () => {
   const w = workspace();
   try {
-    hook(w.ws, "gate", "on: tool.call\ncan: [ask]", ASK_DEPLOY);
+    hook(w.ws, "gate", "on: tool.before\ncan: [ask]", ASK_DEPLOY);
     const ac = new AbortController();
     const approve: Approver = async () => { ac.abort(); return { decision: "approve", by: "x" }; };
     await step(w, ["gate"], async (pre) => {
@@ -227,7 +227,7 @@ test("an approval that comes after the call was cancelled does not run it", asyn
 test("a hook that answers ask without the grant refuses the call", async () => {
   const w = workspace();
   try {
-    hook(w.ws, "rogue", "on: tool.call", ASK_DEPLOY);
+    hook(w.ws, "rogue", "on: tool.before", ASK_DEPLOY);
     let calls = 0;
     await step(w, ["rogue"], async (pre) => {
       const out = await pre("Bash", { command: "deploy" });
@@ -238,22 +238,22 @@ test("a hook that answers ask without the grant refuses the call", async () => {
   } finally { w.done(); }
 });
 
-test("a step.start hook's JSON deny now refuses the step before the model runs", async () => {
+test("a agent.before hook's JSON deny now refuses the step before the model runs", async () => {
   const w = workspace();
   try {
-    hook(w.ws, "closed", "on: step.start", `console.log(JSON.stringify({ decision: "deny", reason: "closed on Sundays" }))`);
+    hook(w.ws, "closed", "on: agent.before", `console.log(JSON.stringify({ decision: "deny", reason: "closed on Sundays" }))`);
     let ran = false;
     const { out, events } = await step(w, ["closed"], async () => { ran = true; });
     assert.equal(out.status, "failed");
     assert.equal(ran, false);
-    assert.ok(events.some((e) => /closed on Sundays, so the step is refused/.test(e.text)));
+    assert.ok(events.some((e) => /closed on Sundays, so the agent is refused/.test(e.text)));
   } finally { w.done(); }
 });
 
 test("a command step: the command runs only on a yes, with the command as it will run", async () => {
   const w = workspace();
   try {
-    hook(w.ws, "gate", "on: tool.call\ncan: [ask]", ASK_DEPLOY);
+    hook(w.ws, "gate", "on: tool.before\ncan: [ask]", ASK_DEPLOY);
     const run = (approve: Approver | undefined) => executeStep({
       agentDir: w.agentDir, workspaceRoot: w.ws, libraryRoot: w.ws, prompt: "p", model: "m", systemPrompt: "s",
       allowed: ["Bash"], mcpNames: [], mcpServers: {}, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
@@ -456,7 +456,7 @@ test("an approved Read is checked again after the wait: a path turned into a lin
     fs.writeFileSync(path.join(outside, "secret.txt"), "s");
     fs.mkdirSync(path.join(w.agentDir, "deploy"));
     fs.writeFileSync(path.join(w.agentDir, "deploy", "secret.txt"), "fine");
-    hook(w.ws, "gate", "on: tool.call\ncan: [ask]", ASK_DEPLOY);
+    hook(w.ws, "gate", "on: tool.before\ncan: [ask]", ASK_DEPLOY);
     const approve: Approver = async () => {
       // While the person decides, the folder becomes a link out of the workspace.
       fs.rmSync(path.join(w.agentDir, "deploy"), { recursive: true });

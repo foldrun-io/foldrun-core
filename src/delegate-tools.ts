@@ -252,7 +252,7 @@ export function replyText(name: string, r: DelegationResult, copied: string[] = 
       ? `\n\nFiles you had changed yourself, which ${name} changed too — yours are kept; its version is beside each:\n${conflicts.slice(0, 200).map((c) => `- ${c.path} → ${c.copy}`).join("\n")}`
       : "") +
     (elsewhere.length
-      ? `\n\nFiles ${name} changed that are not in your sandbox (too large to copy back — in the workspace from the next step on):\n${elsewhere.slice(0, 200).map((w) => `- ${w}`).join("\n")}`
+      ? `\n\nFiles ${name} changed that are not in your sandbox (too large to copy back — in the workspace from the next agent on):\n${elsewhere.slice(0, 200).map((w) => `- ${w}`).join("\n")}`
       : "");
   const head = r.status === "completed" ? "" : `${name} did not finish (${r.status}). What it said:\n`;
   return head + cut + wrote;
@@ -308,7 +308,7 @@ export function buildDelegateTools(opts: {
           }
         }
         const back = copied.length || conflicts.length
-          ? `; ${copied.length} copied into this sandbox${conflicts.length ? `, ${conflicts.length} kept beside the step's own edit` : ""}`
+          ? `; ${copied.length} copied into this sandbox${conflicts.length ? `, ${conflicts.length} kept beside the agent's own edit` : ""}`
           : "";
         opts.emit(got.status === "completed" ? "info" : "error", `${s.name} ${got.status}${got.wrote?.length ? ` — changed ${got.wrote.length} file(s)${back}` : ""}`, { subagent: s.name });
         return text(replyText(s.name, got, opts.workspaceRoot ? copied : (got.wrote ?? []), conflicts), got.status !== "completed");

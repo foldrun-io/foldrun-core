@@ -166,7 +166,7 @@ test("a step still working when the run's time comes is ended with its sandbox, 
   assert.equal(r.started, 1);
   assert.deepEqual([...new Set(r.killed)], [r.final.id]);
   assert.ok(r.events.some((e) => /run stopped: it has been active 2 h, the most one run may be active on the Pro plan/.test(e)), r.events.join("\n"));
-  assert.ok(r.events.some((e) => /stopped by the run length limit mid-step/.test(e)), r.events.join("\n"));
+  assert.ok(r.events.some((e) => /stopped by the run length limit mid-run/.test(e)), r.events.join("\n"));
   assert.equal(r.final.steps[1]!.status, "skipped");
 });
 

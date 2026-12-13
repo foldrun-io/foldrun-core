@@ -1,4 +1,4 @@
-// A tool.call hook's `ask` (FOL-167): one call waits for a person to approve it.
+// A tool.before hook's `ask` (FOL-167): one call waits for a person to approve it.
 //
 // The hook decides THAT a person must look; foldrun decides everything else —
 // what the person is shown (the call as it would run, after every rewrite and
@@ -55,7 +55,7 @@ export function describeCall(tool: string, input: Record<string, unknown>): stri
   let text: string;
   if (tool === "Bash" && str("command")) {
     // How it runs matters as much as what: a background job keeps going after the call returns.
-    const how = input.run_in_background === true ? " (in the background, until stopped or the step ends)" : typeof input.timeout === "number" ? ` (at most ${Math.round(input.timeout / 1000)} s)` : "";
+    const how = input.run_in_background === true ? " (in the background, until stopped or the agent finishes)" : typeof input.timeout === "number" ? ` (at most ${Math.round(input.timeout / 1000)} s)` : "";
     text = `run: ${str("command")}${how}`;
   }
   else if (tool === "Bash") {
@@ -145,7 +145,7 @@ export function buildApprover(opts: {
       if (!opts.local) return none("nobody can approve here — the run has no way to reach a person");
       if (opts.localRefusal) return none(opts.localRefusal);
     }
-    if (opts.allowance.leftNow() <= 0) return none("this step has no paid waiting left for a person (its waits share its time limit, or 30 min without one)");
+    if (opts.allowance.leftNow() <= 0) return none("this agent has no paid waiting left for a person (its waits share its time limit, or 30 min without one)");
     const { deadline } = opts.allowance.begin(opts.timeoutSec);
     opts.waits?.start();
     // Ends every wait at the deadline, and with the call's own cancellation.

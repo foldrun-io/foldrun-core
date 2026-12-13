@@ -11,8 +11,8 @@ checks code changes against them. Every agent here reads this file.
 
 ## Our principles
 
-Replace these with your own. Keep them short: an agent reads them on every
-step, and a principle is what decides a case no rule covers.
+Replace these with your own. Keep them short: an agent reads them every
+time it runs, and a principle is what decides a case no rule covers.
 
 1. **Reversible first.** Prefer the choice that is cheap to undo. A choice
    that is hard to undo (a public API, a data format, a vendor) goes to the

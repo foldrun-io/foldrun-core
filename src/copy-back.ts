@@ -74,14 +74,14 @@ export function refusedBack(rel: string): "config" | "code" | null {
 export function keptLine(kept: readonly RefusedPath[]): string {
   const shown = kept.slice(0, 20).map((r) => `${r.path} (${r.kind})`).join(", ");
   const more = kept.length > 20 ? ` and ${kept.length - 20} more` : "";
-  return `kept with approval: ${shown}${more} — configuration or code this step changed, kept because a person approved the step before it ran`;
+  return `kept with approval: ${shown}${more} — configuration or code this agent changed, kept because a person approved it before it ran`;
 }
 
 export function refusedLine(refused: readonly RefusedPath[]): string {
   const shown = refused.slice(0, 20).map((r) => `${r.path} (${r.kind})`).join(", ");
   const more = refused.length > 20 ? ` and ${refused.length - 20} more` : "";
   return (
-    `refused path: ${shown}${more} — a step cannot change the project's configuration or code; ` +
+    `refused path: ${shown}${more} — an agent in a run cannot change the project's configuration or code; ` +
     `the project keeps its own copy. Propose the change instead (Proposed fixes), and a person applies it.`
   );
 }

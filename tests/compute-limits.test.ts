@@ -52,7 +52,7 @@ test("resources: out of bounds, off the step or misspelt is dropped and said, ke
   assert.equal(problems.length, 4);
   assert.match(problems.join(" | "), /gpu.*not one of cpu, memory, disk/);
   assert.match(problems.join(" | "), /cpu: 12 is not 0.5 to 8 cores in halves/);
-  assert.match(problems.join(" | "), /memory: 300Mi is not 256Mi to 16Gi in steps of 256Mi/);
+  assert.match(problems.join(" | "), /memory: 300Mi is not 256Mi to 16Gi in multiples of 256Mi/);
   assert.match(problems.join(" | "), /disk: 2.5Gi is not a whole 1Gi to 40Gi/);
   // One bad key never takes the good ones with it.
   assert.deepEqual(readResources({ cpu: 0.25, memory: "2Gi" }).value, { memory: "2048Mi" });

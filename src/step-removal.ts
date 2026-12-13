@@ -22,7 +22,7 @@ function groupsOf(steps: FlowStep[]): number[][] {
 export function stepLabel(steps: FlowStep[], index: number): string {
   const s = steps[index];
   const column = groupsOf(steps).findIndex((g) => g.includes(index));
-  return `step ${column + 1} · ${s.subflow ? `flow:${s.subflow}` : s.agent}`;
+  return `${column + 1} · ${s.subflow ? `flow:${s.subflow}` : s.agent}`;
 }
 
 /**
@@ -32,19 +32,19 @@ export function stepLabel(steps: FlowStep[], index: number): string {
  */
 export function removalImpact(steps: FlowStep[], index: number): RemovalImpact {
   const s = steps[index];
-  if (!s) throw new Error(`no step ${index + 1}`);
+  if (!s) throw new Error(`no agent line ${index + 1} in the flow`);
   const groups = groupsOf(steps);
   const column = groups.findIndex((g) => g.includes(index));
   const alone = groups[column].length === 1;
   const notes: string[] = [];
-  if (steps.length === 1) notes.push("It is the flow's only step — the flow will have nothing to run.");
+  if (steps.length === 1) notes.push("It is the flow's only agent — the flow will have nothing to run.");
   const next = groups[column + 1]?.map((i) => steps[i]) ?? [];
   const routed = next.filter((t) => t.case !== undefined || t.else || t.when !== undefined);
   if (alone && routed.length) {
     const before = groups[column - 1];
-    const on = before ? `step ${column}'s result (${before.map((i) => steps[i].subflow ? `flow:${steps[i].subflow}` : steps[i].agent).join(", ")})` : "nothing — they would come first";
+    const on = before ? `the result of number ${column} (${before.map((i) => steps[i].subflow ? `flow:${steps[i].subflow}` : steps[i].agent).join(", ")})` : "nothing — they would come first";
     notes.push(
-      `${routed.length === 1 ? "The case:/when: step" : `The ${routed.length} case:/when: steps`} after it (${routed.map((t) => t.subflow ?? t.agent).join(", ")}) will route on ${on}.`,
+      `${routed.length === 1 ? "The case:/when: agent" : `The ${routed.length} case:/when: agents`} after it (${routed.map((t) => t.subflow ?? t.agent).join(", ")}) will route on ${on}.`,
     );
   }
   if (s.case !== undefined || s.else) notes.push(`It is a branch (${s.case !== undefined ? `case: ${s.case}` : "else"}) — that route is gone.`);
@@ -52,7 +52,7 @@ export function removalImpact(steps: FlowStep[], index: number): RemovalImpact {
     const from = column + 2, to = groups.length;
     notes.push(from === to ? `Group ${from} after it renumbers to ${from - 1}.` : `The groups after it renumber: ${from}–${to} become ${from - 1}–${to - 1}.`);
   }
-  if (!alone) notes.push(`The ${groups[column].length - 1} other step${groups[column].length === 2 ? "" : "s"} in group ${column + 1} still run${groups[column].length === 2 ? "s" : ""}.`);
+  if (!alone) notes.push(`The ${groups[column].length - 1} other agent${groups[column].length === 2 ? "" : "s"} in group ${column + 1} still run${groups[column].length === 2 ? "s" : ""}.`);
   if (!s.subflow) notes.push(`agents/${s.agent}/agent.md is not touched.`);
   return { label: stepLabel(steps, index), notes };
 }

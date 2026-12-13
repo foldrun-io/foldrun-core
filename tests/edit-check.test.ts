@@ -230,7 +230,7 @@ test("stopped, or the file changed, while the change was checked: nothing is wri
     };
     const s = await edit(ctx, { file_path: f, old_string: "2", new_string: "4" });
     assert.equal(s.isError, true);
-    assert.match(s.text, /the step was stopped/);
+    assert.match(s.text, /the agent was stopped/);
     assert.match(fs.readFileSync(f, "utf8"), /a = 2/);
     // A new file that appeared while it was checked.
     const ctx2: ToolContext = { ...ctx, signal: new AbortController().signal };

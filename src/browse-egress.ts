@@ -97,7 +97,7 @@ export function browseVerdict(o: {
   return {
     kind: "refuse",
     message:
-      `browse: refused before it connected — this step's network: ${o.level} is enforced, and ${why}. ` +
+      `browse: refused before it connected — this agent's network: ${o.level} is enforced, and ${why}. ` +
       `Drop browse: ${(o.vendor ?? "").trim()} from the agent's web: block to browse with foldrun's own browser, which is held to the list; ` +
       `or, to accept browsing that no list holds for this one agent, give that agent network: open.`,
   };
@@ -114,10 +114,10 @@ export function browseNetworkLine(policy: NetworkPolicy, vendor: string | null |
     return `${what} — enforced — through foldrun's vendor door: ${title}'s browser runs on the vendor's machines, and the session it starts has foldrun's door as its only proxy, so its pages are held to this list (no site a secret is bound to: a vendor's browser cannot trust foldrun's certificate, FOL-145).`;
   }
   if (opts.hosted) {
-    return `${what} — enforced — hosted: the browser runs inside this step's sandbox, whose network reaches only the egress proxy (which holds the list), so a page, a script or a changed proxy setting reaches no site off the list.`;
+    return `${what} — enforced — hosted: the browser runs inside this agent's sandbox, whose network reaches only the egress proxy (which holds the list), so a page, a script or a changed proxy setting reaches no site off the list.`;
   }
   const { tier, title } = browseTier(vendor);
-  const now = " — not enforced in this step: it may browse, and browsing does not go through the egress proxy here, so the browser and every other program in this step reach sites directly";
+  const now = " — not enforced for this agent: it may browse, and browsing does not go through the egress proxy here, so the browser and every other program in its sandbox reach sites directly";
   const later =
     tier === "hosted"
       ? policy.level === "open"

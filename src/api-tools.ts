@@ -311,7 +311,7 @@ const rateSentence = (api: ApiSpec) =>
   api.rate
     ? ` Rate limit: ${api.rate.count} call${api.rate.count === 1 ? "" : "s"} per ` +
       `${api.rate.perSec === api.rate.count ? "second" : `${Math.round(api.rate.count / api.rate.perSec)}s`}, ` +
-      `shared by every call this step makes to ${api.name}; a call over the limit waits its turn.`
+      `shared by every call this agent makes to ${api.name} in this run; a call over the limit waits its turn.`
     : "";
 
 /** Zod for one declared parameter, typed as the document says. */
@@ -724,7 +724,7 @@ export function buildApiTools(
       // (FOL-680): a taken name leaves the whole tool out, said once.
       const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined);
       if (taken.length) {
-        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this agent — ${api.name} left out`);
         promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
         continue;
       }
@@ -759,7 +759,7 @@ export function buildApiTools(
       // this API's tools is offered, said once (Codex r5).
       const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined || built.tools.filter((u) => u.name === t.name).length > 1);
       if (taken.length) {
-        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this agent — ${api.name} left out`);
         promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
         continue;
       }
@@ -776,7 +776,7 @@ export function buildApiTools(
       // this API's tools is offered, said once (Codex r5).
       const taken = built.tools.filter((t) => owners[`mcp__foldrun_apis__${t.name}`] !== undefined || built.tools.filter((u) => u.name === t.name).length > 1);
       if (taken.length) {
-        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this step — ${api.name} left out`);
+        log.push(`${api.name}: ${taken.map((t) => t.name).join(", ")} already a tool of this agent — ${api.name} left out`);
         promptLines.push(`- **${api.name}** — not offered: ${taken.map((t) => `\`${t.name}\``).join(", ")} ${taken.length === 1 ? "is" : "are"} already another tool's name`);
         continue;
       }

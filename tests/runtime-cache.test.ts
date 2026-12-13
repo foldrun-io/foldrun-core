@@ -272,7 +272,7 @@ test("a concurrent build that failed ends the wait at once, with its error", () 
     const started = Date.now();
     const out = prepareRuntime("acct", SPEC);
     assert.ok(Date.now() - started < 5000, `it did not wait out the six minutes (${Date.now() - started}ms)`);
-    assert.match(out.error ?? "", /a concurrent step's build of this runtime failed — pip exploded/);
+    assert.match(out.error ?? "", /another agent's build of this runtime failed — pip exploded/);
   });
 });
 

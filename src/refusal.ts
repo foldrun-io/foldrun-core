@@ -289,15 +289,15 @@ export function explainRefusal(ctx: RefusalContext): string {
   if (ctx.status === 429) {
     const wait = waitWord(h["retry-after"]);
     return wait
-      ? `the provider${where} is rate limiting this step (HTTP 429) and asked us to wait ${wait}${supply}`
-      : `the provider${where} is rate limiting this step (HTTP 429) and named no wait${supply}`;
+      ? `the provider${where} is rate limiting this agent (HTTP 429) and asked us to wait ${wait}${supply}`
+      : `the provider${where} is rate limiting this agent (HTTP 429) and named no wait${supply}`;
   }
 
   if (ctx.status === 402) {
     return `the account${where} is out of credit (HTTP 402) and the response said nothing about windows${supply}`;
   }
 
-  return `the model supply${where} refused this step (HTTP ${ctx.status})${supply}`;
+  return `the model supply${where} refused this agent's call (HTTP ${ctx.status})${supply}`;
 }
 
 /** The same sentence, marked, for a log line the runner reads back. */

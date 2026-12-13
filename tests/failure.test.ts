@@ -27,24 +27,24 @@ test("a step that asks for more than one step may hold: the exact figures and a 
   const f = explainFailure("this step holds 8 GiB and one step on this account may hold 4 GiB — ask for less with size: or resources:, or allow more");
   assert.equal(f.class, "policy_denied");
   assert.equal(f.kind, "memory");
-  assert.equal(f.message, "This step asks for 8 GiB of memory; one step on this account may hold 4 GiB.");
+  assert.equal(f.message, "This agent asks for 8 GiB of memory; one agent on this account may hold 4 GiB.");
   assert.match(f.fix!, /size: or resources:/);
   assert.match(f.fix!, /plan that allows more/);
   assert.deepEqual([f.used, f.allowed, f.unit, f.scope], [8, 4, "GiB", "step"]);
 
   const cpu = explainFailure("sandbox ended: this step holds 6 vCPU and one step on this account may hold 2 vCPU — ask for less");
   assert.deepEqual([cpu.kind, cpu.used, cpu.allowed, cpu.unit], ["cpu", 6, 2, "vCPU"]);
-  assert.equal(cpu.message, "This step asks for 6 vCPU; one step on this account may hold 2 vCPU.");
+  assert.equal(cpu.message, "This agent asks for 6 vCPU; one agent on this account may hold 2 vCPU.");
 
   const disk = explainFailure("this step holds 60 GiB of disk and one step on this account may hold 40 GiB of disk — ask for less");
   assert.deepEqual([disk.kind, disk.used, disk.allowed], ["disk", 60, 40]);
-  assert.match(disk.message, /60 GiB of disk; one step on this account may hold 40 GiB\./);
+  assert.match(disk.message, /60 GiB of disk; one agent on this account may hold 40 GiB\./);
 });
 
 test("a step bigger than its account's or its flow's whole pool names the pool and where to raise it", () => {
   const acct = explainFailure("this step holds 16 GiB, more than this account's 8 GiB for all its running steps — ask for less");
   assert.equal(acct.kind, "memory");
-  assert.equal(acct.message, "This step alone asks for 16 GiB of memory, more than this account's 8 for all its steps together.");
+  assert.equal(acct.message, "This agent alone asks for 16 GiB of memory, more than this account's 8 for all its agents together.");
   assert.equal(acct.scope, "account");
   assert.match(acct.fix!, /Settings → Policies → Governance/);
   assert.match(acct.fix!, /plan/);
@@ -56,7 +56,7 @@ test("a step bigger than its account's or its flow's whole pool names the pool a
   const node = explainFailure("this step holds 64 GiB, more than the largest node's 32 GiB for one step (no node here can hold it) — ask for less");
   assert.equal(node.scope, "node");
   assert.doesNotMatch(node.fix!, /plan/);
-  assert.equal(node.message, "This step asks for 64 GiB of memory; the largest machine here holds 32.");
+  assert.equal(node.message, "This agent asks for 64 GiB of memory; the largest machine here holds 32.");
 });
 
 test("out of memory: what it used of what its size allows, from the record", () => {
@@ -64,27 +64,27 @@ test("out of memory: what it used of what its size allows, from the record", () 
   const f = explainFailure("sandbox ended: OOMKilled (exit 137)", s);
   assert.equal(f.class, "oom");
   assert.equal(f.kind, "memory");
-  assert.equal(f.message, "The step ran out of memory. Memory limit: 4 GiB; last recorded peak: 3.9 GiB.");
+  assert.equal(f.message, "The agent ran out of memory. Memory limit: 4 GiB; last recorded peak: 3.9 GiB.");
   assert.match(f.fix!, /size: \(large, heavy\) or resources: \{ memory: … \}/);
   assert.deepEqual([f.used, f.allowed, f.unit], [3.9, 4, "GiB"]);
   // No peak read (the sandbox died first): the allowance alone, never a guess.
   const noPeak = explainFailure("sandbox ended: OOMKilled", step({ size: "small", reserved: { cpus: 1, memGiB: 1 } }));
-  assert.equal(noPeak.message, "The step ran out of memory. Memory limit: 1 GiB.");
+  assert.equal(noPeak.message, "The agent ran out of memory. Memory limit: 1 GiB.");
   assert.equal(noPeak.used, null);
   // Nothing on the record at all: still the class, no figure invented.
-  assert.equal(explainFailure("JavaScript heap out of memory").message, "The step ran out of memory.");
+  assert.equal(explainFailure("JavaScript heap out of memory").message, "The agent ran out of memory.");
 });
 
 test("out of disk; an eviction for its own disk limit is disk, a machine running short is not the step's", () => {
   const f = explainFailure("sandbox ended: Evicted: Pod ephemeral local storage usage exceeds the total limit of containers 4Gi.");
   assert.equal(f.class, "disk_full");
   assert.equal(f.kind, "disk");
-  assert.equal(f.message, "The step ran out of disk. Disk limit: 4 GiB.");
+  assert.equal(f.message, "The agent ran out of disk. Disk limit: 4 GiB.");
   const g = explainFailure("ENOSPC: no space left on device, write", step({ size: "heavy", reserved: { cpus: 4, memGiB: 8, diskGiB: 20 } }));
-  assert.equal(g.message, "The step ran out of disk. Disk limit: 20 GiB.");
+  assert.equal(g.message, "The agent ran out of disk. Disk limit: 20 GiB.");
   const node = explainFailure("sandbox ended: Evicted: The node was low on resource: memory. Threshold quantity: 100Mi, available: 80Mi.");
   assert.deepEqual([node.class, node.kind], ["oom", "platform"]);
-  assert.equal(node.message, "The machine the step ran on ran short of memory and the cluster evicted the step.");
+  assert.equal(node.message, "The machine the agent ran on ran short of memory and the cluster evicted the agent.");
   assert.equal(node.allowed, undefined, "no limit of the step's is named");
   const deadline = explainFailure("sandbox ended: DeadlineExceeded: Pod was active on the node longer than the specified deadline");
   assert.equal(deadline.kind, "timeout");
@@ -94,7 +94,7 @@ test("out of disk; an eviction for its own disk limit is disk, a machine running
 test("a timeout says its seconds and how to raise it", () => {
   const f = explainFailure("timed out after 900s (timeout: in the flow file) — the step was stopped with the files it wrote so far kept");
   assert.deepEqual([f.class, f.kind, f.allowed, f.unit], ["timeout", "timeout", 900, "s"]);
-  assert.equal(f.message, "The step ran past its timeout: 900 seconds.");
+  assert.equal(f.message, "The agent ran past its timeout: 900 seconds.");
   assert.match(f.fix!, /timeout:/);
 });
 
@@ -103,7 +103,7 @@ test("a network refusal names the site — the list is the customer's own", () =
   // The refusal itself as the error…
   const direct = explainFailure(line);
   assert.deepEqual([direct.class, direct.kind, direct.host], ["policy_denied", "network", "api.example.com"]);
-  assert.equal(direct.message, "The step was refused api.example.com: it is not on this agent's network: list.");
+  assert.equal(direct.message, "The agent was refused api.example.com: it is not on this agent's network: list.");
   assert.equal(direct.fix, "If this agent should reach api.example.com, add just this site: network: [api.example.com] on the agent — the rest of its network: stays as it is.");
   // …or on the trail, with the program's own error: both said, the error first.
   const s = step({ events: [ev("info", line), ev("error", "the step's program exited (code 1) without reporting a result")] });
@@ -124,10 +124,10 @@ test("a security stop is the one generic sentence — from the host-side flag on
   const stopped = step({ events: [ev("info", "doing work"), securityStopEvent()] });
   const f = explainFailure(SECURITY_STOP, stopped);
   assert.deepEqual([f.class, f.kind], ["policy_denied", "security"]);
-  assert.equal(f.message, "This step was stopped by a platform security control.");
+  assert.equal(f.message, "This agent was stopped by a platform security control.");
   assert.equal(securityStopEvent.length <= 1, true, "the writer takes no evidence");
   const r = runFailure(run(stopped))!;
-  assert.equal(r.reason, "This step was stopped by a platform security control.");
+  assert.equal(r.reason, "This agent was stopped by a platform security control.");
   // Through the index too.
   assert.equal(runFailure(runFromSummary(summarizeRun(run(stopped))))!.kind, "security");
   // A step's own output saying the words is not a security stop…
@@ -183,7 +183,7 @@ test("the runs index keeps the figures, so a list row says the same as the run p
   delete old.steps[0].failureFacts;
   const f = runFailure(runFromSummary(old))!;
   assert.equal(f.kind, "memory");
-  assert.equal(f.message, "The step ran out of memory.");
+  assert.equal(f.message, "The agent ran out of memory.");
 });
 
 test("runFailure keeps agent and reason as they were, and adds the explanation beside them", () => {

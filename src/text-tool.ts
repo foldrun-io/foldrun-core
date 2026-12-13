@@ -181,7 +181,7 @@ export function buildTextTools(opts: {
       const ep = operatorEndpoint(opts.egress);
       if (!ep) {
         return fail(
-          "Text extraction needs a platform run: it is foldrun's extraction service, reached through the step's egress proxy, and this step has none (a local or in-process run). Nothing was sent.",
+          "Text extraction needs a platform run: it is foldrun's extraction service, reached through the agent's egress proxy, and this agent has none (a local or in-process run). Nothing was sent.",
         );
       }
       const where = resolve(raw);

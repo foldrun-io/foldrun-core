@@ -31,15 +31,15 @@ export function reuseStepProblems(step: FlowStep): string[] {
   if (!step.reuse) return [];
   const out: string[] = [];
   const no = (what: string, why: string) => out.push(`reuse: — ${what} cannot go with reuse: (${why})`);
-  if (step.inputs === undefined) out.push("reuse: — needs inputs: (the workspace/… files the step reads, or none), so what it saw can be pinned");
-  if (step.subflow) no(`[[flow:${step.subflow}]]`, "another flow's steps are not one answer");
+  if (step.inputs === undefined) out.push("reuse: — needs inputs: (the workspace/… files the agent reads, or none), so what it saw can be pinned");
+  if (step.subflow) no(`[[flow:${step.subflow}]]`, "another flow's agents are not one answer");
   if (step.run !== undefined) no("run:", "a command's effects are outside what is kept");
   if (step.approve) no("approve", "a person's decision is not replayed");
   if (step.ask !== undefined) no("ask:", "a person's answer is not replayed");
-  if (step.waitFor !== undefined || step.waitSecs !== undefined) no("wait:", "a reused step does not wait");
+  if (step.waitFor !== undefined || step.waitSecs !== undefined) no("wait:", "a reused answer does not wait");
   if (step.delegate?.length) no("delegate:", "another agent's work is not pinned");
   if (step.loop !== undefined || step.until !== undefined) no("loop:/until:", "a loop asks again by design");
-  if (step.each !== undefined) no("each:", "every instance would read the same inputs:; write one step per item with its own paths");
+  if (step.each !== undefined) no("each:", "every instance would read the same inputs:; write one agent line per item with its own paths");
   if (step.verify !== undefined && !replyOnlyVerify(step.verify)) {
     no("this verify:", "only checks of the reply itself (contains:, not-contains:, matches:) can be checked again on a stored answer; a shell command, file: or judge: reads the folder now or calls a model");
   }
@@ -60,7 +60,7 @@ export function replyOnlyVerify(verify: string): boolean {
 export function contextStepProblems(step: FlowStep): string[] {
   if (step.context === undefined) return [];
   const out: string[] = [];
-  if (step.subflow) out.push(`context: — not on a [[flow:${step.subflow}]] step: set it on the steps of that flow`);
+  if (step.subflow) out.push(`context: — not on a [[flow:${step.subflow}]] line: set it on the agents of that flow`);
   if (step.context === "inputs" && (step.each === "items" || step.each === "lines")) {
     out.push(`context: inputs — each: ${step.each} hands every instance a piece of the earlier results; use each: rows of a file named in inputs:`);
   }
@@ -70,7 +70,7 @@ export function contextStepProblems(step: FlowStep): string[] {
 /** What `foldrun check` warns about `context:` (FOL-668), on the step as written. */
 export function contextStepWarnings(step: FlowStep): string[] {
   if (step.context !== "inputs") return [];
-  if (step.inputs === undefined) return ["context: inputs — without inputs: the step is handed only its instruction; name the files it should read (inputs: workspace/…), or write inputs: none if that is meant"];
+  if (step.inputs === undefined) return ["context: inputs — without inputs: the agent is handed only its instruction; name the files it should read (inputs: workspace/…), or write inputs: none if that is meant"];
   return [];
 }
 
@@ -104,14 +104,14 @@ export function reuseAgentProblem(front: ReuseAgentFront, isStartHook: (name: st
   // Own tools are set up even in approval mode ({x: ask}), bare or linked:
   // any one left after disallowedTools: is a capability (grantedOwnToolNames).
   const linked = grantedOwnToolNames(front);
-  if (extra.length) return `its tools: grant ${[...new Set(extra)].join(", ")}; a reused step may only read (tools: [read])`;
-  if (linked.length) return `its tools: name the project's own tools (${linked.join(", ")}); a reused step may only read (tools: [read])`;
-  if (!taken.has("install") && !taken.has("mcp__foldrun_install__install")) return "every agent is given install unless it says disallowedTools: [install]; a reused step may only read";
+  if (extra.length) return `its tools: grant ${[...new Set(extra)].join(", ")}; an agent whose answer is reused may only read (tools: [read])`;
+  if (linked.length) return `its tools: name the project's own tools (${linked.join(", ")}); an agent whose answer is reused may only read (tools: [read])`;
+  if (!taken.has("install") && !taken.has("mcp__foldrun_install__install")) return "every agent is given install unless it says disallowedTools: [install]; an agent whose answer is reused may only read";
   const has = (v: unknown) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v as object).length));
   if (has(front.secrets)) return "it declares secrets:, and a secret's rotation cannot be seen in what is kept";
   // Names read as the runner reads them (hookNames: lists, `a, b`, [[links]]); an object (Claude Code's own hooks) stays as written.
   const stepHooks = Array.isArray(front.hooks) || typeof front.hooks === "string" ? hookNames(front.hooks).filter((h) => !isStartHook(h)) : front.hooks;
-  if (has(stepHooks)) return "it has hooks:, which can change what the step sees or answers";
+  if (has(stepHooks)) return "it has hooks:, which can change what the agent sees or answers";
   if (has(front.runtime)) return "it declares runtime:, whose install runs code before the first read";
   for (const k of ["mcpServers", "apis", "remotes", "agents", "subagents", "scripts"] as const) {
     // A denied inline script never runs (runner.ts), so only the kept ones count.
@@ -139,13 +139,13 @@ export interface EffectiveReuseView {
 /** Why this step, as it will really run, cannot reuse or be kept. null when it can. */
 export function effectiveReuseProblem(v: EffectiveReuseView): string | null {
   const extra = v.allowedTools.filter((t) => !READ_ONLY.has(t));
-  if (extra.length) return `it may use ${extra.join(", ")}; a reused step may only read`;
+  if (extra.length) return `it may use ${extra.join(", ")}; an agent whose answer is reused may only read`;
   if (v.secretNames.length) return `it is given secrets (${v.secretNames.join(", ")})`;
   if (v.hookNames.length) return `hooks run on it (${v.hookNames.join(", ")})`;
   if (v.runtimeDeclared) return "it declares a runtime";
   if (v.reachesOut.length) return `it can reach past its files (${v.reachesOut.join(", ")})`;
   if (v.outward) return "it can act outward";
-  if (!v.sandboxed) return "this install cannot give a step only its pinned files (it needs FOLDRUN_RUN_ISOLATION=container or the hosted sandbox)";
+  if (!v.sandboxed) return "this install cannot give an agent only its pinned files (it needs FOLDRUN_RUN_ISOLATION=container or the hosted sandbox)";
   if (v.testRun) return "this is a test run";
   if (v.specialRun) return v.specialRun;
   return null;
@@ -220,7 +220,7 @@ export function resolveManifest(
       return none(err instanceof Error ? err.message : String(err));
     }
     if (got === "absent" || got === "not-file") continue; // a source that does not exist pins as absent
-    if (got === "link") return none(`${rel} is a symbolic link; a reused step's files are pinned by their bytes`);
+    if (got === "link") return none(`${rel} is a symbolic link; a reused answer's files are pinned by their bytes`);
     bytes += got.bytes.length;
     contents.set(rel, got.bytes);
     entries.push({ path: rel, sha256: crypto.createHash("sha256").update(got.bytes).digest("hex"), mtimeMs: Math.trunc(got.mtimeMs), size: got.bytes.length });

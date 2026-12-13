@@ -65,8 +65,8 @@ test("the first step: everything moves up one", () => {
 
 test("the edit is reachable as a pattern edit, and a bad index is refused", () => {
   assert.equal(applyPatternEdit(FLOW, { op: "remove", step: 4 }), removeStep(FLOW, 4));
-  assert.throws(() => removeStep(FLOW, 9), /no step 10/);
-  assert.throws(() => removeStep(FLOW, -1), /no step 0/);
+  assert.throws(() => removeStep(FLOW, 9), /no agent line 10/);
+  assert.throws(() => removeStep(FLOW, -1), /no agent line 0/);
 });
 
 const ROUTED = `---
@@ -83,13 +83,13 @@ name: triage
 
 test("the impact says what else changes: routing, renumbering, the agent file", () => {
   const i = removeStepImpact(ROUTED, 1);
-  assert.equal(i.label, "step 2 · router");
-  assert.ok(i.notes.some((n) => /case:\/when: steps after it \(fixer, writer\) will route on step 1's result \(intake\)/.test(n)), i.notes.join("\n"));
+  assert.equal(i.label, "2 · router");
+  assert.ok(i.notes.some((n) => /case:\/when: agents after it \(fixer, writer\) will route on the result of number 1 \(intake\)/.test(n)), i.notes.join("\n"));
   assert.ok(i.notes.some((n) => /Group 3 after it renumbers to 2/.test(n)), i.notes.join("\n"));
   assert.ok(i.notes.some((n) => /agents\/router\/agent\.md is not touched/.test(n)));
   const branch = removeStepImpact(ROUTED, 2);
   assert.ok(branch.notes.some((n) => /case: BUG/.test(n)));
-  assert.ok(branch.notes.some((n) => /other step in group 3 still runs/.test(n)));
+  assert.ok(branch.notes.some((n) => /other agent in group 3 still runs/.test(n)));
 });
 
 test("the routed steps still route after their router is removed (on the step before)", () => {
@@ -113,7 +113,7 @@ test("an error the flow already had does not block a removal, even when its step
 
 test("the only step can go; the flow is left with none", () => {
   const one = `---\nname: t\n---\n\n1. [[a]] — one\n`;
-  assert.ok(removeStepImpact(one, 0).notes.some((n) => /only step/.test(n)));
+  assert.ok(removeStepImpact(one, 0).notes.some((n) => /only agent/.test(n)));
   assert.deepEqual(shape(removeStep(one, 0)), []);
 });
 

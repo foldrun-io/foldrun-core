@@ -1067,7 +1067,7 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
       rest: left(rest),
       error:
         `web.browse.state beside cookies needs web.browse.state_key — the secret's session would be saved ` +
-        `to state/ where any step can read it. Store a key (\`foldrun secrets set BROWSER_STATE_KEY\`), ` +
+        `to state/ where any agent can read it. Store a key (\`foldrun secrets set BROWSER_STATE_KEY\`), ` +
         `write \`state_key: BROWSER_STATE_KEY\` and declare it under secrets:.`,
     };
   }

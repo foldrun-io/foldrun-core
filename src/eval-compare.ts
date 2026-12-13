@@ -124,7 +124,7 @@ export function planComparison(info: EvalInfo, body: unknown): ComparePlan {
     }
     let agent: string | null = null;
     if (r.agent !== undefined && r.agent !== null && r.agent !== "") {
-      if (!info.flow) throw refuse(`configs[${i}].agent picks one agent's steps of a flow eval — ${info.name} tests agent ${info.agent} already`, 400);
+      if (!info.flow) throw refuse(`configs[${i}].agent picks one agent of a flow eval — ${info.name} tests agent ${info.agent} already`, 400);
       if (typeof r.agent !== "string" || !/^[a-z0-9][a-z0-9-]{0,60}$/.test(r.agent)) throw refuse(`configs[${i}].agent is an agent's name`, 400);
       agent = r.agent;
     }
@@ -157,7 +157,7 @@ function assertAgentsInFlow(tenant: string, workspace: string, info: EvalInfo, p
   const flow = loadFlow(tenant, workspace, info.flow);
   const agents = new Set((flow?.steps ?? []).map((s) => s.agent));
   const missing = named.find((a) => !agents.has(a));
-  if (missing) throw refuse(`flow ${info.flow} has no step by ${missing} — pick an agent it runs`, 400);
+  if (missing) throw refuse(`flow ${info.flow} does not call ${missing} — pick an agent it runs`, 400);
 }
 
 export async function compareEval(

@@ -151,7 +151,7 @@ test("a person's stop mid-step is said on the step, and the step is not retried"
     assert.equal(calls, 1, "a stopped step is not retried");
     assert.equal(done?.stopRequested, true);
     const texts = done!.steps[0].events.map((e) => e.text);
-    assert.ok(texts.some((t) => /stopped by a person mid-step/.test(t)), `the trail says a person stopped it: ${texts.join(" | ")}`);
+    assert.ok(texts.some((t) => /stopped by a person mid-run/.test(t)), `the trail says a person stopped it: ${texts.join(" | ")}`);
   });
 });
 
@@ -172,8 +172,8 @@ test("a stop by an A2A caller is said as theirs on the step, and stoppedBy survi
     assert.equal(done?.stopRequested, true);
     assert.equal(done?.stoppedBy, "A2A caller partner", "the loop's own save keeps who stopped it");
     const texts = done!.steps[0].events.map((e) => e.text);
-    assert.ok(texts.some((t) => /stopped by A2A caller partner mid-step/.test(t)), texts.join(" | "));
-    assert.ok(!texts.some((t) => /stopped by a person mid-step — its sandbox/.test(t)), texts.join(" | "));
+    assert.ok(texts.some((t) => /stopped by A2A caller partner mid-run/.test(t)), texts.join(" | "));
+    assert.ok(!texts.some((t) => /stopped by a person mid-run — its sandbox/.test(t)), texts.join(" | "));
   });
   assert.equal(stoppedByText({}), "a person");
   assert.equal(stoppedByText({ stoppedBy: "  " }), "a person");

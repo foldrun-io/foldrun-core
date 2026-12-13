@@ -106,7 +106,7 @@ test("an agent's own budget: is per run — its next step in the same run is ref
       assert.equal(two.status, "completed", "another agent is not bound by a's cap");
       assert.equal(again.status, "failed");
       assert.equal(again.attempts ?? 0, 0, "it was never started");
-      assert.match(again.events.at(-1)!.text, /over budget — nothing left to spend before this step \(budget: on the a agent\)/);
+      assert.match(again.events.at(-1)!.text, /over budget — nothing left to spend before this agent \(budget: on the a agent\)/);
       assert.equal(run.status, "failed");
     },
     { a: "budget: 0.5" },

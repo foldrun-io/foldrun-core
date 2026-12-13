@@ -858,7 +858,7 @@ export function metadataFor(
       // A name only the egress proxy fills: never in clear, and never where
       // no proxy will see the request (it would go out as the literal name).
       if (route.plaintext) return { error: `metadata ${name}: ${left.join(", ")} is filled only over TLS — this target is plaintext; nothing was sent` };
-      if (!route.proxy) return { error: `metadata ${name}: ${left.join(", ")} is filled only by the platform's egress proxy, and this step has none — nothing was sent` };
+      if (!route.proxy) return { error: `metadata ${name}: ${left.join(", ")} is filled only by the platform's egress proxy, and this agent has none — nothing was sent` };
     }
     metadata[name] = value;
   }
@@ -880,14 +880,14 @@ export function dialerFor(env: Record<string, string | undefined>, target: GrpcT
   // A step that has a forward proxy goes through it: NO_PROXY's internal
   // names (.svc, .cluster.local) are the platform's, never a tool's way
   // around the step's host checks.
-  if (sandboxed && (env.HTTPS_PROXY || env.https_proxy)) return { error: `${target.host} is on this step's NO_PROXY list, and a gRPC tool reaches only what the step's forward proxy lets it — nothing was sent` };
+  if (sandboxed && (env.HTTPS_PROXY || env.https_proxy)) return { error: `${target.host} is on this agent's NO_PROXY list, and a gRPC tool reaches only what the agent's forward proxy lets it — nothing was sent` };
   if (platform.openTcpUntrusted) {
     const open = platform.openTcpUntrusted.bind(platform);
     return { proxy: null, tcp: (h, p, ms) => open(h, p, { timeoutMs: ms, bound }) };
   }
   // A platform that guards what it fetches for a tenant, with no guarded
   // connection for gRPC: never a straight one from this tier.
-  if (guardsUntrustedUrls()) return { error: "this platform has no guarded connection for gRPC on this tier — the call is made inside a step's sandbox" };
+  if (guardsUntrustedUrls()) return { error: "this platform has no guarded connection for gRPC on this tier — the call is made inside an agent's sandbox" };
   return { proxy };
 }
 

@@ -1,6 +1,6 @@
 ---
 name: note
-description: The whole demo — one agent, one step.
+description: The whole demo — one agent, one call.
 trigger: manual
 ---
 

@@ -64,11 +64,11 @@ test("the cache note names the layers that changed since the agent's last step, 
     { agent: "a", tokens: { input: 1000, output: 10 }, promptLayers: layers("one\ntwo") },
     { agent: "a", tokens: { input: 1000, output: 10, cacheRead: 0, cacheWrite: 1000 } },
   ];
-  assert.equal(promptCacheNote(steps, 0), "100% of input written to the cache — the agent's first step in this run");
-  assert.equal(promptCacheNote(steps, 1), "100% of input written to the cache — the agent's first step in this run", "another agent's step is not a previous step");
+  assert.equal(promptCacheNote(steps, 0), "100% of input written to the cache — the first time this agent runs in this run");
+  assert.equal(promptCacheNote(steps, 1), "100% of input written to the cache — the first time this agent runs in this run", "another agent's step is not a previous step");
   assert.equal(promptCacheNote(steps, 2), null, "a 5% write is the cache working");
-  assert.equal(promptCacheNote(steps, 3), "70% of input written to the cache — memory changed since step 3");
-  assert.equal(promptCacheNote(steps, 4), "100% of input written to the cache — the same prompt as step 4; the entry had expired or was still being written");
+  assert.equal(promptCacheNote(steps, 3), "70% of input written to the cache — memory changed since 3 · a");
+  assert.equal(promptCacheNote(steps, 4), "100% of input written to the cache — the same prompt as 4 · a; the entry had expired or was still being written");
   assert.equal(promptCacheNote(steps, 5), null, "no split on the record, no note");
   assert.equal(promptCacheNote(steps, 6), null, "no layers on the record, no note");
 });

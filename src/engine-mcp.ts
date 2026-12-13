@@ -380,7 +380,7 @@ export async function connectMcp(servers: Record<string, McpSpec>, ctx: { env: R
               const pid = (t.client as { pid?: number | null }).pid ?? null;
               if (pid) killTree(pid);
               await client.close().catch(() => undefined);
-              return { text: `the MCP server ${name} was stopped: the files this session may not write changed after it started (a git hooks path or repository). It starts again on the next step.`, isError: true };
+              return { text: `the MCP server ${name} was stopped: the files this session may not write changed after it started (a git hooks path or repository). It starts again the next time an agent runs.`, isError: true };
             }
             const result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal: toolCtx.signal, timeout, maxTotalTimeout: timeout });
             return outcomeOf(result as Json);

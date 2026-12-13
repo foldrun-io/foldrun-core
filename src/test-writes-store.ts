@@ -105,7 +105,7 @@ export async function saveTestWrites(tenant: string, workspace: string, runId: s
     if (st.size > MAX_FILE) {
       // Not kept elsewhere, so the step fails rather than let an older copy
       // come back over it on the next step (Codex review).
-      throw new Error(`a test run's diverted file is over ${MAX_FILE / 1024 / 1024} MiB and cannot be kept for the next step`);
+      throw new Error(`a test run's diverted file is over ${MAX_FILE / 1024 / 1024} MiB and cannot be kept for the next agent`);
     }
     const bytes = fs.readFileSync(f.abs);
     const sha = sha256Hex(bytes);

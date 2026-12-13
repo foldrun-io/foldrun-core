@@ -217,7 +217,7 @@ test("peers: the group is a platform group, the names are fixed, and `by` tells 
   assert.equal(peerOf("dev@example.com"), null);
   assert.equal(peerOf(null), null);
   assert.match(peersPromptLine(SIBS), /writer#2 \(write the copy\); image-maker#3/);
-  assert.match(peersPromptLine([]), /runs alone/);
+  assert.match(peersPromptLine([]), /no other agent shares your number/);
 });
 
 test("peers_list names the siblings; peers_message reaches one, or all, and is refused for a stranger", async () => {
@@ -254,7 +254,7 @@ test("peers_list names the siblings; peers_message reaches one, or all, and is r
   assert.equal(told.length, 3, "a stranger is refused before the line is used");
 
   const alone = buildPeerTools({ channel: null, self: "solo", siblings: [], emit });
-  assert.match(textOf(await alone.list()), /runs alone/);
+  assert.match(textOf(await alone.list()), /no other agent shares your number/);
   assert.equal(((await alone.message({ to: "all", text: "x" })) as { isError?: boolean }).isError, true);
 });
 
@@ -549,7 +549,7 @@ test("paid waiting: an explicit 24 h ask timeout is still capped by what the ste
   const built = buildAskTool({ channel, timeoutSec: 24 * 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 600 });
   assert.equal(textOf((await built.call({ question: "Ship it?" })) as never), NO_ANSWER);
   assert.equal(clock, 600_000, "it waited the 10 minutes left, not 24 h");
-  assert.ok(r.events.some((e) => e.text === "Waiting for your answer — the sandbox keeps billing; up to 10 min of paid waiting left for this step"));
+  assert.ok(r.events.some((e) => e.text === "Waiting for your answer — the sandbox keeps billing; up to 10 min of paid waiting left for this agent"));
   // Used up: the next question is not asked and starts no wait.
   let asked = 0;
   const after = buildAskTool({ channel: { ...channel, async ask() { asked++; return { id: "x" }; } }, timeoutSec: 24 * 3600, emit: r.emit as never, now: () => clock, waitLeftSec: 600 });

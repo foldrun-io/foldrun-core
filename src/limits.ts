@@ -257,8 +257,8 @@ export class CallCounter {
         return {
           key: l.key, used, limit: l.limit,
           message: repeat
-            ? `limit reached: this exact call (same tool, same input) ${used} of ${l.limit} times in this step — repeating it will not change the answer; try something different, or say what is stuck`
-            : `limit reached: ${l.key} ${used} of ${l.limit} in this step — work with what you have, or say what more you would need`,
+            ? `limit reached: this exact call (same tool, same input) ${used} of ${l.limit} times in this run — repeating it will not change the answer; try something different, or say what is stuck`
+            : `limit reached: ${l.key} ${used} of ${l.limit} in this run — work with what you have, or say what more you would need`,
         };
       }
     }

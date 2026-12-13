@@ -274,7 +274,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   const mcpTools: { name: string; server: string }[] = [];
   for (const n of mcpGranted) {
     const g = grantedServer(n, Object.keys(mcpServers));
-    if (!g) throw new Error(`the tool ${n} was granted, but the step has no MCP server for it`);
+    if (!g) throw new Error(`the tool ${n} was granted, but the agent has no MCP server for it`);
     if (g.tool) mcpTools.push({ name: g.tool, server: g.server });
   }
   if (options.agents && Object.keys(options.agents as Json).length) {
@@ -292,7 +292,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   if (localSandbox && !(options.shellEnv && typeof options.shellEnv === "object")) throw new Error("localSandbox: give shellEnv, the environment commands run with");
   // Never read from `env`: that is where a tenant's secrets live.
   if (names.includes("Bash") && !localSandbox && sandbox?.enabled !== false && options.engineHostShell !== true) {
-    throw new Error(`the ${engine} engine has no OS sandbox for the shell on this host — run the step in a container.`);
+    throw new Error(`the ${engine} engine has no OS sandbox for the shell on this host — run the agent in a container.`);
   }
   const written = String(options.model ?? "").trim();
   if (!written) throw new Error(`the ${engine} engine needs a model`);

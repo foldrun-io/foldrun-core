@@ -138,7 +138,7 @@ export interface ContainerStepInput {
   /** `waitLeftSec`: the step's paid waiting left for answers (FOL-654); a
    *  driver given none lets each question wait its own timeout. */
   ask?: { timeoutSec: number; waitLeftSec?: number };
-  /** FOL-167: a tool.call hook granted `can: [ask]` is among the step's: how
+  /** FOL-167: a tool.before hook granted `can: [ask]` is among the step's: how
    *  long one approval may wait, and the step's paid waiting left — one
    *  allowance with ask_person's (the same `waitLeftSec` when both are set). */
   hookAsk?: { timeoutSec: number; waitLeftSec?: number };
@@ -722,8 +722,8 @@ export function applyContainerChanges(
           applied.push(conflictRel);
           written.push({ path: conflictRel.replaceAll("\\", "/"), base: null, after: next });
           note?.(
-            `write-back conflict on ${rel.replaceAll("\\", "/")}: it changed on the project while this step ran, ` +
-              `and not only by appending — kept the project's version; this step's version is ${conflictRel.replaceAll("\\", "/")}`,
+            `write-back conflict on ${rel.replaceAll("\\", "/")}: it changed on the project while this agent ran, ` +
+              `and not only by appending — kept the project's version; this agent's version is ${conflictRel.replaceAll("\\", "/")}`,
           );
           continue;
         }
@@ -755,7 +755,7 @@ export function applyContainerChanges(
     try {
       recordStepOutputs(opts.revision.tenant, path.basename(hostWs), written, { runId: opts.revision.runId, step: opts.revision.step, base: opts.revision.base });
     } catch (err) {
-      note?.(`the step's files were written to the project but not recorded as a revision yet: ${err instanceof Error ? err.message : String(err)}`);
+      note?.(`the agent's files were written to the project but not recorded as a revision yet: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return applied;
@@ -832,7 +832,7 @@ ${SYSTEM_FROM_INPUT_SH}
 ${systemInstallSh(cacheDir)}
 FOLDRUN_SNAP_KEY_FILE="$FOLDRUN_SNAP_KEY_FILE" node /opt/runner/node_modules/@foldrun/core/dist/src/install-helper.js "$FOLDRUN_INSTALL_SOCKET" ${cacheDir} >/dev/null 2>&1 &
 )
-if [ -e ${SNAPSHOT_KEY_FILE} ] || [ -L ${SNAPSHOT_KEY_FILE} ]; then echo "the snapshot key could not be removed from the job folder — not starting the step" >&2; exit 1; fi`;
+if [ -e ${SNAPSHOT_KEY_FILE} ] || [ -L ${SNAPSHOT_KEY_FILE} ]; then echo "the snapshot key could not be removed from the job folder — not starting the agent" >&2; exit 1; fi`;
 }
 
 /**
@@ -1139,7 +1139,7 @@ try {
   // A wait for the person's answer stops the step's timeout: clock (FOL-654).
   const personWaits = new PersonWaits();
   // One paid allowance for every wait of this try: ask_person's questions and
-  // tool.call hooks' asks draw on the same minutes (FOL-167).
+  // tool.before hooks' asks draw on the same minutes (FOL-167).
   const waitLeft = input.ask?.waitLeftSec ?? input.hookAsk?.waitLeftSec;
   const allowance = new PaidWait(typeof waitLeft === "number" ? waitLeft : undefined);
   const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
@@ -2103,7 +2103,7 @@ const RELAY_UPSTREAM_HOST = "host.docker.internal";
  *  runner passes as a trusted field (never the step's env, which a declared
  *  secret could shadow). A reason instead when it cannot be walled to. */
 export function egressDoorOf(proxyUrl: string | null | undefined): { host: string; port: number } | { why: string } {
-  if (!proxyUrl) return { why: "the step has no egress proxy to send through" };
+  if (!proxyUrl) return { why: "the agent has no egress proxy to send through" };
   let u: URL;
   try {
     u = new URL(proxyUrl);
@@ -2175,7 +2175,7 @@ export function assertIsolatingEngine(version: () => string | null = () => {
   // A whole release number (28.0.1, 29.5.2-rc.1, 28.3.0+dfsg): not "28." or "29.dev".
   const m = /^(\d+)\.(\d+)(?:\.(\d+))?(?:[-+~][0-9A-Za-z.+~-]+)?$/.exec(seen ?? "");
   if (!m || Number(m[1]) < 28) {
-    throw new Error(`this step is held to its network list, and walling its container in needs Docker 28 or later (this engine: ${seen || "version unknown"}) — upgrade Docker`);
+    throw new Error(`this agent is held to its network list, and walling its container in needs Docker 28 or later (this engine: ${seen || "version unknown"}) — upgrade Docker`);
   }
 }
 
@@ -2223,10 +2223,10 @@ export function stepNetwork(door: { host: string; port: number }, image: string,
     run(["network", "disconnect", "-f", name, relayId]);
     run(["network", "rm", name]);
   };
-  if (made.status !== 0) throw new Error(`could not make this step's network: ${(made.stderr || "").trim().slice(0, 300)} — an isolated gateway needs Docker 28 or later; out of addresses means Docker's default-address-pools are used up`);
+  if (made.status !== 0) throw new Error(`could not make this agent's network: ${(made.stderr || "").trim().slice(0, 300)} — an isolated gateway needs Docker 28 or later; out of addresses means Docker's default-address-pools are used up`);
   try {
     const shape = run(["network", "inspect", name, "--format", `{{.Internal}}|{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}|{{.EnableIPv6}}|{{index .Options "com.docker.network.bridge.gateway_mode_ipv6"}}`]).stdout.trim();
-    if (!/^true\|isolated\|(false|true\|isolated)/.test(shape) || (shape.split("|")[2] === "true" && shape.split("|")[3] !== "isolated")) throw new Error(`this step's network ${name} is not internal with an isolated gateway (${shape || "unreadable"})`);
+    if (!/^true\|isolated\|(false|true\|isolated)/.test(shape) || (shape.split("|")[2] === "true" && shape.split("|")[3] !== "isolated")) throw new Error(`this agent's network ${name} is not internal with an isolated gateway (${shape || "unreadable"})`);
     const joined = run(["network", "connect", "--alias", door.host, name, relayId]);
     if (joined.status !== 0) throw new Error(`could not join the egress relay to ${name}: ${(joined.stderr || "").trim().slice(0, 300)}`);
     const members = run(["network", "inspect", name, "--format", "{{range $k, $v := .Containers}}{{$k}} {{end}}"]).stdout;
@@ -2559,13 +2559,13 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // copy is the baseline too, so only this step's own writes come back).
     if (args.divert) {
       const laid = overlayTestWrites(wsIn, args.divert.to);
-      if (laid.length) args.emit("info", `test: this step sees ${laid.length} file${laid.length === 1 ? "" : "s"} earlier steps of this run wrote`);
+      if (laid.length) args.emit("info", `test: this agent sees ${laid.length} file${laid.length === 1 ? "" : "s"} earlier agents of this run wrote`);
     }
     // The run's inputs (FOL-163), at <agentRel>/inputs/ — after the copy and
     // the test overlay, so the copy is their baseline too and a folder of
     // that name in the workspace never mixes in.
     if (args.inputs?.files.length) {
-      if (!args.tenant) throw new Error("a step with inputs needs its account");
+      if (!args.tenant) throw new Error("an agent with inputs needs its account");
       const inputsDir = path.join(wsIn, args.input.agentRel, INPUTS_DIR);
       const staged = await stageRunInputs(args.tenant, path.basename(args.workspaceRoot), args.inputs.runId, args.inputs.files, inputsDir);
       args.emit("info", stagedLine(staged.files, staged.bytes));
@@ -2636,10 +2636,10 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     const walled = args.network && args.network.level !== "open" && args.network.enforced;
     if (walled) {
       if (process.env.FOLDRUN_RUNNER_NETWORK) {
-        throw new Error(`this step is held to its network list, and FOLDRUN_RUNNER_NETWORK (${process.env.FOLDRUN_RUNNER_NETWORK}) is a network foldrun cannot check is walled in: unset it, and each such step gets its own network with the egress proxy as its only way out`);
+        throw new Error(`this agent is held to its network list, and FOLDRUN_RUNNER_NETWORK (${process.env.FOLDRUN_RUNNER_NETWORK}) is a network foldrun cannot check is walled in: unset it, and each such agent gets its own network with the egress proxy as its only way out`);
       }
       const door = egressDoorOf(args.network!.proxy);
-      if ("why" in door) throw new Error(`this step is held to its network list and its container cannot be walled in: ${door.why}`);
+      if ("why" in door) throw new Error(`this agent is held to its network list and its container cannot be walled in: ${door.why}`);
       const net = stepNetwork(door, tag, args.runId);
       stepNet = net;
       flags.push("--network", net.name);
@@ -2768,7 +2768,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
         // cut one here is rare; it is named rather than read from the
         // container's done.json (a copy-out the platform's k8s path does
         // bounded; kept out of the Docker path, FOL-374).
-        if (!done && cutDone) args.emit("error", "the step's result line was cut off in the log");
+        if (!done && cutDone) args.emit("error", "the agent's result line was cut off in the log");
         if (!done && stderrTail.trim()) args.emit("error", stderrTail.trim().slice(0, 1000));
         resolve(done ?? { status: "failed", result: null, costUsd: null });
       });
@@ -2791,7 +2791,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     let pinnedChanged: boolean | undefined;
     if (args.pinned) {
       pinnedChanged = back.status !== 0 || pinnedTreeChanged(wsIn, wsOut);
-      if (pinnedChanged) args.emit("info", "reuse: the step changed its files or they could not be read back — nothing was applied, and its answer is not kept");
+      if (pinnedChanged) args.emit("info", "reuse: the agent changed its files or they could not be read back — nothing was applied, and its answer is not kept");
     } else if (back.status === 0) {
       applied = applyContainerChanges(args.workspaceRoot, wsOut, wsIn, (m) => args.emit("error", m), args.divert, {
         handedBack: args.handedBack?.(),
@@ -2805,7 +2805,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       if (refused.length) args.emit("info", refusedLine(refused));
       if (kept.length) args.emit("info", keptLine(kept));
     } else {
-      args.emit("error", `copy-out failed — the step's file changes were lost:\n${back.stderr.slice(0, 500)}`);
+      args.emit("error", `copy-out failed — the agent's file changes were lost:\n${back.stderr.slice(0, 500)}`);
     }
 
     // Timed after the copy-out, because the container is still alive for it:

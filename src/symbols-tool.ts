@@ -72,7 +72,7 @@ export function buildSymbolsTools(opts: { agentDir: string; workspaceRoot: strin
       const verdict = checkPaths("Read", { file_path: args.file_path }, roots);
       if (!verdict.ok) return { ...text((verdict.reason ?? `"${args.file_path}" may not be read`).replace(/^Read was denied/, "symbols was refused")), isError: true };
       const abs = expandVirtual(args.file_path, roots)?.abs ?? path.resolve(roots.agentDir, args.file_path);
-      if (!allowed(abs)) return { ...text(`symbols was refused: "${args.file_path}" is not a file this step may read`), isError: true };
+      if (!allowed(abs)) return { ...text(`symbols was refused: "${args.file_path}" is not a file this agent may read`), isError: true };
       const r = await symbols.run({ ...args, file_path: abs }, ctx);
       if (r.isError) opts.emit?.("info", `symbols: ${r.text.slice(0, 200)}`);
       return { ...text(r.text), ...(r.isError ? { isError: true } : {}) };

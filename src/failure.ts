@@ -117,9 +117,9 @@ const GIB = 1024 ** 3;
 const fmt = (n: number) => String(Math.round(n * 10) / 10);
 
 /** The refusal line the egress proxy writes (network.ts refusalText). */
-const REFUSED_SITE = /network: (\S+?) is not a site this step may reach/;
+const REFUSED_SITE = /network: (\S+?) is not a site this (?:step|agent) may reach/;
 /** And the bound-secret refusal: a host the step's secrets were not granted to. */
-const REFUSED_SECRET_HOST = /^egress: [A-Z]+ (\S+?) refused — not a host this step's secrets were granted to/;
+const REFUSED_SECRET_HOST = /^egress: [A-Z]+ (\S+?) refused — not a host this (?:step|agent)'s secrets were granted to/;
 
 /** The sites the egress proxy refused this step, newest last: from its
  *  trail, else what its index row kept. `secret`: refused because no secret
@@ -182,7 +182,7 @@ const SCOPES: Record<string, LimitScope> = {
  *  its tests feed every one of them through here). */
 function tooBig(reason: string): FailureExplained | null {
   const kindOf = (unit: string): FailureKind => (unit === "vCPU" ? "cpu" : unit === "GiB" ? "memory" : "disk");
-  const one = /this step holds ([\d.]+) (GiB of disk|GiB|vCPU) and one step on this account may hold ([\d.]+)/.exec(reason);
+  const one = /this (?:step|agent) holds ([\d.]+) (GiB of disk|GiB|vCPU) and one (?:step|agent) on this account may hold ([\d.]+)/.exec(reason);
   if (one) {
     const need = Number(one[1]);
     const cap = Number(one[3]);
@@ -191,7 +191,7 @@ function tooBig(reason: string): FailureExplained | null {
     return {
       class: "policy_denied",
       kind,
-      message: `This step asks for ${fmt(need)} ${what}; one step on this account may hold ${fmt(cap)} ${kind === "cpu" ? "vCPU" : "GiB"}.`,
+      message: `This agent asks for ${fmt(need)} ${what}; one agent on this account may hold ${fmt(cap)} ${kind === "cpu" ? "vCPU" : "GiB"}.`,
       fix: `Ask for less with size: or resources: on the agent, ${UPGRADE}.`,
       used: need,
       allowed: cap,
@@ -199,7 +199,7 @@ function tooBig(reason: string): FailureExplained | null {
       scope: "step",
     };
   }
-  const pool = /this step holds ([\d.]+) (GiB of disk|GiB|vCPU), more than (this run's|this workspace's|this account's|the install's|the largest node's) ([\d.]+)/.exec(reason);
+  const pool = /this (?:step|agent) holds ([\d.]+) (GiB of disk|GiB|vCPU), more than (this run's|this workspace's|this account's|the install's|the largest node's) ([\d.]+)/.exec(reason);
   if (pool) {
     const need = Number(pool[1]);
     const cap = Number(pool[4]);
@@ -210,14 +210,14 @@ function tooBig(reason: string): FailureExplained | null {
       scope === "run" ? "Ask for less with size: or resources: on the agent, or raise the flow's compute:."
       : scope === "workspace" ? "Ask for less with size: or resources: on the agent, or raise the project's compute: (its AGENTS.md)."
       : scope === "account" ? `Ask for less with size: or resources: on the agent, raise the account's compute: (Settings → Policies → Governance), ${UPGRADE}.`
-      : "Ask for less with size: or resources: on the agent: no machine here can hold a step this big.";
+      : "Ask for less with size: or resources: on the agent: no machine here can hold an agent this big.";
     return {
       class: "policy_denied",
       kind,
       message:
         scope === "node"
-          ? `This step asks for ${fmt(need)} ${what}; the largest machine here holds ${fmt(cap)}.`
-          : `This step alone asks for ${fmt(need)} ${what}, more than ${pool[3]} ${fmt(cap)} for all its steps together.`,
+          ? `This agent asks for ${fmt(need)} ${what}; the largest machine here holds ${fmt(cap)}.`
+          : `This agent alone asks for ${fmt(need)} ${what}, more than ${pool[3]} ${fmt(cap)} for all its agents together.`,
       fix,
       used: need,
       allowed: cap,
@@ -286,7 +286,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     return {
       class: "policy_denied",
       kind: "security",
-      message: "This step was stopped by a platform security control.",
+      message: "This agent was stopped by a platform security control.",
       fix: "If you think this is a mistake, write to hello@foldrun.io with the run's id.",
     };
   }
@@ -313,7 +313,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
   const refusedForCmd = cmd && step ? refusedSites(step).at(-1) : undefined;
   if (refusedForCmd) return networkRefusal(refusedForCmd, true, firstSentence(text));
   if (cmd && cmd[2] !== "SIGKILL") {
-    return { class: "user_code_error", kind: "code", message: firstSentence(text), fix: "The step's trail has the command's output; fix the command or what it runs and rerun." };
+    return { class: "user_code_error", kind: "code", message: firstSentence(text), fix: "The agent's trail has the command's output; fix the command or what it runs and rerun." };
   }
   if (cmd) return explainFailure(text.split(" — ")[0].replace(/^run: /, ""), step, ctx);
 
@@ -328,8 +328,8 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     return {
       class: /ephemeral|disk/i.test(text) ? "disk_full" : "oom",
       kind: "platform",
-      message: `The machine the step ran on ran short of ${/ephemeral|disk/i.test(text) ? "disk" : "memory"} and the cluster evicted the step.`,
-      fix: "Rerun it; if it happens again, a smaller size: or resources: makes the step easier to place.",
+      message: `The machine the agent ran on ran short of ${/ephemeral|disk/i.test(text) ? "disk" : "memory"} and the cluster evicted the agent.`,
+      fix: "Rerun it; if it happens again, a smaller size: or resources: makes the agent easier to place.",
     };
   }
   if (DISK.test(text)) {
@@ -338,8 +338,8 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     return {
       class: "disk_full",
       kind: "disk",
-      message: allowed ? `The step ran out of disk. Disk limit: ${fmt(allowed)} GiB.` : "The step ran out of disk.",
-      fix: "Give it more with resources: { disk: … } or a larger size: (up to what your plan allows one step), or have it write less at once — large files in parts.",
+      message: allowed ? `The agent ran out of disk. Disk limit: ${fmt(allowed)} GiB.` : "The agent ran out of disk.",
+      fix: "Give it more with resources: { disk: … } or a larger size: (up to what your plan allows one agent), or have it write less at once — large files in parts.",
       ...(allowed ? { used: null, allowed, unit: "GiB" as const, scope: "step" as const } : {}),
     };
   }
@@ -349,9 +349,9 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
       class: "oom",
       kind: "memory",
       message: memGiB
-        ? `The step ran out of memory. Memory limit: ${fmt(memGiB)} GiB${used !== null ? `; last recorded peak: ${fmt(used)} GiB` : ""}.`
-        : "The step ran out of memory.",
-      fix: `Give it more with a larger size: (large, heavy) or resources: { memory: … } — up to what your plan allows one step, ${UPGRADE} — or have it hold less at once.`,
+        ? `The agent ran out of memory. Memory limit: ${fmt(memGiB)} GiB${used !== null ? `; last recorded peak: ${fmt(used)} GiB` : ""}.`
+        : "The agent ran out of memory.",
+      fix: `Give it more with a larger size: (large, heavy) or resources: { memory: … } — up to what your plan allows one agent, ${UPGRADE} — or have it hold less at once.`,
       ...(memGiB ? { used, allowed: memGiB, unit: "GiB" as const, scope: "step" as const } : {}),
     };
   }
@@ -362,8 +362,8 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     return {
       class: "timeout",
       kind: "timeout",
-      message: `The step ran past its timeout: ${secs} seconds.`,
-      fix: "Raise timeout: on the step (in seconds), or give it less to do in one step.",
+      message: `The agent ran past its timeout: ${secs} seconds.`,
+      fix: "Raise timeout: on the agent's line in the flow (in seconds), or give it less to do at once.",
       used: null,
       allowed: secs,
       unit: "s",
@@ -371,7 +371,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     };
   }
   if (/\bDeadlineExceeded\b/.test(text)) {
-    return { class: "timeout", kind: "timeout", message: "The step's sandbox ran past its time limit and was ended.", fix: "Rerun it; if it happens again, give the step less to do or a longer timeout:." };
+    return { class: "timeout", kind: "timeout", message: "The agent's sandbox ran past its time limit and was ended.", fix: "Rerun it; if it happens again, give the agent less to do or a longer timeout:." };
   }
 
   // The error itself is the egress proxy's refusal.
@@ -427,10 +427,10 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
 
   const lastError = step?.events.filter((e) => e.type === "error").at(-1);
   if (lastError?.check || facts?.check || /^verify\b|^output: json|^schema:/.test(text)) {
-    return { class: "user_code_error", kind: "check", message: `The step's check did not hold: ${firstSentence(text)}`, fix: "Read the step's reply against what the check asks; change the check or the agent's instructions." };
+    return { class: "user_code_error", kind: "check", message: `The agent's check did not hold: ${firstSentence(text)}`, fix: "Read the agent's reply against what the check asks; change the check or the agent's instructions." };
   }
   if (/\b(Claude Code process|model process|the model stream ended|api\.anthropic\.com)\b/.test(text)) {
-    return { class: "model_error", kind: "model", message: `The model's process failed: ${firstSentence(text)}`, fix: "Rerun it; if it fails the same way, the step's trail has the model's last words." };
+    return { class: "model_error", kind: "model", message: `The model's process failed: ${firstSentence(text)}`, fix: "Rerun it; if it fails the same way, the agent's trail has the model's last words." };
   }
 
   // The step's own program gave up, and the proxy had also refused it a
@@ -440,7 +440,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
   if (refused) return networkRefusal(refused, true, firstSentence(text));
 
   if (/exited \(code \d+\)|exit code \d+|\(exit \d+\)|Traceback \(most recent call last\)|^hook\b|^script\b|^tool\b|SyntaxError|TypeError|ReferenceError/.test(text)) {
-    return { class: "user_code_error", kind: "code", message: firstSentence(text), fix: "The step's trail has the program's output; fix the script, tool or hook it names and rerun." };
+    return { class: "user_code_error", kind: "code", message: firstSentence(text), fix: "The agent's trail has the program's output; fix the script, tool or hook it names and rerun." };
   }
   // A bucket, not a diagnosis: the ops log counts the unknown as ours.
   return { class: "platform_error", kind: "other", message: firstSentence(text), fix: null };
@@ -454,7 +454,7 @@ function networkRefusal(r: { host: string; secret: boolean }, onTrail: boolean, 
   return {
     class: "policy_denied",
     kind: "network",
-    message: onTrail ? `${after.replace(/[.\s]+$/, "")}. A request to ${r.host} was also refused: ${why}.` : `The step was refused ${r.host}: ${why}.`,
+    message: onTrail ? `${after.replace(/[.\s]+$/, "")}. A request to ${r.host} was also refused: ${why}.` : `The agent was refused ${r.host}: ${why}.`,
     fix: r.secret
       ? `If a secret is meant for ${r.host}, bind it there: \`foldrun secrets sites NAME ${r.host}\`.`
       : `If this agent should reach ${r.host}, add just this site: network: [${r.host}] on the agent — the rest of its network: stays as it is.`,
@@ -465,7 +465,7 @@ function networkRefusal(r: { host: string; secret: boolean }, onTrail: boolean, 
 /** The reason's first line, trimmed to a sentence a table cell can hold. */
 function firstSentence(text: string): string {
   const line = (text.split("\n").find((l) => l.trim()) ?? "").trim();
-  return line.length > 300 ? `${line.slice(0, 297)}…` : line || "The step failed without saying why.";
+  return line.length > 300 ? `${line.slice(0, 297)}…` : line || "The agent failed without saying why.";
 }
 
 /** Do this step's events carry their times? A record written before they

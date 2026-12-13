@@ -169,7 +169,7 @@ export interface ExecOptions {
   /** Time spent waiting for a person's answer (ask_person) stops this
    *  step's `timeout:` clock (FOL-654): the same object the ask tool holds. */
   personWaits?: PersonWaits;
-  /** FOL-167: who a tool.call hook's `ask` goes to (hook-ask.ts buildApprover,
+  /** FOL-167: who a tool.before hook's `ask` goes to (hook-ask.ts buildApprover,
    *  sharing the try's paid waiting with ask_person). Absent: nobody can
    *  approve here, and a call a hook asks about does not run. */
   approve?: Approver;
@@ -475,7 +475,7 @@ export async function executeStep(
   // run: (FOL-667) — a command outside its sandbox is refused at the door, before any folder, link, hook or
   // file is made (Codex r2, r3).
   if (opts.command !== undefined && opts.commandInSandbox !== true) {
-    opts.emit("error", "run: a command step runs only inside its sandbox, and this executor is not in one — the command did not run", { commandNotRun: true });
+    opts.emit("error", "run: a run: line runs only inside its sandbox, and this executor is not in one — the command did not run", { commandNotRun: true });
     return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
   }
   // `workspace/…` for the shell, the scripts and a shell `verify:` — the
@@ -493,7 +493,7 @@ export async function executeStep(
       ? startStepWatchdogThread({
           mcpServers: opts.mcpServers as Record<string, unknown>,
           onStop: (n) =>
-            opts.emit("info", `stopped ${n.command}: the sandbox held ${Math.round(n.usedBytes / 2 ** 20)} MiB of its ${Math.round(n.limitBytes / 2 ** 20)} MiB, and the largest command goes before the step does`),
+            opts.emit("info", `stopped ${n.command}: the sandbox held ${Math.round(n.usedBytes / 2 ** 20)} MiB of its ${Math.round(n.limitBytes / 2 ** 20)} MiB, and the largest command goes before the agent does`),
         })
       : () => {};
   // run: (FOL-667) — the command's input files, in this attempt's own folder outside the workspace (parallel
@@ -570,7 +570,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     const r = resolveHooks({ workspaceRoot, libraryRoot, names: opts.hookNames });
     const bad = [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors];
     if (bad.length) {
-      emit("error", `hooks: ${bad.join("; ")} — the step is refused rather than run without its hooks`);
+      emit("error", `hooks: ${bad.join("; ")} — the agent is refused rather than run without its hooks`);
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     }
     hooks = [...hooks, ...r.hooks];
@@ -580,31 +580,31 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const record = (r: HookRecord, via?: string) =>
     emit(r.did === "error" || r.did === "deny" ? "error" : "info", hookLine(r), { hook: r, ...(via ? { subagent: via } : {}) });
 
-  // step.start — a gate: context it returns goes in front of the task; a
+  // agent.before — a gate: context it returns goes in front of the task; a
   // hook that fails refuses the step rather than run it unguarded.
   let prompt = opts.prompt;
-  for (const hook of hooks.filter((h) => h.on === "step.start")) {
-    const a = await callHook(hook, { ...hookBase, event: "step.start", hook: hook.name, prompt });
+  for (const hook of hooks.filter((h) => h.on === "agent.before")) {
+    const a = await callHook(hook, { ...hookBase, event: "agent.before", hook: hook.name, prompt });
     if (!a.ok) {
-      record({ hook: hook.name, event: "step.start", did: "error", reason: `${a.failure}, so the step is refused`, ms: a.ms });
+      record({ hook: hook.name, event: "agent.before", did: "error", reason: `${a.failure}, so the agent is refused`, ms: a.ms });
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     }
     // Exit 2 is a deny on every event (runHook). On a gate that means the
     // step does not run — it used to come back ok with no context, and the
     // step went ahead as if the hook had agreed.
     if (a.decision === "deny") {
-      record({ hook: hook.name, event: "step.start", did: "deny", reason: `${a.reason}, so the step is refused`, ms: a.ms });
+      record({ hook: hook.name, event: "agent.before", did: "deny", reason: `${a.reason}, so the agent is refused`, ms: a.ms });
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     }
     if (a.context) {
       prompt = `${prompt}\n\n${a.context}`;
-      record({ hook: hook.name, event: "step.start", did: "context", ms: a.ms });
+      record({ hook: hook.name, event: "agent.before", did: "context", ms: a.ms });
     } else if (a.note) {
-      record({ hook: hook.name, event: "step.start", did: "note", reason: a.note, ms: a.ms });
+      record({ hook: hook.name, event: "agent.before", did: "note", reason: a.note, ms: a.ms });
     }
   }
-  const toolHooks = hooks.filter((h) => h.on === "tool.call");
-  // The SDK's own timeout for the PreToolUse callback: every tool.call hook
+  const toolHooks = hooks.filter((h) => h.on === "tool.before");
+  // The SDK's own timeout for the PreToolUse callback: every tool.before hook
   // in turn at its own timeout, the longest wait for a person when one of
   // them may ask (FOL-167), and a margin for foldrun's own checks. Past it
   // the call is blocked (onFailure below), so it must never be the shorter.
@@ -613,10 +613,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       + (toolHooks.some(hookMayAsk) ? Math.max(0, opts.approvalWaitSec ?? 0) + 30 : 0)
       + 60,
   );
-  const resultHooks = hooks.filter((h) => h.on === "tool.result");
+  const resultHooks = hooks.filter((h) => h.on === "tool.after");
 
   // run: (FOL-667) — the command in place of the model, through the gates the agent's own Bash goes through:
-  // its grant, the shell checks, and every tool.call hook (a rewrite is checked again before it runs).
+  // its grant, the shell checks, and every tool.before hook (a rewrite is checked again before it runs).
   let commandStdout: string | null = null;
   let commandStdoutCut = false;
   if (opts.command !== undefined) {
@@ -624,20 +624,20 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       emit("error", `run: ${why} — the command did not run`, { commandNotRun: true });
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     };
-    if (opts.commandInSandbox !== true) return refuse("a command step runs only inside its sandbox, and this executor is not in one");
-    if (!opts.allowed.includes("Bash")) return refuse("this agent may not use Bash (its tools: or disallowedTools:), and a command step runs with the agent's own rights");
+    if (opts.commandInSandbox !== true) return refuse("a run: line runs only inside its sandbox, and this executor is not in one");
+    if (!opts.allowed.includes("Bash")) return refuse("this agent may not use Bash (its tools: or disallowedTools:), and a run: line runs with the agent's own rights");
     let command = opts.command;
     const first = checkBashInput({ command });
     if (!first.ok) return refuse(first.reason ?? "the shell check refused it");
     if (toolHooks.length) {
       const v = await runToolCallHooks(toolHooks, { tool: "Bash", input: { command }, base: hookBase }, callHook);
       for (const r of v.records) record(r);
-      if (v.decision === "deny") return refuse(v.reason ?? "a tool.call hook refused it");
+      if (v.decision === "deny") return refuse(v.reason ?? "a tool.before hook refused it");
       if (v.input) {
         const again = checkBashInput(v.input as Record<string, unknown>);
         if (!again.ok) return refuse(again.reason ?? "the shell check refused the rewrite");
         command = String((v.input as Record<string, unknown>).command ?? "");
-        if (!command.trim()) return refuse("a tool.call hook rewrote it to nothing");
+        if (!command.trim()) return refuse("a tool.before hook rewrote it to nothing");
       }
       // FOL-167: a hook asked a person — about the command as it will run,
       // every rewrite and check done. No yes, no shell.
@@ -766,7 +766,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           // Fail closed (FOL-167): the SDK's default lets the call go ahead
           // when this callback throws, answers wrongly or outlasts its
           // timeout — a guard that breaks must not become an open door. The
-          // timeout outlasts every tool.call hook in turn and, when one may
+          // timeout outlasts every tool.before hook in turn and, when one may
           // ask, the longest wait for a person.
           onFailure: "block" as const,
           timeout: preToolTimeoutSec,
@@ -810,7 +810,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                 return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: refusal.message } };
               }
             }
-            // tool.call hooks — after foldrun's own checks, so a hook never
+            // tool.before hooks — after foldrun's own checks, so a hook never
             // sees a call that was going to be refused anyway, and handed the
             // input as the tool would get it (the workspace/ prefix expanded).
             if (toolHooks.length) {
@@ -901,14 +901,14 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
               PostToolUse: [{
                 hooks: [async (hookInput: HookInput) => {
                   if (hookInput.hook_event_name !== "PostToolUse") return {};
-                  // tool.result hooks watch: the call has happened, so one
+                  // tool.after hooks watch: the call has happened, so one
                   // that fails is recorded and the step goes on.
                   for (const hook of resultHooks) {
                     if (!matchesTool(hook.tool, hookInput.tool_name)) continue;
                     const response = (hookInput as { tool_response?: unknown }).tool_response;
-                    const a = await callHook(hook, { ...hookBase, event: "tool.result", hook: hook.name, tool: { name: hookInput.tool_name, input: hookInput.tool_input ?? {} }, result: response ?? null });
-                    if (!a.ok) record({ hook: hook.name, event: "tool.result", did: "error", tool: hookInput.tool_name, reason: a.failure, ms: a.ms });
-                    else if (a.note) record({ hook: hook.name, event: "tool.result", did: "note", tool: hookInput.tool_name, reason: a.note, ms: a.ms });
+                    const a = await callHook(hook, { ...hookBase, event: "tool.after", hook: hook.name, tool: { name: hookInput.tool_name, input: hookInput.tool_input ?? {} }, result: response ?? null });
+                    if (!a.ok) record({ hook: hook.name, event: "tool.after", did: "error", tool: hookInput.tool_name, reason: a.failure, ms: a.ms });
+                    else if (a.note) record({ hook: hook.name, event: "tool.after", did: "note", tool: hookInput.tool_name, reason: a.note, ms: a.ms });
                   }
                   if (!opts.inbox) return {};
                   // A sub-agent's call: the message is for the step's own
@@ -1115,10 +1115,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         if (e.ran === false) ledger.delete(callId);
         podState.lost = { cause: e.kind, detail: (e.kind === "needs-full" ? e.why : e.error) ?? "connection closed" };
         emit("info", e.kind === "needs-full"
-          ? `browser pod: this call needs a browser in the step, which the slim image has not (${podState.lost.detail}) — stopping the step`
+          ? `browser pod: this call needs a browser beside the agent, which the slim image has not (${podState.lost.detail}) — stopping the agent`
           : closedAgain
-            ? `browser pod: lost — the call dropped again after the reconnect (${podState.lost.detail}${podAt(e.at)}) — stopping the step`
-            : `browser pod: lost after ${podState.reconnects} reconnect tr${podState.reconnects === 1 ? "y" : "ies"} (${podState.lost.detail}${podAt(e.at)}) — stopping the step`);
+            ? `browser pod: lost — the call dropped again after the reconnect (${podState.lost.detail}${podAt(e.at)}) — stopping the agent`
+            : `browser pod: lost after ${podState.reconnects} reconnect tr${podState.reconnects === 1 ? "y" : "ies"} (${podState.lost.detail}${podAt(e.at)}) — stopping the agent`);
         endWith("pod-lost");
       }
     }
@@ -1149,7 +1149,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       if (ceiling) {
         spentUsd = spentNow();
         if (spentUsd >= ceiling) {
-          emit("error", `over budget — this step reached $${spentUsd.toFixed(4)} of its $${ceiling.toFixed(4)} ceiling mid-turn and was stopped (${opts.budgetNote ?? "budget: in the flow file"})`);
+          emit("error", `over budget — this agent reached $${spentUsd.toFixed(4)} of its $${ceiling.toFixed(4)} ceiling mid-turn and was stopped (${opts.budgetNote ?? "budget: in the flow file"})`);
           status = "failed";
           break;
         }
@@ -1215,7 +1215,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       if (ceiling && u) {
         spentUsd = spentNow();
         if (spentUsd >= ceiling) {
-          emit("error", `over budget — this step reached $${spentUsd.toFixed(4)} of its $${ceiling.toFixed(4)} ceiling mid-turn and was stopped (${opts.budgetNote ?? "budget: in the flow file"})`);
+          emit("error", `over budget — this agent reached $${spentUsd.toFixed(4)} of its $${ceiling.toFixed(4)} ceiling mid-turn and was stopped (${opts.budgetNote ?? "budget: in the flow file"})`);
           status = "failed";
           break;
         }
@@ -1294,7 +1294,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         emit("error", `refused before it ran: ${String((d as { tool_name?: unknown }).tool_name ?? "a tool")}`);
       }
       if (message.subtype === "error_max_turns") {
-        emit("error", `stopped after ${opts.maxTurns ?? "its"} turns (max_turns: in the flow file) — the step did not finish`);
+        emit("error", `stopped after ${opts.maxTurns ?? "its"} turns (max_turns: in the flow file) — the agent did not finish`);
       } else if (message.subtype !== "success" && opts.engine === "foldrun") {
         // Why it did not finish, when foldrun's loop said: a reply cut off at
         // the output limit, a refusal, a full context (engine-loop.ts endOf).
@@ -1342,16 +1342,16 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     }
     costUsd = priced;
     usage ??= summed;
-    emit("info", `cost from ${turns.size} model turn${turns.size === 1 ? "" : "s"}: $${priced.toFixed(4)} — the step ended before the model's closing total`);
+    emit("info", `cost from ${turns.size} model turn${turns.size === 1 ? "" : "s"}: $${priced.toFixed(4)} — the agent ended before the model's closing total`);
   }
   if (ended === "timeout") {
-    emit("error", `timed out after ${opts.timeoutSec}s (timeout: in the flow file) — the step was stopped with the files it wrote so far kept`);
+    emit("error", `timed out after ${opts.timeoutSec}s (timeout: in the flow file) — the agent was stopped with the files it wrote so far kept`);
     status = "failed";
   } else if (ended === "stopped") {
-    emit("error", "stopped by a person mid-step");
+    emit("error", "stopped by a person while the agent was working");
     status = "failed";
   } else if (ended === "limits") {
-    emit("error", `stopped: ${counter.refused} calls were refused by this step's limits and the model kept calling — it is stuck (raise them with \`limits:\` if the work really needs more calls)`);
+    emit("error", `stopped: ${counter.refused} calls were refused by this agent's limits and the model kept calling — it is stuck (raise them with \`limits:\` if the work really needs more calls)`);
     status = "failed";
   } else if (ended === "pod-lost") {
     // The runner says what happens next — a re-run on the full image, or a
@@ -1375,16 +1375,16 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       "the model stream ended without a result — the model process likely died (out of memory?)",
     );
   }
-  // step.end hooks watch the reply, and may rewrite it. One that fails is
+  // agent.after hooks watch the reply, and may rewrite it. One that fails is
   // recorded and the reply stands: the work it describes is done.
   if (status === "completed") {
-    for (const hook of hooks.filter((h) => h.on === "step.end")) {
-      const a = await callHook(hook, { ...hookBase, event: "step.end", hook: hook.name, reply: texts.join("\n").trim() });
-      if (!a.ok) record({ hook: hook.name, event: "step.end", did: "error", reason: a.failure, ms: a.ms });
+    for (const hook of hooks.filter((h) => h.on === "agent.after")) {
+      const a = await callHook(hook, { ...hookBase, event: "agent.after", hook: hook.name, reply: texts.join("\n").trim() });
+      if (!a.ok) record({ hook: hook.name, event: "agent.after", did: "error", reason: a.failure, ms: a.ms });
       else if (a.reply !== undefined) {
         texts.splice(0, texts.length, a.reply);
-        record({ hook: hook.name, event: "step.end", did: "reply", ms: a.ms });
-      } else if (a.note) record({ hook: hook.name, event: "step.end", did: "note", reason: a.note, ms: a.ms });
+        record({ hook: hook.name, event: "agent.after", did: "reply", ms: a.ms });
+      } else if (a.note) record({ hook: hook.name, event: "agent.after", did: "note", reason: a.note, ms: a.ms });
     }
   }
   const result = texts.join("\n").trim() || null;
@@ -1400,7 +1400,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // it is the failure the next step would otherwise inherit as garbage.
   let data: unknown = undefined;
   if (status === "completed" && opts.output === "json") {
-    // A command's stdout is one JSON value, read whole (any value: false and 42 too), and a step.end hook's
+    // A command's stdout is one JSON value, read whole (any value: false and 42 too), and a agent.after hook's
     // rewrite of the reply never changes it (FOL-667, Codex).
     const extracted = opts.command !== undefined ? strictJson(commandStdout, commandStdoutCut) : extractJson(result);
     if (extracted.ok) {
@@ -1696,7 +1696,7 @@ export async function checkVerify(
 export function judgePrompt(rubric: string, reply: string, work: string): string {
   const shown = reply.slice(0, 20_000);
   const context = work.trim() && work.trim() !== reply.trim()
-    ? `Everything the step wrote while working, for context. "The reply" means only the reply block below, ` +
+    ? `Everything the agent wrote while working, for context. "The reply" means only the reply block below, ` +
       `never this:\n<work>\n${work.slice(-20_000)}\n</work>\n\n`
     : "";
   return (

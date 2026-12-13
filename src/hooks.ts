@@ -18,9 +18,9 @@
 // stdout. Exit 0 with an answer; exit 2 denies with stderr as the reason
 // (the common convention); anything else is a failure.
 //
-// Gates fail closed. A tool.call or step.start hook that throws, times out or
+// Gates fail closed. A tool.before or agent.before hook that throws, times out or
 // answers with the wrong shape refuses the call — a guard that crashes must
-// not become an open door. A watcher (tool.result, step.end) that fails is
+// not become an open door. A watcher (tool.after, agent.after) that fails is
 // recorded and the step goes on: what it watches has already happened.
 //
 // A hook has no more reach than the agent: it runs as a child of the step,
@@ -34,17 +34,29 @@ import os from "node:os";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import matter from "./matter.ts";
 
-/** `delivery` is a flow's, at its webhook's door before any run (door.ts);
- *  `start` is asked before any new run is made at a door (start-hooks.ts,
+/** `webhook.before` is a flow's, at its webhook's door before any run (door.ts);
+ *  `run.before` is asked before any new run is made at a door (start-hooks.ts,
  *  In/Out S3); the four others are a step's. */
-export const HOOK_EVENTS = ["tool.call", "tool.result", "step.start", "step.end", "delivery", "start"] as const;
+export const HOOK_EVENTS = ["tool.before", "tool.after", "agent.before", "agent.after", "webhook.before", "run.before"] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 /** The events a step fires: a hook of another event named in a step's
  *  `hooks:` (a start hook on an agent, for its direct runs) is not a step hook. */
-export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set(["tool.call", "tool.result", "step.start", "step.end"]);
+export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set(["tool.before", "tool.after", "agent.before", "agent.after"]);
+
+/** Event names that are gone, and what replaced them (13 Dec 2026: a flow
+ *  calls agents, it has no steps). No alias: a hook.md still on an old name
+ *  is refused, by name, with the new one. */
+export const RENAMED_EVENTS: Readonly<Record<string, HookEvent>> = {
+  "step.start": "agent.before",
+  "step.end": "agent.after",
+  "tool.call": "tool.before",
+  "tool.result": "tool.after",
+  delivery: "webhook.before",
+  start: "run.before",
+};
 
 /** Events that decide something before it happens: a failure refuses. */
-const GATES: ReadonlySet<HookEvent> = new Set(["tool.call", "step.start", "delivery", "start"]);
+const GATES: ReadonlySet<HookEvent> = new Set(["tool.before", "agent.before", "webhook.before", "run.before"]);
 
 export const HOOK_TIMEOUT_DEFAULT = { gate: 30, watch: 60 } as const;
 export const HOOK_TIMEOUT_MAX = 120;
@@ -52,8 +64,8 @@ export const HOOK_TIMEOUT_MAX = 120;
 export const DOOR_TIMEOUT = { default: 1, max: 3 } as const;
 export const HOOK_CODE_MAX = 100 * 1024;
 /** What a hook may be granted in its hook.md `can:` (FOL-167). `ask`: a
- *  tool.call hook may answer `decision: "ask"` — the call waits for a person
- *  to approve it. Only tool.call hooks, for now: a step.start ask would park
+ *  tool.before hook may answer `decision: "ask"` — the call waits for a person
+ *  to approve it. Only tool.before hooks, for now: a agent.before ask would park
  *  the step, which is not built. */
 export const HOOK_CAN = ["ask"] as const;
 export type HookCan = (typeof HOOK_CAN)[number];
@@ -72,16 +84,16 @@ export interface HookDef {
   dir: string;
   scope: "workspace" | "account";
   on: HookEvent;
-  /** `tool:` — which tools a tool.call / tool.result hook sees. Unset is all. */
+  /** `tool:` — which tools a tool.before / tool.after hook sees. Unset is all. */
   tool?: string;
   timeoutSec: number;
   description?: string;
   /** `secrets:` — the names, among the step's own secrets, this hook is
-   *  handed in its environment (a step.start check of a webhook's signature
+   *  handed in its environment (a agent.before check of a webhook's signature
    *  needs the provider's key). Unset: none, as before. */
   secrets?: string[];
   /** `can:` — what this hook is granted beyond allow and deny (FOL-167).
-   *  `ask` lets a tool.call hook hand the call to a person to approve. The
+   *  `ask` lets a tool.before hook hand the call to a person to approve. The
    *  grant belongs to the hook folder that resolved (a workspace hook that
    *  shadows a library one carries only its own hook.md's grant). */
   can?: HookCan[];
@@ -91,7 +103,7 @@ export interface HookDef {
 }
 
 /** May this hook answer `ask`? */
-export const hookMayAsk = (hook: Pick<HookDef, "on" | "can">): boolean => hook.on === "tool.call" && !!hook.can?.includes("ask");
+export const hookMayAsk = (hook: Pick<HookDef, "on" | "can">): boolean => hook.on === "tool.before" && !!hook.can?.includes("ask");
 
 /** Read hook.md, or say in one sentence why it is not a hook. */
 export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { error: string } {
@@ -108,14 +120,16 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   }
   const on = data.on;
   if (typeof on !== "string" || !(HOOK_EVENTS as readonly string[]).includes(on)) {
+    const renamed = typeof on === "string" ? RENAMED_EVENTS[on] : undefined;
+    if (renamed) return { error: `hooks/${name}/hook.md: on: ${on} is now on: ${renamed} — the event was renamed; write on: ${renamed}` };
     return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (run.end is not available yet)" : ""}` };
   }
   const event = on as HookEvent;
   if (data.tool !== undefined && (typeof data.tool !== "string" || !data.tool.trim())) {
     return { error: `hooks/${name}/hook.md: tool: is a tool name or pattern, like Bash, Write|Edit or mcp__*` };
   }
-  if (data.tool !== undefined && event !== "tool.call" && event !== "tool.result") {
-    return { error: `hooks/${name}/hook.md: tool: only means something on tool.call and tool.result` };
+  if (data.tool !== undefined && event !== "tool.before" && event !== "tool.after") {
+    return { error: `hooks/${name}/hook.md: tool: only means something on tool.before and tool.after` };
   }
   // It runs through `node --eval`, one argument, which Linux caps at 128 KB.
   let code: string;
@@ -136,16 +150,16 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (can === null || can.some((x) => typeof x !== "string" || !(HOOK_CAN as readonly string[]).includes(x))) {
     return { error: `hooks/${name}/hook.md: can: is a list of what the hook may do beyond allow and deny — ${HOOK_CAN.join(", ")}` };
   }
-  if (can.includes("ask") && event !== "tool.call") {
-    return { error: `hooks/${name}/hook.md: can: [ask] is only for a tool.call hook — it asks a person to approve one call` };
+  if (can.includes("ask") && event !== "tool.before") {
+    return { error: `hooks/${name}/hook.md: can: [ask] is only for a tool.before hook — it asks a person to approve one call` };
   }
   // A start hook decides from the start alone: it is handed no secret (S3).
-  if (event === "start" && secrets !== undefined) {
-    return { error: `hooks/${name}/hook.md: a start hook takes no secrets: — it decides from the start itself (who, which door, which flow or agent, the task)` };
+  if (event === "run.before" && secrets !== undefined) {
+    return { error: `hooks/${name}/hook.md: a run.before hook takes no secrets: — it decides from the start itself (who, which door, which flow or agent, the task)` };
   }
   // A delivery or start hook answers a caller that is waiting on the line: a
   // second by default, three at most (door.ts DOOR_LIMITS).
-  const door = event === "delivery" || event === "start";
+  const door = event === "webhook.before" || event === "run.before";
   const deflt = door ? DOOR_TIMEOUT.default : GATES.has(event) ? HOOK_TIMEOUT_DEFAULT.gate : HOOK_TIMEOUT_DEFAULT.watch;
   const max = door ? DOOR_TIMEOUT.max : HOOK_TIMEOUT_MAX;
   const timeout = data.timeout === undefined ? deflt : Number(data.timeout);
@@ -245,15 +259,15 @@ export function matchesTool(pattern: string | undefined, tool: string): boolean 
 /** What one hook said, normalised. */
 export interface HookAnswer {
   ok: boolean;
-  /** tool.call — `ask` only from a hook granted it (`can: [ask]`). */
+  /** tool.before — `ask` only from a hook granted it (`can: [ask]`). */
   decision?: "allow" | "deny" | "ask";
   reason?: string;
   input?: Record<string, unknown>;
-  /** step.start */
+  /** agent.before */
   context?: string;
-  /** step.end */
+  /** agent.after */
   reply?: string;
-  /** tool.result / anything: a line for the trail */
+  /** tool.after / anything: a line for the trail */
   note?: string;
   /** Why it failed — threw, timed out, wrong shape. */
   failure?: string;
@@ -293,8 +307,8 @@ export async function runHook(
   const done = (a: Omit<HookAnswer, "ms">): HookAnswer => ({ ...a, ms: Date.now() - started });
   // Never as Node: a delivery hook is customer code on the web server and
   // runs only in door.ts's engine.
-  if (hook.on === "delivery") return Promise.resolve(done({ ok: false, failure: "a delivery hook runs at a webhook's door (runDoorHook), never as a step's process" }));
-  if (hook.on === "start") return Promise.resolve(done({ ok: false, failure: "a start hook runs at a door before a run exists (runStartHooks), never as a step's process" }));
+  if (hook.on === "webhook.before") return Promise.resolve(done({ ok: false, failure: "a webhook.before hook runs at a webhook's door (runDoorHook), never as an agent's process" }));
+  if (hook.on === "run.before") return Promise.resolve(done({ ok: false, failure: "a run.before hook runs at a door before a run exists (runStartHooks), never as an agent's process" }));
   return new Promise((resolve) => {
     let out = "";
     let err = "";
@@ -364,7 +378,7 @@ export async function runHook(
 /** The last JSON object a hook printed, checked against its event's shape. */
 export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: boolean } = {}): Omit<HookAnswer, "ms"> {
   const lines = stdout.trim().split("\n").map((l) => l.trim()).filter(Boolean);
-  if (!lines.length) return { ok: true, decision: on === "tool.call" ? "allow" : undefined };
+  if (!lines.length) return { ok: true, decision: on === "tool.before" ? "allow" : undefined };
   let a: unknown;
   try { a = JSON.parse(lines[lines.length - 1]); } catch { return { ok: false, failure: "its last line of output is not JSON" }; }
   if (!a || typeof a !== "object" || Array.isArray(a)) return { ok: false, failure: "it answered with something other than a JSON object" };
@@ -372,7 +386,7 @@ export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: bool
   const str = (k: string) => (o[k] === undefined ? undefined : typeof o[k] === "string" ? (o[k] as string) : null);
   const note = str("note");
   if (note === null) return { ok: false, failure: "note must be text" };
-  if (on === "tool.call") {
+  if (on === "tool.before") {
     const decision = o.decision ?? "allow";
     // `ask` (FOL-167) only from a hook its hook.md grants it: a hook that was
     // not given the right to page a person fails, and a failure denies.
@@ -385,7 +399,7 @@ export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: bool
     if (o.input !== undefined && (!o.input || typeof o.input !== "object" || Array.isArray(o.input))) return { ok: false, failure: "input must be the tool's whole input, as an object" };
     return { ok: true, decision, ...(reason ? { reason } : {}), ...(o.input ? { input: o.input as Record<string, unknown> } : {}), ...(note ? { note } : {}) };
   }
-  if (on === "step.start") {
+  if (on === "agent.before") {
     // A decision here used to be dropped: `{"decision":"deny"}` let the step
     // run (only exit 2 refused it). A deny refuses now; anything else that is
     // not allow is a wrong answer, and a failure refuses too.
@@ -395,14 +409,14 @@ export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: bool
         if (!why) return { ok: false, failure: "a deny needs a reason" };
         return { ok: true, decision: "deny", reason: why };
       }
-      if (o.decision === "ask") return { ok: false, failure: "ask is only for a tool.call hook (it waits on one call); a step that always needs a person is approve: true in the flow" };
+      if (o.decision === "ask") return { ok: false, failure: "ask is only for a tool.before hook (it waits on one call); an agent that always needs a person is approve: true in the flow" };
       return { ok: false, failure: `decision must be allow or deny, not ${JSON.stringify(o.decision)}` };
     }
     const context = str("context");
     if (context === null) return { ok: false, failure: "context must be text" };
     return { ok: true, ...(context ? { context } : {}), ...(note ? { note } : {}) };
   }
-  if (on === "step.end") {
+  if (on === "agent.after") {
     const reply = str("reply");
     if (reply === null) return { ok: false, failure: "reply must be text" };
     return { ok: true, ...(reply !== undefined ? { reply } : {}), ...(note ? { note } : {}) };
@@ -410,7 +424,7 @@ export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: bool
   return { ok: true, ...(note ? { note } : {}) };
 }
 
-/** What a run of tool.call hooks decided for one call. */
+/** What a run of tool.before hooks decided for one call. */
 export interface ToolCallVerdict {
   /** `ask`: no hook denied, and at least one granted hook wants a person to
    *  approve the call (FOL-167). The caller asks, on the input after every
@@ -453,7 +467,7 @@ export function isGate(on: HookEvent) {
 }
 
 /**
- * tool.call: every matching hook in order. The first deny ends it — the most
+ * tool.before: every matching hook in order. The first deny ends it — the most
  * restrictive answer wins; a rewrite is handed on to the next hook, so they
  * chain in the order they were turned on. A hook that fails denies.
  *
@@ -472,15 +486,15 @@ export async function runToolCallHooks(
   let rewritten = false;
   const asks: { hook: string; reason: string }[] = [];
   for (const hook of hooks) {
-    if (hook.on !== "tool.call" || !matchesTool(hook.tool, call.tool)) continue;
-    const a = await run(hook, { ...call.base, event: "tool.call", hook: hook.name, tool: { name: call.tool, input } });
+    if (hook.on !== "tool.before" || !matchesTool(hook.tool, call.tool)) continue;
+    const a = await run(hook, { ...call.base, event: "tool.before", hook: hook.name, tool: { name: call.tool, input } });
     if (!a.ok) {
       const reason = `hook ${hook.name} failed (${a.failure}), so the call is refused`;
-      records.push({ hook: hook.name, event: "tool.call", did: "error", tool: call.tool, reason, ms: a.ms });
+      records.push({ hook: hook.name, event: "tool.before", did: "error", tool: call.tool, reason, ms: a.ms });
       return { decision: "deny", reason, records };
     }
     if (a.decision === "deny") {
-      records.push({ hook: hook.name, event: "tool.call", did: "deny", tool: call.tool, reason: a.reason, ms: a.ms });
+      records.push({ hook: hook.name, event: "tool.before", did: "deny", tool: call.tool, reason: a.reason, ms: a.ms });
       return { decision: "deny", reason: `hook ${hook.name}: ${a.reason}`, records };
     }
     if (a.decision === "ask") {
@@ -489,21 +503,21 @@ export async function runToolCallHooks(
       // cannot widen what a hook may do.
       if (!hookMayAsk(hook)) {
         const reason = `hook ${hook.name} answered ask without can: [ask] in its hook.md, so the call is refused`;
-        records.push({ hook: hook.name, event: "tool.call", did: "error", tool: call.tool, reason, ms: a.ms });
+        records.push({ hook: hook.name, event: "tool.before", did: "error", tool: call.tool, reason, ms: a.ms });
         return { decision: "deny", reason, records };
       }
       const why = (a.reason ?? "").trim().slice(0, ASK_REASON_MAX);
       asks.push({ hook: hook.name, reason: why });
-      records.push({ hook: hook.name, event: "tool.call", did: "ask", tool: call.tool, reason: why, ms: a.ms });
+      records.push({ hook: hook.name, event: "tool.before", did: "ask", tool: call.tool, reason: why, ms: a.ms });
       if (a.input) { input = a.input; rewritten = true; }
       continue;
     }
     if (a.input) {
       input = a.input;
       rewritten = true;
-      records.push({ hook: hook.name, event: "tool.call", did: "rewrite", tool: call.tool, ...(a.reason ? { reason: a.reason } : {}), ms: a.ms });
+      records.push({ hook: hook.name, event: "tool.before", did: "rewrite", tool: call.tool, ...(a.reason ? { reason: a.reason } : {}), ms: a.ms });
     } else if (a.note) {
-      records.push({ hook: hook.name, event: "tool.call", did: "note", tool: call.tool, reason: a.note, ms: a.ms });
+      records.push({ hook: hook.name, event: "tool.before", did: "note", tool: call.tool, reason: a.note, ms: a.ms });
     }
   }
   if (asks.length) return { decision: "ask", asks, ...(rewritten ? { input } : {}), records };
@@ -516,8 +530,8 @@ export function hookLine(r: HookRecord): string {
   switch (r.did) {
     case "deny": return `hook ${r.hook} denied${what}: ${r.reason}`;
     case "rewrite": return `hook ${r.hook} rewrote${what}${r.reason ? `: ${r.reason}` : ""}`;
-    case "context": return `hook ${r.hook} added context to the step`;
-    case "reply": return `hook ${r.hook} rewrote the step's reply`;
+    case "context": return `hook ${r.hook} added context to the agent's task`;
+    case "reply": return `hook ${r.hook} rewrote the agent's reply`;
     case "note": return `hook ${r.hook}${what}: ${r.reason}`;
     case "error": return `hook ${r.hook} failed on ${r.event}${what}: ${r.reason}`;
     case "ask": return `hook ${r.hook} asks a person to approve${what}: ${r.reason}`;

@@ -155,7 +155,7 @@ test("the same orphan is run again from the start when the executor cannot resum
     const done = readRun("acme", "desk", run.id)!;
     assert.equal(done.status, "completed");
     assert.equal(calls[0].resume ?? null, null, "no resume for an executor that cannot");
-    assert.ok(done.steps[0].events.some((e) => /interrupted mid-step/.test(e.text)));
+    assert.ok(done.steps[0].events.some((e) => /interrupted mid-run/.test(e.text)));
   });
 });
 
@@ -630,7 +630,7 @@ test("a cut model connection is the platform's: the step runs again without a re
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "completed");
     assert.equal(calls, 2);
-    assert.ok(done!.steps[0].events.some((e) => /the model connection dropped .* running the step again/.test(e.text)));
+    assert.ok(done!.steps[0].events.some((e) => /the model connection dropped .* running the agent again/.test(e.text)));
   });
 });
 
@@ -661,7 +661,7 @@ test("a step whose outward tool ran is not run again when its connection drops",
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "failed");
     assert.equal(calls, 1, "sent once, not twice");
-    assert.ok(done!.steps[0].events.some((e) => /dropped after this step's tools ran — not retried/.test(e.text)), done!.steps[0].events.map((e) => e.text).join("\n"));
+    assert.ok(done!.steps[0].events.some((e) => /dropped after this agent's tools ran — not retried/.test(e.text)), done!.steps[0].events.map((e) => e.text).join("\n"));
   });
 });
 
@@ -701,7 +701,7 @@ test("a rescuer of an approved step is told the approval, and acts inside it", a
     const done = readRun("acme", "desk", run.id)!;
     assert.equal(done.status, "completed", done.steps.map((s) => `${s.agent}:${s.status}`).join(","));
     const fixer = Object.entries(prompts).find(([k]) => k.endsWith("fixer"))?.[1] ?? "";
-    assert.match(fixer, /A person approved this step before it ran — their answer is below/);
+    assert.match(fixer, /A person approved this before it ran — their answer is below/);
     assert.match(fixer, /only the NSW office/, "the operator's answer reaches the rescuer");
   });
 });

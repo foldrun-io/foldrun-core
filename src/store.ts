@@ -1732,7 +1732,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
     if (!isOneSegment(n)) return false;
     for (const root of [workspaceDir(tenant, workspace), path.join(accountDir(tenant), "library")]) {
       const md = path.join(root, "hooks", n, "hook.md");
-      if (fs.existsSync(md)) return frontOf(md).on === "start";
+      if (fs.existsSync(md)) return frontOf(md).on === "run.before";
     }
     return false;
   };
@@ -2040,14 +2040,14 @@ export function runStepProblems(step: FlowStep): string[] {
   if (step.run === undefined) return [];
   const out: string[] = [];
   const no = (what: string, why: string) => out.push(`run: — ${what} cannot go with run: (${why})`);
-  if (step.subflow) no(`[[flow:${step.subflow}]]`, "a command step runs in an agent's sandbox; name the agent whose environment it uses");
-  if (step.model !== undefined) no("model:", "a command step calls no model");
-  if (step.effort !== undefined) no("effort:", "a command step calls no model");
-  if (step.maxOutputTokens !== undefined) no("max_output_tokens:", "a command step calls no model");
-  if (step.maxTurns !== undefined) no("max_turns:", "a command step has no turns");
-  if (step.delegate?.length) no("delegate:", "a command step hands nothing to an agent");
+  if (step.subflow) no(`[[flow:${step.subflow}]]`, "a run: line runs in an agent's sandbox; name the agent whose environment it uses");
+  if (step.model !== undefined) no("model:", "a run: line calls no model");
+  if (step.effort !== undefined) no("effort:", "a run: line calls no model");
+  if (step.maxOutputTokens !== undefined) no("max_output_tokens:", "a run: line calls no model");
+  if (step.maxTurns !== undefined) no("max_turns:", "a run: line has no turns");
+  if (step.delegate?.length) no("delegate:", "a run: line hands nothing to an agent");
   if (step.ask !== undefined) no("ask:", "the answer would go to a model");
-  if (step.limits !== undefined) no("limits:", "a command step makes no tool calls");
+  if (step.limits !== undefined) no("limits:", "a run: line makes no tool calls");
   if (step.verify !== undefined && /^\s*judge:/i.test(step.verify)) no("verify: judge:", "the judge is a model call; check the output with contains:, matches:, file: or a shell command");
   return out;
 }
@@ -2137,7 +2137,7 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     // missing is a separate, later error.
     const shape = line.match(/^\s*\d+[?!]?\.?\s+\[\[(flow:)?([^\]]*)\]\]/);
     if (shape && !STEP_RE.test(line)) {
-      frontProblems.push(`step \`[[${shape[1] ?? ""}${shape[2]}]]\` on line ${lineNo + offset}: a step targets an agent or flow named in lower case, digits and dashes — not \`${shape[2]}\`.`);
+      frontProblems.push(`agent line \`[[${shape[1] ?? ""}${shape[2]}]]\` on line ${lineNo + offset}: a flow calls an agent or flow named in lower case, digits and dashes — not \`${shape[2]}\`.`);
     }
     // An indented line that is not an option continues the instruction —
     // but only while the step is still open.
@@ -2622,12 +2622,12 @@ function setFlowTriggerLF(
 function updateFlowStepInstructionLF(raw: string, index: number, instruction: string): string {
   const { head, preamble, blocks } = splitFlowBlocks(raw);
   if (!Number.isInteger(index) || index < 0 || index >= blocks.length) {
-    throw new Error(`no step ${index}`);
+    throw new Error(`no agent line ${index} in the flow`);
   }
   const block = blocks[index];
   const line = block.lines[0];
   const m = line.match(STEP_RE);
-  if (!m) throw new Error(`step ${index} is not a step line`);
+  if (!m) throw new Error(`line ${index} is not an agent line`);
   // Everything up to where the instruction starts, exactly as written.
   const prefix = m[5] ? line.slice(0, line.length - m[5].length) : `${line.trimEnd()} — `;
   const next = instruction.trim().replace(/\s*\n\s*/g, " ");
@@ -2650,7 +2650,7 @@ function updateFlowStepLF(
 ): string {
   const { head, preamble, blocks } = splitFlowBlocks(raw);
   if (!Number.isInteger(index) || index < 0 || index >= blocks.length) {
-    throw new Error(`no step ${index}`);
+    throw new Error(`no agent line ${index} in the flow`);
   }
 
   const clamp: Record<string, (v: string) => string | null> = {
@@ -2713,15 +2713,15 @@ function reorderFlowStepsLF(raw: string, groups: number[][]): string {
 
   const seen = new Set<number>();
   for (const group of groups) {
-    if (group.length === 0) throw new Error("a group must contain at least one step");
+    if (group.length === 0) throw new Error("a group must contain at least one agent");
     for (const i of group) {
-      if (!Number.isInteger(i) || i < 0 || i >= ordered.length) throw new Error(`no step ${i}`);
-      if (seen.has(i)) throw new Error(`step ${i} appears twice`);
+      if (!Number.isInteger(i) || i < 0 || i >= ordered.length) throw new Error(`no agent line ${i} in the flow`);
+      if (seen.has(i)) throw new Error(`agent line ${i} appears twice`);
       seen.add(i);
     }
   }
   if (seen.size !== ordered.length) {
-    throw new Error(`expected all ${ordered.length} steps, got ${seen.size}`);
+    throw new Error(`expected all ${ordered.length} agent lines, got ${seen.size}`);
   }
 
   return emitFlow(head, preamble, groups.map((g) => g.map((i) => ordered[i])));
@@ -2732,11 +2732,11 @@ function addFlowStepLF(
   raw: string,
   step: { target: string; subflow?: boolean; instruction?: string },
 ): string {
-  assertSafeName(step.target, "step target");
+  assertSafeName(step.target, "agent or flow name");
   const { head, preamble, blocks } = splitFlowBlocks(raw);
   const instruction = (step.instruction ?? "").replace(/[\r\n]+/g, " ").trim();
   const line = `0. [[${step.subflow ? "flow:" : ""}${step.target}]]${instruction ? ` — ${instruction}` : ""}`;
-  if (!STEP_RE.test(line)) throw new Error("could not build a valid step line");
+  if (!STEP_RE.test(line)) throw new Error("could not build a valid agent line");
   const groups = groupBlocks(blocks);
   groups.push([{ group: 0, lines: [line] }]);
   return emitFlow(head, preamble, groups);
@@ -2746,7 +2746,7 @@ function addFlowStepLF(
 function removeFlowStepLF(raw: string, index: number): string {
   const { head, preamble, blocks } = splitFlowBlocks(raw);
   if (!Number.isInteger(index) || index < 0 || index >= blocks.length) {
-    throw new Error(`no step ${index}`);
+    throw new Error(`no agent line ${index} in the flow`);
   }
   const kept = blocks.filter((_, i) => i !== index);
   return emitFlow(head, preamble, groupBlocks(kept));
@@ -3753,7 +3753,7 @@ export interface StepQuestion {
   by?: string | null;
   /** true when the wait ran out with no answer. */
   unanswered?: boolean;
-  /** FOL-167: a tool.call hook asked a person to approve a call — this is
+  /** FOL-167: a tool.before hook asked a person to approve a call — this is
    *  that gate (its id is the question's), not a question to type an answer
    *  to. Decided only by naming it on POST …/approve. */
   approval?: { tool: string; hooks: string[] };
@@ -3883,11 +3883,15 @@ export interface StepDelegation {
 
 /** The marker rescueStep puts in a rescue's instruction; how a rescue record
  *  written before `rescueOf` existed is still recognised. */
-export const RESCUE_MARKER = "<rescue>\nYou are taking this step over:";
+export const RESCUE_MARKER = "<rescue>\nYou are taking over from ";
+/** The marker's wording before 13 Dec 2026 (no "step" in what a model
+ *  reads now): records written with it are still rescues. */
+const RESCUE_MARKER_OLD = "<rescue>\nYou are taking this step over:";
 
 /** Is this record an on-fail rescue rather than a step of the flow? */
 export function isRescueRecord(step: { rescueOf?: string; instruction?: string | null }): boolean {
-  return !!step.rescueOf || (step.instruction ?? "").includes(RESCUE_MARKER);
+  const text = step.instruction ?? "";
+  return !!step.rescueOf || text.includes(RESCUE_MARKER) || text.includes(RESCUE_MARKER_OLD);
 }
 
 /** Is this record put in by the runner rather than by the flow — an on-fail

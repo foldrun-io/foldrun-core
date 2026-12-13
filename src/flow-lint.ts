@@ -162,9 +162,9 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
   if (flow.approvers?.length && !flow.steps.some((s) => s.approve || s.ask)) {
     warnings.push({
       step: null,
-      message: "approvers: is set but no step in this flow is a gate",
+      message: "approvers: is set but no agent in this flow waits for a person",
       detail:
-        "Nothing here waits for a person, so the list has no effect. Mark the step that needs " +
+        "Nothing here waits for a person, so the list has no effect. Mark the agent that needs " +
         "a second pair of eyes with `!` (or `approve: true`), or drop the approvers: line.",
     });
   }
@@ -178,8 +178,8 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
       level: "error",
       message: zoneProblem,
       detail:
-        "This is the zone the schedule fires in AND the calendar every step in this flow works " +
-        "to. Unreadable, the schedule falls back to UTC and each step inherits the project's " +
+        "This is the zone the schedule fires in AND the calendar every agent in this flow works " +
+        "to. Unreadable, the schedule falls back to UTC and each agent inherits the project's " +
         "zone instead of this one.",
     });
   }
@@ -188,8 +188,8 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
   if (flow.approveWithin && !flow.steps.some((s) => s.approve || s.ask)) {
     warnings.push({
       step: null,
-      message: "approve_within: is set but no step in this flow is a gate",
-      detail: "Nothing waits for a person, so nothing can expire. Mark a step with `!`, or drop the line.",
+      message: "approve_within: is set but no agent in this flow waits for a person",
+      detail: "Nothing waits for a person, so nothing can expire. Mark an agent with `!`, or drop the line.",
     });
   }
   // A throttle no schedule can ever trip: the flow cannot run more often
@@ -241,7 +241,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
   // Trigger shapes that can never fire, said at check time rather than
   // discovered as a flow that "never runs".
   if (flow.budgetProblem) {
-    warnings.push({ step: null, message: flow.budgetProblem, detail: "A flow's `budget:` is a checkpoint for one run — a number in USD, or `unlimited`: once the run has spent it, it asks a person before it starts the next step. A cap over a day, week or month belongs in the project's or the account's AGENTS.md, where it means every run put together." });
+    warnings.push({ step: null, message: flow.budgetProblem, detail: "A flow's `budget:` is a checkpoint for one run — a number in USD, or `unlimited`: once the run has spent it, it asks a person before it starts the next agent. A cap over a day, week or month belongs in the project's or the account's AGENTS.md, where it means every run put together." });
   }
   if (flow.trigger === "once" && !flow.at) {
     warnings.push({ step: null, message: "trigger: once needs an `at:` instant", detail: "Write `at: 2026-09-05T09:00:00+10:00` (ISO 8601). Without a readable instant this flow never fires." });
@@ -280,13 +280,13 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         level: "error",
         message: problem,
         detail: problem.startsWith("reuse: —")
-          ? "reuse: true replays the stored answer of a step that was given exactly the same, so only a read-only " +
+          ? "reuse: true replays the stored answer of an agent that was given exactly the same, so only a read-only " +
             "checker over declared files may use it (FOL-668): tools: [read], disallowedTools: [install], an inputs: " +
             "list, no secrets, hooks or runtime, and nothing that asks a person, waits, loops, delegates or acts."
           : problem.startsWith("run: —")
-          ? "A run: step runs a shell command in the named agent's sandbox and calls no model (FOL-667), " +
+          ? "A run: line runs a shell command in the named agent's sandbox and calls no model (FOL-667), " +
             "so an option that asks for a model or its tool calls has nothing to act on. Remove it, or drop run: " +
-            "and let the agent do the step."
+            "and let the agent do the work."
           : "The option is written but its value cannot be read, and a run would not do what the " +
             "line says. Durations are seconds or 90s / 30m / 4h / 3d; counts are whole numbers " +
             "within the key's cap (retry and loop at most 5, max at most 20).",
@@ -294,7 +294,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
     }
 
     for (const message of contextStepWarnings(step)) {
-      warnings.push({ step: i, line: step.line, message, detail: "context: inputs hands the step its instruction and the files its inputs: names, not the earlier steps' results or data (FOL-668)." });
+      warnings.push({ step: i, line: step.line, message, detail: "context: inputs hands the agent its instruction and the files its inputs: names, not the results or data of the agents before it (FOL-668)." });
     }
     const reuseAgent = step.reuse && step.agent ? known?.reuseAgents?.[step.agent] : undefined;
     if (reuseAgent) {
@@ -302,7 +302,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         step: i,
         line: step.line,
         level: "error",
-        message: `reuse: — ${step.agent} cannot run a reused step: ${reuseAgent}`,
+        message: `reuse: — ${step.agent} cannot reuse an answer: ${reuseAgent}`,
         detail: "Give the checker an agent of its own with tools: [read] and disallowedTools: [install], or remove reuse:.",
       });
     }
@@ -318,9 +318,9 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: step.line,
         message: `"${step.subflow ?? step.agent}" has an instruction spread over more than one line`,
         detail:
-          "A step's instruction ends where the step ends: the indented lines directly under it " +
+          "An agent's instruction ends where its line in the flow ends: the indented lines directly under it " +
           "are joined on, and the first blank line, option, heading, bullet or unindented line " +
-          "finishes it. Put the whole instruction on the step's own line — one line, however " +
+          "finishes it. Put the whole instruction on the agent's own line — one line, however " +
           "long — so what the agent is told does not depend on where the paragraph below begins.",
       });
     }
@@ -333,7 +333,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: step.line,
         message: `"${step.subflow ?? step.agent}" refers to earlier work but runs first`,
         detail:
-          "Steps in the first group start with no context — nothing has run yet. This agent will " +
+          "Agents in the first group start with no context — nothing has run yet. This agent will " +
           "invent what it was asked to review rather than fail. Move it to a later group.",
       });
     }
@@ -372,7 +372,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: step.line,
         message: `"${step.subflow ?? step.agent}" is a gate with no preview:`,
         detail:
-          "The approval box shows the previous step's reply and any storage/ file it names. " +
+          "The approval box shows the previous agent's reply and any storage/ file it names. " +
           "Declare what to show — `preview: draft/*.mdx, draft/images/*.webp` — so the approver " +
           "always sees the document, not a pointer, even when the agent forgets to name it.",
       });
@@ -389,12 +389,12 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: step.line,
         level: "error",
         kind: "outward",
-        message: `[[${step.agent}]] can act outside this project and this step has no verify: and no gate`,
+        message: `[[${step.agent}]] can act outside this project and has no verify: and no gate here`,
         detail:
-          "A step that sends, posts, buys or publishes needs one of two things: a `verify:` the " +
-          "runtime can fail the step on — a receipt file, a ledger row, the reply's own verdict " +
-          "line — or a person, with `!` or `ask:`. Without either, a step that sent nothing and a " +
-          "step that sent everything end the same way: reported as done.",
+          "An agent that sends, posts, buys or publishes needs one of two things: a `verify:` the " +
+          "runtime can fail the agent on — a receipt file, a ledger row, the reply's own verdict " +
+          "line — or a person, with `!` or `ask:`. Without either, an agent that sent nothing and an " +
+          "agent that sent everything end the same way: reported as done.",
       });
     }
 
@@ -408,10 +408,10 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         step: i,
         line: step.line,
         kind: "outward",
-        message: `[[${step.agent}]] can act outside this project and this step has retry: ${step.retry}`,
+        message: `[[${step.agent}]] can act outside this project and has retry: ${step.retry}`,
         detail:
-          "A retry runs the whole step again, sends included. The runner does not retry a failure " +
-          "that came from the check after the step's tools ran, but an attempt that failed mid-way — " +
+          "A retry runs the agent's whole turn again, sends included. The runner does not retry a failure " +
+          "that came from the check after the agent's tools ran, but an attempt that failed mid-way — " +
           "a timeout, a crash, a provider error after the first send — is retried and may repeat " +
           "what it already did. Make the send idempotent (check a ledger before sending), or drop retry:.",
       });
@@ -426,11 +426,11 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         warnings.push({
           step: i,
           line: step.line,
-          message: `"${step.subflow ?? step.agent}" fans out with each: items but no earlier step returns data`,
+          message: `"${step.subflow ?? step.agent}" fans out with each: items but no agent before it returns data`,
           detail:
-            "each: items reads the JSON array an `output: json` step returned. No step before this " +
-            "one declares output: json, so there are never any items and this step is always skipped. " +
-            "Add `output: json` to the step that produces the list.",
+            "each: items reads the JSON array an agent with `output: json` returned. No agent before this " +
+            "one declares output: json, so there are never any items and this agent is always skipped. " +
+            "Add `output: json` to the agent that produces the list.",
         });
       }
     }
@@ -449,7 +449,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         step: i,
         line: step.line,
         message: `"${step.subflow ?? step.agent}" has schema: but no output: json`,
-        detail: "schema: describes the JSON value an output: json step returns. Without output: json nothing is parsed, so nothing is checked. Add `output: json`.",
+        detail: "schema: describes the JSON value an agent with output: json returns. Without output: json nothing is parsed, so nothing is checked. Add `output: json`.",
       });
     }
 
@@ -465,7 +465,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         level: "error",
         message: `[[${step.agent}]] is not an agent in this project`,
         detail:
-          "This step has nothing to run. Every run of this flow fails here. Check the spelling " +
+          "This line has no agent to run. Every run of this flow fails here. Check the spelling " +
           "against `agents/<name>/agent.md` — the name is the folder's, not the file's heading — " +
           "or add the agent.",
       });
@@ -487,7 +487,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         message: `verify: reads as a sentence, so it will be run as a shell command`,
         detail:
           `\`${step.verify.slice(0, 60)}${step.verify.length > 60 ? "…" : ""}\` has no assertion ` +
-          "prefix, so the runtime executes it: the first word becomes the program and the step " +
+          "prefix, so the runtime executes it: the first word becomes the program and the agent " +
           "fails with `command not found`. Put `judge: ` in front to have a model grade the " +
           "claim, or write it as a shell command that exits 0 when the claim holds.",
       });
@@ -504,7 +504,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         step: i,
         line: step.line,
         message: `verify: matches: ${reProblem}`,
-        detail: "The runtime tests matches: as a JavaScript regular expression, case-insensitive. One that does not compile fails this step on every run.",
+        detail: "The runtime tests matches: as a JavaScript regular expression, case-insensitive. One that does not compile fails this agent on every run.",
       });
     }
 
@@ -523,7 +523,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
             message: `delegate: "${name}" is not an agent in this project`,
             detail:
               "The runner only accepts picks from the declared set, so this name can never be " +
-              "chosen — the step silently has one fewer colleague to call on. Fix the spelling, " +
+              "chosen — the agent silently has one fewer colleague to call on. Fix the spelling, " +
               "or drop the name.",
           });
         }
@@ -535,7 +535,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
           message: `on-fail: "${step.onFail}" is not an agent in this project`,
           detail:
             "The recovery path is the one you cannot test by running the flow successfully. As " +
-            "written, a failure here has nowhere to go and the step just fails.",
+            "written, a failure here has nowhere to go and the agent just fails.",
         });
       }
     }
@@ -546,7 +546,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         message: `on-fail: "${step.onFail}" is the agent that just failed`,
         detail:
           "The same agent is handed the same instruction with its own failure as context. That is " +
-          "`retry:` with extra steps — name a different agent, or use retry:.",
+          "`retry:` with extra moves — name a different agent, or use retry:.",
       });
     }
 
@@ -558,8 +558,8 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: step.line,
         message: `"${step.subflow ?? step.agent}" has a when: condition but runs first`,
         detail:
-          `Nothing has produced output yet, so "${step.when}" can never match and this step will ` +
-          "always be skipped. Move it after the step whose output it depends on.",
+          `Nothing has produced output yet, so "${step.when}" can never match and this agent will ` +
+          "always be skipped. Move it after the agent whose output it depends on.",
       });
     }
 
@@ -575,9 +575,9 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
           line: step.line,
           message: `"flow:${step.subflow}" has ${dropped.join(", ")}, which a nested flow ignores`,
           detail:
-            "A nested flow runs as its own steps, with their own options; what is written under the " +
-            "[[flow:…]] line is not applied to them. Put the option on the steps inside that flow, " +
-            "or make this an agent step.",
+            "A nested flow runs its own agents, with their own options; what is written under the " +
+            "[[flow:…]] line is not applied to them. Put the option on the agents inside that flow, " +
+            "or call an agent here instead.",
         });
       }
     }
@@ -621,9 +621,9 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         line: gates[0].line,
         message: `"${name(gates[0])}" waits for a person but shares number ${group} with "${others.map(name).join('", "')}"`,
         detail:
-          "Steps with the same number run together. The gate holds all of them until it is " +
-          "approved, then they start at once — so the gated step cannot use what the others " +
-          `produce, and the approver sees none of it. To run the gated step after them, number it ${group + 1}.`,
+          "Agents with the same number run together. The gate holds all of them until it is " +
+          "approved, then they start at once — so the gated agent cannot use what the others " +
+          `produce, and the approver sees none of it. To run the gated agent after them, number it ${group + 1}.`,
       });
     }
   }
@@ -638,11 +638,11 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
     const shared = [...byGroup.entries()].filter(([, s]) => s.length > 1).map(([g]) => g);
     warnings.push({
       step: null,
-      message: `step numbers go from ${numbers[i - 1]} to ${numbers[i]}; nothing is numbered ${missing}`,
+      message: `the numbers go from ${numbers[i - 1]} to ${numbers[i]}; nothing is numbered ${missing}`,
       detail:
-        "The same number means \"run together\", so a gap usually means a step kept an old number " +
+        "The same number means \"run together\", so a gap usually means an agent kept an old number " +
         "after a renumbering" +
-        (shared.length ? ` — ${shared.map((g) => `number ${g}`).join(", ")} has more than one step; check whether one of them belongs in the gap.` : "."),
+        (shared.length ? ` — ${shared.map((g) => `number ${g}`).join(", ")} has more than one agent; check whether one of them belongs in the gap.` : "."),
     });
   }
 
