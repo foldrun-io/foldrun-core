@@ -649,6 +649,18 @@ test("a compaction turn's step holds no tools whatever its agent grants: no buil
   assert.equal(bare.front.agents, undefined);
 });
 
+test("an mcpServers: entry that is null or not a map is skipped, never a throw (Codex P1 on tools-one-shape)", async () => {
+  const { agentContext } = await import("../src/runner.ts");
+  const dir = path.join(ws, "agents", "nullmcp");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "agent.md"),
+    "---\nname: nullmcp\nmcpServers:\n  docs: null\n  word: just-a-string\n  list: [a]\n  fs:\n    command: node\n    args: [x.js]\n---\nGo.\n",
+  );
+  const ctx = agentContext(dir, "acme", [], {}, null, true) as unknown as { mcpNames: string[] };
+  assert.deepEqual(ctx.mcpNames, ["fs"]);
+});
+
 test("a compaction step is really bare: no account, workspace or agent hooks, no skills, no declared secrets or identities — only the model's own credential", async () => {
   const { agentContext, stepHookOpts } = await import("../src/runner.ts");
   const acct = path.join(root, "acme");

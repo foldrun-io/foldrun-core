@@ -60,7 +60,7 @@ it, so nothing declares that either:
 | it says | it is |
 |---|---|
 | `run: run.py` | your code (`.py` `.sh` `.js` `.mjs` `.ts` `.rb`, or `interpreter:`) |
-| `base:` or `openapi:` | an HTTP API |
+| `base:` (an `openapi:` document optional, for its operations) | an HTTP API |
 | `url:` with `operations:`, `mutations:` or `persisted:` | a GraphQL API |
 | `url: ws://…` or `wss://…` | a WebSocket |
 | `target:`, `proto:` or `reflection: true` | a gRPC service |

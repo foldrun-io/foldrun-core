@@ -751,7 +751,14 @@ export function toolGuide(body: string | undefined, inlineProgram = false): stri
  * agent's inline `mcpServers:` entry is always one, whatever else it says,
  * so the runner reads those here rather than through parseToolDef.
  */
-export function parseMcpDef(data: Record<string, unknown>, name: string): ToolDef | null {
+export function parseMcpDef(data: unknown, name: string): ToolDef | null {
+  // `mcpServers: {docs: null}` (or a string, a list) is no server: skipped,
+  // as the old `{ ...raw }` spread made it, never a throw in agentContext.
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  return mcpDefOf(data as Record<string, unknown>, name);
+}
+
+function mcpDefOf(data: Record<string, unknown>, name: string): ToolDef | null {
   const command = typeof data.command === "string" ? data.command : undefined;
   const url = typeof data.url === "string" ? data.url : undefined;
   if (!command && !url) return null;

@@ -1580,11 +1580,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
         const beside = [
           ...(isGraphqlTool(data) ? [".graphql files it names"] : []),
           ...(isGrpcTool(data) ? [".proto files it names"] : []),
-          ...(typeof data.openapi === "string" && !/^https?:\/\//i.test(data.openapi) ? ["its OpenAPI document"] : []),
         ];
+        // openapi: is read from the project root, not from beside tool.md.
+        const openapiNote = typeof data.openapi === "string" && !/^https?:\/\//i.test(data.openapi)
+          ? ` Its openapi: path is read from the project root: leave ${data.openapi.trim()} where it is, or update openapi: to its new path if you move it.`
+          : "";
         push(
           "tool/flat-file", f.path, undefined, "tool/flat-file",
-          `${f.path} is one file — every tool is a folder now: move it to ${flat[1]}${flat[2]}/tool.md${beside.length ? `, with the ${beside.join(" and ")} beside it` : ""}. It still loads as it is`,
+          `${f.path} is one file — every tool is a folder now: move it to ${flat[1]}${flat[2]}/tool.md${beside.length ? `, with the ${beside.join(" and ")} beside it` : ""}. It still loads as it is.${openapiNote}`,
         );
       }
       // A GraphQL tool's operations, parsed as the runtime will (FOL-679),

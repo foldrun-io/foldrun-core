@@ -237,7 +237,8 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
 function toolShape(file: string, rel: string): Pick<LibraryEntry, "transport" | "sort" | "protocol" | "language" | "runs"> {
   try {
     const { data, content } = matter(fs.readFileSync(file, "utf8"));
-    const def = parseToolDef(data as Record<string, unknown>, rel.replace(/\.md$/, ""));
+    // The body too: a single-file tool's program is its fenced block.
+    const def = parseToolDef(data as Record<string, unknown>, rel.replace(/\.md$/, ""), content);
     if (!def) return {};
     const sorted = toolSort(data as Record<string, unknown>, content);
     return {

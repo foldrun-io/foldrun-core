@@ -10,7 +10,7 @@
 //   url: + operations: / mutations: / persisted:
 //                                     an API, GraphQL
 //   command: npx …                    an MCP server, over stdio
-//   base: / openapi:                  an API, HTTP
+//   base: (openapi: optional)         an API, HTTP
 //   url: https://… alone              an MCP server, over http
 //
 // The last row is the one a field cannot settle on its own: a GraphQL
@@ -103,7 +103,9 @@ function fromFields(data: Record<string, unknown>): FromFields | null {
   }
   if (str(data.command)) return { sort: "mcp", decisive: true, why: "command:" };
   if (str(data.run)) return { sort: "code", decisive: true, why: "run:" };
-  if (str(data.base) || str(data.openapi)) return { sort: "api", protocol: "http", decisive: true, why: str(data.base) ? "base:" : "openapi:" };
+  // base: only: an HTTP API is loaded from its base (parseApis), and an
+  // `openapi:` document beside it adds operations — it supplies no base.
+  if (str(data.base)) return { sort: "api", protocol: "http", decisive: true, why: "base:" };
   if (url) return { sort: "mcp", decisive: false, why: "url: alone" };
   return null;
 }
@@ -121,7 +123,8 @@ const DECLARED: Readonly<Record<string, { sort: ToolSortName; protocol?: ToolPro
  *  `key` is the field it was written in. Null when neither says one. */
 export function declaredTransport(data: Record<string, unknown>): { key: "transport" | "type"; value: string } | null {
   const t = str(data.transport).toLowerCase();
-  if (t && DECLARED[t]) return { key: "transport", value: t };
+  // Own keys only: `transport: constructor` names nothing.
+  if (t && Object.hasOwn(DECLARED, t)) return { key: "transport", value: t };
   const legacy = str(data.type).toLowerCase();
   if (legacy === "http" || legacy === "script" || legacy === "mcp") return { key: "type", value: legacy };
   return null;
@@ -202,7 +205,7 @@ export function transportFieldProblem(data: Record<string, unknown>, body?: stri
     meant.protocol === "graphql" ? "add `mutations: false` (a read-only query tool) or an `operations:` list beside url:"
     : meant.protocol === "websocket" ? "give it a ws:// or wss:// url:"
     : meant.protocol === "grpc" ? "give it target: and proto: (or reflection: true)"
-    : meant.protocol === "http" ? "give it base: (the API's base URL)"
+    : meant.protocol === "http" ? "give it base: (the API's base URL; an openapi: document does not supply one)"
     : meant.sort === "mcp" ? "give it command: or url:"
     : fencedLanguage(body) ? "move the program into a file beside tool.md (run.py, run.mjs…) and point run: at it"
     : "give it run: (the program beside tool.md)";

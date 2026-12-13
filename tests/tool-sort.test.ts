@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { toolSort, toolLanguage, toolSortLabel, transportFieldProblem, declaredTransport } from "../src/tool-sort.ts";
-import { parseToolDef } from "../src/store.ts";
+import { parseToolDef, parseMcpDef } from "../src/store.ts";
 import { scanFiles } from "../src/scan.ts";
 import { frontmatterProblems } from "../src/frontmatter-schema.ts";
 import { toolStarter, graphqlToolStarter, websocketToolStarter, grpcToolStarter, KINDS } from "../src/kinds.ts";
@@ -21,7 +21,10 @@ test("toolSort: the fields say what a tool is", () => {
   assert.deepEqual(toolSort({ run: "tool", interpreter: "/usr/bin/env python3" }), { sort: "code", language: "python" });
   assert.deepEqual(toolSort({ run: "tool.bin" }), { sort: "code" });
   assert.deepEqual(toolSort({ base: "https://api.example.com" }), { sort: "api", protocol: "http" });
-  assert.deepEqual(toolSort({ openapi: "spec.json" }), { sort: "api", protocol: "http" });
+  // openapi: alone supplies no base: parseApis drops it, so it is not an API (Codex P2).
+  assert.equal(toolSort({ openapi: "spec.json" }), null);
+  assert.equal(parseToolDef({ openapi: "spec.json" }, "t"), null);
+  assert.deepEqual(toolSort({ base: "https://api.example.com", openapi: "spec.json" }), { sort: "api", protocol: "http" });
   assert.deepEqual(toolSort({ url: "wss://s.example.com" }), { sort: "api", protocol: "websocket" });
   assert.deepEqual(toolSort({ url: "ws://localhost:8080" }), { sort: "api", protocol: "websocket" });
   assert.deepEqual(toolSort({ url: "https://x/graphql", operations: ["q.graphql"] }), { sort: "api", protocol: "graphql" });
@@ -51,8 +54,24 @@ test("toolSort: an old transport: decides only where the fields cannot", () => {
   assert.deepEqual(toolSort({ transport: "graphql", target: "h:443" }), { sort: "api", protocol: "grpc" });
   // An unknown transport is not one; a document type: is not one.
   assert.equal(declaredTransport({ transport: "rest" }), null);
+  // Own keys only (Codex P3): an Object.prototype name is no transport.
+  for (const t of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.equal(declaredTransport({ transport: t }), null, t);
+    assert.equal(toolSort({ transport: t }), null, t);
+    assert.equal(transportFieldProblem({ transport: t }), null, t);
+  }
   assert.equal(declaredTransport({ type: "Tool" }), null);
   assert.deepEqual(declaredTransport({ type: "http" }), { key: "type", value: "http" });
+});
+
+test("parseMcpDef: a null or non-map entry is no server", () => {
+  for (const raw of [null, undefined, "x", 3, ["a"]]) assert.equal(parseMcpDef(raw, "docs"), null);
+  assert.equal(parseMcpDef({ command: "node" }, "fs")?.kind, "mcp");
+});
+
+test("check: transport: http with only openapi: says base: is needed", () => {
+  const m = transportFieldProblem({ transport: "http", openapi: "spec.json" });
+  assert.match(m!, /still decides.*give it base:.*openapi: document does not supply one/);
 });
 
 test("toolLanguage and toolSortLabel", () => {
@@ -133,6 +152,16 @@ test("check: tool/flat-file names the folder to move it to", () => {
   assert.ok(flat.every((f) => f.level === "warn"));
   assert.match(flat.find((f) => f.file === "tools/crm.md")!.message, /move it to tools\/crm\/tool\.md/);
   assert.match(flat.find((f) => f.file === "library/tools/q.md")!.message, /library\/tools\/q\/tool\.md, with the \.graphql files it names beside it/);
+  assert.doesNotMatch(flat.find((f) => f.file === "tools/crm.md")!.message, /openapi/);
+});
+
+test("check: tool/flat-file never tells you to move an openapi: document beside tool.md (Codex P2)", () => {
+  const [f] = scanFiles([
+    agent(),
+    { path: "tools/crm.md", content: toolFile("name: crm\nbase: https://api.example.com\nopenapi: specs/crm.json") },
+  ]).filter((x) => x.rule === "tool/flat-file");
+  assert.match(f!.message, /move it to tools\/crm\/tool\.md\. It still loads as it is\. Its openapi: path is read from the project root: leave specs\/crm\.json where it is, or update openapi:/);
+  assert.doesNotMatch(f!.message, /OpenAPI document beside/);
 });
 
 test("check: tool/scripts-field names the folder tool to write", () => {

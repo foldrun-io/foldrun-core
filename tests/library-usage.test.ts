@@ -187,6 +187,7 @@ test("a tools listing says how each tool connects, and what a script one runs", 
       "acme/library/tools/code.md":
         "---\ntransport: script\nname: code\nrun: account/scripts/x.mjs\n---\n",
       "acme/library/tools/broken.md": "---\nname: broken\n---\nno base, no run\n",
+      "acme/library/tools/inline.md": "---\ntransport: script\nname: inline\n---\n\n```python\nprint(1)\n```\n",
     },
     () => {
       const byName = new Map(listLibrary("acme", "tools").map((e) => [e.name, e]));
@@ -203,6 +204,10 @@ test("a tools listing says how each tool connects, and what a script one runs", 
       assert.equal(byName.get("code")!.sort, "code");
       assert.equal(byName.get("code")!.language, "node");
       assert.equal(byName.get("broken")?.sort, undefined);
+      // A single-file program is read from the body (Codex P2): it keeps its badge and language.
+      assert.equal(byName.get("inline")!.transport, "script");
+      assert.equal(byName.get("inline")!.sort, "code");
+      assert.equal(byName.get("inline")!.language, "python");
     },
   );
 });
