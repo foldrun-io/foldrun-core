@@ -574,6 +574,9 @@ export function hostUrlProblem(url: string): string | null {
 
 /** Install the platform's implementations. Partial: what is not given keeps its local default. */
 export function registerPlatform(hooks: Partial<PlatformHooks>): void {
+  // asksStartHooks is a word about one enqueueFlowRun: a registration that
+  // replaces the queue without saying it again does not inherit it (Codex).
+  if (hooks.enqueueFlowRun && !("asksStartHooks" in hooks)) delete platform.asksStartHooks;
   Object.assign(platform, hooks, {
     isolation: { ...platform.isolation, ...(hooks.isolation ?? {}) },
   });

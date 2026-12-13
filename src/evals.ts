@@ -63,6 +63,7 @@ import {
 import { startFlowRun, loadFlow } from "./runner.ts";
 import { enqueueAutoStart, platform, platformQueues } from "./platform.ts";
 import { agentHooks, checkStartHere, flowStartHooks, type AutoStart } from "./start-hooks.ts";
+import { whileStartBusy } from "./triggers.ts";
 import type { FlowStep } from "./store.ts";
 
 export type Assertion =
@@ -589,7 +590,8 @@ async function beginEvalRun(
   start?: AutoStart,
 ) {
   if (!runsViaQueue()) {
-    if (start) await checkStartHere(tenant, workspace, start, test);
+    // Busy hooks are asked again a few times, as a chained or storage start is (Codex).
+    if (start) await whileStartBusy(() => checkStartHere(tenant, workspace, start, test));
     return startFlowRun(tenant, workspace, steps, flowName, model, [], effort, null, { test });
   }
   // The job carries a model override but no effort one, and driveRun cannot
@@ -600,7 +602,7 @@ async function beginEvalRun(
     ...(s.model || !model ? {} : { model }),
     ...(s.effort || !effort ? {} : { effort }),
   }));
-  if (start) return enqueueAutoStart(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, start });
+  if (start) return whileStartBusy(() => enqueueAutoStart(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, start }));
   return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test });
 }
 

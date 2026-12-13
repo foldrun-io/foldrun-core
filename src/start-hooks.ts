@@ -225,13 +225,15 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
  *  the flow's or the agent's own (`targetHooks`), then `moreHooks` (the failing
  *  agent's own `hooks:`, for failure.before), each name once. Resolved as
  *  start hooks are. */
+const UNREADABLE = Symbol.for("foldrun.unreadableHooks");
+
 export function resolveRunHooks(args: { tenant: string; workspace: string; targetHooks?: unknown; moreHooks?: unknown; on: "run.before" | "run.after" | "failure.before" | import("./platform-hooks.ts").PlatformHookEvent }): { hooks: HookDef[]; problems: string[]; readable?: HookDef[] } {
   // An AGENTS.md that is there but cannot be read is a problem, never "no policy" (fail closed, Codex S3 r1).
   const account = agentsMdHooks(accountDir(args.tenant), "the account's");
   const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace), "the project's");
   const unreadable = [account, project].flatMap((x) => ("error" in x ? [x.error] : []));
-  if (args.targetHooks instanceof UnreadableHooks) unreadable.push(args.targetHooks.message);
-  if (args.moreHooks instanceof UnreadableHooks) unreadable.push(args.moreHooks.message);
+  if (isUnreadableHooks(args.targetHooks)) unreadable.push(args.targetHooks.message);
+  if (isUnreadableHooks(args.moreHooks)) unreadable.push(args.moreHooks.message);
   // An account's or project's hooks: is a name or a list of names; anything else is an error, never "none".
   for (const [where, x] of [["the account's AGENTS.md", account], ["the project's AGENTS.md", project]] as const) {
     const h = "hooks" in x ? x.hooks : undefined;
@@ -245,8 +247,8 @@ export function resolveRunHooks(args: { tenant: string; workspace: string; targe
   const names = [...new Set([
     ...listed(account, "the account's AGENTS.md"),
     ...listed(project, "the project's AGENTS.md"),
-    ...(args.targetHooks instanceof UnreadableHooks ? [] : hookNames(args.targetHooks)),
-    ...(args.moreHooks instanceof UnreadableHooks ? [] : hookNames(args.moreHooks)),
+    ...(isUnreadableHooks(args.targetHooks) ? [] : hookNames(args.targetHooks)),
+    ...(isUnreadableHooks(args.moreHooks) ? [] : hookNames(args.moreHooks)),
   ])];
   const r = names.length
     ? resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names })
@@ -262,7 +264,16 @@ export function resolveRunHooks(args: { tenant: string; workspace: string; targe
 }
 
 /** An agent.md or AGENTS.md whose frontmatter cannot be read: its hooks are unknown, so a start is refused. */
-export class UnreadableHooks extends Error {}
+export class UnreadableHooks extends Error {
+  /** Branded, not told apart by class: Next gives each route bundle its own
+   *  copy of this module, and one made in another bundle must still read as
+   *  unknown hooks, never as "none" (Codex, 14 Dec 2026). */
+  readonly [UNREADABLE] = true;
+}
+/** Hooks that could not be read, whichever copy of this module made them. */
+export function isUnreadableHooks(x: unknown): x is UnreadableHooks {
+  return x instanceof Error && (x as unknown as Record<symbol, unknown>)[UNREADABLE] === true;
+}
 
 /** An agent's own `hooks:` as written in its agent.md (for its direct runs);
  *  undefined when it has no agent.md, an UnreadableHooks when it has one that

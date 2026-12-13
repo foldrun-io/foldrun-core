@@ -198,3 +198,44 @@ test("an inline subflow is the parent's own run: expanding it hands nothing to t
     assert.ok(flow && flow.steps.some((s) => /child work/.test(s.instruction)), "the child's steps are the parent's");
     assert.equal(enqueued, 0);
   }));
+
+test("an unreadable flow's hooks made by another copy of the module (a separate bundle) still refuse: no class identity (Codex r1)", () =>
+  withProject({ publish: PUBLISH }, async (tenant, ws) => {
+    const { resolveStartHooks } = await import("../src/start-hooks.ts");
+    // A second instance of the module, as Next gives each route bundle its own.
+    const other = (await import("../src/start-hooks.ts?another-bundle")) as typeof import("../src/start-hooks.ts");
+    assert.notEqual(other.UnreadableHooks, (await import("../src/start-hooks.ts")).UnreadableHooks);
+    const targetHooks = other.flowStartHooks({ frontUnreadable: true, frontProblems: ["bad yaml"] });
+    const r = resolveStartHooks({ tenant, workspace: ws, targetHooks });
+    assert.ok(r.problems.some((p) => /frontmatter cannot be read/.test(p)), `unknown hooks are a problem, got ${JSON.stringify(r.problems)}`);
+  }));
+
+test("a later registration that replaces enqueueFlowRun without asksStartHooks does not inherit the earlier queue's word (Codex r1)", () =>
+  withProject({ publish: PUBLISH }, async (tenant, ws) => {
+    const handed: unknown[] = [];
+    registerPlatform({ asksStartHooks: true, async enqueueFlowRun() { throw new Error("the first queue"); } });
+    registerPlatform({
+      async enqueueFlowRun(_t, _w, _steps, flowName, _m, _tags, _by, opts) {
+        handed.push(opts);
+        return { id: `run-${flowName}`, flow: flowName } as RunRecord;
+      },
+    });
+    const r = await runEval(tenant, ws, agentEval());
+    assert.match(r.cases[0]!.error ?? "", /^not run — refused by the run\.before hook gate/);
+    assert.deepEqual(handed, [], "core asked the hooks itself: the new queue never said it does");
+  }));
+
+test("an eval case whose hooks are busy is asked again, not failed at once (Codex r1)", () =>
+  withProject({ publish: PUBLISH }, async (tenant, ws) => {
+    let tries = 0;
+    registerPlatform({
+      asksStartHooks: true,
+      async enqueueFlowRun(_t, _w, _steps, flowName) {
+        if (++tries < 2) throw startRefusal({ busy: true });
+        throw new Error(`queued ${flowName}`);
+      },
+    });
+    const r = await runEval(tenant, ws, agentEval());
+    assert.equal(tries, 2, "asked again after the busy answer");
+    assert.doesNotMatch(r.cases[0]!.error ?? "", /^not run/);
+  }));
