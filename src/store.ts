@@ -1821,7 +1821,8 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         description: data.description ?? "",
         ...resolveOwner(data.owner, workspaceFront.owner, accountFront.owner),
         model: data.model ?? DEFAULT_MODEL,
-        ...(data.model != null ? { declaredModel: String(data.model) } : {}),
+        // Text only from a scalar: a mapping or list is not a model name.
+        ...(typeof data.model === "string" || typeof data.model === "number" || typeof data.model === "boolean" ? { declaredModel: String(data.model) } : {}),
         effort: data.effort ?? null,
         ...(parseMaxOutputTokens(data.max_output_tokens) ? { maxOutputTokens: parseMaxOutputTokens(data.max_output_tokens) } : {}),
         tools,

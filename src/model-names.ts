@@ -127,10 +127,16 @@ export function modelWordProblem(value: unknown): string | null {
   // accepted here is one the runner sends where it says; `[1m]` only on a
   // Claude name, as claudeFamily reads it. Shown JSON-quoted: a newline or
   // a terminal escape in it is printed, never acted on.
-  const bare = claudeFamily(word) && !word.includes("/") ? word.replace(/\[1m\]$/i, "") : word;
+  // `[1m]` goes on a bare family or a full claude- id, which the SDK reads;
+  // resolveModel would pass `opus-5.5[1m]` on unresolved, so not on a pin.
+  const stripped = word.replace(/\[1m\]$/i, "");
+  const long = stripped !== word && !word.includes("/") && (isLatestFamily(stripped) || /^claude-/i.test(stripped));
+  const bare = long ? stripped : word;
   const slash = bare.indexOf("/");
   const parts = slash < 0 || (slash > 0 && slash < bare.length - 1);
   if (!parts || !/^[A-Za-z0-9][\w.:/-]{0,199}$/.test(bare)) return `model: ${JSON.stringify(word.slice(0, 60))} is not a model name — ${names}`;
+  // provider/model only for a provider the runner routes by name.
+  if (slash > 0 && !providerOfName(bare)) return `model: ${JSON.stringify(word.slice(0, 60))} names no provider foldrun routes to — ${Object.keys(PROVIDER_NAME_ALIASES).join(", ")} before the slash`;
   return null;
 }
 

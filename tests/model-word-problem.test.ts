@@ -16,6 +16,8 @@ test("empty, several words, markup or a retired tier word is refused with the na
   assert.match(modelWordProblem("opus please")!, /"opus please" is not a model name/);
   assert.match(modelWordProblem("opus\nsecrets: [X]")!, /is not a model name/);
   assert.match(modelWordProblem("x".repeat(201))!, /is not a model name/);
+  assert.match(modelWordProblem("opneai/gpt-5.5")!, /names no provider foldrun routes to/);
+  assert.match(modelWordProblem("opus-5.5[1m]")!, /is not a model name/);
   for (const w of ["openai/", "/gpt-5.5", "bedrock/anthropic.claude-sonnet-4-5-v1:0[1m]", "openai/gpt+5", "a@b"]) assert.match(modelWordProblem(w)!, /is not a model name/, w);
   // Shown quoted: a newline or an escape is printed, not acted on.
   assert.doesNotMatch(modelWordProblem("opus\nsecrets: [X]")!, /\n/);
