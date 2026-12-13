@@ -4261,7 +4261,7 @@ async function runStepBody(
     ]);
     const limitOwners = toolOwners(apiTools.owners, scriptSpecs);
     const limitOpts = Object.keys(stepLimits).length ? { limits: stepLimits, toolOwners: limitOwners } : {};
-    if (limitOpts.limits) push("info", `limits: ${Object.entries(stepLimits).map(([k, n]) => `${k} ${n}`).join(", ")} — per agent, per run; a call past one is refused`);
+    if (limitOpts.limits) push("info", `limits: ${Object.entries(stepLimits).map(([k, n]) => `${k} ${n}`).join(", ")} — each time an agent runs (a retry or fan-out instance counts afresh); a call past one is refused`);
     // `hooks:` — the account's, the workspace's, then the agent's own, each
     // once; resolved and run inside the step (hooks.ts, step-exec.ts).
     const { names: stepHookNames, opts: hookOpts } = stepHookOpts(agentDir, tenant, front, bareStep, { run_id: runId ?? null, step: stepIndex ?? null, agent: step.agent, workspace: path.basename(workspaceRootOf(agentDir)) });

@@ -120,7 +120,7 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   }
   const on = data.on;
   if (typeof on !== "string" || !(HOOK_EVENTS as readonly string[]).includes(on)) {
-    const renamed = typeof on === "string" ? RENAMED_EVENTS[on] : undefined;
+    const renamed = typeof on === "string" && Object.hasOwn(RENAMED_EVENTS, on) ? RENAMED_EVENTS[on] : undefined;
     if (renamed) return { error: `hooks/${name}/hook.md: on: ${on} is now on: ${renamed} — the event was renamed; write on: ${renamed}` };
     return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (run.end is not available yet)" : ""}` };
   }

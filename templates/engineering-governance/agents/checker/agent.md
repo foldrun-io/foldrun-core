@@ -1,6 +1,6 @@
 ---
 name: checker
-description: Runs the deterministic controls and records outcomes. Used only by run: lines in a flow; it calls no model.
+description: "Runs the deterministic controls and records outcomes. Used only by run: lines in a flow; it calls no model."
 tools:
   - code
 network: none
