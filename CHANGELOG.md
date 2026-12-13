@@ -13,6 +13,19 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [52.0.0] — 2026-12-13
+
+### Breaking changes
+
+- hook.md `on:` values tool.call, tool.result, step.start, (fe90729)
+- `runInEngine` from `@foldrun/core/door` — its parameters could not be read
+
+### New in the public API
+
+- `RENAMED_EVENTS` from `@foldrun/core/hooks`
+
+- feat(hooks)!: hook events are <thing>.before / <thing>.after; no "step" in what users read (#415) ([fe90729](https://github.com/foldrun-io/foldrun-core/commit/fe90729))
+
 ## [51.2.0] — 2026-12-12
 
 - feat(hooks): an approval post says how long the call will wait, so the platform can expire a late decision (FOL-796) ([898879a](https://github.com/foldrun-io/foldrun-core/commit/898879a))
