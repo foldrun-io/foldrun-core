@@ -36,6 +36,7 @@
       "./subagents",
       "./tool-names",
       "./tool-titles",
+      "./tool-sort",
       "./scan",
       "./snapshot-archive",
       "./engine-loop",

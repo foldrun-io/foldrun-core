@@ -74,10 +74,11 @@ import { localeProblems } from "./locale.ts";
 import {
   readBundle, syncIndex, appendLog, provenanceMarks, syncWorkspaceBundles,
 } from "./okf.ts";
-import { readTransport, KINDS } from "./kinds.ts";
+import { KINDS } from "./kinds.ts";
+import { toolSort } from "./tool-sort.ts";
 import { graphqlFromTool, graphqlFileReader, type GraphqlSpec } from "./graphql-tools.ts";
 import { websocketFromTool, type WebsocketSpec } from "./websocket-spec.ts";
-import { grpcFromTool, isGrpcTool, targetBase, type GrpcSpec } from "./grpc-tools.ts";
+import { grpcFromTool, targetBase, type GrpcSpec } from "./grpc-tools.ts";
 import { providerPreset, looksOpenAiShaped, PROTECTED_PARAMS, type WireFormat, type AuthShape } from "./providers.ts";
 import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
@@ -745,6 +746,30 @@ export function toolGuide(body: string | undefined, inlineProgram = false): stri
   return text.length > TOOL_GUIDE_MAX ? `${text.slice(0, TOOL_GUIDE_MAX)}\n\n[the rest of tool.md is cut here]` : text;
 }
 
+/**
+ * An MCP server's definition: `command:` (stdio) or `url:` (http). An
+ * agent's inline `mcpServers:` entry is always one, whatever else it says,
+ * so the runner reads those here rather than through parseToolDef.
+ */
+export function parseMcpDef(data: Record<string, unknown>, name: string): ToolDef | null {
+  const command = typeof data.command === "string" ? data.command : undefined;
+  const url = typeof data.url === "string" ? data.url : undefined;
+  if (!command && !url) return null;
+  return {
+    kind: "mcp",
+    name,
+    spec: {
+      name,
+      description: typeof data.description === "string" ? data.description : "",
+      command,
+      args: Array.isArray(data.args) ? data.args.map(String) : [],
+      env: asRecord(data.env),
+      url,
+      headers: asRecord(data.headers),
+    },
+  };
+}
+
 export function parseToolDef(
   data: Record<string, unknown>,
   fallbackName: string,
@@ -755,27 +780,19 @@ export function parseToolDef(
   readFile?: (rel: string) => { text: string } | { error: string },
 ): ToolDef | null {
   const name = typeof data.name === "string" ? data.name : fallbackName;
-  // `transport:`, or a legacy `type: http|script|mcp` from before `type:` meant
-  // the document. `type: Tool` says what the file is and deliberately says
-  // nothing about how it connects, so it falls through to inference below.
-  const declared = readTransport(data);
-  // `transport: graphql` (FOL-679) is read here, apart from readTransport,
-  // whose public type names the three older transports; written as `type:`
-  // it is not one (that spelling predates it).
-  const graphql = typeof data.transport === "string" && data.transport.trim().toLowerCase() === "graphql";
-  // Inferred when neither is present, so simple files stay simple.
-  const kind =
-    declared ??
-    (typeof data.command === "string" || typeof data.url === "string"
-      ? "mcp"
-      : typeof data.run === "string"
-        ? "script"
-        : "http");
+  // What the tool is follows from its fields (tool-sort.ts): run: is code,
+  // url: wss:// a WebSocket, url: with operations: GraphQL, target: gRPC,
+  // command: an MCP server, base: an HTTP API. An old `transport:` (or the
+  // older `type: http|script|mcp`) decides only where the fields cannot —
+  // url: alone, a single-file program — and check says to delete it.
+  // Nothing at all falls through to the HTTP reader, which finds no base.
+  const sorted = toolSort(data, body);
+  const kind = sorted?.sort === "code" ? "script" : sorted?.sort === "mcp" ? "mcp" : "http";
 
   // `transport: grpc` (FOL-680): an ApiSpec too, its base the target as a
   // URL (https://host[:port]) so the egress grant, network: and limits:
   // read it as they read any API; its .proto files read from beside it.
-  if (isGrpcTool(data)) {
+  if (sorted?.protocol === "grpc") {
     const grpc = grpcFromTool(data, readFile);
     if (!grpc) return null;
     const [api] = parseApis([{ ...data, name, base: targetBase(grpc.target), methods: ["POST"], openapi: undefined, operations: undefined, query: undefined }]);
@@ -783,7 +800,7 @@ export function parseToolDef(
     const guide = toolGuide(body);
     return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), grpc } };
   }
-  if (graphql) {
+  if (sorted?.protocol === "graphql") {
     const url = typeof data.url === "string" ? data.url.trim() : "";
     if (!url) return null;
     // The HTTP tool's own reader, so headers, rate, timeout and the
@@ -800,7 +817,7 @@ export function parseToolDef(
   // `transport: websocket` (FOL-681): an HTTP tool to every reader of a def
   // (secrets, egress grant for the URL's host, rate, timeout, limits), its
   // address the socket's own and nothing appended to it.
-  if (typeof data.transport === "string" && data.transport.trim().toLowerCase() === "websocket") {
+  if (sorted?.protocol === "websocket") {
     const url = typeof data.url === "string" ? data.url.trim() : "";
     // A tool that cannot be used is built refused, exposing nothing — never
     // a send tool granted anyway (methods: [GET] meant as "read only", Codex
@@ -842,24 +859,7 @@ export function parseToolDef(
     }
     return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), websocket } };
   }
-  if (kind === "mcp") {
-    const command = typeof data.command === "string" ? data.command : undefined;
-    const url = typeof data.url === "string" ? data.url : undefined;
-    if (!command && !url) return null;
-    return {
-      kind: "mcp",
-      name,
-      spec: {
-        name,
-        description: typeof data.description === "string" ? data.description : "",
-        command,
-        args: Array.isArray(data.args) ? data.args.map(String) : [],
-        env: asRecord(data.env),
-        url,
-        headers: asRecord(data.headers),
-      },
-    };
-  }
+  if (kind === "mcp") return parseMcpDef(data, name);
   if (kind === "script") {
     // `guide` is the body's, never the frontmatter's: an author's `guide:`
     // would otherwise ride to the model in place of the manual.

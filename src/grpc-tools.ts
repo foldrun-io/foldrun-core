@@ -44,6 +44,7 @@ import { siteCovers } from "./network.ts";
 import { EGRESS_ENV } from "./egress.ts";
 import { TEST_MODE_ENV } from "./test-mode.ts";
 import { isModelEnvName } from "./model-credential.ts";
+import { toolSort } from "./tool-sort.ts";
 
 export type { GrpcTarget } from "./grpc-wire.ts";
 
@@ -137,9 +138,10 @@ export function protobufLib(): typeof Protobuf {
 const protojson = (): ProtoJson => req("protobufjs/ext/protojson.js") as ProtoJson;
 const descriptorExt = (): DescriptorExt => req("protobufjs/ext/descriptor.js") as DescriptorExt;
 
-/** Is this tool file's frontmatter a gRPC tool (`transport: grpc`)? */
+/** Is this tool file's frontmatter a gRPC tool (target:, proto: or
+ *  reflection:, or an old `transport: grpc`)? Read by toolSort. */
 export function isGrpcTool(data: Record<string, unknown>): boolean {
-  return typeof data.transport === "string" && data.transport.trim().toLowerCase() === "grpc";
+  return toolSort(data)?.protocol === "grpc";
 }
 
 /** A string in `proto:` that names a file. */

@@ -195,7 +195,7 @@ export interface RemoteMcp {
   line?: number;
 }
 
-/** MCP servers declared by URL — in an agent's mcpServers: or a tool with transport: mcp. */
+/** MCP servers declared by URL — in an agent's mcpServers: or an MCP tool file. */
 export function remoteMcpServers(files: ScanFile[]): RemoteMcp[] {
   const out: RemoteMcp[] = [];
   const add = (name: string, spec: unknown, file: string, content: string) => {
@@ -219,8 +219,8 @@ export function remoteMcpServers(files: ScanFile[]): RemoteMcp[] {
     if (data.mcpServers && typeof data.mcpServers === "object") {
       for (const [name, spec] of Object.entries(data.mcpServers as Record<string, unknown>)) add(name, spec, f.path, f.content);
     }
-    // A tool file is an MCP server exactly when the runtime reads it as one:
-    // transport: mcp, the legacy type: mcp, or a url:/command: with neither.
+    // A tool file is an MCP server exactly when the runtime reads it as one
+    // (tool-sort.ts): command:, or url: alone (an old transport: mcp too).
     const tool = /^(?:library\/)?tools\/([^/]+?)(?:\/tool)?\.md$/.exec(f.path);
     if (tool) {
       const def = parseToolDef(data, tool[1]!, f.content);

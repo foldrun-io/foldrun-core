@@ -28,7 +28,7 @@ that way:
 | `flows/<name>.md` | — | a flow |
 | `evals/<name>.md` | — | an eval |
 | `skills/<name>/SKILL.md` | — | a skill |
-| `tools/<name>.md` | `transport:` | *how* it connects — not what it is |
+| `tools/<name>/tool.md` | — | a tool; its fields say what it calls |
 | `knowledge/*.md` | `type:` | `Reference`, `Policy`, `Price List`, … (OKF, open) |
 | `memory/*.md` | `type:` | `Fact`, … (OKF, open) |
 | `scripts/<file>` | — | code, not a document |
@@ -54,17 +54,28 @@ Unlike a kind, this genuinely cannot be derived: two files side by side in
 `knowledge/` may be a Policy and a Price List, and only the frontmatter can
 say. It also does real work — a bundle's generated `index.md` is grouped by it.
 
-A tool answers a third question, which is neither of the first two:
+A tool answers a third question — what it calls — and its fields already say
+it, so nothing declares that either:
 
-```yaml
-transport: http     # how it reaches what it calls — http | script | mcp
-```
+| it says | it is |
+|---|---|
+| `run: run.py` | your code (`.py` `.sh` `.js` `.mjs` `.ts` `.rb`, or `interpreter:`) |
+| `base:` or `openapi:` | an HTTP API |
+| `url:` with `operations:`, `mutations:` or `persisted:` | a GraphQL API |
+| `url: ws://…` or `wss://…` | a WebSocket |
+| `target:`, `proto:` or `reflection: true` | a gRPC service |
+| `command:`, or `url:` alone | an MCP server |
+
+Every tool is a folder, `tools/<name>/tool.md`, beside the files it needs.
 
 > **Compatibility.** Older files may carry a declaration that is now dead
 > weight. Implementations MUST tolerate all of these, and SHOULD NOT emit them.
-> - `type: http` on a tool, written before transport moved to its own field,
->   MUST be read as a *transport*. Transport stays optional either way: a file
->   with `base:` is http, `run:` is a script, `command:` or `url:` is MCP.
+> - `transport: http|script|mcp|graphql|websocket|grpc` on a tool, and the
+>   older `type: http|script|mcp`, MUST be read only where the fields above
+>   cannot tell (a GraphQL `url:` alone, a program in a fenced block); where
+>   they disagree, the fields win. A checker SHOULD say to delete it.
+> - A flat `tools/<name>.md` MUST still load as a tool; a checker SHOULD say
+>   to move it to `tools/<name>/tool.md`.
 > - `type: Agent` (and `Flow`, `Eval`, `Skill`, `Tool`), from when our nouns
 >   sat in OKF's field, MUST be ignored. A checker SHOULD point it out: to
 >   anything else reading the bundle it looks like a knowledge concept.
@@ -401,7 +412,7 @@ tools:
   - web                           # web search + fetch
   - files                         # read/write inside the workspace
   - bash: ask                     # enabled but requires approval per call
-  - [[price-tracker]]             # a tool of yours — tools/price-tracker.md
+  - [[price-tracker]]             # a tool of yours — tools/price-tracker/tool.md
 secrets:
   - SLACK_WEBHOOK_TOKEN           # names only — values live in the vault, never in git
 ---
@@ -847,14 +858,13 @@ agents/writer/skills/house-style.md     ← this agent only
 ├── skills/<name>/SKILL.md
 ├── scripts/<file>
 ├── memory/*.md
-└── tools/<name>.md
+└── tools/<name>/tool.md
 ```
 
-A **library tool** is a reusable API definition — one file, written once, used by name:
+A **library tool** is a reusable API definition — one folder, written once, used by name:
 
 ```yaml
-# library/tools/google-ads.md
-transport: http
+# library/tools/google-ads/tool.md
 name: google-ads
 base: https://googleads.googleapis.com/v18
 methods: [GET, POST]

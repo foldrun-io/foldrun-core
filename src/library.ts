@@ -18,6 +18,7 @@ import { dataRoot, singleWorkspace, singleAccountRoot, MAX_EDITABLE_FILE } from 
 import matter from "./matter.ts";
 import { isGraphqlFileRef, isGraphqlTool } from "./graphql-tools.ts";
 import { isGrpcTool, isProtoFileRef } from "./grpc-tools.ts";
+import { toolSort, type ToolSort } from "./tool-sort.ts";
 import { KINDS } from "./kinds.ts";
 import { recordRevision, registerTreeReader } from "./history.ts";
 import {
@@ -102,6 +103,12 @@ export interface LibraryEntry {
    * link between this shelf and the code shelf.
    */
   transport?: "http" | "script" | "mcp";
+  /** For tools: what it is, from its fields (tool-sort.ts) — code, an API
+   *  or an MCP server; an API's protocol; a code tool's language. What a
+   *  page shows ("Your code · Python"); `transport` is the older reading. */
+  sort?: ToolSort["sort"];
+  protocol?: ToolSort["protocol"];
+  language?: ToolSort["language"];
   runs?: string;
   updatedAt: string;
 }
@@ -227,13 +234,15 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
 }
 
 /** How a tool connects, and (for a script tool) the code it runs. */
-function toolShape(file: string, rel: string): { transport?: LibraryEntry["transport"]; runs?: string } {
+function toolShape(file: string, rel: string): Pick<LibraryEntry, "transport" | "sort" | "protocol" | "language" | "runs"> {
   try {
-    const { data } = matter(fs.readFileSync(file, "utf8"));
+    const { data, content } = matter(fs.readFileSync(file, "utf8"));
     const def = parseToolDef(data as Record<string, unknown>, rel.replace(/\.md$/, ""));
     if (!def) return {};
+    const sorted = toolSort(data as Record<string, unknown>, content);
     return {
       transport: def.kind,
+      ...(sorted ? { sort: sorted.sort, ...(sorted.protocol ? { protocol: sorted.protocol } : {}), ...(sorted.language ? { language: sorted.language } : {}) } : {}),
       ...(def.kind === "script" ? { runs: (def.spec as { run?: string }).run } : {}),
     };
   } catch {
@@ -400,9 +409,10 @@ export interface LibraryUse {
   relation: "use" | "shadowed";
 }
 
-/** The file a kind would occupy at a given scope root, relative to that root. */
-function localPath(kind: LibraryKind, name: string): string {
-  return KINDS[kind].file(name);
+/** The files a kind may occupy at a given scope root, relative to that
+ *  root. A tool is a folder now, and a flat tools/<name>.md still loads. */
+function localPaths(kind: LibraryKind, name: string): string[] {
+  return kind === "tools" ? [KINDS.tools.file(name), `tools/${name}.md`] : [KINDS[kind].file(name)];
 }
 
 export function libraryUsage(tenant: string, kind: LibraryKind, name: string): LibraryUse[] {
@@ -420,12 +430,11 @@ export function libraryUsage(tenant: string, kind: LibraryKind, name: string): L
     }
 
     // Nearest-wins: a workspace file of the same name, or an agent's own.
-    if (fs.existsSync(path.join(dir, localPath(kind, name)))) {
+    if (localPaths(kind, name).some((p) => fs.existsSync(path.join(dir, p)))) {
       out.push({ workspace: ws.name, agent: null, relation: "shadowed" });
     }
     for (const a of agents) {
-      const own = path.join(dir, "agents", a.name, localPath(kind, name));
-      if (fs.existsSync(own)) {
+      if (localPaths(kind, name).some((p) => fs.existsSync(path.join(dir, "agents", a.name, p)))) {
         out.push({ workspace: ws.name, agent: a.name, relation: "shadowed" });
       }
     }

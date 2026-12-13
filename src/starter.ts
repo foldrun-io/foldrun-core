@@ -308,8 +308,8 @@ only when they asked for exactly that deletion.
 | \`evals/\` | tests for agents, same idea as unit tests |
 | \`skills/\` | a procedure an agent can follow, named in \`skills:\` |
 | \`hooks/\` | your code before and after every tool call and every agent (\`hook.md\` + \`run.mjs\`), turned on with \`hooks:\` — refuse, rewrite, add context, or (\`can: [ask]\` on a \`tool.before\` hook) hold one call for a person to approve; same on every model. \`on: webhook.before\` in a webhook flow's \`hooks:\` answers at the door before any run; \`on: run.before\` is asked before any new run, at every door (allow or refuse) |
-| \`tools/\` | a folder tool: its definition and its code together; or one file for a REST API (\`base:\`), an MCP server, a GraphQL API (\`transport: graphql\`, named \`operations:\` in \`.graphql\` files, or a read-only query tool and its schema), or a WebSocket (\`transport: websocket\`, \`url: wss://…\`: a send and a read tool on one socket while the agent runs); a gRPC service is a folder (\`transport: grpc\`, \`target:\`, its \`.proto\` files beside tool.md, one tool per method) |
-| \`scripts/\` | code the agents call, referenced by \`scripts:\` |
+| \`tools/\` | one folder per tool, \`tools/<name>/tool.md\` beside the files it needs; what it is follows from its fields: \`run: run.py\` your code, \`base:\` a REST API, \`url:\` with \`operations:\` (\`.graphql\` files) or \`mutations: false\` a GraphQL API, \`url: wss://…\` a WebSocket (a send and a read tool on one socket while the agent runs), \`target:\` and \`.proto\` files a gRPC service (one tool per method), \`command:\` or \`url:\` alone an MCP server |
+| \`scripts/\` | code the agents run with bash; a program an agent calls as a tool goes in that tool's folder |
 | \`state/\` | what runs accumulate. Yours to read, never deployed over |
 | \`.claude/agents/<name>.md\` | a Claude Code subagent — deploys AS an agent |
 
@@ -515,7 +515,7 @@ second_model: openai/gpt-5.5  # with tools: [debate, review]: another provider's
 disallowedTools: [Bash]     # subtract from what it would otherwise have
 skills: [house-style]       # from skills/, the library, or the platform's gallery (modern-website, xlsx, pdf, data-analysis, … — \`foldrun gallery\` lists them; by name only)
 hooks: [no-force-push]      # from hooks/ or the library: code at every tool call
-scripts: [summarise.py]     # from scripts/, each becomes a callable tool
+scripts: [summarise.py]     # going: write each as a folder tool (tools/<name>/tool.md, run:)
 apis: [{ name: crm }]       # an HTTP API, as a tool
 mcpServers: {}              # an MCP server, as a tool
 remotes: []                 # outside A2A agents [{name, card, secret?}] — the a2a_send/status/reply/cancel tools

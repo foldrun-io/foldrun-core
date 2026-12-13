@@ -88,7 +88,7 @@ const AGENT: FieldSpec[] = [
   { key: "disallowedTools", type: ["list", "string"], help: "subtract from what it would otherwise have" },
   { key: "skills", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },
   { key: "hooks", type: ["list", "string", "object"], help: "hook names — tool and agent hooks (tool.before, tool.after, agent.before, agent.after), and run.before hooks (on: run.before) asked before each direct run of this agent; a Claude Code hooks: object is read as none" },
-  { key: "scripts", type: "list", help: "programs in scripts/, each a tool" },
+  { key: "scripts", type: "list", help: "programs in scripts/, each a tool — going: write each as a folder tool (tools/<name>/tool.md, run:) and list it in tools:" },
   { key: "apis", type: "list", help: "an HTTP API as a tool" },
   { key: "mcpServers", type: "object", help: "MCP servers, name → {command | url, args, env, headers}" },
   { key: "remotes", type: "list", help: "outside A2A agents it may call — [{name, card: the https URL of its agent card, secret?: a vault NAME sent as a bearer token, description?}]" },
@@ -192,9 +192,12 @@ const FLOW: FieldSpec[] = [
 const TOOL: FieldSpec[] = [
   { key: "name", type: "string", help: "defaults to the file or folder name" },
   { key: "description", type: "string", help: "what it does — the model chooses by it" },
-  { key: "transport", type: "string", values: ["http", "script", "mcp", "graphql", "websocket",
+  // Deprecated (owner, 13 Dec 2026): what a tool is follows from its fields
+  // (tool-sort.ts). Still read where the fields cannot tell, so kept here —
+  // check names it tool/transport-field, not unknown — and never offered.
+  { key: "transport", type: "string", legacy: true, values: ["http", "script", "mcp", "graphql", "websocket",
     "grpc",
-  ], help: "http | script | mcp | graphql | websocket | grpc" },
+  ], help: "deprecated — what the tool is follows from its fields (run:, base:, url:, command:, target:); delete it" },
   { key: "type", type: "string", legacy: true, help: "older spelling of transport" },
   { key: "outward", type: "boolean", help: "true: it changes something outside the project" },
   { key: "base", type: "string", help: "http: the API's base URL" },
@@ -203,7 +206,7 @@ const TOOL: FieldSpec[] = [
   { key: "methods", type: ["list", "string"], help: "http: GET, POST, PUT, PATCH, DELETE; grpc: the methods to offer — Service/Method" },
   { key: "openapi", type: "string", help: "http: an OpenAPI document for the operations" },
   { key: "operations", type: ["list", "object"], help: "http: which operations to offer; graphql: named queries and mutations, each a tool — inline documents or .graphql files beside the tool file" },
-  { key: "mutations", type: "boolean", help: "graphql: true lets the generic query tool send mutations — read-only without it" },
+  { key: "mutations", type: "boolean", help: "graphql: true lets the generic query tool send mutations — read-only without it; false says so, and marks url: as a GraphQL endpoint" },
   { key: "persisted", type: "string", values: ["apq"], help: "graphql: apq — send each query's hash first, the document only when the server asks (Automatic Persisted Queries)" },
   { key: "rate", type: ["string", "number"], help: "http, graphql, websocket or grpc: N/s, N/minute, N/hour, or a number per second (a WebSocket's sends)" },
   { key: "timeout", type: ["number", "string"], help: "seconds one call may take (websocket: the most one call waits for a reply, at most 120)" },
@@ -217,7 +220,7 @@ const TOOL: FieldSpec[] = [
   { key: "code", type: "string", help: "script: the program inline" },
   { key: "command", type: "string", help: "mcp: the server's command" },
   { key: "env", type: "object", help: "mcp: its environment" },
-  { key: "url", type: "string", help: "mcp: a server over http; graphql: the endpoint every operation is sent to; websocket: the ws:// or wss:// address the socket opens" },
+  { key: "url", type: "string", help: "alone: an MCP server over http; with operations:, mutations: or persisted: a GraphQL endpoint; ws:// or wss://: a WebSocket" },
   { key: "protocols", type: ["list", "string"], help: "websocket: the subprotocols to offer (Sec-WebSocket-Protocol), in order" },
   { key: "guide", type: "string", legacy: true, help: "ignored — the guide is the body" },
   // `transport: grpc` (FOL-680).

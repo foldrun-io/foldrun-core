@@ -133,15 +133,6 @@ const OKF_TYPES: Completion[] = [
   { label: "Policy" },
 ];
 
-const TRANSPORTS: Completion[] = [
-  { label: "http", hint: "an API — needs base:" },
-  { label: "script", hint: "an executable — needs run:" },
-  { label: "mcp", hint: "an MCP server — needs command: or url:" },
-  { label: "graphql", hint: "a GraphQL API — needs url:" },
-  { label: "websocket", hint: "a WebSocket — needs url: (ws:// or wss://)" },
-  { label: "grpc", hint: "a gRPC service — needs target: and proto: (or reflection: true)" },
-];
-
 
 const CRON: Completion[] = [
   { label: "0 6 * * MON", hint: "Mondays at 6am" },
@@ -199,7 +190,6 @@ const FIELDS: Record<string, Completion[]> = {
   tool: [
     { label: "name", insert: "name: " },
     { label: "description", insert: "description: " },
-    { label: "transport", insert: "transport: http", hint: "http | script | mcp | graphql | websocket | grpc" },
     { label: "base", insert: "base: https://", hint: "http tools" },
     { label: "methods", insert: "methods: [GET]" },
     {
@@ -225,25 +215,25 @@ const FIELDS: Record<string, Completion[]> = {
     {
       label: "graphql",
       insert:
-        "transport: graphql\nurl: https://api.example.com/graphql\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
-      hint: "a GraphQL API: named operations, or a read-only query tool and its schema",
+        "url: https://api.example.com/graphql\nmutations: false\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
+      hint: "a GraphQL API: named operations, or a read-only query tool and its schema (mutations: false)",
     },
     {
       label: "operations (graphql)",
       insert: "operations:\n  - queries.graphql",
       hint: "graphql: each named query or mutation becomes a tool",
     },
-    { label: "mutations", insert: "mutations: true", hint: "graphql: the generic query tool may send mutations" },
+    { label: "mutations", insert: "mutations: true", hint: "graphql: the generic query tool may send mutations (false: read-only)" },
     { label: "persisted", insert: "persisted: apq", hint: "graphql: Automatic Persisted Queries" },
     {
       label: "websocket",
-      insert: "transport: websocket\nurl: wss://stream.example.com\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
+      insert: "url: wss://stream.example.com\nheaders:\n  Authorization: Bearer ${TOKEN_NAME}",
       hint: "a WebSocket: a send and a read tool on one socket while the agent runs",
     },
     { label: "protocols", insert: "protocols: [v1.json]", hint: "websocket: subprotocols to offer" },
     {
       label: "grpc",
-      insert: "transport: grpc\ntarget: api.example.com:443\nproto: [service.proto]\nheaders:\n  authorization: Bearer ${TOKEN_NAME}",
+      insert: "target: api.example.com:443\nproto: [service.proto]\nheaders:\n  authorization: Bearer ${TOKEN_NAME}",
       hint: "a gRPC service: each method in its .proto a tool",
     },
     { label: "target", insert: "target: api.example.com:443", hint: "grpc: the server's host:port" },
@@ -253,10 +243,10 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "plaintext", insert: "plaintext: true", hint: "grpc: HTTP/2 without TLS" },
     { label: "max_messages", insert: "max_messages: 100", hint: "grpc: a server stream is read up to this many messages" },
     { label: "query", insert: "query:\n  key: ${API_KEY}" },
-    { label: "run", insert: "run: workspace/scripts/", hint: "script tools" },
+    { label: "run", insert: "run: run.py", hint: "your code: the program beside tool.md" },
     { label: "args", insert: "args:\n  name: what it is" },
     { label: "command", insert: "command: npx", hint: "mcp over stdio" },
-    { label: "url", insert: "url: https://", hint: "mcp over http, a graphql endpoint, or a websocket address (wss://)" },
+    { label: "url", insert: "url: https://", hint: "alone: mcp over http; with operations: or mutations: a graphql endpoint; wss://: a websocket" },
   ],
   flow: [
     { label: "name", insert: "name: " },
@@ -602,8 +592,8 @@ export function completionsAt(
       // `type:` is OKF's field and only OKF's — an open vocabulary describing
       // what a piece of knowledge is about, on knowledge and memory files.
       // Nothing else declares what it is: an agent or a flow is identified by
-      // the directory it sits in. Tools say how they connect in `transport:`,
-      // which is a different question again.
+      // the directory it sits in. A tool's fields say what it calls
+      // (tool-sort.ts), which is a different question again.
       //
       // Types already in this workspace first — they're the ones that keep the
       // index from splitting into near-duplicate headings — then our defaults.
@@ -611,7 +601,6 @@ export function completionsAt(
         ...vocab.types.map((x) => ({ label: x, hint: "used here" })),
         ...OKF_TYPES.filter((d) => !vocab.types.includes(d.label)),
       ],
-      transport: TRANSPORTS,
       trigger: TRIGGERS,
       schedule: CRON,
       timezone: TIMEZONES,

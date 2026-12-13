@@ -42,6 +42,7 @@ import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials 
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
+import { transportFieldProblem } from "./tool-sort.ts";
 
 export type ScanLevel = "error" | "warn" | "info";
 export type ScanCategory = "secret" | "security" | "content" | "supply-chain" | "config";
@@ -371,6 +372,37 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "does not parse or is not beside the tool file, an import that is not there, a client- or bidirectional-streaming method, " +
       "or a `services:`/`methods:` entry that names nothing is left out — and a list that resolves nothing leaves the tool with no " +
       "tools at all (it fails closed). No `target:`, or neither `proto:` nor `reflection: true`, gives it nothing to call.",
+  },
+  {
+    id: "tool/transport-field",
+    category: "config",
+    level: "warn",
+    title: "A tool that still says transport:",
+    help:
+      "What a tool is follows from its fields: `run:` is your code, `base:` an HTTP API, `url:` with `operations:` or " +
+      "`mutations:` a GraphQL API, a ws:// or wss:// `url:` a WebSocket, `target:` a gRPC service, `command:` or `url:` alone " +
+      "an MCP server. `transport:` (and the older `type: http|script|mcp`) is going: delete the line. Where it disagrees with " +
+      "the fields, the fields win; where the fields cannot tell (a GraphQL `url:` alone, a program in a fenced block), the " +
+      "message says what to write so the line can go.",
+  },
+  {
+    id: "tool/flat-file",
+    category: "config",
+    level: "warn",
+    title: "A tool written as one file, not a folder",
+    help:
+      "Every tool is a folder: `tools/<name>/tool.md` beside the files it needs (its program, `.graphql` or `.proto` files, " +
+      "an OpenAPI document). A flat `tools/<name>.md` still loads; move it to `tools/<name>/tool.md`.",
+  },
+  {
+    id: "tool/scripts-field",
+    category: "config",
+    level: "warn",
+    title: "A script granted through scripts:, or kept in library/scripts/",
+    help:
+      "Scripts live inside their tool: `tools/<name>/tool.md` with `run: run.py` and the program beside it, granted in " +
+      "`tools: [<name>]`. An agent's `scripts:` field and the library's `scripts/` folder still work; the message names " +
+      "the folder tool to write. A skill's own `scripts/` stays.",
   },
   {
     id: "config/invalid-frontmatter",
@@ -924,6 +956,26 @@ function docKind(p: string): Kind {
   if (/^flows\/[^/]+\.md$/.test(rel)) return "flow";
   if (/^tools\/[^/]+\/tool\.md$/.test(rel) || /^tools\/[^/]+\.md$/.test(rel)) return "tool";
   return null;
+}
+
+/** tool/scripts-field: each entry of an agent's `scripts:`, and the folder
+ *  tool it becomes. An entry the runner skips (no name, no program) is
+ *  still named: it is going the same way. */
+function scriptsFieldProblems(raw: unknown): { name: string; message: string }[] {
+  const entries = Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : [raw];
+  const out: { name: string; message: string }[] = [];
+  for (const e of entries) {
+    const o = e && typeof e === "object" && !Array.isArray(e) ? (e as Record<string, unknown>) : null;
+    const run = typeof e === "string" ? e.trim() : typeof o?.run === "string" ? o.run.trim() : "";
+    const file = run.replace(/^.*\//, "");
+    const name = (typeof o?.name === "string" && o.name.trim()) || file.replace(/\.[^.]+$/, "") || "tool";
+    const program = run ? `move ${run} beside it and write run: ${file}` : "put its code in a file beside it (run.py, run.mjs…) and write run: naming it";
+    out.push({
+      name,
+      message: `scripts: ${name} — scripts live inside their tool now: write tools/${name}/tool.md (its description and args:), ${program}, and list ${name} in tools:. It still works as it is`,
+    });
+  }
+  return out;
 }
 
 // ── secret names that are not data ─────────────────────────────────────────
@@ -1509,12 +1561,32 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const rel = f.path.replace(/^library\//, "");
       const name = /^agents\/([^/]+)\//.exec(rel)?.[1] ?? rel.replace(/^.*\/|\.md$/g, "");
       agents.push({ name, file: f.path, line: 1, data, lines });
+      for (const m of scriptsFieldProblems(data.scripts)) push("tool/scripts-field", f.path, keyLine(lines, "scripts"), `tool/scripts-field ${m.name}`, m.message);
     } else if (kind === "flow") {
       if (!f.path.startsWith("library/")) flows.push({ file: f.path, content: f.content, lines });
     } else if (kind === "tool") {
       const name = typeof data.name === "string" ? data.name : f.path.replace(/^(?:library\/)?tools\//, "").replace(/(?:\/tool)?\.md$/, "");
       if (data.outward === true) outward.add(name);
       toolDefs.set(f.path, { data, lines });
+      // One shape for every tool (owner, 13 Dec 2026): a folder, and no
+      // transport: line — what it is follows from its fields.
+      const transportProblem = transportFieldProblem(data, f.content);
+      if (transportProblem) {
+        const key = typeof data.transport === "string" ? "transport" : "type";
+        push("tool/transport-field", f.path, keyLine(lines, key), `tool/transport-field ${key}`, transportProblem);
+      }
+      const flat = /^((?:library\/)?tools\/)([^/]+)\.md$/.exec(f.path);
+      if (flat) {
+        const beside = [
+          ...(isGraphqlTool(data) ? [".graphql files it names"] : []),
+          ...(isGrpcTool(data) ? [".proto files it names"] : []),
+          ...(typeof data.openapi === "string" && !/^https?:\/\//i.test(data.openapi) ? ["its OpenAPI document"] : []),
+        ];
+        push(
+          "tool/flat-file", f.path, undefined, "tool/flat-file",
+          `${f.path} is one file — every tool is a folder now: move it to ${flat[1]}${flat[2]}/tool.md${beside.length ? `, with the ${beside.join(" and ")} beside it` : ""}. It still loads as it is`,
+        );
+      }
       // A GraphQL tool's operations, parsed as the runtime will (FOL-679),
       // its .graphql files read from beside it in this same set of files.
       // A WebSocket tool's address and secrets, read as the runtime will (FOL-681).
@@ -1539,6 +1611,20 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
         }
       }
     }
+  }
+  // The library's scripts/ (tool/scripts-field): one finding per program,
+  // naming the folder tool it becomes. A folder under it is one tool.
+  const libraryScripts = new Set<string>();
+  for (const f of files) {
+    const m = /^library\/scripts\/([^/]+)(\/.*)?$/.exec(f.path);
+    if (!m || libraryScripts.has(m[1]!)) continue;
+    libraryScripts.add(m[1]!);
+    const folder = Boolean(m[2]);
+    const tool = m[1]!.replace(/\.[^.]+$/, "");
+    push(
+      "tool/scripts-field", f.path, undefined, `tool/scripts-field library ${m[1]}`,
+      `library/scripts/${m[1]}${folder ? "/" : ""} — scripts live inside their tool now: make it library/tools/${tool}/tool.md with ${folder ? "run: naming its program" : `run: ${m[1]}`} and ${folder ? "these files" : "the program"} beside it. It still works where it is`,
+    );
   }
   // project.md is the older name the runtime still reads (Codex review, FOL-58).
   const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");

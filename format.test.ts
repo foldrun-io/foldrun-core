@@ -217,7 +217,7 @@ test("only OKF bundles declare what their documents are", () => {
 test("a kind's template lands at the path the kind says it does", () => {
   assert.equal(KINDS.agents.file("x"), "agents/x/agent.md");
   assert.equal(KINDS.skills.file("x"), "skills/x/SKILL.md");
-  assert.equal(KINDS.tools.file("x"), "tools/x.md");
+  assert.equal(KINDS.tools.file("x"), "tools/x/tool.md", "every tool is a folder (owner, 13 Dec 2026)");
   // Nothing may escape its scope root — creation writes this path verbatim.
   for (const kind of ALL_KINDS) {
     assert.ok(!KINDS[kind].file("x").includes(".."), `${kind} path escapes`);

@@ -197,6 +197,32 @@ test("a tools listing says how each tool connects, and what a script one runs", 
       // A definition the runner would reject gets no badge, and does not
       // take the page down with it.
       assert.equal(byName.get("broken")?.transport, undefined);
+      // What a page shows, worked out from the fields (tool-sort.ts).
+      assert.equal(byName.get("api")!.sort, "api");
+      assert.equal(byName.get("api")!.protocol, "http");
+      assert.equal(byName.get("code")!.sort, "code");
+      assert.equal(byName.get("code")!.language, "node");
+      assert.equal(byName.get("broken")?.sort, undefined);
+    },
+  );
+});
+
+test("a workspace tool shadows the library's in either shape: a folder, or a flat file", () => {
+  withAccount(
+    {
+      "acme/library/tools/billing/tool.md": tool("billing"),
+      "acme/workspaces/desk/AGENTS.md": "---\nname: desk\n---\n",
+      "acme/workspaces/desk/agents/writer/agent.md": agent("writer"),
+      "acme/workspaces/desk/tools/billing/tool.md": tool("billing"),
+      "acme/workspaces/other/AGENTS.md": "---\nname: other\n---\n",
+      "acme/workspaces/other/agents/writer/agent.md": agent("writer"),
+      "acme/workspaces/other/tools/billing.md": tool("billing"),
+    },
+    () => {
+      assert.deepEqual(sorted(libraryUsage("acme", "tools", "billing")), [
+        { workspace: "desk", agent: null, relation: "shadowed" },
+        { workspace: "other", agent: null, relation: "shadowed" },
+      ]);
     },
   );
 });

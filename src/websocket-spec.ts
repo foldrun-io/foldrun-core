@@ -1,7 +1,9 @@
-// The `transport: websocket` tool file, read (FOL-681): what store.ts,
+// The WebSocket tool file (a ws:// or wss:// url:), read (FOL-681): what store.ts,
 // `foldrun check` and the dashboard need, with nothing heavy imported — the
 // tools themselves are websocket-tools.ts, loaded only where a step builds
 // them.
+
+import { toolSort } from "./tool-sort.ts";
 
 /** The WebSocket half of a `transport: websocket` tool. Plain JSON: it
  *  crosses into the run container as a value. */
@@ -26,9 +28,10 @@ export interface WebsocketSpec {
   granted?: string[];
 }
 
-/** Is this tool file's frontmatter a WebSocket tool (`transport: websocket`)? */
+/** Is this tool file's frontmatter a WebSocket tool (a ws:// or wss://
+ *  url:, or an old `transport: websocket`)? Read by toolSort. */
 export function isWebsocketTool(data: Record<string, unknown>): boolean {
-  return typeof data.transport === "string" && data.transport.trim().toLowerCase() === "websocket";
+  return toolSort(data)?.protocol === "websocket";
 }
 
 /** A Sec-WebSocket-Protocol value: an HTTP token (RFC 6455 §4.1, RFC 7230). */
