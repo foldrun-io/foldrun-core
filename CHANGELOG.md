@@ -13,6 +13,79 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [54.0.0] — 2026-12-13
+
+### Breaking changes
+
+- `PatternOptions` from `@foldrun/core` — its declaration changed
+- `PatternEdit` from `@foldrun/core` — its declaration changed
+- `PatternOptions` from `@foldrun/core/flow-patterns` — its declaration changed
+- `PatternEdit` from `@foldrun/core/flow-patterns` — its declaration changed
+- `resolveRunHooks` from `@foldrun/core/start-hooks` — parameter 1 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `AgentInfo` from `@foldrun/core`
+- `ApprovalDecision` from `@foldrun/core`
+- `DeployResult` from `@foldrun/core`
+- `DeployOptions` from `@foldrun/core`
+
+### New in the public API
+
+- `STEP_RE` from `@foldrun/core`
+- `MARKDOWN_BLOCK_RE` from `@foldrun/core`
+- `RULE_OPTION_KEYS` from `@foldrun/core`
+- `RuleOptionKey` from `@foldrun/core`
+- `setStepOptional` from `@foldrun/core`
+- `RULE_OPTION_KEYS` from `@foldrun/core/flow-patterns`
+- `RuleOptionKey` from `@foldrun/core/flow-patterns`
+- `setStepOptional` from `@foldrun/core/flow-patterns`
+- `@foldrun/core/platform-hooks`
+- `PlatformHookEvent` from `@foldrun/core/platform-hooks`
+- `PLATFORM_LIMITS` from `@foldrun/core/platform-hooks`
+- `PlatformHookResult` from `@foldrun/core/platform-hooks`
+- `PlatformVerdict` from `@foldrun/core/platform-hooks`
+- `readGateAnswer` from `@foldrun/core/platform-hooks`
+- `runPlatformHooks` from `@foldrun/core/platform-hooks`
+- `platformHooksFor` from `@foldrun/core/platform-hooks`
+- `platformHookEvent` from `@foldrun/core/platform-hooks`
+- `hookText` from `@foldrun/core/platform-hooks`
+- `noteOnRun` from `@foldrun/core/platform-hooks`
+- `ApprovalHookInput` from `@foldrun/core/platform-hooks`
+- `approvalInput` from `@foldrun/core/platform-hooks`
+- `askApprovalBefore` from `@foldrun/core/platform-hooks`
+- `askApprovalAfter` from `@foldrun/core/platform-hooks`
+- `NotifyHookInput` from `@foldrun/core/platform-hooks`
+- `askNotifyBefore` from `@foldrun/core/platform-hooks`
+- `DeployHookInput` from `@foldrun/core/platform-hooks`
+- `deployInput` from `@foldrun/core/platform-hooks`
+- `askDeployBefore` from `@foldrun/core/platform-hooks`
+- `askDeployAfter` from `@foldrun/core/platform-hooks`
+- `LeaseHookContext` from `@foldrun/core/platform-hooks`
+- `LeaseHooks` from `@foldrun/core/platform-hooks`
+- `SecretHookInput` from `@foldrun/core/platform-hooks`
+- `NetworkHookInput` from `@foldrun/core/platform-hooks`
+- `leaseHooksFor` from `@foldrun/core/platform-hooks`
+- `isPlatformEvent` from `@foldrun/core/platform-hooks`
+- `@foldrun/core/deploy-project`
+- `DeployHooksSaid` from `@foldrun/core/deploy-project`
+- `deployHookLine` from `@foldrun/core/deploy-project`
+- `deployRefusalMessage` from `@foldrun/core/deploy-project`
+- `askBeforeDeploy` from `@foldrun/core/deploy-project`
+- …and 4 more
+
+- fix(model-names, store): provider/model only for a provider the runner routes; no [1m] on a pin; declaredModel from scalars only ([973a7e2](https://github.com/foldrun-io/foldrun-core/commit/973a7e2))
+- feat(store): listAgents says the model an agent's file names (declaredModel) ([3cb770a](https://github.com/foldrun-io/foldrun-core/commit/3cb770a))
+- fix(model-names): modelWordProblem reads names with the router's grammar; quotes what it refuses ([5018703](https://github.com/foldrun-io/foldrun-core/commit/5018703))
+- feat(model-names): modelWordProblem — the one check for an agent's model: name ([1082a28](https://github.com/foldrun-io/foldrun-core/commit/1082a28))
+- fix(hooks): hooks that cannot be read are named as such, not as a hook called "hooks" ([a2b7d3d](https://github.com/foldrun-io/foldrun-core/commit/a2b7d3d))
+- fix(hooks): Codex r2 on the platform hooks — guarded agents walled and secrets never in the sandbox, account deploy hooks kept, no replan, links outside hook content, questions' flow ([6a4dcdf](https://github.com/foldrun-io/foldrun-core/commit/6a4dcdf))
+- fix(hooks): Codex on the platform hooks — every gate asked, stamped write, no signed links, guarded leases, deploys ([ebcee09](https://github.com/foldrun-io/foldrun-core/commit/ebcee09))
+- feat(hooks): the platform's hook events — approval.before/after, secret.before, network.before, notify.before, deploy.before/after ([52c2ac0](https://github.com/foldrun-io/foldrun-core/commit/52c2ac0))
+- feat(flow-patterns): write every agent-line option, optional and instruction edits ([c598359](https://github.com/foldrun-io/foldrun-core/commit/c598359))
+
 ## [53.1.0] — 2026-12-13
 
 ### Widened in the public API
