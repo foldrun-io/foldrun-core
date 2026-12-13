@@ -383,3 +383,162 @@ test("CRLF: setting an option already there rewrites it, once, and the file stay
   assert.equal(parse(crlf).steps.length, 2);
   assert.equal(parse(out).steps[0].retry, 2);
 });
+
+// ---------- the agent's rules: every option a line may carry ----------
+
+test("Rules: every option of an agent line is written and read back as set", () => {
+  const out = applyPatternEdit("1. [[writer]] — draft it\n2. [[editor]] — tighten it\n", {
+    op: "options",
+    step: 1,
+    set: {
+      verify: "contains: Sources",
+      retry: "2",
+      "on-fail": "writer",
+      when: "READY",
+      each: "rows of workspace/storage/a.csv",
+      max: "8",
+      parallel: "3",
+      delegate: "writer, [[editor]]",
+      ask: "Which tone?",
+      preview: "draft/*.md,  draft/img.png",
+      wait: "event",
+      timeout: "15m",
+      max_turns: "20",
+      max_output_tokens: "4000",
+      limits: "{web.search: 10}",
+      model: "sonnet",
+      effort: "high",
+      output: "json",
+      schema: '{"type":"array"}',
+      inputs: "workspace/storage/a.csv, workspace/knowledge/*.md",
+      context: "inputs",
+    },
+  });
+  const s = parseFlow("f.md", out).steps[1];
+  assert.deepEqual(s.problems ?? [], []);
+  assert.equal(s.verify, "contains: Sources");
+  assert.equal(s.retry, 2);
+  assert.equal(s.onFail, "writer");
+  assert.equal(s.when, "READY");
+  assert.equal(s.each, "rows");
+  assert.equal(s.max, 8);
+  assert.equal(s.parallel, 3);
+  assert.deepEqual(s.delegate, ["writer", "editor"]);
+  assert.match(out, /delegate: \[\[writer\]\], \[\[editor\]\]/);
+  assert.equal(s.ask, "Which tone?");
+  assert.deepEqual(s.preview, ["draft/*.md", "draft/img.png"]);
+  assert.equal(s.waitFor, "event");
+  assert.equal(s.timeout, 900);
+  assert.equal(s.maxTurns, 20);
+  assert.equal(s.maxOutputTokens, 4000);
+  assert.deepEqual(s.limits, { "web.search": 10 });
+  assert.equal(s.model, "sonnet");
+  assert.equal(s.effort, "high");
+  assert.equal(s.output, "json");
+  assert.deepEqual(s.schema, { type: "array" });
+  assert.deepEqual(s.inputs, ["storage/a.csv", "knowledge/*.md"]);
+  assert.equal(s.context, "inputs");
+  // The other line is untouched.
+  assert.match(out, /^1\. \[\[writer\]\] — draft it\n2\. \[\[editor\]\] — tighten it\n/);
+});
+
+test("Rules: run:, reuse: and a cleared option; reuse on a writer is refused by the parser", () => {
+  const cmd = applyPatternEdit("1. [[tester]] — test\n", { op: "options", step: 0, set: { run: "npm test" } });
+  assert.equal(parseFlow("f.md", cmd).steps[0].run, "npm test");
+  assert.equal(applyPatternEdit(cmd, { op: "options", step: 0, set: { run: null } }), "1. [[tester]] — test\n");
+  assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { effort: "lots" } }), /effort/);
+  assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { context: "some" } }), /all or inputs/);
+  assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { nope: "1" } as never }), /not an option/);
+  assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { timeout: "soon" } }), /timeout/);
+});
+
+test("Rules: a schema YAML block is replaced and cleared whole, and its properties are not options", () => {
+  const flow = "1. [[a]] — list them\n   output: json\n   schema:\n     type: object\n     required: [retry]\n     properties:\n       retry: {type: number}\n   retry: 1\n";
+  const set = applyPatternEdit(flow, { op: "options", step: 0, set: { schema: '{"type":"array"}', retry: "2" } });
+  assert.equal(set, "1. [[a]] — list them\n   output: json\n   schema: {\"type\":\"array\"}\n   retry: 2\n");
+  const cleared = applyPatternEdit(flow, { op: "options", step: 0, set: { schema: null } });
+  assert.equal(cleared, "1. [[a]] — list them\n   output: json\n   retry: 1\n");
+});
+
+test("Rules: a new problem is refused even when an old one goes in the same edit", () => {
+  const flow = "1. [[a]]\n   retry: 9\n";
+  assert.throws(() => applyPatternEdit(flow, { op: "options", step: 0, set: { retry: "1", wait: "soon" } }));
+  assert.equal(parseFlow("f.md", applyPatternEdit(flow, { op: "options", step: 0, set: { retry: "1" } })).steps[0].retry, 1);
+});
+
+test("Optional: the ? marker on and off, keeping an approval gate in both orders", () => {
+  const plain = "1. [[a]] — x\n";
+  const opt = applyPatternEdit(plain, { op: "optional", step: 0, on: true });
+  assert.equal(opt, "1?. [[a]] — x\n");
+  assert.equal(applyPatternEdit(opt, { op: "optional", step: 0, on: false }), plain);
+  // Approval first, then optional: the gate becomes approve: true.
+  const gated = applyPatternEdit(plain, { op: "approve", step: 0, on: true });
+  assert.equal(gated, "1!. [[a]] — x\n");
+  const both = applyPatternEdit(gated, { op: "optional", step: 0, on: true });
+  const s = parseFlow("f.md", both).steps[0];
+  assert.equal(s.optional, true);
+  assert.equal(s.approve, true);
+  // Optional first, then approval: approve: true too.
+  const both2 = applyPatternEdit(opt, { op: "approve", step: 0, on: true });
+  assert.deepEqual([parseFlow("f.md", both2).steps[0].optional, parseFlow("f.md", both2).steps[0].approve], [true, true]);
+  // Off keeps the gate.
+  const off = applyPatternEdit(both, { op: "optional", step: 0, on: false });
+  assert.deepEqual([parseFlow("f.md", off).steps[0].optional, parseFlow("f.md", off).steps[0].approve], [false, true]);
+});
+
+test("Instruction: the text after the agent's name, as one edit in a batch", () => {
+  const out = applyPatternEdit("1. [[a]] — old\n   retry: 1\n", { op: "instruction", step: 0, text: "new words" });
+  assert.equal(parseFlow("f.md", out).steps[0].instruction, "new words");
+  assert.match(out, /retry: 1/);
+  assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "instruction", step: 3, text: "x" }), /no agent line/);
+});
+
+// Codex review of the widened writer (13 Dec 2026): each one, as a case.
+test("only an empty schema: takes a block; a deeper line under another option stays its own", () => {
+  const raw = `---\nname: f\n---\n\n1. [[a]] — x\n   retry: 1\n     approve: true\n`;
+  const out = applyPatternEdit(raw, { op: "options", step: 0, set: { retry: "2" } });
+  assert.match(out, /retry: 2\n {5}approve: true/);
+  assert.equal(parseFlow("f.md", out).steps[0].approve, true);
+});
+
+test("a schema block with a blank line inside is cleared whole", () => {
+  const raw = `---\nname: f\n---\n\n1. [[a]] — x\n   output: json\n   schema:\n     type: object\n\n     required: [id]\n   retry: 1\n`;
+  const out = applyPatternEdit(raw, { op: "options", step: 0, set: { schema: null } });
+  assert.doesNotMatch(out, /required|type: object/);
+  assert.match(out, /output: json\n {3}retry: 1/);
+});
+
+test("a comma inside a glob's braces stays the glob's own", () => {
+  const raw = `---\nname: f\n---\n\n1. [[a]] — x\n`;
+  const out = applyPatternEdit(raw, { op: "options", step: 0, set: { inputs: "workspace/storage/*.{csv,json}, workspace/a.md" } });
+  assert.match(out, /inputs: workspace\/storage\/\*\.\{csv,json\}, workspace\/a\.md/);
+});
+
+test("an empty string clears on-fail and limits as null does", () => {
+  const raw = `---\nname: f\n---\n\n1. [[a]] — x\n   on-fail: [[b]]\n   limits: {web.search: 3}\n`;
+  const out = applyPatternEdit(raw, { op: "options", step: 0, set: { "on-fail": "", limits: "" } });
+  assert.doesNotMatch(out, /on-fail|limits/);
+});
+
+test("an instruction edit replaces its wrapped lines and renumbers nothing", () => {
+  const raw = `---\nname: f\n---\n\n10. [[a]] — first part\n    and its wrap\n    retry: 1\n\n20. [[b]] — y\n`;
+  const out = applyPatternEdit(raw, { op: "instruction", step: 0, text: "new words" });
+  assert.equal(out, `---\nname: f\n---\n\n10. [[a]] — new words\n    retry: 1\n\n20. [[b]] — y\n`);
+  assert.equal(parseFlow("f.md", out).steps[0].instruction, "new words");
+});
+
+test("approve: false and else: false are written as given", () => {
+  const raw = `---\nname: f\n---\n\n1!. [[a]] — x\n`;
+  const out = applyPatternEdit(raw, { op: "options", step: 0, set: { approve: "false" } });
+  assert.match(out, /approve: false/);
+  assert.ok(!parseFlow("f.md", out).steps[0].approve);
+});
+
+test("a rule written twice: the set lands on what runs, a clear drops both", () => {
+  const raw = `---\nname: f\n---\n\n1. [[a]] — x\n   model: haiku\n   model: opus\n`;
+  const set = applyPatternEdit(raw, { op: "options", step: 0, set: { model: "sonnet" } });
+  assert.equal(parseFlow("f.md", set).steps[0].model, "sonnet");
+  assert.equal(set.match(/model:/g)?.length, 1);
+  const cleared = applyPatternEdit(raw, { op: "options", step: 0, set: { model: null } });
+  assert.doesNotMatch(cleared, /model:/);
+});

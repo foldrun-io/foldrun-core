@@ -20,7 +20,10 @@
 //
 // Pure: string in, string out. The caller reads and writes the file.
 
-import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, type FlowStep } from "./store.ts";
+import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, STEP_RE, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
+import { STEP_OPTIONS } from "./frontmatter-fields.ts";
+import { resolveEffort } from "./model-names.ts";
+import { parseStepLimits } from "./limits.ts";
 import { joinGroup, splitToRail, type Groups } from "./arrange.ts";
 import { lintFlow } from "./flow-lint.ts";
 import { toLF, asRaw } from "./eol.ts";
@@ -44,8 +47,15 @@ export const PATTERN_OPTION_KEYS = [
   // run: (FOL-667) — the command pattern: the step runs this command in its agent's sandbox, no model.
   "run",
 ] as const;
+/** Every option an agent line may carry — the agent's rules in this flow,
+ *  as the dashboard's rules panel and `foldrun flow set` write them. One
+ *  list: STEP_OPTIONS in frontmatter-fields.ts, less the legacy spellings
+ *  (`onfail:` is read, `on-fail:` is written). The `?` and `!` markers are
+ *  not options: `optional` and `approve` edits set them. */
+export const RULE_OPTION_KEYS: readonly string[] = STEP_OPTIONS.filter((o) => !o.legacy).map((o) => o.key);
 export type PatternOptionKey = (typeof PATTERN_OPTION_KEYS)[number];
-export type PatternOptions = Partial<Record<PatternOptionKey, string | null>>;
+export type RuleOptionKey = PatternOptionKey | "output" | "schema" | "parallel" | "model" | "effort" | "max_output_tokens" | "max_turns" | "limits" | "timeout" | "preview" | "delegate" | "inputs" | "context" | "reuse";
+export type PatternOptions = Partial<Record<RuleOptionKey, string | null>>;
 
 export type PatternEdit =
   /** Chain (at.rail: its own group there) or Parallel (at.column: join
@@ -67,10 +77,15 @@ export type PatternEdit =
       cases: { value: string; target: string }[];
       else?: string;
     }
-  /** Fan-out, evaluator loop, ask, wait, rescue: options on one step. */
+  /** Fan-out, evaluator loop, ask, wait, rescue — and every other rule an
+   *  agent line carries (RULE_OPTION_KEYS): options on one line. */
   | { op: "options"; step: number; set: PatternOptions }
   /** Approval gate: the `!` marker. */
   | { op: "approve"; step: number; on: boolean }
+  /** Optional: the `?` marker — a failure here does not fail the flow. */
+  | { op: "optional"; step: number; on: boolean }
+  /** The line's instruction, the text after the agent's name. */
+  | { op: "instruction"; step: number; text: string }
   /** Delete one step (removeStep). */
   | { op: "remove"; step: number }
   /** Copy one step beside itself (duplicateStep). */
@@ -103,9 +118,34 @@ function stepSpan(raw: string, index: number) {
 const oneLine = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
 
 /** Check a value before it is written, in the words the parser would use. */
-function checkOption(key: PatternOptionKey, value: string) {
+function checkOption(key: RuleOptionKey, value: string) {
   const n = Number(value);
   switch (key) {
+    case "effort":
+      if (!resolveEffort(value)) throw new Error("effort: is low, medium, high, xhigh or max");
+      break;
+    case "output":
+      if (value !== "json") throw new Error("output: is json");
+      break;
+    case "context":
+      if (value !== "all" && value !== "inputs") throw new Error("context: is all or inputs");
+      break;
+    case "reuse":
+    case "else":
+    case "approve":
+      // false is written as given: `approve: false` turns a `!` off, so it is not the same as leaving it out.
+      if (value !== "true" && value !== "false") throw new Error(`${key}: is true or false`);
+      break;
+    case "delegate":
+      for (const name of value.split(",").map((v) => v.trim().replace(/^\[\[|\]\]$/g, ""))) assertSafeName(name, "delegate agent");
+      if (value.split(",").length > 5) throw new Error("delegate: names at most 5 agents");
+      break;
+    case "schema":
+      // One line here: a JSON object or a path. A YAML block is written in the file.
+      if (!/^[{[]/.test(value) && !(/\.(json|ya?ml)$/i.test(value) || value.includes("/"))) {
+        throw new Error("schema: is a JSON object on one line, or a path under the project (schemas/lead.json)");
+      }
+      break;
     case "loop":
       if (!Number.isInteger(n) || n < 1 || n > 5) throw new Error("loop: is a whole number of extra cycles, 1 to 5");
       break;
@@ -131,35 +171,112 @@ function checkOption(key: PatternOptionKey, value: string) {
   }
 }
 
+/** A value as the file writes it: names as [[links]], lists comma-joined,
+ *  efforts and limits in the parser's own spelling. */
+function canonical(key: RuleOptionKey, value: string): string {
+  const bare = (v: string) => v.trim().replace(/^\[\[|\]\]$/g, "").trim();
+  switch (key) {
+    case "on-fail":
+      return `[[${bare(value)}]]`;
+    case "delegate":
+      return value.split(",").map(bare).filter(Boolean).map((n) => `[[${n}]]`).join(", ");
+    case "preview":
+      return value.split(",").map((v) => v.trim()).filter(Boolean).join(", ");
+    case "inputs":
+      // Split as the runner splits: a comma inside a glob's {a,b} is the glob's own.
+      return splitInputs(value).join(", ");
+    case "effort":
+      return resolveEffort(value) ?? value;
+    case "else":
+    case "approve":
+    case "reuse":
+      return value === "1" || value === "yes" ? "true" : value;
+    case "limits": {
+      const read = parseStepLimits(value);
+      if (read.problems.length) throw new Error(`limits: ${read.problems[0]}`);
+      const pairs = Object.entries(read.limits);
+      return pairs.length ? `{${pairs.map(([k, n]) => `${k}: ${n}`).join(", ")}}` : "";
+    }
+    default:
+      return value;
+  }
+}
+
+/** The step's own option lines in `block` (its lines, step line first): each
+ *  key with where its entry starts and ends — the option line and the
+ *  deeper-indented lines under it (a `schema:` YAML block), so a rewrite or
+ *  a clear takes the whole entry and never a property inside a schema that
+ *  happens to share a key's name. */
+function optionEntries(block: string[]): { key: string; start: number; end: number }[] {
+  const out: { key: string; start: number; end: number }[] = [];
+  for (let i = 1; i < block.length; i++) {
+    const m = block[i].match(OPTION_RE);
+    if (!m) continue;
+    let end = i + 1;
+    // Only `schema:` with nothing after the colon takes a block, as the
+    // parser reads it: the lines indented deeper, blank ones inside it
+    // included, up to the next non-blank line at or above its indent.
+    if (m[2] === "schema" && !m[3].trim()) {
+      const depth = m[1].length;
+      let j = i + 1;
+      while (j < block.length) {
+        const ind = block[j].match(/^(\s*)\S/)?.[1].length;
+        if (ind === undefined) j++;
+        else if (ind > depth) end = ++j;
+        else break;
+      }
+    }
+    out.push({ key: m[2] === "onfail" ? "on-fail" : m[2], start: i, end });
+    i = end - 1;
+  }
+  return out;
+}
+
+/** A multiset difference: the problems in `after` that `before` did not have. */
+function newProblems(before: string[], after: string[]): string[] {
+  const had = new Map<string, number>();
+  for (const p of before) had.set(p, (had.get(p) ?? 0) + 1);
+  return after.filter((p) => {
+    const n = had.get(p) ?? 0;
+    if (n) had.set(p, n - 1);
+    return !n;
+  });
+}
+
 /**
  * Set (or clear, with null or "") options on one step. An option already
- * there is rewritten on its own line, where it was; a new one goes after the
- * step's run of indented lines, at the indent its siblings use — never after
- * prose below the step.
+ * there is rewritten where it was (a block value — a `schema:` YAML block —
+ * replaced whole); a new one goes after the step's run of indented lines, at
+ * the indent its siblings use — never after prose below the step. Refused
+ * when the parser then has a problem on the step it did not have before
+ * (compared as a multiset, so a new problem cannot hide behind a fixed one).
  */
 function setStepOptionsLF(raw: string, index: number, set: PatternOptions): string {
-  const before = stepAt(raw, index).problems?.length ?? 0;
+  const before = stepAt(raw, index).problems ?? [];
   const { lines, first, end } = stepSpan(raw, index);
   const block = lines.slice(first, end);
   const indent = block.slice(1).map((l) => l.match(OPTION_RE)?.[1]).find(Boolean) ?? "   ";
-  const keyOf = (l: string) => {
-    const k = l.match(OPTION_RE)?.[2];
-    return k === "onfail" ? "on-fail" : k;
-  };
-  for (const [key, given] of Object.entries(set) as [PatternOptionKey, string | null | undefined][]) {
-    if (!(PATTERN_OPTION_KEYS as readonly string[]).includes(key)) throw new Error(`a pattern does not write ${key}:`);
-    const at = block.findIndex((l, i) => i > 0 && keyOf(l) === key);
-    if (given === null || given === undefined || oneLine(given) === "") {
-      if (at !== -1) block.splice(at, 1);
+  for (const [key, given] of Object.entries(set) as [RuleOptionKey, string | null | undefined][]) {
+    if (!RULE_OPTION_KEYS.includes(key)) throw new Error(`${key}: is not an option of an agent line`);
+    // Written twice, the later one is what runs (the parser's rule): a set
+    // rewrites that one and drops the earlier, a clear drops them all.
+    const dropEarlier = () => {
+      const all = optionEntries(block).filter((e) => e.key === key);
+      for (const e of all.slice(0, -1).reverse()) block.splice(e.start, e.end - e.start);
+      return optionEntries(block).filter((e) => e.key === key).pop();
+    };
+    // A command is one line as written: folding two lines into one would change what the shell runs (Codex r1).
+    if (key === "run" && given && /[\r\n]/.test(given.trim())) throw new Error("run: is one line — join the commands with && or put them in a script");
+    const text = given === null || given === undefined ? "" : oneLine(given);
+    const value = text === "" ? "" : canonical(key, text);
+    const entry = dropEarlier();
+    if (value === "") {
+      if (entry) block.splice(entry.start, entry.end - entry.start);
       continue;
     }
-    // A command is one line as written: folding two lines into one would change what the shell runs (Codex r1).
-    if (key === "run" && /[\r\n]/.test(given.trim())) throw new Error("run: is one line — join the commands with && or put them in a script");
-    let value = oneLine(given);
-    if (key === "on-fail") value = `[[${value.replace(/^\[\[|\]\]$/g, "")}]]`;
     checkOption(key, value);
     const line = `${indent}${key}: ${value}`;
-    if (at !== -1) block[at] = line;
+    if (entry) block.splice(entry.start, entry.end - entry.start, line);
     else {
       let last = 0;
       while (last + 1 < block.length && /^\s+\S/.test(block[last + 1])) last++;
@@ -167,9 +284,51 @@ function setStepOptionsLF(raw: string, index: number, set: PatternOptions): stri
     }
   }
   const out = [...lines.slice(0, first), ...block, ...lines.slice(end)].join("\n");
-  const after = stepAt(out, index).problems ?? [];
-  if (after.length > before) throw new Error(after[after.length - 1]);
+  const added = newProblems(before, stepAt(out, index).problems ?? []);
+  if (added.length) throw new Error(added[0]);
   return out;
+}
+
+
+/** Rewrite one line's instruction where it is written: the line's number,
+ *  marker and link verbatim, its wrapped continuation lines (the parser's
+ *  rule: indented, right under it, not an option or markdown) replaced, and
+ *  nothing else in the file touched — no renumbering, no regrouping. */
+function setStepInstructionLF(raw: string, index: number, text: string): string {
+  const { lines, first, end } = stepSpan(raw, index);
+  const m = lines[first].match(STEP_RE);
+  if (!m) throw new Error(`line ${index} is not an agent line`);
+  const prefix = m[5] ? lines[first].slice(0, lines[first].length - m[5].length) : `${lines[first].trimEnd()} — `;
+  const next = oneLine(text);
+  let cont = first + 1;
+  while (cont < end && /^\s+\S/.test(lines[cont])) {
+    const opt = lines[cont].match(OPTION_RE);
+    if ((opt && STEP_OPTION_KEYS.has(opt[2])) || MARKDOWN_BLOCK_RE.test(lines[cont].trim())) break;
+    cont++;
+  }
+  lines.splice(first, cont - first, `${prefix}${next}`.trimEnd());
+  const out = lines.join("\n");
+  if ((stepAt(out, index).instruction ?? "") !== next) throw new Error("instruction: could not be written on its line");
+  return out;
+}
+
+/** Make a line optional (`?`) or not. A line has one marker: an approval
+ *  gate written `!` keeps its gate as `approve: true` when it becomes
+ *  optional. Off drops the `?`; the gate, if any, stays. */
+function setStepOptionalLF(raw: string, index: number, on: boolean): string {
+  const { lines, first } = stepSpan(raw, index);
+  const m = lines[first].match(MARKER_RE);
+  if (!m) throw new Error(`line ${index} is not an agent line`);
+  const marker = m[2] ?? "";
+  if (on) {
+    if (marker === "?") return raw;
+    lines[first] = lines[first].replace(MARKER_RE, "$1?$3");
+    const out = lines.join("\n");
+    return marker === "!" ? setStepOptionsLF(out, index, { approve: "true" }) : out;
+  }
+  if (marker !== "?") return raw;
+  lines[first] = lines[first].replace(MARKER_RE, "$1$3");
+  return lines.join("\n");
 }
 
 /** Turn the approval gate on or off: `!` on the step line where it can go;
@@ -422,6 +581,12 @@ function applyPatternEditLF(raw: string, edit: PatternEdit): string {
       return setStepOptionsLF(raw, edit.step, edit.set);
     case "approve":
       return setStepApproveLF(raw, edit.step, edit.on);
+    case "optional":
+      return setStepOptionalLF(raw, edit.step, edit.on);
+    case "instruction": {
+      if (typeof edit.text !== "string") throw new Error("instruction: needs its text");
+      return setStepInstructionLF(raw, edit.step, edit.text);
+    }
     case "remove":
       return removeStepLF(raw, edit.step);
     case "duplicate":
@@ -442,6 +607,8 @@ export const setStepOptions = (raw: string, index: number, set: PatternOptions):
   asRaw(raw, setStepOptionsLF(toLF(raw), index, set));
 export const setStepApprove = (raw: string, index: number, on: boolean): string =>
   asRaw(raw, setStepApproveLF(toLF(raw), index, on));
+export const setStepOptional = (raw: string, index: number, on: boolean): string =>
+  asRaw(raw, setStepOptionalLF(toLF(raw), index, on));
 export function insertFlowStep(...[raw, o]: Parameters<typeof insertFlowStepLF>): ReturnType<typeof insertFlowStepLF> {
   const r = insertFlowStepLF(toLF(raw), o);
   return { ...r, text: asRaw(raw, r.text) };
