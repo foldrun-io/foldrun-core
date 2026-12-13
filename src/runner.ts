@@ -10,7 +10,8 @@ import { latestRevisionId } from "./history.ts";
 import { maskPatterns, recordCallIo, redactionsFor, scrubWith } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
-import { hookNames, hookMayAsk, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef } from "./hooks.ts";
+import { hookNames, hookMayAsk, isHookRecord, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef } from "./hooks.ts";
+import { leaseHooksFor } from "./platform-hooks.ts";
 import { agentHooks, flowStartHooks, resolveRunHooks, runRunHooks, runTarget, UnreadableHooks, type FailureInput, type RunHookResult } from "./start-hooks.ts";
 import { buildApprover } from "./hook-ask.ts";
 import { compactionInstruction } from "./engine-compact.ts";
@@ -4671,6 +4672,27 @@ async function runStepBody(
         declaredIdentities.filter(([name]) => !identitiesHeld.includes(name)).map(([name, v]) => [name, { audience: identityOf(v).audience }]),
       );
       if (Object.keys(identities).length) grant.identities = identities;
+      // secret.before / network.before: the project's own code, asked by the
+      // proxy when this agent's request would fill a secret or reach a site.
+      // Resolved here, from the run's flow and this agent, and carried on the
+      // lease as code (the proxy reads no project files). `guarded`: a proxy
+      // from before these hooks knows no such purpose and opens nothing, so a
+      // rollout fails closed, never past them (FOL-695's rule).
+      if (runId) {
+        const flowOf = (() => {
+          try {
+            return readRun(tenant, workspaceName, runId)?.flow ?? null;
+          } catch {
+            return null;
+          }
+        })();
+        const leaseHooks = leaseHooksFor({ tenant, workspace: workspaceName, flow: flowOf ?? `adhoc:${step.agent}`, agent: step.agent, runId, test: testRun });
+        if (leaseHooks) {
+          grant.hooks = leaseHooks;
+          grant.purpose = "guarded";
+          if (leaseHooks.broken) push("info", `secret.before / network.before hooks: ${leaseHooks.broken} — every secret and site they would be asked about is refused until it is mended`);
+        }
+      }
       const lease = await platform.egress.lease({
         tenant,
         runId: runId ?? "adhoc",
@@ -5861,6 +5883,7 @@ async function runStepBody(
           // reads response headers at all.
           if (typeof line === "string") doorSideUsd += secondSpentOf(line);
           if (typeof line === "string") pushWatching("info", line);
+          else if ("hook" in line) pushWatching("info", line.text, isHookRecord(line.hook) ? { hook: line.hook } : undefined);
           else pushWatching("info", line.text, { effect: line.effect });
         }
         await serving?.close();

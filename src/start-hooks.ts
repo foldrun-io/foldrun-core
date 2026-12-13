@@ -167,7 +167,7 @@ export function resolveStartHooks(args: { tenant: string; workspace: string; tar
  *  the flow's or the agent's own (`targetHooks`), then `moreHooks` (the failing
  *  agent's own `hooks:`, for failure.before), each name once. Resolved as
  *  start hooks are. */
-export function resolveRunHooks(args: { tenant: string; workspace: string; targetHooks?: unknown; moreHooks?: unknown; on: "run.before" | "run.after" | "failure.before" }): { hooks: HookDef[]; problems: string[] } {
+export function resolveRunHooks(args: { tenant: string; workspace: string; targetHooks?: unknown; moreHooks?: unknown; on: "run.before" | "run.after" | "failure.before" | import("./platform-hooks.ts").PlatformHookEvent }): { hooks: HookDef[]; problems: string[] } {
   // An AGENTS.md that is there but cannot be read is a problem, never "no policy" (fail closed, Codex S3 r1).
   const account = agentsMdHooks(accountDir(args.tenant));
   const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace));

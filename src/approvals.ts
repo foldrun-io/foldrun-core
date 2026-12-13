@@ -16,6 +16,7 @@ import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
 import { claimBudgetAnswer, layBudgetAnswer, newBudgetAnswerId, type BudgetAnswer } from "./budget-answer.ts";
+import { approvalInput, askApprovalAfter, askApprovalBefore, noteOnRun, type ApprovalHookInput } from "./platform-hooks.ts";
 
 export interface ApprovalDecision {
   decision: "approve" | "reject";
@@ -60,6 +61,9 @@ export interface ApprovalDecision {
   /** FOL-669: who decided, by name, for the budget gate's record (the
    *  signed-in person, the key). */
   who?: string;
+  /** Not a person's decision — a clock's (approve_within:) or an external
+   *  event's: the approval hooks are not asked (they are about people). */
+  system?: true;
 }
 
 // ----------------------------------------------------------------- links
@@ -267,6 +271,25 @@ export async function decideApproval(
 
   const note = typeof d.note === "string" ? d.note.trim() : "";
   const reason = (typeof d.reason === "string" ? d.reason.trim() : "") || note;
+
+  // approval.before: the project's own code may refuse this decision (a
+  // second approver, a reason required) — after who may decide was checked,
+  // before anything is written. Its lines go on the first waiting agent.
+  const first = waiting[0]!;
+  const hookInput: ApprovalHookInput | null = d.system ? null : approvalInput(tenant, workspace, run, {
+    gate: { kind: first.s.ask ? "ask" : "approve", agent: first.s.agent ?? null, at: first.i + 1, ...(first.s.ask ? { question: first.s.ask.slice(0, 1000) } : {}) },
+    decision: d.decision,
+    by: { email: d.actor?.email ?? null, role: d.actor?.role ?? null, via: d.by },
+    ...(note || reason ? { note: d.decision === "approve" ? note : reason } : {}),
+  });
+  if (hookInput) {
+    const v = await askApprovalBefore(tenant, workspace, run, hookInput);
+    if (!v.allow) {
+      await noteOnRun(tenant, workspace, run.id, v.events, first.i);
+      throw new ApprovalError(`${v.refuse?.failed ? `the approval.before hook ${v.refuse.hook} failed, so the decision was not taken` : `hook ${v.refuse?.hook} refused the ${d.decision === "approve" ? "approval" : "rejection"}`}: ${v.refuse?.reason ?? ""}`, 403);
+    }
+    first.s.events.push(...v.events);
+  }
   const now = new Date().toISOString();
 
   for (const { s } of waiting) {
@@ -302,6 +325,11 @@ export async function decideApproval(
     run.approvalLinksUsed = [...(run.approvalLinksUsed ?? []), linkDigest(d.link)].slice(-50);
   }
   await writeRunAsync(tenant, workspace, run);
+
+  // approval.after: the decision is written; the project's hooks watch it.
+  // Asked before a parked run is lined up again, so their lines land on a
+  // record no worker is driving yet.
+  if (hookInput) await noteOnRun(tenant, workspace, run.id, await askApprovalAfter(tenant, workspace, run, hookInput), first.i);
 
   // A parked run has no process polling for this decision — the worker
   // that was driving it gave its slot back at the gate. Line it up again.
@@ -344,6 +372,20 @@ async function decideBudget(
   assertMayDecide(tenant, workspace, run, d, { budget: true });
 
   const note = (typeof d.reason === "string" && d.reason.trim()) || (typeof d.note === "string" ? d.note.trim() : "");
+  // approval.before / approval.after, as at any gate (a clock's stop excepted).
+  const at = held[0]!.i;
+  const hookInput: ApprovalHookInput | null = d.system ? null : approvalInput(tenant, workspace, run, {
+    gate: { kind: "budget", agent: held[0]!.s.agent ?? null, at: at + 1, id: gate.id },
+    decision: d.decision,
+    by: { email: d.actor?.email ?? null, role: d.actor?.role ?? null, via: d.by },
+    ...(note ? { note } : {}),
+    ...(d.raise !== undefined ? { raise: d.raise } : {}),
+  });
+  if (hookInput) {
+    const v = await askApprovalBefore(tenant, workspace, run, hookInput);
+    await noteOnRun(tenant, workspace, run.id, v.events, at);
+    if (!v.allow) throw new ApprovalError(`${v.refuse?.failed ? `the approval.before hook ${v.refuse.hook} failed, so the decision was not taken` : `hook ${v.refuse?.hook} refused the ${d.decision === "approve" ? "approval" : "rejection"}`}: ${v.refuse?.reason ?? ""}`, 403);
+  }
   const mine: BudgetAnswer = {
     gate: d.gate,
     id: newBudgetAnswerId(),
@@ -364,6 +406,7 @@ async function decideBudget(
   const laid = await layBudgetAnswer(tenant, workspace, run.id, mine);
   if (laid.stopped) throw new ApprovalError("the run was stopped — its budget gate no longer waits", 409);
   if (!laid.run || (laid.steps.length === 0 && laid.shown.length === 0 && !laid.held)) throw new ApprovalError("that budget gate is not waiting any more — it was answered, or the run moved on", 409);
+  if (hookInput) await noteOnRun(tenant, workspace, run.id, await askApprovalAfter(tenant, workspace, laid.run, hookInput), at);
   return { run: laid.run, steps: laid.steps.length ? laid.steps : laid.shown };
 }
 
@@ -450,6 +493,7 @@ export async function expireStaleGate(
       await decideApproval(tenant, workspace, run.id, {
         decision: "reject",
         gate: budget.id,
+        system: true,
         by: "automatically — nobody answered in time",
         reason: `no decision within the flow's approve_within: (due ${run.approveBy})`,
       });
@@ -462,6 +506,7 @@ export async function expireStaleGate(
   if (!run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event")) return false;
   await decideApproval(tenant, workspace, run.id, {
     decision: "reject",
+    system: true,
     by: "automatically — nobody answered in time",
     reason: `no decision within the flow's approve_within: (due ${run.approveBy})`,
   });
@@ -555,7 +600,7 @@ export async function deliverEvent(
   await writeRunAsync(tenant, workspace, run);
   let decided: number[] = [];
   for (const { i } of waiting) {
-    const out = await decideApproval(tenant, workspace, runId, { decision: "approve", step: i, by: opts.by ?? "by an external event" });
+    const out = await decideApproval(tenant, workspace, runId, { decision: "approve", step: i, system: true, by: opts.by ?? "by an external event" });
     decided = decided.concat(out.steps);
   }
   return { run: readRun(tenant, workspace, runId) ?? run, steps: decided };
