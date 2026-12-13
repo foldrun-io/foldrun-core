@@ -13,6 +13,33 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [53.1.0] — 2026-12-13
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `HookAnswer` from `@foldrun/core/hooks`
+
+### New in the public API
+
+- `runHooksFor` from `@foldrun/core`
+- `runHookEvent` from `@foldrun/core`
+- `resolveRunHooks` from `@foldrun/core/start-hooks`
+- `RunAfterInput` from `@foldrun/core/start-hooks`
+- `FailureInput` from `@foldrun/core/start-hooks`
+- `RunHookResult` from `@foldrun/core/start-hooks`
+- `readWatchAnswer` from `@foldrun/core/start-hooks`
+- `readFailureAnswer` from `@foldrun/core/start-hooks`
+- `runRunHooks` from `@foldrun/core/start-hooks`
+- `runTarget` from `@foldrun/core/start-hooks`
+- `RUN_HOOK_EVENTS` from `@foldrun/core/hooks`
+- `isEngineHook` from `@foldrun/core/hooks`
+- `isRunHook` from `@foldrun/core/hooks`
+
+- fix(hooks): Codex — model.before at every request (a paused turn, a message sent meanwhile), memory.before and subagent.before asked again about a tool.before rewrite, memory writes classified by the file they change, tool results kept when a model call is refused, failure.before only before a new rescue, no model.after for a command, final output tokens, run.after without skipped agents, memory hooks budgeted per file (20 at most) ([5ad161c](https://github.com/foldrun-io/foldrun-core/commit/5ad161c))
+- feat(hooks): run.after, model.before/after, subagent.before/after, memory.before, compaction.before, failure.before ([cf09a37](https://github.com/foldrun-io/foldrun-core/commit/cf09a37))
+
 ## [53.0.0] — 2026-12-13
 
 ### Breaking changes
