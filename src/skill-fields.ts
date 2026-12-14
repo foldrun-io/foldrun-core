@@ -311,7 +311,8 @@ export interface SkillExpandContext {
  */
 export function expandSkillBody(body: string, typed: string, ctx: SkillExpandContext = {}): string {
   const all = typed.trim();
-  const words = splitSkillArgs(all);
+  // Split as typed: a trailing `\ ` is part of the last word.
+  const words = splitSkillArgs(typed.replace(/^\s+/, ""));
   const names = new Set(ctx.names ?? []);
   const nameAt = new Map((ctx.names ?? []).map((n, i) => [n, i]));
   const env: Record<string, string | undefined> = {
@@ -349,7 +350,7 @@ const TOOL_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
   ["MultiEdit", ["Edit"]],
   ["WebSearch", ["web_search"]],
   ["WebFetch", ["web_fetch"]],
-  ["AskUserQuestion", ["ask_person", "ask"]],
+  ["AskUserQuestion", ["ask_person", "ask", "mcp__foldrun_ask__ask_person"]],
 ]);
 const namesOf = (tool: string): string[] => [tool, ...(TOOL_ALIASES.get(tool) ?? [])];
 /** Tools whose rule pattern is a command line; a pattern on any other tool
@@ -403,10 +404,14 @@ function wordAt(text: string, piece: string, from: number): number {
  *  `$(…)`, `sh -c "…"`, after `&&` alike. Wider than a shell's reading on
  *  purpose (it can refuse a line that only prints the words), never
  *  narrower; linear, so a pattern cannot stall the check. */
-function commandMayMatch(pattern: string, command: string): boolean {
-  const text = command.replace(/\s+/g, " ");
+function commandMayMatch(pattern: string, command: string, caseless: boolean): boolean {
+  // Quotes and backslashes taken out: `git "status"` is `git status` to the shell.
+  const fold = (t: string) => (caseless ? t.toLowerCase() : t);
+  const text = fold(command.replace(/["'\\]/g, "").replace(/\s+/g, " "));
   let from = 0;
-  for (const piece of pieces(pattern)) {
+  for (const raw of pieces(pattern)) {
+    const piece = fold(raw.replace(/["'\\]/g, ""));
+    if (!piece) continue;
     const at = wordAt(text, piece, from);
     if (at === -1) return false;
     from = at + piece.length;
@@ -414,14 +419,18 @@ function commandMayMatch(pattern: string, command: string): boolean {
   return true;
 }
 
-/** Why this call is refused under the skill's limit, or null when it may run. */
+/** Why this call is refused under the skill's limit, or null when it may run.
+ *  The limit steers the turn a skill starts; it is not a security wall —
+ *  the sandbox and the person's asks are. */
 export function skillToolRefusal(limit: SkillToolLimit, tool: string, input: Record<string, unknown> = {}): string | null {
-  if (limit.tools.includes(tool)) return `the skill this turn follows turns ${tool} off (disallowed-tools)`;
+  // `mcp__crm` and `mcp__crm__*` are every tool of that MCP server.
+  const off = limit.tools.find((t) => t === tool || (/^mcp__/.test(t) && tool.startsWith(`${t.replace(/__\*$/, "")}__`)));
+  if (off) return `the skill this turn follows turns ${off} off (disallowed-tools)`;
   const command = typeof input.command === "string" ? input.command : null;
   for (const { tool: t, pattern } of limit.patterns) {
     if (t !== tool) continue;
     // A call of a pattern-limited tool with no command line to read is refused, not let through.
-    if (command === null || commandMayMatch(pattern, command)) return `the skill this turn follows turns \`${t}(${pattern})\` off (disallowed-tools); a line that only mentions it is refused too`;
+    if (command === null || commandMayMatch(pattern, command, t === "PowerShell")) return `the skill this turn follows turns \`${t}(${pattern})\` off (disallowed-tools); a line that only mentions it is refused too`;
   }
   return null;
 }

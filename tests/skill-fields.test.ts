@@ -283,6 +283,7 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   // Nothing took the arguments: added at the end.
   assert.equal(e("Do the thing.\n", "with care"), "Do the thing.\n\nARGUMENTS: with care");
   assert.equal(e("Do the thing.", ""), "Do the thing.");
+  assert.equal(e("[$0]", "a\\ "), "[a ]");
   // One pass: a value is not read again.
   assert.equal(e("$0", "$ARGUMENTS"), "$ARGUMENTS");
   assert.equal(e("x ${CLAUDE_SKILL_DIR}", "", { skillDir: "$0" }), "x $0");
@@ -305,6 +306,13 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.ok(skillToolRefusal(limit, "Bash", { command: "echo $(git   push origin)" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: `sh -c "git push"` }));
   assert.equal(skillToolRefusal(limit, "Bash", { command: "git pushd" }), null);
+  assert.ok(skillToolRefusal(limit, "Bash", { command: `git "push" origin` }));
+  assert.ok(skillToolRefusal(limit, "mcp__foldrun_ask__ask_person", {}));
+  const ps = skillToolLimit({ "disallowed-tools": "PowerShell(Get-Content *) mcp__crm mcp__db__*" });
+  assert.ok(skillToolRefusal(ps, "PowerShell", { command: "get-content x.txt" }));
+  assert.ok(skillToolRefusal(ps, "mcp__crm__find", {}));
+  assert.ok(skillToolRefusal(ps, "mcp__db__query", {}));
+  assert.equal(skillToolRefusal(ps, "mcp__crmx__find", {}), null);
   const other = skillToolLimit({ "disallowed-tools": "Read(./private/**) MultiEdit constructor" });
   assert.deepEqual(other.tools.sort(), ["Edit", "MultiEdit", "Read", "constructor"]);
   // A long near-miss line is answered at once.
