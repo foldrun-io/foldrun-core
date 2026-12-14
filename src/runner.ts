@@ -20,6 +20,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
+import { skillInvoke, skillChooseText, readCodexSkillYaml, modelMayStart, CODEX_SKILL_YAML_MAX, type SkillInvoke, type CodexSkillMeta } from "./skill-fields.ts";
+import { readPlainText } from "./safe-open.ts";
 import {
   knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra, type ExecOutcome } from "./step-exec.ts";
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
@@ -550,6 +552,11 @@ export interface DiscoveredSkill {
   /** From the platform's gallery, not the account's files: offered only to
    *  an agent whose `skills:` names it (applicableSkills). */
   gallery?: boolean;
+  /** Who may start it (skill-fields.ts): a `person`-only or `nobody` skill
+   *  is never offered to the model (applicableSkills). Absent = both. */
+  invoke?: SkillInvoke;
+  /** Codex's `interface.display_name`, when its agents/openai.yaml has one. */
+  label?: string;
 }
 
 const toTags = (v: unknown): string[] =>
@@ -584,12 +591,26 @@ export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredS
       const skillMd = path.join(full, "SKILL.md");
       if (!fs.existsSync(skillMd)) continue;
       const { data } = safeMatter(fs.readFileSync(skillMd, "utf8"));
-      const description = typeof data.description === "string" ? data.description.trim() : "";
       // The spec makes description essential — it is the only thing the model
       // sees before activating the skill. Without one there is nothing to
       // disclose, so the skill is skipped rather than offered blind. `check`
-      // reports it; here it is simply not loaded.
+      // reports it; here it is simply not loaded. Claude Code's `when_to_use`
+      // joins it (skill-fields.ts).
+      const description = skillChooseText(data);
       if (!description) continue;
+      // A Codex skill keeps its label and its "only when named" policy in
+      // agents/openai.yaml (FOL-799).
+      const codexFile = path.join(full, "agents", "openai.yaml");
+      // One unreadable sidecar (a folder, no permission) leaves that skill
+      // with its SKILL.md alone; it never stops the scan of every other one.
+      let codex: CodexSkillMeta = {};
+      // Read as a plain regular file inside the skill's own folder, size
+      // capped: a FIFO, a link out or a huge file is refused, not waited on.
+      try {
+        if (fs.existsSync(codexFile)) codex = readCodexSkillYaml(readPlainText(codexFile, { root: fs.realpathSync(full), maxBytes: CODEX_SKILL_YAML_MAX }));
+      } catch {
+        codex = {};
+      }
       out.push({
         name: typeof data.name === "string" && data.name ? data.name : entry,
         description,
@@ -599,10 +620,12 @@ export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredS
         hasScripts: fs.existsSync(path.join(full, "scripts")),
         hasReferences: fs.existsSync(path.join(full, "references")),
         hasAssets: fs.existsSync(path.join(full, "assets")),
+        invoke: skillInvoke(data, codex),
+        ...(codex.displayName ? { label: codex.displayName } : {}),
       });
     } else if (entry.endsWith(".md")) {
       const { data } = safeMatter(fs.readFileSync(full, "utf8"));
-      const description = typeof data.description === "string" ? data.description.trim() : "";
+      const description = skillChooseText(data);
       if (!description) continue;
       out.push({
         name: typeof data.name === "string" && data.name ? data.name : entry.replace(/\.md$/, ""),
@@ -613,6 +636,7 @@ export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredS
         hasScripts: false,
         hasReferences: false,
         hasAssets: false,
+        invoke: skillInvoke(data),
       });
     }
   }
@@ -1106,7 +1130,7 @@ export function sharedInstructions(agentDir: string, tenant: string): string | n
  * failing to thread the run's tags this far made every `when:` skill
  * permanently invisible instead of conditionally loaded.
  */
-export function applicableSkills<T extends { name: string; when: string[] }>(
+export function applicableSkills<T extends { name: string; when: string[]; invoke?: SkillInvoke }>(
   skills: T[],
   only: string[],
   tags: string[],
@@ -1114,7 +1138,12 @@ export function applicableSkills<T extends { name: string; when: string[] }>(
   // A gallery skill is the platform's, in every account: it reaches an agent
   // only when its `skills:` names it, the way a gallery tool is granted only
   // by `tools:` — so shipping one never grows every other agent's prompt.
+  // A skill only a person may start (Claude Code's
+  // `disable-model-invocation: true`, Codex's `allow_implicit_invocation:
+  // false`) is never offered to a model — not even one whose `skills:` names
+  // it, as Claude Code keeps it out of a sub-agent's preloaded skills too.
   return skills
+    .filter((s) => modelMayStart(s.invoke ?? "both"))
     .filter((s) => (only.length === 0 ? !(s as { gallery?: boolean }).gallery : only.includes(s.name)))
     .filter((s) => s.when.length === 0 || s.when.some((t) => tags.includes(t)));
 }

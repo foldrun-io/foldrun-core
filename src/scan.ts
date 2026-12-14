@@ -33,6 +33,7 @@ import { refNames } from "./refs.ts";
 import { isRunHook } from "./hooks.ts";
 import { resolveNetwork } from "./network.ts";
 import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
+import { readCodexSkillYaml, codexSkillYamlProblem } from "./skill-fields.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
@@ -319,6 +320,16 @@ export const SCAN_RULES: readonly ScanRule[] = [
     help:
       "`limits:` at the top and `limits:` inside `guardrail:` cannot both be meant. The top one would be read and the other " +
       "quietly ignored, so the file is refused until one is removed.",
+  },
+  {
+    id: "skill/portability",
+    category: "config",
+    level: "info",
+    title: "A Claude Code skill field foldrun does not act on in a skill",
+    help:
+      "A skill written for Claude Code may set `model:`, `context: fork`, `hooks:`, `allowed-tools:` and more. The skill still " +
+      "loads; these do nothing in it here, and the note names where that setting lives in foldrun (the agent's `model:`, " +
+      "`subagents:`, `hooks:`, `tools:`). `disable-model-invocation`, `user-invocable` and `when_to_use` are honoured.",
   },
   {
     id: "config/idempotency-with-debounce",
@@ -1272,6 +1283,12 @@ export const STRICT_FRONTMATTER_PATH = /^(AGENTS\.md|agents\/[^/]+\/agent\.md|fl
 
 /** A skill file in either layout the runtime discovers: <name>/SKILL.md, or
  *  the flat <name>.md, under skills/ or .agents/skills/, in the library too. */
+/** A folder skill's SKILL.md in a root the runtime discovers (skillsInScope:
+ *  an agent's skills/, the project's skills/ and .agents/skills/, the
+ *  library's): the only layout whose agents/openai.yaml it reads. */
+const SKILL_FOLDER_FILE = /^(?:library\/|agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\/SKILL\.md$/;
+/** A flat skill (`<root>/skills/<name>.md`) in the same roots. */
+const SKILL_FLAT_FILE = /^(?:library\/|agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\.md$/;
 const SKILL_FILE = /(?:^|\/)skills\/(?:[^/]+\/SKILL\.md|[^/]+\.md)$/;
 
 const RUNTIME_WRITTEN = /(?:^|\/)(?:\.cache|\.npm|\.local|\.pnpm-store|\.yarn|\.foldrun)\//;
@@ -1509,11 +1526,31 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   const flows: FlowFacts[] = [];
   const toolDefs = new Map<string, ToolFacts>();
 
+  // Files by path, for a skill's Codex sidecar (agents/openai.yaml).
+  const byPath = new Map(files.map((f) => [f.path, f] as const));
+  // A sidecar that is not UTF-8 text (UTF-16, binary) is read as nothing by
+  // the runtime: said here, since the text pass below skips it.
+  for (const f of files) {
+    // By its content, not isText: that also skips paths like build/, and a
+    // skill may be named build.
+    if (!f.content.includes("\u0000") || RUNTIME_WRITTEN.test(f.path) || !/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) continue;
+    const skillMd = f.path.replace(/agents\/openai\.yaml$/, "SKILL.md");
+    if (!byPath.has(skillMd) || !SKILL_FOLDER_FILE.test(skillMd)) continue;
+    const why = "agents/openai.yaml is not text the runtime can read (it holds NUL bytes: UTF-16 or binary), so it is not read: only SKILL.md's own settings decide who starts this skill";
+    push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
+  }
   for (const f of files.filter(isText)) {
     const lines = f.content.split(/\r?\n/);
     ignoresByFile.set(f.path, readIgnores(f, lines, push));
     scanSecrets(f, lines, push);
     if (RUNTIME_WRITTEN.test(f.path)) continue;
+    // A Codex sidecar whose policy cannot be read leaves its skill open to
+    // the model: said on the sidecar of a skill the runtime loads (FOL-799).
+    if (/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) {
+      const skillMd = f.path.replace(/agents\/openai\.yaml$/, "SKILL.md");
+      const why = byPath.has(skillMd) && SKILL_FOLDER_FILE.test(skillMd) && !f.content.includes("\u0000") ? codexSkillYamlProblem(f.content) : null;
+      if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
+    }
     scanContent(f, lines, push);
     scanSupplyChain(f, lines, push);
 
@@ -1545,10 +1582,27 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     }
     // A skill with no frontmatter at all is the clearest one that never
     // loads: read it as empty, so its required fields are reported.
-    const data = schema || docKind(f.path) ? (frontOf(f.content, f.path) ?? (schema === "skill" && !opensFrontmatter(f.content) ? {} : null)) : null;
+    // Only the folder form: a flat `skills/<x>.md` with no frontmatter is
+    // as likely a README beside the skills as a skill.
+    // A skill whose YAML the runtime recovers (parseLenient) is checked on
+    // what it recovered: it loads, so who may start it still matters.
+    const strict = schema || docKind(f.path) ? frontOf(f.content, f.path) : null;
+    const recovered = !strict && schema === "skill" && opensFrontmatter(f.content) ? parseLenient(f.content) : null;
+    const data = schema || docKind(f.path)
+      ? (strict ??
+        (recovered && !recovered.failed ? recovered.data : null) ??
+        (schema === "skill" && /\/SKILL\.md$|^SKILL\.md$/.test(f.path) && !opensFrontmatter(f.content) ? {} : null))
+      : null;
     if (!data) continue;
     if (schema) {
-      for (const p of frontmatterProblems(schema, data, nearestField)) {
+      // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy
+      // counts in who may start the skill (FOL-799).
+      const sidecar = schema === "skill" && SKILL_FOLDER_FILE.test(f.path) ? byPath.get(f.path.replace(/SKILL\.md$/, "agents/openai.yaml")) : undefined;
+      const codex = sidecar && isText(sidecar) ? readCodexSkillYaml(sidecar.content) : {};
+      // A folder SKILL.md outside the runtime's skill roots (a doc example
+      // under knowledge/) is not loaded: who may start it is not checked.
+      const loaded = schema !== "skill" || SKILL_FOLDER_FILE.test(f.path) || SKILL_FLAT_FILE.test(f.path);
+      for (const p of frontmatterProblems(schema, data, nearestField, { codex, loaded })) {
         // Fingerprint the key's own line, not the parsed value: a YAML alias
         // can make the value circular, and JSON of it would throw.
         const at = keyLine(lines, p.key);

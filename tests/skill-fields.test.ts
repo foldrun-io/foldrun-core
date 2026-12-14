@@ -1,0 +1,240 @@
+// Skills written for Claude Code or Codex (FOL-799): who may start one, the
+// text the model chooses it by, Codex's agents/openai.yaml, and what check
+// says about the fields foldrun does not act on in a skill.
+//
+//   node --test tests/skill-fields.test.ts
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { discoverSkills, applicableSkills } from "../src/runner.ts";
+import { skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, codexSkillYamlProblem, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
+import { execFileSync } from "node:child_process";
+import { frontmatterProblems } from "../src/frontmatter-schema.ts";
+import { FRONTMATTER } from "../src/frontmatter-fields.ts";
+import { scanFiles } from "../src/scan.ts";
+
+test("a flag reads as Claude Code reads one: true/false, yes/no, on/off, 1/0, any case", () => {
+  for (const v of [true, "true", "Yes", "ON", "1", 1]) assert.equal(skillFlag(v), true, String(v));
+  for (const v of [false, "false", "No", "off", "0", 0]) assert.equal(skillFlag(v), false, String(v));
+  for (const v of [undefined, null, "maybe", 2, {}]) assert.equal(skillFlag(v), undefined, String(v));
+});
+
+test("who may start a skill, from Claude Code's two fields and Codex's policy", () => {
+  assert.equal(skillInvoke({}), "both");
+  assert.equal(skillInvoke({ "disable-model-invocation": true }), "person");
+  assert.equal(skillInvoke({ "disable-model-invocation": "yes" }), "person");
+  assert.equal(skillInvoke({ "user-invocable": false }), "model");
+  assert.equal(skillInvoke({ "disable-model-invocation": true, "user-invocable": "off" }), "nobody");
+  assert.equal(skillInvoke({}, { allowImplicit: false }), "person");
+  assert.equal(skillInvoke({}, { allowImplicit: true }), "both");
+  assert.equal(skillInvoke({ "disable-model-invocation": "maybe" }), "both", "a value no reader takes changes nothing");
+});
+
+test("when_to_use joins the description; no description, nothing to choose by", () => {
+  assert.equal(skillChooseText({ description: "Deploys the app." }), "Deploys the app.");
+  assert.equal(skillChooseText({ description: "Deploys the app.", when_to_use: "the person says ship it" }), "Deploys the app. When to use: the person says ship it");
+  assert.equal(skillChooseText({ description: "Deploys the app", when_to_use: "ship it" }), "Deploys the app — When to use: ship it");
+  assert.equal(skillChooseText({ when_to_use: "ship it" }), "");
+});
+
+test("Codex's agents/openai.yaml: label, short note and policy; a broken file reads as nothing", () => {
+  const yaml = 'interface:\n  display_name: "Weather"\n  short_description: "Rain timing"\n  brand_color: "#3B82F6"\npolicy:\n  allow_implicit_invocation: false\n';
+  assert.deepEqual(readCodexSkillYaml(yaml), { displayName: "Weather", shortDescription: "Rain timing", allowImplicit: false });
+  assert.deepEqual(readCodexSkillYaml("interface: [unclosed"), {});
+  assert.deepEqual(readCodexSkillYaml(""), {});
+});
+
+function fixture(skills: Record<string, { md: string; codex?: string }>): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-skill-fields-"));
+  for (const [name, { md, codex }] of Object.entries(skills)) {
+    fs.mkdirSync(path.join(root, "skills", name, "agents"), { recursive: true });
+    fs.writeFileSync(path.join(root, "skills", name, "SKILL.md"), md);
+    if (codex) fs.writeFileSync(path.join(root, "skills", name, "agents", "openai.yaml"), codex);
+  }
+  return root;
+}
+
+test("the runner never offers a person-only skill to the model, even one skills: names", () => {
+  const root = fixture({
+    deploy: { md: "---\nname: deploy\ndescription: Ship it.\ndisable-model-invocation: true\n---\nGo.\n" },
+    weather: { md: "---\nname: weather\ndescription: Look up the weather.\n---\n", codex: 'interface:\n  display_name: "Weather"\npolicy:\n  allow_implicit_invocation: false\n' },
+    background: { md: "---\nname: background\ndescription: House style.\nuser-invocable: false\nwhen_to_use: writing anything\n---\n" },
+    plain: { md: "---\nname: plain\ndescription: Plain.\n---\n" },
+  });
+  try {
+    const found = discoverSkills(root);
+    const by = Object.fromEntries(found.map((s) => [s.name, s]));
+    assert.equal(by.deploy!.invoke, "person");
+    assert.equal(by.weather!.invoke, "person");
+    assert.equal(by.weather!.label, "Weather");
+    assert.equal(by.background!.invoke, "model");
+    assert.equal(by.background!.description, "House style. When to use: writing anything");
+    assert.equal(by.plain!.invoke, "both");
+    assert.deepEqual(applicableSkills(found, [], []).map((s) => s.name), ["background", "plain"]);
+    assert.deepEqual(applicableSkills(found, ["deploy", "plain"], []).map((s) => s.name), ["plain"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("check: every Claude Code skill field is known; the ones not acted on name their foldrun home", () => {
+  const front = {
+    name: "x",
+    description: "X.",
+    when_to_use: "always",
+    "argument-hint": "[n]",
+    "disable-model-invocation": "yes",
+    model: "opus",
+    context: "fork",
+    agent: "Explore",
+    hooks: { PreToolUse: [] },
+    "allowed-tools": "Bash(git:*) Read",
+  };
+  const problems = frontmatterProblems("skill", front, () => null);
+  assert.deepEqual(problems.filter((p) => p.rule === "config/unknown-field" || p.rule === "config/wrong-type"), []);
+  const notes = problems.filter((p) => p.rule === "skill/portability");
+  assert.deepEqual(notes.map((p) => p.key).sort(), ["agent", "allowed-tools", "context", "hooks", "model"]);
+  assert.ok(notes.every((p) => p.level === "info"));
+  assert.match(notes.find((p) => p.key === "model")!.message, /`model:`/);
+  // Every field the portability list names is in the one schema.
+  const known = new Set(FRONTMATTER.skill.map((f) => f.key));
+  for (const key of Object.keys(SKILL_FIELDS_ELSEWHERE)) assert.ok(known.has(key), key);
+  assert.deepEqual(skillPortability({ description: "x" }), []);
+});
+
+test("check: a skill nobody may start is reported", () => {
+  const problems = frontmatterProblems("skill", { description: "x", "disable-model-invocation": true, "user-invocable": false }, () => null);
+  assert.ok(problems.some((p) => p.rule === "skill/config" && p.level === "warn"));
+});
+
+test("openai.yaml that opens with the YAML marker `---` (or closes with `...`) still reads (Codex review)", () => {
+  assert.deepEqual(readCodexSkillYaml("---\npolicy:\n  allow_implicit_invocation: false\n"), { allowImplicit: false });
+  assert.deepEqual(readCodexSkillYaml("---\npolicy:\n  allow_implicit_invocation: false\n...\n"), { allowImplicit: false });
+  assert.deepEqual(readCodexSkillYaml("# a comment\n\n---\npolicy:\n  allow_implicit_invocation: false\n"), { allowImplicit: false });
+});
+
+test("an unreadable openai.yaml leaves that skill on its SKILL.md and stops nothing else (Codex review)", () => {
+  const root = fixture({ a: { md: "---\nname: a\ndescription: A.\n---\n" }, b: { md: "---\nname: b\ndescription: B.\n---\n" } });
+  try {
+    fs.mkdirSync(path.join(root, "skills", "a", "agents", "openai.yaml"));
+    assert.deepEqual(discoverSkills(root).map((s) => [s.name, s.invoke]), [["a", "both"], ["b", "both"]]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("check: a misspelt flag is reported; the Codex policy counts toward 'nobody'; flat skills are checked (Codex review)", () => {
+  const typo = frontmatterProblems("skill", { description: "x", "disable-model-invocation": "ture" }, () => null);
+  assert.ok(typo.some((p) => p.rule === "config/invalid-value" && p.key === "disable-model-invocation"));
+  assert.deepEqual(frontmatterProblems("skill", { description: "x", "user-invocable": "no" }, () => null).filter((p) => p.rule === "config/invalid-value"), []);
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\nuser-invocable: false\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n" },
+    { path: "skills/flat.md", content: "---\nname: flat\ndescription: F.\nmodel: opus\n---\nx\n" },
+    { path: "skills/README.md", content: "# Our skills\n" },
+    { path: "hooks/skills/hook.md", content: "---\non: tool.before\n---\nx\n" },
+    { path: "knowledge/skills/onboarding.md", content: "---\ntitle: Onboarding\nmodel: opus\n---\nx\n" },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") || (f.file.startsWith("hooks/") && /skill/.test(f.rule))), [], "a hook or a note in a folder named skills is not a skill");
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/w/SKILL.md" && /allow_implicit_invocation/.test(f.message)));
+  assert.ok(scanned.some((f) => f.rule === "skill/portability" && f.file === "skills/flat.md"));
+  assert.deepEqual(scanned.filter((f) => f.file === "skills/README.md"), [], "a flat file with no frontmatter beside the skills is not reported");
+});
+
+test("check: an openai.yaml whose policy cannot be read is reported; a recovered skill is still checked; flat roots only (Codex round 3)", () => {
+  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation: flase\n")), /not true or false/);
+  assert.match(String(codexSkillYamlProblem("policy: [unclosed")), /not YAML/);
+  assert.equal(codexSkillYamlProblem("interface:\n  display_name: W\n"), null);
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: flase\n" },
+    { path: "skills/r/SKILL.md", content: "---\nname: r\ndescription: Use when: shipping\ndisable-model-invocation: true\nuser-invocable: false\n---\nx\n" },
+    { path: "agents/reviewer/.agents/skills/release.md", content: "---\ndescription: R.\nmodel: opus\n---\nx\n" },
+  ]);
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/w/agents/openai.yaml"));
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/r/SKILL.md" && /nobody/.test(f.message)));
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("agents/reviewer/") && f.rule === "skill/portability"), []);
+});
+
+test("a sidecar that is a FIFO is refused, not waited on", { skip: process.platform === "win32" }, () => {
+  const root = fixture({ a: { md: "---\nname: a\ndescription: A.\n---\n" } });
+  try {
+    execFileSync("mkfifo", [path.join(root, "skills", "a", "agents", "openai.yaml")]);
+    assert.deepEqual(discoverSkills(root).map((s) => [s.name, s.invoke]), [["a", "both"]]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("check on a sidecar: never throws on an odd value, applies the size cap, honours its own ignore, only beside a real skill (Codex round 4)", () => {
+  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation:\n    toString: 1\n")), /is not true or false/);
+  assert.match(String(codexSkillYamlProblem("policy:\n  - allow_implicit_invocation: false\n")), /`policy:` is not a map/);
+  const big = "policy:\n  allow_implicit_invocation: false\n" + "# pad\n".repeat(20_000);
+  assert.deepEqual(readCodexSkillYaml(big), {});
+  assert.match(String(codexSkillYamlProblem(big)), /larger than/);
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "# foldrun-ignore-file skill/config: we know\npolicy:\n  allow_implicit_invocation: flase\n" },
+    { path: "knowledge/examples/SKILL.md", content: "---\ndescription: example\n---\n" },
+    { path: "knowledge/examples/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: flase\n" },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.rule === "skill/config" && f.file.endsWith("openai.yaml")), []);
+});
+
+test("sidecar: the cap is in UTF-8 bytes; a value is never echoed; a flat skills/SKILL.md has no sidecar (Codex round 5)", () => {
+  const head = "policy:\n  allow_implicit_invocation: false\n# ";
+  const multibyte = head + "é".repeat(Math.ceil((64 * 1024 - head.length) / 2) + 10) + "\n";
+  assert.ok(multibyte.length <= 64 * 1024 && Buffer.byteLength(multibyte) > 64 * 1024);
+  assert.deepEqual(readCodexSkillYaml(multibyte), {});
+  assert.match(String(codexSkillYamlProblem(multibyte)), /larger than/);
+  const pasted = "PASTEDVALUE";
+  assert.doesNotMatch(String(codexSkillYamlProblem(`policy:\n  allow_implicit_invocation: ${pasted}\n`)), new RegExp(pasted));
+  assert.doesNotMatch(JSON.stringify(frontmatterProblems("skill", { description: "x", "user-invocable": pasted }, () => null)), new RegExp(pasted));
+  const scanned = scanFiles([
+    { path: "skills/SKILL.md", content: "---\ndescription: flat one named SKILL.\nuser-invocable: false\n---\nx\n" },
+    { path: "skills/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n" },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.rule === "skill/config"), []);
+});
+
+test("sidecar: only in roots the runtime reads; a UTF-16 one is reported (Codex round 6)", () => {
+  const utf16 = Buffer.from("policy:\n  allow_implicit_invocation: false\n", "utf16le").toString("latin1");
+  const scanned = scanFiles([
+    { path: "knowledge/examples/skills/deploy/SKILL.md", content: "---\ndescription: example\n---\n" },
+    { path: "knowledge/examples/skills/deploy/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: flase\n" },
+    { path: "library/skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "library/skills/w/agents/openai.yaml", content: "\u0000" + utf16 },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") && f.rule === "skill/config"), []);
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "library/skills/w/agents/openai.yaml" && /NUL bytes/.test(f.message)));
+});
+
+test("sidecar: a skill named build is read, not called binary; an empty policy value is reported; doc examples are not skills (Codex round 7)", () => {
+  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation:\n")), /not true or false/);
+  assert.equal(codexSkillYamlProblem("policy:\n  other: 1\n"), null);
+  const scanned = scanFiles([
+    { path: "skills/build/SKILL.md", content: "---\nname: build\ndescription: B.\nuser-invocable: false\n---\nx\n" },
+    { path: "skills/build/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n" },
+    { path: "knowledge/examples/skills/x/SKILL.md", content: "---\ndescription: X.\ndisable-model-invocation: true\nuser-invocable: false\nmodel: opus\n---\n" },
+  ]);
+  assert.ok(!scanned.some((f) => f.file === "skills/build/agents/openai.yaml"), "a valid sidecar of a skill named build is not reported");
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") && (f.rule === "skill/config" || f.rule === "skill/portability")), []);
+});
+
+test("sidecar: a replacement character in a comment is fine; a flat skills/SKILL.md is a loaded skill (Codex round 8)", () => {
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n# \uFFFD\n" },
+    { path: "skills/SKILL.md", content: "---\ndescription: S.\nmodel: opus\n---\n" },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.file === "skills/w/agents/openai.yaml"), []);
+  assert.ok(scanned.some((f) => f.file === "skills/SKILL.md" && f.rule === "skill/portability"));
+});
+
+test("library/.agents/skills is not a root the runner reads (Codex round 9)", () => {
+  const scanned = scanFiles([{ path: "library/.agents/skills/x/SKILL.md", content: "---\ndescription: X.\ndisable-model-invocation: true\nuser-invocable: false\n---\n" }]);
+  assert.deepEqual(scanned.filter((f) => f.rule === "skill/config"), []);
+});

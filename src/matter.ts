@@ -142,6 +142,12 @@ export function configMatter(input: string, options?: Options) {
 
 export default matter;
 
+/** A YAML file on its own (not a frontmatter block): the same YAML engine
+ *  frontmatter is read with. Throws on YAML that does not parse. */
+export function parseYamlFile(text: string): unknown {
+  return (grayMatter as unknown as { engines: { yaml: { parse: (t: string) => unknown } } }).engines.yaml.parse(text);
+}
+
 /** The first line of a YAML parse error, with where it is: what a person
  *  needs to fix the file, without the parser's excerpt. */
 export function frontmatterErrorText(err: unknown): string {
