@@ -256,6 +256,7 @@ test("skill arguments split as a shell splits words", () => {
   assert.deepEqual(splitSkillArgs(`"hello world" second`), ["hello world", "second"]);
   assert.deepEqual(splitSkillArgs(`a 'b c' d\\ e ""`), ["a", "b c", "d e", ""]);
   assert.deepEqual(splitSkillArgs("  "), []);
+  assert.deepEqual(splitSkillArgs(`"C:\\work" "say \\"hi\\""`), ["C:\\work", `say "hi"`]);
 });
 
 test("list fields: a YAML list, or one string split on spaces and commas, a pattern kept whole", () => {
@@ -300,6 +301,17 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.equal(skillToolRefusal(limit, "Bash", { command: "git status" }), null);
   assert.equal(skillToolRefusal(limit, "Bash", { command: "rmdir x" }), null);
   assert.deepEqual(skillToolLimit({ "disallowed-tools": ["Bash(*)"] }).tools, ["Bash"]);
+  // Inside other shell forms, too; a pattern on a tool with no command line turns the tool off.
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "echo $(git   push origin)" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: `sh -c "git push"` }));
+  assert.equal(skillToolRefusal(limit, "Bash", { command: "git pushd" }), null);
+  const other = skillToolLimit({ "disallowed-tools": "Read(./private/**) MultiEdit constructor" });
+  assert.deepEqual(other.tools.sort(), ["Edit", "MultiEdit", "Read", "constructor"]);
+  // A long near-miss line is answered at once.
+  const slow = skillToolLimit({ "disallowed-tools": "Bash(a*a*a*a*a*a*a*a*b)" });
+  const t0 = Date.now();
+  assert.equal(skillToolRefusal(slow, "Bash", { command: "a ".repeat(5000) }), null);
+  assert.ok(Date.now() - t0 < 500);
 });
 
 test("check: arguments and disallowed-tools say koder uses them; allowed-tools never pre-approves", () => {

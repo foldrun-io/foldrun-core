@@ -241,7 +241,8 @@ export function splitSkillArgs(typed: string): string[] {
     const ch = typed[i]!;
     if (quote) {
       if (ch === quote) quote = null;
-      else if (ch === "\\" && quote === '"' && i + 1 < typed.length) cur += typed[++i];
+      // Inside double quotes a backslash only escapes " \ $ and `, as in a shell.
+      else if (ch === "\\" && quote === '"' && /["\\$`]/.test(typed[i + 1] ?? "")) cur += typed[++i];
       else cur += ch;
     } else if (ch === '"' || ch === "'") {
       quote = ch;
@@ -342,13 +343,18 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
 
 // ── Tools a skill turns off (`disallowed-tools`) for the turn it starts.
 
-/** Claude Code's tool names, as koder and foldrun call the same tool. */
-const TOOL_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  MultiEdit: ["Edit"],
-  WebSearch: ["web_search", "WebSearch"],
-  WebFetch: ["web_fetch", "WebFetch"],
-  AskUserQuestion: ["ask_person", "ask", "AskUserQuestion"],
-};
+/** Claude Code's tool names, and the names koder and foldrun call the same
+ *  tool by (the name written is always kept too). */
+const TOOL_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["MultiEdit", ["Edit"]],
+  ["WebSearch", ["web_search"]],
+  ["WebFetch", ["web_fetch"]],
+  ["AskUserQuestion", ["ask_person", "ask"]],
+]);
+const namesOf = (tool: string): string[] => [tool, ...(TOOL_ALIASES.get(tool) ?? [])];
+/** Tools whose rule pattern is a command line; a pattern on any other tool
+ *  (`Read(./private/**)`, `WebFetch(domain:x)`) turns that tool off whole. */
+const COMMAND_TOOLS = new Set(["Bash", "PowerShell"]);
 
 export interface SkillToolLimit {
   /** Tools turned off whole, under every name foldrun knows them by. */
@@ -363,41 +369,59 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
   const patterns: { tool: string; pattern: string }[] = [];
   for (const item of skillList(skill["disallowed-tools"])) {
     const m = /^([A-Za-z_][\w-]*)\((.*)\)$/.exec(item);
-    if (m) {
-      const pattern = m[2]!.trim();
-      // `Bash(*)` and `Bash()` are the whole tool.
-      if (!pattern || pattern === "*") for (const n of TOOL_ALIASES[m[1]!] ?? [m[1]!]) tools.add(n);
-      else patterns.push({ tool: m[1]!, pattern });
-    } else for (const n of TOOL_ALIASES[item] ?? [item]) tools.add(n);
+    if (!m) {
+      for (const n of namesOf(item)) tools.add(n);
+      continue;
+    }
+    const pattern = m[2]!.trim();
+    // `Bash(*)`, `Bash()`, and a pattern on a tool that runs no command line: the whole tool.
+    if (!pattern || pattern === "*" || !COMMAND_TOOLS.has(m[1]!) || !pieces(pattern).length) for (const n of namesOf(m[1]!)) tools.add(n);
+    else patterns.push({ tool: m[1]!, pattern });
   }
   return { tools: [...tools], patterns };
 }
 
-/** A command pattern as Claude Code writes one: `git push *` (a `*` is
- *  anything), or the older `git push:*` (that command, any arguments). */
-function commandMatches(pattern: string, command: string): boolean {
-  const cmd = command.trim();
-  const legacy = /^(.*):\*$/.exec(pattern);
-  if (legacy) {
-    const head = legacy[1]!.trim();
-    return cmd === head || cmd.startsWith(`${head} `);
-  }
-  const re = new RegExp(`^${pattern.trim().split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*")}$`);
-  // `git push *` also covers a bare `git push`, as Claude Code reads it.
-  return re.test(cmd) || (/ \*$/.test(pattern.trim()) && cmd === pattern.trim().slice(0, -2).trim());
+/** A pattern's fixed words, in order: `git push *` → ["git push"];
+ *  the older `rm:*` → ["rm"]. */
+function pieces(pattern: string): string[] {
+  return pattern.trim().replace(/:\*$/, " *").split("*").map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
 }
 
-/** Why this call is refused under the skill's limit, or null when it may run.
- *  A command line holding several commands (`a && b`, `a; b`, a pipe) is
- *  refused when any one of them matches. */
+const WORD = /[A-Za-z0-9_.\/-]/;
+/** Where `piece` occurs in `text` from `from` on, standing as whole words. */
+function wordAt(text: string, piece: string, from: number): number {
+  for (let at = text.indexOf(piece, from); at !== -1; at = text.indexOf(piece, at + 1)) {
+    const before = at === 0 ? "" : text[at - 1]!;
+    const after = text[at + piece.length] ?? "";
+    if ((!WORD.test(piece[0]!) || !WORD.test(before)) && (!WORD.test(piece.at(-1)!) || !WORD.test(after))) return at;
+  }
+  return -1;
+}
+
+/** Whether a command line may hold the pattern's command: its fixed words
+ *  found in order, each as whole words, anywhere in the line — inside
+ *  `$(…)`, `sh -c "…"`, after `&&` alike. Wider than a shell's reading on
+ *  purpose (it can refuse a line that only prints the words), never
+ *  narrower; linear, so a pattern cannot stall the check. */
+function commandMayMatch(pattern: string, command: string): boolean {
+  const text = command.replace(/\s+/g, " ");
+  let from = 0;
+  for (const piece of pieces(pattern)) {
+    const at = wordAt(text, piece, from);
+    if (at === -1) return false;
+    from = at + piece.length;
+  }
+  return true;
+}
+
+/** Why this call is refused under the skill's limit, or null when it may run. */
 export function skillToolRefusal(limit: SkillToolLimit, tool: string, input: Record<string, unknown> = {}): string | null {
   if (limit.tools.includes(tool)) return `the skill this turn follows turns ${tool} off (disallowed-tools)`;
   const command = typeof input.command === "string" ? input.command : null;
-  if (command === null) return null;
-  const parts = command.split(/&&|\|\||;|\||\n/).map((p) => p.trim()).filter(Boolean);
   for (const { tool: t, pattern } of limit.patterns) {
     if (t !== tool) continue;
-    if (parts.some((p) => commandMatches(pattern, p)) || commandMatches(pattern, command)) return `the skill this turn follows turns \`${t}(${pattern})\` off (disallowed-tools)`;
+    // A call of a pattern-limited tool with no command line to read is refused, not let through.
+    if (command === null || commandMayMatch(pattern, command)) return `the skill this turn follows turns \`${t}(${pattern})\` off (disallowed-tools); a line that only mentions it is refused too`;
   }
   return null;
 }
