@@ -200,15 +200,204 @@ export const SKILL_FIELDS_ELSEWHERE: Readonly<Record<string, string>> = {
   hooks: "hooks live in `hooks/` and are turned on by the agent's, flow's or AGENTS.md's `hooks:`",
   shell: "foldrun runs commands in its sandbox's shell; `!` command blocks in a skill are not run",
   paths: "foldrun loads a skill on run tags (`when:`), not on the files a session touches",
-  "allowed-tools": "an agent's tools come from its `tools:`; a skill neither adds nor pre-approves one",
-  "disallowed-tools": "an agent's tools come from its `tools:` and `disallowedTools:`; a skill does not change them",
-  arguments: "foldrun does not fill `$ARGUMENTS` or `$name` in a skill yet",
+  "allowed-tools": "a skill never pre-approves a tool (it may come from anywhere): an agent's tools come from its `tools:`, koder's asks from `/permissions`",
 };
 
-/** The Claude Code fields this skill sets that foldrun does not act on,
- *  each with where that setting lives here. */
+/**
+ * The Claude Code fields koder uses when a person starts the skill with
+ * `/<skill> …`, and an agent does not (an agent reads a skill's file itself,
+ * with no arguments and no turn of its own to narrow).
+ */
+export const SKILL_FIELDS_KODER_ONLY: Readonly<Record<string, string>> = {
+  arguments: "koder fills `$name` from what follows `/<skill>`; an agent reads the skill with no arguments",
+  "disallowed-tools": "koder turns those tools off for the turn `/<skill>` starts; an agent's tools come from its `tools:` and `disallowedTools:`",
+};
+
+/** The Claude Code fields this skill sets that foldrun does not act on (or
+ *  acts on only in koder), each with where that setting lives here. */
 export function skillPortability(skill: Record<string, unknown>): { key: string; message: string }[] {
-  return Object.entries(SKILL_FIELDS_ELSEWHERE)
-    .filter(([key]) => skill[key] !== undefined && skill[key] !== null)
-    .map(([key, home]) => ({ key, message: `\`${key}:\` is a Claude Code skill field foldrun does not act on in a skill — ${home}` }));
+  const set = (key: string) => skill[key] !== undefined && skill[key] !== null;
+  return [
+    ...Object.entries(SKILL_FIELDS_ELSEWHERE)
+      .filter(([key]) => set(key))
+      .map(([key, home]) => ({ key, message: `\`${key}:\` is a Claude Code skill field foldrun does not act on in a skill — ${home}` })),
+    ...Object.entries(SKILL_FIELDS_KODER_ONLY)
+      .filter(([key]) => set(key))
+      .map(([key, home]) => ({ key, message: `\`${key}:\` is used only when a person starts the skill in koder — ${home}` })),
+  ];
+}
+
+// ── Arguments (FOL-799 follow-up): `/<skill> …` in koder, as Claude Code
+// fills them. https://code.claude.com/docs/en/skills, read 14 Dec 2026.
+
+/** What follows `/<skill>`, split as a shell splits words: `"two words"` and
+ *  `'two words'` are one; a backslash keeps the next character. */
+export function splitSkillArgs(typed: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let has = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < typed.length; i++) {
+    const ch = typed[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === "\\" && quote === '"' && i + 1 < typed.length) cur += typed[++i];
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (ch === "\\" && i + 1 < typed.length) {
+      cur += typed[++i];
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has || cur) out.push(cur);
+      cur = "";
+      has = false;
+    } else {
+      cur += ch;
+    }
+  }
+  if (has || cur) out.push(cur);
+  return out;
+}
+
+/** A list field written as a list, or as one string of space- or
+ *  comma-separated items; `Bash(git add *)` stays one item. */
+export function skillList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean);
+  if (typeof value !== "string") return [];
+  const out: string[] = [];
+  let cur = "";
+  let depth = 0;
+  for (const ch of value) {
+    if (ch === "(") depth++;
+    if (ch === ")" && depth > 0) depth--;
+    if (depth === 0 && (ch === "," || /\s/.test(ch))) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** The names `arguments:` gives the words after `/<skill>`, in order. */
+export function skillArgNames(skill: Record<string, unknown>): string[] {
+  return skillList(skill.arguments).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+}
+
+export interface SkillExpandContext {
+  /** Names from `arguments:` (skillArgNames). */
+  names?: string[];
+  /** The folder holding SKILL.md, as `${CLAUDE_SKILL_DIR}`. */
+  skillDir?: string;
+  /** The project's top folder, as `${CLAUDE_PROJECT_DIR}`. */
+  projectDir?: string;
+  sessionId?: string;
+  effort?: string;
+}
+
+/**
+ * A skill's body with what the person typed after `/<skill>` filled in, as
+ * Claude Code fills it: `$ARGUMENTS` (all of it, as typed), `$ARGUMENTS[N]`
+ * and `$N` (0-based, shell-style words; one past the words given stays as
+ * written), `$name` from `arguments:` (empty when not given),
+ * `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}`, `${CLAUDE_SESSION_ID}`,
+ * `${CLAUDE_EFFORT}` (each left as written when not known). `\$` before
+ * any of these keeps it as written. One pass: a value is never read again
+ * as a placeholder. When something was typed and no argument placeholder
+ * took it, `ARGUMENTS: <typed>` is added at the end.
+ */
+export function expandSkillBody(body: string, typed: string, ctx: SkillExpandContext = {}): string {
+  const all = typed.trim();
+  const words = splitSkillArgs(all);
+  const names = new Set(ctx.names ?? []);
+  const nameAt = new Map((ctx.names ?? []).map((n, i) => [n, i]));
+  const env: Record<string, string | undefined> = {
+    CLAUDE_SKILL_DIR: ctx.skillDir,
+    CLAUDE_PROJECT_DIR: ctx.projectDir,
+    CLAUDE_SESSION_ID: ctx.sessionId,
+    CLAUDE_EFFORT: ctx.effort,
+  };
+  let took = false;
+  const out = body.replace(/(\\?)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|\{(CLAUDE_[A-Z_]+)\}|(\d+)|([A-Za-z_][A-Za-z0-9_]*))/g, (m, esc: string, idx?: string, whole?: string, envName?: string, num?: string, name?: string) => {
+    const known = idx !== undefined || whole !== undefined || num !== undefined || (envName !== undefined && env[envName] !== undefined) || (name !== undefined && names.has(name));
+    if (!known) return m;
+    if (esc) return m.slice(1);
+    if (whole !== undefined) {
+      took = true;
+      return all;
+    }
+    if (idx !== undefined || num !== undefined) {
+      took = true;
+      const n = Number(idx ?? num);
+      return n < words.length ? words[n]! : m.slice(esc.length);
+    }
+    if (envName !== undefined) return env[envName]!;
+    took = true;
+    return words[nameAt.get(name!)!] ?? "";
+  });
+  return all && !took ? `${out.replace(/\s+$/, "")}\n\nARGUMENTS: ${all}` : out;
+}
+
+// ── Tools a skill turns off (`disallowed-tools`) for the turn it starts.
+
+/** Claude Code's tool names, as koder and foldrun call the same tool. */
+const TOOL_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  MultiEdit: ["Edit"],
+  WebSearch: ["web_search", "WebSearch"],
+  WebFetch: ["web_fetch", "WebFetch"],
+  AskUserQuestion: ["ask_person", "ask", "AskUserQuestion"],
+};
+
+export interface SkillToolLimit {
+  /** Tools turned off whole, under every name foldrun knows them by. */
+  tools: string[];
+  /** Commands of a tool turned off by pattern: `Bash(git push *)`. */
+  patterns: { tool: string; pattern: string }[];
+}
+
+/** What a skill's `disallowed-tools:` turns off for the turn it starts. */
+export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
+  const tools = new Set<string>();
+  const patterns: { tool: string; pattern: string }[] = [];
+  for (const item of skillList(skill["disallowed-tools"])) {
+    const m = /^([A-Za-z_][\w-]*)\((.*)\)$/.exec(item);
+    if (m) {
+      const pattern = m[2]!.trim();
+      // `Bash(*)` and `Bash()` are the whole tool.
+      if (!pattern || pattern === "*") for (const n of TOOL_ALIASES[m[1]!] ?? [m[1]!]) tools.add(n);
+      else patterns.push({ tool: m[1]!, pattern });
+    } else for (const n of TOOL_ALIASES[item] ?? [item]) tools.add(n);
+  }
+  return { tools: [...tools], patterns };
+}
+
+/** A command pattern as Claude Code writes one: `git push *` (a `*` is
+ *  anything), or the older `git push:*` (that command, any arguments). */
+function commandMatches(pattern: string, command: string): boolean {
+  const cmd = command.trim();
+  const legacy = /^(.*):\*$/.exec(pattern);
+  if (legacy) {
+    const head = legacy[1]!.trim();
+    return cmd === head || cmd.startsWith(`${head} `);
+  }
+  const re = new RegExp(`^${pattern.trim().split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*")}$`);
+  // `git push *` also covers a bare `git push`, as Claude Code reads it.
+  return re.test(cmd) || (/ \*$/.test(pattern.trim()) && cmd === pattern.trim().slice(0, -2).trim());
+}
+
+/** Why this call is refused under the skill's limit, or null when it may run.
+ *  A command line holding several commands (`a && b`, `a; b`, a pipe) is
+ *  refused when any one of them matches. */
+export function skillToolRefusal(limit: SkillToolLimit, tool: string, input: Record<string, unknown> = {}): string | null {
+  if (limit.tools.includes(tool)) return `the skill this turn follows turns ${tool} off (disallowed-tools)`;
+  const command = typeof input.command === "string" ? input.command : null;
+  if (command === null) return null;
+  const parts = command.split(/&&|\|\||;|\||\n/).map((p) => p.trim()).filter(Boolean);
+  for (const { tool: t, pattern } of limit.patterns) {
+    if (t !== tool) continue;
+    if (parts.some((p) => commandMatches(pattern, p)) || commandMatches(pattern, command)) return `the skill this turn follows turns \`${t}(${pattern})\` off (disallowed-tools)`;
+  }
+  return null;
 }
