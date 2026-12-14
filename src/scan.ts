@@ -1531,10 +1531,10 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   for (const f of files) {
     // By its content, not isText: that also skips paths like build/, and a
     // skill may be named build.
-    if (!/[\u0000\uFFFD]/.test(f.content) || RUNTIME_WRITTEN.test(f.path) || !/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) continue;
+    if (!f.content.includes("\u0000") || RUNTIME_WRITTEN.test(f.path) || !/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) continue;
     const skillMd = f.path.replace(/agents\/openai\.yaml$/, "SKILL.md");
     if (!byPath.has(skillMd) || !SKILL_FOLDER_FILE.test(skillMd)) continue;
-    const why = "agents/openai.yaml is not UTF-8 text, so it is not read: only SKILL.md's own settings decide who starts this skill";
+    const why = "agents/openai.yaml is not text the runtime can read (it holds NUL bytes: UTF-16 or binary), so it is not read: only SKILL.md's own settings decide who starts this skill";
     push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
   }
   for (const f of files.filter(isText)) {
@@ -1546,7 +1546,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     // the model: said on the sidecar of a skill the runtime loads (FOL-799).
     if (/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) {
       const skillMd = f.path.replace(/agents\/openai\.yaml$/, "SKILL.md");
-      const why = byPath.has(skillMd) && SKILL_FOLDER_FILE.test(skillMd) && !/[\u0000\uFFFD]/.test(f.content) ? codexSkillYamlProblem(f.content) : null;
+      const why = byPath.has(skillMd) && SKILL_FOLDER_FILE.test(skillMd) && !f.content.includes("\u0000") ? codexSkillYamlProblem(f.content) : null;
       if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
     }
     scanContent(f, lines, push);
@@ -1599,7 +1599,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const codex = sidecar && isText(sidecar) ? readCodexSkillYaml(sidecar.content) : {};
       // A folder SKILL.md outside the runtime's skill roots (a doc example
       // under knowledge/) is not loaded: who may start it is not checked.
-      const loaded = schema !== "skill" || !/(?:^|\/)SKILL\.md$/.test(f.path) || SKILL_FOLDER_FILE.test(f.path);
+      const loaded = schema !== "skill" || SKILL_FOLDER_FILE.test(f.path) || /^(?:library\/)?(?:agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\.md$/.test(f.path);
       for (const p of frontmatterProblems(schema, data, nearestField, { codex, loaded })) {
         // Fingerprint the key's own line, not the parsed value: a YAML alias
         // can make the value circular, and JSON of it would throw.

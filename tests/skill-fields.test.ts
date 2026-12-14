@@ -209,7 +209,7 @@ test("sidecar: only in roots the runtime reads; a UTF-16 one is reported (Codex 
     { path: "library/skills/w/agents/openai.yaml", content: "\u0000" + utf16 },
   ]);
   assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") && f.rule === "skill/config"), []);
-  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "library/skills/w/agents/openai.yaml" && /not UTF-8/.test(f.message)));
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "library/skills/w/agents/openai.yaml" && /NUL bytes/.test(f.message)));
 });
 
 test("sidecar: a skill named build is read, not called binary; an empty policy value is reported; doc examples are not skills (Codex round 7)", () => {
@@ -222,4 +222,14 @@ test("sidecar: a skill named build is read, not called binary; an empty policy v
   ]);
   assert.ok(!scanned.some((f) => f.file === "skills/build/agents/openai.yaml"), "a valid sidecar of a skill named build is not reported");
   assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") && (f.rule === "skill/config" || f.rule === "skill/portability")), []);
+});
+
+test("sidecar: a replacement character in a comment is fine; a flat skills/SKILL.md is a loaded skill (Codex round 8)", () => {
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n# \uFFFD\n" },
+    { path: "skills/SKILL.md", content: "---\ndescription: S.\nmodel: opus\n---\n" },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.file === "skills/w/agents/openai.yaml"), []);
+  assert.ok(scanned.some((f) => f.file === "skills/SKILL.md" && f.rule === "skill/portability"));
 });
