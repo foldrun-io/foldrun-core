@@ -165,6 +165,12 @@ export const SKILL_IMPORT_RECORD = ".import.json";
  *  scripts, not a data set. */
 export const SKILL_IMPORT_LIMITS = { maxEntries: 1000, maxFileBytes: 5 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024 } as const;
 
+/** The most a converted file, and all of them, may be: the readers' limits
+ *  with room for the paths the conversion writes in. One bound, checked
+ *  when a review is made and when one is planned or applied. */
+const CONVERTED_MAX = SKILL_IMPORT_LIMITS.maxFileBytes * 2;
+const CONVERTED_TOTAL_MAX = SKILL_IMPORT_LIMITS.maxTotalBytes * 2;
+
 const refuse = (message: string, status = 400) => new PackageError(message, status);
 
 // ---------------------------------------------------------------- 1. read
@@ -379,6 +385,7 @@ function whyLeftOut(target: SkillTarget, name: string, rel: string, content: str
     return "a standard file name in the wrong case";
   }
   if (!LIBRARY_TEXT.test(rel)) return "a file type the library does not keep";
+  if (rel.split("/").some((c) => Buffer.byteLength(c) > 255)) return "a name longer than a disk holds (255 bytes)";
   if (content.length > MAX_EDITABLE_FILE) return `larger than the library keeps (${Math.round(MAX_EDITABLE_FILE / 1024)} KB)`;
   return null;
 }
@@ -511,7 +518,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     content = `${content.trimEnd()}\n`;
     // The converted file meets the target's rules too (a library file may
     // grow past its size by the conversion), so review and plan agree.
-    const after = whyLeftOut(target, name, f.path, content);
+    const after = Buffer.byteLength(content) > CONVERTED_MAX ? "larger than an import takes once converted" : whyLeftOut(target, name, f.path, content);
     if (after && f.path === "SKILL.md") throw refuse(`SKILL.md cannot be imported: ${after}`);
     if (after) {
       left.push(f.path);
@@ -533,6 +540,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
   const order: Record<SkillFindingLevel, number> = { block: 0, confirm: 1, info: 2 };
   findings.sort((a, b) => order[a.level] - order[b.level] || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || (a.line ?? 0) - (b.line ?? 0));
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  if (files.reduce((n, f) => n + Buffer.byteLength(f.content), 0) > CONVERTED_TOTAL_MAX) throw refuse("the files are too large together once converted");
 
   return {
     source,
@@ -653,11 +661,11 @@ function assertReviewShape(review: SkillReview): void {
   if (review.files.length > SKILL_IMPORT_LIMITS.maxEntries) throw refuse("the review holds too many files", 400);
   let total = 0;
   for (const f of review.files) {
-    const size = typeof f.content === "string" ? f.content.length * 3 : 0;
-    if (size > SKILL_IMPORT_LIMITS.maxFileBytes * 3 + 64 * 1024) throw refuse("a file in the review is too large", 400);
+    const size = typeof f.content === "string" ? Buffer.byteLength(f.content) : 0;
+    if (size > CONVERTED_MAX) throw refuse("a file in the review is too large", 400);
     total += size;
   }
-  if (total > SKILL_IMPORT_LIMITS.maxTotalBytes * 3) throw refuse("the review's files are too large together", 400);
+  if (total > CONVERTED_TOTAL_MAX) throw refuse("the review's files are too large together", 400);
   const seen = new Set<string>();
   for (const f of review.files) {
     const parts = typeof f.path === "string" ? f.path.split("/") : [""];
@@ -882,11 +890,20 @@ export function applySkillImport(
     }
   };
   const planned = new Set(plan.added);
+  // The shelf the plan checked, by identity: a shelf swapped for a link (or
+  // another folder) since is refused before each write and each undo.
+  fs.mkdirSync(shelf, { recursive: true });
+  const pinned = fs.lstatSync(shelf);
+  const samePlace = () => {
+    const now = fs.lstatSync(shelf);
+    return !now.isSymbolicLink() && now.isDirectory() && now.ino === pinned.ino && now.dev === pinned.dev;
+  };
+  if (pinned.isSymbolicLink() || !pinned.isDirectory()) throw refuse("the skills folder is not a plain folder", 409);
   let rev: ReturnType<typeof recordRevision> = null;
   try {
     for (const f of all) {
       const abs = path.join(folder, f.path);
-      if (!landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the skills folder`);
+      if (!samePlace() || !landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the skills folder`);
       const before = fs.existsSync(abs) ? readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }) : null;
       // What the plan approved as new must still be new: another writer
       // got there first, and the import is not an overwrite of theirs.
@@ -907,7 +924,7 @@ export function applySkillImport(
     for (const c of [...changes].reverse()) {
       const abs = path.join(folder, c.rel);
       try {
-        if (!landsInside(shelf, abs, false)) continue;
+        if (!samePlace() || !landsInside(shelf, abs, false)) continue;
         if (c.before === null) fs.rmSync(abs, { force: true });
         else put(abs, c.before, c.mode ?? undefined);
       } catch {

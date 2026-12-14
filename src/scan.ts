@@ -1086,9 +1086,21 @@ const DOWNLOAD_RUN: RegExp[] = [
   /\b(?:exec|eval)\s*\(\s*(?:await\s+)?(?:requests\.get|httpx\.get|urlopen|urllib\.request\.urlopen|fetch)\b/,
   /\b(?:iex|Invoke-Expression)\b[^\n]*\b(?:DownloadString|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b/i,
   /\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b[^\n]*\|\s*(?:iex|Invoke-Expression)\b/i,
-  /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby)\b/,
-  /\b(?:curl|wget)\b[^\n;&|]*\s(?:-o|-O|--output)\s*\S+[^\n]*(?:&&|;)\s*(?:chmod\s+\+?[0-7]*x|(?:ba|z)?sh\s|\.\/|python3?\s|node\s)/,
+  // Piped into an interpreter that runs what it reads (no script named, or
+  // `-`): `curl … | python -m json.tool` reads data and is not this.
+  /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby)(?:\s+-)?\s*(?:$|[;&|)])/,
 ];
+
+/** `curl -o x.sh URL && bash x.sh` (or chmod +x, ./x, python x): the file
+ *  it saved is the one it runs. Downloading data and running a script of
+ *  its own on it is not this. */
+function downloadsThenRuns(line: string): boolean {
+  const m = /\b(?:curl|wget)\b[^\n;&|]*?\s(?:-o|-O|--output|--output-document)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line);
+  if (!m) return false;
+  const file = m[1]!.replace(/^\.\//, "");
+  const base = file.split("/").pop()!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(String.raw`(?:&&|;|\|\|)\s*(?:sudo\s+)?(?:chmod\s+\S+|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)?(?:\S*\/)?${base}["']?(?:\s|$|;|&)`).test(m[2]!);
+}
 
 const REVERSE_SHELL: RegExp[] = [
   // A socket wired to a shell's input or output; a bare `echo > /dev/tcp/…`
@@ -1168,7 +1180,7 @@ const SHELL_INJECTION_FENCE = /^\s*(?:```|~~~)!\s*$/;
 
 /** A URL's host, one reading for both: a name (one label or many), an
  *  IPv4 or a bracketed IPv6 address. */
-const URL_HOST = /\bhttps?:\/\/(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::\d+)?/g;
+const URL_HOST = /\bhttps?:\/\/(?:[^@\/\s"'`<>]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::\d+)?/g;
 const URL_HOST_ONE = new RegExp(URL_HOST.source);
 const NET_CALL = /\b(?:curl|wget|requests\.(?:get|post|put|patch|delete|request|Session)|httpx\.|urlopen|urllib\.request|fetch\s*\(|axios\b|http\.request|https\.request|aiohttp\.|socket\.connect|Invoke-WebRequest|Invoke-RestMethod|nc\s)/;
 const SECRETISH = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION)/;
@@ -1242,7 +1254,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     };
     const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && !YAML_SAFE.test(yamlArgs()) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
     if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);
-    if (DOWNLOAD_RUN.some(hit)) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
+    if (DOWNLOAD_RUN.some(hit) || downloadsThenRuns(line)) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
     if (REVERSE_SHELL.some(hit)) push("skill/reverse-shell", file.path, n, line, "opens a shell for a machine elsewhere to drive (a reverse shell)");
     const cred = READS_FILE.test(line) ? CREDENTIAL_READ.find(([re]) => hit(re)) : undefined;
     if (cred) push("skill/credential-read", file.path, n, line, `reaches ${cred[1]} — a person's stored login`);
