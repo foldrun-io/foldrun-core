@@ -47,6 +47,7 @@
       "./local-sandbox",
       "./local-resources",
       "./frontmatter-read",
+      "./skill-fields",
       "./model-names"
     ]
   },

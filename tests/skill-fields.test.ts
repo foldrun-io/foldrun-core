@@ -1,0 +1,109 @@
+// Skills written for Claude Code or Codex (FOL-799): who may start one, the
+// text the model chooses it by, Codex's agents/openai.yaml, and what check
+// says about the fields foldrun does not act on in a skill.
+//
+//   node --test tests/skill-fields.test.ts
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { discoverSkills, applicableSkills } from "../src/runner.ts";
+import { skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
+import { frontmatterProblems } from "../src/frontmatter-schema.ts";
+import { FRONTMATTER } from "../src/frontmatter-fields.ts";
+
+test("a flag reads as Claude Code reads one: true/false, yes/no, on/off, 1/0, any case", () => {
+  for (const v of [true, "true", "Yes", "ON", "1", 1]) assert.equal(skillFlag(v), true, String(v));
+  for (const v of [false, "false", "No", "off", "0", 0]) assert.equal(skillFlag(v), false, String(v));
+  for (const v of [undefined, null, "maybe", 2, {}]) assert.equal(skillFlag(v), undefined, String(v));
+});
+
+test("who may start a skill, from Claude Code's two fields and Codex's policy", () => {
+  assert.equal(skillInvoke({}), "both");
+  assert.equal(skillInvoke({ "disable-model-invocation": true }), "person");
+  assert.equal(skillInvoke({ "disable-model-invocation": "yes" }), "person");
+  assert.equal(skillInvoke({ "user-invocable": false }), "model");
+  assert.equal(skillInvoke({ "disable-model-invocation": true, "user-invocable": "off" }), "nobody");
+  assert.equal(skillInvoke({}, { allowImplicit: false }), "person");
+  assert.equal(skillInvoke({}, { allowImplicit: true }), "both");
+  assert.equal(skillInvoke({ "disable-model-invocation": "maybe" }), "both", "a value no reader takes changes nothing");
+});
+
+test("when_to_use joins the description; no description, nothing to choose by", () => {
+  assert.equal(skillChooseText({ description: "Deploys the app." }), "Deploys the app.");
+  assert.equal(skillChooseText({ description: "Deploys the app.", when_to_use: "the person says ship it" }), "Deploys the app. When to use: the person says ship it");
+  assert.equal(skillChooseText({ description: "Deploys the app", when_to_use: "ship it" }), "Deploys the app — When to use: ship it");
+  assert.equal(skillChooseText({ when_to_use: "ship it" }), "");
+});
+
+test("Codex's agents/openai.yaml: label, short note and policy; a broken file reads as nothing", () => {
+  const yaml = 'interface:\n  display_name: "Weather"\n  short_description: "Rain timing"\n  brand_color: "#3B82F6"\npolicy:\n  allow_implicit_invocation: false\n';
+  assert.deepEqual(readCodexSkillYaml(yaml), { displayName: "Weather", shortDescription: "Rain timing", allowImplicit: false });
+  assert.deepEqual(readCodexSkillYaml("interface: [unclosed"), {});
+  assert.deepEqual(readCodexSkillYaml(""), {});
+});
+
+function fixture(skills: Record<string, { md: string; codex?: string }>): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-skill-fields-"));
+  for (const [name, { md, codex }] of Object.entries(skills)) {
+    fs.mkdirSync(path.join(root, "skills", name, "agents"), { recursive: true });
+    fs.writeFileSync(path.join(root, "skills", name, "SKILL.md"), md);
+    if (codex) fs.writeFileSync(path.join(root, "skills", name, "agents", "openai.yaml"), codex);
+  }
+  return root;
+}
+
+test("the runner never offers a person-only skill to the model, even one skills: names", () => {
+  const root = fixture({
+    deploy: { md: "---\nname: deploy\ndescription: Ship it.\ndisable-model-invocation: true\n---\nGo.\n" },
+    weather: { md: "---\nname: weather\ndescription: Look up the weather.\n---\n", codex: 'interface:\n  display_name: "Weather"\npolicy:\n  allow_implicit_invocation: false\n' },
+    background: { md: "---\nname: background\ndescription: House style.\nuser-invocable: false\nwhen_to_use: writing anything\n---\n" },
+    plain: { md: "---\nname: plain\ndescription: Plain.\n---\n" },
+  });
+  try {
+    const found = discoverSkills(root);
+    const by = Object.fromEntries(found.map((s) => [s.name, s]));
+    assert.equal(by.deploy!.invoke, "person");
+    assert.equal(by.weather!.invoke, "person");
+    assert.equal(by.weather!.label, "Weather");
+    assert.equal(by.background!.invoke, "model");
+    assert.equal(by.background!.description, "House style. When to use: writing anything");
+    assert.equal(by.plain!.invoke, "both");
+    assert.deepEqual(applicableSkills(found, [], []).map((s) => s.name), ["background", "plain"]);
+    assert.deepEqual(applicableSkills(found, ["deploy", "plain"], []).map((s) => s.name), ["plain"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("check: every Claude Code skill field is known; the ones not acted on name their foldrun home", () => {
+  const front = {
+    name: "x",
+    description: "X.",
+    when_to_use: "always",
+    "argument-hint": "[n]",
+    "disable-model-invocation": "yes",
+    model: "opus",
+    context: "fork",
+    agent: "Explore",
+    hooks: { PreToolUse: [] },
+    "allowed-tools": "Bash(git:*) Read",
+  };
+  const problems = frontmatterProblems("skill", front, () => null);
+  assert.deepEqual(problems.filter((p) => p.rule === "config/unknown-field" || p.rule === "config/wrong-type"), []);
+  const notes = problems.filter((p) => p.rule === "skill/portability");
+  assert.deepEqual(notes.map((p) => p.key).sort(), ["agent", "allowed-tools", "context", "hooks", "model"]);
+  assert.ok(notes.every((p) => p.level === "info"));
+  assert.match(notes.find((p) => p.key === "model")!.message, /`model:`/);
+  // Every field the portability list names is in the one schema.
+  const known = new Set(FRONTMATTER.skill.map((f) => f.key));
+  for (const key of Object.keys(SKILL_FIELDS_ELSEWHERE)) assert.ok(known.has(key), key);
+  assert.deepEqual(skillPortability({ description: "x" }), []);
+});
+
+test("check: a skill nobody may start is reported", () => {
+  const problems = frontmatterProblems("skill", { description: "x", "disable-model-invocation": true, "user-invocable": false }, () => null);
+  assert.ok(problems.some((p) => p.rule === "skill/config" && p.level === "warn"));
+});

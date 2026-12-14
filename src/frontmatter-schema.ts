@@ -4,6 +4,7 @@
 
 import { FRONTMATTER, JOBS, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 import { jobFold } from "./matter.ts";
+import { skillInvoke, skillPortability } from "./skill-fields.ts";
 import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, parseMaxOutputTokens, MAX_OUTPUT_TOKENS_CAP, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
 import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
@@ -97,7 +98,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
 
 export interface FieldProblem {
   key: string;
-  rule: "config/unknown-field" | "config/wrong-type" | "config/invalid-value" | "config/missing-field" | "config/conflict" | "config/misplaced" | "config/cron-never-fires" | "config/idempotency-with-debounce" | "secret/signing-secret-value";
+  rule: "config/unknown-field" | "config/wrong-type" | "config/invalid-value" | "config/missing-field" | "config/conflict" | "config/misplaced" | "config/cron-never-fires" | "config/idempotency-with-debounce" | "secret/signing-secret-value" | "skill/portability" | "skill/config";
   level: "error" | "warn" | "info";
   message: string;
 }
@@ -232,6 +233,14 @@ export function frontmatterProblems(
   }
   if (kind === "skill" && !(typeof data.description === "string" && data.description.trim())) {
     out.push({ key: "description", rule: "config/missing-field", level: "warn", message: "no `description:` — a skill without one is never loaded; the model chooses a skill by it" });
+  }
+  // A skill written for Claude Code (FOL-799): who may start it, and the
+  // fields that load without effect here, each with its foldrun home.
+  if (kind === "skill") {
+    if (skillInvoke(data) === "nobody") {
+      out.push({ key: "user-invocable", rule: "skill/config", level: "warn", message: "`disable-model-invocation: true` and `user-invocable: false` together leave nobody to start this skill — it is never used" });
+    }
+    for (const p of skillPortability(data)) out.push({ key: p.key, rule: "skill/portability", level: "info", message: p.message });
   }
   return out;
 }
