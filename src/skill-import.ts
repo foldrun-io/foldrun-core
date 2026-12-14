@@ -33,7 +33,7 @@ import { PackageError, isPackagedPath } from "./package.ts";
 import { assertCanonicalCase, assertSafeName, landsInside, listWorkspaces, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
 import { recordRevision, type RevisionFile } from "./history.ts";
-import { MAX_EDITABLE_FILE } from "./paths.ts";
+import { MAX_EDITABLE_FILE, singleWorkspace } from "./paths.ts";
 import { readPlain, readPlainText } from "./safe-open.ts";
 
 // ---------------------------------------------------------------- types
@@ -518,7 +518,9 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     }
     // As it is stored: one trailing newline (package.ts writes it so), so
     // the digest is of the bytes that land.
-    content = `${content.trimEnd()}\n`;
+    // One final newline, added when missing; nothing else touched (a TSV's
+    // trailing empty field is data).
+    if (!content.endsWith("\n")) content += "\n";
     // The converted file meets the target's rules too (a library file may
     // grow past its size by the conversion), so review and plan agree.
     const after = Buffer.byteLength(content) > CONVERTED_MAX ? "larger than an import takes once converted" : whyLeftOut(target, name, f.path, content);
@@ -570,7 +572,16 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
 function securityFindings(target: SkillTarget, name: string, files: { path: string; content: string }[]): SkillFinding[] {
   const prefix = target === "project" ? `skills/${name}/` : `library/skills/${name}/`;
   const scanned = scanFiles(files.map((f) => ({ path: prefix + f.path, content: f.content })), { untrusted: true, skillImport: true });
-  return scanned.map((s) => ({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(prefix) ? s.file.slice(prefix.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }));
+  // `curl … | sh` named after "never" in a document is a warning about it,
+  // shown, not refused; in a script, or said plainly, it blocks.
+  const warns = (s: ScanFinding): boolean => {
+    if (s.rule !== "supply-chain/pipe-to-shell" || !/\.(?:md|markdown|txt)$/i.test(s.file) || !s.line) return false;
+    const text = files.find((f) => prefix + f.path === s.file)?.content.split("\n")[s.line - 1] ?? "";
+    const at = text.search(/\b(?:curl|wget)\b/);
+    const clause = text.slice(0, Math.max(0, at)).split(/[.;!?:]\s|—|\|/).pop() ?? "";
+    return at >= 0 && /\b(?:never|don'?t|do\s+not|must\s+not|should\s+not|avoid|instead\s+of|rather\s+than|unsafe|insecure|dangerous)\b/i.test(clause);
+  };
+  return scanned.map((s) => ({ rule: s.rule, level: warns(s) ? "confirm" : importLevel(s), file: s.file.startsWith(prefix) ? s.file.slice(prefix.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }));
 }
 
 /** The original name is kept in .import.json: a credential pasted there
@@ -616,7 +627,10 @@ function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also:
   let out: { root: string; also: string[]; workspace?: string };
   if ("workspace" in where) {
     assertSafeName(where.workspace, "workspace");
-    if (!listWorkspaces(tenant).some((w) => w.name === where.workspace)) throw refuse(`no project called "${where.workspace}" in this account`, 404);
+    // On a laptop the process is pinned to one folder (FOLDRUN_WORKSPACE)
+    // and there is no account to list: that folder is the project.
+    const exists = singleWorkspace() ? fs.existsSync(workspaceDir(tenant, where.workspace)) : listWorkspaces(tenant).some((w) => w.name === where.workspace);
+    if (!exists) throw refuse(`no project called "${where.workspace}" in this account`, 404);
     const ws = workspaceDir(tenant, where.workspace);
     // .agents/skills counts only where .agents is a plain folder of the
     // project: a link there would lead the name check out of it.
@@ -896,7 +910,7 @@ export function applySkillImport(
   // skill's knowledge/ folder is its own, written exactly as reviewed.
   const shelf = "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "skills") : libraryDir(tenant, "skills");
   const folder = path.join(shelf, review.name);
-  const changes: { rel: string; before: Buffer | null; mode: number | null; after: string }[] = [];
+  const changes: { rel: string; before: Buffer | null; mode: number | null; after: string; ino: number; dev: number }[] = [];
   // `fresh`: the name must still be free — linked into place, which fails
   // if another import put a file there since the plan (no overwrite race).
   const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false) => {
@@ -936,23 +950,38 @@ export function applySkillImport(
       if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && (want !== 0o755 || ((mode ?? 0) & 0o111) !== 0)) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       put(abs, after, want, planned.has(f.path));
-      changes.push({ rel: f.path, before, mode, after: f.content });
+      const st = fs.lstatSync(abs);
+      changes.push({ rel: f.path, before, mode, after: f.content, ino: st.ino, dev: st.dev });
     }
     const revFiles: RevisionFile[] = changes.map((c) => ({ path: `skills/${review.name}/${c.rel}`, before: c.before === null ? null : c.before.toString("utf8"), after: c.after }));
     const meta = { message, ...(opts.by ? { by: opts.by } : {}) };
     rev = changes.length ? recordRevision(tenant, "workspace" in where ? where.workspace : "@library", revFiles, meta) : null;
   } catch (err) {
+    // Undo only what is still this import's own file (same inode it wrote):
+    // one another writer has changed since is theirs, and is left and said.
+    const left: string[] = [];
     for (const c of [...changes].reverse()) {
       const abs = path.join(folder, c.rel);
       try {
-        if (!samePlace() || !landsInside(shelf, abs, false)) continue;
+        const st = fs.lstatSync(abs);
+        if (!samePlace() || !landsInside(shelf, abs, false) || st.ino !== c.ino || st.dev !== c.dev) {
+          left.push(c.rel);
+          continue;
+        }
         if (c.before === null) fs.rmSync(abs, { force: true });
         else put(abs, c.before, c.mode ?? undefined);
       } catch {
-        // best effort — the error below is the one to report
+        left.push(c.rel);
       }
     }
-    throw new PackageError(`the import could not be written, and nothing was kept: ${err instanceof Error ? err.message : String(err)}`, 500, { cause: err });
+    const why = err instanceof Error ? err.message : String(err);
+    throw new PackageError(
+      left.length
+        ? `the import could not be written, and these files could not be put back: ${left.join(", ")} — ${why}`
+        : `the import could not be written, and nothing was kept: ${why}`,
+      500,
+      { cause: err },
+    );
   }
   if ("workspace" in where && changes.length) notifyWorkspaceChanged(tenant, where.workspace, "write");
   return { ...plan, written: changes.map((c) => c.rel), revision: rev?.id ?? null, record };

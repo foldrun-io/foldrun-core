@@ -1099,9 +1099,11 @@ const DOWNLOAD_RUN: RegExp[] = [
 function downloadsThenRuns(line: string): boolean {
   const m = /\b(?:curl|wget)\b[^\n;&|]*?\s(?:-o|-O|--output|--output-document)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line);
   if (!m) return false;
-  const file = m[1]!.replace(/^\.\//, "");
-  const base = file.split("/").pop()!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(String.raw`(?:&&|;|\|\|)\s*(?:sudo\s+)?(?:chmod\s+\S+|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)?(?:\S*\/)?${base}["']?(?:\s|$|;|&)`).test(m[2]!);
+  // The same path, not just the same file name: a copy saved to /tmp/x.py
+  // and the skill's own scripts/x.py are different files.
+  const file = m[1]!.replace(/^(?:\.\/)+/, "");
+  const base = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(String.raw`(?:&&|;|\|\|)\s*(?:sudo\s+)?(?:chmod\s+\S+|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`).test(m[2]!);
 }
 
 const REVERSE_SHELL: RegExp[] = [
@@ -1113,8 +1115,10 @@ const REVERSE_SHELL: RegExp[] = [
   /\b(?:ba)?sh\s+-i\s+[^\n]*>&/,
   /\bsocat\b[^\n]*\bexec:/i,
   /\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat)\b/,
-  /\bos\.dup2\s*\(\s*\w+\.fileno\s*\(\s*\)/,
-  /\bpty\.spawn\s*\(\s*["'](?:\/bin\/)?(?:ba|z)?sh["']/,
+  // A socket's descriptor wired over the standard ones, or a shell spawned
+  // where a socket is in hand: redirecting stdout to a log file is not it.
+  /\bos\.dup2\s*\(\s*(?:s|sock|socket|conn|client|remote)\w*\.fileno\s*\(\s*\)/,
+  /\bsocket\b[^\n]*\bpty\.spawn\s*\(|\bpty\.spawn\s*\([^\n]*\bsocket\b/,
 ];
 
 const HOME = String.raw`(?:~|\$HOME|\$\{HOME\}|\/Users\/[^/\s]+|\/home\/[^/\s]+|\/root)`;
