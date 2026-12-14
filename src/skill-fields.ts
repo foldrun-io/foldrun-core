@@ -298,13 +298,20 @@ export function skillList(value: unknown): string[] {
       cur = "";
     } else cur += ch;
   }
+  // An unclosed rule: its words as items of their own, so the tools after it still count
+  // (skillToolLimit turns the tool with the open parenthesis off whole).
+  if (depth > 0 || quote) {
+    out.push(...cur.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean));
+    return out;
+  }
   if (cur.trim()) out.push(cur.trim());
   return out;
 }
 
 /** The names `arguments:` gives the words after `/<skill>`, in order. */
 export function skillArgNames(skill: Record<string, unknown>): string[] {
-  return skillList(skill.arguments).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+  // An invalid name keeps its place ("") so the names after it keep theirs.
+  return skillList(skill.arguments).map((n) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n) ? n : ""));
 }
 
 /** What was typed without the space around it, an escaped last space kept;
@@ -346,7 +353,7 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
   // As typed, without the space around it — but an escaped last space (`a\ `) is part of it.
   const all = trimTyped(typed);
   const words = splitSkillArgs(all);
-  const names = new Set(ctx.names ?? []);
+  const names = new Set((ctx.names ?? []).filter(Boolean));
   const nameAt = new Map((ctx.names ?? []).map((n, i) => [n, i]));
   const env: Record<string, string | undefined> = {
     CLAUDE_SKILL_DIR: ctx.skillDir,
@@ -411,6 +418,11 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
   const patterns: { tool: string; pattern: string }[] = [];
   for (const item of skillList(skill["disallowed-tools"])) {
     const m = /^([A-Za-z_][\w-]*)\(([\s\S]*)\)$/.exec(item);
+    const open = m ? null : /^([A-Za-z_][\w-]*)\(/.exec(item);
+    if (open) {
+      for (const n of namesOf(open[1]!)) tools.add(n);
+      continue;
+    }
     if (!m) {
       for (const n of namesOf(item)) tools.add(n);
       continue;
@@ -418,7 +430,7 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
     const pattern = m[2]!.trim();
     // `Bash(*)`, `Bash()`, a pattern on a tool that runs no command line, or one too long to
     // check in bounded time: the whole tool.
-    if (!pattern || pattern === "*" || !COMMAND_TOOLS.has(m[1]!) || !pieces(pattern).length || pattern.length > MAX_LIMIT_PATTERN) for (const n of namesOf(m[1]!)) tools.add(n);
+    if (!pattern || pattern === "*" || !COMMAND_TOOLS.has(m[1]!) || pattern.length > MAX_LIMIT_PATTERN || !pieces(pattern).length) for (const n of namesOf(m[1]!)) tools.add(n);
     else patterns.push({ tool: m[1]!, pattern });
   }
   return { tools: [...tools], patterns };
@@ -466,7 +478,7 @@ function wordAt(text: string, piece: { text: string; openL: boolean; openR: bool
 
 /** A command line or a pattern as the check reads both alike. */
 function flatten(text: string, powershell: boolean): string {
-  return powershell ? text.replace(/`\r?\n/g, "").replace(/\\/g, " ").replace(/["'`]/g, "") : text.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "");
+  return powershell ? text.replace(/`\r?\n/g, "").replace(/[\\/]/g, " ").replace(/["'`]/g, "") : text.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "");
 }
 
 /** Whether a command line's literal text may hold the pattern's command

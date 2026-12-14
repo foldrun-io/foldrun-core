@@ -265,7 +265,8 @@ test("list fields: a YAML list, or one string split on spaces and commas, a patt
   assert.deepEqual(skillList("Bash(git add *) Bash(git commit *), Read"), ["Bash(git add *)", "Bash(git commit *)", "Read"]);
   assert.deepEqual(skillList(["Read", 3, " Grep "]), ["Read", "Grep"]);
   assert.deepEqual(skillArgNames({ arguments: "issue branch" }), ["issue", "branch"]);
-  assert.deepEqual(skillArgNames({ arguments: ["issue", "bad name"] }), ["issue"]);
+  // An invalid name keeps its place, so the names after it keep theirs.
+  assert.deepEqual(skillArgNames({ arguments: ["issue", "bad name", "branch"] }), ["issue", "", "branch"]);
 });
 
 test("expandSkillBody fills arguments as Claude Code does", () => {
@@ -277,7 +278,7 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   assert.equal(e("Review $1", "only"), "Review $1\n\nARGUMENTS: only");
   // A named argument; missing is empty.
   assert.equal(e("issue $issue on $branch.", "42", { names: ["issue", "branch"] }), "issue 42 on .");
-  assert.equal(e("Review $branch", "42", { names: ["issue", "branch"] }), "Review \n\nARGUMENTS: 42");
+  assert.equal(e("Review $branch", "42", { names: ["issue", "branch"] }), "Review\n\nARGUMENTS: 42");
   // Not declared: left alone (a shell variable in the body).
   assert.equal(e("echo $HOME", "", {}), "echo $HOME");
   // Escaped: kept as written, without its backslash.
@@ -324,6 +325,10 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.deepEqual(skillList("Bash(cat 'a\\') Write"), ["Bash(cat 'a\\')", "Write"]);
   assert.deepEqual(skillList("PowerShell(Write-Host `() Write"), ["PowerShell(Write-Host `()", "Write"]);
   assert.deepEqual(skillList("PowerShell(Write-Host 'a`') Write"), ["PowerShell(Write-Host 'a`')", "Write"]);
+  // An unclosed rule turns its tool off whole, and the tools after it still count.
+  const unclosed = skillToolLimit({ "disallowed-tools": "Bash(git status, Write" }).tools;
+  assert.ok(unclosed.includes("Bash") && unclosed.includes("Write"));
+  assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": ["PowerShell(Get-Content C:/work/notes.txt)"] }), "PowerShell", { command: "Get-Content C:\\work\\notes.txt" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: "git -C repo 2>/dev/null push" }));
   assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": "ask_person" }), "mcp__foldrun_ask__ask_person", {}));
   assert.ok(skillToolRefusal(ps, "PowerShell", { command: "Microsoft.PowerShell.Management\\Get-Content `\n x.txt" }));
