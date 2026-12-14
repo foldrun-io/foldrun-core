@@ -13,6 +13,42 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [55.1.0] — 2026-12-14
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `DiscoveredSkill` from `@foldrun/core`
+
+### New in the public API
+
+- `@foldrun/core/skill-fields`
+- `SkillInvoke` from `@foldrun/core/skill-fields`
+- `skillFlag` from `@foldrun/core/skill-fields`
+- `CodexSkillMeta` from `@foldrun/core/skill-fields`
+- `CODEX_SKILL_YAML_MAX` from `@foldrun/core/skill-fields`
+- `codexSkillYamlProblem` from `@foldrun/core/skill-fields`
+- `readCodexSkillYaml` from `@foldrun/core/skill-fields`
+- `skillInvoke` from `@foldrun/core/skill-fields`
+- `skillFlagProblem` from `@foldrun/core/skill-fields`
+- `modelMayStart` from `@foldrun/core/skill-fields`
+- `personMayStart` from `@foldrun/core/skill-fields`
+- `skillChooseText` from `@foldrun/core/skill-fields`
+- `SKILL_FIELDS_ELSEWHERE` from `@foldrun/core/skill-fields`
+- `skillPortability` from `@foldrun/core/skill-fields`
+
+- fix(skills): skill roots matched exactly (FOL-799, Codex round 9) ([cb579f7](https://github.com/foldrun-io/foldrun-core/commit/cb579f7))
+- fix(skills): sidecar unreadable only on NUL bytes, flat skills/SKILL.md counted as loaded (FOL-799, Codex round 8) ([72c912f](https://github.com/foldrun-io/foldrun-core/commit/72c912f))
+- fix(skills): sidecar binary check by content, empty policy value reported, doc-example skills not judged (FOL-799, Codex round 7) ([889d15f](https://github.com/foldrun-io/foldrun-core/commit/889d15f))
+- fix(skills): byte cap, no echoed values, sidecars only in runtime skill roots, non-UTF-8 sidecar reported, one parse (FOL-799, Codex rounds 5-6) ([b04ac11](https://github.com/foldrun-io/foldrun-core/commit/b04ac11))
+- fix(skills): sidecar check safe on odd values, size cap, own ignores, real skills only (FOL-799, Codex round 4) ([f14a518](https://github.com/foldrun-io/foldrun-core/commit/f14a518))
+- fix(skills): sidecar read as a capped plain file, unreadable policy reported, recovered skills checked, flat roots exact (FOL-799, Codex round 3) ([3273678](https://github.com/foldrun-io/foldrun-core/commit/3273678))
+- fix(skills): read openai.yaml as YAML, flat skills only in skill roots, sidecars by path index (FOL-799, Codex round 2) ([fe2dae2](https://github.com/foldrun-io/foldrun-core/commit/fe2dae2))
+- fix(skills): Codex review — openai.yaml marker, unreadable sidecar, policy in check, flat skills, flag typos (FOL-799) ([8666b1d](https://github.com/foldrun-io/foldrun-core/commit/8666b1d))
+- feat(check): skill/portability rule for Claude Code skill fields (FOL-799) ([66912c0](https://github.com/foldrun-io/foldrun-core/commit/66912c0))
+- feat(skills): honour Claude Code and Codex skill fields (FOL-799) ([9e565e0](https://github.com/foldrun-io/foldrun-core/commit/9e565e0))
+
 ## [55.0.0] — 2026-12-14
 
 ### Breaking changes
