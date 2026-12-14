@@ -1103,7 +1103,7 @@ function downloadsThenRuns(line: string): boolean {
   // and the skill's own scripts/x.py are different files.
   const file = m[1]!.replace(/^(?:\.\/)+/, "");
   const base = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(String.raw`(?:&&|;|\|\|)\s*(?:sudo\s+)?(?:chmod\s+\S+|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`).test(m[2]!);
+  return new RegExp(String.raw`(?:&&|;|\|\|)\s*(?:sudo\s+)?(?:chmod\s+(?:[ugoa]*\+[rwX]*x[rwX]*|[0-7]?[0-7]*[1357][0-7]*)|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`).test(m[2]!);
 }
 
 const REVERSE_SHELL: RegExp[] = [
@@ -1267,7 +1267,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     };
     const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && !YAML_SAFE.test(yamlArgs()) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
     if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);
-    if (DOWNLOAD_RUN.some(hit) || downloadsThenRuns(line)) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
+    if (DOWNLOAD_RUN.some(hit) || (downloadsThenRuns(line) && !warned(/\b(?:curl|wget)\b/))) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
     if (REVERSE_SHELL.some(hit)) push("skill/reverse-shell", file.path, n, line, "opens a shell for a machine elsewhere to drive (a reverse shell)");
     const cred = READS_FILE.test(line) ? CREDENTIAL_READ.find(([re]) => hit(re)) : undefined;
     if (cred) push("skill/credential-read", file.path, n, line, `reaches ${cred[1]} — a person's stored login`);

@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { unzip, ZipError } from "./zip.ts";
-import { redactText, scanFiles, scanRule, type ScanFinding } from "./scan.ts";
+import { scanFiles, scanRule, type ScanFinding } from "./scan.ts";
 import { opensFrontmatter } from "./matter.ts";
 import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE } from "./skill-fields.ts";
 import { PackageError, isPackagedPath } from "./package.ts";
@@ -448,7 +448,12 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
   // A credential pasted into the name is blocked (nameFindings) and never
   // shown: what is kept and displayed of it is redacted.
   const rawOriginal = frontName ?? src.folder ?? "";
-  const originalName = nameFindings(rawOriginal).length ? redactText(rawOriginal) : rawOriginal;
+  // Not partly redacted: every detector's shape (a URL's password too) would
+  // have to be matched, so a flagged name is replaced whole, and the folder
+  // name (when clean) or "skill" is what the skill is called instead.
+  const nameSecret = nameFindings(rawOriginal).length > 0;
+  const cleanFolder = src.folder && !nameFindings(src.folder).length ? src.folder : null;
+  const originalName = nameSecret ? "[name withheld: it held a credential]" : rawOriginal;
   let name: string;
   if (opts.as !== undefined) {
     try {
@@ -459,7 +464,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     if (opts.as.length > 64) throw refuse("a skill name is at most 64 characters");
     name = opts.as;
   } else {
-    name = normalizeSkillName(originalName);
+    name = nameSecret ? normalizeSkillName(cleanFolder ?? "skill") || "skill" : normalizeSkillName(originalName);
     if (!name) throw refuse("the skill has no name foldrun can use — give it one (as)");
   }
 
@@ -541,10 +546,10 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     findings.push({ rule: "import/no-description", level: "confirm", file: "SKILL.md", message: "SKILL.md has no description — foldrun does not offer a skill to the model until it has one" });
   }
 
-  findings.push(...securityFindings(target, name, files));
+  for (const f of securityFindings(target, name, files)) findings.push(f);
   // Kept as an importer's note (bound to the digest), so apply still refuses
   // it after the name itself has been redacted.
-  if (nameFindings(rawOriginal).length) {
+  if (nameSecret) {
     findings.push({ rule: "import/original-name-secret", level: "block", file: "SKILL.md", message: "its original name holds what looks like a credential — it cannot be imported; rotate the key" });
   }
   const order: Record<SkillFindingLevel, number> = { block: 0, confirm: 1, info: 2 };
