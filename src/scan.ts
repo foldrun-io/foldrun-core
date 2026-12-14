@@ -1086,6 +1086,7 @@ const UNSAFE_LOAD: RegExp[] = [
   /\byaml\.unsafe_load(?:_all)?\s*\(/,
   /\bjsonpickle\.decode\s*\(/,
 ];
+const YAML_ARG_BUDGET = 20_000;
 const YAML_LOAD = /\byaml\.load(?:_all)?\s*\(/;
 const YAML_SAFE = /\bLoader\s*=\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\b|,\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\s*$/;
 
@@ -1279,14 +1280,19 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     // Every call on the line, each judged by its own arguments: one safe
     // load does not clear a second one.
     const yamlCalls = (): string[] => [...line.matchAll(new RegExp(YAML_LOAD.source, "g"))].map((m) => {
-      // To its closing parenthesis, however many lines it spans (bounded).
-      const rest = `${line.slice(m.index! + m[0].length)}\n${lines.slice(n, n + 50).join("\n")}`;
+      // To its closing parenthesis: this line first, then the next lines
+      // one at a time, at most 50 of them and 20,000 characters.
+      let out = "";
       let depth = 1;
-      for (let k = 0; k < rest.length; k++) {
-        if (rest[k] === "(") depth++;
-        else if (rest[k] === ")" && --depth === 0) return rest.slice(0, k);
+      let next = n;
+      for (let text = line.slice(m.index! + m[0].length); ; text = `\n${lines[next++]!.slice(0, YAML_ARG_BUDGET)}`) {
+        for (let k = 0; k < text.length; k++) {
+          if (text[k] === "(") depth++;
+          else if (text[k] === ")" && --depth === 0) return out + text.slice(0, k);
+        }
+        out += text;
+        if (next >= lines.length || next - n >= 50 || out.length > YAML_ARG_BUDGET) return out;
       }
-      return rest;
     });
     const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && yamlCalls().some((a) => !YAML_SAFE.test(a)) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
     if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);

@@ -783,6 +783,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   const there = listed.files;
   const state = crypto.createHash("sha256").update(`${review.digest}\0`);
   const seenBytes = new Map<string, string>();
+  let replacing = 0;
   const added: string[] = [];
   const overwritten: string[] = [];
   const unchanged: string[] = [];
@@ -796,7 +797,16 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     const abs = path.join(folder, f);
     if (!fs.existsSync(abs)) added.push(f);
     else {
-      const now = readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 });
+      let now: Buffer;
+      try {
+        now = readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 });
+      } catch {
+        blocked.push(`${f}: what is there cannot be read to be put back`);
+        continue;
+      }
+      // Apply holds what it replaces, to put back on failure: bounded here,
+      // so a plan that says yes does not fail halfway.
+      if ((replacing += now.length) > CONVERTED_TOTAL_MAX) blocked.push(`${f}: the files it would replace are larger than an import may hold to put back`);
       const h = crypto.createHash("sha256").update(now).digest("hex");
       seenBytes.set(f, h);
       state.update(`replace\0${f}\0`).update(h).update("\0");
@@ -990,7 +1000,7 @@ export function applySkillImport(
   };
   const plan = planSkillImport(tenant, where, checked, { overwrite: opts.overwrite });
   if (!plan.installable) throw refuse(plan.refusal!, plan.blocked ? 422 : 409);
-  if (opts.overwrite && plan.clash?.folder && opts.expectPlan !== plan.planDigest) {
+  if ((opts.expectPlan !== undefined || (opts.overwrite && plan.clash?.folder)) && opts.expectPlan !== plan.planDigest) {
     throw refuse("the folder has changed since the plan, or no plan was given (expectPlan) — plan again and confirm what it shows", 409);
   }
 
@@ -1057,7 +1067,7 @@ export function applySkillImport(
       // A file being replaced must still hold what the plan (and the person)
       // saw: one edited since is someone's work, not written over.
       const saw = (plan as SkillImportPlan & { [SEEN]?: Map<string, string> })[SEEN]?.get(f.path);
-      if (before !== null && saw !== undefined && crypto.createHash("sha256").update(before).digest("hex") !== saw) {
+      if (saw !== undefined && (before === null || crypto.createHash("sha256").update(before).digest("hex") !== saw)) {
         throw new Error(`${f.path} changed while the import was being written — plan again`);
       }
       const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;

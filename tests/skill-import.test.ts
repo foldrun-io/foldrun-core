@@ -758,3 +758,13 @@ test("Codex round 17: an unlistable folder refuses any import; a kept file that 
     const y = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/y.py": `import yaml\ndata = yaml.load(\n${"    a +\n".repeat(6)}    b,\n    Loader=yaml.SafeLoader,\n)\n` }, "tidy"), { target: "project" });
     assert.deepEqual(y.findings.filter((f) => f.rule === "skill/unsafe-load"), []);
   }));
+
+test("Codex round 18: a stale expectPlan after the folder is gone is refused", () =>
+  withData(() => {
+    const r = reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" });
+    applySkillImport("acme", { workspace: "desk" }, r, { expect: r.digest });
+    const r2 = reviewSkill(source({ "SKILL.md": skill("y") }, "tidy"), { target: "project" });
+    const plan = planSkillImport("acme", { workspace: "desk" }, r2, { overwrite: true });
+    fs.rmSync(path.join(workspaceDir("acme", "desk"), "skills", "tidy"), { recursive: true });
+    refused(() => applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true, expectPlan: plan.planDigest }), /changed since the plan/);
+  }));
