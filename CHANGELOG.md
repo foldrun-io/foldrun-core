@@ -13,6 +13,36 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [55.3.0] — 2026-12-14
+
+### New in the public API
+
+- `SKILL_FIELDS_KODER_ONLY` from `@foldrun/core/skill-fields`
+- `splitSkillArgs` from `@foldrun/core/skill-fields`
+- `skillList` from `@foldrun/core/skill-fields`
+- `skillArgNames` from `@foldrun/core/skill-fields`
+- `SkillExpandContext` from `@foldrun/core/skill-fields`
+- `expandSkillBody` from `@foldrun/core/skill-fields`
+- `SkillToolLimit` from `@foldrun/core/skill-fields`
+- `skillToolLimit` from `@foldrun/core/skill-fields`
+- `skillToolRefusal` from `@foldrun/core/skill-fields`
+
+- fix(skills): MCP names that may be a server are refused as both, recovery adds tokens one at a time (Codex) ([67038da](https://github.com/foldrun-io/foldrun-core/commit/67038da))
+- fix(skills): a rule is a pattern only when it closes, in a list or a string; a rule caught in an unclosed one keeps its tool (Codex) ([1def917](https://github.com/foldrun-io/foldrun-core/commit/1def917))
+- fix(skills): an unclosed rule is never read as a pattern, argument slots kept for odd entries, at most 50 patterns per tool (Codex) ([63ffc17](https://github.com/foldrun-io/foldrun-core/commit/63ffc17))
+- fix(skills): an unclosed rule turns its tool off and keeps the rest, PowerShell slashes alike, argument names keep their places, size checked first (Codex) ([d707d4a](https://github.com/foldrun-io/foldrun-core/commit/d707d4a))
+- fix(skills): backticks literal in single quotes, PowerShell decided once per rule, a missing named argument keeps the input (Codex) ([42ad60e](https://github.com/foldrun-io/foldrun-core/commit/42ad60e))
+- fix(skills): a limit's words found in order with flags or redirections between, aliases from any spelling, PowerShell backtick escapes (Codex) ([4defc4e](https://github.com/foldrun-io/foldrun-core/commit/4defc4e))
+- fix(skills): backslashes literal in PowerShell and single quotes, shell word separators only, the limit's promise is the literal command text (Codex) ([93411b3](https://github.com/foldrun-io/foldrun-core/commit/93411b3))
+- fix(skills): patterns and commands read alike (PowerShell paths), quoted parentheses inside a rule (Codex) ([af84d8d](https://github.com/foldrun-io/foldrun-core/commit/af84d8d))
+- fix(skills): PowerShell qualified names and continuations, bounded limit checks, escapes by placeholder name (Codex) ([fdd5399](https://github.com/foldrun-io/foldrun-core/commit/fdd5399))
+- fix(skills): continuations in limits, a missing $N keeps the input, linear body trim, backslash parity (Codex) ([eab4d3d](https://github.com/foldrun-io/foldrun-core/commit/eab4d3d))
+- fix(skills): a path before the command, patterns over lines, linear trim, line continuations (Codex) ([ef79a9a](https://github.com/foldrun-io/foldrun-core/commit/ef79a9a))
+- fix(skills): in-word wildcards, single MCP tools exact, escaped last space kept, editor hints match check (Codex) ([7ef3c0b](https://github.com/foldrun-io/foldrun-core/commit/7ef3c0b))
+- fix(skills): limits read past quotes, PowerShell without case, a whole MCP server, the ask tool's runtime name; arguments split as typed (Codex) ([842b707](https://github.com/foldrun-io/foldrun-core/commit/842b707))
+- fix(skills): deny patterns read the whole line conservatively and in linear time, a pattern on a non-command tool turns it off, aliases keep the written name, backslashes kept in double quotes (Codex) ([0750954](https://github.com/foldrun-io/foldrun-core/commit/0750954))
+- feat(skills): skill arguments filled as Claude Code fills them, disallowed-tools read as a turn's limit; check says koder uses them and allowed-tools never pre-approves ([4e72e22](https://github.com/foldrun-io/foldrun-core/commit/4e72e22))
+
 ## [55.2.0] — 2026-12-14
 
 ### New in the public API
