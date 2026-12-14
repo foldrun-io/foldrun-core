@@ -33,7 +33,7 @@ import { PackageError, isPackagedPath } from "./package.ts";
 import { assertCanonicalCase, assertSafeName, landsInside, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
 import { recordRevision, type RevisionFile } from "./history.ts";
-import { entriesNoFollow, MAX_EDITABLE_FILE } from "./paths.ts";
+import { MAX_EDITABLE_FILE } from "./paths.ts";
 import { readPlain, readPlainText } from "./safe-open.ts";
 
 // ---------------------------------------------------------------- types
@@ -133,6 +133,11 @@ export interface SkillImportPlan {
   /** The name is taken: by a skill in this folder (`overwrite` replaces its
    *  files), or by another skill of that name elsewhere (only `as` helps). */
   clash: null | { folder: boolean; otherSkill: string | null };
+  /** What an overwrite would change in the folder as it is now: the files it
+   *  replaces and those it keeps (bytes and findings). Apply with `overwrite`
+   *  into a folder that holds files takes it as `expectPlan`, so an edit made
+   *  there after the preview is not written over unseen. */
+  planDigest: string;
   /** True when apply would go through with these options. */
   installable: boolean;
   /** What refuses it, when it is not installable. */
@@ -683,25 +688,33 @@ function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also:
   return out;
 }
 
-/** Every file under a folder, relative, links included as names (never read). */
-function filesUnder(dir: string): string[] {
+/** Every entry under a folder that is not a folder, relative: files, links
+ *  and anything else (never followed, never read). `problem` names a folder
+ *  that could not be listed: what it holds is unknown, so not assumed away. */
+function filesUnder(dir: string): { files: string[]; problem: string | null } {
   try {
-    if (!fs.lstatSync(dir).isDirectory()) return [];
+    if (!fs.lstatSync(dir).isDirectory()) return { files: [], problem: null };
   } catch {
-    return [];
+    return { files: [], problem: null };
   }
-  // Never through a linked folder: the link is listed, not what it reaches.
-  return entriesNoFollow(dir)
-    .map((e) => e.split(path.sep).join("/"))
-    .filter((e) => {
-      try {
-        const s = fs.lstatSync(path.join(dir, e));
-        return s.isFile() || s.isSymbolicLink();
-      } catch {
-        return false;
-      }
-    })
-    .sort();
+  const files: string[] = [];
+  let problem: string | null = null;
+  const walk = (abs: string, rel: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true });
+    } catch {
+      problem ??= rel || ".";
+      return;
+    }
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(path.join(abs, e.name), r);
+      else files.push(r);
+    }
+  };
+  walk(dir, "");
+  return { files: files.sort(), problem };
 }
 
 /**
@@ -762,7 +775,9 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   if (target !== review.target) throw refuse(`the skill was reviewed for the ${review.target}, not the ${target} — review it again`, 409);
   const shelf = shelfOf(tenant, where);
   const folder = path.join(shelf.root, review.name);
-  const there = filesUnder(folder);
+  const listed = filesUnder(folder);
+  const there = listed.files;
+  const state = crypto.createHash("sha256").update(`${review.digest}\0`);
   const added: string[] = [];
   const overwritten: string[] = [];
   const unchanged: string[] = [];
@@ -775,9 +790,12 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     }
     const abs = path.join(folder, f);
     if (!fs.existsSync(abs)) added.push(f);
-    else if (f === SKILL_IMPORT_RECORD) overwritten.push(f);
-    else if (readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }).equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
-    else overwritten.push(f);
+    else {
+      const now = readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 });
+      state.update(`replace\0${f}\0`).update(crypto.createHash("sha256").update(now).digest("hex")).update("\0");
+      if (f !== SKILL_IMPORT_RECORD && now.equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
+      else overwritten.push(f);
+    }
   }
   const mine = new Set([...review.files.map((f) => f.path), SKILL_IMPORT_RECORD]);
   const kept = there.filter((p) => !mine.has(p));
@@ -841,6 +859,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
         const content = readPlainText(path.join(folder, k), { root: fs.realpathSync(folder), maxBytes: CONVERTED_MAX });
         if (content.includes("\u0000") || (size += content.length) > CONVERTED_TOTAL_MAX) throw new Error("too large or not text");
         keptFiles.push({ path: k, content });
+        state.update(`keep\0${k}\0`).update(crypto.createHash("sha256").update(content).digest("hex")).update("\0");
       } catch {
         keptUnreviewed ??= k;
       }
@@ -849,6 +868,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     for (const f of securityFindings(target, review.name, [...review.files, ...keptFiles])) {
       if (keptSet.has(f.file)) keptFindings.push({ ...f, message: `already in the folder and kept: ${f.message}` });
     }
+    for (const f of keptFindings) state.update(`finding\0${f.rule}\0${f.file}\0${f.line ?? ""}\0${f.level}\0`);
   }
   const clash = there.length || otherSkill ? { folder: there.length > 0, otherSkill } : null;
   const dir = target === "project" ? `skills/${review.name}` : `library/skills/${review.name}`;
@@ -859,6 +879,8 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   } else if (keptFindings.some((f) => f.level === "block")) {
     const rules = [...new Set(keptFindings.filter((f) => f.level === "block").map((f) => f.rule))];
     refusal = `a file already in ${dir}, which an overwrite keeps, does what a skill must not (${rules.join(", ")}) — remove it, or import under a new name (as)`;
+  } else if (opts.overwrite && listed.problem !== null) {
+    refusal = `${dir}/${listed.problem} could not be listed, so what an overwrite would keep is unknown — fix the folder, or import under a new name (as)`;
   } else if (keptUnreviewed !== null) {
     refusal = `${dir}/${keptUnreviewed} is already there and would be kept, but cannot be reviewed — remove it, or import under a new name (as)`;
   } else if (blocked.length) {
@@ -880,13 +902,14 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     findings: [...review.findings, ...keptFindings],
     conversion: review.conversion,
     left: review.left,
-    blocked: review.blocked,
+    blocked: review.blocked || keptFindings.some((f) => f.level === "block"),
     digest: review.digest,
     added,
     overwritten,
     unchanged,
     kept,
     clash,
+    planDigest: state.digest("hex"),
     installable: refusal === null,
     refusal,
   };
@@ -938,7 +961,7 @@ export function applySkillImport(
   tenant: string,
   where: SkillImportWhere,
   review: SkillReview,
-  opts: { expect: string; overwrite?: boolean; by?: string; now?: Date },
+  opts: { expect: string; expectPlan?: string; overwrite?: boolean; by?: string; now?: Date },
 ): SkillImportResult {
   assertReviewShape(review);
   const notes = Array.isArray(review.findings) ? review.findings.filter((f) => typeof f?.rule === "string" && f.rule.startsWith("import/")) : [];
@@ -955,7 +978,10 @@ export function applySkillImport(
     blocked: fresh.some((f) => f.level === "block") || notes.some((f) => f.rule === "import/original-name-secret"),
   };
   const plan = planSkillImport(tenant, where, checked, { overwrite: opts.overwrite });
-  if (!plan.installable) throw refuse(plan.refusal!, checked.blocked ? 422 : 409);
+  if (!plan.installable) throw refuse(plan.refusal!, plan.blocked ? 422 : 409);
+  if (opts.overwrite && plan.clash?.folder && opts.expectPlan !== plan.planDigest) {
+    throw refuse("the folder has changed since the plan, or no plan was given (expectPlan) — plan again and confirm what it shows", 409);
+  }
 
   const record: SkillImportRecord = {
     format: "foldrun-skill-import",
@@ -966,7 +992,7 @@ export function applySkillImport(
     importedAt: (opts.now ?? new Date()).toISOString(),
     ...(opts.by ? { by: opts.by } : {}),
     digest: review.digest,
-    accepted: checked.findings.filter((f) => f.level === "confirm").map((f) => ({ rule: f.rule, file: f.file, ...(f.line ? { line: f.line } : {}) })),
+    accepted: plan.findings.filter((f) => f.level === "confirm").map((f) => ({ rule: f.rule, file: f.file, ...(f.line ? { line: f.line } : {}) })),
   };
   const all = [...review.files, { path: SKILL_IMPORT_RECORD, content: `${JSON.stringify(record, null, 2)}\n` }];
   const message = `import skill ${review.name} from ${review.source === "plain" ? "file" : review.source}`;

