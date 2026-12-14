@@ -13,6 +13,66 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [55.4.0] — 2026-12-14
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `ZipEntry` from `@foldrun/core`
+- `unzip` from `@foldrun/core`
+- `ScanOptions` from `@foldrun/core/scan`
+
+### New in the public API
+
+- `@foldrun/core/skill-import`
+- `SkillFile` from `@foldrun/core/skill-import`
+- `SkillSource` from `@foldrun/core/skill-import`
+- `SkillSourceKind` from `@foldrun/core/skill-import`
+- `SkillTarget` from `@foldrun/core/skill-import`
+- `SkillFindingLevel` from `@foldrun/core/skill-import`
+- `SkillFinding` from `@foldrun/core/skill-import`
+- `SkillConversion` from `@foldrun/core/skill-import`
+- `SkillReviewOptions` from `@foldrun/core/skill-import`
+- `SkillReview` from `@foldrun/core/skill-import`
+- `SkillImportWhere` from `@foldrun/core/skill-import`
+- `SkillImportPlan` from `@foldrun/core/skill-import`
+- `SkillImportResult` from `@foldrun/core/skill-import`
+- `SkillImportRecord` from `@foldrun/core/skill-import`
+- `SKILL_IMPORT_RECORD` from `@foldrun/core/skill-import`
+- `SKILL_IMPORT_LIMITS` from `@foldrun/core/skill-import`
+- `readSkillArchive` from `@foldrun/core/skill-import`
+- `readSkillFolder` from `@foldrun/core/skill-import`
+- `SKILL_IMPORT_BLOCKING` from `@foldrun/core/skill-import`
+- `normalizeSkillName` from `@foldrun/core/skill-import`
+- `reviewSkill` from `@foldrun/core/skill-import`
+- `skillDigest` from `@foldrun/core/skill-import`
+- `planSkillImport` from `@foldrun/core/skill-import`
+- `applySkillImport` from `@foldrun/core/skill-import`
+
+- fix(skills): import — Codex round 21 ([941f67b](https://github.com/foldrun-io/foldrun-core/commit/941f67b))
+- fix(skills): import — Codex round 20 ([79d10b6](https://github.com/foldrun-io/foldrun-core/commit/79d10b6))
+- fix(skills): import — Codex round 19 ([273b92e](https://github.com/foldrun-io/foldrun-core/commit/273b92e))
+- fix(skills): import — Codex round 18 ([02acd70](https://github.com/foldrun-io/foldrun-core/commit/02acd70))
+- fix(skills): import — Codex round 17 ([1028eb6](https://github.com/foldrun-io/foldrun-core/commit/1028eb6))
+- fix(skills): import — Codex round 16 ([aa88614](https://github.com/foldrun-io/foldrun-core/commit/aa88614))
+- fix(skills): import — Codex round 15 ([ffe23f6](https://github.com/foldrun-io/foldrun-core/commit/ffe23f6))
+- fix(skills): import — Codex round 14 ([c278ae0](https://github.com/foldrun-io/foldrun-core/commit/c278ae0))
+- fix(skills): import — Codex round 13 ([c15f17a](https://github.com/foldrun-io/foldrun-core/commit/c15f17a))
+- fix(skills): import — Codex round 12 ([2bdab77](https://github.com/foldrun-io/foldrun-core/commit/2bdab77))
+- fix(skills): import — Codex round 11 ([19a1e82](https://github.com/foldrun-io/foldrun-core/commit/19a1e82))
+- fix(skills): import — Codex round 10 ([0e47623](https://github.com/foldrun-io/foldrun-core/commit/0e47623))
+- fix(skills): import — Codex round 9 ([a9d2ab1](https://github.com/foldrun-io/foldrun-core/commit/a9d2ab1))
+- fix(skills): import — Codex round 8 ([b7be0ec](https://github.com/foldrun-io/foldrun-core/commit/b7be0ec))
+- fix(skills): import — Codex round 7 ([ac19412](https://github.com/foldrun-io/foldrun-core/commit/ac19412))
+- fix(skills): import — Codex round 6 ([f6a3c20](https://github.com/foldrun-io/foldrun-core/commit/f6a3c20))
+- fix(skills): import — Codex round 5 ([13d028a](https://github.com/foldrun-io/foldrun-core/commit/13d028a))
+- fix(skills): import — Codex round 4 ([069898a](https://github.com/foldrun-io/foldrun-core/commit/069898a))
+- fix(skills): import — Codex round 3 ([1c1723e](https://github.com/foldrun-io/foldrun-core/commit/1c1723e))
+- fix(skills): import — Codex round 2 ([ccf09dd](https://github.com/foldrun-io/foldrun-core/commit/ccf09dd))
+- fix(skills): import — Codex round 1 ([c366b2a](https://github.com/foldrun-io/foldrun-core/commit/c366b2a))
+- feat(skills): import a skill — unpack, security review, convert, plan (core) ([e1d93ee](https://github.com/foldrun-io/foldrun-core/commit/e1d93ee))
+
 ## [55.3.0] — 2026-12-14
 
 ### New in the public API
