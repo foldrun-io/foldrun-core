@@ -13,6 +13,7 @@ import { discoverSkills, applicableSkills } from "../src/runner.ts";
 import { skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
 import { frontmatterProblems } from "../src/frontmatter-schema.ts";
 import { FRONTMATTER } from "../src/frontmatter-fields.ts";
+import { scanFiles } from "../src/scan.ts";
 
 test("a flag reads as Claude Code reads one: true/false, yes/no, on/off, 1/0, any case", () => {
   for (const v of [true, "true", "Yes", "ON", "1", 1]) assert.equal(skillFlag(v), true, String(v));
@@ -106,4 +107,34 @@ test("check: every Claude Code skill field is known; the ones not acted on name 
 test("check: a skill nobody may start is reported", () => {
   const problems = frontmatterProblems("skill", { description: "x", "disable-model-invocation": true, "user-invocable": false }, () => null);
   assert.ok(problems.some((p) => p.rule === "skill/config" && p.level === "warn"));
+});
+
+test("openai.yaml that opens with the YAML marker `---` (or closes with `...`) still reads (Codex review)", () => {
+  assert.deepEqual(readCodexSkillYaml("---\npolicy:\n  allow_implicit_invocation: false\n"), { allowImplicit: false });
+  assert.deepEqual(readCodexSkillYaml("---\npolicy:\n  allow_implicit_invocation: false\n...\n"), { allowImplicit: false });
+});
+
+test("an unreadable openai.yaml leaves that skill on its SKILL.md and stops nothing else (Codex review)", () => {
+  const root = fixture({ a: { md: "---\nname: a\ndescription: A.\n---\n" }, b: { md: "---\nname: b\ndescription: B.\n---\n" } });
+  try {
+    fs.mkdirSync(path.join(root, "skills", "a", "agents", "openai.yaml"));
+    assert.deepEqual(discoverSkills(root).map((s) => [s.name, s.invoke]), [["a", "both"], ["b", "both"]]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("check: a misspelt flag is reported; the Codex policy counts toward 'nobody'; flat skills are checked (Codex review)", () => {
+  const typo = frontmatterProblems("skill", { description: "x", "disable-model-invocation": "ture" }, () => null);
+  assert.ok(typo.some((p) => p.rule === "config/invalid-value" && p.key === "disable-model-invocation"));
+  assert.deepEqual(frontmatterProblems("skill", { description: "x", "user-invocable": "no" }, () => null).filter((p) => p.rule === "config/invalid-value"), []);
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\nuser-invocable: false\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n" },
+    { path: "skills/flat.md", content: "---\nname: flat\ndescription: F.\nmodel: opus\n---\nx\n" },
+    { path: "skills/README.md", content: "# Our skills\n" },
+  ]);
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/w/SKILL.md" && /allow_implicit_invocation/.test(f.message)));
+  assert.ok(scanned.some((f) => f.rule === "skill/portability" && f.file === "skills/flat.md"));
+  assert.deepEqual(scanned.filter((f) => f.file === "skills/README.md"), [], "a flat file with no frontmatter beside the skills is not reported");
 });

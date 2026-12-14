@@ -4,7 +4,7 @@
 
 import { FRONTMATTER, JOBS, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 import { jobFold } from "./matter.ts";
-import { skillInvoke, skillPortability } from "./skill-fields.ts";
+import { skillInvoke, skillPortability, skillFlagProblem, type CodexSkillMeta } from "./skill-fields.ts";
 import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, parseMaxOutputTokens, MAX_OUTPUT_TOKENS_CAP, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
 import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
@@ -47,6 +47,10 @@ function modelProblem(v: unknown): string | null {
 /** Why a value is wrong, or null — per kind, per field: the rules a list of
  *  values cannot say (aliases, durations, cron, budgets). */
 const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => string | null>>> = {
+  "skill": {
+    "disable-model-invocation": skillFlagProblem,
+    "user-invocable": skillFlagProblem,
+  },
   "agent": {
     model: modelProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the agent runs at the model's default`),
@@ -126,6 +130,9 @@ export function frontmatterProblems(
   kind: SchemaKind,
   data: Record<string, unknown>,
   near: (key: string, known: readonly string[]) => string | null,
+  /** A skill's Codex sidecar (agents/openai.yaml), when the caller has it:
+   *  its policy counts in who may start the skill. */
+  codex: CodexSkillMeta = {},
 ): FieldProblem[] {
   const fields = FRONTMATTER[kind];
   const known = fields.map((f) => f.key);
@@ -237,8 +244,9 @@ export function frontmatterProblems(
   // A skill written for Claude Code (FOL-799): who may start it, and the
   // fields that load without effect here, each with its foldrun home.
   if (kind === "skill") {
-    if (skillInvoke(data) === "nobody") {
-      out.push({ key: "user-invocable", rule: "skill/config", level: "warn", message: "`disable-model-invocation: true` and `user-invocable: false` together leave nobody to start this skill — it is never used" });
+    if (skillInvoke(data, codex) === "nobody") {
+      const noModel = skillInvoke(data) === "nobody" ? "`disable-model-invocation: true`" : "agents/openai.yaml's `allow_implicit_invocation: false`";
+      out.push({ key: "user-invocable", rule: "skill/config", level: "warn", message: `${noModel} and \`user-invocable: false\` together leave nobody to start this skill — it is never used` });
     }
     for (const p of skillPortability(data)) out.push({ key: p.key, rule: "skill/portability", level: "info", message: p.message });
   }

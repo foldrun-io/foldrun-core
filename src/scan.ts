@@ -33,6 +33,7 @@ import { refNames } from "./refs.ts";
 import { isRunHook } from "./hooks.ts";
 import { resolveNetwork } from "./network.ts";
 import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
+import { readCodexSkillYaml } from "./skill-fields.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
@@ -1555,10 +1556,16 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     }
     // A skill with no frontmatter at all is the clearest one that never
     // loads: read it as empty, so its required fields are reported.
-    const data = schema || docKind(f.path) ? (frontOf(f.content, f.path) ?? (schema === "skill" && !opensFrontmatter(f.content) ? {} : null)) : null;
+    // Only the folder form: a flat `skills/<x>.md` with no frontmatter is
+    // as likely a README beside the skills as a skill.
+    const data = schema || docKind(f.path) ? (frontOf(f.content, f.path) ?? (schema === "skill" && /\/SKILL\.md$|^SKILL\.md$/.test(f.path) && !opensFrontmatter(f.content) ? {} : null)) : null;
     if (!data) continue;
     if (schema) {
-      for (const p of frontmatterProblems(schema, data, nearestField)) {
+      // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy
+      // counts in who may start the skill (FOL-799).
+      const sidecar = schema === "skill" && /(?:^|\/)SKILL\.md$/.test(f.path) ? files.find((g) => g.path === f.path.replace(/SKILL\.md$/, "agents/openai.yaml")) : undefined;
+      const codex = sidecar && isText(sidecar) ? readCodexSkillYaml(sidecar.content) : {};
+      for (const p of frontmatterProblems(schema, data, nearestField, codex)) {
         // Fingerprint the key's own line, not the parsed value: a YAML alias
         // can make the value circular, and JSON of it would throw.
         const at = keyLine(lines, p.key);

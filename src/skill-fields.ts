@@ -60,8 +60,12 @@ const obj = (v: unknown): Record<string, unknown> =>
  *  skill still loads from its SKILL.md. */
 export function readCodexSkillYaml(text: string): CodexSkillMeta {
   let data: Record<string, unknown>;
+  // The file is YAML on its own, and may open with the document marker
+  // `---` (or close with `...`): taken off before it is read as a
+  // frontmatter block, or the marker would end that block empty.
+  const yaml = text.replace(/^\uFEFF?---[ \t]*\r?\n/, "").replace(/\r?\n(?:\.\.\.|---)[ \t]*\s*$/, "\n");
   try {
-    data = obj(configMatter(`---\n${text}\n---\n`).data);
+    data = obj(configMatter(`---\n${yaml}\n---\n`).data);
   } catch {
     return {};
   }
@@ -91,6 +95,13 @@ export function skillInvoke(skill: Record<string, unknown>, codex: CodexSkillMet
   const noModel = skillFlag(skill["disable-model-invocation"]) === true || codex.allowImplicit === false;
   const noPerson = skillFlag(skill["user-invocable"]) === false;
   return noModel ? (noPerson ? "nobody" : "person") : noPerson ? "model" : "both";
+}
+
+/** Why a flag's value is not one a reader takes, or null. */
+export function skillFlagProblem(value: unknown): string | null {
+  return value === null || value === undefined || skillFlag(value) !== undefined
+    ? null
+    : `"${String(value)}" is not true or false (yes/no, on/off and 1/0 also read) — as written it is ignored`;
 }
 
 /** Whether the model may be offered the skill. */

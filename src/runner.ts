@@ -20,7 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
-import { skillInvoke, skillChooseText, readCodexSkillYaml, modelMayStart, type SkillInvoke } from "./skill-fields.ts";
+import { skillInvoke, skillChooseText, readCodexSkillYaml, modelMayStart, type SkillInvoke, type CodexSkillMeta } from "./skill-fields.ts";
 import {
   knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra, type ExecOutcome } from "./step-exec.ts";
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
@@ -600,7 +600,14 @@ export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredS
       // A Codex skill keeps its label and its "only when named" policy in
       // agents/openai.yaml (FOL-799).
       const codexFile = path.join(full, "agents", "openai.yaml");
-      const codex = fs.existsSync(codexFile) ? readCodexSkillYaml(fs.readFileSync(codexFile, "utf8")) : {};
+      // One unreadable sidecar (a folder, no permission) leaves that skill
+      // with its SKILL.md alone; it never stops the scan of every other one.
+      let codex: CodexSkillMeta = {};
+      try {
+        if (fs.existsSync(codexFile)) codex = readCodexSkillYaml(fs.readFileSync(codexFile, "utf8"));
+      } catch {
+        codex = {};
+      }
       out.push({
         name: typeof data.name === "string" && data.name ? data.name : entry,
         description,
