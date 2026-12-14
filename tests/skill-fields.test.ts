@@ -331,6 +331,10 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   const inner = skillToolLimit({ "disallowed-tools": "Bash(echo(foo) Write" });
   assert.ok(inner.tools.includes("Bash") && inner.tools.includes("Write"));
   assert.deepEqual(skillArgNames({ arguments: ["issue", null, "branch"] }), ["issue", "", "branch"]);
+  const caught = skillToolLimit({ "disallowed-tools": "Bash(git status, Read(./private/**)" }).tools;
+  assert.ok(caught.includes("Bash") && caught.includes("Read"));
+  assert.ok(skillToolLimit({ "disallowed-tools": ["Bash(echo(foo)"] }).tools.includes("Bash"));
+  assert.deepEqual(skillToolLimit({ "disallowed-tools": ["Bash(echo '(' x)"] }).patterns.length, 1);
   const many = skillToolLimit({ "disallowed-tools": Array.from({ length: 60 }, (_, i) => `Bash(cmd${i} *)`) });
   assert.ok(many.tools.includes("Bash") && many.patterns.length === 0);
   assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": ["PowerShell(Get-Content C:/work/notes.txt)"] }), "PowerShell", { command: "Get-Content C:\\work\\notes.txt" }));

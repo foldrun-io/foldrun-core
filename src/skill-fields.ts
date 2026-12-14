@@ -305,7 +305,8 @@ export function skillList(value: unknown): string[] {
     // Its tool as an open rule (`Bash(`), never a pattern that only looks closed.
     if (head) out.push(`${head[1]}(`);
     const rest = head ? cur.slice(head[0].length) : cur;
-    out.push(...rest.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t && !/[()]/.test(t)));
+    // A later rule caught in it keeps its tool, as an open rule (the whole tool).
+    out.push(...rest.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean).map((t) => (/^[A-Za-z_][\w-]*\(/.test(t) ? `${/^[A-Za-z_][\w-]*/.exec(t)![0]}(` : t)).filter((t) => !/[()]/.test(t) || /^[A-Za-z_][\w-]*\($/.test(t)));
     return out;
   }
   if (cur.trim()) out.push(cur.trim());
@@ -417,12 +418,34 @@ export interface SkillToolLimit {
   patterns: { tool: string; pattern: string }[];
 }
 
+/** Whether a rule's outer parenthesis closes at its end, quotes and escapes read as skillList reads them. */
+function balancedRule(item: string): boolean {
+  const head = /^([A-Za-z_][\w-]*)\(/.exec(item);
+  if (!head) return true;
+  const ps = head[1] === "PowerShell";
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < item.length; i++) {
+    const ch = item[i]!;
+    if (depth > 0 && i + 1 < item.length && quote !== "'" && ((ps && ch === "`") || (!ps && ch === "\\"))) {
+      i++;
+      continue;
+    }
+    if (depth > 0 && (ch === '"' || ch === "'")) quote = quote === ch ? null : (quote ?? ch);
+    if (quote) continue;
+    if (ch === "(") depth++;
+    if (ch === ")" && --depth === 0) return i === item.length - 1;
+  }
+  return false;
+}
+
 /** What a skill's `disallowed-tools:` turns off for the turn it starts. */
 export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
   const tools = new Set<string>();
   const patterns: { tool: string; pattern: string }[] = [];
   for (const item of skillList(skill["disallowed-tools"])) {
-    const m = /^([A-Za-z_][\w-]*)\(([\s\S]*)\)$/.exec(item);
+    // A pattern only when its parentheses and quotes close, written as a list entry or in one string alike.
+    const m = balancedRule(item) ? /^([A-Za-z_][\w-]*)\(([\s\S]*)\)$/.exec(item) : null;
     const open = m ? null : /^([A-Za-z_][\w-]*)\(/.exec(item);
     if (open) {
       for (const n of namesOf(open[1]!)) tools.add(n);
