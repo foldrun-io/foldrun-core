@@ -19,6 +19,7 @@ import type { EgressHooks } from "./egress.ts";
 import { matchFilter } from "./trigger-filter.ts";
 import type { RecordsPort } from "./records.ts";
 import type { TokenPrice } from "./catalog.ts";
+import type { AutoStart } from "./start-hooks.ts";
 
 export type IsolatedStepRunner = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
 
@@ -97,9 +98,16 @@ export interface PlatformHooks {
      *  `payer` (FOL-595): the member who pays, a user id — a chained or
      *  storage-triggered run inherits the run that caused it. Unset:
      *  unattributed. The local default records nothing.
-     *  `fresh` (FOL-668): every reuse: step runs; its answers are still kept. */
-    opts?: { test?: boolean; payer?: string; fresh?: boolean },
+     *  `fresh` (FOL-668): every reuse: step runs; its answers are still kept.
+     *  `start` (FOL-796): an automatic start whose run.before hooks are asked
+     *  as it is admitted; not allowed, it throws (403 start_refused, 503
+     *  start_hooks_busy) and nothing is made. */
+    opts?: { test?: boolean; payer?: string; fresh?: boolean; start?: AutoStart },
   ): Promise<RunRecord>;
+  /** FOL-796: this platform's enqueueFlowRun asks an `opts.start`'s run.before
+   *  hooks itself, inside its admission. Unset on a queue that does not:
+   *  enqueueAutoStart asks them here first, so no start goes unchecked. */
+  asksStartHooks?: boolean;
   /** A parked run was approved and has no driver; line it up. Default: nothing —
    *  locally the starter that parked it is still polling the record. */
   enqueueResume(tenant: string, workspace: string, runId: string): Promise<void>;
@@ -477,7 +485,11 @@ const local: PlatformHooks = {
   async enqueueFlowRun(tenant, workspace, steps, flowName, modelOverride, tags = [], startedBy = null, opts = {}) {
     // Imported here, not at the top: runner.ts imports this file.
     const { startFlowRun } = await import("./runner.ts");
-    return startFlowRun(tenant, workspace, steps, flowName, modelOverride ?? null, tags, null, startedBy, opts);
+    // FOL-796: an automatic start (a chained or storage run) asks its
+    // run.before hooks here too, before anything is made.
+    const { start, ...rest } = opts;
+    if (start) await (await import("./start-hooks.ts")).checkStartHere(tenant, workspace, start, rest.test === true);
+    return startFlowRun(tenant, workspace, steps, flowName, modelOverride ?? null, tags, null, startedBy, rest);
   },
   async enqueueResume() {},
   // The flow's own `filter:` holds here too: a laptop has no fleet, but a
@@ -562,6 +574,9 @@ export function hostUrlProblem(url: string): string | null {
 
 /** Install the platform's implementations. Partial: what is not given keeps its local default. */
 export function registerPlatform(hooks: Partial<PlatformHooks>): void {
+  // asksStartHooks is a word about one enqueueFlowRun: a registration that
+  // replaces the queue without saying it again does not inherit it (Codex).
+  if (hooks.enqueueFlowRun && !("asksStartHooks" in hooks)) delete platform.asksStartHooks;
   Object.assign(platform, hooks, {
     isolation: { ...platform.isolation, ...(hooks.isolation ?? {}) },
   });
@@ -578,6 +593,31 @@ export function platformQueues(): boolean {
   return platform.enqueueFlowRun !== local.enqueueFlowRun;
 }
 
+/**
+ * FOL-796: put an automatic start (a chained or storage run, an eval case)
+ * in line with its run.before hooks asked: by the platform's queue inside
+ * its admission when it says it does (asksStartHooks), by the local runner
+ * when no platform queues, and otherwise here, before the queue is handed
+ * the start — never not at all.
+ */
+export async function enqueueAutoStart(
+  tenant: string,
+  workspace: string,
+  steps: FlowStep[],
+  flowName: string,
+  modelOverride: string | null | undefined,
+  tags: string[],
+  startedBy: string | null,
+  opts: { test?: boolean; payer?: string; fresh?: boolean; start: AutoStart },
+): Promise<RunRecord> {
+  if (platformQueues() && !platform.asksStartHooks) {
+    const { start, ...rest } = opts;
+    await (await import("./start-hooks.ts")).checkStartHere(tenant, workspace, start, rest.test === true);
+    return platform.enqueueFlowRun(tenant, workspace, steps, flowName, modelOverride, tags, startedBy, rest);
+  }
+  return platform.enqueueFlowRun(tenant, workspace, steps, flowName, modelOverride, tags, startedBy, opts);
+}
+
 /** Back to the local defaults — for tests that register and must not leak. */
 export function resetPlatform(): void {
   Object.assign(platform, local, { isolation: {} });
@@ -585,4 +625,5 @@ export function resetPlatform(): void {
   delete platform.extractText;
   delete platform.modelPrice;
   delete platform.mailFace;
+  delete platform.asksStartHooks;
 }
