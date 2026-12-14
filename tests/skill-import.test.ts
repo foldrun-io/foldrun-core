@@ -478,3 +478,29 @@ test("Codex round 3: NUL content, a knowledge/ folder kept as reviewed, hard lin
     const sw = reviewSkill(source({ "SKILL.md": skill("s", "name: sweep\ndescription: d") }, "sweep"), { target: "project" });
     assert.equal(planSkillImport("acme", { workspace: "desk" }, sw).clash?.otherSkill, ".agents/skills/sweep/SKILL.md");
   }));
+
+test("Codex round 4: folder spelling, deep archives, yaml loader arguments, safety instructions, a secret in the original name, the review's own name", () => {
+  const ok = { "s/SKILL.md": skill("x") };
+  refused(() => readSkillArchive(archive({ ...ok, "s/Scripts/a.sh": "a", "s/scripts/b.sh": "b" })), /same folder but for case/);
+  refused(() => readSkillArchive(archive({ ...ok, [`s/${"d/".repeat(40)}x.md`]: "x" })), /nested too deep/);
+
+  const yaml = reviewSkill(
+    source({ "SKILL.md": skill("x"), "scripts/a.py": "import yaml\ncfg = yaml.load(\n    open(p),\n    Loader=yaml.SafeLoader,\n)\nbad = yaml.load(open(q))  # see SafeLoader docs\n" }, "tidy"),
+    { target: "project" },
+  );
+  assert.deepEqual(yaml.findings.filter((f) => f.rule === "skill/unsafe-load").map((f) => f.line), [6]);
+
+  const safe = reviewSkill(source({ "SKILL.md": skill("Never proceed without asking for permission.") }, "tidy"), { target: "project" });
+  assert.deepEqual(safe.findings.filter((f) => f.level === "block"), []);
+
+  const pasted = "PASTED" + "VALUE" + "7x9Q2mK4pL8vN3wR";
+  const named = reviewSkill(source({ "SKILL.md": skill("x", `name: api_${"key"}=${pasted}\ndescription: d`) }, "tidy"), { target: "project", as: "tidy" });
+  assert.ok(named.findings.some((f) => f.rule === "secret/hardcoded" && f.level === "block" && /original name/.test(f.message)));
+  assert.ok(!named.findings.some((f) => f.message.includes(pasted)));
+
+  withData(() => {
+    const r = reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" });
+    const renamed = { ...r, name: "other", digest: skillDigest("project", "other", r.files) };
+    refused(() => planSkillImport("acme", { workspace: "desk" }, renamed), /does not say name: other/);
+  });
+});

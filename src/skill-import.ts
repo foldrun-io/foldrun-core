@@ -279,9 +279,14 @@ function fromEntries(entries: { path: string; bytes: Buffer }[], skipped: string
     const other = lower.get(key);
     if (other !== undefined) throw refuse(`${shown(other)} and ${shown(e.path)} are the same name but for case or spelling`);
     lower.set(key, e.path);
+    if (parts.length > 32) throw refuse(`${shown(e.path.slice(0, 80))}… is nested too deep`);
     for (let i = 1; i < parts.length; i++) {
       const d = parts.slice(0, i).join("/");
-      dirs.set(d.normalize("NFC").toLowerCase(), d);
+      const k = d.normalize("NFC").toLowerCase();
+      const was = dirs.get(k);
+      // Scripts/ and scripts/ are one folder on a Mac and two on Linux.
+      if (was !== undefined && was !== d) throw refuse(`${shown(was)} and ${shown(d)} are the same folder but for case or spelling`);
+      dirs.set(k, d);
     }
     const compiled = compiledProgram(e.path, e.bytes);
     if (compiled) throw refuse(`${shown(e.path)} is ${compiled} — a skill brings its source, never a compiled program`);
@@ -508,7 +513,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     findings.push({ rule: "import/no-description", level: "confirm", file: "SKILL.md", message: "SKILL.md has no description — foldrun does not offer a skill to the model until it has one" });
   }
 
-  findings.push(...securityFindings(target, name, files));
+  findings.push(...securityFindings(target, name, files), ...nameFindings(originalName));
   const order: Record<SkillFindingLevel, number> = { block: 0, confirm: 1, info: 2 };
   findings.sort((a, b) => order[a.level] - order[b.level] || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || (a.line ?? 0) - (b.line ?? 0));
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -534,6 +539,18 @@ function securityFindings(target: SkillTarget, name: string, files: { path: stri
   const prefix = target === "project" ? `skills/${name}/` : `library/skills/${name}/`;
   const scanned = scanFiles(files.map((f) => ({ path: prefix + f.path, content: f.content })), { untrusted: true, skillImport: true });
   return scanned.map((s) => ({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(prefix) ? s.file.slice(prefix.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }));
+}
+
+/** The original name is kept in .import.json: a credential pasted there
+ *  (and renamed away in SKILL.md) is still found. */
+function nameFindings(originalName: string): SkillFinding[] {
+  if (typeof originalName !== "string") return [];
+  return scanFiles([{ path: "SKILL.md", content: `name: ${originalName}\n` }], { only: ["secret"], untrusted: true }).map((s) => ({
+    rule: s.rule,
+    level: "block" as const,
+    file: "SKILL.md",
+    message: `its original name: ${s.message}`,
+  }));
 }
 
 /** sha256 over the target, the name and every converted file (sorted
@@ -608,6 +625,15 @@ function assertReviewShape(review: SkillReview): void {
   if (typeof review.name !== "string" || review.name.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(review.name)) throw refuse("the review's skill name is not a skill name", 400);
   if (review.target !== "project" && review.target !== "library") throw refuse("the review's target is neither project nor library", 400);
   if (!Array.isArray(review.files) || !review.files.some((f) => f.path === "SKILL.md")) throw refuse("the review has no SKILL.md", 400);
+  // The readers' limits, with room for what conversion adds to a file.
+  if (review.files.length > SKILL_IMPORT_LIMITS.maxEntries) throw refuse("the review holds too many files", 400);
+  let total = 0;
+  for (const f of review.files) {
+    const size = typeof f.content === "string" ? f.content.length * 3 : 0;
+    if (size > SKILL_IMPORT_LIMITS.maxFileBytes * 3 + 64 * 1024) throw refuse("a file in the review is too large", 400);
+    total += size;
+  }
+  if (total > SKILL_IMPORT_LIMITS.maxTotalBytes * 3) throw refuse("the review's files are too large together", 400);
   const seen = new Set<string>();
   for (const f of review.files) {
     const parts = typeof f.path === "string" ? f.path.split("/") : [""];
@@ -619,6 +645,10 @@ function assertReviewShape(review: SkillReview): void {
     seen.add(key);
     const why = whyLeftOut(review.target, review.name, f.path, f.content);
     if (why) throw refuse(`the review names ${shown(f.path)}, which an import does not write: ${why}`, 400);
+  }
+  // The name the runner will load it under is the name the plan checks.
+  if (readSkillFront(review.files.find((f) => f.path === "SKILL.md")!.content).data.name !== review.name) {
+    throw refuse("the review's SKILL.md does not say name: " + review.name, 400);
   }
 }
 
@@ -665,9 +695,20 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
         unreadable = true;
       }
       for (const e of entries) {
-        if ((root === shelf.root && e.name === review.name && e.isDirectory()) || otherSkill) continue;
-        const flat = !e.isDirectory() && e.name.endsWith(".md");
-        if (!e.isDirectory() && !flat) continue;
+        // A link is followed as the runner follows it (statSync); one that
+        // leads nowhere, or out, is read below and refused as unreadable.
+        let isDir = e.isDirectory();
+        if (e.isSymbolicLink()) {
+          try {
+            isDir = fs.statSync(path.join(root, e.name)).isDirectory();
+          } catch {
+            unreadable = true;
+            continue;
+          }
+        }
+        if ((root === shelf.root && e.name === review.name && isDir) || otherSkill) continue;
+        const flat = !isDir && e.name.endsWith(".md");
+        if (!isDir && !flat) continue;
         const file = flat ? path.join(root, e.name) : path.join(root, e.name, "SKILL.md");
         if (!flat && !fs.existsSync(file)) continue;
         try {
@@ -765,13 +806,13 @@ export function applySkillImport(
   review: SkillReview,
   opts: { expect: string; overwrite?: boolean; by?: string; now?: Date },
 ): SkillImportResult {
+  assertReviewShape(review);
   if (!opts.expect || opts.expect !== skillDigest(review.target, review.name, review.files) || opts.expect !== review.digest) {
     throw refuse("the skill is not the one that was reviewed (its digest differs) — review it again and install what you saw", 409);
   }
   // The verdict is the files', not the review's: scanned again here, so a
   // review whose findings were edited on the way cannot install.
-  assertReviewShape(review);
-  const fresh = securityFindings(review.target, review.name, review.files);
+  const fresh = [...securityFindings(review.target, review.name, review.files), ...nameFindings(review.originalName)];
   const checked: SkillReview = {
     ...review,
     findings: [...review.findings.filter((f) => f.rule.startsWith("import/")), ...fresh],
@@ -801,7 +842,7 @@ export function applySkillImport(
   // skill's knowledge/ folder is its own, written exactly as reviewed.
   const shelf = "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "skills") : libraryDir(tenant, "skills");
   const folder = path.join(shelf, review.name);
-  const changes: { rel: string; before: Buffer | null; after: string }[] = [];
+  const changes: { rel: string; before: Buffer | null; mode: number | null; after: string }[] = [];
   const put = (abs: string, bytes: Buffer | string, mode?: number) => {
     const tmp = `${abs}.import-${crypto.randomBytes(6).toString("hex")}`;
     fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode ? { mode } : {}) });
@@ -812,33 +853,36 @@ export function applySkillImport(
       throw err;
     }
   };
+  let rev: ReturnType<typeof recordRevision> = null;
   try {
     for (const f of all) {
       const abs = path.join(folder, f.path);
       if (!landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the skills folder`);
       const before = fs.existsSync(abs) ? readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }) : null;
+      const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;
       const after = Buffer.from(f.content, "utf8");
       if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
       put(abs, after, /(?:^|\/)scripts\//.test(f.path) ? 0o755 : 0o644);
-      changes.push({ rel: f.path, before, after: f.content });
+      changes.push({ rel: f.path, before, mode, after: f.content });
     }
+    const revFiles: RevisionFile[] = changes.map((c) => ({ path: `skills/${review.name}/${c.rel}`, before: c.before === null ? null : c.before.toString("utf8"), after: c.after }));
+    const meta = { message, ...(opts.by ? { by: opts.by } : {}) };
+    rev = changes.length ? recordRevision(tenant, "workspace" in where ? where.workspace : "@library", revFiles, meta) : null;
   } catch (err) {
-    for (const c of changes.reverse()) {
+    for (const c of [...changes].reverse()) {
       const abs = path.join(folder, c.rel);
       try {
+        if (!landsInside(shelf, abs, false)) continue;
         if (c.before === null) fs.rmSync(abs, { force: true });
-        else put(abs, c.before);
+        else put(abs, c.before, c.mode ?? undefined);
       } catch {
         // best effort — the error below is the one to report
       }
     }
     throw new PackageError(`the import could not be written, and nothing was kept: ${err instanceof Error ? err.message : String(err)}`, 500, { cause: err });
   }
-  const revFiles: RevisionFile[] = changes.map((c) => ({ path: `skills/${review.name}/${c.rel}`, before: c.before === null ? null : c.before.toString("utf8"), after: c.after }));
-  const meta = { message, ...(opts.by ? { by: opts.by } : {}) };
-  const rev = changes.length ? recordRevision(tenant, "workspace" in where ? where.workspace : "@library", revFiles, meta) : null;
   if ("workspace" in where && changes.length) notifyWorkspaceChanged(tenant, where.workspace, "write");
   return { ...plan, written: changes.map((c) => c.rel), revision: rev?.id ?? null, record };
 }

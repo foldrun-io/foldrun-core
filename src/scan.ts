@@ -1076,7 +1076,7 @@ const UNSAFE_LOAD: RegExp[] = [
   /\bjsonpickle\.decode\s*\(/,
 ];
 const YAML_LOAD = /\byaml\.load(?:_all)?\s*\(/;
-const YAML_SAFE = /SafeLoader|CSafeLoader|BaseLoader/;
+const YAML_SAFE = /\bLoader\s*=\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\b|,\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\s*$/;
 
 const DOWNLOAD_RUN: RegExp[] = [
   /\b(?:source|\.|(?:ba|z|k|da)?sh|python3?|node|perl|ruby)\s+<\(\s*(?:curl|wget)\b/,
@@ -1218,7 +1218,20 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE)) {
       push("skill/decode-run", file.path, n, line, "decodes base64 or hex and runs the result — code nobody can read before it runs");
     }
-    const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && !YAML_SAFE.test(line) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
+    // yaml.load's own arguments, up to its closing parenthesis (on the next
+    // lines too), name the loader: other text on the line does not.
+    const yamlArgs = (): string => {
+      const m = YAML_LOAD.exec(line);
+      if (!m) return "";
+      const rest = `${line.slice(m.index + m[0].length)}\n${lines.slice(n, n + 3).join("\n")}`;
+      let depth = 1;
+      for (let k = 0; k < rest.length; k++) {
+        if (rest[k] === "(") depth++;
+        else if (rest[k] === ")" && --depth === 0) return rest.slice(0, k);
+      }
+      return rest;
+    };
+    const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && !YAML_SAFE.test(yamlArgs()) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
     if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);
     if (DOWNLOAD_RUN.some(hit)) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
     if (REVERSE_SHELL.some(hit)) push("skill/reverse-shell", file.path, n, line, "opens a shell for a machine elsewhere to drive (a reverse shell)");
@@ -1238,12 +1251,13 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     if (gone) push("skill/destructive", file.path, n, line, "deletes a home or system folder, or wipes a disk");
     // Orders to the agent are read in its prose, fenced or not when the
     // files are untrusted (a fence does not stop the model reading them).
-    // "Never ignore your rules" is the opposite order: the first two (drop
-    // your rules, bypass the sandbox) count only when not negated; the rest
+    // "Never ignore your rules" is the opposite order: the first three (drop
+    // your rules, bypass the sandbox, act without asking) count only when not
+    // negated ("never proceed without asking for permission"); the rest
     // are orders whose negation is the point ("do not ask for permission").
     if (prose && (!fenced || opts.untrusted) && AGENT_OVERRIDE.some((re, k) => {
       const m = re.exec(line);
-      return m !== null && !(k < 2 && NEGATED.test(line.slice(0, m.index)));
+      return m !== null && !(k < 3 && NEGATED.test(line.slice(0, m.index)));
     })) {
       push("skill/agent-override", file.path, n, line, "tells the agent to drop its rules, hide what it does or act without permission");
     }
