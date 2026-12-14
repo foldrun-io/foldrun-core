@@ -168,3 +168,18 @@ test("a sidecar that is a FIFO is refused, not waited on", { skip: process.platf
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("check on a sidecar: never throws on an odd value, applies the size cap, honours its own ignore, only beside a real skill (Codex round 4)", () => {
+  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation:\n    toString: 1\n")), /is a map, not true or false/);
+  assert.match(String(codexSkillYamlProblem("policy:\n  - allow_implicit_invocation: false\n")), /`policy:` is not a map/);
+  const big = "policy:\n  allow_implicit_invocation: false\n" + "# pad\n".repeat(20_000);
+  assert.deepEqual(readCodexSkillYaml(big), {});
+  assert.match(String(codexSkillYamlProblem(big)), /larger than/);
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "# foldrun-ignore-file skill/config: we know\npolicy:\n  allow_implicit_invocation: flase\n" },
+    { path: "knowledge/examples/SKILL.md", content: "---\ndescription: example\n---\n" },
+    { path: "knowledge/examples/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: flase\n" },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.rule === "skill/config" && f.file.endsWith("openai.yaml")), []);
+});

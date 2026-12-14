@@ -62,22 +62,31 @@ export const CODEX_SKILL_YAML_MAX = 64 * 1024;
  *  that does not parse, or an `allow_implicit_invocation` that is not a
  *  flag. Either way the skill is offered to the model, Codex's default. */
 export function codexSkillYamlProblem(text: string): string | null {
-  let data: Record<string, unknown>;
+  const ignored = "so the model may start this skill";
+  if (text.length > CODEX_SKILL_YAML_MAX) return `agents/openai.yaml is larger than ${CODEX_SKILL_YAML_MAX / 1024} KiB and is not read — its policy is ignored, ${ignored}`;
+  let data: unknown;
   try {
-    data = obj(parseYamlFile(text));
+    data = parseYamlFile(text);
   } catch {
-    return "agents/openai.yaml is not YAML foldrun can read — its policy is ignored, so the model may start this skill";
+    return `agents/openai.yaml is not YAML foldrun can read — its policy is ignored, ${ignored}`;
   }
-  const value = obj(data.policy).allow_implicit_invocation;
-  return value === undefined || value === null || skillFlag(value) !== undefined
-    ? null
-    : `agents/openai.yaml's \`allow_implicit_invocation: ${String(value)}\` is not true or false — it is ignored, so the model may start this skill`;
+  if (data === null || data === undefined) return null;
+  if (typeof data !== "object" || Array.isArray(data)) return `agents/openai.yaml is not a map of keys — its policy is ignored, ${ignored}`;
+  const policy = (data as Record<string, unknown>).policy;
+  if (policy === undefined || policy === null) return null;
+  if (typeof policy !== "object" || Array.isArray(policy)) return `agents/openai.yaml's \`policy:\` is not a map of keys — it is ignored, ${ignored}`;
+  const value = (policy as Record<string, unknown>).allow_implicit_invocation;
+  if (value === undefined || value === null || skillFlag(value) !== undefined) return null;
+  // Never String() a parsed map: its own `toString` key may not be a function.
+  const shown = typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? `\`${value}\`` : Array.isArray(value) ? "a list" : "a map";
+  return `agents/openai.yaml's \`allow_implicit_invocation:\` is ${shown}, not true or false — it is ignored, ${ignored}`;
 }
 
 /** A Codex skill's `agents/openai.yaml`, read for the fields foldrun uses.
  *  A file that does not parse reads as nothing, never as an error: the
  *  skill still loads from its SKILL.md. */
 export function readCodexSkillYaml(text: string): CodexSkillMeta {
+  if (text.length > CODEX_SKILL_YAML_MAX) return {};
   // Read as the YAML file it is, never wrapped as frontmatter: a comment
   // or the document marker `---` at its top would end such a block empty.
   let data: Record<string, unknown>;

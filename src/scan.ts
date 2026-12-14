@@ -1522,19 +1522,18 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
 
   // Files by path, for a skill's Codex sidecar (agents/openai.yaml).
   const byPath = new Map(files.map((f) => [f.path, f] as const));
-  // A Codex sidecar whose policy cannot be read leaves the skill open to the
-  // model: said on the sidecar, beside a SKILL.md (FOL-799).
-  for (const f of files) {
-    if (!/(?:^|\/)agents\/openai\.yaml$/.test(f.path) || !isText(f)) continue;
-    if (!byPath.has(f.path.replace(/agents\/openai\.yaml$/, "SKILL.md"))) continue;
-    const why = codexSkillYamlProblem(f.content);
-    if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
-  }
   for (const f of files.filter(isText)) {
     const lines = f.content.split(/\r?\n/);
     ignoresByFile.set(f.path, readIgnores(f, lines, push));
     scanSecrets(f, lines, push);
     if (RUNTIME_WRITTEN.test(f.path)) continue;
+    // A Codex sidecar whose policy cannot be read leaves its skill open to
+    // the model: said on the sidecar of a skill the runtime loads (FOL-799).
+    if (/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) {
+      const skillMd = f.path.replace(/agents\/openai\.yaml$/, "SKILL.md");
+      const why = byPath.has(skillMd) && schemaKindOf(skillMd) === "skill" ? codexSkillYamlProblem(f.content) : null;
+      if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
+    }
     scanContent(f, lines, push);
     scanSupplyChain(f, lines, push);
 
