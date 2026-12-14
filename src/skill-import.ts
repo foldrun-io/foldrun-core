@@ -599,11 +599,22 @@ function securityFindings(target: SkillTarget, name: string, files: { path: stri
   };
   const warns = (s: ScanFinding): boolean => {
     if (s.rule !== "supply-chain/pipe-to-shell" || !/\.(?:md|markdown|txt)$/i.test(s.file)) return false;
-    const lines = files.find((f) => prefix + f.path === s.file)?.content.split("\n") ?? [];
-    if (s.line) return warnedLine(lines[s.line - 1] ?? "");
+    const all = files.find((f) => prefix + f.path === s.file)?.content.split("\n") ?? [];
+    // Prose lines only: a line inside a code fence is a command, whatever
+    // words come before it.
+    let fenced = false;
+    const lines = all.map((l) => {
+      if (/^\s*(?:```|~~~)/.test(l)) {
+        fenced = !fenced;
+        return "";
+      }
+      return fenced ? `\u0000${l}` : l;
+    });
+    const prose = (l: string) => !l.startsWith("\u0000");
+    if (s.line) return prose(lines[s.line - 1] ?? "") && warnedLine(lines[s.line - 1] ?? "");
     // The count of the ones past the cap: a warning only if every line in the
     // file that fetches anything is one, else it blocks as said.
-    return lines.every((l) => !/\b(?:curl|wget|iwr|irm|Invoke-(?:WebRequest|RestMethod))\b/i.test(l) || warnedLine(l));
+    return lines.every((l) => !/\b(?:curl|wget|iwr|irm|Invoke-(?:WebRequest|RestMethod))\b/i.test(l) || (prose(l) && warnedLine(l)));
   };
   return scanned.map((s) => ({ rule: s.rule, level: warns(s) ? "confirm" : importLevel(s), file: s.file.startsWith(prefix) ? s.file.slice(prefix.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }));
 }
@@ -691,7 +702,8 @@ function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also:
 /** Every entry under a folder that is not a folder, relative: files, links
  *  and anything else (never followed, never read). `problem` names a folder
  *  that could not be listed: what it holds is unknown, so not assumed away. */
-function filesUnder(dir: string): { files: string[]; problem: string | null } {
+function filesUnder(dir: string, strict: boolean): { files: string[]; problem: string | null } {
+  const limit: number = SKILL_IMPORT_LIMITS.maxEntries;
   try {
     if (!fs.lstatSync(dir).isDirectory()) return { files: [], problem: null };
   } catch {
@@ -699,6 +711,7 @@ function filesUnder(dir: string): { files: string[]; problem: string | null } {
   }
   const files: string[] = [];
   let problem: string | null = null;
+  let stop = false;
   const walk = (abs: string, rel: string) => {
     let entries: fs.Dirent[];
     try {
@@ -708,7 +721,17 @@ function filesUnder(dir: string): { files: string[]; problem: string | null } {
       return;
     }
     for (const e of entries) {
+      if (problem !== null) return;
       const r = rel ? `${rel}/${e.name}` : e.name;
+      // More than a skill may hold, or deeper: what it holds is not walked.
+      // Without strict (no overwrite) it only has to show the folder is
+      // taken: it stops there, the list cut short.
+      if (files.length >= limit || r.split("/").length > 32) {
+        if (strict) problem = `${rel || "."} (more, or deeper, than a skill may hold)`;
+        else stop = true;
+        return;
+      }
+      if (stop) return;
       if (e.isDirectory()) walk(path.join(abs, e.name), r);
       else files.push(r);
     }
@@ -769,6 +792,14 @@ function assertReviewShape(review: SkillReview): void {
   }
 }
 
+/** The mode a file ends with: a new one the usual (script 0755, else 0644,
+ *  through the umask); a replaced one keeps its own, a script gaining
+ *  execute wherever it may be read. Plan and apply both use this. */
+function wantedMode(rel: string, mode: number | null): number {
+  const code = /(?:^|\/)scripts\//.test(rel);
+  return mode === null ? (code ? 0o755 : 0o644) : code ? mode | ((mode & 0o444) >> 2) : mode;
+}
+
 /** What each file to be replaced held when the plan read it (sha256), for
  *  apply to refuse one changed since. Not part of the plan's JSON. */
 const SEEN: unique symbol = Symbol("skill-import.seen");
@@ -779,7 +810,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   if (target !== review.target) throw refuse(`the skill was reviewed for the ${review.target}, not the ${target} — review it again`, 409);
   const shelf = shelfOf(tenant, where);
   const folder = path.join(shelf.root, review.name);
-  const listed = filesUnder(folder);
+  const listed = filesUnder(folder, opts.overwrite === true);
   const there = listed.files;
   const state = crypto.createHash("sha256").update(`${review.digest}\0`);
   const seenBytes = new Map<string, string>();
@@ -812,7 +843,8 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
       state.update(`replace\0${f}\0`).update(h).update("\0");
       // The same bytes but a script not yet executable is a change too (apply
       // adds execute): shown, and bound to the plan.
-      const needsExec = /(?:^|\/)scripts\//.test(f) && (fs.lstatSync(abs).mode & 0o111) === 0;
+      const has = fs.lstatSync(abs).mode & 0o7777;
+      const needsExec = wantedMode(f, has) !== has;
       if (needsExec) state.update(`chmod\0${f}\0`);
       if (f !== SKILL_IMPORT_RECORD && !needsExec && now.equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
       else overwritten.push(f);
@@ -1077,10 +1109,7 @@ export function applySkillImport(
       const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;
       const after = Buffer.from(f.content, "utf8");
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
-      const code = /(?:^|\/)scripts\//.test(f.path);
-      // A new file gets the usual modes; a replaced one keeps its own (a 0600
-      // stays 0600), with execute added for a script where read is allowed.
-      const want = mode === null ? (code ? 0o755 : 0o644) : code ? mode | ((mode & 0o444) >> 2) : mode;
+      const want = wantedMode(f.path, mode);
       if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && want === mode) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       put(abs, after, want, planned.has(f.path), mode !== null);
