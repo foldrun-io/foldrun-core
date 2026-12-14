@@ -13,6 +13,17 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [55.2.0] — 2026-12-14
+
+### New in the public API
+
+- `readSkillFront` from `@foldrun/core/skill-fields`
+- `readCodexSkillDir` from `@foldrun/core/skill-fields`
+
+- feat(skills): readSkillFront says when a header failed; readCodexSkillDir, one safe sidecar read for runner and koder (FOL-799, Codex) ([3137222](https://github.com/foldrun-io/foldrun-core/commit/3137222))
+- fix(skills): readSkillFront closes as gray-matter does, always a map (FOL-799, Codex) ([68f308b](https://github.com/foldrun-io/foldrun-core/commit/68f308b))
+- feat(skills): readSkillFront — a SKILL.md header as the runner reads it, for koder (FOL-799) ([1e5bbc5](https://github.com/foldrun-io/foldrun-core/commit/1e5bbc5))
+
 ## [55.1.0] — 2026-12-14
 
 ### Widened in the public API
