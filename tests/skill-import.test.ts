@@ -439,7 +439,7 @@ test("Codex round 3: NUL content, a knowledge/ folder kept as reviewed, hard lin
   withData(() => {
     const ok = reviewSkill(source({ "SKILL.md": skill("Tidy.") }, "tidy"), { target: "project" });
     const nulFiles = [...ok.files, { path: "a.md", content: "x\u0000y\n" }];
-    const nul = { ...ok, files: nulFiles, digest: skillDigest("project", ok.name, nulFiles) };
+    const nul = { ...ok, files: nulFiles, digest: skillDigest("project", ok.name, nulFiles, { source: ok.source, originalName: ok.originalName }) };
     refused(() => applySkillImport("acme", { workspace: "desk" }, nul, { expect: nul.digest }), /path no skill may hold/);
 
     // A skill called knowledge, with knowledge/index.md: written exactly, no bundle upkeep.
@@ -500,7 +500,7 @@ test("Codex round 4: folder spelling, deep archives, yaml loader arguments, safe
 
   withData(() => {
     const r = reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" });
-    const renamed = { ...r, name: "other", digest: skillDigest("project", "other", r.files) };
+    const renamed = { ...r, name: "other", digest: skillDigest("project", "other", r.files, { source: r.source, originalName: r.originalName }) };
     refused(() => planSkillImport("acme", { workspace: "desk" }, renamed), /does not say name: other/);
   });
 });
@@ -534,3 +534,25 @@ test("Codex round 5: clause-scoped negation, port probes, dynamic calls beside k
     assert.ok(fs.statSync(script).mode & 0o100, "made executable again though its bytes were the same");
   });
 });
+
+test("Codex round 6: provenance bound to the digest, persistence needs a write, every host form, names YAML would retype", () =>
+  withData(() => {
+    const r = reviewSkill(source({ "SKILL.md": skill("x"), "logo.png": Buffer.from([0x89, 0x50, 0, 0]) as unknown as string }, "tidy"), { target: "project" });
+    refused(() => applySkillImport("acme", { workspace: "desk" }, { ...r, source: "codex" }, { expect: r.digest }), /digest differs/);
+    refused(() => applySkillImport("acme", { workspace: "desk" }, { ...r, originalName: "else" }, { expect: r.digest }), /digest differs/);
+    refused(() => applySkillImport("acme", { workspace: "desk" }, { ...r, findings: r.findings.filter((f) => f.rule !== "import/left-out") }, { expect: r.digest }), /digest differs/);
+
+    const look = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/l.sh": "ls /etc/systemd/system/\ncat /etc/cron.d/backup\nls ~/Library/LaunchAgents\n" }, "tidy"), { target: "project" });
+    assert.deepEqual(look.findings.filter((f) => f.level === "block"), []);
+    const put = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/p.sh": "cp x.plist ~/Library/LaunchAgents/\n" }, "tidy"), { target: "project" });
+    assert.ok(put.findings.some((f) => f.rule === "skill/persistence"));
+
+    const hosts = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/h.js": "fetch('http://intranet/status')\nfetch('http://[::1]:8080/x')\n" }, "tidy"), { target: "project" });
+    const msgs = hosts.findings.filter((f) => f.rule === "skill/network").map((f) => f.message).sort();
+    assert.deepEqual(msgs, ["calls out to [::1]", "calls out to intranet"]);
+
+    for (const n of ["2026-12-14", "0b10"]) {
+      const d = reviewSkill(source({ "SKILL.md": "---\ndescription: d\n---\n\nx\n" }, n), { target: "project" });
+      assert.equal(d.name, n);
+    }
+  }));

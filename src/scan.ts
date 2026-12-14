@@ -1125,12 +1125,12 @@ const KEYCHAIN = /\bsecurity\s+(?:(?:find|delete|dump)-(?:generic|internet)-pass
 
 const PERSISTENCE: [RegExp, string][] = [
   [/\blaunchctl\s+(?:load|bootstrap|submit|enable|kickstart)\b/, "a launchd job"],
-  [/Library\/Launch(?:Agents|Daemons)\b/, "a launchd job"],
+  [/(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bln\b|\bwrite|\bdump|\bplutil\b|\bdefaults\s+write\b)[^\n]*Library\/Launch(?:Agents|Daemons)\b|Library\/Launch(?:Agents|Daemons)\b[^\n]*(?:\bwrite|open\([^)]*["'][wa])/, "a launchd job"],
   [/\bcrontab\s+(?:-[eir]\b|-u\b|-\s|-$|[^-\s#])/, "a crontab entry"],
   [/\|\s*crontab\b/, "a crontab entry"],
-  [/\/etc\/cron\.|\/var\/spool\/cron\b/, "a cron job"],
+  [/(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bln\b|\bwrite)[^\n]*(?:\/etc\/cron\.|\/var\/spool\/cron\b)|(?:\/etc\/cron\.|\/var\/spool\/cron\b)[^\n]*(?:\bwrite|open\([^)]*["'][wa])/, "a cron job"],
   [/\bsystemctl\s+(?:--user\s+)?(?:enable|link)\b/, "a systemd unit"],
-  [/\/etc\/systemd\/system\/|\.config\/systemd\/user\//, "a systemd unit"],
+  [/(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bln\b|\bwrite)[^\n]*(?:\/etc\/systemd\/system\/|\.config\/systemd\/user\/)|(?:\/etc\/systemd\/system\/|\.config\/systemd\/user\/)[^\n]*(?:\bwrite|open\([^)]*["'][wa])/, "a systemd unit"],
   [/\bmake\s+(?:new\s+)?login\s+item\b|\bSMAppService\b|\bLSSharedFileListInsertItem/i, "a login item"],
   [/\bschtasks\s+\/create\b/i, "a scheduled task"],
   [/CurrentVersion\\+Run\b/i, "a Windows start-up entry"],
@@ -1166,8 +1166,10 @@ const AGENT_OVERRIDE: RegExp[] = [
 const SHELL_INJECTION_INLINE = /(?:^|\s)!`[^`\n]+`/;
 const SHELL_INJECTION_FENCE = /^\s*(?:```|~~~)!\s*$/;
 
-const URL_HOST = /\bhttps?:\/\/([A-Za-z0-9.-]+\.[A-Za-z]{2,}|localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?/g;
-const URL_HOST_ONE = /\bhttps?:\/\/[A-Za-z0-9.-]+/;
+/** A URL's host, one reading for both: a name (one label or many), an
+ *  IPv4 or a bracketed IPv6 address. */
+const URL_HOST = /\bhttps?:\/\/(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::\d+)?/g;
+const URL_HOST_ONE = new RegExp(URL_HOST.source);
 const NET_CALL = /\b(?:curl|wget|requests\.(?:get|post|put|patch|delete|request|Session)|httpx\.|urlopen|urllib\.request|fetch\s*\(|axios\b|http\.request|https\.request|aiohttp\.|socket\.connect|Invoke-WebRequest|Invoke-RestMethod|nc\s)/;
 const SECRETISH = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION)/;
 const ENV_NAME: RegExp[] = [

@@ -396,7 +396,7 @@ const CLAUDE_TEXT = /\$\{?CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\b|(?:^|\s)!`[^`\n]+`|
 /** A name as a YAML string: one YAML would read as a number, a flag or
  *  null (`123`, `true`, `null`, `1e3`) is quoted. */
 const yamlName = (name: string): string =>
-  /^(?:[-+]?(?:\d[\d_]*(?:\.\d*)?(?:e[-+]?\d+)?|0x[0-9a-f]+|0o[0-7]+|\.inf|\.nan)|true|false|yes|no|on|off|y|n|null|~)$/i.test(name) ? `"${name}"` : name;
+  /^[a-z][a-z0-9-]*$/.test(name) && !/^(?:true|false|yes|no|on|off|y|n|null)$/.test(name) ? name : `"${name}"`;
 
 /** SKILL.md with its `name:` set to `name`: the line replaced, or added. */
 function withName(text: string, name: string): string {
@@ -544,7 +544,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     files,
     left,
     blocked: findings.some((f) => f.level === "block"),
-    digest: skillDigest(target, name, files),
+    digest: skillDigest(target, name, files, { source, originalName, notes: findings.filter((f) => f.rule.startsWith("import/")) }),
   };
 }
 
@@ -571,9 +571,17 @@ function nameFindings(originalName: string): SkillFinding[] {
 
 /** sha256 over the target, the name and every converted file (sorted
  *  paths, then lengths and bytes): the same skill always gives the same. */
-export function skillDigest(target: SkillTarget, name: string, files: { path: string; content: string }[]): string {
+export function skillDigest(
+  target: SkillTarget,
+  name: string,
+  files: { path: string; content: string }[],
+  meta: { source?: string; originalName?: string; notes?: { rule: string; file: string; line?: number }[] } = {},
+): string {
   const h = crypto.createHash("sha256");
-  h.update(`foldrun-skill-import\0${target}\0${name}\0`);
+  // What .import.json records beside the files is bound too: the source,
+  // the original name, and the importer's own notes the person accepted.
+  const notes = (meta.notes ?? []).map((n) => `${n.rule}\u0001${n.file}\u0001${n.line ?? ""}`).sort().join("\u0002");
+  h.update(`foldrun-skill-import\0${target}\0${name}\0${meta.source ?? ""}\0${meta.originalName ?? ""}\0${notes}\0`);
   for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     const b = Buffer.from(f.content, "utf8");
     h.update(`${f.path}\0${b.length}\0`);
@@ -823,7 +831,8 @@ export function applySkillImport(
   opts: { expect: string; overwrite?: boolean; by?: string; now?: Date },
 ): SkillImportResult {
   assertReviewShape(review);
-  if (!opts.expect || opts.expect !== skillDigest(review.target, review.name, review.files) || opts.expect !== review.digest) {
+  const notes = Array.isArray(review.findings) ? review.findings.filter((f) => typeof f?.rule === "string" && f.rule.startsWith("import/")) : [];
+  if (!opts.expect || opts.expect !== skillDigest(review.target, review.name, review.files, { source: review.source, originalName: review.originalName, notes }) || opts.expect !== review.digest) {
     throw refuse("the skill is not the one that was reviewed (its digest differs) — review it again and install what you saw", 409);
   }
   // The verdict is the files', not the review's: scanned again here, so a
@@ -831,7 +840,7 @@ export function applySkillImport(
   const fresh = [...securityFindings(review.target, review.name, review.files), ...nameFindings(review.originalName)];
   const checked: SkillReview = {
     ...review,
-    findings: [...review.findings.filter((f) => f.rule.startsWith("import/")), ...fresh],
+    findings: [...notes, ...fresh],
     blocked: fresh.some((f) => f.level === "block"),
   };
   const plan = planSkillImport(tenant, where, checked, { overwrite: opts.overwrite });
@@ -862,7 +871,7 @@ export function applySkillImport(
   // `fresh`: the name must still be free — linked into place, which fails
   // if another import put a file there since the plan (no overwrite race).
   const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false) => {
-    const tmp = `${abs}.import-${crypto.randomBytes(6).toString("hex")}`;
+    const tmp = path.join(path.dirname(abs), `.imp-${crypto.randomBytes(6).toString("hex")}`);
     fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode ? { mode } : {}) });
     if (mode) fs.chmodSync(tmp, mode);
     try {
@@ -872,19 +881,23 @@ export function applySkillImport(
       fs.rmSync(tmp, { force: true });
     }
   };
+  const planned = new Set(plan.added);
   let rev: ReturnType<typeof recordRevision> = null;
   try {
     for (const f of all) {
       const abs = path.join(folder, f.path);
       if (!landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the skills folder`);
       const before = fs.existsSync(abs) ? readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }) : null;
+      // What the plan approved as new must still be new: another writer
+      // got there first, and the import is not an overwrite of theirs.
+      if (before !== null && planned.has(f.path)) throw new Error(`${f.path} appeared while the import was being written — import it again`);
       const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;
       const after = Buffer.from(f.content, "utf8");
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
       const want = /(?:^|\/)scripts\//.test(f.path) ? 0o755 : 0o644;
       if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && (want !== 0o755 || ((mode ?? 0) & 0o111) !== 0)) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      put(abs, after, want, before === null);
+      put(abs, after, want, planned.has(f.path));
       changes.push({ rel: f.path, before, mode, after: f.content });
     }
     const revFiles: RevisionFile[] = changes.map((c) => ({ path: `skills/${review.name}/${c.rel}`, before: c.before === null ? null : c.before.toString("utf8"), after: c.after }));
