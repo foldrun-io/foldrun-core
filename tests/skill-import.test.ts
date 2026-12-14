@@ -23,6 +23,7 @@ import {
   planSkillImport,
   applySkillImport,
   normalizeSkillName,
+  skillDigest,
   SKILL_IMPORT_LIMITS,
   type SkillSource,
 } from "../src/skill-import.ts";
@@ -432,4 +433,48 @@ test("Codex round 2: review shape checked, negated orders, prose installs, .git 
     const q = reviewSkill(source({ "SKILL.md": '---\nname: "tidy "\ndescription: d\n---\n\nx\n' }, "t"), { target: "project" });
     assert.equal(q.name, "tidy");
     assert.match(q.files[0]!.content, /^name: tidy$/m);
+  }));
+
+test("Codex round 3: NUL content, a knowledge/ folder kept as reviewed, hard links, a linked shelf, .agents/skills", () =>
+  withData(() => {
+    const ok = reviewSkill(source({ "SKILL.md": skill("Tidy.") }, "tidy"), { target: "project" });
+    const nulFiles = [...ok.files, { path: "a.md", content: "x\u0000y\n" }];
+    const nul = { ...ok, files: nulFiles, digest: skillDigest("project", ok.name, nulFiles) };
+    refused(() => applySkillImport("acme", { workspace: "desk" }, nul, { expect: nul.digest }), /path no skill may hold/);
+
+    // A skill called knowledge, with knowledge/index.md: written exactly, no bundle upkeep.
+    const k = reviewSkill(source({ "SKILL.md": skill("K.", "name: knowledge\ndescription: d"), "knowledge/index.md": "# My index\n" }, "knowledge"), { target: "project" });
+    applySkillImport("acme", { workspace: "desk" }, k, { expect: k.digest });
+    const kdir = path.join(workspaceDir("acme", "desk"), "skills", "knowledge");
+    assert.equal(fs.readFileSync(path.join(kdir, "knowledge", "index.md"), "utf8"), "# My index\n");
+    assert.deepEqual(fs.readdirSync(path.join(kdir, "knowledge")), ["index.md"]);
+
+    // Overwriting never writes through a hard link to another file.
+    const outside = path.join(workspaceDir("acme", "desk"), "knowledge-outside.txt");
+    fs.writeFileSync(outside, "keep me\n");
+    fs.rmSync(path.join(kdir, "knowledge", "index.md"));
+    fs.linkSync(outside, path.join(kdir, "knowledge", "index.md"));
+    const k2 = reviewSkill(source({ "SKILL.md": skill("K2.", "name: knowledge\ndescription: d"), "knowledge/index.md": "# New\n" }, "knowledge"), { target: "project" });
+    applySkillImport("acme", { workspace: "desk" }, k2, { expect: k2.digest, overwrite: true });
+    assert.equal(fs.readFileSync(outside, "utf8"), "keep me\n");
+    assert.equal(fs.readFileSync(path.join(kdir, "knowledge", "index.md"), "utf8"), "# New\n");
+
+    // A linked library shelf: refused before anything under it is read.
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-elsewhere-"));
+    try {
+      fs.mkdirSync(path.dirname(libraryDir("acme", "skills")), { recursive: true });
+      fs.symlinkSync(elsewhere, libraryDir("acme", "skills"));
+      const lib = reviewSkill(source({ "SKILL.md": skill("L.") }, "tidy"), { target: "library" });
+      refused(() => planSkillImport("acme", { library: true }, lib), /not a plain folder/);
+      assert.deepEqual(fs.readdirSync(elsewhere), []);
+    } finally {
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+
+    // A skill of that name under .agents/skills clashes too.
+    const alt = path.join(workspaceDir("acme", "desk"), ".agents", "skills", "sweep");
+    fs.mkdirSync(alt, { recursive: true });
+    fs.writeFileSync(path.join(alt, "SKILL.md"), skill("s", "name: sweep\ndescription: d"));
+    const sw = reviewSkill(source({ "SKILL.md": skill("s", "name: sweep\ndescription: d") }, "sweep"), { target: "project" });
+    assert.equal(planSkillImport("acme", { workspace: "desk" }, sw).clash?.otherSkill, ".agents/skills/sweep/SKILL.md");
   }));

@@ -29,8 +29,8 @@ import { unzip, ZipError } from "./zip.ts";
 import { scanFiles, scanRule, type ScanFinding } from "./scan.ts";
 import { opensFrontmatter } from "./matter.ts";
 import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE } from "./skill-fields.ts";
-import { PackageError, applyImport, planImport, isPackagedPath, type Package } from "./package.ts";
-import { assertCanonicalCase, assertSafeName, landsInside, listWorkspaces, syncBundleFor, workspaceDir } from "./store.ts";
+import { PackageError, isPackagedPath } from "./package.ts";
+import { assertCanonicalCase, assertSafeName, landsInside, listWorkspaces, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
 import { recordRevision, type RevisionFile } from "./history.ts";
 import { MAX_EDITABLE_FILE } from "./paths.ts";
@@ -551,13 +551,30 @@ export function skillDigest(target: SkillTarget, name: string, files: { path: st
 
 // ---------------------------------------------------------------- 3. plan
 
-function shelfOf(tenant: string, where: SkillImportWhere): { root: string; workspace?: string } {
+/** Where the skill's folder goes, and the other folders the runner finds a
+ *  project's skills in (a name there would clash). The shelf and the folder
+ *  above it must be plain folders, checked before anything under them is
+ *  listed or read: a linked shelf would lead every read and write out. */
+function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also: string[]; workspace?: string } {
+  let out: { root: string; also: string[]; workspace?: string };
   if ("workspace" in where) {
     assertSafeName(where.workspace, "workspace");
     if (!listWorkspaces(tenant).some((w) => w.name === where.workspace)) throw refuse(`no project called "${where.workspace}" in this account`, 404);
-    return { root: path.join(workspaceDir(tenant, where.workspace), "skills"), workspace: where.workspace };
+    const ws = workspaceDir(tenant, where.workspace);
+    out = { root: path.join(ws, "skills"), also: [path.join(ws, ".agents", "skills")], workspace: where.workspace };
+  } else {
+    out = { root: libraryDir(tenant, "skills"), also: [] };
   }
-  return { root: libraryDir(tenant, "skills") };
+  for (const d of [path.dirname(out.root), out.root]) {
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(d);
+    } catch {
+      // not made yet: made on write
+    }
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) throw refuse(`${path.basename(d)} is not a plain folder — the skill cannot be put there`, 409);
+  }
+  return out;
 }
 
 /** Every file under a folder, relative, links included as names (never read). */
@@ -594,7 +611,7 @@ function assertReviewShape(review: SkillReview): void {
   const seen = new Set<string>();
   for (const f of review.files) {
     const parts = typeof f.path === "string" ? f.path.split("/") : [""];
-    if (typeof f.content !== "string" || MISLEADING_NAME.test(f.path) || f.path.startsWith("/") || f.path.includes("\\") || parts.some((c) => c === "" || c === "." || c === "..")) {
+    if (typeof f.content !== "string" || f.content.includes("\u0000") || MISLEADING_NAME.test(f.path) || f.path.startsWith("/") || f.path.includes("\\") || parts.some((c) => c === "" || c === "." || c === "..")) {
       throw refuse(`the review names a path no skill may hold: ${shown(String(f.path))}`, 400);
     }
     const key = f.path.normalize("NFC").toLowerCase();
@@ -625,7 +642,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     const abs = path.join(folder, f);
     if (!fs.existsSync(abs)) added.push(f);
     else if (f === SKILL_IMPORT_RECORD) overwritten.push(f);
-    else if (readPlainText(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }) === review.files.find((x) => x.path === f)!.content) unchanged.push(f);
+    else if (readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }).equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
     else overwritten.push(f);
   }
   const mine = new Set([...review.files.map((f) => f.path), SKILL_IMPORT_RECORD]);
@@ -637,24 +654,29 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     // Each skill's SKILL.md read as a plain file (never a link, never a
     // FIFO that would hang the read); one that cannot be read leaves the
     // name's freedom unknown: refused, not assumed.
-    let entries: fs.Dirent[] = [];
-    try {
-      entries = fs.existsSync(shelf.root) ? fs.readdirSync(shelf.root, { withFileTypes: true }) : [];
-    } catch {
-      unreadable = true;
-    }
-    for (const e of entries) {
-      if ((e.name === review.name && e.isDirectory()) || otherSkill) continue;
-      const flat = !e.isDirectory() && e.name.endsWith(".md");
-      if (!e.isDirectory() && !flat) continue;
-      const file = flat ? path.join(shelf.root, e.name) : path.join(shelf.root, e.name, "SKILL.md");
-      if (!flat && !fs.existsSync(file)) continue;
+    for (const root of [shelf.root, ...shelf.also]) {
+      const label = root === shelf.root ? "skills" : ".agents/skills";
+      let entries: fs.Dirent[] = [];
       try {
-        const data = readSkillFront(readPlainText(file, { root: shelf.root, maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes })).data;
-        const n = typeof data.name === "string" && data.name ? data.name : flat ? e.name.slice(0, -3) : e.name;
-        if (n === review.name) otherSkill = flat ? `skills/${e.name}` : `skills/${e.name}/SKILL.md`;
+        const st = fs.existsSync(root) ? fs.lstatSync(root) : null;
+        if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new Error("not a plain folder");
+        entries = st ? fs.readdirSync(root, { withFileTypes: true }) : [];
       } catch {
         unreadable = true;
+      }
+      for (const e of entries) {
+        if ((root === shelf.root && e.name === review.name && e.isDirectory()) || otherSkill) continue;
+        const flat = !e.isDirectory() && e.name.endsWith(".md");
+        if (!e.isDirectory() && !flat) continue;
+        const file = flat ? path.join(root, e.name) : path.join(root, e.name, "SKILL.md");
+        if (!flat && !fs.existsSync(file)) continue;
+        try {
+          const data = readSkillFront(readPlainText(file, { root, maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes })).data;
+          const n = typeof data.name === "string" && data.name ? data.name : flat ? e.name.slice(0, -3) : e.name;
+          if (n === review.name) otherSkill = flat ? `${label}/${e.name}` : `${label}/${e.name}/SKILL.md`;
+        } catch {
+          unreadable = true;
+        }
       }
     }
   }
@@ -772,60 +794,51 @@ export function applySkillImport(
   const all = [...review.files, { path: SKILL_IMPORT_RECORD, content: `${JSON.stringify(record, null, 2)}\n` }];
   const message = `import skill ${review.name} from ${review.source === "plain" ? "file" : review.source}`;
 
-  if ("workspace" in where) {
-    const files = all.map((f) => ({ path: `skills/${review.name}/${f.path}`, content: f.content }));
-    // A package of skill files, written the way every import is: one
-    // revision, all or nothing, never a delete (package.ts).
-    const pkg: Package = {
-      manifest: { format: "foldrun-package", version: 1, kind: "flow", name: review.name, workspace: "", exportedAt: "", files: files.map((f) => f.path) },
-      files,
-    };
-    const pre = planImport(tenant, where.workspace, pkg, { exact: true });
-    if (pre.overwritten.length && !opts.overwrite) throw refuse(`${plan.dir} changed since it was planned — plan the import again`, 409);
-    const r = applyImport(tenant, where.workspace, pkg, { overwrite: opts.overwrite, expect: "merge", exact: true, message, ...(opts.by ? { by: opts.by } : {}) });
-    return { ...plan, written: r.written.map((p) => p.slice(`skills/${review.name}/`.length)), revision: r.revision, record };
-  }
-
-  // The library: every file checked above, then written in one step, one
-  // revision on the account shelf's history; put back on any failure.
-  const shelf = libraryDir(tenant, "skills");
+  // Every file checked by the plan above, then written in one step: each a
+  // new file renamed over its name (a link or a second hard link put there
+  // since is replaced, never written through), put back on any failure, one
+  // revision for all of it. Nothing is deleted. No bundle upkeep runs: a
+  // skill's knowledge/ folder is its own, written exactly as reviewed.
+  const shelf = "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "skills") : libraryDir(tenant, "skills");
   const folder = path.join(shelf, review.name);
-  const changes: (RevisionFile & { rel: string })[] = [];
+  const changes: { rel: string; before: Buffer | null; after: string }[] = [];
+  const put = (abs: string, bytes: Buffer | string, mode?: number) => {
+    const tmp = `${abs}.import-${crypto.randomBytes(6).toString("hex")}`;
+    fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode ? { mode } : {}) });
+    try {
+      fs.renameSync(tmp, abs);
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
+  };
   try {
     for (const f of all) {
       const abs = path.join(folder, f.path);
-      if (!landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the library`);
-      const before = fs.existsSync(abs) ? readPlainText(abs) : null;
-      if (before !== null && before === f.content && f.path !== SKILL_IMPORT_RECORD) continue;
+      if (!landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the skills folder`);
+      const before = fs.existsSync(abs) ? readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }) : null;
+      const after = Buffer.from(f.content, "utf8");
+      if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      // A new file renamed over the old name: a link or a second hard link
-      // put there since the plan is replaced, never written through.
-      const tmp = `${abs}.import-${crypto.randomBytes(6).toString("hex")}`;
-      fs.writeFileSync(tmp, f.content, { flag: "wx" });
-      try {
-        fs.renameSync(tmp, abs);
-      } catch (err) {
-        fs.rmSync(tmp, { force: true });
-        throw err;
-      }
-      changes.push({ rel: f.path, path: `skills/${review.name}/${f.path}`, before, after: f.content });
-      if (/(?:^|\/)scripts\//.test(f.path)) fs.chmodSync(abs, 0o755);
+      // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
+      put(abs, after, /(?:^|\/)scripts\//.test(f.path) ? 0o755 : 0o644);
+      changes.push({ rel: f.path, before, after: f.content });
     }
   } catch (err) {
     for (const c of changes.reverse()) {
       const abs = path.join(folder, c.rel);
       try {
         if (c.before === null) fs.rmSync(abs, { force: true });
-        else fs.writeFileSync(abs, c.before);
+        else put(abs, c.before);
       } catch {
         // best effort — the error below is the one to report
       }
     }
     throw new PackageError(`the import could not be written, and nothing was kept: ${err instanceof Error ? err.message : String(err)}`, 500, { cause: err });
   }
-  for (const c of changes) syncBundleFor(path.join(folder, c.rel), c.before === null ? "Creation" : "Update");
-  const rev = changes.length
-    ? recordRevision(tenant, "@library", changes.map(({ path: p, before, after }) => ({ path: p, before, after })), { message, ...(opts.by ? { by: opts.by } : {}) })
-    : null;
+  const revFiles: RevisionFile[] = changes.map((c) => ({ path: `skills/${review.name}/${c.rel}`, before: c.before === null ? null : c.before.toString("utf8"), after: c.after }));
+  const meta = { message, ...(opts.by ? { by: opts.by } : {}) };
+  const rev = changes.length ? recordRevision(tenant, "workspace" in where ? where.workspace : "@library", revFiles, meta) : null;
+  if ("workspace" in where && changes.length) notifyWorkspaceChanged(tenant, where.workspace, "write");
   return { ...plan, written: changes.map((c) => c.rel), revision: rev?.id ?? null, record };
 }

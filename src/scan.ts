@@ -883,14 +883,12 @@ export function redactText(text: string): string {
  *  skipped — unless the files are untrusted (an import), where nothing may
  *  hide in one: it is read in overlapping pieces instead. */
 const LONG_LINE = 4000;
-function readRows(lines: string[], untrusted = false): { line: string; n: number }[] {
-  const rows: { line: string; n: number }[] = [];
+function* readRows(lines: string[], untrusted = false): Generator<{ line: string; n: number }> {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (line.length <= LONG_LINE) rows.push({ line, n: i + 1 });
-    else if (untrusted) for (let at = 0; at < line.length; at += LONG_LINE - 400) rows.push({ line: line.slice(at, at + LONG_LINE), n: i + 1 });
+    if (line.length <= LONG_LINE) yield { line, n: i + 1 };
+    else if (untrusted) for (let at = 0; at < line.length; at += LONG_LINE - 400) yield { line: line.slice(at, at + LONG_LINE), n: i + 1 };
   }
-  return rows;
 }
 
 function scanSecrets(file: ScanFile, lines: string[], push: Push, untrusted = false) {
