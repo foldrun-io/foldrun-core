@@ -286,6 +286,7 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   // Nothing took the arguments: added at the end.
   assert.equal(e("Do the thing.\n", "with care"), "Do the thing.\n\nARGUMENTS: with care");
   assert.equal(e("Do the thing.", ""), "Do the thing.");
+  assert.equal(e("Do.", "\u00a0"), "Do.\n\nARGUMENTS: \u00a0");
   assert.equal(e("[$0]", "a\\ "), "[a ]");
   assert.equal(e("[$ARGUMENTS]", " a\\  "), "[a\\ ]");
   assert.equal(e("[$ARGUMENTS]", "a\\\\ "), "[a\\\\]");
@@ -320,6 +321,9 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.deepEqual(skillList("Bash(echo '(') Write"), ["Bash(echo '(')", "Write"]);
   assert.deepEqual(skillList("PowerShell(Get-ChildItem 'C:\\work\\') Write"), ["PowerShell(Get-ChildItem 'C:\\work\\')", "Write"]);
   assert.deepEqual(skillList("Bash(cat 'a\\') Write"), ["Bash(cat 'a\\')", "Write"]);
+  assert.deepEqual(skillList("PowerShell(Write-Host `() Write"), ["PowerShell(Write-Host `()", "Write"]);
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "git -C repo 2>/dev/null push" }));
+  assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": "ask_person" }), "mcp__foldrun_ask__ask_person", {}));
   assert.ok(skillToolRefusal(ps, "PowerShell", { command: "Microsoft.PowerShell.Management\\Get-Content `\n x.txt" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: `echo ${"x".repeat(70_000)}` }));
   assert.deepEqual(skillToolLimit({ "disallowed-tools": [`Bash(${"git ".repeat(60)}*)`] }).tools, ["Bash"]);

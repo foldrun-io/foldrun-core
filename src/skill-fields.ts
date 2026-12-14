@@ -282,8 +282,9 @@ export function skillList(value: unknown): string[] {
   for (let i = 0; i < value.length; i++) {
     const ch = value[i]!;
     // Inside a rule's parentheses, quoted text and an escaped character are the rule's own.
-    // …except in PowerShell, or in single quotes, where a backslash is a path's own.
-    if (depth > 0 && ch === "\\" && i + 1 < value.length && quote !== "'" && !/^\s*PowerShell\(/.test(cur)) {
+    // A backslash, or PowerShell's backtick (where a backslash is a path's own), and not in single quotes.
+    const ps = /^\s*PowerShell\(/.test(cur);
+    if (depth > 0 && i + 1 < value.length && ((ps && ch === "`") || (!ps && ch === "\\" && quote !== "'"))) {
       cur += ch + value[++i];
       continue;
     }
@@ -372,7 +373,7 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
     took = true;
     return words[nameAt.get(name!)!] ?? "";
   });
-  return all.trim() && !took ? `${out.trimEnd()}\n\nARGUMENTS: ${all}` : out;
+  return all !== "" && !took ? `${out.trimEnd()}\n\nARGUMENTS: ${all}` : out;
 }
 
 // ── Tools a skill turns off (`disallowed-tools`) for the turn it starts.
@@ -385,7 +386,11 @@ const TOOL_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
   ["WebFetch", ["web_fetch"]],
   ["AskUserQuestion", ["ask_person", "ask", "mcp__foldrun_ask__ask_person"]],
 ]);
-const namesOf = (tool: string): string[] => [tool, ...(TOOL_ALIASES.get(tool) ?? [])];
+/** Every name of the tool, whichever of them is written. */
+const namesOf = (tool: string): string[] => {
+  for (const [key, also] of TOOL_ALIASES) if (key === tool || also.includes(tool)) return [key, ...also];
+  return [tool];
+};
 /** Tools whose rule pattern is a command line; a pattern on any other tool
  *  (`Read(./private/**)`, `WebFetch(domain:x)`) turns that tool off whole. */
 const COMMAND_TOOLS = new Set(["Bash", "PowerShell"]);
@@ -421,22 +426,27 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
 const MAX_LIMIT_PATTERN = 200;
 const MAX_LIMIT_COMMAND = 64 * 1024;
 
-/** A pattern's fixed words, in order, each marked where a `*` touches it
- *  inside a word (`lint*` matches `lintfix`; `git push *` needs a word
- *  boundary after `push`). The older `rm:*` is `rm *`. */
+/** A pattern's fixed words, one by one, in order, each marked where a `*`
+ *  touches it inside a word (`lint*` matches `lintfix`; `git push *` needs a
+ *  word boundary after `push`). The older `rm:*` is `rm *`. */
 function pieces(pattern: string, powershell = false): { text: string; openL: boolean; openR: boolean }[] {
   const raw = pattern.trim().replace(/:\*$/, " *").split("*");
   const out: { text: string; openL: boolean; openR: boolean }[] = [];
   raw.forEach((part, i) => {
-    const text = flatten(part, powershell).replace(/\s+/g, " ").trim();
-    if (!text) return;
-    out.push({ text, openL: i > 0 && !/^\s/.test(part), openR: i < raw.length - 1 && !/\s$/.test(part) });
+    const words = flatten(part, powershell).split(/\s+/).filter(Boolean);
+    words.forEach((text, j) => {
+      out.push({
+        text,
+        openL: j === 0 && i > 0 && !/^\s/.test(part),
+        openR: j === words.length - 1 && i < raw.length - 1 && !/\s$/.test(part),
+      });
+    });
   });
   return out;
 }
 
 const WORD = /[A-Za-z0-9_.\/-]/;
-/** Where `piece` occurs in `text` from `from` on, standing as whole words
+/** Where `piece` occurs in `text` from `from` on, standing as a whole word
  *  except on an edge a `*` touches. */
 function wordAt(text: string, piece: { text: string; openL: boolean; openR: boolean }, from: number): number {
   const p = piece.text;
@@ -457,8 +467,9 @@ function flatten(text: string, powershell: boolean): string {
 }
 
 /** Whether a command line's literal text may hold the pattern's command
- *  (a word a variable supplies when it runs is not seen): its fixed words
- *  found in order, each as whole words, anywhere in the line — inside
+ *  (a word a variable supplies when it runs is not seen): each of its fixed
+ *  words found in order, as whole words, with anything between them (a
+ *  flag, a redirection: `git -C x push`, `git 2>/dev/null status`), anywhere in the line — inside
  *  `$(…)`, `sh -c "…"`, after `&&` alike, quotes and backslashes taken out
  *  (`git "status"` is `git status` to the shell). Wider than a shell's
  *  reading on purpose (it can refuse a line that only prints the words),
