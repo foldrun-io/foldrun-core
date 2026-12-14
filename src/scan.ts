@@ -878,10 +878,24 @@ export function redactText(text: string): string {
   return out;
 }
 
-function scanSecrets(file: ScanFile, lines: string[], push: Push) {
+/** The lines to read, each with its number. A line past LONG_LINE (a
+ *  minified bundle) is not where keys are pasted or commands written, and is
+ *  skipped — unless the files are untrusted (an import), where nothing may
+ *  hide in one: it is read in overlapping pieces instead. */
+const LONG_LINE = 4000;
+function readRows(lines: string[], untrusted = false): { line: string; n: number }[] {
+  const rows: { line: string; n: number }[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (line.length > 4000) continue; // a minified bundle; not where keys are pasted
+    if (line.length <= LONG_LINE) rows.push({ line, n: i + 1 });
+    else if (untrusted) for (let at = 0; at < line.length; at += LONG_LINE - 400) rows.push({ line: line.slice(at, at + LONG_LINE), n: i + 1 });
+  }
+  return rows;
+}
+
+function scanSecrets(file: ScanFile, lines: string[], push: Push, untrusted = false) {
+  for (const { line, n } of readRows(lines, untrusted)) {
+    const i = n - 1;
     const said = new Set<string>();
     const hit = (value: string, what: string) => {
       if (said.has(value)) return;
@@ -1182,10 +1196,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
   const hosts = new Map<string, number>();
   const envNames = new Map<string, number>();
   let netLine = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.length > 4000) continue; // minified; not where a skill writes its commands
-    const n = i + 1;
+  for (const { line, n } of readRows(lines, opts.untrusted)) {
     const fence = prose && /^\s*(?:```|~~~)/.test(line);
     if (skillMd && SHELL_INJECTION_FENCE.test(line) && !fenced) {
       push("skill/shell-injection", file.path, n, line, "a ```! block — Claude Code runs it before the skill is read; foldrun never runs it, the agent reads it as written");
@@ -1923,7 +1934,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   for (const f of files.filter(textFile)) {
     const lines = f.content.split(/\r?\n/);
     ignoresByFile.set(f.path, readIgnores(f, lines, push));
-    scanSecrets(f, lines, push);
+    scanSecrets(f, lines, push, options.untrusted);
     if (RUNTIME_WRITTEN.test(f.path) && !options.untrusted) continue;
     // A Codex sidecar whose policy cannot be read leaves its skill open to
     // the model: said on the sidecar of a skill the runtime loads (FOL-799).
