@@ -348,7 +348,10 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.equal(skillToolRefusal(ps, "mcp__crmx__find", {}), null);
   const one = skillToolLimit({ "disallowed-tools": "mcp__crm__find Bash(npm run lint*)" });
   assert.ok(skillToolRefusal(one, "mcp__crm__find", {}));
-  assert.equal(skillToolRefusal(one, "mcp__crm__find__preview", {}), null);
+  // `mcp__a__b` may be a server (`a__b`): its tools are refused too.
+  assert.ok(skillToolRefusal(one, "mcp__crm__find__preview", {}));
+  assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": "mcp__sales__eu" }), "mcp__sales__eu__list", {}));
+  assert.ok(skillToolLimit({ "disallowed-tools": `Bash(x ${"a ".repeat(200_000)}` }).tools.includes("Bash"));
   assert.ok(skillToolRefusal(one, "Bash", { command: "npm run lintfix" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: "/usr/bin/git push" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: "git pu\\\nsh origin" }));

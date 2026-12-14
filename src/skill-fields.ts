@@ -306,7 +306,13 @@ export function skillList(value: unknown): string[] {
     if (head) out.push(`${head[1]}(`);
     const rest = head ? cur.slice(head[0].length) : cur;
     // A later rule caught in it keeps its tool, as an open rule (the whole tool).
-    out.push(...rest.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean).map((t) => (/^[A-Za-z_][\w-]*\(/.test(t) ? `${/^[A-Za-z_][\w-]*/.exec(t)![0]}(` : t)).filter((t) => !/[()]/.test(t) || /^[A-Za-z_][\w-]*\($/.test(t)));
+    for (const raw of rest.split(/[\s,]+/)) {
+      const t = raw.trim();
+      if (!t) continue;
+      const tool = /^([A-Za-z_][\w-]*)\(/.exec(t);
+      if (tool) out.push(`${tool[1]}(`);
+      else if (!/[()]/.test(t)) out.push(t);
+    }
     return out;
   }
   if (cur.trim()) out.push(cur.trim());
@@ -541,9 +547,11 @@ function commandMayMatch(pattern: string, command: string, caseless: boolean): b
  *  the sandbox and the person's asks are. */
 export function skillToolRefusal(limit: SkillToolLimit, tool: string, input: Record<string, unknown> = {}): string | null {
   // `mcp__crm` and `mcp__crm__*` are every tool of that MCP server.
-  // A single MCP tool (`mcp__crm__find`) is that tool alone.
-  const server = (t: string) => (/^mcp__[^*]+__\*$/.test(t) ? t.slice(0, -3) : /^mcp__(?:(?!__).)+$/.test(t) ? t : null);
-  const off = limit.tools.find((t) => t === tool || (server(t) !== null && tool.startsWith(`${server(t)}__`)));
+  // `mcp__crm` and `mcp__crm__*` are every tool of that server. A server's own name may hold `__`
+  // (`sales__eu`), so `mcp__a__b` may be one tool or a whole server: refused as both — a limit may
+  // refuse more than meant, never less.
+  const prefix = (t: string) => (t.startsWith("mcp__") ? `${t.replace(/__\*$/, "")}__` : null);
+  const off = limit.tools.find((t) => t === tool || (prefix(t) !== null && tool.startsWith(prefix(t)!)));
   if (off) return `the skill this turn follows turns ${off} off (disallowed-tools)`;
   const command = typeof input.command === "string" ? input.command : null;
   for (const { tool: t, pattern } of limit.patterns) {
