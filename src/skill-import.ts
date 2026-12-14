@@ -437,6 +437,8 @@ function withName(text: string, name: string): string {
  * conversion, the digest. Pure: reads nothing but `src`, writes nothing.
  * Throws PackageError (400) only when it has no usable name.
  */
+const PLUGIN_ROOT_SHOWN = 5;
+
 export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillReview {
   const target: SkillTarget = opts.target === "library" ? "library" : "project";
   const skillFile = src.files.find((f) => f.path === "SKILL.md");
@@ -503,13 +505,19 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     if (n) conversion.push({ file: f.path, change: `\${CLAUDE_SKILL_DIR} → ${base} (${n}×)`, reason: "Claude Code's name for the skill's folder; in foldrun the folder is this path" });
     let m = 0;
     content = content.replace(pluginSkill, () => (m++, base));
-    if (m) conversion.push({ file: f.path, change: `\${CLAUDE_PLUGIN_ROOT}/skills/${oldFolder} → ${base} (${m}×)`, reason: "the skill's folder inside its Claude Code plugin; in foldrun the folder is this path" });
-    const lines = content.split("\n");
-    lines.forEach((l, i) => {
-      if (/\$\{?CLAUDE_PLUGIN_ROOT\b/.test(l)) {
-        findings.push({ rule: "import/plugin-root", level: "confirm", file: f.path, line: i + 1, message: "refers to its Claude Code plugin's folder, which is not imported — what it names will not be there" });
-      }
+    if (m) conversion.push({ file: f.path, change: `\${CLAUDE_PLUGIN_ROOT}/skills/${nameSecret || (oldFolder && nameFindings(oldFolder).length) ? "<its folder>" : oldFolder} → ${base} (${m}×)`, reason: "the skill's folder inside its Claude Code plugin; in foldrun the folder is this path" });
+    // The first few lines by number, the rest counted in one more finding:
+    // a file repeating it cannot swell the review or the record.
+    const plugin: number[] = [];
+    content.split("\n").forEach((l, i) => {
+      if (/\$\{?CLAUDE_PLUGIN_ROOT\b/.test(l)) plugin.push(i + 1);
     });
+    for (const line of plugin.slice(0, PLUGIN_ROOT_SHOWN)) {
+      findings.push({ rule: "import/plugin-root", level: "confirm", file: f.path, line, message: "refers to its Claude Code plugin's folder, which is not imported — what it names will not be there" });
+    }
+    if (plugin.length > PLUGIN_ROOT_SHOWN) {
+      findings.push({ rule: "import/plugin-root", level: "confirm", file: f.path, message: `and ${plugin.length - PLUGIN_ROOT_SHOWN} more lines that refer to its Claude Code plugin's folder` });
+    }
     if (f.path === "SKILL.md" && front.name !== name) {
       content = withName(content, name);
       // Read back as the runner will: the name it loads under must be this.

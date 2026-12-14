@@ -1073,6 +1073,9 @@ const DECODE = /\bbase64\s+(?:-d\b|--decode\b|-D\b)|\bb64decode\b|\batob\s*\(|\b
 const RUNS = /\b(?:eval|exec|execSync|spawnSync|popen|system)\s*\(|\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:ba)?sh\s+-c\b|\bnew\s+Function\s*\(|\bsubprocess\.|\bos\.system\b|\bIEX\b|\bInvoke-Expression\b/;
 
 const DECODED_AS_INPUT = /\b(?:input|stdin)\s*=\s*(?:[\w.]+\.)?(?:b64decode|fromhex|unhexlify|decode|atob)\s*\(/;
+/** …unless the program reading that input runs it: an interpreter or a shell
+ *  given its program on stdin. */
+const RUNS_STDIN = /["'\[\s(,](?:\/\S*\/)?(?:(?:ba|z|k|da)?sh|python[\d.]*|node|perl|ruby|php|pwsh|powershell|osascript|bun|deno|lua|Rscript)["'\s,\])]/;
 
 const UNSAFE_LOAD: RegExp[] = [
   /\b(?:c?[Pp]ickle|dill)\.loads?\s*\(/,
@@ -1094,16 +1097,22 @@ const DOWNLOAD_RUN: RegExp[] = [
 ];
 
 /** `curl -o x.sh URL && bash x.sh` (or chmod +x, ./x, python x): the file
- *  it saved is the one it runs. Downloading data and running a script of
- *  its own on it is not this. */
-function downloadsThenRuns(line: string): boolean {
+ *  it saved is the one it runs, on the same line or a later one of the same
+ *  file (`saved` carries what earlier lines downloaded). Downloading data and
+ *  running a script of its own on it is not this. */
+function downloadsThenRuns(line: string, saved: Set<string>): boolean {
+  const runs = (file: string, rest: string, lead: string) => {
+    // The same path, not just the same file name: a copy saved to /tmp/x.py
+    // and the skill's own scripts/x.py are different files.
+    const base = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(String.raw`${lead}\s*(?:sudo\s+)?(?:chmod\s+(?:[ugoa]*\+[rwX]*x[rwX]*|[0-7]?[0-7]*[1357][0-7]*)|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`).test(rest);
+  };
+  for (const file of saved) if (runs(file, line, String.raw`(?:^|&&|;|\|\||\$\(|\`)`)) return true;
   const m = /\b(?:curl|wget)\b[^\n;&|]*?\s(?:-o|-O|--output|--output-document)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line);
   if (!m) return false;
-  // The same path, not just the same file name: a copy saved to /tmp/x.py
-  // and the skill's own scripts/x.py are different files.
   const file = m[1]!.replace(/^(?:\.\/)+/, "");
-  const base = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(String.raw`(?:&&|;|\|\|)\s*(?:sudo\s+)?(?:chmod\s+(?:[ugoa]*\+[rwX]*x[rwX]*|[0-7]?[0-7]*[1357][0-7]*)|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`).test(m[2]!);
+  if (saved.size < 50) saved.add(file);
+  return runs(file, m[2]!, String.raw`(?:&&|;|\|\|)`);
 }
 
 const REVERSE_SHELL: RegExp[] = [
@@ -1226,6 +1235,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
   const hosts = new Map<string, number>();
   const envNames = new Map<string, number>();
   let netLine = 0;
+  const saved = new Set<string>();
   for (const { line, n } of readRows(lines, opts.untrusted)) {
     const fence = prose && /^\s*(?:```|~~~)/.test(line);
     if (skillMd && SHELL_INJECTION_FENCE.test(line) && !fenced) {
@@ -1249,7 +1259,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
 
     // Decoded bytes handed to a fixed program as its input (`input=b64decode(…)`)
     // are data, not a program.
-    if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE) && !DECODED_AS_INPUT.test(line)) {
+    if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE) && !(DECODED_AS_INPUT.test(line) && !RUNS_STDIN.test(line))) {
       push("skill/decode-run", file.path, n, line, "decodes base64 or hex and runs the result — code nobody can read before it runs");
     }
     // yaml.load's own arguments, up to its closing parenthesis (on the next
@@ -1267,7 +1277,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     };
     const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && !YAML_SAFE.test(yamlArgs()) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
     if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);
-    if (DOWNLOAD_RUN.some(hit) || (downloadsThenRuns(line) && !warned(/\b(?:curl|wget)\b/))) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
+    if (DOWNLOAD_RUN.some(hit) || (!warned(/\b(?:curl|wget)\b/) && downloadsThenRuns(line, !prose || fenced ? saved : new Set()))) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
     if (REVERSE_SHELL.some(hit)) push("skill/reverse-shell", file.path, n, line, "opens a shell for a machine elsewhere to drive (a reverse shell)");
     const cred = READS_FILE.test(line) ? CREDENTIAL_READ.find(([re]) => hit(re)) : undefined;
     if (cred) push("skill/credential-read", file.path, n, line, `reaches ${cred[1]} — a person's stored login`);
