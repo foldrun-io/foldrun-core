@@ -33,7 +33,7 @@ import { PackageError, isPackagedPath } from "./package.ts";
 import { assertCanonicalCase, assertSafeName, landsInside, listWorkspaces, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
 import { recordRevision, type RevisionFile } from "./history.ts";
-import { MAX_EDITABLE_FILE, singleWorkspace } from "./paths.ts";
+import { entriesNoFollow, MAX_EDITABLE_FILE, singleWorkspace } from "./paths.ts";
 import { readPlain, readPlainText } from "./safe-open.ts";
 
 // ---------------------------------------------------------------- types
@@ -587,12 +587,18 @@ function securityFindings(target: SkillTarget, name: string, files: { path: stri
   const scanned = scanFiles(files.map((f) => ({ path: prefix + f.path, content: f.content })), { untrusted: true, skillImport: true });
   // `curl … | sh` named after "never" in a document is a warning about it,
   // shown, not refused; in a script, or said plainly, it blocks.
-  const warns = (s: ScanFinding): boolean => {
-    if (s.rule !== "supply-chain/pipe-to-shell" || !/\.(?:md|markdown|txt)$/i.test(s.file) || !s.line) return false;
-    const text = files.find((f) => prefix + f.path === s.file)?.content.split("\n")[s.line - 1] ?? "";
+  const warnedLine = (text: string): boolean => {
     const at = text.search(/\b(?:curl|wget)\b/);
     const clause = text.slice(0, Math.max(0, at)).split(/[.;!?:]\s|—|\|/).pop() ?? "";
     return at >= 0 && /\b(?:never|don'?t|do\s+not|must\s+not|should\s+not|avoid|instead\s+of|rather\s+than|unsafe|insecure|dangerous)\b/i.test(clause);
+  };
+  const warns = (s: ScanFinding): boolean => {
+    if (s.rule !== "supply-chain/pipe-to-shell" || !/\.(?:md|markdown|txt)$/i.test(s.file)) return false;
+    const lines = files.find((f) => prefix + f.path === s.file)?.content.split("\n") ?? [];
+    if (s.line) return warnedLine(lines[s.line - 1] ?? "");
+    // The count of the ones past the cap: a warning only if every line in the
+    // file that fetches anything is one, else it blocks as said.
+    return lines.every((l) => !/\b(?:curl|wget|iwr|irm|Invoke-(?:WebRequest|RestMethod))\b/i.test(l) || warnedLine(l));
   };
   return scanned.map((s) => ({ rule: s.rule, level: warns(s) ? "confirm" : importLevel(s), file: s.file.startsWith(prefix) ? s.file.slice(prefix.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }));
 }
@@ -678,8 +684,9 @@ function filesUnder(dir: string): string[] {
   } catch {
     return [];
   }
-  return (fs.readdirSync(dir, { recursive: true }) as string[])
-    .map((e) => String(e).split(path.sep).join("/"))
+  // Never through a linked folder: the link is listed, not what it reaches.
+  return entriesNoFollow(dir)
+    .map((e) => e.split(path.sep).join("/"))
     .filter((e) => {
       try {
         const s = fs.lstatSync(path.join(dir, e));
@@ -948,11 +955,15 @@ export function applySkillImport(
   };
   if (pinned.isSymbolicLink() || !pinned.isDirectory()) throw refuse("the skills folder is not a plain folder", 409);
   let rev: ReturnType<typeof recordRevision> = null;
+  const realShelf = fs.realpathSync(shelf);
+  let held = 0;
   try {
     for (const f of all) {
       const abs = path.join(folder, f.path);
       if (!samePlace() || !landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the skills folder`);
-      const before = fs.existsSync(abs) ? readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }) : null;
+      const before = fs.existsSync(abs) ? readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2, root: realShelf }) : null;
+      // What is held to put back is bounded like what comes in.
+      if (before && (held += before.length) > CONVERTED_TOTAL_MAX) throw new Error("the files it would replace are larger than an import may hold to put back");
       // What the plan approved as new must still be new: another writer
       // got there first, and the import is not an overwrite of theirs.
       if (before !== null && planned.has(f.path)) throw new Error(`${f.path} appeared while the import was being written — import it again`);
@@ -977,7 +988,7 @@ export function applySkillImport(
       const abs = path.join(folder, c.rel);
       try {
         const st = fs.lstatSync(abs);
-        if (!samePlace() || !landsInside(shelf, abs, false) || st.ino !== c.ino || st.dev !== c.dev) {
+        if (!samePlace() || !landsInside(shelf, abs, false) || st.ino !== c.ino || st.dev !== c.dev || !readPlain(abs, { maxBytes: CONVERTED_MAX, root: realShelf }).equals(Buffer.from(c.after, "utf8"))) {
           left.push(c.rel);
           continue;
         }

