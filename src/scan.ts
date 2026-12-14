@@ -1286,7 +1286,9 @@ export const STRICT_FRONTMATTER_PATH = /^(AGENTS\.md|agents\/[^/]+\/agent\.md|fl
 /** A folder skill's SKILL.md in a root the runtime discovers (skillsInScope:
  *  an agent's skills/, the project's skills/ and .agents/skills/, the
  *  library's): the only layout whose agents/openai.yaml it reads. */
-const SKILL_FOLDER_FILE = /^(?:library\/)?(?:agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\/SKILL\.md$/;
+const SKILL_FOLDER_FILE = /^(?:library\/|agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\/SKILL\.md$/;
+/** A flat skill (`<root>/skills/<name>.md`) in the same roots. */
+const SKILL_FLAT_FILE = /^(?:library\/|agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\.md$/;
 const SKILL_FILE = /(?:^|\/)skills\/(?:[^/]+\/SKILL\.md|[^/]+\.md)$/;
 
 const RUNTIME_WRITTEN = /(?:^|\/)(?:\.cache|\.npm|\.local|\.pnpm-store|\.yarn|\.foldrun)\//;
@@ -1599,7 +1601,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const codex = sidecar && isText(sidecar) ? readCodexSkillYaml(sidecar.content) : {};
       // A folder SKILL.md outside the runtime's skill roots (a doc example
       // under knowledge/) is not loaded: who may start it is not checked.
-      const loaded = schema !== "skill" || SKILL_FOLDER_FILE.test(f.path) || /^(?:library\/)?(?:agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\.md$/.test(f.path);
+      const loaded = schema !== "skill" || SKILL_FOLDER_FILE.test(f.path) || SKILL_FLAT_FILE.test(f.path);
       for (const p of frontmatterProblems(schema, data, nearestField, { codex, loaded })) {
         // Fingerprint the key's own line, not the parsed value: a YAML alias
         // can make the value circular, and JSON of it would throw.

@@ -233,3 +233,8 @@ test("sidecar: a replacement character in a comment is fine; a flat skills/SKILL
   assert.deepEqual(scanned.filter((f) => f.file === "skills/w/agents/openai.yaml"), []);
   assert.ok(scanned.some((f) => f.file === "skills/SKILL.md" && f.rule === "skill/portability"));
 });
+
+test("library/.agents/skills is not a root the runner reads (Codex round 9)", () => {
+  const scanned = scanFiles([{ path: "library/.agents/skills/x/SKILL.md", content: "---\ndescription: X.\ndisable-model-invocation: true\nuser-invocable: false\n---\n" }]);
+  assert.deepEqual(scanned.filter((f) => f.rule === "skill/config"), []);
+});
