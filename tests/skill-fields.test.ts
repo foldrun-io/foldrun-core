@@ -247,4 +247,6 @@ test("readSkillFront: the runner's lenient read, and a header cut short (koder, 
   assert.deepEqual(readSkillFront("---   \nname: d\ndescription: never closed"), { data: {}, cut: true });
   assert.deepEqual(readSkillFront("# no header\n"), { data: {}, cut: false });
   assert.equal(readSkillFront("---\n---\nbody\n").cut, false);
+  assert.deepEqual(readSkillFront("---\nname: d\n----\nbody\n"), { data: { name: "d" }, cut: false });
+  assert.deepEqual(readSkillFront("---\nfalse\n---\n"), { data: {}, cut: false });
 });

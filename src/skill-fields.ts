@@ -32,8 +32,9 @@ import { parseYamlFile, parseLenient, opensFrontmatter } from "./matter.ts";
  * settings cannot be known, so the skill is best left out.
  */
 export function readSkillFront(text: string): { data: Record<string, unknown>; cut: boolean } {
-  if (opensFrontmatter(text) && !/^\uFEFF?---[^\n]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/.test(text)) return { data: {}, cut: true };
-  return { data: parseLenient(text).data, cut: false };
+  // gray-matter closes the block at the next line that starts `---`.
+  if (opensFrontmatter(text) && !/^\uFEFF?---[^\n]*\r?\n(?:[\s\S]*?\r?\n)?---/.test(text)) return { data: {}, cut: true };
+  return { data: obj(parseLenient(text).data), cut: false };
 }
 
 /** Who may start a skill. `both` is the default: the model chooses it by its
