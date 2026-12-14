@@ -588,3 +588,16 @@ test("Codex round 8: safety instructions about hiding, files the runner does not
     const notes = reviewSkill(source({ "SKILL.md": skill("x", "name: notes\ndescription: d") }, "notes"), { target: "project" });
     assert.equal(planSkillImport("acme", { workspace: "desk" }, notes).installable, true);
   }));
+
+test("Codex round 9: decoded data on a program's input, a linked .agents", () =>
+  withData(() => {
+    const r = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/w.py": "import base64, subprocess\nsubprocess.run(['wc', '-c'], input=base64.b64decode(payload))\n" }, "tidy"), { target: "project" });
+    assert.deepEqual(r.findings.filter((f) => f.level === "block"), []);
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-agents-"));
+    try {
+      fs.symlinkSync(elsewhere, path.join(workspaceDir("acme", "desk"), ".agents"));
+      refused(() => planSkillImport("acme", { workspace: "desk" }, reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" })), /\.agents is not a plain folder/);
+    } finally {
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  }));

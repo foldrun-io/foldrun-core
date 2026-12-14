@@ -618,7 +618,17 @@ function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also:
     assertSafeName(where.workspace, "workspace");
     if (!listWorkspaces(tenant).some((w) => w.name === where.workspace)) throw refuse(`no project called "${where.workspace}" in this account`, 404);
     const ws = workspaceDir(tenant, where.workspace);
-    out = { root: path.join(ws, "skills"), also: [path.join(ws, ".agents", "skills")], workspace: where.workspace };
+    // .agents/skills counts only where .agents is a plain folder of the
+    // project: a link there would lead the name check out of it.
+    let agentsDir = false;
+    try {
+      const st = fs.lstatSync(path.join(ws, ".agents"));
+      agentsDir = st.isDirectory() && !st.isSymbolicLink();
+      if (!agentsDir) throw refuse(".agents is not a plain folder of the project — the name check cannot read it", 409);
+    } catch (err) {
+      if (err instanceof PackageError) throw err;
+    }
+    out = { root: path.join(ws, "skills"), also: agentsDir ? [path.join(ws, ".agents", "skills")] : [], workspace: where.workspace };
   } else {
     out = { root: libraryDir(tenant, "skills"), also: [] };
   }
@@ -752,7 +762,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
         const file = flat ? path.join(root, e.name) : path.join(root, e.name, "SKILL.md");
         if (!flat && !fs.existsSync(file)) continue;
         try {
-          const data = readSkillFront(readPlainText(file, { root, maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes })).data;
+          const data = readSkillFront(readPlainText(file, { root, maxBytes: CONVERTED_MAX })).data;
           // Only what the runner loads competes: a file with no description is not a skill to it.
           if (!skillChooseText(data)) continue;
           const n = typeof data.name === "string" && data.name ? data.name : flat ? e.name.slice(0, -3) : e.name;

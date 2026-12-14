@@ -1072,6 +1072,8 @@ const NEGATED = /\b(?:never|don'?t|do\s+not|must\s+not|should\s+not|avoid|instea
 const DECODE = /\bbase64\s+(?:-d\b|--decode\b|-D\b)|\bb64decode\b|\batob\s*\(|\bBuffer\.from\s*\([^)]*,\s*["'](?:base64|hex)["']|\bfromhex\s*\(|\bunhexlify\s*\(|\bcodecs\.decode\s*\(|\bxxd\s+-r\b|\bFromBase64String\b|\bzlib\.decompress\s*\(/;
 const RUNS = /\b(?:eval|exec|execSync|spawnSync|popen|system)\s*\(|\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:ba)?sh\s+-c\b|\bnew\s+Function\s*\(|\bsubprocess\.|\bos\.system\b|\bIEX\b|\bInvoke-Expression\b/;
 
+const DECODED_AS_INPUT = /\b(?:input|stdin)\s*=\s*(?:[\w.]+\.)?(?:b64decode|fromhex|unhexlify|decode|atob)\s*\(/;
+
 const UNSAFE_LOAD: RegExp[] = [
   /\b(?:c?[Pp]ickle|dill)\.loads?\s*\(/,
   /\bmarshal\.loads?\s*\(/,
@@ -1241,7 +1243,9 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     };
     const hit = (re: RegExp) => re.test(line) && !warned(re);
 
-    if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE)) {
+    // Decoded bytes handed to a fixed program as its input (`input=b64decode(…)`)
+    // are data, not a program.
+    if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE) && !DECODED_AS_INPUT.test(line)) {
       push("skill/decode-run", file.path, n, line, "decodes base64 or hex and runs the result — code nobody can read before it runs");
     }
     // yaml.load's own arguments, up to its closing parenthesis (on the next
