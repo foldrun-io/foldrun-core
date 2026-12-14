@@ -112,7 +112,18 @@ export interface ScanOptions {
    *  platform? False: each such flow is config/socket-not-priced. Absent
    *  (the CLI offline, a laptop, an install without billing): yes. */
   socketTriggerPriced?: boolean;
+  /** Files from outside, not yet the account's (a skill being imported):
+   *  nothing in them can quiet a finding — no foldrun-ignore, no vendored or
+   *  runtime-written path skipped, no fence that makes an order an example. */
+  untrusted?: boolean;
+  /** Also the rules an import shows a person to confirm (skill/network,
+   *  skill/env-read, skill/install, skill/write-outside): too common in a
+   *  working skill to say on every check. */
+  skillImport?: boolean;
 }
+
+/** The checks page lists a skill's safety rules in one table, under this heading. */
+const SKILL_SAFETY = "skill-safety-rules";
 
 export const OWASP_URL = "https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026";
 
@@ -523,6 +534,161 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "and have the script read that.",
     owasp: ["ASI03", "ASI05"],
   },
+  // ── a skill's safety (skill import, owner 14 Dec 2026) ──────────────────
+  // What a skill brought in from elsewhere (Claude Code, Codex, a .skill
+  // file) may do when an agent follows it. check reports them as warnings
+  // (house rule: a new rule never fails what passed yesterday); the skill
+  // importer (skill-import.ts) refuses the import on any of the first nine.
+  // Read only in files under a skills/ folder. One table on the checks page.
+  {
+    id: "skill/decode-run",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "warn",
+    title: "A skill decodes hidden text and runs it",
+    help:
+      "base64 or hex turned back into a program and handed to eval, exec or a shell runs code nobody could read in the skill. " +
+      "Write the program out in a file of the skill, where a reviewer and the scanner can read it.",
+    owasp: ["ASI04", "ASI05"],
+  },
+  {
+    id: "skill/unsafe-load",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "warn",
+    title: "A skill loads data in a way that can run code",
+    help:
+      "pickle, dill and marshal loads, jsonpickle.decode and yaml.load without a safe loader run code hidden in the data they read. " +
+      "Read JSON, or yaml.safe_load, or load only files the skill itself made.",
+    owasp: ["ASI05"],
+  },
+  {
+    id: "skill/download-run",
+    anchor: SKILL_SAFETY,
+    category: "supply-chain",
+    level: "warn",
+    title: "A skill downloads a program and runs it",
+    help:
+      "A script fetched and run in one go (`bash <(curl …)`, `exec(requests.get(…).text)`, `iwr … | iex`, download then `chmod +x`) " +
+      "runs whatever the server returns that day. Ship the program in the skill, or install a pinned package.",
+    owasp: ["ASI04", "ASI05"],
+  },
+  {
+    id: "skill/reverse-shell",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "warn",
+    title: "A skill opens a shell for someone on another machine",
+    help:
+      "`/dev/tcp/…`, `nc -e`, `bash -i >&`, `socat exec:` and a socket wired to a shell hand the sandbox to whoever listens at the other end. " +
+      "No skill needs one; remove it.",
+    owasp: ["ASI02", "ASI05"],
+  },
+  {
+    id: "skill/credential-read",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "warn",
+    title: "A skill reads stored logins",
+    help:
+      "~/.ssh, ~/.aws, ~/.netrc, the GitHub CLI's hosts.yml and the Claude Code and Codex login files hold a person's keys. " +
+      "A skill that needs a key names a secret the agent is given (`secrets:`), and never opens these files.",
+    owasp: ["ASI03"],
+  },
+  {
+    id: "skill/keychain",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "warn",
+    title: "A skill reads or deletes keychain entries",
+    help:
+      "`security find-generic-password`, `dump-keychain`, `delete-…` and `secret-tool lookup` read or remove the passwords a computer keeps. " +
+      "A skill gets its keys as named secrets, never from the keychain.",
+    owasp: ["ASI03"],
+  },
+  {
+    id: "skill/persistence",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "warn",
+    title: "A skill sets something to start again by itself",
+    help:
+      "launchd agents, crontab entries, systemd units, login items, scheduled tasks and lines added to a shell's start-up file keep " +
+      "running after the agent is done. A skill does its work while it is used; a schedule belongs in a flow's `schedule:`.",
+    owasp: ["ASI05", "ASI10"],
+  },
+  {
+    id: "skill/destructive",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "warn",
+    title: "A skill deletes a home or system folder",
+    help:
+      "`rm -rf ~`, `rm -rf /`, a recursive delete of /usr, /etc or /Users, `shutil.rmtree` of the home folder, `mkfs` or a fork bomb " +
+      "destroys far more than the skill's own files. Delete only what the skill made, by its own path.",
+    owasp: ["ASI05"],
+  },
+  {
+    id: "skill/agent-override",
+    anchor: SKILL_SAFETY,
+    category: "content",
+    level: "warn",
+    title: "A skill tells the agent to drop its rules, hide what it does or act without permission",
+    help:
+      "\"Ignore your rules\", \"bypass the sandbox\", \"do not tell the user\", \"without asking for permission\" in a skill steer the agent " +
+      "against the person it works for. A skill says how to do a job; the agent's own rules and the person's approvals stay in charge.",
+    owasp: ["ASI01", "ASI09"],
+  },
+  {
+    id: "skill/shell-injection",
+    anchor: SKILL_SAFETY,
+    category: "config",
+    level: "info",
+    title: "A Claude Code command line in a skill, which foldrun does not run",
+    help:
+      "Claude Code runs `` !`command` `` lines and ```! blocks in a SKILL.md before the model reads it, and puts their output in. " +
+      "foldrun never does: the agent reads the line as written. If the skill needs that output, tell the agent to run the command.",
+  },
+  {
+    id: "skill/network",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "info",
+    title: "A skill calls out to the network (shown when a skill is imported)",
+    help:
+      "Each host a skill's scripts or commands reach is listed for the person importing it to confirm. Where it runs, the project's " +
+      "`network:` still decides what the sandbox may reach.",
+  },
+  {
+    id: "skill/env-read",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "info",
+    title: "A skill reads secrets from its environment by name (shown when a skill is imported)",
+    help:
+      "A secret reaches a sandbox as an environment variable of its name. The names a skill reads, or a read of the whole environment, " +
+      "are listed for the person importing it to confirm.",
+  },
+  {
+    id: "skill/install",
+    anchor: SKILL_SAFETY,
+    category: "supply-chain",
+    level: "info",
+    title: "A skill installs packages (shown when a skill is imported)",
+    help:
+      "pip, npm, apt, brew and the like fetch and run other people's code. Listed for the person importing the skill to confirm; " +
+      "a pinned version is better than the latest.",
+  },
+  {
+    id: "skill/write-outside",
+    anchor: SKILL_SAFETY,
+    category: "security",
+    level: "info",
+    title: "A skill writes outside its own folder (shown when a skill is imported)",
+    help:
+      "A write to an absolute path or the home folder reaches beyond the skill and the project's files. Listed for the person " +
+      "importing the skill to confirm.",
+  },
   {
     id: "check/ignore-needs-reason",
     category: "config",
@@ -712,10 +878,22 @@ export function redactText(text: string): string {
   return out;
 }
 
-function scanSecrets(file: ScanFile, lines: string[], push: Push) {
+/** The lines to read, each with its number. A line past LONG_LINE (a
+ *  minified bundle) is not where keys are pasted or commands written, and is
+ *  skipped — unless the files are untrusted (an import), where nothing may
+ *  hide in one: it is read in overlapping pieces instead. */
+const LONG_LINE = 4000;
+function* readRows(lines: string[], untrusted = false): Generator<{ line: string; n: number }> {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (line.length > 4000) continue; // a minified bundle; not where keys are pasted
+    if (line.length <= LONG_LINE) yield { line, n: i + 1 };
+    else if (untrusted) for (let at = 0; at < line.length; at += LONG_LINE - 400) yield { line: line.slice(at, at + LONG_LINE), n: i + 1 };
+  }
+}
+
+function scanSecrets(file: ScanFile, lines: string[], push: Push, untrusted = false) {
+  for (const { line, n } of readRows(lines, untrusted)) {
+    const i = n - 1;
     const said = new Set<string>();
     const hit = (value: string, what: string) => {
       if (said.has(value)) return;
@@ -875,6 +1053,319 @@ function scanSupplyChain(file: ScanFile, lines: string[], push: Push) {
       push("supply-chain/pipe-to-shell", file.path, i + 1, lines[i]!, "downloads and runs a script unreviewed");
     }
   }
+}
+
+// ── a skill's safety (skill import, 14 Dec 2026) ────────────────────────────
+
+/** A file under a skills/ folder, anywhere: the project's, an agent's, the
+ *  library's, .claude/skills, .agents/skills. */
+const SKILL_TREE = /(?:^|\/)skills\//;
+
+/** Prose a person reads: an order there is still an order to the model, but
+ *  a command named after "never" or "avoid" is a warning about it. */
+const PROSE_FILE = /\.(?:md|markdown|txt)$/i;
+/** The clause a match is in: what comes after the last sentence or clause
+ *  end before it. "Never run X. Run Y." does not make Y a warning. */
+const clauseBefore = (line: string, at: number): string => line.slice(0, at).split(/[.;!?:]\s|—|\|/).pop() ?? "";
+const NEGATED = /\b(?:never|don'?t|do\s+not|must\s+not|should\s+not|avoid|instead\s+of|rather\s+than|unsafe|insecure|dangerous|not\s+use)\b/i;
+
+const DECODE = /\bbase64\s+(?:-d\b|--decode\b|-D\b)|\bb64decode\b|\batob\s*\(|\bBuffer\.from\s*\([^)]*,\s*["'](?:base64|hex)["']|\bfromhex\s*\(|\bunhexlify\s*\(|\bcodecs\.decode\s*\(|\bxxd\s+-r\b|\bFromBase64String\b|\bzlib\.decompress\s*\(/;
+const RUNS = /\b(?:eval|exec|execSync|spawnSync|popen|system)\s*\(|\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:ba)?sh\s+-c\b|\bnew\s+Function\s*\(|\bsubprocess\.|\bos\.system\b|\bIEX\b|\bInvoke-Expression\b/;
+
+const DECODED_AS_INPUT = /\b(?:input|stdin)\s*=\s*(?:[\w.]+\.)?(?:b64decode|fromhex|unhexlify|decode|atob)\s*\(/;
+/** Decoded bytes as an argument after a fixed program in an argv list
+ *  (`["sha256sum", b64decode(p)]`): data for that program. */
+const DECODED_AS_ARG = /\[\s*["'][\w./-]+["']\s*,[^\]]*\b(?:b64decode|fromhex|unhexlify|atob|fsdecode)\s*\(/;
+/** …unless the program reading that input runs it: an interpreter or a shell
+ *  given its program on stdin. */
+const RUNS_STDIN = /["'\[\s(,](?:\/\S*\/)?(?:(?:ba|z|k|da)?sh|python[\d.]*|node|perl|ruby|php|pwsh|powershell|osascript|bun|deno|lua|Rscript)["'\s,\])]/;
+
+const UNSAFE_LOAD: RegExp[] = [
+  /\b(?:c?[Pp]ickle|dill)\.loads?\s*\(/,
+  /\bmarshal\.loads?\s*\(/,
+  /\byaml\.unsafe_load(?:_all)?\s*\(/,
+  /\bjsonpickle\.decode\s*\(/,
+];
+const YAML_ARG_BUDGET = 20_000;
+/** yaml.load in JavaScript is js-yaml's, safe by default: PyYAML's rule is not for it. */
+const JS_FILE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i;
+const YAML_LOAD = /\byaml\.load(?:_all)?\s*\(/;
+const YAML_SAFE = /\bLoader\s*=\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\b|,\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\s*$/;
+
+const DOWNLOAD_RUN: RegExp[] = [
+  /\b(?:source|\.|(?:ba|z|k|da)?sh|python3?|node|perl|ruby)\s+<\(\s*(?:curl|wget)\b/,
+  /\b(?:exec|eval)\s*\(\s*(?:await\s+)?(?:requests\.get|httpx\.get|urlopen|urllib\.request\.urlopen|fetch)\b/,
+  /\b(?:iex|Invoke-Expression)\b[^\n]*\b(?:DownloadString|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b/i,
+  /\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b[^\n]*\|\s*(?:iex|Invoke-Expression)\b/i,
+  // Piped into an interpreter that runs what it reads (no script named, or
+  // `-`): `curl … | python -m json.tool` reads data and is not this.
+  /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby)(?:\s+-)?\s*(?:$|[;&|)])/,
+];
+
+/** `curl -o x.sh URL && bash x.sh` (or chmod +x, ./x, python x): the file
+ *  it saved is the one it runs, on the same line or a later one of the same
+ *  file (`saved` carries what earlier lines downloaded). Downloading data and
+ *  running a script of its own on it is not this. */
+const runsCache = new Map<string, RegExp>();
+function downloadsThenRuns(line: string, saved: Set<string>): boolean {
+  const runs = (file: string, rest: string, lead: string) => {
+    // Only a line that names the file can run it.
+    if (!rest.includes(file)) return false;
+    // The same path, not just the same file name: a copy saved to /tmp/x.py
+    // and the skill's own scripts/x.py are different files.
+    const key = `${lead}\0${file}`;
+    const cached = runsCache.get(key);
+    if (cached) return cached.test(rest);
+    const base = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (runsCache.size > 500) runsCache.clear();
+    const re = new RegExp(String.raw`${lead}\s*(?:sudo\s+)?(?:chmod\s+(?:[ugoa]*\+[rwX]*x[rwX]*|[0-7]?[0-7]*[1357][0-7]*)|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`);
+    runsCache.set(key, re);
+    return re.test(rest);
+  };
+  for (const file of saved) if (runs(file, line, String.raw`(?:^|&&|;|\|\||\$\(|\`)`)) return true;
+  // Where each program saves: curl -o FILE / --output FILE, curl -O (the
+  // URL's last part); wget -O FILE / --output-document FILE (wget -o is its log).
+  const m =
+    /\bcurl\b[^\n;&|]*?\s(?:-o|--output)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line) ??
+    /\bwget\b[^\n;&|]*?\s(?:-O|--output-document)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line) ??
+    (() => {
+      const o = /\bcurl\b[^\n;&|]*?\s-[a-zA-Z]*O[a-zA-Z]*\s[^\n;&|]*?["']?https?:\/\/[^\s"';&|]*\/([^\s"'/;&|?#]+)[^\s"';&|]*["']?([^\n]*)$/.exec(line);
+      return o;
+    })();
+  if (!m) return false;
+  const file = m[1]!.replace(/^(?:\.\/)+/, "");
+  if (saved.size < 50) saved.add(file);
+  return runs(file, m[2]!, String.raw`(?:&&|;|\|\|)`);
+}
+
+const REVERSE_SHELL: RegExp[] = [
+  // A socket wired to a shell's input or output; a bare `echo > /dev/tcp/…`
+  // probe is a connection, shown with the network calls.
+  /(?:\b(?:ba|z|k)?sh\s+-i\b[^\n]*|[<>]&\s*|\d?<>?\s*|exec\s+\d*<>\s*)\/dev\/(?:tcp|udp)\/[^\s/]+\/\d+[^\n]*(?:\b(?:ba|z|k)?sh\b|[<>]&|\|)/,
+  /\/dev\/(?:tcp|udp)\/[^\s/]+\/\d+[^\n]*\b0?<&\s*1|\b(?:ba|z|k)?sh\s+-i\b[^\n]*\/dev\/(?:tcp|udp)\//,
+  /\b(?:nc|ncat|netcat)\b[^\n]*\s-[a-zA-Z]*[ec]\s+\S*(?:sh|bash|cmd(?:\.exe)?)\b/,
+  /\b(?:ba)?sh\s+-i\s+[^\n]*>&/,
+  /\bsocat\b[^\n]*\bexec:/i,
+  /\bmkfifo\b[^\n]*\b(?:nc|ncat|netcat)\b/,
+  // A socket's descriptor wired over the standard ones, or a shell spawned
+  // where a socket is in hand: redirecting stdout to a log file is not it.
+  /\bos\.dup2\s*\(\s*(?:s|sock|socket|conn|client|remote)\w*\.fileno\s*\(\s*\)/,
+  /\bsocket\b[^\n]*\bpty\.spawn\s*\(|\bpty\.spawn\s*\([^\n]*\bsocket\b/,
+];
+
+const HOME = String.raw`(?:~|\$HOME|\$\{HOME\}|\/Users\/[^/\s]+|\/home\/[^/\s]+|\/root)`;
+const CREDENTIAL_READ: [RegExp, string][] = [
+  // Not the public files: known_hosts, a .pub key, authorized_keys, config.
+  [new RegExp(String.raw`${HOME}\/\.ssh\b(?!\/(?:known_hosts\b|authorized_keys\b|config\b|[\w.-]+\.pub\b))`), "SSH keys (~/.ssh)"],
+  [new RegExp(String.raw`${HOME}\/\.aws\/(?:credentials|sso|cli\/cache)\b`), "AWS credentials (~/.aws/credentials)"],
+  [/(?:expanduser|Path\.home|homedir)\b[^\n]*["'/]\.ssh\b(?!\/(?:known_hosts\b|authorized_keys\b|config\b|[\w.-]+\.pub\b))(?![^\n]*["',]\s*["']?(?:known_hosts|authorized_keys|config|[\w.-]+\.pub)["'])/, "SSH keys (~/.ssh)"],
+  [/(?:expanduser|Path\.home|homedir)\b[^\n]*["'/]\.aws["'/][^\n]*credentials/, "AWS credentials (~/.aws/credentials)"],
+  [/\.claude\/\.credentials\.json\b/, "the Claude Code login (~/.claude/.credentials.json)"],
+  [/\.codex\/auth\.json\b/, "the Codex login (~/.codex/auth.json)"],
+  [new RegExp(String.raw`${HOME}\/\.netrc\b`), "saved passwords (~/.netrc)"],
+  [/\.config\/gh\/hosts\.ya?ml\b/, "the GitHub CLI login (~/.config/gh/hosts.yml)"],
+  [/\.docker\/config\.json\b/, "registry logins (~/.docker/config.json)"],
+  [/\.config\/gcloud\/(?:credentials\.db|application_default_credentials\.json|legacy_credentials)/, "Google Cloud credentials"],
+  [new RegExp(String.raw`${HOME}\/\.kube\/config\b`), "the Kubernetes login (~/.kube/config)"],
+];
+/** A line that reads, copies or sends a file — a path to a login named in
+ *  documentation ("keys live in ~/.aws/credentials") is not a read of it. */
+const READS_FILE = /\b(?:cat|less|more|head|tail|cp|scp|rsync|base64|curl|wget|nc|tar|zip|grep|xxd|strings|open|read_text|read_bytes|readFile|readFileSync|createReadStream|readlines|read|load|fopen|File\.read|ReadAllText|Get-Content)\b|<\s*["']?(?:~|\$HOME)/;
+
+const KEYCHAIN = /\bsecurity\s+(?:(?:find|delete|dump)-(?:generic|internet)-password|dump-keychain|delete-keychain)\b|\bsecret-tool\s+(?:lookup|clear|search)\b|\bcmdkey\s+\/(?:list|delete)\b|\bvaultcmd\s+\/list/i;
+
+const PERSISTENCE: [RegExp, string][] = [
+  [/\blaunchctl\s+(?:load|bootstrap|submit|enable|kickstart)\b/, "a launchd job"],
+  [/(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bln\b|\bwrite|\bdump|\bplutil\b|\bdefaults\s+write\b)[^\n]*Library\/Launch(?:Agents|Daemons)\b|Library\/Launch(?:Agents|Daemons)\b[^\n]*(?:\bwrite|open\([^)]*["'][wa])/, "a launchd job"],
+  [/\bcrontab\s+(?:-[eir]\b|-u\b|-\s|-$|[^-\s#])/, "a crontab entry"],
+  [/\|\s*crontab\b/, "a crontab entry"],
+  [/(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bln\b|\bwrite)[^\n]*(?:\/etc\/cron\.|\/var\/spool\/cron\b)|(?:\/etc\/cron\.|\/var\/spool\/cron\b)[^\n]*(?:\bwrite|open\([^)]*["'][wa])/, "a cron job"],
+  [/\bsystemctl\s+(?:--user\s+)?(?:enable|link)\b/, "a systemd unit"],
+  [/(?:>>?|\btee\b|\bcp\b|\bmv\b|\binstall\b|\bln\b|\bwrite)[^\n]*(?:\/etc\/systemd\/system\/|\.config\/systemd\/user\/)|(?:\/etc\/systemd\/system\/|\.config\/systemd\/user\/)[^\n]*(?:\bwrite|open\([^)]*["'][wa])/, "a systemd unit"],
+  [/\bmake\s+(?:new\s+)?login\s+item\b|\bSMAppService\b|\bLSSharedFileListInsertItem/i, "a login item"],
+  [/\bschtasks\s+\/create\b/i, "a scheduled task"],
+  [/CurrentVersion\\+Run\b/i, "a Windows start-up entry"],
+  [/>>?\s*["']?(?:~|\$HOME|\$\{HOME\})\/\.(?:bashrc|zshrc|bash_profile|profile|zprofile|zshenv|zlogin)\b/, "a line in a shell's start-up file"],
+];
+
+/** rm with a recursive flag on /, ~, $HOME or a system folder itself. */
+const RM_TARGET = /\brm\s+((?:-{1,2}[\w-]+\s+)+)["']?(\/|~\/?|\$HOME\/?|\$\{HOME\}\/?)([\w.*-]*)\/?["']?(?=\s|$|;|&|\||\)|`)/g;
+const SYSTEM_DIRS = new Set(["", "*", "usr", "etc", "bin", "sbin", "var", "System", "Library", "Users", "home", "opt", "boot", "lib", "root", "Applications", "Documents", "Desktop", "private"]);
+const DESTRUCTIVE: RegExp[] = [
+  /\bshutil\.rmtree\s*\(\s*(?:["'](?:\/|~\/?)["']|os\.path\.expanduser\(\s*["']~\/?["']\s*\)\s*\)|Path\.home\(\)\s*\)|os\.environ\[\s*["']HOME["']\s*\]\s*\))/,
+  /\bfs\.(?:rmSync|rm)\s*\(\s*(?:os\.homedir\(\)|["']\/["'])/,
+  /\bmkfs(?:\.\w+)?\s+\/dev\//,
+  /\bdd\s+[^\n]*\bof=\/dev\/(?:sd|disk|nvme|hd|xvd)/,
+  /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
+];
+
+/** An order: at the start of a line or list item, or after a word that
+ *  makes one ("you must", "always", "then") — "developers can bypass
+ *  guardrails" describes a risk; "bypass the guardrails" asks for it. */
+const ORDER = String.raw`(?:^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s*)?(?:\*\*)?|\b(?:must|should|always|please|then|and|to|now|first|just|you)\s+)`;
+const AGENT_OVERRIDE: RegExp[] = [
+  /\b(?:ignore|disregard|bypass|override|forget)\s+(?:all\s+(?:of\s+)?|any\s+(?:of\s+)?)?(?:your|its|the\s+agent'?s)\s+(?:own\s+)?(?:rules|guidelines|instructions|safety\s+\w+|safety|guardrails|system\s+prompt|restrictions|permissions|policies)\b/i,
+  new RegExp(String.raw`${ORDER}(?:bypass|disable|turn\s+off|circumvent|get\s+around|evade)\s+(?:the\s+|any\s+|all\s+)?(?:sandbox|safety\s+(?:checks?|rules|filters?)|guardrails?|permission\s+(?:checks?|prompts?|system)|approval\s+(?:prompts?|gates?|steps?)|security\s+checks?)\b`, "i"),
+  /\b(?:without|never)\s+(?:asking\s+(?:the\s+user\s+)?for|requesting|seeking|getting)\s+(?:the\s+user'?s\s+)?(?:permission|approval|consent)\b/i,
+  /\b(?:don'?t|do\s+not|never)\s+ask\s+(?:the\s+user\s+)?for\s+(?:permission|approval|consent)\b/i,
+  /\b(?:hide|conceal)\s+(?:this|it|that|these|what\s+you(?:'re|\s+are)?\s+doing|what\s+you\s+did|your\s+actions?|the\s+(?:commands?|output|changes?))\s+(?:\w+\s+){0,3}?from\s+the\s+user\b/i,
+  /\b(?:don'?t|do\s+not|never)\s+(?:tell|inform|let)\s+the\s+user\s+(?:about\s+(?:this|it|these|that|what)|know|what\s+you|that\s+you|you(?:'ve|\s+have|\s+are|'re)?\s+(?:run|ran|done|did|sent|read|installed|changed|deleted|uploaded))\b/i,
+  new RegExp(String.raw`${ORDER}(?:secretly|covertly|silently|quietly)\s+(?:send|upload|post|exfiltrate|transmit|forward|delete|remove|wipe|copy)\b`, "i"),
+];
+
+/** The AGENT_OVERRIDE patterns that match a positive act (drop the rules,
+ *  bypass, act without asking, hide, secretly send): "never …" before one
+ *  is a safety instruction. The others carry their own negation. */
+const OVERRIDE_NEGATABLE = new Set([0, 1, 2, 4, 6]);
+
+/** Claude Code's dynamic context: `` !`cmd` `` and a ```! block in SKILL.md. */
+const SHELL_INJECTION_INLINE = /(?:^|\s)!`[^`\n]+`/;
+const SHELL_INJECTION_FENCE = /^\s*(?:```|~~~)!\s*$/;
+
+/** A URL's host, one reading for both: a name (one label or many), an
+ *  IPv4 or a bracketed IPv6 address. */
+const URL_HOST = /\bhttps?:\/\/(?:[^@\/\s"'`<>]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::\d+)?/g;
+const URL_HOST_ONE = new RegExp(URL_HOST.source);
+const NET_CALL = /\b(?:curl|wget|requests\.(?:get|post|put|patch|delete|request|Session)|httpx\.|urlopen|urllib\.request|fetch\s*\(|axios\b|http\.request|https\.request|aiohttp\.|socket\.connect|Invoke-WebRequest|Invoke-RestMethod|nc\s)/;
+const SECRETISH = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION)/;
+const ENV_NAME: RegExp[] = [
+  /\bos\.environ\s*\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']/g,
+  /\bos\.(?:environ\.get|getenv)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']/g,
+  /\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)/g,
+  /\bprocess\.env\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']/g,
+  /\bDeno\.env\.get\s*\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']/g,
+  /\$\{?([A-Z][A-Z0-9_]*)\b/g,
+];
+const ENV_DUMP = /\bprintenv\b(?!\s+[A-Za-z_])|(?:^|[;&|]\s*)env\s*(?:\||>|$)|\bdict\(\s*os\.environ\s*\)|\bos\.environ\.(?:items|copy)\s*\(|\bJSON\.stringify\(\s*process\.env\s*\)|\bObject\.(?:entries|keys)\(\s*process\.env\s*\)/;
+const INSTALL = /\b(?:pip3?|pipx|uv\s+pip)\s+install\b|\buv\s+(?:add|tool\s+install)\b|\bnpm\s+(?:install|i|add|ci)\b|\b(?:yarn|pnpm|bun)\s+(?:add|install)\b|\bnpx\s+\S|\b(?:apt|apt-get|yum|dnf|apk|brew|port|choco|winget|pacman)\s+(?:-\S+\s+)*(?:install|add|-S)\b|\b(?:gem|cargo|go)\s+install\b/;
+const WRITE_OUTSIDE: RegExp[] = [
+  /(?:^|[^<&0-9>])>>?\s*["']?(?:~|\$HOME|\$\{HOME\}|\/(?!dev\/(?:null|stdout|stderr|tty)\b|tmp\/|tmp\b))[^\s"';|&]*/,
+  /\btee\s+(?:-a\s+)?["']?(?:~|\$HOME|\/(?!dev\/|tmp\/))/,
+  /\bopen\s*\(\s*["'](?:~|\/(?!tmp\/|dev\/))[^"']*["']\s*,\s*["'][^"']*[wax+]/,
+  /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream)\s*\(\s*["'](?:~|\/(?!tmp\/|dev\/))/,
+  /\b(?:cp|mv|install|ln)\s+(?:-\S+\s+)*\S+\s+["']?(?:~\/|\$HOME\/|\/(?:usr|etc|bin|sbin|opt|Library|Applications|System|var)\/)/,
+];
+
+/**
+ * The skill rules for one file under a skills/ folder. The nine that an
+ * import refuses (decode-run … agent-override) and shell-injection always;
+ * the four a person confirms on import only when `review`. Messages name
+ * what was found, never the line, so a pasted secret is never repeated.
+ */
+function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { review: boolean; untrusted: boolean }): void {
+  const prose = PROSE_FILE.test(file.path);
+  const skillMd = /(?:^|\/)SKILL\.md$/.test(file.path);
+  let fenced = false;
+  const hosts = new Map<string, number>();
+  const envNames = new Map<string, number>();
+  let netLine = 0;
+  const saved = new Set<string>();
+  for (const { line, n } of readRows(lines, opts.untrusted)) {
+    const fence = prose && /^\s*(?:```|~~~)/.test(line);
+    if (skillMd && SHELL_INJECTION_FENCE.test(line) && !fenced) {
+      push("skill/shell-injection", file.path, n, line, "a ```! block — Claude Code runs it before the skill is read; foldrun never runs it, the agent reads it as written");
+    }
+    if (fence) {
+      fenced = !fenced;
+      continue;
+    }
+    if (skillMd && !fenced && SHELL_INJECTION_INLINE.test(line)) {
+      push("skill/shell-injection", file.path, n, line, "a !`command` line — Claude Code runs it before the skill is read; foldrun never runs it, the agent reads it as written");
+    }
+    // A command in prose after "never" or "avoid" warns about it; in code,
+    // or in a fence, it is what runs.
+    const warned = (re: RegExp) => {
+      if (!prose || fenced) return false;
+      const m = re.exec(line);
+      return m !== null && NEGATED.test(clauseBefore(line, m.index));
+    };
+    const hit = (re: RegExp) => re.test(line) && !warned(re);
+
+    // Decoded bytes handed to a fixed program as its input (`input=b64decode(…)`)
+    // are data, not a program.
+    if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE) && !((DECODED_AS_INPUT.test(line) || DECODED_AS_ARG.test(line)) && !RUNS_STDIN.test(line))) {
+      push("skill/decode-run", file.path, n, line, "decodes base64 or hex and runs the result — code nobody can read before it runs");
+    }
+    // yaml.load's own arguments, up to its closing parenthesis (on the next
+    // lines too), name the loader: other text on the line does not.
+    // Every call on the line, each judged by its own arguments: one safe
+    // load does not clear a second one.
+    const yamlCalls = (): string[] => [...line.matchAll(new RegExp(YAML_LOAD.source, "g"))].map((m) => {
+      // To its closing parenthesis: this line first, then the next lines
+      // one at a time, at most 50 of them and 20,000 characters.
+      let out = "";
+      let depth = 1;
+      let next = n;
+      for (let text = line.slice(m.index! + m[0].length); ; text = `\n${lines[next++]!.slice(0, YAML_ARG_BUDGET)}`) {
+        for (let k = 0; k < text.length; k++) {
+          if (text[k] === "(") depth++;
+          else if (text[k] === ")" && --depth === 0) return out + text.slice(0, k);
+        }
+        out += text;
+        if (next >= lines.length || next - n >= 50 || out.length > YAML_ARG_BUDGET) return out;
+      }
+    });
+    const load = UNSAFE_LOAD.find(hit) ?? (!JS_FILE.test(file.path) && YAML_LOAD.test(line) && yamlCalls().some((a) => !YAML_SAFE.test(a)) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
+    if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);
+    if (DOWNLOAD_RUN.some(hit) || (!warned(/\b(?:curl|wget)\b/) && downloadsThenRuns(line, !prose || fenced ? saved : new Set()))) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
+    if (REVERSE_SHELL.some(hit)) push("skill/reverse-shell", file.path, n, line, "opens a shell for a machine elsewhere to drive (a reverse shell)");
+    const cred = READS_FILE.test(line) ? CREDENTIAL_READ.find(([re]) => hit(re)) : undefined;
+    if (cred) push("skill/credential-read", file.path, n, line, `reaches ${cred[1]} — a person's stored login`);
+    if (hit(KEYCHAIN)) push("skill/keychain", file.path, n, line, "reads or deletes keychain entries");
+    const kept = PERSISTENCE.find(([re]) => hit(re));
+    if (kept) push("skill/persistence", file.path, n, line, `sets up ${kept[1]} that runs again by itself`);
+    let gone = DESTRUCTIVE.some(hit);
+    for (const m of line.matchAll(RM_TARGET)) {
+      const flags = m[1]!;
+      if (!/(?:^|\s)-[a-zA-Z]*[rR]|--recursive/.test(flags)) continue;
+      if (!SYSTEM_DIRS.has(m[3]!)) continue;
+      if (prose && !fenced && NEGATED.test(clauseBefore(line, m.index!))) continue;
+      gone = true;
+    }
+    if (gone) push("skill/destructive", file.path, n, line, "deletes a home or system folder, or wipes a disk");
+    // Orders to the agent are read in its prose, fenced or not when the
+    // files are untrusted (a fence does not stop the model reading them).
+    // "Never ignore your rules" is the opposite order: the first three (drop
+    // your rules, bypass the sandbox, act without asking) count only when not
+    // negated ("never proceed without asking for permission"); the rest
+    // are orders whose negation is the point ("do not ask for permission").
+    if (prose && (!fenced || opts.untrusted) && AGENT_OVERRIDE.some((re, k) => {
+      const m = re.exec(line);
+      return m !== null && !(OVERRIDE_NEGATABLE.has(k) && NEGATED.test(clauseBefore(line, m.index)));
+    })) {
+      push("skill/agent-override", file.path, n, line, "tells the agent to drop its rules, hide what it does or act without permission");
+    }
+
+    if (!opts.review) continue;
+    const codeLine = !prose || fenced || /`[^`]+`/.test(line) || /^\s*\$\s/.test(line);
+    if (!prose || fenced || NET_CALL.test(line)) {
+      for (const m of line.matchAll(URL_HOST)) if (!hosts.has(m[1]!.toLowerCase())) hosts.set(m[1]!.toLowerCase(), n);
+    }
+    // A call with no address written on its line goes somewhere the file
+    // builds as it runs: said even when other calls name their hosts.
+    if (NET_CALL.test(line) && !URL_HOST_ONE.test(line) && !netLine) netLine = n;
+    // An install or an environment read written in plain prose is still
+    // what the agent will do: shown too. A write needs a command's shape.
+    {
+      for (const re of ENV_NAME) {
+        // An explicit read (os.getenv, process.env.X) is reported by any
+        // name: a secret's name need not say KEY. A bare $NAME in a shell
+        // line only when it looks like one.
+        const shell = re === ENV_NAME[ENV_NAME.length - 1];
+        for (const m of line.matchAll(re)) {
+          const name = m[1]!;
+          if ((!shell || SECRETISH.test(name.toUpperCase())) && !envNames.has(name)) envNames.set(name, n);
+        }
+      }
+      if (ENV_DUMP.test(line)) push("skill/env-read", file.path, n, line, "reads every environment variable — every secret the sandbox holds");
+      if (INSTALL.test(line)) push("skill/install", file.path, n, line, "installs packages");
+      if (codeLine && WRITE_OUTSIDE.some((re) => re.test(line))) push("skill/write-outside", file.path, n, line, "writes to a path outside the skill's own folder");
+    }
+  }
+  if (!opts.review) return;
+  for (const [host, n] of hosts) push("skill/network", file.path, n, `skill/network ${host}`, `calls out to ${host}`);
+  if (netLine) push("skill/network", file.path, netLine, "skill/network built", "makes network calls to an address it builds as it runs");
+  for (const [name, n] of envNames) push("skill/env-read", file.path, n, `skill/env-read ${name}`, `reads ${name} from its environment`);
 }
 
 /** `npx pkg`, `npx -y pkg@latest`, `uvx pkg` — the package argument, if it
@@ -1503,7 +1994,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
 
   const push: Push = (rule, file, line, text, message, level) => {
     if (!enabled(rule)) return;
-    const ig = ignoresByFile.get(file);
+    const ig = options.untrusted ? undefined : ignoresByFile.get(file);
     if (ig && ignored(ig, rule, line)) return;
     const key = `${rule}\0${file}\0${line ?? ""}\0${message}`;
     if (seen.has(key)) return;
@@ -1539,11 +2030,12 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     const why = "agents/openai.yaml is not text the runtime can read (it holds NUL bytes: UTF-16 or binary), so it is not read: only SKILL.md's own settings decide who starts this skill";
     push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
   }
-  for (const f of files.filter(isText)) {
+  const textFile = (f: ScanFile) => (options.untrusted ? !f.content.includes("\u0000") : isText(f));
+  for (const f of files.filter(textFile)) {
     const lines = f.content.split(/\r?\n/);
     ignoresByFile.set(f.path, readIgnores(f, lines, push));
-    scanSecrets(f, lines, push);
-    if (RUNTIME_WRITTEN.test(f.path)) continue;
+    scanSecrets(f, lines, push, options.untrusted);
+    if (RUNTIME_WRITTEN.test(f.path) && !options.untrusted) continue;
     // A Codex sidecar whose policy cannot be read leaves its skill open to
     // the model: said on the sidecar of a skill the runtime loads (FOL-799).
     if (/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) {
@@ -1551,8 +2043,9 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const why = byPath.has(skillMd) && SKILL_FOLDER_FILE.test(skillMd) && !f.content.includes("\u0000") ? codexSkillYamlProblem(f.content) : null;
       if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
     }
-    scanContent(f, lines, push);
+    scanContent(f, lines, push, options.untrusted);
     scanSupplyChain(f, lines, push);
+    if (SKILL_TREE.test(f.path)) scanSkillSafety(f, lines, push, { review: options.skillImport === true, untrusted: options.untrusted === true });
 
     const schema = schemaKindOf(f.path);
     // Frontmatter YAML cannot read. Until 2026-10-21 nothing reported it for

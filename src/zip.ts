@@ -13,6 +13,10 @@ import zlib from "node:zlib";
 export interface ZipEntry {
   path: string;
   data: Buffer;
+  /** unzip with `{ modes: true }` only: the entry's Unix file mode (type and
+   *  permission bits) when the archive was made on Unix and says one — a
+   *  link is 0o120000. A caller that refuses links asks for it. */
+  mode?: number;
 }
 
 export class ZipError extends Error {}
@@ -108,7 +112,7 @@ export function zip(entries: ZipEntry[], now = new Date()): Buffer {
   return Buffer.concat([...locals, cd, end]);
 }
 
-export function unzip(buf: Buffer, limits: UnzipLimits = {}): ZipEntry[] {
+export function unzip(buf: Buffer, limits: UnzipLimits = {}, opts: { modes?: boolean } = {}): ZipEntry[] {
   const maxEntries = limits.maxEntries ?? 2000;
   const maxFile = limits.maxFileBytes ?? 1024 * 1024;
   const maxTotal = limits.maxTotalBytes ?? 50 * 1024 * 1024;
@@ -135,6 +139,7 @@ export function unzip(buf: Buffer, limits: UnzipLimits = {}): ZipEntry[] {
   let p = cdOffset;
   for (let n = 0; n < count; n++) {
     if (p + 46 > eocd || buf.readUInt32LE(p) !== 0x02014b50) throw new ZipError("corrupt zip: bad central directory entry");
+    const madeBy = buf.readUInt16LE(p + 4) >> 8;
     const flags = buf.readUInt16LE(p + 8);
     const method = buf.readUInt16LE(p + 10);
     const crc = buf.readUInt32LE(p + 16);
@@ -143,6 +148,7 @@ export function unzip(buf: Buffer, limits: UnzipLimits = {}): ZipEntry[] {
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
+    const external = buf.readUInt32LE(p + 38);
     const localAt = buf.readUInt32LE(p + 42);
     if (p + 46 + nameLen > eocd) throw new ZipError("corrupt zip: name out of range");
     const rawName = buf.subarray(p + 46, p + 46 + nameLen).toString("utf8");
@@ -174,7 +180,9 @@ export function unzip(buf: Buffer, limits: UnzipLimits = {}): ZipEntry[] {
     }
     if (data.length !== usize) throw new ZipError(`${name}: size does not match its header`);
     if (crc32(data) !== crc) throw new ZipError(`${name}: checksum mismatch`);
-    out.push({ path: name, data });
+    // 3 = Unix: the high 16 bits of the external attributes are st_mode.
+    const mode = opts.modes && madeBy === 3 ? external >>> 16 : 0;
+    out.push(mode ? { path: name, data, mode } : { path: name, data });
   }
   return out;
 }

@@ -48,6 +48,7 @@
       "./local-resources",
       "./frontmatter-read",
       "./skill-fields",
+      "./skill-import",
       "./model-names"
     ]
   },
