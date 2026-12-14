@@ -256,6 +256,7 @@ test("skill arguments split as a shell splits words", () => {
   assert.deepEqual(splitSkillArgs(`"hello world" second`), ["hello world", "second"]);
   assert.deepEqual(splitSkillArgs(`a 'b c' d\\ e ""`), ["a", "b c", "d e", ""]);
   assert.deepEqual(splitSkillArgs("  "), []);
+  assert.deepEqual(splitSkillArgs("a\\\nb \"c\\\nd\""), ["ab", "cd"]);
   assert.deepEqual(splitSkillArgs(`"C:\\work" "say \\"hi\\""`), ["C:\\work", `say "hi"`]);
 });
 
@@ -318,6 +319,11 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.ok(skillToolRefusal(one, "mcp__crm__find", {}));
   assert.equal(skillToolRefusal(one, "mcp__crm__find__preview", {}), null);
   assert.ok(skillToolRefusal(one, "Bash", { command: "npm run lintfix" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "/usr/bin/git push" }));
+  assert.deepEqual(skillToolLimit({ "disallowed-tools": ["Bash(git\n  push *)"] }).patterns.length, 1);
+  const t1 = Date.now();
+  expandSkillBody("$0", `a${" ".repeat(50000)}b`);
+  assert.ok(Date.now() - t1 < 500);
   const other = skillToolLimit({ "disallowed-tools": "Read(./private/**) MultiEdit constructor" });
   assert.deepEqual(other.tools.sort(), ["Edit", "MultiEdit", "Read", "constructor"]);
   // A long near-miss line is answered at once.

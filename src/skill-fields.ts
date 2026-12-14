@@ -239,6 +239,11 @@ export function splitSkillArgs(typed: string): string[] {
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < typed.length; i++) {
     const ch = typed[i]!;
+    // A line continuation (backslash, newline) is nothing, outside single quotes.
+    if (ch === "\\" && quote !== "'" && typed[i + 1] === "\n") {
+      i++;
+      continue;
+    }
     if (quote) {
       if (ch === quote) quote = null;
       // Inside double quotes a backslash only escapes " \ $ and `, as in a shell.
@@ -287,6 +292,17 @@ export function skillArgNames(skill: Record<string, unknown>): string[] {
   return skillList(skill.arguments).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
 }
 
+/** What was typed without the space around it, an escaped last space kept;
+ *  read from the end, once. */
+function trimTyped(typed: string): string {
+  let start = 0;
+  while (start < typed.length && /\s/.test(typed[start]!)) start++;
+  let end = typed.length;
+  while (end > start && /\s/.test(typed[end - 1]!)) end--;
+  if (end < typed.length && end > start && typed[end - 1] === "\\") end++;
+  return typed.slice(start, end);
+}
+
 export interface SkillExpandContext {
   /** Names from `arguments:` (skillArgNames). */
   names?: string[];
@@ -311,7 +327,7 @@ export interface SkillExpandContext {
  */
 export function expandSkillBody(body: string, typed: string, ctx: SkillExpandContext = {}): string {
   // As typed, without the space around it — but an escaped last space (`a\ `) is part of it.
-  const all = typed.replace(/^\s+/, "").replace(/(?<!\\)\s+$/, "");
+  const all = trimTyped(typed);
   const words = splitSkillArgs(all);
   const names = new Set(ctx.names ?? []);
   const nameAt = new Map((ctx.names ?? []).map((n, i) => [n, i]));
@@ -369,7 +385,7 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
   const tools = new Set<string>();
   const patterns: { tool: string; pattern: string }[] = [];
   for (const item of skillList(skill["disallowed-tools"])) {
-    const m = /^([A-Za-z_][\w-]*)\((.*)\)$/.exec(item);
+    const m = /^([A-Za-z_][\w-]*)\(([\s\S]*)\)$/.exec(item);
     if (!m) {
       for (const n of namesOf(item)) tools.add(n);
       continue;
@@ -404,7 +420,8 @@ function wordAt(text: string, piece: { text: string; openL: boolean; openR: bool
   for (let at = text.indexOf(p, from); at !== -1; at = text.indexOf(p, at + 1)) {
     const before = at === 0 ? "" : text[at - 1]!;
     const after = text[at + p.length] ?? "";
-    const leftOk = piece.openL || !WORD.test(p[0]!) || !WORD.test(before);
+    // A path before a command (`/usr/bin/git status`) is still that command.
+    const leftOk = piece.openL || !WORD.test(p[0]!) || !WORD.test(before) || before === "/";
     const rightOk = piece.openR || !WORD.test(p.at(-1)!) || !WORD.test(after);
     if (leftOk && rightOk) return at;
   }
