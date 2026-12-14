@@ -22,7 +22,19 @@
 // the runner, check and koder each read the files their own way and pass
 // the text here, so all three decide alike.
 
-import { parseYamlFile } from "./matter.ts";
+import { parseYamlFile, parseLenient, opensFrontmatter } from "./matter.ts";
+
+/**
+ * A SKILL.md's frontmatter as the runner reads it (discoverSkills: lenient,
+ * so an unquoted `description: Deploy: production` still loads), for a
+ * reader that is not the runner — koder. `cut` is a header that opens and
+ * has no closing line in the text given (a read that stopped early): its
+ * settings cannot be known, so the skill is best left out.
+ */
+export function readSkillFront(text: string): { data: Record<string, unknown>; cut: boolean } {
+  if (opensFrontmatter(text) && !/^\uFEFF?---[^\n]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/.test(text)) return { data: {}, cut: true };
+  return { data: parseLenient(text).data, cut: false };
+}
 
 /** Who may start a skill. `both` is the default: the model chooses it by its
  *  description, and a person may name it (koder's `/<skill>`). */

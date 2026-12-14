@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { discoverSkills, applicableSkills } from "../src/runner.ts";
-import { skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, codexSkillYamlProblem, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
+import { readSkillFront, skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, codexSkillYamlProblem, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
 import { execFileSync } from "node:child_process";
 import { frontmatterProblems } from "../src/frontmatter-schema.ts";
 import { FRONTMATTER } from "../src/frontmatter-fields.ts";
@@ -237,4 +237,14 @@ test("sidecar: a replacement character in a comment is fine; a flat skills/SKILL
 test("library/.agents/skills is not a root the runner reads (Codex round 9)", () => {
   const scanned = scanFiles([{ path: "library/.agents/skills/x/SKILL.md", content: "---\ndescription: X.\ndisable-model-invocation: true\nuser-invocable: false\n---\n" }]);
   assert.deepEqual(scanned.filter((f) => f.rule === "skill/config"), []);
+});
+
+test("readSkillFront: the runner's lenient read, and a header cut short (koder, Codex)", () => {
+  const r = readSkillFront("---\nname: d\ndescription: Deploy: production\ndisable-model-invocation: true # manual only\n---\nx\n");
+  assert.equal(r.cut, false);
+  assert.equal(skillInvoke(r.data), "person");
+  assert.equal(r.data.description, "Deploy: production");
+  assert.deepEqual(readSkillFront("---   \nname: d\ndescription: never closed"), { data: {}, cut: true });
+  assert.deepEqual(readSkillFront("# no header\n"), { data: {}, cut: false });
+  assert.equal(readSkillFront("---\n---\nbody\n").cut, false);
 });
