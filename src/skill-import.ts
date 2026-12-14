@@ -810,7 +810,11 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
       const h = crypto.createHash("sha256").update(now).digest("hex");
       seenBytes.set(f, h);
       state.update(`replace\0${f}\0`).update(h).update("\0");
-      if (f !== SKILL_IMPORT_RECORD && now.equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
+      // The same bytes but a script not yet executable is a change too (apply
+      // adds execute): shown, and bound to the plan.
+      const needsExec = /(?:^|\/)scripts\//.test(f) && (fs.lstatSync(abs).mode & 0o111) === 0;
+      if (needsExec) state.update(`chmod\0${f}\0`);
+      if (f !== SKILL_IMPORT_RECORD && !needsExec && now.equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
       else overwritten.push(f);
     }
   }

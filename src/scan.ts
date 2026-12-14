@@ -1121,7 +1121,15 @@ function downloadsThenRuns(line: string, saved: Set<string>): boolean {
     return re.test(rest);
   };
   for (const file of saved) if (runs(file, line, String.raw`(?:^|&&|;|\|\||\$\(|\`)`)) return true;
-  const m = /\b(?:curl|wget)\b[^\n;&|]*?\s(?:-o|-O|--output|--output-document)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line);
+  // Where each program saves: curl -o FILE / --output FILE, curl -O (the
+  // URL's last part); wget -O FILE / --output-document FILE (wget -o is its log).
+  const m =
+    /\bcurl\b[^\n;&|]*?\s(?:-o|--output)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line) ??
+    /\bwget\b[^\n;&|]*?\s(?:-O|--output-document)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line) ??
+    (() => {
+      const o = /\bcurl\b[^\n;&|]*?\s-[a-zA-Z]*O[a-zA-Z]*\s[^\n;&|]*?["']?https?:\/\/[^\s"';&|]*\/([^\s"'/;&|?#]+)[^\s"';&|]*["']?([^\n]*)$/.exec(line);
+      return o;
+    })();
   if (!m) return false;
   const file = m[1]!.replace(/^(?:\.\/)+/, "");
   if (saved.size < 50) saved.add(file);
@@ -1145,9 +1153,10 @@ const REVERSE_SHELL: RegExp[] = [
 
 const HOME = String.raw`(?:~|\$HOME|\$\{HOME\}|\/Users\/[^/\s]+|\/home\/[^/\s]+|\/root)`;
 const CREDENTIAL_READ: [RegExp, string][] = [
-  [new RegExp(String.raw`${HOME}\/\.ssh\b`), "SSH keys (~/.ssh)"],
+  // Not the public files: known_hosts, a .pub key, authorized_keys, config.
+  [new RegExp(String.raw`${HOME}\/\.ssh\b(?!\/(?:known_hosts\b|authorized_keys\b|config\b|[\w.-]+\.pub\b))`), "SSH keys (~/.ssh)"],
   [new RegExp(String.raw`${HOME}\/\.aws\/(?:credentials|sso|cli\/cache)\b`), "AWS credentials (~/.aws/credentials)"],
-  [/(?:expanduser|Path\.home|homedir)\b[^\n]*["'/]\.ssh\b/, "SSH keys (~/.ssh)"],
+  [/(?:expanduser|Path\.home|homedir)\b[^\n]*["'/]\.ssh\b(?!\/(?:known_hosts\b|authorized_keys\b|config\b|[\w.-]+\.pub\b))(?![^\n]*["',]\s*["']?(?:known_hosts|authorized_keys|config|[\w.-]+\.pub)["'])/, "SSH keys (~/.ssh)"],
   [/(?:expanduser|Path\.home|homedir)\b[^\n]*["'/]\.aws["'/][^\n]*credentials/, "AWS credentials (~/.aws/credentials)"],
   [/\.claude\/\.credentials\.json\b/, "the Claude Code login (~/.claude/.credentials.json)"],
   [/\.codex\/auth\.json\b/, "the Codex login (~/.codex/auth.json)"],
