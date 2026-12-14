@@ -769,6 +769,10 @@ function assertReviewShape(review: SkillReview): void {
   }
 }
 
+/** What each file to be replaced held when the plan read it (sha256), for
+ *  apply to refuse one changed since. Not part of the plan's JSON. */
+const SEEN: unique symbol = Symbol("skill-import.seen");
+
 export function planSkillImport(tenant: string, where: SkillImportWhere, review: SkillReview, opts: { overwrite?: boolean } = {}): SkillImportPlan {
   assertReviewShape(review);
   const target: SkillTarget = "workspace" in where ? "project" : "library";
@@ -778,6 +782,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   const listed = filesUnder(folder);
   const there = listed.files;
   const state = crypto.createHash("sha256").update(`${review.digest}\0`);
+  const seenBytes = new Map<string, string>();
   const added: string[] = [];
   const overwritten: string[] = [];
   const unchanged: string[] = [];
@@ -792,7 +797,9 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     if (!fs.existsSync(abs)) added.push(f);
     else {
       const now = readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 });
-      state.update(`replace\0${f}\0`).update(crypto.createHash("sha256").update(now).digest("hex")).update("\0");
+      const h = crypto.createHash("sha256").update(now).digest("hex");
+      seenBytes.set(f, h);
+      state.update(`replace\0${f}\0`).update(h).update("\0");
       if (f !== SKILL_IMPORT_RECORD && now.equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
       else overwritten.push(f);
     }
@@ -856,10 +863,13 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     for (const k of kept) {
       if (k === SKILL_IMPORT_RECORD) continue;
       try {
-        const content = readPlainText(path.join(folder, k), { root: fs.realpathSync(folder), maxBytes: CONVERTED_MAX });
-        if (content.includes("\u0000") || (size += content.length) > CONVERTED_TOTAL_MAX) throw new Error("too large or not text");
+        // As bytes, judged as incoming files are: text only if it is UTF-8
+        // exactly, and the digest is of the bytes that stay on disk.
+        const bytes = readPlain(path.join(folder, k), { root: fs.realpathSync(folder), maxBytes: CONVERTED_MAX });
+        const content = asText(bytes);
+        if (content === null || content.includes("\u0000") || (size += bytes.length) > CONVERTED_TOTAL_MAX) throw new Error("too large or not text");
         keptFiles.push({ path: k, content });
-        state.update(`keep\0${k}\0`).update(crypto.createHash("sha256").update(content).digest("hex")).update("\0");
+        state.update(`keep\0${k}\0`).update(crypto.createHash("sha256").update(bytes).digest("hex")).update("\0");
       } catch {
         keptUnreviewed ??= k;
       }
@@ -879,7 +889,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   } else if (keptFindings.some((f) => f.level === "block")) {
     const rules = [...new Set(keptFindings.filter((f) => f.level === "block").map((f) => f.rule))];
     refusal = `a file already in ${dir}, which an overwrite keeps, does what a skill must not (${rules.join(", ")}) — remove it, or import under a new name (as)`;
-  } else if (opts.overwrite && listed.problem !== null) {
+  } else if (listed.problem !== null) {
     refusal = `${dir}/${listed.problem} could not be listed, so what an overwrite would keep is unknown — fix the folder, or import under a new name (as)`;
   } else if (keptUnreviewed !== null) {
     refusal = `${dir}/${keptUnreviewed} is already there and would be kept, but cannot be reviewed — remove it, or import under a new name (as)`;
@@ -910,6 +920,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     kept,
     clash,
     planDigest: state.digest("hex"),
+    ...{ [SEEN]: seenBytes },
     installable: refusal === null,
     refusal,
   };
@@ -1043,6 +1054,12 @@ export function applySkillImport(
       // What the plan approved as new must still be new: another writer
       // got there first, and the import is not an overwrite of theirs.
       if (before !== null && planned.has(f.path)) throw new Error(`${f.path} appeared while the import was being written — import it again`);
+      // A file being replaced must still hold what the plan (and the person)
+      // saw: one edited since is someone's work, not written over.
+      const saw = (plan as SkillImportPlan & { [SEEN]?: Map<string, string> })[SEEN]?.get(f.path);
+      if (before !== null && saw !== undefined && crypto.createHash("sha256").update(before).digest("hex") !== saw) {
+        throw new Error(`${f.path} changed while the import was being written — plan again`);
+      }
       const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;
       const after = Buffer.from(f.content, "utf8");
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).

@@ -1279,7 +1279,8 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     // Every call on the line, each judged by its own arguments: one safe
     // load does not clear a second one.
     const yamlCalls = (): string[] => [...line.matchAll(new RegExp(YAML_LOAD.source, "g"))].map((m) => {
-      const rest = `${line.slice(m.index! + m[0].length)}\n${lines.slice(n, n + 3).join("\n")}`;
+      // To its closing parenthesis, however many lines it spans (bounded).
+      const rest = `${line.slice(m.index! + m[0].length)}\n${lines.slice(n, n + 50).join("\n")}`;
       let depth = 1;
       for (let k = 0; k < rest.length; k++) {
         if (rest[k] === "(") depth++;

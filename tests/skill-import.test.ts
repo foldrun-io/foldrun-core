@@ -737,3 +737,24 @@ test("Codex round 16: an overwrite is bound to the folder it saw; kept findings 
       }
     }
   }));
+
+test("Codex round 17: an unlistable folder refuses any import; a kept file that is not UTF-8; a long yaml.load call", () =>
+  withData(() => {
+    const dir = path.join(workspaceDir("acme", "desk"), "skills", "tidy");
+    const r = reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" });
+    if (process.getuid?.() !== 0) {
+      fs.mkdirSync(path.join(dir, "locked"), { recursive: true });
+      fs.chmodSync(path.join(dir, "locked"), 0o000);
+      try {
+        assert.match(planSkillImport("acme", { workspace: "desk" }, r).refusal ?? "", /could not be listed/);
+      } finally {
+        fs.chmodSync(path.join(dir, "locked"), 0o755);
+        fs.rmSync(path.join(dir, "locked"), { recursive: true });
+      }
+    }
+    applySkillImport("acme", { workspace: "desk" }, r, { expect: r.digest });
+    fs.writeFileSync(path.join(dir, "latin1.txt"), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+    assert.match(planSkillImport("acme", { workspace: "desk" }, r, { overwrite: true }).refusal ?? "", /cannot be reviewed/);
+    const y = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/y.py": `import yaml\ndata = yaml.load(\n${"    a +\n".repeat(6)}    b,\n    Loader=yaml.SafeLoader,\n)\n` }, "tidy"), { target: "project" });
+    assert.deepEqual(y.findings.filter((f) => f.rule === "skill/unsafe-load"), []);
+  }));
