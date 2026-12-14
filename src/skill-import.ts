@@ -30,10 +30,10 @@ import { scanFiles, scanRule, type ScanFinding } from "./scan.ts";
 import { opensFrontmatter } from "./matter.ts";
 import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE } from "./skill-fields.ts";
 import { PackageError, isPackagedPath } from "./package.ts";
-import { assertCanonicalCase, assertSafeName, landsInside, listWorkspaces, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
+import { assertCanonicalCase, assertSafeName, landsInside, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
 import { recordRevision, type RevisionFile } from "./history.ts";
-import { entriesNoFollow, MAX_EDITABLE_FILE, singleWorkspace } from "./paths.ts";
+import { entriesNoFollow, MAX_EDITABLE_FILE } from "./paths.ts";
 import { readPlain, readPlainText } from "./safe-open.ts";
 
 // ---------------------------------------------------------------- types
@@ -648,7 +648,13 @@ function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also:
     assertSafeName(where.workspace, "workspace");
     // On a laptop the process is pinned to one folder (FOLDRUN_WORKSPACE)
     // and there is no account to list: that folder is the project.
-    const exists = singleWorkspace() ? fs.existsSync(workspaceDir(tenant, where.workspace)) : listWorkspaces(tenant).some((w) => w.name === where.workspace);
+    let exists = false;
+    try {
+      const st = fs.lstatSync(workspaceDir(tenant, where.workspace));
+      exists = st.isDirectory() && !st.isSymbolicLink();
+    } catch {
+      exists = false;
+    }
     if (!exists) throw refuse(`no project called "${where.workspace}" in this account`, 404);
     const ws = workspaceDir(tenant, where.workspace);
     // .agents/skills counts only where .agents is a plain folder of the
@@ -821,12 +827,40 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
       }
     }
   }
+  // An overwrite keeps what the folder holds and the import lacks: those
+  // files become part of the installed skill (a helper its SKILL.md runs, an
+  // agents/openai.yaml), so they are reviewed with it, at plan and at apply.
+  const keptFindings: SkillFinding[] = [];
+  let keptUnreviewed: string | null = null;
+  if (opts.overwrite && kept.length) {
+    const keptFiles: { path: string; content: string }[] = [];
+    let size = 0;
+    for (const k of kept) {
+      if (k === SKILL_IMPORT_RECORD) continue;
+      try {
+        const content = readPlainText(path.join(folder, k), { root: fs.realpathSync(folder), maxBytes: CONVERTED_MAX });
+        if (content.includes("\u0000") || (size += content.length) > CONVERTED_TOTAL_MAX) throw new Error("too large or not text");
+        keptFiles.push({ path: k, content });
+      } catch {
+        keptUnreviewed ??= k;
+      }
+    }
+    const keptSet = new Set(keptFiles.map((f) => f.path));
+    for (const f of securityFindings(target, review.name, [...review.files, ...keptFiles])) {
+      if (keptSet.has(f.file)) keptFindings.push({ ...f, message: `already in the folder and kept: ${f.message}` });
+    }
+  }
   const clash = there.length || otherSkill ? { folder: there.length > 0, otherSkill } : null;
   const dir = target === "project" ? `skills/${review.name}` : `library/skills/${review.name}`;
   let refusal: string | null = null;
   if (review.blocked) {
     const rules = [...new Set(review.findings.filter((f) => f.level === "block").map((f) => f.rule))];
     refusal = `the security review found what a skill must not do (${rules.join(", ")}) — it cannot be imported`;
+  } else if (keptFindings.some((f) => f.level === "block")) {
+    const rules = [...new Set(keptFindings.filter((f) => f.level === "block").map((f) => f.rule))];
+    refusal = `a file already in ${dir}, which an overwrite keeps, does what a skill must not (${rules.join(", ")}) — remove it, or import under a new name (as)`;
+  } else if (keptUnreviewed !== null) {
+    refusal = `${dir}/${keptUnreviewed} is already there and would be kept, but cannot be reviewed — remove it, or import under a new name (as)`;
   } else if (blocked.length) {
     refusal = `the skill cannot be written into ${dir}: ${blocked.slice(0, 5).join("; ")}`;
   } else if (unreadable) {
@@ -843,7 +877,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
     target,
     ...(shelf.workspace ? { workspace: shelf.workspace } : {}),
     dir,
-    findings: review.findings,
+    findings: [...review.findings, ...keptFindings],
     conversion: review.conversion,
     left: review.left,
     blocked: review.blocked,
@@ -947,11 +981,13 @@ export function applySkillImport(
   const changes: { rel: string; before: Buffer | null; mode: number | null; after: string; ino: number; dev: number }[] = [];
   // `fresh`: the name must still be free — linked into place, which fails
   // if another import put a file there since the plan (no overwrite race).
-  const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false) => {
+  const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false, exact = true) => {
     const tmp = path.join(path.dirname(abs), `.imp-${crypto.randomBytes(6).toString("hex")}`);
     try {
-      fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode ? { mode } : {}) });
-      if (mode) fs.chmodSync(tmp, mode);
+      // A new file's mode goes through the umask (the open applies it); a
+      // replaced file's own mode, 0 included, is set exactly.
+      fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode !== undefined ? { mode } : {}) });
+      if (mode !== undefined && exact) fs.chmodSync(tmp, mode);
       if (fresh) fs.linkSync(tmp, abs);
       else fs.renameSync(tmp, abs);
     } finally {
@@ -990,7 +1026,7 @@ export function applySkillImport(
       const want = mode === null ? (code ? 0o755 : 0o644) : code ? mode | ((mode & 0o444) >> 2) : mode;
       if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && want === mode) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      put(abs, after, want, planned.has(f.path));
+      put(abs, after, want, planned.has(f.path), mode !== null);
       const st = fs.lstatSync(abs);
       changes.push({ rel: f.path, before, mode, after: f.content, ino: st.ino, dev: st.dev });
     }

@@ -1276,18 +1276,18 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     }
     // yaml.load's own arguments, up to its closing parenthesis (on the next
     // lines too), name the loader: other text on the line does not.
-    const yamlArgs = (): string => {
-      const m = YAML_LOAD.exec(line);
-      if (!m) return "";
-      const rest = `${line.slice(m.index + m[0].length)}\n${lines.slice(n, n + 3).join("\n")}`;
+    // Every call on the line, each judged by its own arguments: one safe
+    // load does not clear a second one.
+    const yamlCalls = (): string[] => [...line.matchAll(new RegExp(YAML_LOAD.source, "g"))].map((m) => {
+      const rest = `${line.slice(m.index! + m[0].length)}\n${lines.slice(n, n + 3).join("\n")}`;
       let depth = 1;
       for (let k = 0; k < rest.length; k++) {
         if (rest[k] === "(") depth++;
         else if (rest[k] === ")" && --depth === 0) return rest.slice(0, k);
       }
       return rest;
-    };
-    const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && !YAML_SAFE.test(yamlArgs()) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
+    });
+    const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && yamlCalls().some((a) => !YAML_SAFE.test(a)) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
     if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);
     if (DOWNLOAD_RUN.some(hit) || (!warned(/\b(?:curl|wget)\b/) && downloadsThenRuns(line, !prose || fenced ? saved : new Set()))) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
     if (REVERSE_SHELL.some(hit)) push("skill/reverse-shell", file.path, n, line, "opens a shell for a machine elsewhere to drive (a reverse shell)");
