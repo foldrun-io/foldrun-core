@@ -597,19 +597,23 @@ function securityFindings(target: SkillTarget, name: string, files: { path: stri
     const clause = text.slice(0, Math.max(0, at)).split(/[.;!?:]\s|—|\|/).pop() ?? "";
     return at >= 0 && /\b(?:never|don'?t|do\s+not|must\s+not|should\s+not|avoid|instead\s+of|rather\s+than|unsafe|insecure|dangerous)\b/i.test(clause);
   };
+  const proseOf = new Map<string, string[]>();
   const warns = (s: ScanFinding): boolean => {
     if (s.rule !== "supply-chain/pipe-to-shell" || !/\.(?:md|markdown|txt)$/i.test(s.file)) return false;
-    const all = files.find((f) => prefix + f.path === s.file)?.content.split("\n") ?? [];
     // Prose lines only: a line inside a code fence is a command, whatever
-    // words come before it.
-    let fenced = false;
-    const lines = all.map((l) => {
-      if (/^\s*(?:```|~~~)/.test(l)) {
-        fenced = !fenced;
-        return "";
-      }
-      return fenced ? `\u0000${l}` : l;
-    });
+    // words come before it. Worked out once per file.
+    let lines = proseOf.get(s.file);
+    if (!lines) {
+      let fenced = false;
+      lines = (files.find((f) => prefix + f.path === s.file)?.content.split("\n") ?? []).map((l) => {
+        if (/^\s*(?:```|~~~)/.test(l)) {
+          fenced = !fenced;
+          return "";
+        }
+        return fenced ? `\u0000${l}` : l;
+      });
+      proseOf.set(s.file, lines);
+    }
     const prose = (l: string) => !l.startsWith("\u0000");
     if (s.line) return prose(lines[s.line - 1] ?? "") && warnedLine(lines[s.line - 1] ?? "");
     // The count of the ones past the cap: a warning only if every line in the
@@ -712,6 +716,7 @@ function filesUnder(dir: string, strict: boolean): { files: string[]; problem: s
   const files: string[] = [];
   let problem: string | null = null;
   let stop = false;
+  let record = 0;
   const walk = (abs: string, rel: string) => {
     let entries: fs.Dirent[];
     try {
@@ -726,14 +731,18 @@ function filesUnder(dir: string, strict: boolean): { files: string[]; problem: s
       // More than a skill may hold, or deeper: what it holds is not walked.
       // Without strict (no overwrite) it only has to show the folder is
       // taken: it stops there, the list cut short.
-      if (files.length >= limit || r.split("/").length > 32) {
+      // The record the import itself writes is not one of the skill's files.
+      if (files.length - record >= limit || r.split("/").length > 32) {
         if (strict) problem = `${rel || "."} (more, or deeper, than a skill may hold)`;
         else stop = true;
         return;
       }
       if (stop) return;
       if (e.isDirectory()) walk(path.join(abs, e.name), r);
-      else files.push(r);
+      else {
+        files.push(r);
+        if (r === SKILL_IMPORT_RECORD) record = 1;
+      }
     }
   };
   walk(dir, "");

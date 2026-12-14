@@ -1087,6 +1087,8 @@ const UNSAFE_LOAD: RegExp[] = [
   /\bjsonpickle\.decode\s*\(/,
 ];
 const YAML_ARG_BUDGET = 20_000;
+/** yaml.load in JavaScript is js-yaml's, safe by default: PyYAML's rule is not for it. */
+const JS_FILE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i;
 const YAML_LOAD = /\byaml\.load(?:_all)?\s*\(/;
 const YAML_SAFE = /\bLoader\s*=\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\b|,\s*(?:yaml\.)?(?:C?SafeLoader|BaseLoader)\s*$/;
 
@@ -1303,7 +1305,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
         if (next >= lines.length || next - n >= 50 || out.length > YAML_ARG_BUDGET) return out;
       }
     });
-    const load = UNSAFE_LOAD.find(hit) ?? (YAML_LOAD.test(line) && yamlCalls().some((a) => !YAML_SAFE.test(a)) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
+    const load = UNSAFE_LOAD.find(hit) ?? (!JS_FILE.test(file.path) && YAML_LOAD.test(line) && yamlCalls().some((a) => !YAML_SAFE.test(a)) && !warned(YAML_LOAD) ? YAML_LOAD : undefined);
     if (load) push("skill/unsafe-load", file.path, n, line, `${load === YAML_LOAD ? "yaml.load without a safe loader" : "a pickle, dill, marshal or jsonpickle load"} — loading data this way can run code hidden in it`);
     if (DOWNLOAD_RUN.some(hit) || (!warned(/\b(?:curl|wget)\b/) && downloadsThenRuns(line, !prose || fenced ? saved : new Set()))) push("skill/download-run", file.path, n, line, "downloads a program and runs it unreviewed");
     if (REVERSE_SHELL.some(hit)) push("skill/reverse-shell", file.path, n, line, "opens a shell for a machine elsewhere to drive (a reverse shell)");

@@ -795,3 +795,10 @@ test("Codex round 20: a fenced curl | sh after warning words still blocks; a 074
     fs.chmodSync(path.join(workspaceDir("acme", "desk"), "skills", "tidy", "scripts", "a.sh"), 0o744);
     assert.ok(planSkillImport("acme", { workspace: "desk" }, r, { overwrite: true }).overwritten.includes("scripts/a.sh"));
   }));
+
+test("Codex round 21: js-yaml's yaml.load is not PyYAML's", () => {
+  const js = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/y.mjs": "import yaml from 'js-yaml';\nconst d = yaml.load(text);\n" }, "tidy"), { target: "project" });
+  assert.deepEqual(js.findings.filter((f) => f.rule === "skill/unsafe-load"), []);
+  const py = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/y.py": "import yaml\nd = yaml.load(text)\n" }, "tidy"), { target: "project" });
+  assert.ok(py.findings.some((f) => f.rule === "skill/unsafe-load"));
+});
