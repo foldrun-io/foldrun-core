@@ -58,35 +58,38 @@ const obj = (v: unknown): Record<string, unknown> =>
 /** The most of an agents/openai.yaml read: it holds a few labels and flags. */
 export const CODEX_SKILL_YAML_MAX = 64 * 1024;
 
+/** Over the cap in UTF-8 bytes, as the runner's capped read measures it. */
+const tooBig = (text: string): boolean => Buffer.byteLength(text, "utf8") > CODEX_SKILL_YAML_MAX;
+
 /** Why a skill's agents/openai.yaml leaves its policy unread, or null: YAML
  *  that does not parse, or an `allow_implicit_invocation` that is not a
  *  flag. Either way the skill is offered to the model, Codex's default. */
 export function codexSkillYamlProblem(text: string): string | null {
-  const ignored = "so the model may start this skill";
-  if (text.length > CODEX_SKILL_YAML_MAX) return `agents/openai.yaml is larger than ${CODEX_SKILL_YAML_MAX / 1024} KiB and is not read — its policy is ignored, ${ignored}`;
+  const ignored = "only SKILL.md's own settings decide who starts this skill";
+  if (tooBig(text)) return `agents/openai.yaml is larger than ${CODEX_SKILL_YAML_MAX / 1024} KiB and is not read — its policy is ignored: ${ignored}`;
   let data: unknown;
   try {
     data = parseYamlFile(text);
   } catch {
-    return `agents/openai.yaml is not YAML foldrun can read — its policy is ignored, ${ignored}`;
+    return `agents/openai.yaml is not YAML foldrun can read — its policy is ignored: ${ignored}`;
   }
   if (data === null || data === undefined) return null;
-  if (typeof data !== "object" || Array.isArray(data)) return `agents/openai.yaml is not a map of keys — its policy is ignored, ${ignored}`;
+  if (typeof data !== "object" || Array.isArray(data)) return `agents/openai.yaml is not a map of keys — its policy is ignored: ${ignored}`;
   const policy = (data as Record<string, unknown>).policy;
   if (policy === undefined || policy === null) return null;
-  if (typeof policy !== "object" || Array.isArray(policy)) return `agents/openai.yaml's \`policy:\` is not a map of keys — it is ignored, ${ignored}`;
+  if (typeof policy !== "object" || Array.isArray(policy)) return `agents/openai.yaml's \`policy:\` is not a map of keys — it is ignored: ${ignored}`;
   const value = (policy as Record<string, unknown>).allow_implicit_invocation;
   if (value === undefined || value === null || skillFlag(value) !== undefined) return null;
-  // Never String() a parsed map: its own `toString` key may not be a function.
-  const shown = typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? `\`${value}\`` : Array.isArray(value) ? "a list" : "a map";
-  return `agents/openai.yaml's \`allow_implicit_invocation:\` is ${shown}, not true or false — it is ignored, ${ignored}`;
+  // The value is never echoed: a pasted credential must not reach check's
+  // output (scanSecrets redacts it), and a parsed map may not even print.
+  return `agents/openai.yaml's \`allow_implicit_invocation:\` is not true or false (yes/no, on/off and 1/0 also read) — it is ignored: ${ignored}`;
 }
 
 /** A Codex skill's `agents/openai.yaml`, read for the fields foldrun uses.
  *  A file that does not parse reads as nothing, never as an error: the
  *  skill still loads from its SKILL.md. */
 export function readCodexSkillYaml(text: string): CodexSkillMeta {
-  if (text.length > CODEX_SKILL_YAML_MAX) return {};
+  if (tooBig(text)) return {};
   // Read as the YAML file it is, never wrapped as frontmatter: a comment
   // or the document marker `---` at its top would end such a block empty.
   let data: Record<string, unknown>;
@@ -127,7 +130,7 @@ export function skillInvoke(skill: Record<string, unknown>, codex: CodexSkillMet
 export function skillFlagProblem(value: unknown): string | null {
   return value === null || value === undefined || skillFlag(value) !== undefined
     ? null
-    : `"${String(value)}" is not true or false (yes/no, on/off and 1/0 also read) — as written it is ignored`;
+    : "is not true or false (yes/no, on/off and 1/0 also read) — as written it is ignored";
 }
 
 /** Whether the model may be offered the skill. */

@@ -1283,6 +1283,10 @@ export const STRICT_FRONTMATTER_PATH = /^(AGENTS\.md|agents\/[^/]+\/agent\.md|fl
 
 /** A skill file in either layout the runtime discovers: <name>/SKILL.md, or
  *  the flat <name>.md, under skills/ or .agents/skills/, in the library too. */
+/** A folder skill's SKILL.md in a root the runtime discovers (skillsInScope:
+ *  an agent's skills/, the project's skills/ and .agents/skills/, the
+ *  library's): the only layout whose agents/openai.yaml it reads. */
+const SKILL_FOLDER_FILE = /^(?:library\/)?(?:agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\/SKILL\.md$/;
 const SKILL_FILE = /(?:^|\/)skills\/(?:[^/]+\/SKILL\.md|[^/]+\.md)$/;
 
 const RUNTIME_WRITTEN = /(?:^|\/)(?:\.cache|\.npm|\.local|\.pnpm-store|\.yarn|\.foldrun)\//;
@@ -1522,6 +1526,15 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
 
   // Files by path, for a skill's Codex sidecar (agents/openai.yaml).
   const byPath = new Map(files.map((f) => [f.path, f] as const));
+  // A sidecar that is not UTF-8 text (UTF-16, binary) is read as nothing by
+  // the runtime: said here, since the text pass below skips it.
+  for (const f of files) {
+    if (isText(f) || RUNTIME_WRITTEN.test(f.path) || !/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) continue;
+    const skillMd = f.path.replace(/agents\/openai\.yaml$/, "SKILL.md");
+    if (!byPath.has(skillMd) || !SKILL_FOLDER_FILE.test(skillMd)) continue;
+    const why = "agents/openai.yaml is not UTF-8 text, so it is not read: only SKILL.md's own settings decide who starts this skill";
+    push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
+  }
   for (const f of files.filter(isText)) {
     const lines = f.content.split(/\r?\n/);
     ignoresByFile.set(f.path, readIgnores(f, lines, push));
@@ -1531,7 +1544,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     // the model: said on the sidecar of a skill the runtime loads (FOL-799).
     if (/(?:^|\/)agents\/openai\.yaml$/.test(f.path)) {
       const skillMd = f.path.replace(/agents\/openai\.yaml$/, "SKILL.md");
-      const why = byPath.has(skillMd) && schemaKindOf(skillMd) === "skill" ? codexSkillYamlProblem(f.content) : null;
+      const why = byPath.has(skillMd) && SKILL_FOLDER_FILE.test(skillMd) ? codexSkillYamlProblem(f.content) : null;
       if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
     }
     scanContent(f, lines, push);
@@ -1569,9 +1582,10 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     // as likely a README beside the skills as a skill.
     // A skill whose YAML the runtime recovers (parseLenient) is checked on
     // what it recovered: it loads, so who may start it still matters.
-    const recovered = schema === "skill" && opensFrontmatter(f.content) ? parseLenient(f.content) : null;
+    const strict = schema || docKind(f.path) ? frontOf(f.content, f.path) : null;
+    const recovered = !strict && schema === "skill" && opensFrontmatter(f.content) ? parseLenient(f.content) : null;
     const data = schema || docKind(f.path)
-      ? (frontOf(f.content, f.path) ??
+      ? (strict ??
         (recovered && !recovered.failed ? recovered.data : null) ??
         (schema === "skill" && /\/SKILL\.md$|^SKILL\.md$/.test(f.path) && !opensFrontmatter(f.content) ? {} : null))
       : null;
@@ -1579,7 +1593,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     if (schema) {
       // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy
       // counts in who may start the skill (FOL-799).
-      const sidecar = schema === "skill" && /(?:^|\/)SKILL\.md$/.test(f.path) ? byPath.get(f.path.replace(/SKILL\.md$/, "agents/openai.yaml")) : undefined;
+      const sidecar = schema === "skill" && SKILL_FOLDER_FILE.test(f.path) ? byPath.get(f.path.replace(/SKILL\.md$/, "agents/openai.yaml")) : undefined;
       const codex = sidecar && isText(sidecar) ? readCodexSkillYaml(sidecar.content) : {};
       for (const p of frontmatterProblems(schema, data, nearestField, codex)) {
         // Fingerprint the key's own line, not the parsed value: a YAML alias

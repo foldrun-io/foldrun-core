@@ -170,7 +170,7 @@ test("a sidecar that is a FIFO is refused, not waited on", { skip: process.platf
 });
 
 test("check on a sidecar: never throws on an odd value, applies the size cap, honours its own ignore, only beside a real skill (Codex round 4)", () => {
-  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation:\n    toString: 1\n")), /is a map, not true or false/);
+  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation:\n    toString: 1\n")), /is not true or false/);
   assert.match(String(codexSkillYamlProblem("policy:\n  - allow_implicit_invocation: false\n")), /`policy:` is not a map/);
   const big = "policy:\n  allow_implicit_invocation: false\n" + "# pad\n".repeat(20_000);
   assert.deepEqual(readCodexSkillYaml(big), {});
@@ -182,4 +182,32 @@ test("check on a sidecar: never throws on an odd value, applies the size cap, ho
     { path: "knowledge/examples/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: flase\n" },
   ]);
   assert.deepEqual(scanned.filter((f) => f.rule === "skill/config" && f.file.endsWith("openai.yaml")), []);
+});
+
+test("sidecar: the cap is in UTF-8 bytes; a value is never echoed; a flat skills/SKILL.md has no sidecar (Codex round 5)", () => {
+  const head = "policy:\n  allow_implicit_invocation: false\n# ";
+  const multibyte = head + "é".repeat(Math.ceil((64 * 1024 - head.length) / 2) + 10) + "\n";
+  assert.ok(multibyte.length <= 64 * 1024 && Buffer.byteLength(multibyte) > 64 * 1024);
+  assert.deepEqual(readCodexSkillYaml(multibyte), {});
+  assert.match(String(codexSkillYamlProblem(multibyte)), /larger than/);
+  const pasted = "PASTEDVALUE";
+  assert.doesNotMatch(String(codexSkillYamlProblem(`policy:\n  allow_implicit_invocation: ${pasted}\n`)), new RegExp(pasted));
+  assert.doesNotMatch(JSON.stringify(frontmatterProblems("skill", { description: "x", "user-invocable": pasted }, () => null)), new RegExp(pasted));
+  const scanned = scanFiles([
+    { path: "skills/SKILL.md", content: "---\ndescription: flat one named SKILL.\nuser-invocable: false\n---\nx\n" },
+    { path: "skills/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n" },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.rule === "skill/config"), []);
+});
+
+test("sidecar: only in roots the runtime reads; a UTF-16 one is reported (Codex round 6)", () => {
+  const utf16 = Buffer.from("policy:\n  allow_implicit_invocation: false\n", "utf16le").toString("latin1");
+  const scanned = scanFiles([
+    { path: "knowledge/examples/skills/deploy/SKILL.md", content: "---\ndescription: example\n---\n" },
+    { path: "knowledge/examples/skills/deploy/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: flase\n" },
+    { path: "library/skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "library/skills/w/agents/openai.yaml", content: "\u0000" + utf16 },
+  ]);
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") && f.rule === "skill/config"), []);
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "library/skills/w/agents/openai.yaml" && /not UTF-8/.test(f.message)));
 });
