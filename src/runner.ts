@@ -20,8 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import matter, { parseLenient, configMatter } from "./matter.ts";
-import { skillInvoke, skillChooseText, readCodexSkillYaml, modelMayStart, CODEX_SKILL_YAML_MAX, type SkillInvoke, type CodexSkillMeta } from "./skill-fields.ts";
-import { readPlainText } from "./safe-open.ts";
+import { skillInvoke, skillChooseText, readCodexSkillDir, modelMayStart, type SkillInvoke } from "./skill-fields.ts";
 import {
   knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra, type ExecOutcome } from "./step-exec.ts";
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
@@ -599,18 +598,9 @@ export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredS
       const description = skillChooseText(data);
       if (!description) continue;
       // A Codex skill keeps its label and its "only when named" policy in
-      // agents/openai.yaml (FOL-799).
-      const codexFile = path.join(full, "agents", "openai.yaml");
-      // One unreadable sidecar (a folder, no permission) leaves that skill
-      // with its SKILL.md alone; it never stops the scan of every other one.
-      let codex: CodexSkillMeta = {};
-      // Read as a plain regular file inside the skill's own folder, size
-      // capped: a FIFO, a link out or a huge file is refused, not waited on.
-      try {
-        if (fs.existsSync(codexFile)) codex = readCodexSkillYaml(readPlainText(codexFile, { root: fs.realpathSync(full), maxBytes: CODEX_SKILL_YAML_MAX }));
-      } catch {
-        codex = {};
-      }
+      // agents/openai.yaml (FOL-799), read as a capped plain file inside the
+      // skill's folder: a FIFO, a link out or a huge file is no sidecar.
+      const codex = readCodexSkillDir(full);
       out.push({
         name: typeof data.name === "string" && data.name ? data.name : entry,
         description,

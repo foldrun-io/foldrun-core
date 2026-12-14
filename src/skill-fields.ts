@@ -18,11 +18,46 @@
 // foldrun honours what says when a skill loads (the building block's own
 // small header, owner lock 5 Dec 2026); a field that would change how the
 // runner behaves (model, effort, a forked sub-agent, hooks) has its home on
-// the agent, and check says so (skill/portability). Pure functions, no fs:
-// the runner, check and koder each read the files their own way and pass
-// the text here, so all three decide alike.
+// the agent, and check says so (skill/portability). The runner, check and
+// koder all decide through these functions, and the runner and koder read a
+// sidecar through the same readCodexSkillDir.
 
-import { parseYamlFile } from "./matter.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { parseYamlFile, parseLenient, opensFrontmatter } from "./matter.ts";
+import { readPlainText } from "./safe-open.ts";
+
+/**
+ * A SKILL.md's frontmatter as the runner reads it (discoverSkills: lenient,
+ * so an unquoted `description: Deploy: production` still loads), for a
+ * reader that is not the runner — koder. `cut` is a header that opens and
+ * has no closing line in the text given (a read that stopped early): its
+ * settings cannot be known, so the skill is best left out.
+ */
+export function readSkillFront(text: string): { data: Record<string, unknown>; cut: boolean; failed: boolean } {
+  // gray-matter closes the block at the next line that starts `---`.
+  if (opensFrontmatter(text) && !/^\uFEFF?---[^\n]*\r?\n(?:[\s\S]*?\r?\n)?---/.test(text)) return { data: {}, cut: true, failed: false };
+  // `failed`: a header the runner cannot read even leniently — it has no
+  // description there, so discoverSkills never loads it.
+  const read = parseLenient(text);
+  return { data: obj(read.data), cut: false, failed: read.failed };
+}
+
+/**
+ * A skill folder's agents/openai.yaml, read as the runner reads it: a
+ * regular file inside the folder, opened without following a link or
+ * waiting on a FIFO, at most CODEX_SKILL_YAML_MAX bytes. Anything else —
+ * missing, a link, too big, unreadable — is no sidecar.
+ */
+export function readCodexSkillDir(skillDir: string): CodexSkillMeta {
+  const file = path.join(skillDir, "agents", "openai.yaml");
+  try {
+    if (!fs.existsSync(file)) return {};
+    return readCodexSkillYaml(readPlainText(file, { root: fs.realpathSync(skillDir), maxBytes: CODEX_SKILL_YAML_MAX }));
+  } catch {
+    return {};
+  }
+}
 
 /** Who may start a skill. `both` is the default: the model chooses it by its
  *  description, and a person may name it (koder's `/<skill>`). */
