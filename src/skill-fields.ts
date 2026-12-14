@@ -279,16 +279,18 @@ export function skillList(value: unknown): string[] {
   let cur = "";
   let depth = 0;
   let quote: string | null = null;
+  let ps = false;
   for (let i = 0; i < value.length; i++) {
     const ch = value[i]!;
     // Inside a rule's parentheses, quoted text and an escaped character are the rule's own.
     // A backslash, or PowerShell's backtick (where a backslash is a path's own), and not in single quotes.
-    const ps = /^\s*PowerShell\(/.test(cur);
-    if (depth > 0 && i + 1 < value.length && ((ps && ch === "`") || (!ps && ch === "\\" && quote !== "'"))) {
+    if (depth > 0 && i + 1 < value.length && quote !== "'" && ((ps && ch === "`") || (!ps && ch === "\\"))) {
       cur += ch + value[++i];
       continue;
     }
     if (depth > 0 && (ch === '"' || ch === "'")) quote = quote === ch ? null : (quote ?? ch);
+    // Whether the rule is PowerShell's, decided once at its opening parenthesis.
+    if (!quote && ch === "(" && depth === 0) ps = /^\s*PowerShell$/.test(cur);
     if (!quote && ch === "(") depth++;
     if (!quote && ch === ")" && depth > 0) depth--;
     if (depth === 0 && (ch === "," || /\s/.test(ch))) {
@@ -370,8 +372,9 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
       return words[n]!;
     }
     if (envName !== undefined) return env[envName]!;
-    took = true;
-    return words[nameAt.get(name!)!] ?? "";
+    const at = nameAt.get(name!)!;
+    if (at < words.length) took = true;
+    return words[at] ?? "";
   });
   return all !== "" && !took ? `${out.trimEnd()}\n\nARGUMENTS: ${all}` : out;
 }
