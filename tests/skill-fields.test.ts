@@ -256,6 +256,7 @@ test("skill arguments split as a shell splits words", () => {
   assert.deepEqual(splitSkillArgs(`"hello world" second`), ["hello world", "second"]);
   assert.deepEqual(splitSkillArgs(`a 'b c' d\\ e ""`), ["a", "b c", "d e", ""]);
   assert.deepEqual(splitSkillArgs("  "), []);
+  assert.deepEqual(splitSkillArgs("chapter\u00a0one.md two"), ["chapter\u00a0one.md", "two"]);
   assert.deepEqual(splitSkillArgs("a\\\nb \"c\\\nd\""), ["ab", "cd"]);
   assert.deepEqual(splitSkillArgs(`"C:\\work" "say \\"hi\\""`), ["C:\\work", `say "hi"`]);
 });
@@ -317,6 +318,8 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.ok(skillToolRefusal(ps, "PowerShell", { command: "get-content x.txt" }));
   assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": ["PowerShell(Get-Content C:\\work\\notes.txt)"] }), "PowerShell", { command: "Get-Content C:\\work\\notes.txt" }));
   assert.deepEqual(skillList("Bash(echo '(') Write"), ["Bash(echo '(')", "Write"]);
+  assert.deepEqual(skillList("PowerShell(Get-ChildItem 'C:\\work\\') Write"), ["PowerShell(Get-ChildItem 'C:\\work\\')", "Write"]);
+  assert.deepEqual(skillList("Bash(cat 'a\\') Write"), ["Bash(cat 'a\\')", "Write"]);
   assert.ok(skillToolRefusal(ps, "PowerShell", { command: "Microsoft.PowerShell.Management\\Get-Content `\n x.txt" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: `echo ${"x".repeat(70_000)}` }));
   assert.deepEqual(skillToolLimit({ "disallowed-tools": [`Bash(${"git ".repeat(60)}*)`] }).tools, ["Bash"]);

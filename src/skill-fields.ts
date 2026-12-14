@@ -230,6 +230,9 @@ export function skillPortability(skill: Record<string, unknown>): { key: string;
 // ── Arguments (FOL-799 follow-up): `/<skill> …` in koder, as Claude Code
 // fills them. https://code.claude.com/docs/en/skills, read 14 Dec 2026.
 
+/** What a shell splits words on: space, tab, newline (a no-break space is part of a word). */
+const SHELL_SPACE = /[ \t\n\r]/;
+
 /** What follows `/<skill>`, split as a shell splits words: `"two words"` and
  *  `'two words'` are one; a backslash keeps the next character. */
 export function splitSkillArgs(typed: string): string[] {
@@ -255,7 +258,7 @@ export function splitSkillArgs(typed: string): string[] {
     } else if (ch === "\\" && i + 1 < typed.length) {
       cur += typed[++i];
       has = true;
-    } else if (/\s/.test(ch)) {
+    } else if (SHELL_SPACE.test(ch)) {
       if (has || cur) out.push(cur);
       cur = "";
       has = false;
@@ -279,7 +282,8 @@ export function skillList(value: unknown): string[] {
   for (let i = 0; i < value.length; i++) {
     const ch = value[i]!;
     // Inside a rule's parentheses, quoted text and an escaped character are the rule's own.
-    if (depth > 0 && ch === "\\" && i + 1 < value.length) {
+    // …except in PowerShell, or in single quotes, where a backslash is a path's own.
+    if (depth > 0 && ch === "\\" && i + 1 < value.length && quote !== "'" && !/^\s*PowerShell\(/.test(cur)) {
       cur += ch + value[++i];
       continue;
     }
@@ -304,9 +308,9 @@ export function skillArgNames(skill: Record<string, unknown>): string[] {
  *  read from the end, once. */
 function trimTyped(typed: string): string {
   let start = 0;
-  while (start < typed.length && /\s/.test(typed[start]!)) start++;
+  while (start < typed.length && SHELL_SPACE.test(typed[start]!)) start++;
   let end = typed.length;
-  while (end > start && /\s/.test(typed[end - 1]!)) end--;
+  while (end > start && SHELL_SPACE.test(typed[end - 1]!)) end--;
   let slashes = 0;
   while (end - 1 - slashes >= start && typed[end - 1 - slashes] === "\\") slashes++;
   if (end < typed.length && slashes % 2 === 1) end++;
@@ -452,7 +456,8 @@ function flatten(text: string, powershell: boolean): string {
   return powershell ? text.replace(/`\r?\n/g, "").replace(/\\/g, " ").replace(/["'`]/g, "") : text.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "");
 }
 
-/** Whether a command line may hold the pattern's command: its fixed words
+/** Whether a command line's literal text may hold the pattern's command
+ *  (a word a variable supplies when it runs is not seen): its fixed words
  *  found in order, each as whole words, anywhere in the line — inside
  *  `$(…)`, `sh -c "…"`, after `&&` alike, quotes and backslashes taken out
  *  (`git "status"` is `git status` to the shell). Wider than a shell's
