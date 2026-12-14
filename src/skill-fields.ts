@@ -275,9 +275,17 @@ export function skillList(value: unknown): string[] {
   const out: string[] = [];
   let cur = "";
   let depth = 0;
-  for (const ch of value) {
-    if (ch === "(") depth++;
-    if (ch === ")" && depth > 0) depth--;
+  let quote: string | null = null;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    // Inside a rule's parentheses, quoted text and an escaped character are the rule's own.
+    if (depth > 0 && ch === "\\" && i + 1 < value.length) {
+      cur += ch + value[++i];
+      continue;
+    }
+    if (depth > 0 && (ch === '"' || ch === "'")) quote = quote === ch ? null : (quote ?? ch);
+    if (!quote && ch === "(") depth++;
+    if (!quote && ch === ")" && depth > 0) depth--;
     if (depth === 0 && (ch === "," || /\s/.test(ch))) {
       if (cur.trim()) out.push(cur.trim());
       cur = "";
@@ -412,11 +420,11 @@ const MAX_LIMIT_COMMAND = 64 * 1024;
 /** A pattern's fixed words, in order, each marked where a `*` touches it
  *  inside a word (`lint*` matches `lintfix`; `git push *` needs a word
  *  boundary after `push`). The older `rm:*` is `rm *`. */
-function pieces(pattern: string): { text: string; openL: boolean; openR: boolean }[] {
+function pieces(pattern: string, powershell = false): { text: string; openL: boolean; openR: boolean }[] {
   const raw = pattern.trim().replace(/:\*$/, " *").split("*");
   const out: { text: string; openL: boolean; openR: boolean }[] = [];
   raw.forEach((part, i) => {
-    const text = part.replace(/["'\\]/g, "").replace(/\s+/g, " ").trim();
+    const text = flatten(part, powershell).replace(/\s+/g, " ").trim();
     if (!text) return;
     out.push({ text, openL: i > 0 && !/^\s/.test(part), openR: i < raw.length - 1 && !/\s$/.test(part) });
   });
@@ -439,6 +447,11 @@ function wordAt(text: string, piece: { text: string; openL: boolean; openR: bool
   return -1;
 }
 
+/** A command line or a pattern as the check reads both alike. */
+function flatten(text: string, powershell: boolean): string {
+  return powershell ? text.replace(/`\r?\n/g, "").replace(/\\/g, " ").replace(/["'`]/g, "") : text.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "");
+}
+
 /** Whether a command line may hold the pattern's command: its fixed words
  *  found in order, each as whole words, anywhere in the line — inside
  *  `$(…)`, `sh -c "…"`, after `&&` alike, quotes and backslashes taken out
@@ -449,10 +462,9 @@ function commandMayMatch(pattern: string, command: string, caseless: boolean): b
   const fold = (t: string) => (caseless ? t.toLowerCase() : t);
   // PowerShell: a backtick ends a line that goes on, and `Module\Get-Content` is Get-Content.
   // A shell: backslash-newline is nothing, quotes and backslashes are taken out.
-  const flat = caseless ? command.replace(/`\r?\n/g, "").replace(/\\/g, " ").replace(/["'`]/g, "") : command.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "");
-  const text = fold(flat.replace(/\s+/g, " "));
+  const text = fold(flatten(command, caseless).replace(/\s+/g, " "));
   let from = 0;
-  for (const piece of pieces(pattern)) {
+  for (const piece of pieces(pattern, caseless)) {
     const at = wordAt(text, { ...piece, text: fold(piece.text) }, from);
     if (at === -1) return false;
     from = at + piece.text.length;
