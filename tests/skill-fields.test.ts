@@ -112,6 +112,7 @@ test("check: a skill nobody may start is reported", () => {
 test("openai.yaml that opens with the YAML marker `---` (or closes with `...`) still reads (Codex review)", () => {
   assert.deepEqual(readCodexSkillYaml("---\npolicy:\n  allow_implicit_invocation: false\n"), { allowImplicit: false });
   assert.deepEqual(readCodexSkillYaml("---\npolicy:\n  allow_implicit_invocation: false\n...\n"), { allowImplicit: false });
+  assert.deepEqual(readCodexSkillYaml("# a comment\n\n---\npolicy:\n  allow_implicit_invocation: false\n"), { allowImplicit: false });
 });
 
 test("an unreadable openai.yaml leaves that skill on its SKILL.md and stops nothing else (Codex review)", () => {
@@ -133,7 +134,10 @@ test("check: a misspelt flag is reported; the Codex policy counts toward 'nobody
     { path: "skills/w/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n" },
     { path: "skills/flat.md", content: "---\nname: flat\ndescription: F.\nmodel: opus\n---\nx\n" },
     { path: "skills/README.md", content: "# Our skills\n" },
+    { path: "hooks/skills/hook.md", content: "---\non: tool.before\n---\nx\n" },
+    { path: "knowledge/skills/onboarding.md", content: "---\ntitle: Onboarding\nmodel: opus\n---\nx\n" },
   ]);
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") || (f.file.startsWith("hooks/") && /skill/.test(f.rule))), [], "a hook or a note in a folder named skills is not a skill");
   assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/w/SKILL.md" && /allow_implicit_invocation/.test(f.message)));
   assert.ok(scanned.some((f) => f.rule === "skill/portability" && f.file === "skills/flat.md"));
   assert.deepEqual(scanned.filter((f) => f.file === "skills/README.md"), [], "a flat file with no frontmatter beside the skills is not reported");

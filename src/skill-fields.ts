@@ -22,7 +22,7 @@
 // the runner, check and koder each read the files their own way and pass
 // the text here, so all three decide alike.
 
-import { configMatter } from "./matter.ts";
+import { parseYamlFile } from "./matter.ts";
 
 /** Who may start a skill. `both` is the default: the model chooses it by its
  *  description, and a person may name it (koder's `/<skill>`). */
@@ -59,13 +59,11 @@ const obj = (v: unknown): Record<string, unknown> =>
  *  A file that does not parse reads as nothing, never as an error: the
  *  skill still loads from its SKILL.md. */
 export function readCodexSkillYaml(text: string): CodexSkillMeta {
+  // Read as the YAML file it is, never wrapped as frontmatter: a comment
+  // or the document marker `---` at its top would end such a block empty.
   let data: Record<string, unknown>;
-  // The file is YAML on its own, and may open with the document marker
-  // `---` (or close with `...`): taken off before it is read as a
-  // frontmatter block, or the marker would end that block empty.
-  const yaml = text.replace(/^\uFEFF?---[ \t]*\r?\n/, "").replace(/\r?\n(?:\.\.\.|---)[ \t]*\s*$/, "\n");
   try {
-    data = obj(configMatter(`---\n${yaml}\n---\n`).data);
+    data = obj(parseYamlFile(text));
   } catch {
     return {};
   }

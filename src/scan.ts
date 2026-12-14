@@ -1520,6 +1520,8 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   const flows: FlowFacts[] = [];
   const toolDefs = new Map<string, ToolFacts>();
 
+  // Files by path, for a skill's Codex sidecar (agents/openai.yaml).
+  const byPath = new Map(files.map((f) => [f.path, f] as const));
   for (const f of files.filter(isText)) {
     const lines = f.content.split(/\r?\n/);
     ignoresByFile.set(f.path, readIgnores(f, lines, push));
@@ -1563,7 +1565,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     if (schema) {
       // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy
       // counts in who may start the skill (FOL-799).
-      const sidecar = schema === "skill" && /(?:^|\/)SKILL\.md$/.test(f.path) ? files.find((g) => g.path === f.path.replace(/SKILL\.md$/, "agents/openai.yaml")) : undefined;
+      const sidecar = schema === "skill" && /(?:^|\/)SKILL\.md$/.test(f.path) ? byPath.get(f.path.replace(/SKILL\.md$/, "agents/openai.yaml")) : undefined;
       const codex = sidecar && isText(sidecar) ? readCodexSkillYaml(sidecar.content) : {};
       for (const p of frontmatterProblems(schema, data, nearestField, codex)) {
         // Fingerprint the key's own line, not the parsed value: a YAML alias

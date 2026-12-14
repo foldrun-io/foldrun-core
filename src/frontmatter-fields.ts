@@ -396,8 +396,10 @@ export function schemaKindOf(p: string): SchemaKind | null {
   if (rel === "AGENTS.md" || rel === "project.md") return "agents-md";
   if (/^flows\/[^/]+\.md$/.test(rel)) return "flow";
   if (/^tools\/[^/]+\/tool\.md$/.test(rel) || /^tools\/[^/]+\.md$/.test(rel)) return "tool";
-  // Both layouts discoverSkills loads: <name>/SKILL.md and the flat <name>.md.
-  if (/(?:^|\/)skills\/[^/]+\/SKILL\.md$/.test(rel) || /(?:^|\/)skills\/[^/]+\.md$/.test(rel)) return "skill";
+  // Both layouts discoverSkills loads: <name>/SKILL.md and the flat <name>.md,
+  // the flat one only in the roots it reads (skills/, .agents/skills/, an
+  // agent's own skills/): a hook or a note in a folder named skills is not one.
+  if (/(?:^|\/)skills\/[^/]+\/SKILL\.md$/.test(rel) || /^(?:agents\/[^/]+\/)?(?:\.agents\/)?skills\/[^/]+\.md$/.test(rel)) return "skill";
   if (/^evals\/[^/]+\.md$/.test(rel)) return "eval";
   if (/^hooks\/[^/]+\/hook\.md$/.test(rel)) return "hook";
   return null;
