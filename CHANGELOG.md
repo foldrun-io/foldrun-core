@@ -13,6 +13,27 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [55.0.0] — 2026-12-14
+
+### Breaking changes
+
+- a run.before hook is now asked for chained, storage and (324f760)
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+- `StartDoor` from `@foldrun/core/start-hooks` — its declaration changed
+
+### New in the public API
+
+- `enqueueAutoStart` from `@foldrun/core`
+- `AutoStart` from `@foldrun/core/start-hooks`
+- `startRefusal` from `@foldrun/core/start-hooks`
+- `startHooksBusy` from `@foldrun/core/start-hooks`
+- `checkStartHere` from `@foldrun/core/start-hooks`
+- `isUnreadableHooks` from `@foldrun/core/start-hooks`
+
+- fix(hooks): Codex on FOL-796 — unreadable hooks known across bundles, a replaced queue does not inherit asksStartHooks, a busy eval case is asked again ([90aa2b2](https://github.com/foldrun-io/foldrun-core/commit/90aa2b2))
+- fix(hooks): a queue that does not ask start hooks is never handed an unchecked start (FOL-796) ([79d3947](https://github.com/foldrun-io/foldrun-core/commit/79d3947))
+- feat(hooks)!: a start hook is asked for chained, storage and eval runs too (FOL-796) ([324f760](https://github.com/foldrun-io/foldrun-core/commit/324f760))
+
 ## [54.0.0] — 2026-12-13
 
 ### Breaking changes
