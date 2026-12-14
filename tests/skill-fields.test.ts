@@ -284,6 +284,7 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   assert.equal(e("Do the thing.\n", "with care"), "Do the thing.\n\nARGUMENTS: with care");
   assert.equal(e("Do the thing.", ""), "Do the thing.");
   assert.equal(e("[$0]", "a\\ "), "[a ]");
+  assert.equal(e("[$ARGUMENTS]", " a\\  "), "[a\\ ]");
   // One pass: a value is not read again.
   assert.equal(e("$0", "$ARGUMENTS"), "$ARGUMENTS");
   assert.equal(e("x ${CLAUDE_SKILL_DIR}", "", { skillDir: "$0" }), "x $0");
@@ -313,6 +314,10 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.ok(skillToolRefusal(ps, "mcp__crm__find", {}));
   assert.ok(skillToolRefusal(ps, "mcp__db__query", {}));
   assert.equal(skillToolRefusal(ps, "mcp__crmx__find", {}), null);
+  const one = skillToolLimit({ "disallowed-tools": "mcp__crm__find Bash(npm run lint*)" });
+  assert.ok(skillToolRefusal(one, "mcp__crm__find", {}));
+  assert.equal(skillToolRefusal(one, "mcp__crm__find__preview", {}), null);
+  assert.ok(skillToolRefusal(one, "Bash", { command: "npm run lintfix" }));
   const other = skillToolLimit({ "disallowed-tools": "Read(./private/**) MultiEdit constructor" });
   assert.deepEqual(other.tools.sort(), ["Edit", "MultiEdit", "Read", "constructor"]);
   // A long near-miss line is answered at once.

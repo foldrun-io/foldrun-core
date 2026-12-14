@@ -310,9 +310,9 @@ export interface SkillExpandContext {
  * took it, `ARGUMENTS: <typed>` is added at the end.
  */
 export function expandSkillBody(body: string, typed: string, ctx: SkillExpandContext = {}): string {
-  const all = typed.trim();
-  // Split as typed: a trailing `\ ` is part of the last word.
-  const words = splitSkillArgs(typed.replace(/^\s+/, ""));
+  // As typed, without the space around it — but an escaped last space (`a\ `) is part of it.
+  const all = typed.replace(/^\s+/, "").replace(/(?<!\\)\s+$/, "");
+  const words = splitSkillArgs(all);
   const names = new Set(ctx.names ?? []);
   const nameAt = new Map((ctx.names ?? []).map((n, i) => [n, i]));
   const env: Record<string, string | undefined> = {
@@ -339,7 +339,7 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
     took = true;
     return words[nameAt.get(name!)!] ?? "";
   });
-  return all && !took ? `${out.replace(/\s+$/, "")}\n\nARGUMENTS: ${all}` : out;
+  return all.trim() && !took ? `${out.replace(/\s+$/, "")}\n\nARGUMENTS: ${all}` : out;
 }
 
 // ── Tools a skill turns off (`disallowed-tools`) for the turn it starts.
@@ -382,39 +382,49 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
   return { tools: [...tools], patterns };
 }
 
-/** A pattern's fixed words, in order: `git push *` → ["git push"];
- *  the older `rm:*` → ["rm"]. */
-function pieces(pattern: string): string[] {
-  return pattern.trim().replace(/:\*$/, " *").split("*").map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
+/** A pattern's fixed words, in order, each marked where a `*` touches it
+ *  inside a word (`lint*` matches `lintfix`; `git push *` needs a word
+ *  boundary after `push`). The older `rm:*` is `rm *`. */
+function pieces(pattern: string): { text: string; openL: boolean; openR: boolean }[] {
+  const raw = pattern.trim().replace(/:\*$/, " *").split("*");
+  const out: { text: string; openL: boolean; openR: boolean }[] = [];
+  raw.forEach((part, i) => {
+    const text = part.replace(/["'\\]/g, "").replace(/\s+/g, " ").trim();
+    if (!text) return;
+    out.push({ text, openL: i > 0 && !/^\s/.test(part), openR: i < raw.length - 1 && !/\s$/.test(part) });
+  });
+  return out;
 }
 
 const WORD = /[A-Za-z0-9_.\/-]/;
-/** Where `piece` occurs in `text` from `from` on, standing as whole words. */
-function wordAt(text: string, piece: string, from: number): number {
-  for (let at = text.indexOf(piece, from); at !== -1; at = text.indexOf(piece, at + 1)) {
+/** Where `piece` occurs in `text` from `from` on, standing as whole words
+ *  except on an edge a `*` touches. */
+function wordAt(text: string, piece: { text: string; openL: boolean; openR: boolean }, from: number): number {
+  const p = piece.text;
+  for (let at = text.indexOf(p, from); at !== -1; at = text.indexOf(p, at + 1)) {
     const before = at === 0 ? "" : text[at - 1]!;
-    const after = text[at + piece.length] ?? "";
-    if ((!WORD.test(piece[0]!) || !WORD.test(before)) && (!WORD.test(piece.at(-1)!) || !WORD.test(after))) return at;
+    const after = text[at + p.length] ?? "";
+    const leftOk = piece.openL || !WORD.test(p[0]!) || !WORD.test(before);
+    const rightOk = piece.openR || !WORD.test(p.at(-1)!) || !WORD.test(after);
+    if (leftOk && rightOk) return at;
   }
   return -1;
 }
 
 /** Whether a command line may hold the pattern's command: its fixed words
  *  found in order, each as whole words, anywhere in the line — inside
- *  `$(…)`, `sh -c "…"`, after `&&` alike. Wider than a shell's reading on
- *  purpose (it can refuse a line that only prints the words), never
- *  narrower; linear, so a pattern cannot stall the check. */
+ *  `$(…)`, `sh -c "…"`, after `&&` alike, quotes and backslashes taken out
+ *  (`git "status"` is `git status` to the shell). Wider than a shell's
+ *  reading on purpose (it can refuse a line that only prints the words),
+ *  never narrower; linear, so a pattern cannot stall the check. */
 function commandMayMatch(pattern: string, command: string, caseless: boolean): boolean {
-  // Quotes and backslashes taken out: `git "status"` is `git status` to the shell.
   const fold = (t: string) => (caseless ? t.toLowerCase() : t);
   const text = fold(command.replace(/["'\\]/g, "").replace(/\s+/g, " "));
   let from = 0;
-  for (const raw of pieces(pattern)) {
-    const piece = fold(raw.replace(/["'\\]/g, ""));
-    if (!piece) continue;
-    const at = wordAt(text, piece, from);
+  for (const piece of pieces(pattern)) {
+    const at = wordAt(text, { ...piece, text: fold(piece.text) }, from);
     if (at === -1) return false;
-    from = at + piece.length;
+    from = at + piece.text.length;
   }
   return true;
 }
@@ -424,7 +434,9 @@ function commandMayMatch(pattern: string, command: string, caseless: boolean): b
  *  the sandbox and the person's asks are. */
 export function skillToolRefusal(limit: SkillToolLimit, tool: string, input: Record<string, unknown> = {}): string | null {
   // `mcp__crm` and `mcp__crm__*` are every tool of that MCP server.
-  const off = limit.tools.find((t) => t === tool || (/^mcp__/.test(t) && tool.startsWith(`${t.replace(/__\*$/, "")}__`)));
+  // A single MCP tool (`mcp__crm__find`) is that tool alone.
+  const server = (t: string) => (/^mcp__[^*]+__\*$/.test(t) ? t.slice(0, -3) : /^mcp__(?:(?!__).)+$/.test(t) ? t : null);
+  const off = limit.tools.find((t) => t === tool || (server(t) !== null && tool.startsWith(`${server(t)}__`)));
   if (off) return `the skill this turn follows turns ${off} off (disallowed-tools)`;
   const command = typeof input.command === "string" ? input.command : null;
   for (const { tool: t, pattern } of limit.patterns) {
