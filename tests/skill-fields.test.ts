@@ -328,6 +328,11 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   // An unclosed rule turns its tool off whole, and the tools after it still count.
   const unclosed = skillToolLimit({ "disallowed-tools": "Bash(git status, Write" }).tools;
   assert.ok(unclosed.includes("Bash") && unclosed.includes("Write"));
+  const inner = skillToolLimit({ "disallowed-tools": "Bash(echo(foo) Write" });
+  assert.ok(inner.tools.includes("Bash") && inner.tools.includes("Write"));
+  assert.deepEqual(skillArgNames({ arguments: ["issue", null, "branch"] }), ["issue", "", "branch"]);
+  const many = skillToolLimit({ "disallowed-tools": Array.from({ length: 60 }, (_, i) => `Bash(cmd${i} *)`) });
+  assert.ok(many.tools.includes("Bash") && many.patterns.length === 0);
   assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": ["PowerShell(Get-Content C:/work/notes.txt)"] }), "PowerShell", { command: "Get-Content C:\\work\\notes.txt" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: "git -C repo 2>/dev/null push" }));
   assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": "ask_person" }), "mcp__foldrun_ask__ask_person", {}));

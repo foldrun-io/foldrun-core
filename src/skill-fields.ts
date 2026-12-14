@@ -301,7 +301,11 @@ export function skillList(value: unknown): string[] {
   // An unclosed rule: its words as items of their own, so the tools after it still count
   // (skillToolLimit turns the tool with the open parenthesis off whole).
   if (depth > 0 || quote) {
-    out.push(...cur.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean));
+    const head = /^\s*([A-Za-z_][\w-]*)\(/.exec(cur);
+    // Its tool as an open rule (`Bash(`), never a pattern that only looks closed.
+    if (head) out.push(`${head[1]}(`);
+    const rest = head ? cur.slice(head[0].length) : cur;
+    out.push(...rest.split(/[\s,]+/).map((t) => t.trim()).filter((t) => t && !/[()]/.test(t)));
     return out;
   }
   if (cur.trim()) out.push(cur.trim());
@@ -310,8 +314,9 @@ export function skillList(value: unknown): string[] {
 
 /** The names `arguments:` gives the words after `/<skill>`, in order. */
 export function skillArgNames(skill: Record<string, unknown>): string[] {
-  // An invalid name keeps its place ("") so the names after it keep theirs.
-  return skillList(skill.arguments).map((n) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n) ? n : ""));
+  // An invalid name (or an empty or odd list entry) keeps its place ("") so the names after it keep theirs.
+  const valid = (n: unknown) => (typeof n === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(n.trim()) ? n.trim() : "");
+  return Array.isArray(skill.arguments) ? skill.arguments.map(valid) : skillList(skill.arguments).map(valid);
 }
 
 /** What was typed without the space around it, an escaped last space kept;
@@ -433,13 +438,18 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
     if (!pattern || pattern === "*" || !COMMAND_TOOLS.has(m[1]!) || pattern.length > MAX_LIMIT_PATTERN || !pieces(pattern).length) for (const n of namesOf(m[1]!)) tools.add(n);
     else patterns.push({ tool: m[1]!, pattern });
   }
-  return { tools: [...tools], patterns };
+  // More patterns for one tool than a call can check quickly: that tool off whole.
+  for (const t of new Set(patterns.map((p) => p.tool))) {
+    if (patterns.filter((p) => p.tool === t).length > MAX_LIMIT_PATTERNS) for (const n of namesOf(t)) tools.add(n);
+  }
+  return { tools: [...tools], patterns: patterns.filter((p) => !tools.has(p.tool)) };
 }
 
 /** Bounds that keep a limit's check quick on the tool-call path: a longer
  *  pattern turns its tool off whole; a longer command line is refused. */
 const MAX_LIMIT_PATTERN = 200;
 const MAX_LIMIT_COMMAND = 64 * 1024;
+const MAX_LIMIT_PATTERNS = 50;
 
 /** A pattern's fixed words, one by one, in order, each marked where a `*`
  *  touches it inside a word (`lint*` matches `lintfix`; `git push *` needs a
