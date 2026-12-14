@@ -1,0 +1,751 @@
+// Import a skill: one a person has elsewhere — Claude Code, Codex, a
+// `.skill` archive, a plain folder — brought into a project or the account
+// library in one step (owner, 14 Dec 2026; plan: foldrun-infra
+// docs/skill-import-plan.md).
+//
+//   1. read     readSkillArchive / readSkillFolder: exactly one skill, its
+//               files as bytes, with every archive trick refused (a path
+//               out, a link, a special file, two names equal but for case,
+//               a bomb, an encrypted entry, a compiled program, a name with
+//               hidden characters). Nothing is written.
+//   2. review   reviewSkill: where it came from, the security review
+//               (scanFiles with the skill rules, nothing in the files able
+//               to quiet a finding), the conversion to foldrun's layout,
+//               and a digest of exactly what would be written.
+//   3. plan     planSkillImport: where it goes, what it adds or would
+//               overwrite, and whether its name is taken.
+//   4. apply    applySkillImport: only with `expect` equal to the digest,
+//               never with a blocking finding, never deleting a file; one
+//               revision, and a record (.import.json) in the skill's folder.
+//
+// Who wrote the skill does not matter (owner): every import gets the same
+// review. The review is a first pass; the sandbox the skill runs in is the
+// second line.
+
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { unzip, ZipError } from "./zip.ts";
+import { scanFiles, scanRule, type ScanFinding } from "./scan.ts";
+import { opensFrontmatter } from "./matter.ts";
+import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE } from "./skill-fields.ts";
+import { PackageError, applyImport, planImport, isPackagedPath, type Package } from "./package.ts";
+import { assertCanonicalCase, assertSafeName, landsInside, listWorkspaces, syncBundleFor, workspaceDir } from "./store.ts";
+import { libraryDir } from "./library.ts";
+import { discoverSkills } from "./runner.ts";
+import { recordRevision, type RevisionFile } from "./history.ts";
+import { MAX_EDITABLE_FILE } from "./paths.ts";
+
+// ---------------------------------------------------------------- types
+
+/** One file of a skill, relative to the skill's own folder (`SKILL.md`,
+ *  `scripts/run.py`), as bytes: nothing is decoded before it is reviewed. */
+export interface SkillFile {
+  path: string;
+  bytes: Buffer;
+}
+
+/** A skill as read, before review. */
+export interface SkillSource {
+  files: SkillFile[];
+  /** The folder the skill was in (the archive's one top folder, or the
+   *  folder read) — its name when SKILL.md gives none. Null for an archive
+   *  with SKILL.md at its top. */
+  folder: string | null;
+  /** Left out while reading, never content: a `.git` folder. */
+  skipped: string[];
+}
+
+export type SkillSourceKind = "claude" | "codex" | "plain";
+export type SkillTarget = "project" | "library";
+export type SkillFindingLevel = "block" | "confirm" | "info";
+
+export interface SkillFinding {
+  rule: string;
+  /** block: the import is refused. confirm: shown, the person confirms by
+   *  installing. info: said, nothing to decide. */
+  level: SkillFindingLevel;
+  /** Relative to the skill's folder. */
+  file: string;
+  line?: number;
+  message: string;
+}
+
+export interface SkillConversion {
+  file: string;
+  change: string;
+  reason: string;
+}
+
+export interface SkillReviewOptions {
+  /** Where it will go: the path a `${CLAUDE_SKILL_DIR}` becomes depends on it. */
+  target: SkillTarget;
+  /** A new name for it (a clash, or a name the person prefers): kebab-case. */
+  as?: string;
+  /** Where the caller found it (the CLI's `claude:` / `codex:`), over what
+   *  the files say. */
+  from?: SkillSourceKind;
+}
+
+export interface SkillReview {
+  source: SkillSourceKind;
+  /** The name it is installed under: its folder and its `name:`. */
+  name: string;
+  /** What it was called where it came from (`name:`, else its folder). */
+  originalName: string;
+  target: SkillTarget;
+  findings: SkillFinding[];
+  /** Every change made to it, and every file left out, with the reason. */
+  conversion: SkillConversion[];
+  /** The converted files, relative to the skill's folder: what is written. */
+  files: { path: string; content: string }[];
+  /** Files of the skill that are not written (listed in `conversion`). */
+  left: string[];
+  /** True while a blocking finding stands: it cannot be installed. */
+  blocked: boolean;
+  /** sha256 over the target, name and converted files: apply needs it back. */
+  digest: string;
+}
+
+/** Where an import goes: a project of the account, or its library. */
+export type SkillImportWhere = { workspace: string } | { library: true };
+
+export interface SkillImportPlan {
+  source: SkillSourceKind;
+  name: string;
+  originalName: string;
+  target: SkillTarget;
+  workspace?: string;
+  /** The skill's folder: `skills/<name>` in the project, `library/skills/<name>`. */
+  dir: string;
+  findings: SkillFinding[];
+  conversion: SkillConversion[];
+  left: string[];
+  blocked: boolean;
+  digest: string;
+  /** Paths written, relative to the skill's folder. */
+  added: string[];
+  /** Files that are there with other text: written only with `overwrite`. */
+  overwritten: string[];
+  unchanged: string[];
+  /** Files already in the folder that the import does not have: kept. */
+  kept: string[];
+  /** The name is taken: by a skill in this folder (`overwrite` replaces its
+   *  files), or by another skill of that name elsewhere (only `as` helps). */
+  clash: null | { folder: boolean; otherSkill: string | null };
+  /** True when apply would go through with these options. */
+  installable: boolean;
+  /** What refuses it, when it is not installable. */
+  refusal: string | null;
+}
+
+export interface SkillImportResult extends SkillImportPlan {
+  written: string[];
+  revision: string | null;
+  record: SkillImportRecord;
+}
+
+/** The small record left in the skill's folder as `.import.json`. */
+export interface SkillImportRecord {
+  format: "foldrun-skill-import";
+  version: 1;
+  source: SkillSourceKind;
+  originalName: string;
+  name: string;
+  importedAt: string;
+  by?: string;
+  digest: string;
+  /** The findings the person saw and installed it with. */
+  accepted: { rule: string; file: string; line?: number }[];
+}
+
+export const SKILL_IMPORT_RECORD = ".import.json";
+
+/** What an archive or folder may hold: a skill is a few documents and
+ *  scripts, not a data set. */
+export const SKILL_IMPORT_LIMITS = { maxEntries: 1000, maxFileBytes: 5 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024 } as const;
+
+const refuse = (message: string, status = 400) => new PackageError(message, status);
+
+// ---------------------------------------------------------------- 1. read
+
+/** Read a `.skill` or `.zip`: exactly one skill, SKILL.md at the top or
+ *  under one top folder. Throws PackageError (400) on anything refused. */
+export function readSkillArchive(zip: Buffer | Uint8Array): SkillSource {
+  const buf = Buffer.isBuffer(zip) ? zip : Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);
+  let entries;
+  try {
+    entries = unzip(buf, SKILL_IMPORT_LIMITS, { modes: true });
+  } catch (err) {
+    if (err instanceof ZipError) throw refuse(`the archive cannot be imported: ${err.message}`);
+    throw err;
+  }
+  for (const e of entries) {
+    const type = (e.mode ?? 0) & 0o170000;
+    if (type === 0o120000) throw refuse(`${shown(e.path)} is a link — a skill holds files, not links`);
+    if (type && type !== 0o100000) throw refuse(`${shown(e.path)} is not a regular file`);
+  }
+  return fromEntries(entries.map((e) => ({ path: e.path, bytes: e.data })), [], null);
+}
+
+/** Read a skill folder on this machine, never following a link: the folder
+ *  itself or anything in it that is a link, a device, a FIFO or a socket is
+ *  refused. Same rules and limits as an archive. */
+export function readSkillFolder(dir: string): SkillSource {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    throw refuse(`no folder at ${dir}`, 404);
+  }
+  if (st.isSymbolicLink()) throw refuse(`${dir} is a link — name the folder it points at`);
+  if (!st.isDirectory()) throw refuse(`${dir} is not a folder`);
+  const out: { path: string; bytes: Buffer }[] = [];
+  const skipped: string[] = [];
+  let total = 0;
+  const walk = (abs: string, rel: string, depth: number) => {
+    if (depth > 20) throw refuse(`${shown(rel)} is nested too deep`);
+    for (const e of fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      const p = path.join(abs, e.name);
+      const s = fs.lstatSync(p);
+      if (s.isSymbolicLink()) throw refuse(`${shown(r)} is a link — a skill holds files, not links`);
+      if (s.isDirectory()) {
+        if (e.name === ".git") {
+          skipped.push(`${r}/`);
+          continue;
+        }
+        walk(p, r, depth + 1);
+        continue;
+      }
+      if (!s.isFile()) throw refuse(`${shown(r)} is not a regular file`);
+      if (e.name === ".DS_Store") continue;
+      if (out.length >= SKILL_IMPORT_LIMITS.maxEntries) throw refuse(`too many files (at most ${SKILL_IMPORT_LIMITS.maxEntries})`);
+      // Opened without following a link and without waiting on a FIFO: what
+      // was checked above may have been swapped since.
+      let fd: number;
+      try {
+        fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+      } catch {
+        throw refuse(`${shown(r)} could not be opened as a plain file`);
+      }
+      try {
+        const fst = fs.fstatSync(fd);
+        if (!fst.isFile()) throw refuse(`${shown(r)} is not a regular file`);
+        if (fst.size > SKILL_IMPORT_LIMITS.maxFileBytes) throw refuse(`${shown(r)} is too large (at most ${SKILL_IMPORT_LIMITS.maxFileBytes} bytes)`);
+        total += fst.size;
+        if (total > SKILL_IMPORT_LIMITS.maxTotalBytes) throw refuse(`the files are too large together (more than ${SKILL_IMPORT_LIMITS.maxTotalBytes} bytes)`);
+        const bytes = Buffer.alloc(fst.size);
+        let got = 0;
+        while (got < bytes.length) {
+          const n = fs.readSync(fd, bytes, got, bytes.length - got, got);
+          if (n === 0) break;
+          got += n;
+        }
+        out.push({ path: r, bytes: bytes.subarray(0, got) });
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  };
+  walk(dir, "", 0);
+  return fromEntries(out, skipped, path.basename(path.resolve(dir)));
+}
+
+/** Zero-width, bidi, tag characters, controls and slash look-alikes: a name
+ *  that reads as one thing and is another. */
+const MISLEADING_NAME = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u2044\u2215\u29f8\uff0f\uff3c]|\uDB40[\uDC00-\uDC7F]/;
+
+/** A name safe to put in a message: what it cannot show is escaped. */
+const shown = (p: string) => JSON.stringify(p).slice(1, -1).replace(MISLEADING_NAME, "?");
+
+/** A compiled program, by its first bytes, whatever its name. */
+function compiledProgram(p: string, b: Buffer): string | null {
+  if (/\.py[co]$/i.test(p) || /(?:^|\/)__pycache__\//.test(p)) return "compiled Python";
+  if (b.length >= 4) {
+    const m = b.readUInt32BE(0);
+    if (m === 0x7f454c46) return "an ELF program";
+    if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca].includes(m)) return "a Mach-O program";
+    if (m === 0x0061736d) return "a WebAssembly module";
+  }
+  if (b.length >= 64 && b[0] === 0x4d && b[1] === 0x5a) {
+    const off = b.readUInt32LE(60);
+    if (off + 4 <= b.length && b.readUInt32BE(off) === 0x50450000) return "a Windows program";
+  }
+  return null;
+}
+
+function fromEntries(entries: { path: string; bytes: Buffer }[], skipped: string[], folder: string | null): SkillSource {
+  if (!entries.length) throw refuse("there are no files in it — a skill is a folder with a SKILL.md");
+  const lower = new Map<string, string>();
+  const dirs = new Map<string, string>();
+  for (const e of entries) {
+    if (MISLEADING_NAME.test(e.path)) throw refuse(`${shown(e.path)}: the name holds hidden or misleading characters`);
+    const parts = e.path.split("/");
+    if (e.path.startsWith("/") || parts.some((s) => s === ".." || s === "." || s === "")) throw refuse(`unsafe path: ${shown(e.path)}`);
+    const key = e.path.normalize("NFC").toLowerCase();
+    const other = lower.get(key);
+    if (other !== undefined) throw refuse(`${shown(other)} and ${shown(e.path)} are the same name but for case or spelling`);
+    lower.set(key, e.path);
+    for (let i = 1; i < parts.length; i++) {
+      const d = parts.slice(0, i).join("/");
+      dirs.set(d.normalize("NFC").toLowerCase(), d);
+    }
+    const compiled = compiledProgram(e.path, e.bytes);
+    if (compiled) throw refuse(`${shown(e.path)} is ${compiled} — a skill brings its source, never a compiled program`);
+  }
+  for (const [key, d] of dirs) {
+    const file = lower.get(key);
+    if (file !== undefined) throw refuse(`${shown(file)} is both a file and the folder ${shown(d)}`);
+  }
+  // Exactly one skill: SKILL.md at the top, or under the one top folder.
+  const skillMds = entries.filter((e) => /(?:^|\/)skill\.md$/i.test(e.path));
+  let root = "";
+  if (!entries.some((e) => e.path === "SKILL.md")) {
+    const tops = new Set(entries.map((e) => (e.path.includes("/") ? e.path.split("/")[0]! : "")));
+    const top = [...tops][0]!;
+    if (tops.size !== 1 || !top || !entries.some((e) => e.path === `${top}/SKILL.md`)) {
+      throw refuse(
+        skillMds.length
+          ? "SKILL.md is not where a skill keeps it — at the top of the archive, or in its one top folder"
+          : "there is no SKILL.md — a skill is a folder with a SKILL.md",
+      );
+    }
+    root = `${top}/`;
+    folder = top;
+  }
+  const extra = skillMds.filter((e) => e.path !== `${root}SKILL.md`);
+  if (extra.length) throw refuse(`it holds more than one skill (${extra.slice(0, 3).map((e) => shown(e.path)).join(", ")}) — import them one at a time`);
+  return {
+    files: entries.map((e) => ({ path: e.path.slice(root.length), bytes: e.bytes })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+    folder,
+    skipped,
+  };
+}
+
+// ---------------------------------------------------------------- 2. review
+
+/** Refused at import: what a skill should never do. The skill rules a check
+ *  reports as warnings, and the older rules that mean the same here. */
+export const SKILL_IMPORT_BLOCKING: ReadonlySet<string> = new Set([
+  "skill/decode-run",
+  "skill/unsafe-load",
+  "skill/download-run",
+  "skill/reverse-shell",
+  "skill/credential-read",
+  "skill/keychain",
+  "skill/persistence",
+  "skill/destructive",
+  "skill/agent-override",
+  "supply-chain/pipe-to-shell",
+  "secret/hardcoded",
+  "content/hidden-unicode",
+]);
+
+/** Shown for the person to confirm, whatever their level in check. */
+const CONFIRM = new Set(["skill/shell-injection", "skill/network", "skill/env-read", "skill/install", "skill/write-outside", "content/injection-phrase"]);
+
+function importLevel(f: ScanFinding): SkillFindingLevel {
+  if (SKILL_IMPORT_BLOCKING.has(f.rule)) return "block";
+  if (CONFIRM.has(f.rule)) return "confirm";
+  if (f.level === "info" || scanRule(f.rule)?.category === "config") return "info";
+  return "confirm";
+}
+
+/** The name rule for a skill folder and its `name:`: kebab-case (store.ts
+ *  SAFE_NAME), at most 64 characters as the Agent Skills format has it. */
+export function normalizeSkillName(raw: string): string {
+  return raw
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/, "");
+}
+
+/** The file types each target keeps in a skill (the project's editable
+ *  paths; the library's text shelf). */
+const LIBRARY_TEXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
+
+function whyLeftOut(target: SkillTarget, name: string, rel: string, content: string | null): string | null {
+  if (rel === SKILL_IMPORT_RECORD) return "the import writes its own record here";
+  if (content === null) return "not text — foldrun keeps a skill's text files only";
+  if (/(?:^|\/)(?:\.env(?:\.[^/]*)?|[^/]+\.env)$/.test(rel)) return "an .env file may hold secrets — put values in the vault (`foldrun secrets set NAME`)";
+  if (target === "project") {
+    return isPackagedPath(`skills/${name}/${rel}`) ? null : "a file type foldrun does not keep in a skill";
+  }
+  try {
+    assertCanonicalCase(rel);
+  } catch {
+    return "a standard file name in the wrong case";
+  }
+  if (!LIBRARY_TEXT.test(rel)) return "a file type the library does not keep";
+  if (content.length > MAX_EDITABLE_FILE) return `larger than the library keeps (${Math.round(MAX_EDITABLE_FILE / 1024)} KB)`;
+  return null;
+}
+
+/** Bytes as text, or null: not UTF-8, or holding a NUL. */
+function asText(b: Buffer): string | null {
+  const s = b.toString("utf8");
+  if (s.includes("\u0000") || !Buffer.from(s, "utf8").equals(b)) return null;
+  return s;
+}
+
+const CLAUDE_FIELDS = ["when_to_use", "disable-model-invocation", "user-invocable", "argument-hint", ...Object.keys(SKILL_FIELDS_ELSEWHERE)];
+const CLAUDE_TEXT = /\$\{?CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\b|(?:^|\s)!`[^`\n]+`|^\s*```!\s*$/m;
+
+/** SKILL.md with its `name:` set to `name`: the line replaced, or added. */
+function withName(text: string, name: string): string {
+  if (!opensFrontmatter(text)) return `---\nname: ${name}\n---\n\n${text}`;
+  const lines = text.split("\n");
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (/^---\s*\r?$/.test(lines[i]!)) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return text; // a header cut short: left as it is, check says so
+  for (let i = 1; i < end; i++) {
+    if (/^name\s*:/.test(lines[i]!)) {
+      lines[i] = `name: ${name}${lines[i]!.endsWith("\r") ? "\r" : ""}`;
+      return lines.join("\n");
+    }
+  }
+  lines.splice(1, 0, `name: ${name}${lines[0]!.endsWith("\r") ? "\r" : ""}`);
+  return lines.join("\n");
+}
+
+/**
+ * Review a skill for import: where it came from, the security review, the
+ * conversion, the digest. Pure: reads nothing but `src`, writes nothing.
+ * Throws PackageError (400) only when it has no usable name.
+ */
+export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillReview {
+  const target: SkillTarget = opts.target === "library" ? "library" : "project";
+  const skillFile = src.files.find((f) => f.path === "SKILL.md");
+  if (!skillFile) throw refuse("there is no SKILL.md — a skill is a folder with a SKILL.md");
+  const skillText = asText(skillFile.bytes);
+  if (skillText === null) throw refuse("SKILL.md is not UTF-8 text");
+  const front = readSkillFront(skillText).data;
+  const frontName = typeof front.name === "string" && front.name.trim() ? front.name.trim() : null;
+  const originalName = frontName ?? src.folder ?? "";
+  let name: string;
+  if (opts.as !== undefined) {
+    try {
+      assertSafeName(opts.as, "skill name");
+    } catch {
+      throw refuse(`"${shown(opts.as)}" is not a skill name — lowercase letters, digits and dashes`);
+    }
+    if (opts.as.length > 64) throw refuse("a skill name is at most 64 characters");
+    name = opts.as;
+  } else {
+    name = normalizeSkillName(originalName);
+    if (!name) throw refuse("the skill has no name foldrun can use — give it one (as)");
+  }
+
+  const hasSidecar = src.files.some((f) => f.path === "agents/openai.yaml");
+  const source: SkillSourceKind =
+    opts.from ?? (hasSidecar ? "codex" : CLAUDE_FIELDS.some((k) => front[k] !== undefined) || CLAUDE_TEXT.test(skillText) ? "claude" : "plain");
+
+  const base = `${target === "project" ? "workspace" : "library"}/skills/${name}`;
+  const conversion: SkillConversion[] = [];
+  const findings: SkillFinding[] = [];
+  const files: { path: string; content: string }[] = [];
+  const left: string[] = [];
+  const oldFolder = src.folder ?? frontName ?? name;
+  const pluginSkill = new RegExp(String.raw`\$\{CLAUDE_PLUGIN_ROOT\}/skills/${oldFolder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=/|\b)`, "g");
+
+  for (const f of src.files) {
+    let content = asText(f.bytes);
+    const why = whyLeftOut(target, name, f.path, content);
+    if (why) {
+      left.push(f.path);
+      conversion.push({ file: f.path, change: "left out", reason: why });
+      findings.push({ rule: "import/left-out", level: "confirm", file: f.path, message: `not imported: ${why}` });
+      continue;
+    }
+    content = content!;
+    // ${CLAUDE_SKILL_DIR} is the skill's own folder in Claude Code; so is
+    // ${CLAUDE_PLUGIN_ROOT}/skills/<this skill>. Here that folder is a path.
+    let n = 0;
+    content = content.replace(/\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR\b/g, () => (n++, base));
+    if (n) conversion.push({ file: f.path, change: `\${CLAUDE_SKILL_DIR} → ${base} (${n}×)`, reason: "Claude Code's name for the skill's folder; in foldrun the folder is this path" });
+    let m = 0;
+    content = content.replace(pluginSkill, () => (m++, base));
+    if (m) conversion.push({ file: f.path, change: `\${CLAUDE_PLUGIN_ROOT}/skills/${oldFolder} → ${base} (${m}×)`, reason: "the skill's folder inside its Claude Code plugin; in foldrun the folder is this path" });
+    const lines = content.split("\n");
+    lines.forEach((l, i) => {
+      if (/\$\{?CLAUDE_PLUGIN_ROOT\b/.test(l)) {
+        findings.push({ rule: "import/plugin-root", level: "confirm", file: f.path, line: i + 1, message: "refers to its Claude Code plugin's folder, which is not imported — what it names will not be there" });
+      }
+    });
+    if (f.path === "SKILL.md" && frontName !== name) {
+      content = withName(content, name);
+      conversion.push({
+        file: "SKILL.md",
+        change: frontName ? `name: ${frontName} → name: ${name}` : `name: ${name} added`,
+        reason: frontName ? "a skill's name is kebab-case, the same as its folder" : "SKILL.md had no name: it takes its folder's",
+      });
+    }
+    files.push({ path: f.path, content });
+  }
+  if (hasSidecar && !left.includes("agents/openai.yaml")) {
+    conversion.push({ file: "agents/openai.yaml", change: "kept as it is", reason: "foldrun reads a Codex skill's agents/openai.yaml: its display name and allow_implicit_invocation" });
+  }
+  for (const p of skillPortability(front)) conversion.push({ file: "SKILL.md", change: `${p.key}: kept, not acted on`, reason: p.message });
+  if (!skillChooseText(front)) {
+    findings.push({ rule: "import/no-description", level: "confirm", file: "SKILL.md", message: "SKILL.md has no description — foldrun does not offer a skill to the model until it has one" });
+  }
+
+  // The review: every text file that will be written, under the path it
+  // will have, with nothing in the files able to quiet a finding.
+  const prefix = target === "project" ? `skills/${name}/` : `library/skills/${name}/`;
+  const scanned = scanFiles(files.map((f) => ({ path: prefix + f.path, content: f.content })), { untrusted: true, skillImport: true });
+  for (const s of scanned) {
+    findings.push({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(prefix) ? s.file.slice(prefix.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message });
+  }
+  const order: Record<SkillFindingLevel, number> = { block: 0, confirm: 1, info: 2 };
+  findings.sort((a, b) => order[a.level] - order[b.level] || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || (a.line ?? 0) - (b.line ?? 0));
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  return {
+    source,
+    name,
+    originalName,
+    target,
+    findings,
+    conversion,
+    files,
+    left,
+    blocked: findings.some((f) => f.level === "block"),
+    digest: skillDigest(target, name, files),
+  };
+}
+
+/** sha256 over the target, the name and every converted file (sorted
+ *  paths, then lengths and bytes): the same skill always gives the same. */
+export function skillDigest(target: SkillTarget, name: string, files: { path: string; content: string }[]): string {
+  const h = crypto.createHash("sha256");
+  h.update(`foldrun-skill-import\0${target}\0${name}\0`);
+  for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    const b = Buffer.from(f.content, "utf8");
+    h.update(`${f.path}\0${b.length}\0`);
+    h.update(b);
+  }
+  return h.digest("hex");
+}
+
+// ---------------------------------------------------------------- 3. plan
+
+const sameText = (a: string, b: string) => a.replace(/\r\n/g, "\n").trimEnd() === b.replace(/\r\n/g, "\n").trimEnd();
+
+function shelfOf(tenant: string, where: SkillImportWhere): { root: string; workspace?: string } {
+  if ("workspace" in where) {
+    assertSafeName(where.workspace, "workspace");
+    if (!listWorkspaces(tenant).some((w) => w.name === where.workspace)) throw refuse(`no project called "${where.workspace}" in this account`, 404);
+    return { root: path.join(workspaceDir(tenant, where.workspace), "skills"), workspace: where.workspace };
+  }
+  return { root: libraryDir(tenant, "skills") };
+}
+
+/** Every file under a folder, relative, links included as names (never read). */
+function filesUnder(dir: string): string[] {
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+  return (fs.readdirSync(dir, { recursive: true }) as string[])
+    .map((e) => String(e).split(path.sep).join("/"))
+    .filter((e) => {
+      try {
+        const s = fs.lstatSync(path.join(dir, e));
+        return s.isFile() || s.isSymbolicLink();
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+}
+
+/**
+ * What importing `review` into a project or the library would do. Writes
+ * nothing. `installable` says whether apply would go through with these
+ * options; `refusal` says why not.
+ */
+export function planSkillImport(tenant: string, where: SkillImportWhere, review: SkillReview, opts: { overwrite?: boolean } = {}): SkillImportPlan {
+  const target: SkillTarget = "workspace" in where ? "project" : "library";
+  if (target !== review.target) throw refuse(`the skill was reviewed for the ${review.target}, not the ${target} — review it again`, 409);
+  const shelf = shelfOf(tenant, where);
+  const folder = path.join(shelf.root, review.name);
+  const there = filesUnder(folder);
+  const added: string[] = [];
+  const overwritten: string[] = [];
+  const unchanged: string[] = [];
+  const blocked: string[] = [];
+  for (const f of [...review.files.map((f) => f.path), SKILL_IMPORT_RECORD]) {
+    const why = targetProblem(shelf.root, `${review.name}/${f}`);
+    if (why) {
+      blocked.push(`${f}: ${why}`);
+      continue;
+    }
+    const abs = path.join(folder, f);
+    if (!fs.existsSync(abs)) added.push(f);
+    else if (f === SKILL_IMPORT_RECORD) overwritten.push(f);
+    else if (sameText(fs.readFileSync(abs, "utf8"), review.files.find((x) => x.path === f)!.content)) unchanged.push(f);
+    else overwritten.push(f);
+  }
+  const mine = new Set([...review.files.map((f) => f.path), SKILL_IMPORT_RECORD]);
+  const kept = there.filter((p) => !mine.has(p));
+  // Another skill of this name in another folder: the runner would see two.
+  let otherSkill: string | null = null;
+  try {
+    const base = path.dirname(shelf.root);
+    otherSkill = discoverSkills(base, "skills").find((s) => s.name === review.name && s.dir !== `skills/${review.name}` && s.path !== `skills/${review.name}.md`)?.path ?? null;
+    if (!otherSkill && fs.existsSync(path.join(shelf.root, `${review.name}.md`))) otherSkill = `skills/${review.name}.md`;
+  } catch {
+    otherSkill = null;
+  }
+  const clash = there.length || otherSkill ? { folder: there.length > 0, otherSkill } : null;
+  const dir = target === "project" ? `skills/${review.name}` : `library/skills/${review.name}`;
+  let refusal: string | null = null;
+  if (review.blocked) {
+    const rules = [...new Set(review.findings.filter((f) => f.level === "block").map((f) => f.rule))];
+    refusal = `the security review found what a skill must not do (${rules.join(", ")}) — it cannot be imported`;
+  } else if (blocked.length) {
+    refusal = `the skill cannot be written into ${dir}: ${blocked.slice(0, 5).join("; ")}`;
+  } else if (otherSkill) {
+    refusal = `another skill is already called "${review.name}" (${otherSkill}) — import it under a new name (as)`;
+  } else if (clash?.folder && !opts.overwrite) {
+    refusal = `${dir} already holds a skill — import it under a new name (as), or overwrite its files (nothing there is deleted)`;
+  }
+  return {
+    source: review.source,
+    name: review.name,
+    originalName: review.originalName,
+    target,
+    ...(shelf.workspace ? { workspace: shelf.workspace } : {}),
+    dir,
+    findings: review.findings,
+    conversion: review.conversion,
+    left: review.left,
+    blocked: review.blocked,
+    digest: review.digest,
+    added,
+    overwritten,
+    unchanged,
+    kept,
+    clash,
+    installable: refusal === null,
+    refusal,
+  };
+}
+
+/** Why a file cannot be written at `rel` under `root`, or null: a link on
+ *  the way, a file where a folder is needed, a folder where the file goes. */
+function targetProblem(root: string, rel: string): string | null {
+  if (!landsInside(root, path.join(root, rel), false)) return "it would land outside through a link";
+  const parts = rel.split("/");
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]!);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cur);
+    } catch {
+      return null;
+    }
+    if (st.isSymbolicLink()) return `${parts.slice(0, i + 1).join("/")} is a link`;
+    const last = i === parts.length - 1;
+    if (!last && !st.isDirectory()) return `${parts.slice(0, i + 1).join("/")} is a file`;
+    if (last && st.isDirectory()) return "a folder is there";
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- 4. apply
+
+/**
+ * Install a reviewed skill. Refused (PackageError) when `expect` is not the
+ * review's digest (409: what was reviewed is not what would be written),
+ * while a blocking finding stands (422), on a name clash without `as` or
+ * `overwrite` (409). Never deletes a file. One revision ("import skill
+ * <name> from <source>"), and `.import.json` in the skill's folder.
+ */
+export function applySkillImport(
+  tenant: string,
+  where: SkillImportWhere,
+  review: SkillReview,
+  opts: { expect: string; overwrite?: boolean; by?: string; now?: Date },
+): SkillImportResult {
+  if (!opts.expect || opts.expect !== skillDigest(review.target, review.name, review.files) || opts.expect !== review.digest) {
+    throw refuse("the skill is not the one that was reviewed (its digest differs) — review it again and install what you saw", 409);
+  }
+  const plan = planSkillImport(tenant, where, review, { overwrite: opts.overwrite });
+  if (!plan.installable) throw refuse(plan.refusal!, review.blocked ? 422 : 409);
+
+  const record: SkillImportRecord = {
+    format: "foldrun-skill-import",
+    version: 1,
+    source: review.source,
+    originalName: review.originalName,
+    name: review.name,
+    importedAt: (opts.now ?? new Date()).toISOString(),
+    ...(opts.by ? { by: opts.by } : {}),
+    digest: review.digest,
+    accepted: review.findings.filter((f) => f.level === "confirm").map((f) => ({ rule: f.rule, file: f.file, ...(f.line ? { line: f.line } : {}) })),
+  };
+  const all = [...review.files, { path: SKILL_IMPORT_RECORD, content: `${JSON.stringify(record, null, 2)}\n` }];
+  const message = `import skill ${review.name} from ${review.source === "plain" ? "file" : review.source}`;
+
+  if ("workspace" in where) {
+    const files = all.map((f) => ({ path: `skills/${review.name}/${f.path}`, content: f.content }));
+    // A package of skill files, written the way every import is: one
+    // revision, all or nothing, never a delete (package.ts).
+    const pkg: Package = {
+      manifest: { format: "foldrun-package", version: 1, kind: "flow", name: review.name, workspace: "", exportedAt: "", files: files.map((f) => f.path) },
+      files,
+    };
+    const pre = planImport(tenant, where.workspace, pkg);
+    if (pre.overwritten.length && !opts.overwrite) throw refuse(`${plan.dir} changed since it was planned — plan the import again`, 409);
+    const r = applyImport(tenant, where.workspace, pkg, { overwrite: opts.overwrite, expect: "merge", message, ...(opts.by ? { by: opts.by } : {}) });
+    return { ...plan, written: r.written.map((p) => p.slice(`skills/${review.name}/`.length)), revision: r.revision, record };
+  }
+
+  // The library: every file checked above, then written in one step, one
+  // revision on the account shelf's history; put back on any failure.
+  const shelf = libraryDir(tenant, "skills");
+  const folder = path.join(shelf, review.name);
+  const changes: (RevisionFile & { rel: string })[] = [];
+  try {
+    for (const f of all) {
+      const abs = path.join(folder, f.path);
+      if (!landsInside(shelf, abs, false)) throw new Error(`${f.path} would land outside the library`);
+      const before = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null;
+      if (before !== null && sameText(before, f.content) && f.path !== SKILL_IMPORT_RECORD) continue;
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, f.content);
+      if (/(?:^|\/)scripts\//.test(f.path)) fs.chmodSync(abs, 0o755);
+      changes.push({ rel: f.path, path: `skills/${review.name}/${f.path}`, before, after: f.content });
+    }
+  } catch (err) {
+    for (const c of changes.reverse()) {
+      const abs = path.join(folder, c.rel);
+      try {
+        if (c.before === null) fs.rmSync(abs, { force: true });
+        else fs.writeFileSync(abs, c.before);
+      } catch {
+        // best effort — the error below is the one to report
+      }
+    }
+    throw new PackageError(`the import could not be written, and nothing was kept: ${err instanceof Error ? err.message : String(err)}`, 500, { cause: err });
+  }
+  for (const c of changes) syncBundleFor(path.join(folder, c.rel), c.before === null ? "Creation" : "Update");
+  const rev = changes.length
+    ? recordRevision(tenant, "@library", changes.map(({ path: p, before, after }) => ({ path: p, before, after })), { message, ...(opts.by ? { by: opts.by } : {}) })
+    : null;
+  return { ...plan, written: changes.map((c) => c.rel), revision: rev?.id ?? null, record };
+}

@@ -387,7 +387,7 @@ export function applyImport(
   tenant: string,
   workspace: string,
   pkg: Package,
-  opts: { overwrite?: boolean; by?: string; expect?: "create" | "merge" } = {},
+  opts: { overwrite?: boolean; by?: string; expect?: "create" | "merge"; message?: string } = {},
 ): ImportResult {
   const plan = planImport(tenant, workspace, pkg);
   // The caller checked permissions for one of these; if the workspace came
@@ -402,7 +402,7 @@ export function applyImport(
     );
   }
   const what = plan.kind === "workspace" ? "workspace" : `${plan.kind} ${plan.name}`;
-  const message = `import ${what}${plan.from ? ` from ${plan.from}` : ""}`.trim();
+  const message = opts.message ?? `import ${what}${plan.from ? ` from ${plan.from}` : ""}`.trim();
   const meta = { ...(opts.by ? { by: opts.by } : {}), message };
 
   if (plan.creates) {
