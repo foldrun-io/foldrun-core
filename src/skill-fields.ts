@@ -78,8 +78,11 @@ export function codexSkillYamlProblem(text: string): string | null {
   const policy = (data as Record<string, unknown>).policy;
   if (policy === undefined || policy === null) return null;
   if (typeof policy !== "object" || Array.isArray(policy)) return `agents/openai.yaml's \`policy:\` is not a map of keys — it is ignored: ${ignored}`;
+  // An omitted key is Codex's default; a key written with no value is a
+  // setting that did not take.
+  if (!Object.hasOwn(policy, "allow_implicit_invocation")) return null;
   const value = (policy as Record<string, unknown>).allow_implicit_invocation;
-  if (value === undefined || value === null || skillFlag(value) !== undefined) return null;
+  if (skillFlag(value) !== undefined) return null;
   // The value is never echoed: a pasted credential must not reach check's
   // output (scanSecrets redacts it), and a parsed map may not even print.
   return `agents/openai.yaml's \`allow_implicit_invocation:\` is not true or false (yes/no, on/off and 1/0 also read) — it is ignored: ${ignored}`;

@@ -131,9 +131,12 @@ export function frontmatterProblems(
   data: Record<string, unknown>,
   near: (key: string, known: readonly string[]) => string | null,
   /** A skill's Codex sidecar (agents/openai.yaml), when the caller has it:
-   *  its policy counts in who may start the skill. */
-  codex: CodexSkillMeta = {},
+   *  its policy counts in who may start the skill. `loaded: false` is a
+   *  SKILL.md outside the roots the runtime reads (a doc example): its
+   *  fields are checked, but not who may start it or what it would do. */
+  skill: { codex?: CodexSkillMeta; loaded?: boolean } = {},
 ): FieldProblem[] {
+  const codex = skill.codex ?? {};
   const fields = FRONTMATTER[kind];
   const known = fields.map((f) => f.key);
   const out: FieldProblem[] = [];
@@ -243,7 +246,7 @@ export function frontmatterProblems(
   }
   // A skill written for Claude Code (FOL-799): who may start it, and the
   // fields that load without effect here, each with its foldrun home.
-  if (kind === "skill") {
+  if (kind === "skill" && skill.loaded !== false) {
     if (skillInvoke(data, codex) === "nobody") {
       const noModel = skillInvoke(data) === "nobody" ? "`disable-model-invocation: true`" : "agents/openai.yaml's `allow_implicit_invocation: false`";
       out.push({ key: "user-invocable", rule: "skill/config", level: "warn", message: `${noModel} and \`user-invocable: false\` together leave nobody to start this skill — it is never used` });

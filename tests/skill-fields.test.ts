@@ -211,3 +211,15 @@ test("sidecar: only in roots the runtime reads; a UTF-16 one is reported (Codex 
   assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") && f.rule === "skill/config"), []);
   assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "library/skills/w/agents/openai.yaml" && /not UTF-8/.test(f.message)));
 });
+
+test("sidecar: a skill named build is read, not called binary; an empty policy value is reported; doc examples are not skills (Codex round 7)", () => {
+  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation:\n")), /not true or false/);
+  assert.equal(codexSkillYamlProblem("policy:\n  other: 1\n"), null);
+  const scanned = scanFiles([
+    { path: "skills/build/SKILL.md", content: "---\nname: build\ndescription: B.\nuser-invocable: false\n---\nx\n" },
+    { path: "skills/build/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: false\n" },
+    { path: "knowledge/examples/skills/x/SKILL.md", content: "---\ndescription: X.\ndisable-model-invocation: true\nuser-invocable: false\nmodel: opus\n---\n" },
+  ]);
+  assert.ok(!scanned.some((f) => f.file === "skills/build/agents/openai.yaml"), "a valid sidecar of a skill named build is not reported");
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("knowledge/") && (f.rule === "skill/config" || f.rule === "skill/portability")), []);
+});
