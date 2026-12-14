@@ -33,7 +33,7 @@ import { refNames } from "./refs.ts";
 import { isRunHook } from "./hooks.ts";
 import { resolveNetwork } from "./network.ts";
 import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
-import { readCodexSkillYaml } from "./skill-fields.ts";
+import { readCodexSkillYaml, codexSkillYamlProblem } from "./skill-fields.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
@@ -1522,6 +1522,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
 
   // Files by path, for a skill's Codex sidecar (agents/openai.yaml).
   const byPath = new Map(files.map((f) => [f.path, f] as const));
+  // A Codex sidecar whose policy cannot be read leaves the skill open to the
+  // model: said on the sidecar, beside a SKILL.md (FOL-799).
+  for (const f of files) {
+    if (!/(?:^|\/)agents\/openai\.yaml$/.test(f.path) || !isText(f)) continue;
+    if (!byPath.has(f.path.replace(/agents\/openai\.yaml$/, "SKILL.md"))) continue;
+    const why = codexSkillYamlProblem(f.content);
+    if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
+  }
   for (const f of files.filter(isText)) {
     const lines = f.content.split(/\r?\n/);
     ignoresByFile.set(f.path, readIgnores(f, lines, push));
@@ -1560,7 +1568,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     // loads: read it as empty, so its required fields are reported.
     // Only the folder form: a flat `skills/<x>.md` with no frontmatter is
     // as likely a README beside the skills as a skill.
-    const data = schema || docKind(f.path) ? (frontOf(f.content, f.path) ?? (schema === "skill" && /\/SKILL\.md$|^SKILL\.md$/.test(f.path) && !opensFrontmatter(f.content) ? {} : null)) : null;
+    // A skill whose YAML the runtime recovers (parseLenient) is checked on
+    // what it recovered: it loads, so who may start it still matters.
+    const recovered = schema === "skill" && opensFrontmatter(f.content) ? parseLenient(f.content) : null;
+    const data = schema || docKind(f.path)
+      ? (frontOf(f.content, f.path) ??
+        (recovered && !recovered.failed ? recovered.data : null) ??
+        (schema === "skill" && /\/SKILL\.md$|^SKILL\.md$/.test(f.path) && !opensFrontmatter(f.content) ? {} : null))
+      : null;
     if (!data) continue;
     if (schema) {
       // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy

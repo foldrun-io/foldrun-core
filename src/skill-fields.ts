@@ -55,6 +55,25 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
+/** The most of an agents/openai.yaml read: it holds a few labels and flags. */
+export const CODEX_SKILL_YAML_MAX = 64 * 1024;
+
+/** Why a skill's agents/openai.yaml leaves its policy unread, or null: YAML
+ *  that does not parse, or an `allow_implicit_invocation` that is not a
+ *  flag. Either way the skill is offered to the model, Codex's default. */
+export function codexSkillYamlProblem(text: string): string | null {
+  let data: Record<string, unknown>;
+  try {
+    data = obj(parseYamlFile(text));
+  } catch {
+    return "agents/openai.yaml is not YAML foldrun can read — its policy is ignored, so the model may start this skill";
+  }
+  const value = obj(data.policy).allow_implicit_invocation;
+  return value === undefined || value === null || skillFlag(value) !== undefined
+    ? null
+    : `agents/openai.yaml's \`allow_implicit_invocation: ${String(value)}\` is not true or false — it is ignored, so the model may start this skill`;
+}
+
 /** A Codex skill's `agents/openai.yaml`, read for the fields foldrun uses.
  *  A file that does not parse reads as nothing, never as an error: the
  *  skill still loads from its SKILL.md. */

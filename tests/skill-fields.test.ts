@@ -10,7 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { discoverSkills, applicableSkills } from "../src/runner.ts";
-import { skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
+import { skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, codexSkillYamlProblem, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
+import { execFileSync } from "node:child_process";
 import { frontmatterProblems } from "../src/frontmatter-schema.ts";
 import { FRONTMATTER } from "../src/frontmatter-fields.ts";
 import { scanFiles } from "../src/scan.ts";
@@ -141,4 +142,29 @@ test("check: a misspelt flag is reported; the Codex policy counts toward 'nobody
   assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/w/SKILL.md" && /allow_implicit_invocation/.test(f.message)));
   assert.ok(scanned.some((f) => f.rule === "skill/portability" && f.file === "skills/flat.md"));
   assert.deepEqual(scanned.filter((f) => f.file === "skills/README.md"), [], "a flat file with no frontmatter beside the skills is not reported");
+});
+
+test("check: an openai.yaml whose policy cannot be read is reported; a recovered skill is still checked; flat roots only (Codex round 3)", () => {
+  assert.match(String(codexSkillYamlProblem("policy:\n  allow_implicit_invocation: flase\n")), /not true or false/);
+  assert.match(String(codexSkillYamlProblem("policy: [unclosed")), /not YAML/);
+  assert.equal(codexSkillYamlProblem("interface:\n  display_name: W\n"), null);
+  const scanned = scanFiles([
+    { path: "skills/w/SKILL.md", content: "---\nname: w\ndescription: W.\n---\nx\n" },
+    { path: "skills/w/agents/openai.yaml", content: "policy:\n  allow_implicit_invocation: flase\n" },
+    { path: "skills/r/SKILL.md", content: "---\nname: r\ndescription: Use when: shipping\ndisable-model-invocation: true\nuser-invocable: false\n---\nx\n" },
+    { path: "agents/reviewer/.agents/skills/release.md", content: "---\ndescription: R.\nmodel: opus\n---\nx\n" },
+  ]);
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/w/agents/openai.yaml"));
+  assert.ok(scanned.some((f) => f.rule === "skill/config" && f.file === "skills/r/SKILL.md" && /nobody/.test(f.message)));
+  assert.deepEqual(scanned.filter((f) => f.file.startsWith("agents/reviewer/") && f.rule === "skill/portability"), []);
+});
+
+test("a sidecar that is a FIFO is refused, not waited on", { skip: process.platform === "win32" }, () => {
+  const root = fixture({ a: { md: "---\nname: a\ndescription: A.\n---\n" } });
+  try {
+    execFileSync("mkfifo", [path.join(root, "skills", "a", "agents", "openai.yaml")]);
+    assert.deepEqual(discoverSkills(root).map((s) => [s.name, s.invoke]), [["a", "both"]]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
