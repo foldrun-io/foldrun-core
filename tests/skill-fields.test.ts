@@ -244,9 +244,10 @@ test("readSkillFront: the runner's lenient read, and a header cut short (koder, 
   assert.equal(r.cut, false);
   assert.equal(skillInvoke(r.data), "person");
   assert.equal(r.data.description, "Deploy: production");
-  assert.deepEqual(readSkillFront("---   \nname: d\ndescription: never closed"), { data: {}, cut: true });
-  assert.deepEqual(readSkillFront("# no header\n"), { data: {}, cut: false });
+  assert.deepEqual(readSkillFront("---   \nname: d\ndescription: never closed"), { data: {}, cut: true, failed: false });
+  assert.deepEqual(readSkillFront("# no header\n"), { data: {}, cut: false, failed: false });
+  assert.equal(readSkillFront("---\ndescription: \"unterminated\ndisable-model-invocation: true\n---\n").failed, true);
   assert.equal(readSkillFront("---\n---\nbody\n").cut, false);
-  assert.deepEqual(readSkillFront("---\nname: d\n----\nbody\n"), { data: { name: "d" }, cut: false });
-  assert.deepEqual(readSkillFront("---\nfalse\n---\n"), { data: {}, cut: false });
+  assert.deepEqual(readSkillFront("---\nname: d\n----\nbody\n"), { data: { name: "d" }, cut: false, failed: false });
+  assert.deepEqual(readSkillFront("---\nfalse\n---\n"), { data: {}, cut: false, failed: false });
 });
