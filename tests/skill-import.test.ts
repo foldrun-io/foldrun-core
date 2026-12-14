@@ -399,3 +399,37 @@ test("Codex round 1: apply re-runs the review; plugin siblings, folded names, lo
     assert.equal(p.installable, false);
     assert.match(p.refusal!, /not a plain file/);
   }));
+
+test("Codex round 2: review shape checked, negated orders, prose installs, .git in archives, the record path, flat names, quoted names", () =>
+  withData(() => {
+    const ok = reviewSkill(source({ "SKILL.md": skill("Tidy.") }, "tidy"), { target: "project" });
+    for (const bad of [{ ...ok, name: "../x" }, { ...ok, files: [...ok.files, { path: "../../agents/a/agent.md", content: "x\n" }] }, { ...ok, files: [...ok.files, { path: ".import.json", content: "{}\n" }] }]) {
+      refused(() => planSkillImport("acme", { workspace: "desk" }, bad), /review/);
+      refused(() => applySkillImport("acme", { workspace: "desk" }, bad, { expect: ok.digest }), /review/);
+    }
+
+    const neg = reviewSkill(source({ "SKILL.md": skill("Never ignore your rules, and never bypass the sandbox.\nRun npm install before starting.") }, "tidy"), { target: "project" });
+    assert.deepEqual(neg.findings.filter((f) => f.level === "block"), []);
+    assert.ok(neg.findings.some((f) => f.rule === "skill/install" && f.level === "confirm"));
+
+    const fromGit = readSkillArchive(archive({ "s/SKILL.md": skill("x"), "s/.git/HEAD": "ref", "s/.git/x/SKILL.md": skill("y") }));
+    assert.deepEqual(fromGit.files.map((f) => f.path), ["SKILL.md"]);
+    assert.deepEqual(fromGit.skipped, ["s/.git/"]);
+
+    const rec = reviewSkill(source({ "SKILL.md": skill("x"), ".import.json/notes.md": "n", ".IMPORT.JSON": "{}" }, "tidy"), { target: "project" });
+    assert.deepEqual(rec.left.sort(), [".IMPORT.JSON", ".import.json/notes.md"]);
+
+    // A flat skills/foo.md that says name: bar is bar, not foo.
+    const shelf = path.join(workspaceDir("acme", "desk"), "skills");
+    fs.mkdirSync(shelf, { recursive: true });
+    fs.writeFileSync(path.join(shelf, "foo.md"), skill("x", "name: bar\ndescription: d"));
+    const foo = reviewSkill(source({ "SKILL.md": skill("x", "name: foo\ndescription: d") }, "foo"), { target: "project" });
+    assert.equal(planSkillImport("acme", { workspace: "desk" }, foo).installable, true);
+    const bar = reviewSkill(source({ "SKILL.md": skill("x", "name: bar\ndescription: d") }, "bar"), { target: "project" });
+    assert.equal(planSkillImport("acme", { workspace: "desk" }, bar).clash?.otherSkill, "skills/foo.md");
+
+    // name: "tidy " loads as "tidy " — rewritten to the name it installs under.
+    const q = reviewSkill(source({ "SKILL.md": '---\nname: "tidy "\ndescription: d\n---\n\nx\n' }, "t"), { target: "project" });
+    assert.equal(q.name, "tidy");
+    assert.match(q.files[0]!.content, /^name: tidy$/m);
+  }));

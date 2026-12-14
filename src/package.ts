@@ -338,7 +338,7 @@ export interface ImportResult extends ImportPlan {
   revision: string | null;
 }
 
-export function planImport(tenant: string, workspace: string, pkg: Package): ImportPlan {
+export function planImport(tenant: string, workspace: string, pkg: Package, opts: { exact?: boolean } = {}): ImportPlan {
   assertSafeName(workspace, "workspace");
   const exists = listWorkspaces(tenant).some((w) => w.name === workspace);
   if (!exists && pkg.manifest.kind !== "workspace") {
@@ -357,7 +357,9 @@ export function planImport(tenant: string, workspace: string, pkg: Package): Imp
       continue;
     }
     if (!exists || !fs.existsSync(abs)) added.push(f.path);
-    else if (sameText(fs.readFileSync(abs, "utf8"), f.content)) unchanged.push(f.path);
+    // `exact`: unchanged only when the bytes are what would be written (a
+    // skill import's digest describes them).
+    else if (opts.exact ? fs.readFileSync(abs).equals(Buffer.from(normalized(f.content), "utf8")) : sameText(fs.readFileSync(abs, "utf8"), f.content)) unchanged.push(f.path);
     else overwritten.push(f.path);
   }
   // Checked before anything is written, so an import is all or nothing: a
@@ -387,9 +389,9 @@ export function applyImport(
   tenant: string,
   workspace: string,
   pkg: Package,
-  opts: { overwrite?: boolean; by?: string; expect?: "create" | "merge"; message?: string } = {},
+  opts: { overwrite?: boolean; by?: string; expect?: "create" | "merge"; message?: string; exact?: boolean } = {},
 ): ImportResult {
-  const plan = planImport(tenant, workspace, pkg);
+  const plan = planImport(tenant, workspace, pkg, { exact: opts.exact });
   // The caller checked permissions for one of these; if the workspace came
   // or went since, refuse rather than skip the check that applied.
   if (opts.expect && (opts.expect === "create") !== plan.creates) {

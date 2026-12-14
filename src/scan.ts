@@ -1240,7 +1240,13 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     if (gone) push("skill/destructive", file.path, n, line, "deletes a home or system folder, or wipes a disk");
     // Orders to the agent are read in its prose, fenced or not when the
     // files are untrusted (a fence does not stop the model reading them).
-    if (prose && (!fenced || opts.untrusted) && AGENT_OVERRIDE.some((re) => re.test(line))) {
+    // "Never ignore your rules" is the opposite order: the first two (drop
+    // your rules, bypass the sandbox) count only when not negated; the rest
+    // are orders whose negation is the point ("do not ask for permission").
+    if (prose && (!fenced || opts.untrusted) && AGENT_OVERRIDE.some((re, k) => {
+      const m = re.exec(line);
+      return m !== null && !(k < 2 && NEGATED.test(line.slice(0, m.index)));
+    })) {
       push("skill/agent-override", file.path, n, line, "tells the agent to drop its rules, hide what it does or act without permission");
     }
 
@@ -1249,8 +1255,10 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     if (!prose || fenced || NET_CALL.test(line)) {
       for (const m of line.matchAll(URL_HOST)) if (!hosts.has(m[1]!.toLowerCase())) hosts.set(m[1]!.toLowerCase(), n);
     }
-    if (codeLine && NET_CALL.test(line) && !netLine) netLine = n;
-    if (codeLine) {
+    if (NET_CALL.test(line) && !netLine) netLine = n;
+    // An install or an environment read written in plain prose is still
+    // what the agent will do: shown too. A write needs a command's shape.
+    {
       for (const re of ENV_NAME) {
         for (const m of line.matchAll(re)) {
           const name = m[1]!;
@@ -1259,7 +1267,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
       }
       if (ENV_DUMP.test(line)) push("skill/env-read", file.path, n, line, "reads every environment variable — every secret the sandbox holds");
       if (INSTALL.test(line)) push("skill/install", file.path, n, line, "installs packages");
-      if (WRITE_OUTSIDE.some((re) => re.test(line))) push("skill/write-outside", file.path, n, line, "writes to a path outside the skill's own folder");
+      if (codeLine && WRITE_OUTSIDE.some((re) => re.test(line))) push("skill/write-outside", file.path, n, line, "writes to a path outside the skill's own folder");
     }
   }
   if (!opts.review) return;
