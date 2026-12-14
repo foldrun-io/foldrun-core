@@ -240,7 +240,7 @@ const SKILL: FieldSpec[] = [
   { key: "license", type: "string", help: "Agent Skills format" },
   { key: "compatibility", type: "string", help: "Agent Skills format" },
   { key: "metadata", type: "object", help: "Agent Skills format" },
-  { key: "allowed-tools", type: ["string", "list"], help: "Agent Skills format: space-separated pre-approved tools (experimental) — not acted on here (skill-fields.ts)" },
+  { key: "allowed-tools", type: ["string", "list"], help: "Agent Skills format: pre-approved tools — never acted on here: a skill does not pre-approve a tool" },
   // Claude Code's own skill fields (code.claude.com/docs/en/skills, read
   // 14 Dec 2026, FOL-799). Two decide who starts the skill and are read
   // (skill-fields.ts skillInvoke); `when_to_use` joins the description.
@@ -249,7 +249,7 @@ const SKILL: FieldSpec[] = [
   { key: "when_to_use", type: "string", help: "Claude Code: more on when to use it — added to the description the model chooses by" },
   { key: "disable-model-invocation", type: ["boolean", "string", "number"], help: "Claude Code: true — only a person starts it (koder's /<skill>); never offered to the model" },
   { key: "user-invocable", type: ["boolean", "string", "number"], help: "Claude Code: false — only the model starts it; left out of koder's / list" },
-  { key: "disallowed-tools", type: ["string", "list"], help: "Claude Code: tools removed while the skill is active — not acted on here" },
+  { key: "disallowed-tools", type: ["string", "list"], help: "Claude Code: tools removed while the skill is active — koder turns them off for the turn /<skill> starts; an agent's tools are its tools: and disallowedTools:" },
   { key: "model", type: "string", help: "Claude Code: the model for the skill's turn — not acted on here; the agent's model: is" },
   { key: "effort", type: "string", help: "Claude Code: effort for the skill's turn — not acted on here; the agent's effort: is" },
   { key: "context", type: "string", help: "Claude Code: fork — run it in a sub-agent; not acted on here (use subagents:)" },
@@ -258,7 +258,7 @@ const SKILL: FieldSpec[] = [
   { key: "hooks", type: "object", help: "Claude Code: hooks while the skill is active — not acted on here (hooks/ and hooks:)" },
   { key: "paths", type: ["string", "list"], help: "Claude Code: file globs that load the skill — not acted on here (when: tags)" },
   { key: "shell", type: "string", help: "Claude Code: bash | powershell for ! command blocks — not acted on here" },
-  { key: "arguments", type: ["string", "list"], help: "Claude Code: named arguments for $name — not filled here yet" },
+  { key: "arguments", type: ["string", "list"], help: "Claude Code: names for the words after /<skill>, used as $name — koder fills them; an agent reads the skill with no arguments" },
   { key: "argument-hint", type: "string", help: "Claude Code: the hint shown while typing /<skill> — koder shows it" },
 ];
 

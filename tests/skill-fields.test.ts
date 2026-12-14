@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { discoverSkills, applicableSkills } from "../src/runner.ts";
-import { readSkillFront, skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, codexSkillYamlProblem, skillPortability, SKILL_FIELDS_ELSEWHERE } from "../src/skill-fields.ts";
+import { readSkillFront, skillFlag, skillInvoke, skillChooseText, readCodexSkillYaml, codexSkillYamlProblem, skillPortability, SKILL_FIELDS_ELSEWHERE, SKILL_FIELDS_KODER_ONLY, splitSkillArgs, skillList, skillArgNames, expandSkillBody, skillToolLimit, skillToolRefusal } from "../src/skill-fields.ts";
 import { execFileSync } from "node:child_process";
 import { frontmatterProblems } from "../src/frontmatter-schema.ts";
 import { FRONTMATTER } from "../src/frontmatter-fields.ts";
@@ -101,7 +101,7 @@ test("check: every Claude Code skill field is known; the ones not acted on name 
   assert.match(notes.find((p) => p.key === "model")!.message, /`model:`/);
   // Every field the portability list names is in the one schema.
   const known = new Set(FRONTMATTER.skill.map((f) => f.key));
-  for (const key of Object.keys(SKILL_FIELDS_ELSEWHERE)) assert.ok(known.has(key), key);
+  for (const key of [...Object.keys(SKILL_FIELDS_ELSEWHERE), ...Object.keys(SKILL_FIELDS_KODER_ONLY)]) assert.ok(known.has(key), key);
   assert.deepEqual(skillPortability({ description: "x" }), []);
 });
 
@@ -250,4 +250,128 @@ test("readSkillFront: the runner's lenient read, and a header cut short (koder, 
   assert.equal(readSkillFront("---\n---\nbody\n").cut, false);
   assert.deepEqual(readSkillFront("---\nname: d\n----\nbody\n"), { data: { name: "d" }, cut: false, failed: false });
   assert.deepEqual(readSkillFront("---\nfalse\n---\n"), { data: {}, cut: false, failed: false });
+});
+
+test("skill arguments split as a shell splits words", () => {
+  assert.deepEqual(splitSkillArgs(`"hello world" second`), ["hello world", "second"]);
+  assert.deepEqual(splitSkillArgs(`a 'b c' d\\ e ""`), ["a", "b c", "d e", ""]);
+  assert.deepEqual(splitSkillArgs("  "), []);
+  assert.deepEqual(splitSkillArgs("chapter\u00a0one.md two"), ["chapter\u00a0one.md", "two"]);
+  assert.deepEqual(splitSkillArgs("a\\\nb \"c\\\nd\""), ["ab", "cd"]);
+  assert.deepEqual(splitSkillArgs(`"C:\\work" "say \\"hi\\""`), ["C:\\work", `say "hi"`]);
+});
+
+test("list fields: a YAML list, or one string split on spaces and commas, a pattern kept whole", () => {
+  assert.deepEqual(skillList("Bash(git add *) Bash(git commit *), Read"), ["Bash(git add *)", "Bash(git commit *)", "Read"]);
+  assert.deepEqual(skillList(["Read", 3, " Grep "]), ["Read", "Grep"]);
+  assert.deepEqual(skillArgNames({ arguments: "issue branch" }), ["issue", "branch"]);
+  // An invalid name keeps its place, so the names after it keep theirs.
+  assert.deepEqual(skillArgNames({ arguments: ["issue", "bad name", "branch"] }), ["issue", "", "branch"]);
+});
+
+test("expandSkillBody fills arguments as Claude Code does", () => {
+  const e = (body: string, typed: string, ctx = {}) => expandSkillBody(body, typed, ctx);
+  assert.equal(e("Fix $ARGUMENTS now", "issue 12"), "Fix issue 12 now");
+  assert.equal(e("$0 then $1, $ARGUMENTS[1]", `"hello world" second`), "hello world then second, second");
+  // One past the words given stays as written.
+  assert.equal(e("a $2 b", "x y"), "a $2 b\n\nARGUMENTS: x y");
+  assert.equal(e("Review $1", "only"), "Review $1\n\nARGUMENTS: only");
+  // A named argument; missing is empty.
+  assert.equal(e("issue $issue on $branch.", "42", { names: ["issue", "branch"] }), "issue 42 on .");
+  assert.equal(e("Review $branch", "42", { names: ["issue", "branch"] }), "Review\n\nARGUMENTS: 42");
+  // Not declared: left alone (a shell variable in the body).
+  assert.equal(e("echo $HOME", "", {}), "echo $HOME");
+  // Escaped: kept as written, without its backslash.
+  assert.equal(e("costs \\$1.00 for $0", "a"), "costs $1.00 for a");
+  // Directories, known and unknown.
+  assert.equal(e("run ${CLAUDE_SKILL_DIR}/x.sh in ${CLAUDE_PROJECT_DIR} ${CLAUDE_PLUGIN_ROOT}", "", { skillDir: "/s", projectDir: "/p" }), "run /s/x.sh in /p ${CLAUDE_PLUGIN_ROOT}");
+  // Nothing took the arguments: added at the end.
+  assert.equal(e("Do the thing.\n", "with care"), "Do the thing.\n\nARGUMENTS: with care");
+  assert.equal(e("Do the thing.", ""), "Do the thing.");
+  assert.equal(e("Do.", "\u00a0"), "Do.\n\nARGUMENTS: \u00a0");
+  assert.equal(e("[$0]", "a\\ "), "[a ]");
+  assert.equal(e("[$ARGUMENTS]", " a\\  "), "[a\\ ]");
+  assert.equal(e("[$ARGUMENTS]", "a\\\\ "), "[a\\\\]");
+  // One pass: a value is not read again.
+  assert.equal(e("$0", "$ARGUMENTS"), "$ARGUMENTS");
+  assert.equal(e("x ${CLAUDE_SKILL_DIR}", "", { skillDir: "$0" }), "x $0");
+  assert.equal(e("id \\${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}", ""), "id ${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}");
+});
+
+test("disallowed-tools: whole tools under every name, and command patterns", () => {
+  const limit = skillToolLimit({ "disallowed-tools": "AskUserQuestion Write Bash(git push *) Bash(rm:*)" });
+  assert.ok(limit.tools.includes("ask_person") && limit.tools.includes("Write"));
+  assert.deepEqual(limit.patterns, [{ tool: "Bash", pattern: "git push *" }, { tool: "Bash", pattern: "rm:*" }]);
+  assert.match(String(skillToolRefusal(limit, "Write", {})), /turns Write off/);
+  assert.equal(skillToolRefusal(limit, "Read", {}), null);
+  assert.match(String(skillToolRefusal(limit, "Bash", { command: "git push origin main" })), /git push \*/);
+  assert.match(String(skillToolRefusal(limit, "Bash", { command: "git push" })), /git push/);
+  assert.match(String(skillToolRefusal(limit, "Bash", { command: "npm test && git push -f" })), /git push/);
+  assert.match(String(skillToolRefusal(limit, "Bash", { command: "rm -rf build" })), /rm:\*/);
+  assert.equal(skillToolRefusal(limit, "Bash", { command: "git status" }), null);
+  assert.equal(skillToolRefusal(limit, "Bash", { command: "rmdir x" }), null);
+  assert.deepEqual(skillToolLimit({ "disallowed-tools": ["Bash(*)"] }).tools, ["Bash"]);
+  // Inside other shell forms, too; a pattern on a tool with no command line turns the tool off.
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "echo $(git   push origin)" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: `sh -c "git push"` }));
+  assert.equal(skillToolRefusal(limit, "Bash", { command: "git pushd" }), null);
+  assert.ok(skillToolRefusal(limit, "Bash", { command: `git "push" origin` }));
+  assert.ok(skillToolRefusal(limit, "mcp__foldrun_ask__ask_person", {}));
+  const ps = skillToolLimit({ "disallowed-tools": "PowerShell(Get-Content *) mcp__crm mcp__db__*" });
+  assert.ok(skillToolRefusal(ps, "PowerShell", { command: "get-content x.txt" }));
+  assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": ["PowerShell(Get-Content C:\\work\\notes.txt)"] }), "PowerShell", { command: "Get-Content C:\\work\\notes.txt" }));
+  assert.deepEqual(skillList("Bash(echo '(') Write"), ["Bash(echo '(')", "Write"]);
+  assert.deepEqual(skillList("PowerShell(Get-ChildItem 'C:\\work\\') Write"), ["PowerShell(Get-ChildItem 'C:\\work\\')", "Write"]);
+  assert.deepEqual(skillList("Bash(cat 'a\\') Write"), ["Bash(cat 'a\\')", "Write"]);
+  assert.deepEqual(skillList("PowerShell(Write-Host `() Write"), ["PowerShell(Write-Host `()", "Write"]);
+  assert.deepEqual(skillList("PowerShell(Write-Host 'a`') Write"), ["PowerShell(Write-Host 'a`')", "Write"]);
+  // An unclosed rule turns its tool off whole, and the tools after it still count.
+  const unclosed = skillToolLimit({ "disallowed-tools": "Bash(git status, Write" }).tools;
+  assert.ok(unclosed.includes("Bash") && unclosed.includes("Write"));
+  const inner = skillToolLimit({ "disallowed-tools": "Bash(echo(foo) Write" });
+  assert.ok(inner.tools.includes("Bash") && inner.tools.includes("Write"));
+  assert.deepEqual(skillArgNames({ arguments: ["issue", null, "branch"] }), ["issue", "", "branch"]);
+  const caught = skillToolLimit({ "disallowed-tools": "Bash(git status, Read(./private/**)" }).tools;
+  assert.ok(caught.includes("Bash") && caught.includes("Read"));
+  assert.ok(skillToolLimit({ "disallowed-tools": ["Bash(echo(foo)"] }).tools.includes("Bash"));
+  assert.deepEqual(skillToolLimit({ "disallowed-tools": ["Bash(echo '(' x)"] }).patterns.length, 1);
+  const many = skillToolLimit({ "disallowed-tools": Array.from({ length: 60 }, (_, i) => `Bash(cmd${i} *)`) });
+  assert.ok(many.tools.includes("Bash") && many.patterns.length === 0);
+  assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": ["PowerShell(Get-Content C:/work/notes.txt)"] }), "PowerShell", { command: "Get-Content C:\\work\\notes.txt" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "git -C repo 2>/dev/null push" }));
+  assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": "ask_person" }), "mcp__foldrun_ask__ask_person", {}));
+  assert.ok(skillToolRefusal(ps, "PowerShell", { command: "Microsoft.PowerShell.Management\\Get-Content `\n x.txt" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: `echo ${"x".repeat(70_000)}` }));
+  assert.deepEqual(skillToolLimit({ "disallowed-tools": [`Bash(${"git ".repeat(60)}*)`] }).tools, ["Bash"]);
+  assert.ok(skillToolRefusal(ps, "mcp__crm__find", {}));
+  assert.ok(skillToolRefusal(ps, "mcp__db__query", {}));
+  assert.equal(skillToolRefusal(ps, "mcp__crmx__find", {}), null);
+  const one = skillToolLimit({ "disallowed-tools": "mcp__crm__find Bash(npm run lint*)" });
+  assert.ok(skillToolRefusal(one, "mcp__crm__find", {}));
+  // `mcp__a__b` may be a server (`a__b`): its tools are refused too.
+  assert.ok(skillToolRefusal(one, "mcp__crm__find__preview", {}));
+  assert.ok(skillToolRefusal(skillToolLimit({ "disallowed-tools": "mcp__sales__eu" }), "mcp__sales__eu__list", {}));
+  assert.ok(skillToolLimit({ "disallowed-tools": `Bash(x ${"a ".repeat(200_000)}` }).tools.includes("Bash"));
+  assert.ok(skillToolRefusal(one, "Bash", { command: "npm run lintfix" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "/usr/bin/git push" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "git pu\\\nsh origin" }));
+  assert.deepEqual(skillToolLimit({ "disallowed-tools": ["Bash(git\n  push *)"] }).patterns.length, 1);
+  const t1 = Date.now();
+  expandSkillBody("$0", `a${" ".repeat(50000)}b`);
+  assert.ok(Date.now() - t1 < 500);
+  const other = skillToolLimit({ "disallowed-tools": "Read(./private/**) MultiEdit constructor" });
+  assert.deepEqual(other.tools.sort(), ["Edit", "MultiEdit", "Read", "constructor"]);
+  // A long near-miss line is answered at once.
+  const slow = skillToolLimit({ "disallowed-tools": "Bash(a*a*a*a*a*a*a*a*b)" });
+  const t0 = Date.now();
+  assert.equal(skillToolRefusal(slow, "Bash", { command: "a ".repeat(5000) }), null);
+  assert.ok(Date.now() - t0 < 500);
+});
+
+test("check: arguments and disallowed-tools say koder uses them; allowed-tools never pre-approves", () => {
+  const notes = skillPortability({ arguments: "a", "disallowed-tools": "Write", "allowed-tools": "Read" });
+  const by = Object.fromEntries(notes.map((n) => [n.key, n.message]));
+  assert.match(by.arguments!, /only when a person starts the skill in koder/);
+  assert.match(by["disallowed-tools"]!, /only when a person starts the skill in koder/);
+  assert.match(by["allowed-tools"]!, /never pre-approves/);
 });
