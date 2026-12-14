@@ -393,9 +393,14 @@ function asText(b: Buffer): string | null {
 const CLAUDE_FIELDS = ["when_to_use", "disable-model-invocation", "user-invocable", "argument-hint", ...Object.keys(SKILL_FIELDS_ELSEWHERE)];
 const CLAUDE_TEXT = /\$\{?CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\b|(?:^|\s)!`[^`\n]+`|^\s*```!\s*$/m;
 
+/** A name as a YAML string: one YAML would read as a number, a flag or
+ *  null (`123`, `true`, `null`, `1e3`) is quoted. */
+const yamlName = (name: string): string =>
+  /^(?:[-+]?(?:\d[\d_]*(?:\.\d*)?(?:e[-+]?\d+)?|0x[0-9a-f]+|0o[0-7]+|\.inf|\.nan)|true|false|yes|no|on|off|y|n|null|~)$/i.test(name) ? `"${name}"` : name;
+
 /** SKILL.md with its `name:` set to `name`: the line replaced, or added. */
 function withName(text: string, name: string): string {
-  if (!opensFrontmatter(text)) return `---\nname: ${name}\n---\n\n${text}`;
+  if (!opensFrontmatter(text)) return `---\nname: ${yamlName(name)}\n---\n\n${text}`;
   const lines = text.split("\n");
   let end = -1;
   for (let i = 1; i < lines.length; i++) {
@@ -416,7 +421,7 @@ function withName(text: string, name: string): string {
     }
     kept.push(lines[i]!);
   }
-  kept.splice(1, 0, `name: ${name}${cr}`);
+  kept.splice(1, 0, `name: ${yamlName(name)}${cr}`);
   return [...kept, ...lines.slice(end)].join("\n");
 }
 
@@ -503,7 +508,18 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     }
     // As it is stored: one trailing newline (package.ts writes it so), so
     // the digest is of the bytes that land.
-    files.push({ path: f.path, content: `${content.trimEnd()}\n` });
+    content = `${content.trimEnd()}\n`;
+    // The converted file meets the target's rules too (a library file may
+    // grow past its size by the conversion), so review and plan agree.
+    const after = whyLeftOut(target, name, f.path, content);
+    if (after && f.path === "SKILL.md") throw refuse(`SKILL.md cannot be imported: ${after}`);
+    if (after) {
+      left.push(f.path);
+      conversion.push({ file: f.path, change: "left out", reason: after });
+      findings.push({ rule: "import/left-out", level: "confirm", file: f.path, message: `not imported: ${after}` });
+      continue;
+    }
+    files.push({ path: f.path, content });
   }
   if (hasSidecar && !left.includes("agents/openai.yaml")) {
     conversion.push({ file: "agents/openai.yaml", change: "kept as it is", reason: "foldrun reads a Codex skill's agents/openai.yaml: its display name and allow_implicit_invocation" });
@@ -843,14 +859,17 @@ export function applySkillImport(
   const shelf = "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "skills") : libraryDir(tenant, "skills");
   const folder = path.join(shelf, review.name);
   const changes: { rel: string; before: Buffer | null; mode: number | null; after: string }[] = [];
-  const put = (abs: string, bytes: Buffer | string, mode?: number) => {
+  // `fresh`: the name must still be free — linked into place, which fails
+  // if another import put a file there since the plan (no overwrite race).
+  const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false) => {
     const tmp = `${abs}.import-${crypto.randomBytes(6).toString("hex")}`;
     fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode ? { mode } : {}) });
+    if (mode) fs.chmodSync(tmp, mode);
     try {
-      fs.renameSync(tmp, abs);
-    } catch (err) {
+      if (fresh) fs.linkSync(tmp, abs);
+      else fs.renameSync(tmp, abs);
+    } finally {
       fs.rmSync(tmp, { force: true });
-      throw err;
     }
   };
   let rev: ReturnType<typeof recordRevision> = null;
@@ -861,10 +880,11 @@ export function applySkillImport(
       const before = fs.existsSync(abs) ? readPlain(abs, { maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes * 2 }) : null;
       const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;
       const after = Buffer.from(f.content, "utf8");
-      if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD) continue;
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
-      put(abs, after, /(?:^|\/)scripts\//.test(f.path) ? 0o755 : 0o644);
+      const want = /(?:^|\/)scripts\//.test(f.path) ? 0o755 : 0o644;
+      if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && (want !== 0o755 || ((mode ?? 0) & 0o111) !== 0)) continue;
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      put(abs, after, want, before === null);
       changes.push({ rel: f.path, before, mode, after: f.content });
     }
     const revFiles: RevisionFile[] = changes.map((c) => ({ path: `skills/${review.name}/${c.rel}`, before: c.before === null ? null : c.before.toString("utf8"), after: c.after }));

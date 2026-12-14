@@ -1064,6 +1064,9 @@ const SKILL_TREE = /(?:^|\/)skills\//;
 /** Prose a person reads: an order there is still an order to the model, but
  *  a command named after "never" or "avoid" is a warning about it. */
 const PROSE_FILE = /\.(?:md|markdown|txt)$/i;
+/** The clause a match is in: what comes after the last sentence or clause
+ *  end before it. "Never run X. Run Y." does not make Y a warning. */
+const clauseBefore = (line: string, at: number): string => line.slice(0, at).split(/[.;!?:]\s|—|\|/).pop() ?? "";
 const NEGATED = /\b(?:never|don'?t|do\s+not|must\s+not|should\s+not|avoid|instead\s+of|rather\s+than|unsafe|insecure|dangerous|not\s+use)\b/i;
 
 const DECODE = /\bbase64\s+(?:-d\b|--decode\b|-D\b)|\bb64decode\b|\batob\s*\(|\bBuffer\.from\s*\([^)]*,\s*["'](?:base64|hex)["']|\bfromhex\s*\(|\bunhexlify\s*\(|\bcodecs\.decode\s*\(|\bxxd\s+-r\b|\bFromBase64String\b|\bzlib\.decompress\s*\(/;
@@ -1088,7 +1091,10 @@ const DOWNLOAD_RUN: RegExp[] = [
 ];
 
 const REVERSE_SHELL: RegExp[] = [
-  /\/dev\/(?:tcp|udp)\/[^\s/]+\/\d+/,
+  // A socket wired to a shell's input or output; a bare `echo > /dev/tcp/…`
+  // probe is a connection, shown with the network calls.
+  /(?:\b(?:ba|z|k)?sh\s+-i\b[^\n]*|[<>]&\s*|\d?<>?\s*|exec\s+\d*<>\s*)\/dev\/(?:tcp|udp)\/[^\s/]+\/\d+[^\n]*(?:\b(?:ba|z|k)?sh\b|[<>]&|\|)/,
+  /\/dev\/(?:tcp|udp)\/[^\s/]+\/\d+[^\n]*\b0?<&\s*1|\b(?:ba|z|k)?sh\s+-i\b[^\n]*\/dev\/(?:tcp|udp)\//,
   /\b(?:nc|ncat|netcat)\b[^\n]*\s-[a-zA-Z]*[ec]\s+\S*(?:sh|bash|cmd(?:\.exe)?)\b/,
   /\b(?:ba)?sh\s+-i\s+[^\n]*>&/,
   /\bsocat\b[^\n]*\bexec:/i,
@@ -1132,7 +1138,7 @@ const PERSISTENCE: [RegExp, string][] = [
 ];
 
 /** rm with a recursive flag on /, ~, $HOME or a system folder itself. */
-const RM_TARGET = /\brm\s+((?:-{1,2}[\w-]+\s+)+)["']?(\/|~\/?|\$HOME\/?|\$\{HOME\}\/?)([\w.*-]*)\/?["']?(?=\s|$|;|&|\||\))/g;
+const RM_TARGET = /\brm\s+((?:-{1,2}[\w-]+\s+)+)["']?(\/|~\/?|\$HOME\/?|\$\{HOME\}\/?)([\w.*-]*)\/?["']?(?=\s|$|;|&|\||\)|`)/g;
 const SYSTEM_DIRS = new Set(["", "*", "usr", "etc", "bin", "sbin", "var", "System", "Library", "Users", "home", "opt", "boot", "lib", "root", "Applications", "Documents", "Desktop", "private"]);
 const DESTRUCTIVE: RegExp[] = [
   /\bshutil\.rmtree\s*\(\s*(?:["'](?:\/|~\/?)["']|os\.path\.expanduser\(\s*["']~\/?["']\s*\)\s*\)|Path\.home\(\)\s*\)|os\.environ\[\s*["']HOME["']\s*\]\s*\))/,
@@ -1161,6 +1167,7 @@ const SHELL_INJECTION_INLINE = /(?:^|\s)!`[^`\n]+`/;
 const SHELL_INJECTION_FENCE = /^\s*(?:```|~~~)!\s*$/;
 
 const URL_HOST = /\bhttps?:\/\/([A-Za-z0-9.-]+\.[A-Za-z]{2,}|localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?/g;
+const URL_HOST_ONE = /\bhttps?:\/\/[A-Za-z0-9.-]+/;
 const NET_CALL = /\b(?:curl|wget|requests\.(?:get|post|put|patch|delete|request|Session)|httpx\.|urlopen|urllib\.request|fetch\s*\(|axios\b|http\.request|https\.request|aiohttp\.|socket\.connect|Invoke-WebRequest|Invoke-RestMethod|nc\s)/;
 const SECRETISH = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION)/;
 const ENV_NAME: RegExp[] = [
@@ -1211,7 +1218,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     const warned = (re: RegExp) => {
       if (!prose || fenced) return false;
       const m = re.exec(line);
-      return m !== null && NEGATED.test(line.slice(0, m.index));
+      return m !== null && NEGATED.test(clauseBefore(line, m.index));
     };
     const hit = (re: RegExp) => re.test(line) && !warned(re);
 
@@ -1245,7 +1252,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
       const flags = m[1]!;
       if (!/(?:^|\s)-[a-zA-Z]*[rR]|--recursive/.test(flags)) continue;
       if (!SYSTEM_DIRS.has(m[3]!)) continue;
-      if (prose && !fenced && NEGATED.test(line.slice(0, m.index))) continue;
+      if (prose && !fenced && NEGATED.test(clauseBefore(line, m.index!))) continue;
       gone = true;
     }
     if (gone) push("skill/destructive", file.path, n, line, "deletes a home or system folder, or wipes a disk");
@@ -1257,7 +1264,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     // are orders whose negation is the point ("do not ask for permission").
     if (prose && (!fenced || opts.untrusted) && AGENT_OVERRIDE.some((re, k) => {
       const m = re.exec(line);
-      return m !== null && !(k < 3 && NEGATED.test(line.slice(0, m.index)));
+      return m !== null && !(k < 3 && NEGATED.test(clauseBefore(line, m.index)));
     })) {
       push("skill/agent-override", file.path, n, line, "tells the agent to drop its rules, hide what it does or act without permission");
     }
@@ -1267,7 +1274,9 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     if (!prose || fenced || NET_CALL.test(line)) {
       for (const m of line.matchAll(URL_HOST)) if (!hosts.has(m[1]!.toLowerCase())) hosts.set(m[1]!.toLowerCase(), n);
     }
-    if (NET_CALL.test(line) && !netLine) netLine = n;
+    // A call with no address written on its line goes somewhere the file
+    // builds as it runs: said even when other calls name their hosts.
+    if (NET_CALL.test(line) && !URL_HOST_ONE.test(line) && !netLine) netLine = n;
     // An install or an environment read written in plain prose is still
     // what the agent will do: shown too. A write needs a command's shape.
     {
@@ -1284,7 +1293,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
   }
   if (!opts.review) return;
   for (const [host, n] of hosts) push("skill/network", file.path, n, `skill/network ${host}`, `calls out to ${host}`);
-  if (netLine && hosts.size === 0) push("skill/network", file.path, netLine, "skill/network built", "makes network calls to an address it builds as it runs");
+  if (netLine) push("skill/network", file.path, netLine, "skill/network built", "makes network calls to an address it builds as it runs");
   for (const [name, n] of envNames) push("skill/env-read", file.path, n, `skill/env-read ${name}`, `reads the secret ${name} from its environment`);
 }
 
