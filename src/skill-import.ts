@@ -730,6 +730,20 @@ function assertReviewShape(review: SkillReview): void {
     const why = whyLeftOut(review.target, review.name, f.path, f.content);
     if (why) throw refuse(`the review names ${shown(f.path)}, which an import does not write: ${why}`, 400);
   }
+  // A file that is also a folder, or one folder spelt two ways, cannot be
+  // written: refused here, as the read refuses it, not halfway through apply.
+  const dirs = new Map<string, string>();
+  for (const f of review.files) {
+    const parts = f.path.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const d = parts.slice(0, i).join("/");
+      const k = d.normalize("NFC").toLowerCase();
+      const was = dirs.get(k);
+      if (was !== undefined && was !== d) throw refuse(`the review spells the folder ${shown(d)} two ways`, 400);
+      dirs.set(k, d);
+    }
+  }
+  for (const k of dirs.keys()) if (seen.has(k)) throw refuse(`the review names ${shown(dirs.get(k)!)} as both a file and a folder`, 400);
   // The name the runner will load it under is the name the plan checks.
   if (readSkillFront(review.files.find((f) => f.path === "SKILL.md")!.content).data.name !== review.name) {
     throw refuse("the review's SKILL.md does not say name: " + review.name, 400);
@@ -970,8 +984,11 @@ export function applySkillImport(
       const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;
       const after = Buffer.from(f.content, "utf8");
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
-      const want = /(?:^|\/)scripts\//.test(f.path) ? 0o755 : 0o644;
-      if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && (want !== 0o755 || ((mode ?? 0) & 0o111) !== 0)) continue;
+      const code = /(?:^|\/)scripts\//.test(f.path);
+      // A new file gets the usual modes; a replaced one keeps its own (a 0600
+      // stays 0600), with execute added for a script where read is allowed.
+      const want = mode === null ? (code ? 0o755 : 0o644) : code ? mode | ((mode & 0o444) >> 2) : mode;
+      if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && want === mode) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       put(abs, after, want, planned.has(f.path));
       const st = fs.lstatSync(abs);

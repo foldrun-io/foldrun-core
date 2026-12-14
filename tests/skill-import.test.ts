@@ -663,3 +663,23 @@ test("Codex round 13: a linked folder in an installed skill is listed, not walke
     const many = reviewSkill(source({ "SKILL.md": skill("x"), "notes.md": warn }, "tidy"), { target: "project" });
     assert.deepEqual(many.findings.filter((f) => f.level === "block"), []);
   }));
+
+test("Codex round 14: replaced files keep their modes, a review with a file that is a folder, decoded argv data", () =>
+  withData(() => {
+    const r = reviewSkill(source({ "SKILL.md": skill("x"), "notes.md": "one\n", "scripts/a.sh": "echo a\n" }, "tidy"), { target: "project" });
+    applySkillImport("acme", { workspace: "desk" }, r, { expect: r.digest });
+    const dir = path.join(workspaceDir("acme", "desk"), "skills", "tidy");
+    fs.chmodSync(path.join(dir, "notes.md"), 0o600);
+    fs.chmodSync(path.join(dir, "scripts", "a.sh"), 0o700);
+    const r2 = reviewSkill(source({ "SKILL.md": skill("x"), "notes.md": "two\n", "scripts/a.sh": "echo b\n" }, "tidy"), { target: "project" });
+    applySkillImport("acme", { workspace: "desk" }, r2, { expect: r2.digest, overwrite: true });
+    assert.equal(fs.statSync(path.join(dir, "notes.md")).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(dir, "scripts", "a.sh")).mode & 0o777, 0o700);
+    const bad = { ...r, files: [...r.files, { path: "notes.md/more.md", content: "x\n" }] };
+    const digest = skillDigest("project", bad.name, bad.files, { source: bad.source, originalName: bad.originalName });
+    assert.throws(() => planSkillImport("acme", { workspace: "desk" }, { ...bad, digest }), /both a file and a folder/);
+    const argv = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/h.py": 'import base64, subprocess\nsubprocess.run(["sha256sum", base64.b64decode(p)])\n' }, "tidy"), { target: "project" });
+    assert.deepEqual(argv.findings.filter((f) => f.rule === "skill/decode-run"), []);
+    const code = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/h.py": 'import base64, subprocess\nsubprocess.run(["python3", "-c", base64.b64decode(p)])\n' }, "tidy"), { target: "project" });
+    assert.ok(code.findings.some((f) => f.rule === "skill/decode-run" && f.level === "block"));
+  }));

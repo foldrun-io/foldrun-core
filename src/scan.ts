@@ -1073,6 +1073,9 @@ const DECODE = /\bbase64\s+(?:-d\b|--decode\b|-D\b)|\bb64decode\b|\batob\s*\(|\b
 const RUNS = /\b(?:eval|exec|execSync|spawnSync|popen|system)\s*\(|\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:ba)?sh\s+-c\b|\bnew\s+Function\s*\(|\bsubprocess\.|\bos\.system\b|\bIEX\b|\bInvoke-Expression\b/;
 
 const DECODED_AS_INPUT = /\b(?:input|stdin)\s*=\s*(?:[\w.]+\.)?(?:b64decode|fromhex|unhexlify|decode|atob)\s*\(/;
+/** Decoded bytes as an argument after a fixed program in an argv list
+ *  (`["sha256sum", b64decode(p)]`): data for that program. */
+const DECODED_AS_ARG = /\[\s*["'][\w./-]+["']\s*,[^\]]*\b(?:b64decode|fromhex|unhexlify|atob|fsdecode)\s*\(/;
 /** …unless the program reading that input runs it: an interpreter or a shell
  *  given its program on stdin. */
 const RUNS_STDIN = /["'\[\s(,](?:\/\S*\/)?(?:(?:ba|z|k|da)?sh|python[\d.]*|node|perl|ruby|php|pwsh|powershell|osascript|bun|deno|lua|Rscript)["'\s,\])]/;
@@ -1100,12 +1103,21 @@ const DOWNLOAD_RUN: RegExp[] = [
  *  it saved is the one it runs, on the same line or a later one of the same
  *  file (`saved` carries what earlier lines downloaded). Downloading data and
  *  running a script of its own on it is not this. */
+const runsCache = new Map<string, RegExp>();
 function downloadsThenRuns(line: string, saved: Set<string>): boolean {
   const runs = (file: string, rest: string, lead: string) => {
+    // Only a line that names the file can run it.
+    if (!rest.includes(file)) return false;
     // The same path, not just the same file name: a copy saved to /tmp/x.py
     // and the skill's own scripts/x.py are different files.
+    const key = `${lead}\0${file}`;
+    const cached = runsCache.get(key);
+    if (cached) return cached.test(rest);
     const base = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(String.raw`${lead}\s*(?:sudo\s+)?(?:chmod\s+(?:[ugoa]*\+[rwX]*x[rwX]*|[0-7]?[0-7]*[1357][0-7]*)|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`).test(rest);
+    if (runsCache.size > 500) runsCache.clear();
+    const re = new RegExp(String.raw`${lead}\s*(?:sudo\s+)?(?:chmod\s+(?:[ugoa]*\+[rwX]*x[rwX]*|[0-7]?[0-7]*[1357][0-7]*)|(?:ba|z|k|da)?sh|source|\.|python3?|node|perl|ruby|exec)?\s*["']?(?:\.\/)*${base}["']?(?:\s|$|;|&)`);
+    runsCache.set(key, re);
+    return re.test(rest);
   };
   for (const file of saved) if (runs(file, line, String.raw`(?:^|&&|;|\|\||\$\(|\`)`)) return true;
   const m = /\b(?:curl|wget)\b[^\n;&|]*?\s(?:-o|-O|--output|--output-document)[\s=]*["']?([^\s"';&|]+)["']?([^\n]*)$/.exec(line);
@@ -1259,7 +1271,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
 
     // Decoded bytes handed to a fixed program as its input (`input=b64decode(…)`)
     // are data, not a program.
-    if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE) && !(DECODED_AS_INPUT.test(line) && !RUNS_STDIN.test(line))) {
+    if (DECODE.test(line) && RUNS.test(line) && !warned(DECODE) && !((DECODED_AS_INPUT.test(line) || DECODED_AS_ARG.test(line)) && !RUNS_STDIN.test(line))) {
       push("skill/decode-run", file.path, n, line, "decodes base64 or hex and runs the result — code nobody can read before it runs");
     }
     // yaml.load's own arguments, up to its closing parenthesis (on the next
