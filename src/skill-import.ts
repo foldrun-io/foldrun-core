@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { unzip, ZipError } from "./zip.ts";
-import { scanFiles, scanRule, type ScanFinding } from "./scan.ts";
+import { redactText, scanFiles, scanRule, type ScanFinding } from "./scan.ts";
 import { opensFrontmatter } from "./matter.ts";
 import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE } from "./skill-fields.ts";
 import { PackageError, isPackagedPath } from "./package.ts";
@@ -445,7 +445,10 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
   if (skillText === null) throw refuse("SKILL.md is not UTF-8 text");
   const front = readSkillFront(skillText).data;
   const frontName = typeof front.name === "string" && front.name.trim() ? front.name.trim() : null;
-  const originalName = frontName ?? src.folder ?? "";
+  // A credential pasted into the name is blocked (nameFindings) and never
+  // shown: what is kept and displayed of it is redacted.
+  const rawOriginal = frontName ?? src.folder ?? "";
+  const originalName = nameFindings(rawOriginal).length ? redactText(rawOriginal) : rawOriginal;
   let name: string;
   if (opts.as !== undefined) {
     try {
@@ -509,7 +512,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
       if (back !== name) throw refuse("SKILL.md's name could not be set — write `name:` on one line and import it again");
       conversion.push({
         file: "SKILL.md",
-        change: frontName ? `name: ${frontName} → name: ${name}` : `name: ${name} added`,
+        change: frontName ? `name: ${originalName} → name: ${name}` : `name: ${name} added`,
         reason: frontName ? "a skill's name is kebab-case, the same as its folder" : "SKILL.md had no name: it takes its folder's",
       });
     }
@@ -536,7 +539,12 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     findings.push({ rule: "import/no-description", level: "confirm", file: "SKILL.md", message: "SKILL.md has no description — foldrun does not offer a skill to the model until it has one" });
   }
 
-  findings.push(...securityFindings(target, name, files), ...nameFindings(originalName));
+  findings.push(...securityFindings(target, name, files));
+  // Kept as an importer's note (bound to the digest), so apply still refuses
+  // it after the name itself has been redacted.
+  if (nameFindings(rawOriginal).length) {
+    findings.push({ rule: "import/original-name-secret", level: "block", file: "SKILL.md", message: "its original name holds what looks like a credential — it cannot be imported; rotate the key" });
+  }
   const order: Record<SkillFindingLevel, number> = { block: 0, confirm: 1, info: 2 };
   findings.sort((a, b) => order[a.level] - order[b.level] || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || (a.line ?? 0) - (b.line ?? 0));
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -745,6 +753,8 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
         if (!flat && !fs.existsSync(file)) continue;
         try {
           const data = readSkillFront(readPlainText(file, { root, maxBytes: SKILL_IMPORT_LIMITS.maxFileBytes })).data;
+          // Only what the runner loads competes: a file with no description is not a skill to it.
+          if (!skillChooseText(data)) continue;
           const n = typeof data.name === "string" && data.name ? data.name : flat ? e.name.slice(0, -3) : e.name;
           if (n === review.name) otherSkill = flat ? `${label}/${e.name}` : `${label}/${e.name}/SKILL.md`;
         } catch {
@@ -846,10 +856,11 @@ export function applySkillImport(
   // The verdict is the files', not the review's: scanned again here, so a
   // review whose findings were edited on the way cannot install.
   const fresh = [...securityFindings(review.target, review.name, review.files), ...nameFindings(review.originalName)];
+  const noteLevel = (f: SkillFinding): SkillFinding => ({ ...f, level: f.rule === "import/original-name-secret" ? "block" : f.rule.startsWith("import/") ? "confirm" : f.level });
   const checked: SkillReview = {
     ...review,
-    findings: [...notes, ...fresh],
-    blocked: fresh.some((f) => f.level === "block"),
+    findings: [...notes.map(noteLevel), ...fresh],
+    blocked: fresh.some((f) => f.level === "block") || notes.some((f) => f.rule === "import/original-name-secret"),
   };
   const plan = planSkillImport(tenant, where, checked, { overwrite: opts.overwrite });
   if (!plan.installable) throw refuse(plan.refusal!, checked.blocked ? 422 : 409);
@@ -880,9 +891,9 @@ export function applySkillImport(
   // if another import put a file there since the plan (no overwrite race).
   const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false) => {
     const tmp = path.join(path.dirname(abs), `.imp-${crypto.randomBytes(6).toString("hex")}`);
-    fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode ? { mode } : {}) });
-    if (mode) fs.chmodSync(tmp, mode);
     try {
+      fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode ? { mode } : {}) });
+      if (mode) fs.chmodSync(tmp, mode);
       if (fresh) fs.linkSync(tmp, abs);
       else fs.renameSync(tmp, abs);
     } finally {

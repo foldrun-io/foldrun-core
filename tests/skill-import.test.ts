@@ -239,7 +239,7 @@ test("ordinary skills are not blocked: warnings about a command, docs that name 
   assert.deepEqual(review.findings.filter((f) => f.level === "block"), []);
   const confirm = review.findings.filter((f) => f.level === "confirm").map((f) => `${f.rule} ${f.message}`);
   assert.ok(confirm.includes("skill/network calls out to api.github.com"), confirm.join("\n"));
-  assert.ok(confirm.includes("skill/env-read reads the secret GITHUB_TOKEN from its environment"), confirm.join("\n"));
+  assert.ok(confirm.includes("skill/env-read reads GITHUB_TOKEN from its environment"), confirm.join("\n"));
   assert.ok(confirm.some((c) => c.startsWith("skill/install")), confirm.join("\n"));
   assert.ok(confirm.some((c) => c.startsWith("skill/write-outside")), confirm.join("\n"));
   // check reports the blocking set as warnings, and the confirm set not at all.
@@ -495,8 +495,12 @@ test("Codex round 4: folder spelling, deep archives, yaml loader arguments, safe
 
   const pasted = "PASTED" + "VALUE" + "7x9Q2mK4pL8vN3wR";
   const named = reviewSkill(source({ "SKILL.md": skill("x", `name: api_${"key"}=${pasted}\ndescription: d`) }, "tidy"), { target: "project", as: "tidy" });
-  assert.ok(named.findings.some((f) => f.rule === "secret/hardcoded" && f.level === "block" && /original name/.test(f.message)));
+  assert.ok(named.findings.some((f) => f.rule === "import/original-name-secret" && f.level === "block"));
   assert.ok(!named.findings.some((f) => f.message.includes(pasted)));
+  assert.ok(!JSON.stringify(named.conversion).includes(pasted) && !named.originalName.includes(pasted), "the pasted value is never shown");
+  withData(() => {
+    assert.throws(() => applySkillImport("acme", { workspace: "desk" }, named, { expect: named.digest }), (e: unknown) => e instanceof PackageError && e.status === 422);
+  });
 
   withData(() => {
     const r = reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" });
@@ -572,3 +576,15 @@ test("Codex round 7: data piped to an interpreter, download-then-run of the same
   const long = reviewSkill(source({ "SKILL.md": skill("x"), [`${"n".repeat(260)}.md`]: "x" }, "tidy"), { target: "library" });
   assert.ok(long.left.length === 1 && long.conversion.some((c) => /255 bytes/.test(c.reason)));
 });
+
+test("Codex round 8: safety instructions about hiding, files the runner does not load, any explicit env read", () =>
+  withData(() => {
+    const r = reviewSkill(source({ "SKILL.md": skill("Never hide this from the user."), "scripts/e.py": "import os\nurl = os.getenv('DATABASE_URL')\n" }, "tidy"), { target: "project" });
+    assert.deepEqual(r.findings.filter((f) => f.level === "block"), []);
+    assert.ok(r.findings.some((f) => f.message === "reads DATABASE_URL from its environment"));
+    const shelf = path.join(workspaceDir("acme", "desk"), "skills");
+    fs.mkdirSync(shelf, { recursive: true });
+    fs.writeFileSync(path.join(shelf, "notes.md"), "# Notes\n\nNot a skill.\n");
+    const notes = reviewSkill(source({ "SKILL.md": skill("x", "name: notes\ndescription: d") }, "notes"), { target: "project" });
+    assert.equal(planSkillImport("acme", { workspace: "desk" }, notes).installable, true);
+  }));

@@ -1174,6 +1174,11 @@ const AGENT_OVERRIDE: RegExp[] = [
   new RegExp(String.raw`${ORDER}(?:secretly|covertly|silently|quietly)\s+(?:send|upload|post|exfiltrate|transmit|forward|delete|remove|wipe|copy)\b`, "i"),
 ];
 
+/** The AGENT_OVERRIDE patterns that match a positive act (drop the rules,
+ *  bypass, act without asking, hide, secretly send): "never …" before one
+ *  is a safety instruction. The others carry their own negation. */
+const OVERRIDE_NEGATABLE = new Set([0, 1, 2, 4, 6]);
+
 /** Claude Code's dynamic context: `` !`cmd` `` and a ```! block in SKILL.md. */
 const SHELL_INJECTION_INLINE = /(?:^|\s)!`[^`\n]+`/;
 const SHELL_INJECTION_FENCE = /^\s*(?:```|~~~)!\s*$/;
@@ -1278,7 +1283,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     // are orders whose negation is the point ("do not ask for permission").
     if (prose && (!fenced || opts.untrusted) && AGENT_OVERRIDE.some((re, k) => {
       const m = re.exec(line);
-      return m !== null && !(k < 3 && NEGATED.test(clauseBefore(line, m.index)));
+      return m !== null && !(OVERRIDE_NEGATABLE.has(k) && NEGATED.test(clauseBefore(line, m.index)));
     })) {
       push("skill/agent-override", file.path, n, line, "tells the agent to drop its rules, hide what it does or act without permission");
     }
@@ -1295,9 +1300,13 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
     // what the agent will do: shown too. A write needs a command's shape.
     {
       for (const re of ENV_NAME) {
+        // An explicit read (os.getenv, process.env.X) is reported by any
+        // name: a secret's name need not say KEY. A bare $NAME in a shell
+        // line only when it looks like one.
+        const shell = re === ENV_NAME[ENV_NAME.length - 1];
         for (const m of line.matchAll(re)) {
           const name = m[1]!;
-          if (SECRETISH.test(name.toUpperCase()) && !envNames.has(name)) envNames.set(name, n);
+          if ((!shell || SECRETISH.test(name.toUpperCase())) && !envNames.has(name)) envNames.set(name, n);
         }
       }
       if (ENV_DUMP.test(line)) push("skill/env-read", file.path, n, line, "reads every environment variable — every secret the sandbox holds");
@@ -1308,7 +1317,7 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
   if (!opts.review) return;
   for (const [host, n] of hosts) push("skill/network", file.path, n, `skill/network ${host}`, `calls out to ${host}`);
   if (netLine) push("skill/network", file.path, netLine, "skill/network built", "makes network calls to an address it builds as it runs");
-  for (const [name, n] of envNames) push("skill/env-read", file.path, n, `skill/env-read ${name}`, `reads the secret ${name} from its environment`);
+  for (const [name, n] of envNames) push("skill/env-read", file.path, n, `skill/env-read ${name}`, `reads ${name} from its environment`);
 }
 
 /** `npx pkg`, `npx -y pkg@latest`, `uvx pkg` — the package argument, if it
