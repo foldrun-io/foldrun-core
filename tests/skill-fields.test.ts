@@ -291,6 +291,7 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   // One pass: a value is not read again.
   assert.equal(e("$0", "$ARGUMENTS"), "$ARGUMENTS");
   assert.equal(e("x ${CLAUDE_SKILL_DIR}", "", { skillDir: "$0" }), "x $0");
+  assert.equal(e("id \\${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}", ""), "id ${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}");
 });
 
 test("disallowed-tools: whole tools under every name, and command patterns", () => {
@@ -314,6 +315,9 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.ok(skillToolRefusal(limit, "mcp__foldrun_ask__ask_person", {}));
   const ps = skillToolLimit({ "disallowed-tools": "PowerShell(Get-Content *) mcp__crm mcp__db__*" });
   assert.ok(skillToolRefusal(ps, "PowerShell", { command: "get-content x.txt" }));
+  assert.ok(skillToolRefusal(ps, "PowerShell", { command: "Microsoft.PowerShell.Management\\Get-Content `\n x.txt" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: `echo ${"x".repeat(70_000)}` }));
+  assert.deepEqual(skillToolLimit({ "disallowed-tools": [`Bash(${"git ".repeat(60)}*)`] }).tools, ["Bash"]);
   assert.ok(skillToolRefusal(ps, "mcp__crm__find", {}));
   assert.ok(skillToolRefusal(ps, "mcp__db__query", {}));
   assert.equal(skillToolRefusal(ps, "mcp__crmx__find", {}), null);

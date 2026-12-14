@@ -341,9 +341,11 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
   };
   let took = false;
   const out = body.replace(/(\\?)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|\{(CLAUDE_[A-Z_]+)\}|(\d+)|([A-Za-z_][A-Za-z0-9_]*))/g, (m, esc: string, idx?: string, whole?: string, envName?: string, num?: string, name?: string) => {
-    const known = idx !== undefined || whole !== undefined || num !== undefined || (envName !== undefined && env[envName] !== undefined) || (name !== undefined && names.has(name));
+    const known = idx !== undefined || whole !== undefined || num !== undefined || (envName !== undefined && Object.hasOwn(env, envName)) || (name !== undefined && names.has(name));
     if (!known) return m;
     if (esc) return m.slice(1);
+    // A directory or id not known here stays as written.
+    if (envName !== undefined && env[envName] === undefined) return m;
     if (whole !== undefined) {
       took = true;
       return all;
@@ -394,12 +396,18 @@ export function skillToolLimit(skill: Record<string, unknown>): SkillToolLimit {
       continue;
     }
     const pattern = m[2]!.trim();
-    // `Bash(*)`, `Bash()`, and a pattern on a tool that runs no command line: the whole tool.
-    if (!pattern || pattern === "*" || !COMMAND_TOOLS.has(m[1]!) || !pieces(pattern).length) for (const n of namesOf(m[1]!)) tools.add(n);
+    // `Bash(*)`, `Bash()`, a pattern on a tool that runs no command line, or one too long to
+    // check in bounded time: the whole tool.
+    if (!pattern || pattern === "*" || !COMMAND_TOOLS.has(m[1]!) || !pieces(pattern).length || pattern.length > MAX_LIMIT_PATTERN) for (const n of namesOf(m[1]!)) tools.add(n);
     else patterns.push({ tool: m[1]!, pattern });
   }
   return { tools: [...tools], patterns };
 }
+
+/** Bounds that keep a limit's check quick on the tool-call path: a longer
+ *  pattern turns its tool off whole; a longer command line is refused. */
+const MAX_LIMIT_PATTERN = 200;
+const MAX_LIMIT_COMMAND = 64 * 1024;
 
 /** A pattern's fixed words, in order, each marked where a `*` touches it
  *  inside a word (`lint*` matches `lintfix`; `git push *` needs a word
@@ -439,7 +447,10 @@ function wordAt(text: string, piece: { text: string; openL: boolean; openR: bool
  *  never narrower; linear, so a pattern cannot stall the check. */
 function commandMayMatch(pattern: string, command: string, caseless: boolean): boolean {
   const fold = (t: string) => (caseless ? t.toLowerCase() : t);
-  const text = fold(command.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "").replace(/\s+/g, " "));
+  // PowerShell: a backtick ends a line that goes on, and `Module\Get-Content` is Get-Content.
+  // A shell: backslash-newline is nothing, quotes and backslashes are taken out.
+  const flat = caseless ? command.replace(/`\r?\n/g, "").replace(/\\/g, " ").replace(/["'`]/g, "") : command.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "");
+  const text = fold(flat.replace(/\s+/g, " "));
   let from = 0;
   for (const piece of pieces(pattern)) {
     const at = wordAt(text, { ...piece, text: fold(piece.text) }, from);
@@ -461,8 +472,9 @@ export function skillToolRefusal(limit: SkillToolLimit, tool: string, input: Rec
   const command = typeof input.command === "string" ? input.command : null;
   for (const { tool: t, pattern } of limit.patterns) {
     if (t !== tool) continue;
-    // A call of a pattern-limited tool with no command line to read is refused, not let through.
-    if (command === null || commandMayMatch(pattern, command, t === "PowerShell")) return `the skill this turn follows turns \`${t}(${pattern})\` off (disallowed-tools); a line that only mentions it is refused too`;
+    // A call of a pattern-limited tool with no command line to read, or one too long to read in
+    // bounded time, is refused, not let through.
+    if (command === null || command.length > MAX_LIMIT_COMMAND || commandMayMatch(pattern, command, t === "PowerShell")) return `the skill this turn follows turns \`${t}(${pattern})\` off (disallowed-tools); a line that only mentions it is refused too`;
   }
   return null;
 }
