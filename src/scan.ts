@@ -321,6 +321,16 @@ export const SCAN_RULES: readonly ScanRule[] = [
       "quietly ignored, so the file is refused until one is removed.",
   },
   {
+    id: "skill/portability",
+    category: "config",
+    level: "info",
+    title: "A Claude Code skill field foldrun does not act on in a skill",
+    help:
+      "A skill written for Claude Code may set `model:`, `context: fork`, `hooks:`, `allowed-tools:` and more. The skill still " +
+      "loads; these do nothing in it here, and the note names where that setting lives in foldrun (the agent's `model:`, " +
+      "`subagents:`, `hooks:`, `tools:`). `disable-model-invocation`, `user-invocable` and `when_to_use` are honoured.",
+  },
+  {
     id: "config/idempotency-with-debounce",
     category: "config",
     level: "error",
