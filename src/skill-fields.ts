@@ -299,7 +299,9 @@ function trimTyped(typed: string): string {
   while (start < typed.length && /\s/.test(typed[start]!)) start++;
   let end = typed.length;
   while (end > start && /\s/.test(typed[end - 1]!)) end--;
-  if (end < typed.length && end > start && typed[end - 1] === "\\") end++;
+  let slashes = 0;
+  while (end - 1 - slashes >= start && typed[end - 1 - slashes] === "\\") slashes++;
+  if (end < typed.length && slashes % 2 === 1) end++;
   return typed.slice(start, end);
 }
 
@@ -347,15 +349,16 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
       return all;
     }
     if (idx !== undefined || num !== undefined) {
-      took = true;
       const n = Number(idx ?? num);
-      return n < words.length ? words[n]! : m.slice(esc.length);
+      if (n >= words.length) return m.slice(esc.length);
+      took = true;
+      return words[n]!;
     }
     if (envName !== undefined) return env[envName]!;
     took = true;
     return words[nameAt.get(name!)!] ?? "";
   });
-  return all.trim() && !took ? `${out.replace(/\s+$/, "")}\n\nARGUMENTS: ${all}` : out;
+  return all.trim() && !took ? `${out.trimEnd()}\n\nARGUMENTS: ${all}` : out;
 }
 
 // ── Tools a skill turns off (`disallowed-tools`) for the turn it starts.
@@ -436,7 +439,7 @@ function wordAt(text: string, piece: { text: string; openL: boolean; openR: bool
  *  never narrower; linear, so a pattern cannot stall the check. */
 function commandMayMatch(pattern: string, command: string, caseless: boolean): boolean {
   const fold = (t: string) => (caseless ? t.toLowerCase() : t);
-  const text = fold(command.replace(/["'\\]/g, "").replace(/\s+/g, " "));
+  const text = fold(command.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "").replace(/\s+/g, " "));
   let from = 0;
   for (const piece of pieces(pattern)) {
     const at = wordAt(text, { ...piece, text: fold(piece.text) }, from);

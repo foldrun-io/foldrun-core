@@ -272,7 +272,8 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   assert.equal(e("Fix $ARGUMENTS now", "issue 12"), "Fix issue 12 now");
   assert.equal(e("$0 then $1, $ARGUMENTS[1]", `"hello world" second`), "hello world then second, second");
   // One past the words given stays as written.
-  assert.equal(e("a $2 b", "x y"), "a $2 b");
+  assert.equal(e("a $2 b", "x y"), "a $2 b\n\nARGUMENTS: x y");
+  assert.equal(e("Review $1", "only"), "Review $1\n\nARGUMENTS: only");
   // A named argument; missing is empty.
   assert.equal(e("issue $issue on $branch.", "42", { names: ["issue", "branch"] }), "issue 42 on .");
   // Not declared: left alone (a shell variable in the body).
@@ -286,6 +287,7 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   assert.equal(e("Do the thing.", ""), "Do the thing.");
   assert.equal(e("[$0]", "a\\ "), "[a ]");
   assert.equal(e("[$ARGUMENTS]", " a\\  "), "[a\\ ]");
+  assert.equal(e("[$ARGUMENTS]", "a\\\\ "), "[a\\\\]");
   // One pass: a value is not read again.
   assert.equal(e("$0", "$ARGUMENTS"), "$ARGUMENTS");
   assert.equal(e("x ${CLAUDE_SKILL_DIR}", "", { skillDir: "$0" }), "x $0");
@@ -320,6 +322,7 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.equal(skillToolRefusal(one, "mcp__crm__find__preview", {}), null);
   assert.ok(skillToolRefusal(one, "Bash", { command: "npm run lintfix" }));
   assert.ok(skillToolRefusal(limit, "Bash", { command: "/usr/bin/git push" }));
+  assert.ok(skillToolRefusal(limit, "Bash", { command: "git pu\\\nsh origin" }));
   assert.deepEqual(skillToolLimit({ "disallowed-tools": ["Bash(git\n  push *)"] }).patterns.length, 1);
   const t1 = Date.now();
   expandSkillBody("$0", `a${" ".repeat(50000)}b`);
