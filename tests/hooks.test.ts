@@ -426,7 +426,7 @@ test("readHookDef / resolveHooks / checkHooksDir", () => {
   } finally { w.done(); }
 });
 
-test("a hook.md on an old event name is refused by name, with the new one (no alias)", () => {
+test("a hook.md on an old event name loads as the new event and says to rename it (alias, 15 Dec 2026)", () => {
   const w = workspace();
   try {
     const renamed: [string, string][] = [
@@ -435,12 +435,27 @@ test("a hook.md on an old event name is refused by name, with the new one (no al
       ["delivery", "webhook.before"], ["start", "run.before"],
     ];
     for (const [old] of renamed) hook(w.ws, `old-${old.replace(".", "-")}`, `on: ${old}`, "");
-    const s = readHookDef(path.join(w.ws, "hooks", "old-step-start"), "workspace");
-    assert.ok("error" in s);
-    assert.match((s as { error: string }).error, /on: step\.start is now on: agent\.before/);
-    const problems = checkHooksDir(path.join(w.ws, "hooks"), "workspace");
-    assert.equal(problems.length, renamed.length);
-    for (const [old, now] of renamed) assert.ok(problems.some((p) => p.includes(`on: ${old} is now on: ${now}`)), `${old} → ${now}: ${problems.join(" | ")}`);
+    for (const [old, now] of renamed) {
+      const d = readHookDef(path.join(w.ws, "hooks", `old-${old.replace(".", "-")}`), "workspace");
+      assert.ok(!("error" in d), `${old}: ${JSON.stringify(d)}`);
+      assert.equal((d as HookDef).on, now);
+      assert.equal((d as HookDef).renamedFrom, old);
+    }
+    assert.deepEqual(checkHooksDir(path.join(w.ws, "hooks"), "workspace"), []);
+    const r = resolveHooks({ workspaceRoot: w.ws, libraryRoot: path.join(w.ws, "lib"), names: renamed.map(([o]) => `old-${o.replace(".", "-")}`) });
+    assert.equal(r.hooks.length, renamed.length);
+    assert.equal(r.notes.length, renamed.length);
+    assert.match(r.notes[0], /^warning: hooks\/old-step-start\/hook\.md says on: step\.start.*write on: agent\.before/);
+    // A current name carries no note, and an unknown one is still refused.
+    hook(w.ws, "new-one", "on: tool.before", "");
+    hook(w.ws, "bogus", "on: tool.nothing", "");
+    const n = resolveHooks({ workspaceRoot: w.ws, libraryRoot: path.join(w.ws, "lib"), names: ["new-one", "bogus"] });
+    assert.deepEqual(n.notes, []);
+    assert.equal(n.errors.length, 1);
+    assert.equal((readHookDef(path.join(w.ws, "hooks", "new-one"), "workspace") as HookDef).renamedFrom, undefined);
+    // Inherited object keys are not event names.
+    hook(w.ws, "proto", "on: constructor", "");
+    assert.ok("error" in readHookDef(path.join(w.ws, "hooks", "proto"), "workspace"));
   } finally { w.done(); }
 });
 
