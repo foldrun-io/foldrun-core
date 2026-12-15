@@ -6,7 +6,7 @@
 // secret on the cap's edge is never kept half. Recording never fails the step.
 
 import { opsError } from "./ops-log.ts";
-import { redactText } from "./scan.ts";
+import { hasUrlPassword, redactText } from "./scan.ts";
 import { writeCapturedCall, CAPTURE_CAP, type CapturedCall } from "./store.ts";
 import { isFileValue, fileContent, isApiValue, apiConfigOf, isClientCertValue, clientCertOf } from "./secrets.ts";
 import type { CallIo } from "./step-exec.ts";
@@ -293,4 +293,71 @@ export function recordCallIo(
     opsError("capture.write_failed", err, { tool, runId });
     return false;
   }
+}
+
+/** The shortest value searched for in a BINARY file: a shorter one would be
+ *  met by chance in any picture. In a text file every value counts, a short
+ *  one only where it stands alone as a token (the journal's rule). */
+const FILE_SECRET_MIN = 8;
+const FILE_CHUNK = 1024 * 1024;
+/** Overlap between pieces for the shape rules: a key, or a private key's first
+ *  line, is far shorter than this. */
+const SHAPE_OVERLAP = 4096;
+
+/** The text of a file when it is text: UTF-8 with no NUL byte, or UTF-16 with
+ *  its byte-order mark. Null for a binary file. */
+function textOf(bytes: Buffer): string | null {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const body = bytes.subarray(2, 2 + ((bytes.length - 2) & ~1));
+    return Buffer.from(body).swap16().toString("utf16le");
+  }
+  return bytes.includes(0) ? null : bytes.toString("utf8");
+}
+
+/**
+ * Why these bytes must not be published (FOL-782), or null: they hold one of
+ * the run's secret values (as written or encoded, the same list the journal
+ * is scrubbed with), or, as text, a credential shape the scanner knows or a
+ * private key block. The answer names the secret, never its value. The caller
+ * hands the very bytes it will publish, so what is checked is what is served.
+ * Read in pieces, yielding between them, so a large file does not hold up
+ * the rest of the process.
+ */
+export async function secretInBytes(bytes: Buffer, redactions: [string, string][]): Promise<string | null> {
+  const yieldNow = () => new Promise<void>((ok) => setImmediate(ok));
+  // Long values as bytes, everywhere (binary included), a piece at a time
+  // with an overlap of the longest value, yielding between pieces.
+  const long = redactions.filter(([v]) => v.length >= FILE_SECRET_MIN).map(([v, name]) => [Buffer.from(v), name] as const);
+  const longest = long.reduce((m, [b]) => Math.max(m, b.length), 0);
+  for (let at = 0; at < bytes.length; at += FILE_CHUNK) {
+    const piece = bytes.subarray(Math.max(0, at - longest), at + FILE_CHUNK);
+    for (const [b, name] of long) if (piece.indexOf(b) >= 0) return `it holds the secret ${name}`;
+    await yieldNow();
+  }
+  const text = textOf(bytes);
+  if (text === null) return null;
+  // UTF-16 text holds a value as two bytes a letter: look in the decoded text.
+  if (bytes[0] === 0xff || bytes[0] === 0xfe) {
+    for (const [v, name] of redactions) if (v.length >= FILE_SECRET_MIN && text.includes(v)) return `it holds the secret ${name}`;
+  }
+  // A short value (a PIN), only where it stands alone as a token: found
+  // directly, the first one wins, with its neighbours always in view.
+  for (const [v, name] of redactions) {
+    if (!v || v.length >= FILE_SECRET_MIN) continue;
+    const numeric = v.length < WHOLE_TOKEN_BELOW && /^\p{Nd}+$/u.test(v);
+    for (let at = text.indexOf(v); at >= 0; at = text.indexOf(v, at + 1)) {
+      if (v.length >= WHOLE_TOKEN_BELOW || standsAlone(text, at, at + v.length, numeric)) return `it holds the secret ${name}`;
+    }
+  }
+  await yieldNow();
+  // Key shapes the scanner knows, a password inside a URL and a private
+  // key's first line; not the header-name rule, which would hold back an
+  // article that shows an `Authorization:` line. In overlapping pieces.
+  for (let at = 0; at < text.length; at += FILE_CHUNK) {
+    const t = text.slice(Math.max(0, at - SHAPE_OVERLAP), at + FILE_CHUNK);
+    if (redactText(t) !== t || hasUrlPassword(t) || /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(t)) return "it holds what looks like a credential or a private key";
+    await yieldNow();
+  }
+  return null;
 }

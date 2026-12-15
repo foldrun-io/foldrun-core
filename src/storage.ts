@@ -308,6 +308,72 @@ export async function holdRunInputBytes(tenant: string, workspace: string, runId
   return input;
 }
 
+// ---------- storage/public/ versions a link serves (FOL-782) ----------
+//
+// A storage/public/ link serves the version the secret check passed and no
+// other (owner, 15 Dec 2026: "checked versions"; "files should live on object
+// storage"). That version is a blob held by a record of foldrun's own, named
+// by its sha, so it cannot change under the link and is never collected while
+// a link may serve it. Not listed, counted in the project's used bytes.
+
+export const PUBLIC_VERSIONS_PREFIX = `${RESERVED}/public-versions/`;
+const publicVersionPath = (sha: string) => `${PUBLIC_VERSIONS_PREFIX}${sha}`;
+
+/** Keep these bytes as a published version; their sha256. */
+export async function holdPublicVersion(tenant: string, workspace: string, body: Buffer, mime: string): Promise<string> {
+  if (!fileStoreEnabled()) throw new Error("this install keeps no project files, so it cannot keep a published version");
+  if (body.length > maxBytes()) throw new Error(`the file is ${Math.round(body.length / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
+  const sha = sha256(body);
+  const driver = driverFor(tenant, workspace);
+  const key = blobKey(tenant, workspace, sha);
+  await withFileStoreLock(tenant, workspace, async () => {
+    // The quota first, then the put, both under the lock: refused bytes are
+    // never stored, and no collect can take the blob before it is named.
+    const index = readIndex(tenant, workspace);
+    // Counted in the project's files like any other: bytes not stored yet
+    // may not take it past its quota (the same blob twice is counted once).
+    if (!index.files.some((f) => f.sha === sha) && usedBytes(tenant, workspace) + body.length > quotaBytes()) {
+      throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
+    }
+    if (!(await driver.has(key))) await driver.put(key, body, mime);
+    if (!index.files.some((f) => f.path === publicVersionPath(sha))) {
+      indexPut(tenant, workspace, index, { path: publicVersionPath(sha), sha, size: body.length, mime, updatedAt: new Date().toISOString(), by: "foldrun:public" });
+    }
+  });
+  return sha;
+}
+
+/** Let a published version go; its blob is collected if nothing else names it. */
+export async function releasePublicVersion(tenant: string, workspace: string, sha: string): Promise<void> {
+  if (!fileStoreEnabled()) return;
+  await withFileStoreLock(tenant, workspace, async () => {
+    const index = readIndex(tenant, workspace);
+    if (!index.files.some((f) => f.path === publicVersionPath(sha))) return;
+    indexRemove(tenant, workspace, index, publicVersionPath(sha));
+    await collectLocked(tenant, workspace, sha);
+  });
+}
+
+/** A published version, whole, as a stream with its length, or its length
+ *  alone — null when it is not held (never a stored file of that name). */
+export async function readPublicVersion(tenant: string, workspace: string, sha: string): Promise<Buffer | null> {
+  if (!fileStoreEnabled() || !readIndex(tenant, workspace).files.some((f) => f.path === publicVersionPath(sha))) return null;
+  return driverFor(tenant, workspace).get(blobKey(tenant, workspace, sha)).catch(() => null);
+}
+/** A published version's length, from the store's metadata (no read). */
+export async function publicVersionSize(tenant: string, workspace: string, sha: string): Promise<number | null> {
+  if (!fileStoreEnabled() || !readIndex(tenant, workspace).files.some((f) => f.path === publicVersionPath(sha))) return null;
+  return driverFor(tenant, workspace).size(blobKey(tenant, workspace, sha)).catch(() => null);
+}
+export async function openPublicVersion(tenant: string, workspace: string, sha: string): Promise<{ size: number; body: ReadableStream<Uint8Array> } | null> {
+  if (!fileStoreEnabled() || !readIndex(tenant, workspace).files.some((f) => f.path === publicVersionPath(sha))) return null;
+  const driver = driverFor(tenant, workspace);
+  const key = blobKey(tenant, workspace, sha);
+  const size = await driver.size(key).catch(() => null);
+  if (size === null) return null;
+  return { size, body: await driver.open(key) };
+}
+
 /** Let go of a run's held inputs; a blob nothing else names is collected. */
 export async function releaseRunInputs(tenant: string, workspace: string, runId: string): Promise<number> {
   if (!fileStoreEnabled()) return 0;

@@ -7,7 +7,7 @@ import { recoverBudgetAnswers, showClaimedBudgetAnswers } from "./budget-answer.
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
-import { maskPatterns, recordCallIo, redactionsFor, scrubWith } from "./capture.ts";
+import { maskPatterns, recordCallIo, redactionsFor, scrubWith, secretInBytes } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
 import { hookNames, hookMayAsk, isHookRecord, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef } from "./hooks.ts";
@@ -2569,10 +2569,16 @@ async function publishPublicDir(
   tenant: string,
   workspace: string,
   push: (type: "info" | "error", text: string) => void,
+  redactions: [string, string][],
 ): Promise<void> {
   try {
-    const { added } = await platform.syncPublicShares(tenant, workspace);
+    // A file that holds a secret is never published, and loses the link it
+    // had: a link serves the file as it is now (FOL-782).
+    const { added, withheld } = await platform.syncPublicShares(tenant, workspace, { withhold: (_rel, bytes) => secretInBytes(bytes, redactions) });
     if (added.length) push("info", `shared: ${added.join(", ")}`);
+    for (const w of withheld ?? []) {
+      push("error", `not shared: ${w.path} — ${w.why}${w.revoked ? `; its public link was revoked` : ""}. Take the secret out of the file, or keep the file outside storage/public/`);
+    }
   } catch (err) {
     push("error", `shares: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -3132,6 +3138,7 @@ async function runStepBody(
   // obvious `echo $SOMETHING_TOKEN`. It exists because neither of those can
   // cover a script's own stdout.
   let redactions: [string, string][] = [];
+  let publishRedactions: [string, string][] = [];
   let fileDir: string | null = null;
   let installDir: string | null = null;
   /** tools: [symbols] in process: its servers' folder goes with the step (finally). */
@@ -3530,6 +3537,20 @@ async function runStepBody(
     const remoteLive = runHosts ? {} : await materializeSecrets(remoteSecretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
     const remoteValue = (name: string): string | undefined => remoteLive[name] ?? liveSecrets[name];
     redactions = redactionsFor({ ...liveSecrets, ...remoteLive, ...providerSecrets, ...providerEnv });
+    // What a published file is checked against (FOL-782): the credentials,
+    // not the provider's address or model ids, which a report may name.
+    // Each source on its own, so two values under one name are both kept.
+    publishRedactions = [
+      ...redactionsFor(liveSecrets),
+      ...redactionsFor(remoteLive),
+      ...redactionsFor(providerSecrets),
+      ...redactionsFor(supplyCredentials("", providerEnv)),
+      // A fallback attempt's supply: the account's, else the operator's; and
+      // the platform's own, which a step with no supply of its own runs on.
+      ...redactionsFor(supplyCredentials("FALLBACK_", fallbackEnv ?? {})),
+      ...redactionsFor(supplyCredentials("OPERATOR_FALLBACK_", platformFallbackEnv() ?? {})),
+      ...redactionsFor(supplyCredentials("PLATFORM_", Object.fromEntries(Object.entries(platformModelEnv()).filter((e): e is [string, string] => typeof e[1] === "string")))),
+    ];
 
     // remotes: a secret the vault binds to sites of its own is sent only to
     // them (egress.ts). A remote whose card is on none of them is not sent
@@ -5957,7 +5978,7 @@ async function runStepBody(
       }
       // Nothing a test run left in storage/public/ reached storage/, so
       // there is nothing to publish — and a share link is an outward act.
-      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push);
+      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, publishRedactions);
       sayWhy(outcome.status);
       step.status = outcome.status;
       step.result = redactText(outcome.result);
@@ -6372,7 +6393,7 @@ async function runStepBody(
         }
       }
       keepFailRun(outcome);
-      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push);
+      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, publishRedactions);
       sayWhy(outcome.status);
       step.status = outcome.status;
       step.result = redactText(outcome.result);
@@ -6579,6 +6600,28 @@ function openApiSources(agentDir: string, tenant: string): string[] {
     // an unreadable agent.md fails the step properly a moment later
   }
   return [...out];
+}
+
+/** The credentials of a model supply's environment, for the publication
+ *  check (FOL-782): its keys and tokens, and each custom header's value on
+ *  its own (they travel as `name: value` lines); never its address or model
+ *  ids, which a report may name. */
+function supplyCredentials(prefix: string, env: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (!v) continue;
+    if (k === "ANTHROPIC_CUSTOM_HEADERS") {
+      v.split("\n").forEach((line, i) => {
+        const at = line.indexOf(":");
+        const value = at >= 0 ? line.slice(at + 1).trim() : "";
+        // A header that carries a credential by its name; not an ordinary
+        // one (`anthropic-version: 2023-06-01` would hold back any file
+        // that names the date).
+        if (value && /auth|key|token|secret|cookie|session|password/i.test(line.slice(0, at))) out[`${prefix}HEADER_${i}`] = value;
+      });
+    } else if (/KEY|TOKEN|SECRET|PASSWORD/.test(k)) out[`${prefix}${k}`] = v;
+  }
+  return out;
 }
 
 function platformFallbackEnv(): Record<string, string> | null {

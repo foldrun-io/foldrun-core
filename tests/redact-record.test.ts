@@ -72,3 +72,47 @@ test("a secret quoted in the reply, the conclusion or the data is redacted on th
     },
   );
 });
+
+// FOL-782: a file the step left in storage/public/ that holds the run's
+// secret is withheld from publishing, and the run says so (by name).
+test("a secret written into storage/public/ is not published, and the trail names the secret, not its value", async () => {
+  const prevSync = platform.syncPublicShares;
+  const seen: { rel: string; why: string | null }[] = [];
+  registerPlatform({
+    syncPublicShares: async (_t, ws, opts) => {
+      const dir = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces", ws, "storage/public");
+      const withheld: { path: string; why: string; revoked: number }[] = [];
+      for (const f of fs.readdirSync(dir)) {
+        const rel = `storage/public/${f}`;
+        const why = (await opts?.withhold?.(rel, fs.readFileSync(path.join(dir, f)))) ?? null;
+        seen.push({ rel, why });
+        if (why) withheld.push({ path: rel, why, revoked: 1 });
+      }
+      return { added: [], withheld };
+    },
+  });
+  try {
+    await withFake(
+      async () => {
+        const dir = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/storage/public");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "leak.txt"), `token: ${SECRET}\n`);
+        fs.writeFileSync(path.join(dir, "fine.txt"), "nothing here\n");
+        return { status: "completed", result: "done", costUsd: 0 };
+      },
+      async () => {
+        const run = startFlowRun("acme", "desk", [{ agent: "worker", instruction: "work", group: 1, optional: false }], "f");
+        const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+        assert.deepEqual(seen.sort((a, b) => a.rel.localeCompare(b.rel)), [
+          { rel: "storage/public/fine.txt", why: null },
+          { rel: "storage/public/leak.txt", why: "it holds the secret DEMO_TOKEN" },
+        ]);
+        const trail = JSON.stringify(done);
+        assert.match(trail, /not shared: storage\/public\/leak\.txt — it holds the secret DEMO_TOKEN; its public link was revoked/);
+        assert.ok(!trail.includes(SECRET));
+      },
+    );
+  } finally {
+    registerPlatform({ syncPublicShares: prevSync });
+  }
+});
