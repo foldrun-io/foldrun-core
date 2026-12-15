@@ -689,3 +689,48 @@ test("a marked file handed to a run as an input keeps its mark on the held copy,
   assert.equal(held?.secret, "it holds the secret T");
   assert.throws(() => assertEditablePath("storage/scripts/leak.sh"), /not an editable path/);
 });
+
+// ---------- 15 Dec 2026: the host's say on what an upload adds (admit) ----------
+
+test("admit is asked what an upload adds — after the limits, never for bytes already stored — and its refusal leaves nothing behind", async () => {
+  const { registerUpload, uploadUrl } = await import("../src/storage.ts");
+  const asked: number[] = [];
+  const no = async (n: number) => {
+    asked.push(n);
+    throw Object.assign(new Error("top up first"), { status: 402 });
+  };
+  const yes = async (n: number) => void asked.push(n);
+  // putFile: refused before the bytes move.
+  await assert.rejects(putFile(TENANT, WS, "a.bin", Buffer.alloc(500), "user:me", { admit: no }), /top up first/);
+  assert.deepEqual(asked, [500]);
+  assert.equal(listStorage(TENANT, WS).length, 0);
+  await putFile(TENANT, WS, "a.bin", Buffer.alloc(500), "user:me", { admit: yes });
+  // The same bytes again (a retry), or under a second name: nothing added, not asked.
+  await putFile(TENANT, WS, "a.bin", Buffer.alloc(500), "user:me", { admit: no });
+  await putFile(TENANT, WS, "a-copy.bin", Buffer.alloc(500), "user:me", { admit: no });
+  // A replacement is asked only what it adds over the file it replaces.
+  await putFile(TENANT, WS, "a.bin", Buffer.alloc(800, 2), "user:me", { admit: yes });
+  assert.equal(asked.at(-1), 800, "a-copy still names the old 500 bytes, so all 800 are new");
+  // registerUpload: on the measured length; refused, the object goes.
+  const sha = parkObject(Buffer.alloc(300, 3));
+  await assert.rejects(registerUpload(TENANT, WS, "c.bin", sha, 1, "user:me", { admit: no }), /top up first/);
+  assert.equal(asked.at(-1), 300);
+  assert.equal(fs.existsSync(blobPath(TENANT, WS, sha)), false);
+  // Over the per-file limit: the limit's error, never the host's.
+  process.env.FOLDRUN_STORAGE_MAX_MB = "0.001";
+  try {
+    const n = asked.length;
+    await assert.rejects(uploadUrl(TENANT, WS, "d.bin", sha, 4096, { admit: no }), /the limit is/);
+    const big = parkObject(Buffer.alloc(4096, 4));
+    await assert.rejects(registerUpload(TENANT, WS, "d.bin", big, 1, "user:me", { admit: no }), /the limit is/);
+    assert.equal(asked.length, n, "not asked for what the limits refuse");
+  } finally {
+    delete process.env.FOLDRUN_STORAGE_MAX_MB;
+  }
+  // uploadUrl with a size: asked before a URL is signed; without one, not asked.
+  await assert.rejects(uploadUrl(TENANT, WS, "e.bin", "f".repeat(64), 200, { admit: no }), /top up first/);
+  assert.equal(asked.at(-1), 200);
+  const n = asked.length;
+  await uploadUrl(TENANT, WS, "e.bin", "f".repeat(64), undefined, { admit: no });
+  assert.equal(asked.length, n);
+});

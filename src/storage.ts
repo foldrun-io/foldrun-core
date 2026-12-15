@@ -1185,17 +1185,24 @@ async function announceFiles(tenant: string, workspace: string, paths: string[],
   }
 }
 
+/** The host's say on what an upload adds to the project's store, in bytes
+ *  (distinct blobs, as the quota counts them): asked after the limits, before
+ *  anything is named. A throw refuses the upload with that error (the hosted
+ *  platform: storage past the plan once the top-ups cannot pay another day). */
+export type StorageAdmit = (addedBytes: number) => Promise<void>;
+
 export async function putFile(
   tenant: string,
   workspace: string,
   rel: string,
   body: Buffer,
   by: string,
+  opts: { admit?: StorageAdmit } = {},
 ): Promise<FileRecord> {
   // A person's upload. A run's harvest writes through putFileQuietly, into a
   // workspace that was there when the run began.
   requireWorkspace(tenant, workspace);
-  const record = await putFileQuietly(tenant, workspace, rel, body, by);
+  const record = await putFileQuietly(tenant, workspace, rel, body, by, opts.admit ? { admit: opts.admit } : {});
   // A run's copy-back announces once, for all its files, from harvestFiles.
   if (!by.startsWith("run:")) await announceFiles(tenant, workspace, [record.path], by);
   return record;
@@ -1207,7 +1214,7 @@ async function putFileQuietly(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { secret?: string | null } = {},
+  opts: { secret?: string | null; admit?: StorageAdmit } = {},
 ): Promise<FileRecord> {
   const norm = assertNotReserved(assertFilePath(rel));
   if (body.length > maxBytes()) {
@@ -1224,6 +1231,12 @@ async function putFileQuietly(
     const before = seen.files.find((f) => f.path === norm);
     if (before?.sha !== sha && usedBytes(tenant, workspace) - (before?.size ?? 0) + body.length > quotaBytes()) {
       throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
+    }
+    // Before the bytes move, so a refused upload leaves nothing behind.
+    if (opts.admit && before?.sha !== sha) {
+      const next = [...seen.files.filter((f) => f.path !== norm), { sha, size: body.length }];
+      const added = bytesOf(next) - bytesOf(seen.files);
+      if (added > 0) await opts.admit(added);
     }
   }
   // The upload happens outside the lock: it can be long, and a blob is
@@ -1287,6 +1300,7 @@ export async function registerUpload(
   sha: string,
   _claimed: number,
   by: string,
+  opts: { admit?: StorageAdmit } = {},
 ): Promise<FileRecord> {
   const norm = assertNotReserved(assertFilePath(rel));
   if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("expected a sha256");
@@ -1325,6 +1339,19 @@ export async function registerUpload(
     }
     if (bytesOf(files) > quotaBytes() && bytesOf(files) > bytesOf(index.files)) {
       await refuse(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
+    }
+    // The host's say, on the length the store reported, after the limits:
+    // refused, the object goes as any refused one does.
+    if (opts.admit) {
+      const added = bytesOf(files) - bytesOf(index.files);
+      if (added > 0) {
+        try {
+          await opts.admit(added);
+        } catch (err) {
+          if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
+          throw err;
+        }
+      }
     }
     indexPut(tenant, workspace, index, record);
     if (previous && previous.sha !== sha) await collectLocked(tenant, workspace, previous.sha);
@@ -1480,6 +1507,7 @@ export async function uploadUrl(
   rel: string,
   sha: string,
   size?: number,
+  opts: { admit?: StorageAdmit } = {},
 ): Promise<string | null> {
   const norm = assertNotReserved(assertFilePath(rel));
   if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("expected a sha256");
@@ -1497,6 +1525,10 @@ export async function uploadUrl(
     if (bytesOf(next) > quotaBytes() && bytesOf(next) > bytesOf(files)) {
       throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
     }
+    // The host's say, before a URL is signed; without a size, registerUpload
+    // asks it on the measured length.
+    const added = bytesOf(next) - bytesOf(files);
+    if (opts.admit && added > 0) await opts.admit(added);
   }
   return driverFor(tenant, workspace).presignPut(blobKey(tenant, workspace, sha), mimeFor(norm), undefined, size);
 }
