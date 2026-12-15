@@ -262,8 +262,11 @@ test("a CLI sign-in's line carries a keyed reference and two flags — never a s
   assert.equal(line.signedIn, true);
   assert.equal(line.sameNetwork, false);
   assert.equal(line.dropped, undefined);
-  const bad = opsLine("info", "cli.login.start", { signin: "a code / with words", hostname: "DESKTOP-NIKA" });
-  assert.equal(bad.signin, undefined);
-  assert.equal(bad.hostname, undefined, "a machine's name is not a log field");
-  assert.equal(bad.dropped, 2);
+  // Only a sixteen-hex reference fits `signin`: never the code, the polling secret or a machine's name (Codex).
+  for (const secret of ["XC3A-ATGE", "XC3AATGE", "a".repeat(48), "0123456789abcdef0", "DESKTOP-NIKA", "3F9A0C1D2E4B5A67"]) {
+    const bad = opsLine("info", "cli.login.start", { signin: secret });
+    assert.equal(bad.signin, undefined, secret);
+    assert.equal(bad.dropped, 1);
+  }
+  assert.equal(opsLine("info", "cli.login.start", { hostname: "DESKTOP-NIKA" }).dropped, 1, "a machine's name is not a log field");
 });
