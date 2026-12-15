@@ -256,14 +256,14 @@ test("an API request line carries the route pattern and the method; a raw path, 
   for (const m of ["get", "GET ", "GETTTTTT", "G"]) assert.equal(opsLine("info", "api.request", { method: m }).method, undefined, m);
 });
 
-test("a CLI sign-in's line carries its code, a hash ref and the machine's name — never a path, a sentence or an email (15 Dec 2026)", () => {
-  const line = opsLine("info", "cli.login.start", { signin: "XC3A-ATGE", ref: "a1b2c3d4e5f6", hostname: "DESKTOP-NIKA.local", signedIn: true, sameNetwork: false, country: "ir" });
-  assert.equal(line.signin, "XC3A-ATGE");
-  assert.equal(line.hostname, "DESKTOP-NIKA.local");
-  assert.equal(line.country, "ir");
+test("a CLI sign-in's line carries a keyed reference and two flags — never a sentence or an email (15 Dec 2026)", () => {
+  const line = opsLine("info", "cli.login.viewed", { signin: "3f9a0c1d2e4b5a67", signedIn: true, sameNetwork: false, country: "ir" });
+  assert.equal(line.signin, "3f9a0c1d2e4b5a67");
+  assert.equal(line.signedIn, true);
+  assert.equal(line.sameNetwork, false);
   assert.equal(line.dropped, undefined);
-  const bad = opsLine("info", "cli.login.start", { hostname: "nika@home", signin: "a code / with words" });
-  assert.equal(bad.hostname, undefined);
+  const bad = opsLine("info", "cli.login.start", { signin: "a code / with words", hostname: "DESKTOP-NIKA" });
   assert.equal(bad.signin, undefined);
+  assert.equal(bad.hostname, undefined, "a machine's name is not a log field");
   assert.equal(bad.dropped, 2);
 });
