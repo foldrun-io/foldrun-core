@@ -27,6 +27,7 @@ import { getSecret } from "./secrets.ts";
 import { noteSecretUse, healthKey } from "./secret-health.ts";
 import { accountDir, workspaceDir, listWorkspaces, listAgents, parseProvider, type ProviderSpec } from "./store.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
+import { TIER_DEFAULTS } from "./engine-common.ts";
 
 export type HealthVerdict = "ok" | "credential" | "not-found" | "busy" | "unreachable" | "provider-error";
 
@@ -199,9 +200,10 @@ export interface ProviderInUse {
 }
 
 /** The cheapest model's id for a provider block: what it calls `haiku`, or
- *  our own smallest model when it remaps nothing. */
-function cheapestModel(spec: ProviderSpec): string {
-  return spec.models.haiku || spec.models.sonnet || spec.models.opus || spec.models.fable || "claude-haiku-4-5-20251001";
+ *  the latest Haiku (engine-common.ts TIER_DEFAULTS) when it remaps nothing,
+ *  so a retired dated id never fails a health check on a working key. */
+export function cheapestModel(spec: Pick<ProviderSpec, "models">): string {
+  return spec.models.haiku || spec.models.sonnet || spec.models.opus || spec.models.fable || TIER_DEFAULTS.haiku;
 }
 
 function frontmatterOf(file: string): Record<string, unknown> {
