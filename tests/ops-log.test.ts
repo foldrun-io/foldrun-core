@@ -255,3 +255,15 @@ test("an API request line carries the route pattern and the method; a raw path, 
   for (const r of ["v1/x", "unmatched2", "Unmatched", "/v1/x?key=1", "/v1/a b", "/v1/م", "https://x/v1", "/" + "a".repeat(130)]) assert.equal(opsLine("info", "api.request", { route: r }).route, undefined, r);
   for (const m of ["get", "GET ", "GETTTTTT", "G"]) assert.equal(opsLine("info", "api.request", { method: m }).method, undefined, m);
 });
+
+test("a CLI sign-in's line carries its code, a hash ref and the machine's name — never a path, a sentence or an email (15 Dec 2026)", () => {
+  const line = opsLine("info", "cli.login.start", { signin: "XC3A-ATGE", ref: "a1b2c3d4e5f6", hostname: "DESKTOP-NIKA.local", signedIn: true, sameNetwork: false, country: "ir" });
+  assert.equal(line.signin, "XC3A-ATGE");
+  assert.equal(line.hostname, "DESKTOP-NIKA.local");
+  assert.equal(line.country, "ir");
+  assert.equal(line.dropped, undefined);
+  const bad = opsLine("info", "cli.login.start", { hostname: "nika@home", signin: "a code / with words" });
+  assert.equal(bad.hostname, undefined);
+  assert.equal(bad.signin, undefined);
+  assert.equal(bad.dropped, 2);
+});

@@ -164,6 +164,11 @@ export const FIELDS: Record<string, Kind> = {
   // The shape of one gateway call (FOL-581): counts and closed words, never
   // a tool's name-as-typed, input or result.
   inputTokens: "num", outputTokens: "num", toolCalls: "num", parallelCalls: "num", toolErrors: "num", stopReason: "word",
+  // A CLI sign-in (`foldrun login`, 15 Dec 2026: a failed one could not be traced): the code the person
+  // sees (ABCD-1234 — what a screenshot shows), a hash of the request's secret id (never the id), the
+  // machine's name as the CLI gave it (the same name the minted key is labelled with), and whether the
+  // approval page was opened signed in and on the network that asked.
+  signin: "id", ref: "id", hostname: "id", signedIn: "bool", sameNetwork: "bool",
 };
 
 export type OpsValue = string | number | boolean | null | undefined | readonly string[];
