@@ -13,6 +13,20 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [57.2.0] — 2026-12-15
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `HookDef` from `@foldrun/core/hooks`
+
+### New in the public API
+
+- `renamedNote` from `@foldrun/core/hooks`
+
+- fix(hooks): a hook.md on an old event name loads as the new event and warns in the run ([b33daaf](https://github.com/foldrun-io/foldrun-core/commit/b33daaf))
+
 ## [57.1.0] — 2026-12-15
 
 ### Widened in the public API
