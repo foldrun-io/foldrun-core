@@ -255,3 +255,18 @@ test("an API request line carries the route pattern and the method; a raw path, 
   for (const r of ["v1/x", "unmatched2", "Unmatched", "/v1/x?key=1", "/v1/a b", "/v1/م", "https://x/v1", "/" + "a".repeat(130)]) assert.equal(opsLine("info", "api.request", { route: r }).route, undefined, r);
   for (const m of ["get", "GET ", "GETTTTTT", "G"]) assert.equal(opsLine("info", "api.request", { method: m }).method, undefined, m);
 });
+
+test("a CLI sign-in's line carries a keyed reference and two flags — never a sentence or an email (15 Dec 2026)", () => {
+  const line = opsLine("info", "cli.login.viewed", { signin: "3f9a0c1d2e4b5a67", signedIn: true, sameNetwork: false, country: "ir" });
+  assert.equal(line.signin, "3f9a0c1d2e4b5a67");
+  assert.equal(line.signedIn, true);
+  assert.equal(line.sameNetwork, false);
+  assert.equal(line.dropped, undefined);
+  // Only a sixteen-hex reference fits `signin`: never the code, the polling secret or a machine's name (Codex).
+  for (const secret of ["XC3A-ATGE", "XC3AATGE", "a".repeat(48), "0123456789abcdef0", "DESKTOP-NIKA", "3F9A0C1D2E4B5A67"]) {
+    const bad = opsLine("info", "cli.login.start", { signin: secret });
+    assert.equal(bad.signin, undefined, secret);
+    assert.equal(bad.dropped, 1);
+  }
+  assert.equal(opsLine("info", "cli.login.start", { hostname: "DESKTOP-NIKA" }).dropped, 1, "a machine's name is not a log field");
+});

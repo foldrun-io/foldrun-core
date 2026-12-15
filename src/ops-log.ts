@@ -104,7 +104,11 @@ const BUILTIN_NAMES = new Set(["Error", "TypeError", "RangeError", "SyntaxError"
 const FRAME = /^[A-Za-z0-9_.-]{1,60}\.(ts|tsx|mts|js|mjs|cjs):\d{1,6}$/;
 const EVENT = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,3}$/;
 
-type Kind = "id" | "route" | "method" | "country" | "num" | "word" | "code" | "class" | "cause" | "errorName" | "frame" | "frames" | "bool";
+/** A keyed reference: exactly sixteen lowercase hex characters, an HMAC cut short — nothing else fits
+ *  (not a code, a polling secret or a machine's name). */
+const REF16 = /^[0-9a-f]{16}$/;
+
+type Kind = "ref16" | "id" | "route" | "method" | "country" | "num" | "word" | "code" | "class" | "cause" | "errorName" | "frame" | "frames" | "bool";
 
 /** Every field a platform log line may carry, and its shape. Adding one is
  *  a decision that its values can never be an account's content. */
@@ -164,6 +168,10 @@ export const FIELDS: Record<string, Kind> = {
   // The shape of one gateway call (FOL-581): counts and closed words, never
   // a tool's name-as-typed, input or result.
   inputTokens: "num", outputTokens: "num", toolCalls: "num", parallelCalls: "num", toolErrors: "num", stopReason: "word",
+  // A CLI sign-in (`foldrun login`, 15 Dec 2026: a failed one could not be traced): a keyed hash of its
+  // code (never the code, which could be approved by whoever reads it, nor the machine's name), and whether
+  // the approval page was opened signed in and on the network that asked.
+  signin: "ref16", signedIn: "bool", sameNetwork: "bool",
 };
 
 export type OpsValue = string | number | boolean | null | undefined | readonly string[];
@@ -176,6 +184,7 @@ function fits(kind: Kind, v: unknown): boolean {
     case "num": return typeof v === "number" && Number.isFinite(v);
     case "bool": return typeof v === "boolean";
     case "id": return typeof v === "string" && ID.test(v);
+    case "ref16": return typeof v === "string" && REF16.test(v);
     case "route": return typeof v === "string" && ROUTE.test(v);
     case "method": return typeof v === "string" && METHOD.test(v);
     case "country": return typeof v === "string" && COUNTRY.test(v);
