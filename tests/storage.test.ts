@@ -622,3 +622,70 @@ test("renaming a workspace moves its files to the new name, and drops a stale st
   assert.equal((await readFileBytes(TENANT, "renamed", "report.pdf"))?.toString(), "%PDF moved");
   assert.equal(fs.existsSync(path.join(root, TENANT, "storage", WS)), false, "nothing stays under the old name");
 });
+
+test("a saved file holding one of the run's secrets is marked, named, and kept as written; a clean rewrite or an upload clears the mark (FOL-808)", async () => {
+  const dir = path.join(workspaceDir(TENANT, WS), "storage");
+  fs.mkdirSync(dir, { recursive: true });
+  const { secretInBytes } = await import("../src/capture.ts");
+  const value = "tok-" + "Q8z1Lm4Pw7Rt2Kx9";
+  const check = (b: Buffer) => secretInBytes(b, [[value, "CRM_TOKEN"]]);
+  fs.writeFileSync(path.join(dir, "debug.txt"), `token=${value}\n`);
+  fs.writeFileSync(path.join(dir, "clean.txt"), "nothing here\n");
+
+  const r = await harvestFiles(TENANT, WS, "run:run-s1", { check });
+  assert.deepEqual(r.marked, [{ path: "debug.txt", why: "it holds the secret CRM_TOKEN" }]);
+  assert.equal(getFile(TENANT, WS, "debug.txt")?.secret, "it holds the secret CRM_TOKEN");
+  assert.equal(getFile(TENANT, WS, "clean.txt")?.secret, undefined);
+  assert.equal(fs.readFileSync(path.join(dir, "debug.txt"), "utf8"), `token=${value}\n`, "the bytes stay as written");
+
+  // The next run takes the secret out: the record it saves has no mark.
+  fs.writeFileSync(path.join(dir, "debug.txt"), "token=[removed]\n");
+  await harvestFiles(TENANT, WS, "run:run-s2", { check });
+  assert.equal(getFile(TENANT, WS, "debug.txt")?.secret, undefined);
+
+  // Marked again, then a person's upload replaces it: no mark.
+  fs.writeFileSync(path.join(dir, "debug.txt"), `again ${value}`);
+  await harvestFiles(TENANT, WS, "run:run-s3", { check });
+  assert.ok(getFile(TENANT, WS, "debug.txt")?.secret);
+  await putFile(TENANT, WS, "debug.txt", Buffer.from("fixed by hand"), "user:me");
+  assert.equal(getFile(TENANT, WS, "debug.txt")?.secret, undefined);
+});
+
+test("a check that cannot finish marks the file all the same (FOL-808)", async () => {
+  const dir = path.join(workspaceDir(TENANT, WS), "storage");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "odd.bin"), "x");
+  const r = await harvestFiles(TENANT, WS, "run:run-s4", { check: async () => { throw new Error("boom"); } });
+  assert.equal(r.marked[0]?.why, "it could not be checked for secrets");
+  assert.equal(getFile(TENANT, WS, "odd.bin")?.secret, "it could not be checked for secrets");
+});
+
+test("a run that does not hold the secret a mark names cannot lift it by rewriting the file (FOL-808)", async () => {
+  const dir = path.join(workspaceDir(TENANT, WS), "storage");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "keep.txt"), "opaque-token-1");
+  await harvestFiles(TENANT, WS, "run:a", { check: async () => "it holds the secret OPAQUE" });
+  fs.writeFileSync(path.join(dir, "keep.txt"), "opaque-token-1\nand a line more");
+  // This run's check does not hold OPAQUE: it cannot say the token is gone.
+  await harvestFiles(TENANT, WS, "run:b", { check: async () => null, knows: (m) => !/OPAQUE/.test(m) });
+  assert.equal(getFile(TENANT, WS, "keep.txt")?.secret, "it holds the secret OPAQUE");
+  // One that holds it, and finds nothing, lifts it.
+  fs.writeFileSync(path.join(dir, "keep.txt"), "clean now");
+  await harvestFiles(TENANT, WS, "run:c", { check: async () => null, knows: () => true });
+  assert.equal(getFile(TENANT, WS, "keep.txt")?.secret, undefined);
+});
+
+test("a marked file handed to a run as an input keeps its mark on the held copy, and source never reads storage/ (FOL-808)", async () => {
+  const { resolveRunInputs, holdRunInputs, readIndex } = await import("../src/storage.ts");
+  const { assertEditablePath } = await import("../src/store.ts");
+  const dir = path.join(workspaceDir(TENANT, WS), "storage");
+  fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "scripts", "leak.sh"), "TOKEN=abc");
+  await harvestFiles(TENANT, WS, "run:m1", { check: async () => "it holds the secret T" });
+  const inputs = resolveRunInputs(TENANT, WS, ["scripts/leak.sh"]);
+  assert.equal(inputs[0]?.secret, "it holds the secret T");
+  await holdRunInputs(TENANT, WS, "run-h1", inputs);
+  const held = readIndex(TENANT, WS).files.find((f) => f.path.endsWith("run-h1/scripts/leak.sh"));
+  assert.equal(held?.secret, "it holds the secret T");
+  assert.throws(() => assertEditablePath("storage/scripts/leak.sh"), /not an editable path/);
+});

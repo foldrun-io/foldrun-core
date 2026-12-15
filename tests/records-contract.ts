@@ -22,7 +22,7 @@ import { writeHandedIn, readHandedIn, writeBaseRevision, readBaseRevision } from
 import { readStorageBaseline, writeStorageBaseline } from "../src/step-state.ts";
 import { compactionNow, contextKey, conversationBlock, earlierTurns, historyOf, listSessions, setSessionName } from "../src/conversation.ts";
 import { openRunsOfCustomer } from "../src/customer.ts";
-import { putFile, getFile, listStorage, deleteFile, readFileBytes, withFileStoreLock, purgeWorkspaceStorage, moveWorkspaceStorage, usedBytes } from "../src/storage.ts";
+import { putFile, getFile, listStorage, deleteFile, readFileBytes, withFileStoreLock, purgeWorkspaceStorage, moveWorkspaceStorage, usedBytes, harvestFiles } from "../src/storage.ts";
 
 const run = (id: string, at: string, extra: Partial<RunRecord> = {}): RunRecord => ({
   id,
@@ -557,6 +557,19 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
     assert.equal(fs.existsSync(path.join(root, T, "storage", W, "index.json")), false);
     await purgeWorkspaceStorage(T, W);
     assert.equal(listStorage(T, W).length, 0);
+  });
+
+  test(t("a file a run saved holding a secret keeps its mark in the index, and a person's upload clears it (FOL-808)"), async () => {
+    const { workspaceDir } = await import("../src/store.ts");
+    const dir = path.join(workspaceDir(T, W), "storage");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "debug.txt"), "token=abc");
+    await harvestFiles(T, W, "run:r1", { check: async () => "it holds the secret CRM_TOKEN" });
+    assert.equal(getFile(T, W, "debug.txt")!.secret, "it holds the secret CRM_TOKEN");
+    assert.equal(listStorage(T, W).find((f) => f.path === "debug.txt")!.secret, "it holds the secret CRM_TOKEN");
+    await putFile(T, W, "debug.txt", Buffer.from("fixed"), "user:a");
+    assert.equal(getFile(T, W, "debug.txt")!.secret, undefined);
+    await purgeWorkspaceStorage(T, W);
   });
 
   test(t("concurrent uploads of different paths all land, and of one path leave one row"), async () => {

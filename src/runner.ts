@@ -148,7 +148,7 @@ import { libraryDir, libraryTools, libraryMemoryIndex } from "./library.ts";
 import { fingerprint, mergeRuntimes, parseRuntime, prepareRuntime, stepInstallEnv, type PreparedRuntime, type RuntimeSpec } from "./runtime.ts";
 import { buildInstallTool, INSTALL_TOOL } from "./install-tool.ts";
 import { dataRoot } from "./paths.ts";
-import { materializeFiles, harvestFiles, storageBaseline } from "./storage.ts";
+import { materializeFiles, harvestFiles, storageBaseline, getFile } from "./storage.ts";
 import { readStorageBaseline, writeStorageBaseline } from "./step-state.ts";
 import { chooseExecutor, ensureImage } from "./container.ts";
 import { stampBundle } from "./okf.ts";
@@ -2574,7 +2574,21 @@ async function publishPublicDir(
   try {
     // A file that holds a secret is never published, and loses the link it
     // had: a link serves the file as it is now (FOL-782).
-    const { added, withheld } = await platform.syncPublicShares(tenant, workspace, { withhold: (_rel, bytes) => secretInBytes(bytes, redactions) });
+    const { added, withheld } = await platform.syncPublicShares(tenant, workspace, {
+      withhold: async (rel, bytes) => {
+        // A file an earlier run marked (FOL-808) stays unpublished while its
+        // bytes are the marked ones, whatever this run can see in them.
+        const rec = (() => {
+          try {
+            return getFile(tenant, workspace, rel.replace(/^storage\//, ""));
+          } catch {
+            return null;
+          }
+        })();
+        if (rec?.secret && rec.sha === crypto.createHash("sha256").update(bytes).digest("hex")) return rec.secret;
+        return secretInBytes(bytes, redactions);
+      },
+    });
     if (added.length) push("info", `shared: ${added.join(", ")}`);
     for (const w of withheld ?? []) {
       push("error", `not shared: ${w.path} — ${w.why}${w.revoked ? `; its public link was revoked` : ""}. Take the secret out of the file, or keep the file outside storage/public/`);
@@ -3053,6 +3067,48 @@ async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: st
 }
 
 /** A step, and then whatever its captured calls still hold (captured-calls.ts). */
+/** FOL-808: every secret a run's steps held in this process, value → name,
+ *  so the files the run saves at its end are checked against all of them
+ *  (a later step's file may hold an earlier step's key). Dropped when the
+ *  run's files are saved for the last time. A run picked up on another
+ *  machine starts this list again; the shape check needs none of it. */
+const runSecrets = new Map<string, Map<string, string>>();
+
+/** The check a run's saved files go through (FOL-808): its secrets so far,
+ *  then the shapes any credential has. A run this process has not driven a
+ *  step of (picked up after a restart or a park) does not know its earlier
+ *  steps' secrets: a file it saves then is marked unless a step here has
+ *  run, since a clean shape check proves nothing about an opaque token. */
+function savedFileCheck(runId: string): { check: (bytes: Buffer) => Promise<string | null>; knows: (mark: string) => boolean } {
+  const known = () => runSecrets.get(runId);
+  return {
+    check: async (bytes) => {
+      const list = known();
+      const found = await secretInBytes(bytes, [...(list ?? new Map<string, string>())]);
+      if (found || list) return found;
+      return "it was saved before the run's own secrets could be checked again (the run was picked up on another machine)";
+    },
+    // A mark that names a secret is lifted only by a check that holds it.
+    knows: (mark) => {
+      const named = /^it holds the secret (.+)$/.exec(mark)?.[1];
+      return !named || [...(known()?.values() ?? [])].includes(named);
+    },
+  };
+}
+
+/** The values a step publishing storage/public/ checks against (FOL-782):
+ *  every secret the run has held here, the step's own included. */
+function runRedactions(runId: string | undefined, own: [string, string][]): [string, string][] {
+  const all = new Map<string, string>(runId ? runSecrets.get(runId) : undefined);
+  for (const [v, name] of own) if (!all.has(v)) all.set(v, name);
+  return [...all];
+}
+
+/** A harvest's marked files, as lines on the run's trail. */
+function markedLines(marked: { path: string; why: string }[]): string[] {
+  return marked.map((m) => `files: ${m.path} — ${m.why}. It is kept as written, but no share link serves it and only editors and above can open it; take the secret out and save it again`);
+}
+
 async function runStep(...args: Parameters<typeof runStepBody>): ReturnType<typeof runStepBody> {
   try {
     return await runStepBody(...args);
@@ -3551,6 +3607,11 @@ async function runStepBody(
       ...redactionsFor(supplyCredentials("OPERATOR_FALLBACK_", platformFallbackEnv() ?? {})),
       ...redactionsFor(supplyCredentials("PLATFORM_", Object.fromEntries(Object.entries(platformModelEnv()).filter((e): e is [string, string] => typeof e[1] === "string")))),
     ];
+    if (runId) {
+      const known = runSecrets.get(runId) ?? new Map<string, string>();
+      for (const [v, name] of publishRedactions) if (!known.has(v)) known.set(v, name);
+      runSecrets.set(runId, known);
+    }
 
     // remotes: a secret the vault binds to sites of its own is sent only to
     // them (egress.ts). A remote whose card is on none of them is not sent
@@ -5978,7 +6039,7 @@ async function runStepBody(
       }
       // Nothing a test run left in storage/public/ reached storage/, so
       // there is nothing to publish — and a share link is an outward act.
-      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, publishRedactions);
+      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, runRedactions(runId, publishRedactions));
       sayWhy(outcome.status);
       step.status = outcome.status;
       step.result = redactText(outcome.result);
@@ -6393,7 +6454,7 @@ async function runStepBody(
         }
       }
       keepFailRun(outcome);
-      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, publishRedactions);
+      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, runRedactions(runId, publishRedactions));
       sayWhy(outcome.status);
       step.status = outcome.status;
       step.result = redactText(outcome.result);
@@ -7461,9 +7522,15 @@ export function finishBudgetStop(run: RunRecord): void {
 
 async function harvestQuietly(tenant: string, workspace: string, run: RunRecord): Promise<void> {
   try {
-    await harvestFiles(tenant, workspace, `run:${run.id}`);
+    const { marked } = await harvestFiles(tenant, workspace, `run:${run.id}`, { maxFirst: true, ...savedFileCheck(run.id) });
+    const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
+    for (const line of markedLines(marked)) last?.events.push({ t: new Date().toISOString(), type: "error", text: line });
   } catch {
     // bookkeeping only
+  } finally {
+    // Parked: the run may finish on another machine, and this process keeps
+    // no credential of a run it is not driving.
+    runSecrets.delete(run.id);
   }
 }
 
@@ -8044,7 +8111,8 @@ function driveRunInner(
       const changedFrom = await readStorageBaseline(runRoot, tenant, workspace, run.id);
       if (changedFrom) {
         try {
-          const { saved } = await harvestFiles(tenant, workspace, `run:${run.id}`, { changedFrom });
+          const { saved, marked } = await harvestFiles(tenant, workspace, `run:${run.id}`, { changedFrom, maxFirst: true, ...savedFileCheck(run.id) });
+          for (const line of markedLines(marked)) run.steps[0]?.events.push({ t: new Date().toISOString(), type: "error", text: line });
           if (saved.length) {
             run.steps[0]?.events.push({
               t: new Date().toISOString(),
@@ -8075,6 +8143,9 @@ function driveRunInner(
           text: `files: could not be brought in — ${err instanceof Error ? err.message : String(err)}`,
         });
       }
+      // From here this process drives the run: what its files are checked
+      // against is what its steps hold here (FOL-808, savedFileCheck).
+      if (!runSecrets.has(run.id)) runSecrets.set(run.id, new Map());
 
       // Group steps by their group number, ascending. Rebuilt on demand
       // because two patterns mutate the step list mid-run: fan-out expands a
@@ -10262,12 +10333,14 @@ function driveRunInner(
           // table. On failure too: a failed run's half-written artifact is
           // usually the one worth looking at.
           try {
-            const { saved, errors } = await harvestFiles(
+            const { saved, errors, marked } = await harvestFiles(
               tenant,
               workspace,
               `run:${run.id}`,
+              { maxFirst: true, ...savedFileCheck(run.id) },
             );
             const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
+            for (const line of markedLines(marked)) last?.events.push({ t: new Date().toISOString(), type: "error", text: line });
             if (saved.length) {
               last?.events.push({
                 t: new Date().toISOString(),
@@ -10282,6 +10355,7 @@ function driveRunInner(
             // same rule as archive(): bookkeeping never fails a finished run
           }
         }
+        runSecrets.delete(run.id); // its files are saved for the last time
         // run.after: the run's own hooks watch how it ended — never what it was.
         // Asked after its summary and files, before the last save; a hook that
         // fails or is slow is a line on the trail, never a change of outcome.
