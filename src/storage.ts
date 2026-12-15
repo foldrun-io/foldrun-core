@@ -1234,13 +1234,23 @@ async function putFileQuietly(
     const before = seen.files.find((f) => f.path === norm);
     // What it adds counted by distinct blobs, as registerUpload does: bytes
     // another name still holds do not leave with a replaced file (Codex).
-    const added = bytesOf([...seen.files.filter((f) => f.path !== norm), { sha, size: body.length }]) - bytesOf(seen.files);
-    if (before?.sha !== sha && usedBytes(tenant, workspace) + added > quotaBytes() && added > 0) {
+    // One snapshot for both numbers (Codex r5).
+    const projected = bytesOf([...seen.files.filter((f) => f.path !== norm), { sha, size: body.length }]);
+    const added = projected - bytesOf(seen.files);
+    if (before?.sha !== sha && projected > quotaBytes() && added > 0) {
       throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
     }
     // Before the bytes move too, so a refused upload usually costs no upload;
-    // the check under the lock below is the one that counts.
-    if (opts.admit && before?.sha !== sha && added > 0) await opts.admit(added);
+    // the check under the lock below is the one that counts. A refusal while
+    // the index moved under it was judged on a stale delta: the locked check
+    // decides instead (Codex r5).
+    if (opts.admit && before?.sha !== sha && added > 0) {
+      try {
+        await opts.admit(added);
+      } catch (err) {
+        if (JSON.stringify(readIndex(tenant, workspace).files) === JSON.stringify(seen.files)) throw err;
+      }
+    }
   }
   // The upload happens outside the lock: it can be long, and a blob is
   // immutable and named by its hash, so two writers uploading the same one are
