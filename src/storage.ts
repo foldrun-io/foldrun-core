@@ -1232,16 +1232,15 @@ async function putFileQuietly(
     const seen = readIndex(tenant, workspace);
     assertNoNameClash(seen.files, norm);
     const before = seen.files.find((f) => f.path === norm);
-    if (before?.sha !== sha && usedBytes(tenant, workspace) - (before?.size ?? 0) + body.length > quotaBytes()) {
+    // What it adds counted by distinct blobs, as registerUpload does: bytes
+    // another name still holds do not leave with a replaced file (Codex).
+    const added = bytesOf([...seen.files.filter((f) => f.path !== norm), { sha, size: body.length }]) - bytesOf(seen.files);
+    if (before?.sha !== sha && usedBytes(tenant, workspace) + added > quotaBytes() && added > 0) {
       throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
     }
     // Before the bytes move too, so a refused upload usually costs no upload;
     // the check under the lock below is the one that counts.
-    if (opts.admit && before?.sha !== sha) {
-      const next = [...seen.files.filter((f) => f.path !== norm), { sha, size: body.length }];
-      const added = bytesOf(next) - bytesOf(seen.files);
-      if (added > 0) await opts.admit(added);
-    }
+    if (opts.admit && before?.sha !== sha && added > 0) await opts.admit(added);
   }
   // The upload happens outside the lock: it can be long, and a blob is
   // immutable and named by its hash, so two writers uploading the same one are
@@ -1262,24 +1261,22 @@ async function putFileQuietly(
       return marked;
     }
 
-    const projected = usedBytes(tenant, workspace) - (previous?.size ?? 0) + body.length;
-    if (projected > quotaBytes()) {
+    const next = [...index.files.filter((f) => f.path !== norm), { sha, size: body.length }];
+    const added = bytesOf(next) - bytesOf(index.files);
+    const projected = usedBytes(tenant, workspace) + added;
+    if (projected > quotaBytes() && added > 0) {
       // Nothing names the blob we just put unless another record already does.
       if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
       throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
     }
     // The host's say on what it adds now, under the lock: a concurrent
     // upload that landed since the look above is counted (Codex review).
-    if (opts.admit) {
-      const next = [...index.files.filter((f) => f.path !== norm), { sha, size: body.length }];
-      const added = bytesOf(next) - bytesOf(index.files);
-      if (added > 0) {
-        try {
-          await opts.admit(added);
-        } catch (err) {
-          if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
-          throw err;
-        }
+    if (opts.admit && added > 0) {
+      try {
+        await opts.admit(added);
+      } catch (err) {
+        if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
+        throw err;
       }
     }
     // A delete or replace that ran between our upload and now may have

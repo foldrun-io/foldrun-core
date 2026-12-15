@@ -118,9 +118,12 @@ test("the workspace quota is enforced", async () => {
   process.env.FOLDRUN_STORAGE_QUOTA_MB = "0.001"; // 1 KB
   await putFile(TENANT, WS, "a.bin", Buffer.alloc(600), "user:me");
   await assert.rejects(
-    putFile(TENANT, WS, "b.bin", Buffer.alloc(600), "user:me"),
+    putFile(TENANT, WS, "b.bin", Buffer.alloc(600, 1), "user:me"),
     /quota exceeded/,
   );
+  // The same bytes under a second name add nothing (distinct blobs, as
+  // usedBytes and registerUpload count them), so they are not refused.
+  await putFile(TENANT, WS, "a-copy.bin", Buffer.alloc(600), "user:me");
   delete process.env.FOLDRUN_STORAGE_QUOTA_MB;
 });
 
