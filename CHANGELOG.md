@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [57.2.1] — 2026-12-15
+
+- fix(health): a provider block that names no model is checked on the latest Haiku (#446) ([805385c](https://github.com/foldrun-io/foldrun-core/commit/805385c))
+- feat(completions): model: offers the platform's catalogue only, no fixed Claude names (owner, 16 Dec 2026) (#444) ([36d4219](https://github.com/foldrun-io/foldrun-core/commit/36d4219))
+
 ## [57.2.0] — 2026-12-15
 
 ### Widened in the public API
