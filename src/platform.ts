@@ -246,7 +246,11 @@ export interface PlatformHooks {
    *  its executor, which looks there. */
   roomCheck?(ask: { tenant: string; workspace: string; runId: string; since: string; cpus: number; memGiB: number; diskGiB: number }): Promise<string | null>;
   /** Publish storage/public/ as share links after a run. Default: no links. */
-  syncPublicShares(tenant: string, workspace: string): Promise<{ added: string[] }>;
+  syncPublicShares(
+    tenant: string,
+    workspace: string,
+    opts?: { withhold?: (rel: string, bytes: Buffer) => Promise<string | null> | string | null },
+  ): Promise<{ added: string[]; withheld?: { path: string; why: string; revoked: number }[] }>;
   /** This account's own data key, or null to use the install key. */
   tenantKey(tenant: string): Buffer | null;
   /** The egress proxy — a per-step lease that keeps credentials out of the

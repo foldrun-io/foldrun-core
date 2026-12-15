@@ -870,6 +870,18 @@ function credentialsIn(line: string): [string, string][] {
   return out;
 }
 
+/** Does this text hold a password inside a URL (`scheme://user:pw@host`),
+ *  by the repository scanner's own rule and placeholder exclusions? */
+export function hasUrlPassword(text: string): boolean {
+  for (const m of text.matchAll(URL_PASSWORD)) {
+    const pw = m[1]!;
+    if (/[{}%<>$()\\]/.test(pw) || PLACEHOLDER.test(pw) || /^(?:pass(?:word|wd)?|secret|pwd|token|\*+)$/i.test(pw)) continue;
+    if (/^[a-z]+$/i.test(pw) && pw.length < 20) continue;
+    return true;
+  }
+  return false;
+}
+
 /** The text with every credential in it redacted — for a finding that
  *  quotes source, so no message ever carries a key whole. */
 export function redactText(text: string): string {
