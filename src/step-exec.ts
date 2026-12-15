@@ -576,6 +576,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       emit("error", `hooks: ${bad.join("; ")} — the agent is refused rather than run without its hooks`);
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     }
+    for (const n of r.notes) emit("info", n);
     hooks = [...hooks, ...r.hooks];
   }
   const hookBase = { ...(opts.hookBase ?? {}) };

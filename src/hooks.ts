@@ -79,8 +79,9 @@ export const isEngineHook = (on: HookEvent): boolean => on === "webhook.before" 
 export const isRunHook = (on: unknown): boolean => typeof on === "string" && (RUN_HOOK_EVENTS.has(on as HookEvent) || PLATFORM_HOOK_EVENTS.has(on as HookEvent));
 
 /** Event names that are gone, and what replaced them (13 Dec 2026: a flow
- *  calls agents, it has no steps). No alias: a hook.md still on an old name
- *  is refused, by name, with the new one. */
+ *  calls agents, it has no steps). A hook.md still on an old name loads as the
+ *  new event (15 Dec 2026: two prod hooks were on old names) and says so in the
+ *  run's trail (`renamedFrom`); write the new name. */
 export const RENAMED_EVENTS: Readonly<Record<string, HookEvent>> = {
   "step.start": "agent.before",
   "step.end": "agent.after",
@@ -134,6 +135,9 @@ export interface HookDef {
    *  grant belongs to the hook folder that resolved (a workspace hook that
    *  shadows a library one carries only its own hook.md's grant). */
   can?: HookCan[];
+  /** The old event name hook.md still says, when it loaded as `on` through
+   *  RENAMED_EVENTS; the run says to rename it. */
+  renamedFrom?: string;
   /** run.mjs as it was when the step started. The hook runs from this copy,
    *  so an agent that edits the file mid-step changes nothing that runs. */
   code: string;
@@ -155,10 +159,13 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   } catch (err) {
     return { error: `hooks/${name}/hook.md: frontmatter does not parse (${(err as Error).message.split("\n")[0]})` };
   }
-  const on = data.on;
+  let on = data.on;
+  let renamedFrom: string | undefined;
+  if (typeof on === "string" && !(HOOK_EVENTS as readonly string[]).includes(on) && Object.hasOwn(RENAMED_EVENTS, on)) {
+    renamedFrom = on;
+    on = RENAMED_EVENTS[on];
+  }
   if (typeof on !== "string" || !(HOOK_EVENTS as readonly string[]).includes(on)) {
-    const renamed = typeof on === "string" && Object.hasOwn(RENAMED_EVENTS, on) ? RENAMED_EVENTS[on] : undefined;
-    if (renamed) return { error: `hooks/${name}/hook.md: on: ${on} is now on: ${renamed} — the event was renamed; write on: ${renamed}` };
     return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (a run that ended is on: run.after)" : ""}` };
   }
   const event = on as HookEvent;
@@ -213,6 +220,7 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     dir,
     scope,
     on: event,
+    ...(renamedFrom ? { renamedFrom } : {}),
     ...(typeof data.tool === "string" ? { tool: data.tool.trim() } : {}),
     timeoutSec: timeout,
     ...(typeof data.description === "string" ? { description: data.description } : {}),
@@ -237,6 +245,10 @@ export function hookNames(raw: unknown): string[] {
   return list.map((x) => String(x).trim()).filter(Boolean);
 }
 
+/** The warning a run carries for a hook still on an old event name. */
+export const renamedNote = (h: Pick<HookDef, "name" | "on" | "renamedFrom">): string =>
+  `warning: hooks/${h.name}/hook.md says on: ${h.renamedFrom}, an event name that was renamed; it runs as ${h.on} for now — write on: ${h.on}, the old name will stop working`;
+
 /**
  * The hooks one agent runs, in order: what the account turned on, then the
  * workspace, then the agent itself, each name once. A name resolves to the
@@ -248,10 +260,11 @@ export function resolveHooks(args: {
   workspaceRoot: string;
   libraryRoot: string;
   names: string[];
-}): { hooks: HookDef[]; missing: string[]; errors: string[] } {
+}): { hooks: HookDef[]; missing: string[]; errors: string[]; notes: string[] } {
   const hooks: HookDef[] = [];
   const missing: string[] = [];
   const errors: string[] = [];
+  const notes: string[] = [];
   const seen = new Set<string>();
   for (const name of args.names) {
     if (seen.has(name)) continue;
@@ -279,9 +292,12 @@ export function resolveHooks(args: {
     if (!dir) { missing.push(name); continue; }
     const def = readHookDef(dir, dir === own ? "workspace" : "account");
     if ("error" in def) errors.push(def.error);
-    else hooks.push(def);
+    else {
+      hooks.push(def);
+      if (def.renamedFrom) notes.push(renamedNote(def));
+    }
   }
-  return { hooks, missing, errors };
+  return { hooks, missing, errors, notes };
 }
 
 /**
