@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [56.0.0] — 2026-12-15
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### New in the public API
+
+- `PUBLIC_VERSIONS_PREFIX` from `@foldrun/core`
+- `holdPublicVersion` from `@foldrun/core`
+- `releasePublicVersion` from `@foldrun/core`
+- `readPublicVersion` from `@foldrun/core`
+- `publicVersionSize` from `@foldrun/core`
+- `openPublicVersion` from `@foldrun/core`
+- `hasUrlPassword` from `@foldrun/core/scan`
+
+- fix(public): storage/public/ links serve only the version the secret check passed (FOL-782) ([3f091b2](https://github.com/foldrun-io/foldrun-core/commit/3f091b2))
+
 ## [55.4.0] — 2026-12-14
 
 ### Widened in the public API
