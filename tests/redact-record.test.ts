@@ -116,3 +116,25 @@ test("a secret written into storage/public/ is not published, and the trail name
     registerPlatform({ syncPublicShares: prevSync });
   }
 });
+
+test("a file the run saves holding its secret is marked on its record, and the trail says so without the value (FOL-808)", async () => {
+  await withFake(
+    async () => {
+      const dir = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/storage");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "debug.txt"), `token: ${SECRET}\n`);
+      fs.writeFileSync(path.join(dir, "report.md"), "all fine\n");
+      return { status: "completed", result: "done", costUsd: 0 };
+    },
+    async () => {
+      const { getFile } = await import("../src/storage.ts");
+      const run = startFlowRun("acme", "desk", [{ agent: "worker", instruction: "work", group: 1, optional: false }], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(getFile("acme", "desk", "debug.txt")?.secret, "it holds the secret DEMO_TOKEN");
+      assert.equal(getFile("acme", "desk", "report.md")?.secret, undefined);
+      const trail = JSON.stringify(done);
+      assert.match(trail, /files: debug\.txt — it holds the secret DEMO_TOKEN\. It is kept as written, but no share link serves it/);
+      assert.ok(!trail.includes(SECRET));
+    },
+  );
+});

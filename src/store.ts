@@ -2969,6 +2969,9 @@ export function assertEditablePath(rel: string) {
   assertCanonicalCase(norm);
   if (norm === "project.md" || norm === "AGENTS.md") return norm;
   if (norm.includes("outputs/")) throw new Error(`not an editable path: ${rel}`);
+  // storage/ is read through the file store's checked reader (FOL-808: a
+  // file a run saved holding a secret), never as source.
+  if (/^storage(\/|$)/.test(norm.replaceAll("\\", "/"))) throw new Error(`not an editable path: ${rel}`);
   // What the listing and a deploy leave out (runs/, .results/ — generated) the
   // writer refuses too: knowledge/runs/x.md could be saved, was never shown,
   // and an agent still read it.

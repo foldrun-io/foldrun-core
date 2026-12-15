@@ -76,6 +76,12 @@ export interface FileRecord {
   /** Provenance: `user:<email>` or `run:<runId>:<agent>`. The reason the
    *  dashboard can answer "which run produced this?" without a join table. */
   by: string;
+  /** Set when the run that saved these bytes found one of its secrets in
+   *  them (FOL-808): why, naming the secret and never its value, as
+   *  "it holds the secret NAME". Such a file is not served by any share link
+   *  and only an editor or above may read it; its bytes stay as written. A
+   *  person's upload or a clean rewrite saves a record without it. */
+  secret?: string;
 }
 
 interface Index {
@@ -217,6 +223,8 @@ export interface RunInputFile {
   sha: string;
   size: number;
   mime: string;
+  /** The source file's secret mark (FOL-808), carried to the held copy. */
+  secret?: string;
 }
 
 /** An input path that names no stored file (or a reserved one). */
@@ -252,7 +260,7 @@ export function resolveRunInputs(tenant: string, workspace: string, paths: strin
     seen.add(norm);
     const rec = files.find((f) => f.path === norm);
     if (!rec) throw new MissingInput(norm);
-    out.push({ path: norm, sha: rec.sha, size: rec.size, mime: rec.mime });
+    out.push({ path: norm, sha: rec.sha, size: rec.size, mime: rec.mime, ...(rec.secret ? { secret: rec.secret } : {}) });
   }
   return out;
 }
@@ -277,7 +285,7 @@ function holdLocked(tenant: string, workspace: string, runId: string, inputs: Ru
   const now = new Date().toISOString();
   for (const i of inputs) {
     // Re-read each time: the file store rewrites the whole index per put.
-    indexPut(tenant, workspace, readIndex(tenant, workspace), { path: heldPath(runId, i.path), sha: i.sha, size: i.size, mime: i.mime, updatedAt: now, by: `run:${runId}:inputs` });
+    indexPut(tenant, workspace, readIndex(tenant, workspace), { path: heldPath(runId, i.path), sha: i.sha, size: i.size, mime: i.mime, updatedAt: now, by: `run:${runId}:inputs`, ...(i.secret ? { secret: i.secret } : {}) });
   }
 }
 
@@ -1199,6 +1207,7 @@ async function putFileQuietly(
   rel: string,
   body: Buffer,
   by: string,
+  opts: { secret?: string | null } = {},
 ): Promise<FileRecord> {
   const norm = assertNotReserved(assertFilePath(rel));
   if (body.length > maxBytes()) {
@@ -1227,7 +1236,14 @@ async function putFileQuietly(
     const index = readIndex(tenant, workspace);
     assertNoNameClash(index.files, norm);
     const previous = index.files.find((f) => f.path === norm);
-    if (previous?.sha === sha) return previous; // same bytes, same name: nothing happened
+    if (previous?.sha === sha) {
+      // Same bytes, same name: nothing happened, unless this run has just
+      // found a secret in them that the record does not say yet.
+      if (!opts.secret || previous.secret) return previous;
+      const marked = { ...previous, secret: opts.secret };
+      indexPut(tenant, workspace, index, marked);
+      return marked;
+    }
 
     const projected = usedBytes(tenant, workspace) - (previous?.size ?? 0) + body.length;
     if (projected > quotaBytes()) {
@@ -1248,6 +1264,7 @@ async function putFileQuietly(
       mime: mimeFor(norm),
       updatedAt: new Date().toISOString(),
       by,
+      ...(opts.secret ? { secret: opts.secret } : {}),
     };
     indexPut(tenant, workspace, index, record);
     if (previous) await collectLocked(tenant, workspace, previous.sha);
@@ -1343,6 +1360,36 @@ export async function storedSize(tenant: string, workspace: string, rel: string)
  * `range` is inclusive and must lie inside the file (storedSize first, then
  * byteRange, when the caller honours a Range header).
  */
+/** The bytes of exactly this record's version, by its hash: what a caller
+ *  that checked the record (its mark, FOL-808) reads, so a newer version
+ *  saved in between is never what it hands out. Null when the blob is gone. */
+export async function readRecordBytes(tenant: string, workspace: string, record: FileRecord): Promise<Buffer | null> {
+  const driver = driverFor(tenant, workspace);
+  const key = blobKey(tenant, workspace, record.sha);
+  // Collected since the record was read (a replace or a delete): not found.
+  if (!(await driver.has(key))) return null;
+  return driver.get(key).catch(async (err) => ((await driver.has(key)) ? Promise.reject(err) : null));
+}
+
+/** The stored length of exactly this record's version. */
+export async function recordSize(tenant: string, workspace: string, record: FileRecord): Promise<number | null> {
+  return driverFor(tenant, workspace).size(blobKey(tenant, workspace, record.sha));
+}
+
+/** openFile for exactly this record's version (see readRecordBytes). */
+export async function openRecord(
+  tenant: string,
+  workspace: string,
+  record: FileRecord,
+  range?: { start: number; end: number } | null,
+): Promise<{ size: number; body: ReadableStream<Uint8Array> } | null> {
+  const driver = driverFor(tenant, workspace);
+  const key = blobKey(tenant, workspace, record.sha);
+  const size = await driver.size(key);
+  if (size === null) return null;
+  return { size, body: await driver.open(key, range ?? undefined) };
+}
+
 export async function openFile(
   tenant: string,
   workspace: string,
@@ -1602,6 +1649,21 @@ export function storageBaseline(tenant: string, workspace: string): Record<strin
   return Object.fromEntries(readIndex(tenant, workspace).files.filter((f) => !isReservedPath(f.path)).map((f) => [f.path, f.sha]));
 }
 
+/** How harvestFiles saves what a run left in storage/. */
+export interface HarvestOptions {
+  changedFrom?: Record<string, string>;
+  /** FOL-808: is there a secret in these bytes? Why, or null. A file it
+   *  names is saved with the mark (see FileRecord.secret). */
+  check?: (bytes: Buffer) => Promise<string | null>;
+  /** Whether `check` can tell that an existing mark's secret is gone; a
+   *  file already marked that it cannot recheck keeps its mark. Default:
+   *  every mark is rechecked. */
+  knows?: (mark: string) => boolean;
+  /** Refuse a file past the size limit before reading it (the write would
+   *  refuse it anyway, after a check of every byte). */
+  maxFirst?: boolean;
+}
+
 /**
  * Take what the run left in `storage/` back into the store, stamped with the
  * run that wrote it.
@@ -1614,16 +1676,17 @@ export async function harvestFiles(
   tenant: string,
   workspace: string,
   by: string,
-  opts: { changedFrom?: Record<string, string> } = {},
-): Promise<{ saved: string[]; errors: string[] }> {
-  if (!fileStoreEnabled()) return { saved: [], errors: [] };
+  opts: HarvestOptions = {},
+): Promise<{ saved: string[]; errors: string[]; marked: { path: string; why: string }[] }> {
+  if (!fileStoreEnabled()) return { saved: [], errors: [], marked: [] };
   adoptLegacyFilesDir(workspaceDir(tenant, workspace));
   const root = path.join(workspaceDir(tenant, workspace), STORAGE_DIR);
-  if (!fs.existsSync(root)) return { saved: [], errors: [] };
+  if (!fs.existsSync(root)) return { saved: [], errors: [], marked: [] };
 
   const known = new Map(readIndex(tenant, workspace).files.map((f) => [f.path, f]));
   const saved: string[] = [];
   const errors: string[] = [];
+  const marked: { path: string; why: string }[] = [];
 
   const out: string[] = [];
   const walk = (dir: string) => {
@@ -1652,13 +1715,22 @@ export async function harvestFiles(
       // Only what the run itself changed: a file still holding the bytes it
       // was handed is not this run's work, and the index may have moved on
       // since (an upload while the run was going) — that must win.
-      if (opts.changedFrom && opts.changedFrom[norm] === sha256(fs.readFileSync(abs))) continue;
-      await putFileQuietly(tenant, workspace, norm, fs.readFileSync(abs), by);
+      if (opts.maxFirst && stat.size > maxBytes()) throw new Error(`${norm} is ${Math.round(stat.size / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
+      const bytes = fs.readFileSync(abs);
+      if (opts.changedFrom && opts.changedFrom[norm] === sha256(bytes)) continue;
+      // A check that cannot finish marks the file all the same: the mark only
+      // narrows who reads it, and an unchecked file is not known to be clean.
+      let why = opts.check ? await opts.check(bytes).catch(() => "it could not be checked for secrets") : null;
+      // An edit by a run that does not hold the secret a mark names proves
+      // nothing about it being gone: the mark stays.
+      if (!why && previous?.secret && opts.knows && !opts.knows(previous.secret)) why = previous.secret;
+      await putFileQuietly(tenant, workspace, norm, bytes, by, { secret: why });
       saved.push(norm);
+      if (why) marked.push({ path: norm, why });
     } catch (err) {
       errors.push(`${rel}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   if (saved.length) await announceFiles(tenant, workspace, saved, by);
-  return { saved, errors };
+  return { saved, errors, marked };
 }
