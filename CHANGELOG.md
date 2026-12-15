@@ -13,6 +13,25 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [57.1.0] — 2026-12-15
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `putFile` from `@foldrun/core`
+- `registerUpload` from `@foldrun/core`
+- `uploadUrl` from `@foldrun/core`
+
+### New in the public API
+
+- `StorageAdmit` from `@foldrun/core`
+
+- fix(storage): putFile's look before the upload judges the quota on one snapshot, and a refusal on a stale delta leaves the decision to the locked check ([8955ac9](https://github.com/foldrun-io/foldrun-core/commit/8955ac9))
+- fix(storage): putFile counts what an upload adds by distinct blobs, before admit and under the lock ([573ae31](https://github.com/foldrun-io/foldrun-core/commit/573ae31))
+- feat(storage): admit asked again under the store's lock; a host that could not answer leaves a registered object for a retry ([149eee4](https://github.com/foldrun-io/foldrun-core/commit/149eee4))
+- feat(storage): an optional admit hook on putFile, registerUpload and uploadUrl ([5fa1c48](https://github.com/foldrun-io/foldrun-core/commit/5fa1c48))
+
 ## [57.0.0] — 2026-12-15
 
 ### Breaking changes
