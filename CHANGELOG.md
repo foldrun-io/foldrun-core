@@ -13,6 +13,31 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [57.0.0] — 2026-12-15
+
+### Breaking changes
+
+- `harvestFiles` from `@foldrun/core` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FileRecord` from `@foldrun/core`
+- `RunInputFile` from `@foldrun/core`
+
+### New in the public API
+
+- `readRecordBytes` from `@foldrun/core`
+- `recordSize` from `@foldrun/core`
+- `openRecord` from `@foldrun/core`
+- `HarvestOptions` from `@foldrun/core`
+
+- feat(storage): a file a run saves holding one of its secrets is marked on its record (FOL-808) ([acde3c8](https://github.com/foldrun-io/foldrun-core/commit/acde3c8))
+- fix(ops-log): signin takes only a sixteen-hex keyed reference (Codex) ([2b5581f](https://github.com/foldrun-io/foldrun-core/commit/2b5581f))
+- fix(ops-log): a CLI sign-in is a keyed reference and two flags — no code, id or machine name (Codex) ([6f5f770](https://github.com/foldrun-io/foldrun-core/commit/6f5f770))
+- feat(ops-log): fields for a CLI sign-in — signin, ref, hostname, signedIn, sameNetwork ([2ec8e5d](https://github.com/foldrun-io/foldrun-core/commit/2ec8e5d))
+
 ## [56.0.0] — 2026-12-15
 
 ### Breaking changes
