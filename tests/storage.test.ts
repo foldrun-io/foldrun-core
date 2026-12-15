@@ -734,3 +734,28 @@ test("admit is asked what an upload adds — after the limits, never for bytes a
   await uploadUrl(TENANT, WS, "e.bin", "f".repeat(64), undefined, { admit: no });
   assert.equal(asked.length, n);
 });
+
+test("admit is asked again under the lock: two uploads at once are each judged with the other counted", async () => {
+  // A host that judges against what is stored now, plus what this adds.
+  const admit = async (n: number) => {
+    if (usedBytes(TENANT, WS) + n > 1000) throw Object.assign(new Error("top up first"), { status: 402 });
+  };
+  const results = await Promise.allSettled([
+    putFile(TENANT, WS, "x.bin", Buffer.alloc(600, 5), "user:me", { admit }),
+    putFile(TENANT, WS, "y.bin", Buffer.alloc(600, 6), "user:me", { admit }),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1, "one fits, the other is refused under the lock");
+  assert.equal(listStorage(TENANT, WS).length, 1);
+});
+
+test("a registration the host could not judge keeps its object for a retry", async () => {
+  const { registerUpload } = await import("../src/storage.ts");
+  const sha = parkObject(Buffer.alloc(300, 7));
+  const down = async () => {
+    throw Object.assign(new Error("billing unreadable"), { status: 503 });
+  };
+  await assert.rejects(registerUpload(TENANT, WS, "r.bin", sha, 300, "user:me", { admit: down }), /unreadable/);
+  assert.equal(fs.existsSync(blobPath(TENANT, WS, sha)), true, "kept");
+  const rec = await registerUpload(TENANT, WS, "r.bin", sha, 300, "user:me", { admit: async () => {} });
+  assert.equal(rec.size, 300);
+});

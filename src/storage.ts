@@ -1186,9 +1186,12 @@ async function announceFiles(tenant: string, workspace: string, paths: string[],
 }
 
 /** The host's say on what an upload adds to the project's store, in bytes
- *  (distinct blobs, as the quota counts them): asked after the limits, before
- *  anything is named. A throw refuses the upload with that error (the hosted
- *  platform: storage past the plan once the top-ups cannot pay another day). */
+ *  (distinct blobs, as the quota counts them): asked after the limits, under
+ *  the store's lock before anything is named. A throw refuses the upload with
+ *  that error (the hosted platform: storage past the plan once the top-ups
+ *  cannot pay another day). One with a `status` under 500 is a refusal, and
+ *  a registered object it refuses is removed; any other (the host could not
+ *  answer) leaves the object for a retry. */
 export type StorageAdmit = (addedBytes: number) => Promise<void>;
 
 export async function putFile(
@@ -1232,7 +1235,8 @@ async function putFileQuietly(
     if (before?.sha !== sha && usedBytes(tenant, workspace) - (before?.size ?? 0) + body.length > quotaBytes()) {
       throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
     }
-    // Before the bytes move, so a refused upload leaves nothing behind.
+    // Before the bytes move too, so a refused upload usually costs no upload;
+    // the check under the lock below is the one that counts.
     if (opts.admit && before?.sha !== sha) {
       const next = [...seen.files.filter((f) => f.path !== norm), { sha, size: body.length }];
       const added = bytesOf(next) - bytesOf(seen.files);
@@ -1263,6 +1267,20 @@ async function putFileQuietly(
       // Nothing names the blob we just put unless another record already does.
       if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
       throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
+    }
+    // The host's say on what it adds now, under the lock: a concurrent
+    // upload that landed since the look above is counted (Codex review).
+    if (opts.admit) {
+      const next = [...index.files.filter((f) => f.path !== norm), { sha, size: body.length }];
+      const added = bytesOf(next) - bytesOf(index.files);
+      if (added > 0) {
+        try {
+          await opts.admit(added);
+        } catch (err) {
+          if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
+          throw err;
+        }
+      }
     }
     // A delete or replace that ran between our upload and now may have
     // collected this very blob (it was unreferenced then). We hold the bytes,
@@ -1348,7 +1366,10 @@ export async function registerUpload(
         try {
           await opts.admit(added);
         } catch (err) {
-          if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
+          // A refusal removes it, as any refused object; a host that could
+          // not answer leaves it, so the same registration can be retried.
+          const status = (err as { status?: unknown })?.status;
+          if (typeof status === "number" && status < 500 && !index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
           throw err;
         }
       }
