@@ -26,9 +26,9 @@ export interface Vocabulary {
   /** OKF `type:` values already used here. The index groups by exact string,
    *  so offering what exists is what keeps a bundle consistent. */
   types: string[];
-  /** The gateway's catalogue, when this workspace declares a provider —
-   *  full ids with price and capability in the hint. Tiers stay first:
-   *  they are the portable answer, the catalogue is the informed one. */
+  /** Every model the editor offers for `model:`: foldrun's catalogue
+   *  (`provider/model`, price and who pays in the hint), or the gateway's
+   *  when the workspace declares its own provider. Nothing else is offered. */
   models?: { id: string; hint: string }[];
 }
 
@@ -48,14 +48,10 @@ export interface CompletionContext {
   title: string;
 }
 
-// Each family's latest (FOL-753); a pinned version or another provider's
-// model comes from the vocabulary below.
-const MODELS: Completion[] = [
-  { label: "haiku", hint: "the latest Haiku — cheap, for checks and triage" },
-  { label: "sonnet", hint: "the latest Sonnet — the working default" },
-  { label: "opus", hint: "the latest Opus — the most capable" },
-  { label: "fable", hint: "the latest Fable — the largest" },
-];
+// No model is written here (owner, 16 Dec 2026: "no need to keep claude at
+// the top … fully dynamic"): every `model:` choice is the platform's
+// catalogue (`vocab.models`), each by its real name. `haiku`, `sonnet`,
+// `opus` and `fable` still read as the latest of each; they are not offered.
 
 // Effort is the other knob, and the one people miss: it decides how long the
 // model thinks, not which model thinks. `haiku` + `effort: max` is a real
@@ -587,7 +583,7 @@ export function completionsAt(
     const [, , key, partial] = kv;
     const from = cursor - partial.length;
     const byKey: Record<string, Completion[]> = {
-      model: [...MODELS, ...(vocab.models ?? []).map((m) => ({ label: m.id, hint: m.hint }))],
+      model: (vocab.models ?? []).map((m) => ({ label: m.id, hint: m.hint })),
       effort: EFFORTS,
       // `type:` is OKF's field and only OKF's — an open vocabulary describing
       // what a piece of knowledge is about, on knowledge and memory files.
