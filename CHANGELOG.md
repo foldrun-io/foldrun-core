@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [64.0.1] — 2026-12-16
+
+- fix(scan): curl | sh split over lines by a continuation or trailing pipe is still pipe-to-shell ([fc5213f](https://github.com/foldrun-io/foldrun-core/commit/fc5213f))
+- fix(oauth-mcp): a remote MCP server cannot point sign-in at http or loopback endpoints ([51f0dfe](https://github.com/foldrun-io/foldrun-core/commit/51f0dfe))
+
 ## [64.0.0] — 2026-12-16
 
 ### Breaking changes
