@@ -61,11 +61,23 @@ test("the runner declines a retry only when the tools ran and then the check fai
   assert.equal(actedThenFailedCheck([tool, { type: "error", text: "timed out after 60s (timeout: in the flow file)" }]), false, "a failure mid-way is not this case");
 });
 
-import { actedThenFailedCheck } from "../src/runner.ts";
+import { actedThenFailedCheck, dropRetrySafe } from "../src/runner.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { executeStep, type QueryFn } from "../src/step-exec.ts";
+
+test("discovery alone allows retry after a drop or failed check, even on an outward step", () => {
+  const failed = { type: "error", text: "verify failed", check: true };
+  for (const text of ["ToolSearch", "tool_search"]) {
+    const discovery = { type: "tool", text };
+    assert.equal(dropRetrySafe(true, [discovery]), true);
+    assert.equal(actedThenFailedCheck([discovery, failed]), false);
+    const calls = [discovery, { type: "tool", text: "mcp__crm__tool_search" }];
+    assert.equal(dropRetrySafe(true, calls), false);
+    assert.equal(actedThenFailedCheck([...calls, failed]), true);
+  }
+});
 
 test("a failed shell verify or judge writes its detail after the headline — still no retry", () => {
   const tool = { type: "tool", text: "mcp__scripts__send" };

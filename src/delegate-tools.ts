@@ -331,7 +331,7 @@ export function buildDelegateTools(opts: {
     ),
   );
   return {
-    server: createSdkMcpServer({ name: DELEGATE_SERVER, version: "1.0.0", tools }),
+    server: createSdkMcpServer({ name: DELEGATE_SERVER, version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: delegateToolNames(opts.specs),
     /** Each tool's own function, by agent name, for tests. */
     calls: Object.fromEntries(opts.specs.map((s) => [s.name, (job: string) => run(s, job)])),

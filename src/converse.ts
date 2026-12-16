@@ -22,6 +22,7 @@
 // 10 Dec 2026.
 
 import crypto from "node:crypto";
+import { resolveDeferredTools } from "./deferred-tools.ts";
 
 type Json = Record<string, unknown>;
 
@@ -60,11 +61,12 @@ function mediaBlock(b: Json, notes: string[]): Json | null {
 /**
  * An Anthropic Messages request as a ConverseStream request. `model` is kept
  * in the result (the gateway's meter reads it; the sender moves it to the
- * URL). What Converse cannot say — server tools, deferred tools, top_k — is
+ * URL). What Converse cannot say — server tools, unloaded tools, top_k — is
  * dropped; thinking blocks of an earlier turn are not sent back (their
  * signatures are another provider's).
  */
 export function toConverse(req: Json): Json {
+  req = resolveDeferredTools(req);
   const out: Json = { model: String(req.model ?? "") };
   let points = 0;
   const point = (): Json | null => (points < CONVERSE_MAX_CACHE_POINTS ? (points++, { cachePoint: { type: "default" } }) : null);
@@ -84,7 +86,6 @@ export function toConverse(req: Json): Json {
 
   const tools: Json[] = [];
   for (const t of (Array.isArray(req.tools) ? req.tools : []) as Json[]) {
-    if (t.defer_loading === true) continue;
     if (t.type && t.type !== "custom") continue;
     tools.push({
       toolSpec: {

@@ -84,6 +84,7 @@ const AGENT: FieldSpec[] = [
   { key: "resources", type: "object", help: "{cpu, memory, disk} in numbers, over the size class's figures key by key — cpu 0.5–8, memory 256Mi–16Gi, disk 1–40Gi" },
   { key: "permissionMode", type: "string", values: ["plan"], help: "plan = read-only; no other mode changes anything here" },
   { key: "tools", type: ["list", "string"], help: "the one grant list" },
+  { key: "tool_search", type: "boolean", help: "SDK steps use Claude Code's ToolSearch when deferrable definitions reach 10% of context. The foldrun engine uses search for more than 20 deferrable tools. Scripts stay loaded. Set false to load all granted tools up front." },
   { key: "second_model", type: "string", help: "provider/model of ANOTHER provider than model:, who answers tools: [debate, review]; in foldrun code and in cloud runs, on foldrun's meter" },
   { key: "disallowedTools", type: ["list", "string"], help: "subtract from what it would otherwise have" },
   { key: "skills", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },

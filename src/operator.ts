@@ -697,7 +697,7 @@ export function buildAskTool(opts: {
     },
   );
   return {
-    server: createSdkMcpServer({ name: "foldrun_ask", version: "1.0.0", tools: [ask] }),
+    server: createSdkMcpServer({ name: "foldrun_ask", version: "1.0.0", alwaysLoad: true, tools: [ask] }),
     /** A new try of the step on the same tool (the in-process runner's
      *  fallback, a retry): the question count starts again, as the try's
      *  clock and deadlines do. */
@@ -798,7 +798,7 @@ export function buildPeerTools(opts: { channel: OperatorChannel | null; self: st
     },
   );
   return {
-    server: createSdkMcpServer({ name: "foldrun_peers", version: "1.0.0", tools: [list, message, sessionSend] }),
+    server: createSdkMcpServer({ name: "foldrun_peers", version: "1.0.0", alwaysLoad: true, tools: [list, message, sessionSend] }),
     sessionSend: (args: { text: string; to?: string }) => sessionSend.handler({ text: args.text, to: args.to }, {}),
     /** The tools' own functions, for tests. */
     list: () => list.handler({}, {}),

@@ -55,6 +55,7 @@ export interface SubagentSpec {
   /** Always explicit — never absent, never inherited. */
   tools: string[];
   disallowedTools: string[];
+  toolSearch?: boolean;
   /** A model alias (haiku/sonnet/opus, remapped by the step's provider like
    *  the step's own) or "inherit". */
   model: string;

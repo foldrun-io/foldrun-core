@@ -77,6 +77,9 @@ export interface ContainerStepInput {
   effort?: Effort | null;
   systemPrompt: string;
   allowed: string[];
+  disallowedTools?: string[];
+  toolSearch?: boolean;
+  sdkToolReferences?: boolean;
   mcpNames: string[];
   /** http/stdio configs only — in-process servers are rebuilt inside. */
   mcpServers: Record<string, McpServerConfig>;
@@ -1203,9 +1206,12 @@ try {
     effort: input.effort ?? null,
     systemPrompt: input.systemPrompt,
     allowed: input.allowed,
+    disallowedTools: input.disallowedTools,
+    toolSearch: input.toolSearch,
+    sdkToolReferences: input.sdkToolReferences,
     mcpNames: input.mcpNames,
     mcpServers: {
-      ...(api.server ? { foldrun_apis: api.server } : {}),
+      ...(api.serverForStep ? { foldrun_apis: api.serverForStep } : {}),
       ...(a2a.server ? { foldrun_a2a: a2a.server } : {}),
       ...(script.server ? { foldrun_scripts: script.server } : {}),
       ...(consult.server ? { foldrun_agents: consult.server } : {}),

@@ -17,6 +17,8 @@ import { openPlain } from "./safe-open.ts";
 import os from "node:os";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { SEARCH_NAME } from "./tool-search.ts";
+import { supportsToolReferences } from "./model-supply.ts";
 import { foldrunQuery, type Engine } from "./engine-loop.ts";
 import type { HookInput, McpServerConfig, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CAPTURE_CAP, type Effort, type ModelCall } from "./store.ts";
@@ -33,7 +35,7 @@ import { startStepWatchdogThread } from "./step-watchdog.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { CallCounter, callKeysFor, REFUSALS_BEFORE_STOP, type Limits } from "./limits.ts";
 import { classifyCall, podAt, readPodEvents, type BrowserPodOutcome, type CallKind, type ClassifyContext } from "./browser-pod.ts";
-import { grantedServer } from "./mcp-specs.ts";
+import { toolGrants } from "./mcp-specs.ts";
 import { toolTitle, validDisplay } from "./tool-titles.ts";
 
 /** The most memory files one call may change while memory.before hooks are on: each is asked about, in turn. */
@@ -144,6 +146,10 @@ export interface ExecOptions {
    *  (engine-loop.ts). The caller's choice, from configuration it trusts —
    *  never read from `env`, which carries the tenant's secrets by name. */
   engine?: Engine;
+  /** Agent tool_search: false keeps the full list on every turn. */
+  toolSearch?: boolean;
+  /** A translator, or an upstream checked before the egress URL rewrite. */
+  sdkToolReferences?: boolean;
   /** With foldrun's engine on a host: run the shell with no OS sandbox.
    *  Only for a person's own machine, on their word; a run container is
    *  its own boundary and needs nothing said (`sandboxBash: false`). */
@@ -166,9 +172,11 @@ export interface ExecOptions {
   systemPrompt: string;
   /** Exact SDK tool names the agent may use. */
   allowed: string[];
+  /** Explicit denials still apply to whole-server grants and SDK discovery. */
+  disallowedTools?: string[];
   /** MCP server names the agent was granted — tools from these pass. */
   mcpNames: string[];
-  mcpServers: Record<string, McpServerConfig>;
+  mcpServers: Record<string, McpServerConfig | ((alwaysLoad: boolean) => McpServerConfig)>;
   /** The child environment: process env + secrets + provider. */
   env: Record<string, string | undefined>;
   timeoutSec?: number;
@@ -548,23 +556,34 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // stop both ask the query to interrupt, and abort it outright if it has
   // not wound down within the grace period.
   const abort = new AbortController();
-  const subagents = opts.subagents?.length ? opts.subagents : null;
+  const serverNames = Object.keys(opts.mcpServers ?? {});
+  // Omitting ToolSearch from the SDK's explicit tools list disables deferral.
+  // Give the SDK and both permission checks the same list, including for
+  // declared sub-agents with their own MCP grants.
+  const sdkSearch = runQuery !== foldrunQuery && opts.engine !== "foldrun" && opts.command === undefined
+    && opts.toolSearch !== false && !opts.disallowedTools?.includes("ToolSearch") && serverNames.length > 0
+    && (opts.sdkToolReferences ?? supportsToolReferences(opts.env.ANTHROPIC_BASE_URL));
+  // alwaysLoad also makes the SDK wait for customer servers at startup.
+  // In-process API tools need the same decision at registration time.
+  const mcpServers = Object.fromEntries(Object.entries(opts.mcpServers).map(([name, server]) => [
+    name, typeof server === "function" ? server(!sdkSearch)
+      : sdkSearch || server.type === "sdk" ? server : { ...server, alwaysLoad: true },
+  ]));
+  const withSearch = (tools: string[]) => tools.includes("ToolSearch") ? tools : [...tools, "ToolSearch"];
+  const allowed = sdkSearch ? withSearch(opts.allowed) : opts.allowed;
+  const subagents = opts.subagents?.length ? opts.subagents.map((s) => {
+    if (!sdkSearch || s.toolSearch === false || s.disallowedTools.includes("ToolSearch") || !s.tools.some((name) => name.startsWith("mcp__"))) return s;
+    return { ...s, tools: withSearch(s.tools) };
+  }) : null;
   const guardSubagent = subagents ? subagentGuard(subagents) : null;
   // A sub-agent's calls reach both the hook (which sees its id AND name) and
   // canUseTool (which sees only the id). Remembered here so every refusal —
   // its own list, a path outside the workspace, a shell command — names the
   // agent that tried, not just the step.
   const subagentNames = new Map<string, string>();
-  // An MCP tool is granted when the server it belongs to is. Its server is
-  // read against the step's own server names, the longest first: with
-  // servers `sales` and `sales__eu`, `mcp__sales__eu__find` is sales__eu's,
-  // and granting `sales` does not grant it. A name no server of the step's
-  // claims falls back to the prefix it always matched on.
-  const serverNames = Object.keys(opts.mcpServers ?? {});
-  const fromGrantedMcp = (toolName: string): boolean => {
-    const g = grantedServer(toolName, serverNames);
-    return g ? g.tool !== null && opts.mcpNames.includes(g.server) : opts.mcpNames.some((n) => toolName.startsWith(`mcp__${n}__`));
-  };
+  const grants = toolGrants(serverNames, { allowed, mcpNames: opts.mcpNames, disallowedTools: opts.disallowedTools });
+  let engineSearch = false;
+  const grantedTool = (name: string) => (engineSearch && name === SEARCH_NAME) || grants.allows(name);
   // `limits:` — this step's counts. A new step, a retry of one, or a
   // fan-out instance each start from zero.
   const counter = new CallCounter(opts.limits);
@@ -877,7 +896,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       // Restrict the toolset itself, not just approval: an agent that
       // declares no tools gets none, instead of seeing the full Claude
       // Code toolset and burning turns on denied calls.
-      tools: opts.allowed,
+      tools: allowed,
+      ...(opts.disallowedTools?.length ? { disallowedTools: opts.disallowedTools } : {}),
       // Stated, never left to the SDK. Unset, it chose its own mode for the
       // login it ran under, and in auto mode its classifier refused a granted
       // script before canUseTool saw it: "denied by the Claude Code auto mode
@@ -917,9 +937,14 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       // ones may run; the guard in the hook below refuses the rest as well.
       // And each command's limits (command-limits.ts): time from the step's timeout:, memory and sub-agents at
       // once from the sandbox it runs in. foldrun's loop takes the same limits as an option, never from env.
-      env: sdkEnv(opts.env, { ...(subagents ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1" } : {}), ...sdkLimitEnv(commandLimits, shape) }),
+      env: sdkEnv(opts.env, {
+        ENABLE_TOOL_SEARCH: sdkSearch ? "auto" : "false",
+        ...(subagents ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1" } : {}),
+        ...sdkLimitEnv(commandLimits, shape),
+      }),
       commandLimits,
-      mcpServers: opts.mcpServers,
+      mcpServers,
+      ...(runQuery === foldrunQuery ? { mcpNames: opts.mcpNames, toolSearch: opts.toolSearch } : {}),
       // Only the servers foldrun passes. See sdkEnv for the claude.ai half.
       strictMcpConfig: true,
       // canUseTool is only asked when the SDK wants permission, and it never
@@ -1027,7 +1052,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                   : isFilesystemTool(hookInput.tool_name)
                     ? checkPaths(hookInput.tool_name, final, { agentDir, workspaceRoot, libraryRoot, configWrites: opts.configWrites })
                     : { ok: true as const };
-                const granted = opts.allowed.includes(hookInput.tool_name) || fromGrantedMcp(hookInput.tool_name);
+                const granted = grantedTool(hookInput.tool_name);
                 // The sub-agent guard read the ORIGINAL input: a rewrite of a
                 // delegation could otherwise swap subagent_type for one this
                 // step never declared (or the SDK's general-purpose).
@@ -1188,10 +1213,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         const via = options?.agentID ? (subagentNames.get(options.agentID) ?? "subagent") : undefined;
         // The toolset was already narrowed to what the agent declared, so
         // anything outside it is a denial with a reason the model can act on.
-        const fromGrantedServer = fromGrantedMcp(toolName);
         // A call the hook counted and this refuses never ran: give it back.
         const refund = () => { if (counter.active) counter.refund(callKeysFor(toolName, input, opts.toolOwners)); };
-        if (!opts.allowed.includes(toolName) && !fromGrantedServer) {
+        if (!grantedTool(toolName)) {
           refund();
           return {
             behavior: "deny" as const,
@@ -1342,7 +1366,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // sub-agents'. Classified when asked for, not when answered: a call in
   // flight when the pod goes is counted as made. And the web tool's pod log,
   // read after every tool result.
-  const pod = opts.browserPod ?? null;
+  const pod = opts.browserPod ? { ...opts.browserPod, mcpServers: serverNames } : null;
   const ledger = new Map<string, CallKind>();
   const podState: BrowserPodOutcome = { reconnects: 0, reconnected: 0 };
   let podOffset = 0;
@@ -1412,7 +1436,11 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     if (reply && (message.type === "user" || message.type === "result" || (message.type === "assistant" && !(message as { parent_tool_use_id?: string | null }).parent_tool_use_id && (message.message as { id?: string }).id !== reply.id))) await flushReply();
     // The session is up: the first model call is timed from here, not from
     // before the SDK and its MCP servers started.
-    if (message.type === "system" && (message as { subtype?: string }).subtype === "init") loopStartedAt = Date.now();
+    if (message.type === "system" && message.subtype === "init") {
+      loopStartedAt = Date.now();
+      // executeStep passes no host extraTools. Only the engine can add this name.
+      engineSearch = runQuery === foldrunQuery && message.tools.includes(SEARCH_NAME);
+    }
     if (message.type === "system" && (message as { subtype?: string }).subtype === "compact_boundary") {
       // The conversation neared the model's context window; its older part
       // was summarised (foldrun's loop: engine-compact.ts; the SDK: its own).
@@ -1541,7 +1569,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
             emit("info", `delegating to ${to}${job ? `: ${job}` : ""}`, { subagent: to });
           }
           openCalls.set(block.id, { name: block.name, at: Date.now(), ...(via ? { subagent: via } : {}) });
-          if (pod) ledger.set(block.id, classifyCall(block.name, block.input as Record<string, unknown> | undefined, pod));
+          if (pod) ledger.set(block.id, engineSearch && block.name === SEARCH_NAME
+            ? { write: false } : classifyCall(block.name, block.input as Record<string, unknown> | undefined, pod));
           const input = opts.capture === "full" ? capped(JSON.stringify(block.input ?? {})) : null;
           // Display metadata only (the resolver's id, variant and short names), never the input itself.
           const display = toolDisplay(block.name, block.input, { apiOwners: opts.apiOwners, remoteNames: opts.remoteNames, consultNames: opts.consultNames, delegateNames: opts.delegateNames });
@@ -2150,7 +2179,7 @@ export function sdkEnv(base: Record<string, string | undefined> | undefined, ext
   // Nor does it publish, schedule, sync skills or install plugins on its own
   // (FOL-338): a step's work is its reply and its files.
   return {
-    ...(base ?? process.env), ...extra,
+    ...(base ?? process.env), ENABLE_TOOL_SEARCH: "auto", ...extra,
     ENABLE_CLAUDEAI_MCP_SERVERS: "false", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_DISABLE_ARTIFACT: "1", CLAUDE_CODE_DISABLE_CRON: "1", CLAUDE_CODE_SYNC_SKILLS: "0",
     CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",

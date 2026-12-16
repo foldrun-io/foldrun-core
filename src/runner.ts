@@ -28,6 +28,7 @@ import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBud
 import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
+import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
 import { runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
 import { readResources, hasOverride, anyMemoryMi } from "./resources.ts";
@@ -37,7 +38,7 @@ import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
-import { SUPPLY_TITLES, isSupplyDoor, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
+import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { doorSentence, explainRefusal, modelErrorForPerson, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
@@ -373,20 +374,17 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
     for (const [k, v] of Object.entries(values)) out[k] = fillOne(v);
     return out;
   };
-  // alwaysLoad: the SDK defers MCP tools behind tool search by default, which
-  // hides them from an agent whose toolset we've already narrowed. A server
-  // the author explicitly granted should be present from turn one.
+  // executeStep sets alwaysLoad once the attempt's model route is known.
   return spec.url
     ? // ${NAME} in the URL as in the headers (FOL-160); a site-bound one goes
       // back to its name for the egress proxy (unbindMcpHeaders).
-      remembered({ type: "http", url: fillOne(spec.url), headers: fill(spec.headers), alwaysLoad: true }, { url: spec.url, headers: spec.headers, tenant, workspace, secrets })
+      remembered({ type: "http", url: fillOne(spec.url), headers: fill(spec.headers) }, { url: spec.url, headers: spec.headers, tenant, workspace, secrets })
     : remembered(
         {
           type: "stdio",
           command: spec.command!,
           args: spec.args,
           env: fill(spec.env),
-          alwaysLoad: true,
         },
         { url: "", headers: {}, env: spec.env ?? {}, tenant, workspace, secrets },
       );
@@ -1008,6 +1006,7 @@ export function buildSubagentSpecs(o: {
         tools,
         // SDK names only: a [[link]] denies the agent's own tool, never an SDK one.
         disallowedTools: [...toolDenials(own.front.disallowedTools).sdk],
+        ...(own.front.tool_search === false ? { toolSearch: false } : {}),
         model: subagentModel(own.front.model, sub.name, o.parentProvider ?? null, o.push),
       });
     } catch (err) {
@@ -2475,6 +2474,9 @@ export function agentContext(
     /** What the record keeps of each layer of that prompt. */
     promptLayers: prompt.layers,
     allowed: finalAllowed,
+    // Whole-server grants and the SDK's automatic ToolSearch must still
+    // respect explicit denials when the step assembles its final tool list.
+    disallowedTools: denied.filter((name) => name.startsWith("mcp__") || name === "ToolSearch" || name === "tool_search"),
     disabled,
     unknownTools,
     shadowed,
@@ -3497,7 +3499,7 @@ async function runStepBody(
     if (runHosts && openApiAll.length) push("info", `openapi: ${openApiAll.join(", ")} not fetched for a run held to its own hosts — a copy fetched earlier is used, if there is one`);
     else for (const w of await prefetchOpenApi(tenant, openApiAll)) push("error", `openapi: ${w}`);
     const {
-      front, clockEnv, clock, systemPrompt: contextPrompt, promptForSecond, promptLayers, allowed, disabled, apiTools, scriptTools,
+      front, clockEnv, clock, systemPrompt: contextPrompt, promptForSecond, promptLayers, allowed, disallowedTools, disabled, apiTools, scriptTools,
       secretEnv, secretScopes, missingSecrets, missingTools, runtime,
       unknownTools, shadowed, legacyUse, retiredTools, mcpServers, mcpNames,
       apiSpecs, scriptSpecs, brokenTools, size: agentSize,
@@ -5235,12 +5237,8 @@ async function runStepBody(
       // meter: the first attachment only. Every launch after it — a retry,
       // a fallback — is stamped from its own lease (Codex review).
       let resumedOnce = reattaching;
-      // Whether the args a launch was built with send to the metered door —
-      // read back for a launch that copies them (the slim-to-full re-run).
-      let lastOn = false;
       const operatorAtDoorFor = (keyName: string): boolean => {
         const on = Boolean(lease && keyName === MODEL_KEY_NAME && platform.operatorDoor?.(tenant));
-        lastOn = on;
         if (resumedOnce) {
           resumedOnce = false;
           return on;
@@ -5250,13 +5248,23 @@ async function runStepBody(
         return on;
       };
       const isolatedArgs = (modelEnv: Record<string, string | undefined>, keyName = MODEL_KEY_NAME) => {
-        lastOn = false;
-        const a = isolatedArgsOf(modelEnv, keyName);
+        // A declared provider wins on the primary. The fallback has its
+        // own grant and clears the operator's metering flag even on retry.
+        const primary = keyName === MODEL_KEY_NAME;
+        const declared = primary && Object.keys(providerEnv).length > 0;
+        const atDoor = !commandStep && !declared && operatorAtDoorFor(keyName);
+        const upstream = declared ? providerEnv : atDoor ? operatorDoorEnv(modelEnv) : modelEnv;
+        const env = commandStep ? {} : proxied(upstream, keyName);
+        const translation = commandStep ? null : primary ? primaryTranslator : secondTranslator;
+        // Check the original URL and the actual grant. Ordinary egress
+        // rewrites the URL too, but forwards tool references unchanged.
+        const sdkToolReferences = !!translation || supportsToolReferences(upstream.ANTHROPIC_BASE_URL, grant.secrets[keyName]?.supply?.provider);
+        const a = isolatedArgsOf(env, translation, sdkToolReferences);
         // On the args themselves, under a symbol: a copy ({ ...args }) keeps
         // it, and the sandbox never sees it.
-        return Object.assign(a, { [METERED_AT_DOOR]: lastOn });
+        return Object.assign(a, { [METERED_AT_DOOR]: atDoor });
       };
-      const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, keyName = MODEL_KEY_NAME) => ({
+      const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, translation: TranslatorSpec | null, sdkToolReferences: boolean) => ({
         workspaceRoot,
         ...(reusePin ? { pinned: reusePin.files } : {}),
         ...(snapshotId ? { snapshot: { id: snapshotId } } : {}),
@@ -5277,6 +5285,8 @@ async function runStepBody(
           effort,
           systemPrompt,
           allowed,
+          ...(disallowedTools.length ? { disallowedTools } : {}),
+          ...(front.tool_search === false ? { toolSearch: false } : {}),
           mcpNames: consultNames,
           // A remote MCP server's headers had their secrets filled host-side;
           // a bound one goes back to its ${NAME} for the proxy to fill.
@@ -5309,7 +5319,8 @@ async function runStepBody(
           ...limitOpts,
           apiOwners: apiTools.owners,
           ...hookOpts,
-          translator: commandStep ? null : keyName === MODEL_KEY_NAME ? primaryTranslator : secondTranslator,
+          translator: translation,
+          sdkToolReferences,
           // run: (FOL-667) — the command, the data on its stdin, and the prose a model step would read, as files.
           ...(commandStep
             ? {
@@ -5371,29 +5382,7 @@ async function runStepBody(
         },
         env: Object.fromEntries(
           Object.entries({
-            // The platform's own model credential, when the agent names no
-            // provider of its own — this is "models included": the host
-            // process holds one key, and every isolated run borrows it.
-            // A provider: block still wins, because providerEnv is spread
-            // after and carries the agent's chosen endpoint + token.
-            // On the operator's own credential behind a lease, where the
-            // platform says so (one door, 23 Nov 2026): foldrun's door and the
-            // operator's marker — the door holds the credential, the lease
-            // never does. Not the declared second supply (its own name).
-            // The fallback's own environment under its own name: the primary's
-            // providerEnv granted as _FALLBACK would leave the primary's host
-            // on the fallback token's grant (Codex, fix-secret-binding-3).
-            // operatorAtDoorFor runs for the fallback too: it is what clears
-            // the attempt's metered-at-door flag (Codex r4).
-            // A command step is handed no model credential at all (FOL-667).
-            ...(commandStep ? {} : proxied(
-              keyName !== MODEL_KEY_NAME
-                ? (operatorAtDoorFor(keyName), modelEnv)
-                : Object.keys(providerEnv).length === 0
-                  ? operatorAtDoorFor(keyName) ? operatorDoorEnv(modelEnv) : modelEnv
-                  : providerEnv,
-              keyName,
-            )),
+            ...modelEnv,
             ...outputEnv,
             ...(lease ? { [EGRESS_ENV]: lease.url } : {}),
             // Every program's HTTP(S) through the proxy's forward door, and
@@ -6253,7 +6242,8 @@ async function runStepBody(
             emit: (type, text) => push(type, text),
           })
         : null;
-      const attemptInProcess = (modelEnv: Record<string, string | undefined>) => executeStep({
+      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean) => executeStep({
+        sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,
         // A person approved this step (its gate) before it ran: it may change
@@ -6269,9 +6259,11 @@ async function runStepBody(
         effort,
         systemPrompt,
         allowed,
+        ...(disallowedTools.length ? { disallowedTools } : {}),
+        ...(front.tool_search === false ? { toolSearch: false } : {}),
         mcpNames: consultNames,
         mcpServers: {
-          ...(apiTools.server ? { foldrun_apis: apiTools.server } : {}),
+          ...(apiTools.serverForStep ? { foldrun_apis: apiTools.serverForStep } : {}),
           ...(scriptTools.server ? { foldrun_scripts: scriptTools.server } : {}),
           ...(consultTools.server ? { foldrun_agents: consultTools.server } : {}),
           ...(searchTools.server ? { foldrun_search: searchTools.server } : {}),
@@ -6370,7 +6362,7 @@ async function runStepBody(
           attemptRan.add(step); // reached the model (FOL-661)
           let out: Awaited<ReturnType<typeof attemptInProcess>>;
           try {
-            out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv);
+            out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv, !!t);
           } catch (err) {
             if (localGo?.open) delete localGo.open;
             throw err;
@@ -6579,8 +6571,14 @@ export function commandExitedZero(events: { commandStarted?: true; exitCode?: nu
   return start >= 0 && events.slice(start + 1).some((e) => e.exitCode === 0);
 }
 
+// The journal has tool names but can omit arguments. Only discovery is
+// exempt here; an unknown or unnamed tool still blocks an outward retry.
+function possiblyOutwardTool(e: { type: string; text?: string }): boolean {
+  return e.type === "tool" && e.text !== "ToolSearch" && e.text !== SEARCH_NAME;
+}
+
 export function actedThenFailedCheck(events: { type: string; text: string; check?: boolean; commandStarted?: true }[]): boolean {
-  if (!events.some((e) => e.type === "tool" || e.commandStarted === true)) return false;
+  if (!events.some((e) => possiblyOutwardTool(e) || e.commandStarted === true)) return false;
   return events.some((e) => e.type === "error" && (e.check === true || /^(verify `|output: json — |schema: the value does not fit)/.test(e.text)));
 }
 
@@ -6871,8 +6869,8 @@ export function paidSecondRan(attemptEvents: { type: string; text?: string }[]):
   return attemptEvents.some((e) => e.type === "tool" && typeof e.text === "string" && names.includes(e.text));
 }
 
-export function dropRetrySafe(canActOutward: boolean, attemptEvents: { type: string }[]): boolean {
-  return !(canActOutward && attemptEvents.some((e) => e.type === "tool"));
+export function dropRetrySafe(canActOutward: boolean, attemptEvents: { type: string; text?: string }[]): boolean {
+  return !(canActOutward && attemptEvents.some(possiblyOutwardTool));
 }
 
 /** How many times a busy provider is given another moment, and the longest

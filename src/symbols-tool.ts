@@ -79,7 +79,7 @@ export function buildSymbolsTools(opts: { agentDir: string; workspaceRoot: strin
     },
   );
   return {
-    server: createSdkMcpServer({ name: SYMBOLS_SERVER, version: "1.0.0", tools: [run] }),
+    server: createSdkMcpServer({ name: SYMBOLS_SERVER, version: "1.0.0", alwaysLoad: true, tools: [run] }),
     toolNames: [SYMBOLS_TOOL],
     promptLines: [symbolsPromptLine()],
     /** End the step's language servers. */

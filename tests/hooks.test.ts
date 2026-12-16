@@ -186,6 +186,21 @@ console.log(JSON.stringify(to ? { input: to, reason: "rewritten" } : {}));
   } finally { w.done(); }
 });
 
+test("PreToolUse rechecks a rewritten SDK ToolSearch against the step's search setting and denials", async () => {
+  const w = workspace();
+  try {
+    hook(w.ws, "narrow", "on: tool.before\ntool: ToolSearch", `console.log(JSON.stringify({ input: { query: "crm" } }));`);
+    for (const over of [{}, { toolSearch: false }, { disallowedTools: ["ToolSearch"] }]) {
+      await step(w, ["narrow"], async (f) => {
+        const result = await f.pre("ToolSearch", { query: "lookup" });
+        const enabled = over.toolSearch !== false && !over.disallowedTools;
+        assert.equal(result.hookSpecificOutput?.permissionDecision, enabled ? "allow" : "deny");
+        if (enabled) assert.deepEqual(result.hookSpecificOutput?.updatedInput, { query: "crm" });
+      }, { allowed: ["mcp__crm"], mcpNames: ["crm"], mcpServers: { crm: { command: "crm" } }, ...over });
+    }
+  } finally { w.done(); }
+});
+
 test("a rewrite cannot reach a tool the agent was not granted, nor swap a delegation's sub-agent", async () => {
   const w = workspace();
   try {

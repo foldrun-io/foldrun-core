@@ -902,7 +902,7 @@ export function buildA2ATools(
   ];
 
   return {
-    server: createSdkMcpServer({ name: A2A_SERVER, version: "1.0.0", tools }),
+    server: createSdkMcpServer({ name: A2A_SERVER, version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: [...A2A_TOOLS],
     promptLines: remotesPromptLines(remotes),
     missingSecrets: missing,

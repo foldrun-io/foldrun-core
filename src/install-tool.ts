@@ -153,7 +153,7 @@ export function buildInstallTool(opts: {
   );
 
   return {
-    server: createSdkMcpServer({ name: "foldrun_install", version: "1.0.0", tools: [install] }),
+    server: createSdkMcpServer({ name: "foldrun_install", version: "1.0.0", alwaysLoad: true, tools: [install] }),
     toolName: INSTALL_TOOL,
     /** What this step installed, `manager:name`, for the run record. */
     installed: () => [...installed],

@@ -22,6 +22,8 @@
 // does anything the step start can already see needs a browser in the step
 // (lightpanda, obscura, live sessions, extensions) — slimBrowseBlocker.
 
+import { grantedServer } from "./mcp-specs.ts";
+
 /** Set by the platform on a step it put on the slim image to browse
  *  through the pod. The web tool then never launches a browser of its own. */
 export const POD_ONLY_ENV = "FOLDRUN_BROWSER_POD_ONLY";
@@ -58,7 +60,7 @@ const BROWSE_WRITE_ARGS = ["js", "init", "captcha", "captcha_solver", "confirm"]
 const WEB_READ_ACTIONS = new Set(["search", "fetch", "browse", "crawl", "map", "extract", "answer"]);
 
 /** Built-ins that read and change nothing. */
-const READ_BUILTINS = new Set(["Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite", "LS", "NotebookRead"]);
+const READ_BUILTINS = new Set(["Read", "Glob", "Grep", "WebSearch", "WebFetch", "ToolSearch", "TodoWrite", "LS", "NotebookRead"]);
 /** The platform's own tool groups that only read. Consults are a toolless
  *  answer; a delegation's own calls come through on their own. */
 const READ_SERVERS = new Set(["foldrun_search", "foldrun_history", "foldrun_desks", "foldrun_agents"]);
@@ -67,6 +69,7 @@ const DELEGATE = new Set(["Agent", "Task"]);
 export type CallKind = { write: false } | { write: true; what: string };
 
 export interface ClassifyContext {
+  mcpServers?: string[];
   /** SDK tool name → HTTP method, for an API's typed operations (api-tools
    *  builds the map; a generic call_<api> carries its method in the input). */
   methods?: Record<string, string>;
@@ -156,7 +159,9 @@ export function classifyCall(tool: string, input: Record<string, unknown> | unde
   if (tool === "Bash") return write("a shell command");
   const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (!mcp) return write(tool); // unknown: a write until shown otherwise
-  const [, server, name] = mcp;
+  const owner = ctx.mcpServers && grantedServer(tool, ctx.mcpServers);
+  const server = owner?.server ?? mcp[1];
+  const name = tool.slice(`mcp__${server}__`.length);
   if (READ_SERVERS.has(server)) return { write: false };
   if (server === "foldrun_ask") return write("a question to a person");
   // tools: [peers] — reading the roster changes nothing; a message to a
