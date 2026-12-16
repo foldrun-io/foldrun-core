@@ -429,7 +429,13 @@ function filesUnder(dir: string, prefix: string): string[] | null {
 
 /** The names the team's AGENTS.md turns on. */
 function teamHookNamesOf(tenant: string): string[] {
-  return hookNames(readAgentsMdKeys(accountDir(tenant)).hooks);
+  // A hooks: list that cannot be read as names is reported by resolveRunHooks
+  // (and refuses the deploy there); here it adds no names.
+  try {
+    return hookNames(readAgentsMdKeys(accountDir(tenant)).hooks);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -440,29 +446,38 @@ function teamHookNamesOf(tenant: string): string[] {
  * resolveHooks), so such a deploy is refused before it is written.
  */
 export function teamHookClashes(tenant: string, workspace: string, changed: string[], removed: string[]): string[] {
-  // Compared without case: on a case-insensitive disk hooks/Freeze is hooks/freeze.
-  const gone = new Set(removed.map((p) => p.toLowerCase()));
+  const gone = new Set(removed);
   const root = workspaceDir(tenant, workspace);
+  let hookDirs: string[] | null;
+  try {
+    hookDirs = fs.readdirSync(path.join(root, "hooks"));
+  } catch (err) {
+    hookDirs = (err as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+  }
   // Names checked before they touch a path, as resolveHooks does.
   return teamHookNamesOf(tenant).filter(isHookName).filter((name) => {
     if (!fs.existsSync(path.join(libraryDir(tenant), "hooks", name))) return false;
-    const exact = `hooks/${name}`;
-    const pre = `${exact}/`;
-    const under = (p: string) => { const l = p.toLowerCase(); return l === exact || l.startsWith(pre); };
-    if (changed.some((p) => under(p) && !gone.has(p.toLowerCase()))) return true;
-    // What is there now stays unless this deploy removes it. Anything that
-    // cannot be read, and anything a deploy keeps on its own (runs/,
-    // outputs/, state/ … under the folder), counts as staying: the folder
-    // then survives, and a run would refuse the clash.
-    let st: fs.Stats;
-    try {
-      st = fs.lstatSync(path.join(root, exact));
-    } catch (err) {
-      return (err as NodeJS.ErrnoException).code !== "ENOENT";
+    // Without case for the name (on a case-insensitive disk hooks/Freeze is
+    // hooks/freeze), exact for each path: a case-only rename is not a removal.
+    const under = (p: string) => { const l = p.toLowerCase(); return l === `hooks/${name}` || l.startsWith(`hooks/${name}/`); };
+    if (changed.some((p) => under(p) && !gone.has(p))) return true;
+    if (hookDirs === null) return true;
+    // What is there now stays unless this deploy removes it, path by path.
+    // Anything that cannot be read counts as staying: a run would then
+    // refuse the clash, so the deploy is refused instead of let through.
+    for (const real of hookDirs.filter((d) => d.toLowerCase() === name)) {
+      const rel = `hooks/${real}`;
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(path.join(root, rel));
+      } catch {
+        return true;
+      }
+      if (!st.isDirectory()) { if (!gone.has(rel)) return true; continue; }
+      const now = filesUnder(path.join(root, rel), `${rel}/`);
+      if (now === null || now.some((p) => !gone.has(p))) return true;
     }
-    if (!st.isDirectory()) return !gone.has(exact);
-    const now = filesUnder(path.join(root, exact), pre);
-    return now === null || now.some((p) => !gone.has(p.toLowerCase()));
+    return false;
   });
 }
 

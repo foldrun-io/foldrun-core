@@ -493,6 +493,16 @@ test("deploy.before: a file at a team hook's path is a clash, a bad name is not 
     assert.match(file.refuse?.reason ?? "", /turns on its own freeze hook/);
     const cased = await ask(["hooks/Freeze/hook.md"], [], []);
     assert.match(cased.refuse?.reason ?? "", /turns on its own freeze hook/, "case does not hide a clash");
+    // A case-only rename is not a removal: the lowercase copy stays.
+    fs.mkdirSync(path.join(WS, "hooks", "Freeze"), { recursive: true });
+    fs.writeFileSync(path.join(WS, "hooks", "Freeze", "hook.md"), "---\non: deploy.before\n---\n");
+    const renamed = await ask(["hooks/freeze/hook.md"], [], ["hooks/Freeze/hook.md"]);
+    assert.match(renamed.refuse?.reason ?? "", /turns on its own freeze hook/);
+    fs.rmSync(path.join(WS, "hooks", "Freeze"), { recursive: true, force: true });
+    // A team list that cannot be read as names does not throw here.
+    fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [{toString: bad}]\n---\n");
+    const weird = await ask(["flows/x.md"], [], []);
+    assert.equal(weird.allow, false, "refused by the hooks: list it cannot read, not by a throw");
     // A bad name in the team's list is never joined to a path (resolveHooks reports it).
     fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze, .]\n---\n");
     const bad = await ask(["flows/x.md"], [], []);
