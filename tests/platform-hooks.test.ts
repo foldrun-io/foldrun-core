@@ -431,38 +431,51 @@ test("deploy.before hooks that cannot be read are named as such, never as a hook
   assert.match(deployRefusalMessage({ hook: "freeze", reason: "down", failed: true }), /^the deploy\.before hook freeze failed \(down\).*hooks\/freeze\//);
 });
 
-test("deploy.before: a project hook shadowing a team hook holds every deploy until the project's copy is removed, and the team's is still asked (Codex review)", async () => {
+test("deploy.before: a deploy that keeps or brings a project hook named like a team hook is refused; one that removes it is mended and the team's hook answers (Codex review)", async () => {
   reset();
   const acct = path.join(ROOT, "acme");
   fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze]\n---\n");
   hook("freeze", "deploy.before", "export default () => ({ refuse: 'team freeze' })", path.join(acct, "library"));
-  hook("freeze", "deploy.before", "export default () => ({})");
   const base = { account: "acme", project: "desk", door: "deploy" as const, by: { name: "bo@example.com", role: "editor", person: true }, commit: null, isNew: false };
+  const ask = (added: string[], updated: string[], removed: string[]) =>
+    askDeployBefore("acme", "desk", deployInput({ ...base, added, updated, removed }), [...added, ...updated, ...removed], removed);
   try {
-    // Editing AGENTS.md or the project's hook does not mend the clash.
-    for (const updated of [["AGENTS.md"], ["hooks/freeze/run.mjs"]]) {
-      const held = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated, removed: [] }));
-      assert.equal(held.allow, false, updated.join());
-      assert.match(held.refuse?.reason ?? "", /turns on its own freeze hook/);
+    // Bringing one: refused before anything is written.
+    const brings = await ask(["hooks/freeze/hook.md", "hooks/freeze/run.mjs"], [], []);
+    assert.equal(brings.allow, false);
+    assert.match(brings.refuse?.reason ?? "", /turns on its own freeze hook .* rename the project's hooks\/freeze/);
+    // One already there: an edit to AGENTS.md, to the hook, or removing hook.md alone keeps it — refused.
+    hook("freeze", "deploy.before", "export default () => ({})");
+    for (const [u, r] of [[["AGENTS.md"], []], [["hooks/freeze/run.mjs"], []], [[], ["hooks/freeze/hook.md"]]] as const) {
+      const held = await ask([], [...u], [...r]);
+      assert.match(held.refuse?.reason ?? "", /turns on its own freeze hook/, JSON.stringify([u, r]));
     }
-    // Removing only hook.md (run.mjs left behind) does not mend it.
-    const half = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: ["hooks/freeze/hook.md"] }));
-    assert.match(half.refuse?.reason ?? "", /turns on its own freeze hook/);
-    // A removal past the hook payload's cap still counts (the full plan is passed).
+    // Removing the whole folder (past the hook payload's 500 cap too): the team's hook answers.
     const many = Array.from({ length: 600 }, (_, i) => `knowledge/n${i}.md`);
-    const far = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: [...many, "hooks/freeze/hook.md", "hooks/freeze/run.mjs"] }), [...many, "hooks/freeze/hook.md", "hooks/freeze/run.mjs"], [...many, "hooks/freeze/hook.md", "hooks/freeze/run.mjs"]);
-    assert.equal(far.refuse?.reason, "team freeze");
-    // Removing the project's copy mends it, and the team's hook then answers.
-    const team = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: ["hooks/freeze/hook.md", "hooks/freeze/run.mjs"] }));
-    assert.equal(team.allow, false);
-    assert.equal(team.refuse?.reason, "team freeze");
+    const mended = await ask([], [], [...many, "hooks/freeze/hook.md", "hooks/freeze/run.mjs"]);
+    assert.equal(mended.refuse?.reason, "team freeze");
     // A broken team hook is never mended by the project's deploy.
     fs.rmSync(path.join(acct, "library", "hooks", "freeze", "run.mjs"));
-    const broken = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: ["hooks/freeze/hook.md", "hooks/freeze/run.mjs"] }));
+    const broken = await ask([], [], ["hooks/freeze/hook.md", "hooks/freeze/run.mjs"]);
     assert.equal(broken.allow, false);
     assert.match(broken.refuse?.reason ?? "", /the team's library/);
   } finally {
     fs.rmSync(path.join(acct, "AGENTS.md"), { force: true });
     fs.rmSync(path.join(acct, "library", "hooks", "freeze"), { recursive: true, force: true });
+  }
+});
+
+test("deploy.before: a library hook only the project turns on is still mended by a project copy, as before (Codex review)", async () => {
+  reset();
+  const acct = path.join(ROOT, "acme");
+  agentsMd("hooks: [gate]");
+  hook("gate", "deploy.before", "export default () => { throw new Error('bug') }", path.join(acct, "library"));
+  const base = { account: "acme", project: "desk", door: "deploy" as const, by: { name: "bo@example.com", role: "editor", person: true }, commit: null, isNew: false };
+  try {
+    const added = ["hooks/gate/hook.md", "hooks/gate/run.mjs"];
+    const v = await askDeployBefore("acme", "desk", deployInput({ ...base, added, updated: [], removed: [] }), added, []);
+    assert.equal(v.allow, true, JSON.stringify(v));
+  } finally {
+    fs.rmSync(path.join(acct, "library", "hooks", "gate"), { recursive: true, force: true });
   }
 });

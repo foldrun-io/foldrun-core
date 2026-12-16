@@ -301,7 +301,9 @@ export function resolveHooks(args: {
     const team = args.teamNames?.includes(name) ?? false;
     const sharedAt = ownAt === "absent" || team ? pathState(shared) : "absent";
     if (ownAt === "unreadable" || sharedAt === "unreadable") {
-      errors.push(`hooks/${name}: its folder could not be read`);
+      // The team's own folder is the team's to mend: said as the team's, so a
+      // project's deploy never counts as mending it (platform-hooks).
+      errors.push(ownAt !== "unreadable" && team ? `the team's library hooks/${name}: its folder could not be read` : `hooks/${name}: its folder could not be read`);
       continue;
     }
     if (team && ownAt === "present" && sharedAt === "present") {
@@ -316,7 +318,7 @@ export function resolveHooks(args: {
     const dir = ownAt === "present" ? own : sharedAt === "present" ? shared : null;
     if (!dir) { missing.push(name); continue; }
     const def = readHookDef(dir, dir === own ? "workspace" : "account");
-    if ("error" in def) errors.push(def.error);
+    if ("error" in def) errors.push(dir === shared && team ? `the team's library ${def.error}` : def.error);
     else {
       hooks.push(def);
       if (def.renamedFrom) notes.push(renamedNote(def));

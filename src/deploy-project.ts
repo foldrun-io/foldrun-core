@@ -31,6 +31,8 @@ export function deployHookLine(r: PlatformHookResult, on: "deploy.before" | "dep
 
 /** The deployer's sentence for a refusal. */
 export function deployRefusalMessage(r: NonNullable<DeployHooksSaid["refusedBy"]>): string {
+  // Refused by the deploy itself, not a hook (a project hook named like a team hook).
+  if (!r.failed && !r.hook) return `${r.reason} — nothing was deployed`;
   if (r.failed && !r.hook) return `the deploy.before hooks could not be read (${r.reason}), so nothing was deployed — mend it by deploying a change to hooks/ (or AGENTS.md), or in the editor`;
   return r.failed
     ? `the deploy.before hook ${r.hook} failed (${r.reason}), so nothing was deployed — mend it by deploying a change to hooks/${r.hook}/ (or AGENTS.md), or in the editor`
