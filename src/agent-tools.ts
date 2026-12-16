@@ -134,7 +134,7 @@ export function buildConsultTools(
   );
 
   return {
-    server: createSdkMcpServer({ name: "foldrun_agents", version: "1.0.0", tools }),
+    server: createSdkMcpServer({ name: "foldrun_agents", version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: consults.map((c) => `mcp__foldrun_agents__consult_${c.name.replaceAll("-", "_")}`),
     drainCost: () => cost,
   };

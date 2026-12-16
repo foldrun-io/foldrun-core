@@ -47,6 +47,7 @@ export { ENGINE_TOOLS } from "./engine-tools.ts";
 export { globMatcher, globProblem } from "./engine-tools.ts";
 // What the canReadOpened option is shown of a file as it was opened (FOL-504).
 export type { OpenedIdentity } from "./engine-tools.ts";
+import { ToolSearch, SEARCH_THRESHOLD, SEARCH_NAME, SEARCH_DESCRIPTION, SEARCH_SCHEMA } from "./tool-search.ts";
 import type { McpConnection } from "./engine-mcp.ts";
 import { SUPPLY_PROVIDERS } from "./model-supply.ts";
 import { providerPreset } from "./providers.ts";
@@ -294,10 +295,13 @@ interface Turn {
 }
 
 /** One model call: yields the raw stream events, returns the whole turn. */
-async function* modelTurn(o: LoopOptions, messages: { role: string; content: Block[] }[], signal: AbortSignal, cache = true, maxTokens?: number, track?: { turn?: Turn }): AsyncGenerator<Json, Turn> {
+async function* modelTurn(o: LoopOptions, messages: { role: string; content: Block[] }[], signal: AbortSignal, loaded: Json[], cache = true, maxTokens?: number, track?: { turn?: Turn }): AsyncGenerator<Json, Turn> {
   const thinking = thinkingParam(o);
   const output = effortParam(o);
-  const res = await openStream(o, { ...buildRequest(o, messages, cache, maxTokens, o.systemTail), ...(thinking ? { thinking } : {}), ...(output ? { output_config: output } : {}) }, signal);
+  const body = buildRequest(o, messages, cache, maxTokens, o.systemTail);
+  // Preserve the tools cache mark and the order of mixed server and client matches.
+  if (loaded.length) (body.tools as Json[]).push(...loaded);
+  const res = await openStream(o, { ...body, ...(thinking ? { thinking } : {}), ...(output ? { output_config: output } : {}) }, signal);
   const announced = res.headers.get("foldrun-server-tools");
   const turn: Turn = {
     id: "", model: o.model, content: [], stopReason: null, usage: emptyUsage(), malformed: new Set(),
@@ -408,11 +412,11 @@ function keepOutputFor(dir: string, cwd: string): import("./output-spool.ts").Ke
   }
 }
 
-async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interrupted: () => boolean): AsyncGenerator<Json> {
+async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interrupted: () => boolean, searchEnabled: boolean, checkpoint: unknown): AsyncGenerator<Json> {
   let serverToolsSaid = false;
   const sessionId = crypto.randomUUID();
   const startedAt = Date.now();
-  const byName = new Map(o.tools.map((t) => [t.name, t]));
+  let byName = new Map(o.tools.map((t) => [t.name, t]));
   /** What the person sent meanwhile, as text blocks: each a string with
    *  words in it, held to a sane size; anything else is dropped. */
   // Taken only when the model will get it: not once the turn is stopped,
@@ -465,11 +469,15 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     // Loaded here, not at the top: a step with no server never loads the MCP library (FOL-265).
     const { connectMcp } = await import("./engine-mcp.ts");
     mcp = await connectMcp(o.mcpServers, { env: o.env, toolEnv: o.shellEnv, cwd: o.cwd, signal, sandbox: o.localSandbox, ...(o.mcpClient ? { client: o.mcpClient } : {}) });
-    for (const t of mcp.tools) {
+    // connectMcp checks each owner against the longest matching server name.
+    // Apply the step's exact and whole-server grants before counting or indexing.
+    const { owner, tools } = mcp;
+    const granted = tools.filter((t) => o.mcpAllowed(t.name, owner.get(t.name)));
+    for (const t of granted) {
       if (byName.has(t.name)) throw new Error(`the MCP tool ${t.name} has the name of a tool the agent already has`);
       byName.set(t.name, t);
     }
-    o.tools = [...o.tools, ...mcp.tools];
+    o.tools = [...o.tools, ...granted];
     if (mcp.instructions.length) {
       o.systemPrompt = [o.systemPrompt, "# MCP Server Instructions", ...mcp.instructions.map((i) => `## ${i.server}\n${i.text}`)].filter(Boolean).join("\n\n");
     }
@@ -479,7 +487,35 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
   const missing = o.mcpGranted.filter((g) => mcp?.owner.get(g.name) !== g.server).map((g) => g.name);
   if (missing.length) throw new Error(`granted but not offered by its MCP server: ${missing.join(", ")}`);
 
-  yield { type: "system", subtype: "init", session_id: sessionId, cwd: o.cwd, model: o.model, tools: o.tools.map((t) => t.name), mcp_servers: mcp?.servers ?? [], engine: "foldrun" };
+  let search: ToolSearch | undefined;
+  const clients = byName;
+  const loaded: Json[] = [];
+  if (searchEnabled && !byName.has(SEARCH_NAME)) {
+    const index = new ToolSearch([...(o.serverTools ?? []), ...o.tools], Object.keys(o.mcpServers));
+    if (index.hidden.size > SEARCH_THRESHOLD) {
+      search = index;
+      const find: EngineTool = { name: SEARCH_NAME, description: SEARCH_DESCRIPTION, input_schema: SEARCH_SCHEMA, readOnly: true, run: (input) => index.run(input) };
+      o.tools = [...o.tools.filter((t) => !index.hidden.has(t.name)), find];
+      byName = new Map(o.tools.map((t) => [t.name, t]));
+      o.serverTools = o.serverTools?.filter((t) => !index.hidden.has(t.name));
+      index.restore(o.history, checkpoint);
+    }
+  }
+  // Only publish after the entire batch. A guess alongside a search is
+  // still unknown, even if a write made the batch run in sequence.
+  const publish = () => {
+    if (!search || loaded.length === search.loaded.size) return;
+    for (const name of [...search.loaded].slice(loaded.length)) {
+      const client = clients.get(name);
+      if (client) {
+        byName.set(name, client);
+        loaded.push({ name, description: client.description, input_schema: client.input_schema });
+      } else loaded.push({ ...search.hidden.get(name)! });
+    }
+  };
+  publish();
+
+  yield { type: "system", subtype: "init", session_id: sessionId, cwd: o.cwd, model: o.model, tools: search ? [...byName.keys()] : o.tools.map((t) => t.name), mcp_servers: mcp?.servers ?? [], engine: "foldrun" };
 
   // ---- Compaction (engine-compact.ts). What the context holds is the last
   // turn's own count (everything it was sent, and its reply) plus an
@@ -491,7 +527,8 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
   let autoCompaction = o.compaction !== false;
   const contextNow = (): number => {
     if (measured) return measured.tokens + messages.slice(measured.at).reduce((n, m) => n + estimateTokens(m), 0);
-    const fixed = Math.ceil((o.systemPrompt.length + (o.systemTail?.length ?? 0) + JSON.stringify(o.tools.map((t) => [t.name, t.description, t.input_schema])).length) / 4);
+    const definitions = JSON.stringify(o.tools.map((t) => [t.name, t.description, t.input_schema])).length;
+    const fixed = Math.ceil((o.systemPrompt.length + (o.systemTail?.length ?? 0) + definitions + (loaded.length ? JSON.stringify(loaded).length : 0)) / 4);
     return fixed + messages.reduce((n, m) => n + estimateTokens(m), 0);
   };
   /** Summarise the older part and go on from the summary and the newest
@@ -530,7 +567,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     const track: { turn?: Turn } = {};
     try {
       // Its reply is held to the window's reserve: input and output must fit.
-      const stream = modelTurn(ask, request, signal, false, o.compaction.reserveTokens, track);
+      const stream = modelTurn(ask, request, signal, [], false, o.compaction.reserveTokens, track);
       for (;;) {
         const step = await stream.next();
         if (step.done) { reply = step.value; break; }
@@ -566,7 +603,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       usage: { ...reply.usage },
       // The conversation as it now stands, so a caller that keeps one
       // (foldrun code) goes on from it rather than the whole history.
-      conversation: messages.map((m) => ({ role: m.role, content: [...m.content] })),
+      conversation: messages.map((m, i) => ({ role: m.role, content: [...m.content], ...(i === 0 && search?.loaded.size ? { loadedTools: [...search.loaded] } : {}) })),
     };
     return { ok: true };
   }
@@ -620,7 +657,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     }
     let turn!: Turn;
     try {
-      const stream = modelTurn(o, messages, signal);
+      const stream = modelTurn(o, messages, signal, loaded);
       for (;;) {
         const step = await stream.next();
         if (step.done) {
@@ -780,6 +817,13 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     }
     if (interrupted()) return;
 
+    search?.commit();
+    if (search && loaded.length !== search.loaded.size) {
+      const previous = loaded.length;
+      publish();
+      // The provider already counted every definition sent on this turn.
+      measured.tokens += Math.ceil(JSON.stringify(loaded.slice(previous)).length / 4);
+    }
     const results: Block[] = planned.map((p, i) => {
       const { text, isError, parts } = done[i].outcome;
       // An image a tool returned (an MCP server's screenshot) goes to the
@@ -827,7 +871,10 @@ export const foldrunQuery: QueryFn = ({ prompt, options }) => {
     if (o.outer.aborted) controller.abort();
     else o.outer.addEventListener("abort", () => controller.abort(), { once: true });
   }
-  const stream = run(prompt, o, controller.signal, () => interrupted);
+  const checkpoint = Array.isArray(options.history) ? options.history[0]?.loadedTools : undefined;
+  const searchEnabled = options.toolSearch !== false
+    && !(Array.isArray(options.disallowedTools) && options.disallowedTools.includes(SEARCH_NAME));
+  const stream = run(prompt, o, controller.signal, () => interrupted, searchEnabled, checkpoint);
   return Object.assign(stream, {
     // Ends the model call in flight and any running command. The loop then
     // returns without a result; the caller says why it asked.

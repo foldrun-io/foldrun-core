@@ -95,6 +95,7 @@ test("an account on foldrun's models runs on the platform's key — as a supply 
     assert.match(env, /"ANTHROPIC_API_KEY":"\$\{FOLDRUN_MODEL_KEY\}"/);
     // One door (23 Nov 2026): to foldrun's door, which the proxy answers itself.
     assert.match(env, /egress\.test\/e\/tok\/https:\/\/models\.foldrun\.internal/);
+    assert.equal(c.calls[0].input.sdkToolReferences, true);
     const g = c.grants[0].secrets.FOLDRUN_MODEL_KEY;
     assert.deepEqual(g, { value: "", hosts: ["models.foldrun.internal"], supply: { provider: "anthropic" } }, "a supply grant: no value in the lease");
     assert.equal(done.steps[0].tries?.[0].supply, "foldrun");
@@ -622,7 +623,27 @@ test("a platform whose proxy does not know the door: the provider's own endpoint
     assert.equal(done.status, "completed", events(done.steps[0]));
     const env = c.calls[0].env as Record<string, string>;
     assert.match(env.ANTHROPIC_BASE_URL, /\/e\/tok\/https:\/\/api\.deepseek\.com/);
+    assert.equal(c.calls[0].input.sdkToolReferences, true, "supply calls pass through shapeRequest");
     assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, "deepseek-v4");
+  });
+});
+
+test("an own-key OpenAI route uses the step translator for SDK tool references", async () => {
+  await withAccount({ supply: { kind: "none" }, ownKeys: true, agentProvider: "provider:\n  name: openai\n  token: example-key\n" }, async (c) => {
+    const done = await run();
+    assert.equal(done.status, "completed", events(done.steps[0]));
+    assert.ok(c.calls[0].input.translator);
+    assert.equal(c.calls[0].input.sdkToolReferences, true);
+  });
+});
+
+test("an own-key DeepSeek route through ordinary egress does not resolve SDK tool references", async () => {
+  await withAccount({ supply: { kind: "none" }, ownKeys: true, agentProvider: "provider:\n  name: deepseek\n  token: example-key\n" }, async (c) => {
+    const done = await run();
+    assert.equal(done.status, "completed", events(done.steps[0]));
+    assert.match(c.calls[0].env.ANTHROPIC_BASE_URL, /\/e\/tok\/https:\/\/api\.deepseek\.com/);
+    assert.equal(c.calls[0].input.translator, null);
+    assert.equal(c.calls[0].input.sdkToolReferences, false);
   });
 });
 
@@ -743,6 +764,7 @@ test("tools: [debate, review]: the prompt names only what the attempt was grante
     await withAccount({ supply: { kind: "none" }, platformKey: true, operatorDoor: true, firstRefused: true, agentProvider: SECOND }, async (c) => {
       const done = await run();
       assert.equal(c.calls.length, 2, events(done.steps[0]));
+      assert.deepEqual(c.calls.map((call) => call.input.sdkToolReferences), [true, false]);
       assert.match(has(c, 0), /# A second opinion/);
       assert.doesNotMatch(has(c, 1), /A second opinion/);
       assert.ok(!c.calls[1]!.input.allowed.some((t: string) => /second/.test(t)));

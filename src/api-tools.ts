@@ -163,6 +163,8 @@ export function typedToolName(apiName: string, opId: string): string {
 export interface ApiToolResult {
   /** Passed to the SDK as an in-process MCP server (the agent just sees tools). */
   server: ReturnType<typeof createSdkMcpServer> | null;
+  /** SDK tool metadata is fixed at registration. Build it for this attempt. */
+  serverForStep?: (alwaysLoad: boolean) => ReturnType<typeof createSdkMcpServer>;
   /** Tool names to allow, e.g. mcp__foldrun_apis__call_google_ads. */
   toolNames: string[];
   /** SDK tool name → the API it was built for, recorded as each tool is
@@ -816,13 +818,17 @@ export function buildApiTools(
     }
   }
 
-  const server = createSdkMcpServer({ name: "foldrun_apis", version: "1.0.0", tools });
+  const serverForStep = (alwaysLoad: boolean) => createSdkMcpServer({
+    name: "foldrun_apis", version: "1.0.0", tools, ...(alwaysLoad ? { alwaysLoad: true } : {}),
+  });
+  let server: ReturnType<typeof createSdkMcpServer> | undefined;
   const close = () => {
     for (const c of closers) c();
   };
 
   return {
-    server,
+    get server() { return server ??= serverForStep(false); },
+    serverForStep,
     toolNames,
     owners,
     methods,

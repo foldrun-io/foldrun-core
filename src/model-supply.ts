@@ -13,6 +13,7 @@
 // an operator in the console, sealed in the platform's store — never in the
 // environment), the operator lists it, and the price list names the model.
 
+import { resolveDeferredTools } from "./deferred-tools.ts";
 import { providerPreset, type WireFormat } from "./providers.ts";
 import { PROVIDER_NAME_ALIASES, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
@@ -67,8 +68,8 @@ export interface SendShape {
    *  instructions, which the SDK sends) folded into the user turn before
    *  it: the endpoint documents user and assistant roles only. */
   mergeSystemMessages?: boolean;
-  /** Tools deferred for Anthropic's tool search (`defer_loading`; the SDK
-   *  always sends a placeholder) dropped: the endpoint cannot load them. */
+  /** Resolve tool references into definitions and drop still-deferred tools
+   *  for endpoints without Anthropic's tool search. */
   dropDeferredTools?: boolean;
 }
 
@@ -424,6 +425,21 @@ export function isSupplyDoor(url: string | null | undefined): boolean {
   }
 }
 
+/** Check the upstream before egress replaces its URL. A generic egress
+ *  lease forwards Messages unchanged. Only a supply grant gets shapeRequest. */
+export function supportsToolReferences(base: string | undefined, supply?: string): boolean {
+  if (!base || isSupplyDoor(base)) return true;
+  try {
+    const url = new URL(base);
+    if (url.origin === "https://api.anthropic.com") return true;
+    if (!isSupplyProvider(supply)) return false;
+    const provider = SUPPLY_PROVIDERS[supply];
+    return url.host === provider.host && provider.send?.dropDeferredTools === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The name the door routes a provider's model by: Claude's bare, every
  *  other provider's as `provider/model` (gateway-door.ts routeOf). */
 export function supplyModelName(provider: SupplyProviderName, model: string): string {
@@ -525,10 +541,11 @@ export function shapeRequest(p: SupplyProvider, json: Record<string, unknown>): 
       changed = true;
     }
   }
-  if (shape.dropDeferredTools && Array.isArray(json.tools)) {
-    const kept = (json.tools as unknown[]).filter((t) => !(t && typeof t === "object" && (t as Record<string, unknown>).defer_loading === true));
-    if (kept.length !== json.tools.length) {
-      json.tools = kept;
+  if (shape.dropDeferredTools) {
+    const resolved = resolveDeferredTools(json);
+    if (resolved !== json) {
+      if (resolved.messages !== json.messages) json.messages = resolved.messages;
+      if (resolved.tools !== json.tools) json.tools = resolved.tools;
       changed = true;
     }
   }

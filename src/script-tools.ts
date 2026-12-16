@@ -481,7 +481,7 @@ export function buildScriptTools(
   });
 
   return {
-    server: createSdkMcpServer({ name: "foldrun_scripts", version: "1.0.0", tools }),
+    server: createSdkMcpServer({ name: "foldrun_scripts", version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: scripts.map((s) => `mcp__foldrun_scripts__${s.name}`),
     promptLines: scripts.map(
       (s) =>

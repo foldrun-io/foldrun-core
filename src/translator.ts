@@ -30,6 +30,7 @@
 
 import http from "node:http";
 import crypto from "node:crypto";
+import { resolveDeferredTools } from "./deferred-tools.ts";
 import { PROTECTED_PARAMS, providerPreset } from "./providers.ts";
 import { viaEgress } from "./egress.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
@@ -239,6 +240,7 @@ export function toChatCompletions(
   },
   drop: Dropped = dropped(),
 ): Json {
+  req = resolveDeferredTools(req);
   const images = opts.media?.images !== false;
   const pdfs = opts.media?.pdf === true;
   const out: Json = { model: req.model, stream: opts.stream };
@@ -370,9 +372,6 @@ export function toChatCompletions(
 
   const tools: Json[] = [];
   for (const t of (Array.isArray(req.tools) ? req.tools : []) as Json[]) {
-    // A tool deferred for Anthropic's tool search (the SDK always sends a
-    // placeholder) is not a tool this endpoint can call.
-    if (t.defer_loading === true) continue;
     if (t.type && t.type !== "custom") {
       drop.add(`server-side tool ${String(t.type)}`);
       continue;
@@ -461,6 +460,7 @@ export function toResponses(
   },
   drop: Dropped = dropped(),
 ): Json {
+  req = resolveDeferredTools(req);
   const showImages = opts.media?.images !== false;
   const showPdfs = opts.media?.pdf !== false;
   const out: Json = { model: req.model, stream: opts.stream, store: false };
@@ -559,9 +559,6 @@ export function toResponses(
 
   const tools: Json[] = [];
   for (const t of (Array.isArray(req.tools) ? req.tools : []) as Json[]) {
-    // A tool deferred for Anthropic's tool search (the SDK always sends a
-    // placeholder) is not a tool this endpoint can call.
-    if (t.defer_loading === true) continue;
     if (t.type && t.type !== "custom") {
       drop.add(`server-side tool ${String(t.type)}`);
       continue;

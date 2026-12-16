@@ -86,6 +86,14 @@ test("a model provider's own search sits beside our tool, and the tool is told t
   assert.doesNotMatch(args!.input.systemPrompt, /To fetch, call/, "fetch is still ours here");
 });
 
+test("tool_search: false reaches the isolated step without changing the web grant", async () => {
+  const normal = await runAgent("tools: [web]\n");
+  const off = await runAgent("tools: [web]\ntool_search: false\n");
+  assert.equal(normal.args!.input.toolSearch, undefined);
+  assert.equal(off.args!.input.toolSearch, false);
+  assert.deepEqual(off.args!.input.allowed, normal.args!.input.allowed);
+});
+
 test("no hand-over, no note: an agent on foldrun's own search is not told about WebSearch", async () => {
   const { args } = await runAgent("tools: [web]\n");
   assert.doesNotMatch(args!.input.systemPrompt, /Web search and fetch on this run/);

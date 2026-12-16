@@ -7,7 +7,7 @@
 
 import path from "node:path";
 import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
-import { checkMcpSpecs, grantedServer, type McpSpec } from "./mcp-specs.ts";
+import { checkMcpSpecs, grantedServer, toolGrants, type McpSpec } from "./mcp-specs.ts";
 import { COMPACTION_DEFAULTS, MIN_CONTEXT_WINDOW, compactionFor } from "./engine-compact.ts";
 import { resolveModel, familyRemap } from "./model-names.ts";
 
@@ -141,6 +141,7 @@ export interface LoopOptions {
   images?: { data: string; mediaType: string }[];
   /** The step's MCP servers (engine-mcp.ts), connected when the loop starts. */
   mcpServers: Record<string, McpSpec>;
+  mcpAllowed: (name: string, owner?: string) => boolean;
   /** MCP tools the step was granted by name, with the server each names:
    *  each must be offered by that server once connected, or the step is refused. */
   mcpGranted: { name: string; server: string }[];
@@ -279,10 +280,18 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   // A whole server granted (`mcp__crm`, `mcp__crm__*`) needs only the
   // server; a tool granted by name must be offered by it once connected.
   const mcpTools: { name: string; server: string }[] = [];
+  // Direct hosts can supply servers without listing any MCP grants. A step
+  // always supplies mcpNames, even when it grants no whole servers.
+  const servers = Object.keys(mcpServers);
+  const grants = toolGrants(servers, {
+    allowed: mcpGranted,
+    mcpNames: Array.isArray(options.mcpNames) ? options.mcpNames : mcpGranted.length ? [] : servers,
+    disallowedTools: Array.isArray(options.disallowedTools) ? options.disallowedTools : [],
+  });
   for (const n of mcpGranted) {
-    const g = grantedServer(n, Object.keys(mcpServers));
+    const g = grantedServer(n, servers);
     if (!g) throw new Error(`the tool ${n} was granted, but the agent has no MCP server for it`);
-    if (g.tool) mcpTools.push({ name: g.tool, server: g.server });
+    if (g.tool && grants.allows(n, g.server)) mcpTools.push({ name: g.tool, server: g.server });
   }
   if (options.agents && Object.keys(options.agents as Json).length) {
     throw new Error(`the ${engine} engine does not run sub-agents yet — run this agent on the default engine.`);
@@ -316,6 +325,8 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     if (!tool || typeof tool.name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(tool.name) || typeof tool.run !== "function" || typeof tool.input_schema !== "object") {
       throw new Error("extraTools: each needs a name (letters, digits, _ and -), an input_schema and a run function");
     }
+    // The host grants these directly, but explicit MCP denials still win.
+    if (tool.name.startsWith("mcp__") && grants.denies(tool.name)) continue;
     if (ENGINE_TOOLS[tool.name] || extra.some((x) => x.name === tool.name)) throw new Error(`extraTools: ${tool.name} is already a tool`);
     extra.push({ name: tool.name, description: String(tool.description ?? ""), input_schema: tool.input_schema as Record<string, unknown>, readOnly: tool.readOnly === true, ...(tool.sideBySide === true ? { sideBySide: true } : {}), run: tool.run });
   }
@@ -358,6 +369,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     history: readHistory(options.history),
     ...(readImages(options.images).length ? { images: readImages(options.images) } : {}),
     mcpServers,
+    mcpAllowed: grants.allows,
     mcpGranted: mcpTools,
     steer: typeof options.steer === "function" ? (options.steer as () => unknown[]) : null,
     thinkingDisplay: options.thinkingDisplay === "summarized" ? "summarized" : null,

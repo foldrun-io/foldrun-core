@@ -262,7 +262,7 @@ export function buildSearchTools(roots: SearchRoot[]): ContextToolResult {
     },
   );
   return {
-    server: createSdkMcpServer({ name: "foldrun_search", version: "1.0.0", tools: [search] }),
+    server: createSdkMcpServer({ name: "foldrun_search", version: "1.0.0", alwaysLoad: true, tools: [search] }),
     toolNames: ["mcp__foldrun_search__search_files"],
     promptLines: [
       `- **search_files(query)** — ranked search across ${roots.map((r) => r.label).join(", ")}. Search first, then Read the hit.`,
@@ -357,7 +357,7 @@ export function buildHistoryTools(digest: RunDigest[]): ContextToolResult {
     },
   );
   return {
-    server: createSdkMcpServer({ name: "foldrun_history", version: "1.0.0", tools: [recall, read] }),
+    server: createSdkMcpServer({ name: "foldrun_history", version: "1.0.0", alwaysLoad: true, tools: [recall, read] }),
     toolNames: ["mcp__foldrun_history__recall_runs", "mcp__foldrun_history__read_run"],
     promptLines: [
       `- **recall_runs()** / **read_run(id)** — this workspace's last ${digest.length} finished runs and what they concluded. ` +
@@ -425,7 +425,7 @@ export function buildDeskTools(digest: RunDigest[]): ContextToolResult {
     },
   );
   return {
-    server: createSdkMcpServer({ name: "foldrun_desks", version: "1.0.0", tools: [recall, read] }),
+    server: createSdkMcpServer({ name: "foldrun_desks", version: "1.0.0", alwaysLoad: true, tools: [recall, read] }),
     toolNames: ["mcp__foldrun_desks__recall_desk_runs", "mcp__foldrun_desks__read_desk_run"],
     promptLines: [
       `- **recall_desk_runs()** / **read_desk_run(id)** — what the account's other workspaces ` +

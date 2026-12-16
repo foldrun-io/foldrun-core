@@ -17,6 +17,44 @@ export function grantedServer(name: string, servers: string[]): { server: string
   return null;
 }
 
+/** A connected server can advertise more than the step was granted. Resolve
+ *  the owner before applying a server grant, so sales never covers sales__eu. */
+export function toolGrants(servers: string[], opts: { allowed: string[]; mcpNames?: string[]; disallowedTools?: string[] }) {
+  const exact = new Set(opts.allowed);
+  const denied = new Set(opts.disallowedTools);
+  const whole = new Set(opts.mcpNames);
+  const blocked = new Set<string>();
+  for (const name of denied) {
+    if (typeof name !== "string" || !name.startsWith("mcp__")) continue;
+    const server = name.slice(5);
+    // A bare name containing __ denotes a tool unless it names a known server.
+    if (server.endsWith("__*")) blocked.add(server.slice(0, -3));
+    else if (!server.includes("__") || servers.includes(server) || whole.has(server)) blocked.add(server);
+  }
+  for (const server of servers) {
+    const grant = `mcp__${server}`;
+    if (exact.has(grant) || exact.has(grant + "__*")) whole.add(server);
+  }
+  if (denied.has("mcp__*")) whole.clear();
+  else for (const server of blocked) whole.delete(server);
+  const ownerOf = (name: string) => (grantedServer(name, servers) ?? grantedServer(name, opts.mcpNames ?? []))?.server;
+  function denies(name: string, server?: string) {
+    if (denied.has(name)) return true;
+    if (!name.startsWith("mcp__")) return false;
+    if (denied.has("mcp__*")) return true;
+    // Host-supplied tools may have no configured server. In that case
+    // match explicit server denials against the qualified name itself.
+    if (server !== undefined) return blocked.has(server);
+    for (const s of blocked) if (name.startsWith(`mcp__${s}__`)) return true;
+    return false;
+  }
+  function allows(name: string, owner?: string) {
+    const server = owner ?? (name.startsWith("mcp__") ? ownerOf(name) : undefined);
+    return !denies(name, server) && (exact.has(name) || (server !== undefined && whole.has(server)));
+  }
+  return { whole, allows, denies: (name: string) => denies(name, ownerOf(name)) };
+}
+
 /** A server as the SDK's `mcpServers` option holds it. */
 export interface McpSpec {
   type?: string;

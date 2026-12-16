@@ -34,6 +34,7 @@ test("reads: file reads, search, fetch, a browse that looks, screenshots, GETs, 
     ["Glob", { pattern: "*" }],
     ["Grep", { pattern: "x" }],
     ["WebSearch", {}],
+    ["ToolSearch", { query: "crm" }],
     ["WebFetch", {}],
     ["TodoWrite", { todos: [] }],
     [WEB, { action: "search", query: "x" }],
@@ -78,6 +79,7 @@ test("writes: files, shell, scripts, non-GET API calls, paid web, clicks and fil
   assert.equal(w("mcp__foldrun_peers__peers_message", { to: "writer", text: "?" }), "a message to a colleague");
   assert.equal(w("mcp__foldrun_text__extract_text", { path: "workspace/storage/scan.pdf", save: true }), "workspace/storage/scan.pdf.txt (extract_text)");
   assert.equal(w("mcp__linear__create_issue", {}), "linear create_issue");
+  w("mcp__foldrun_search__eu__send", {}, { mcpServers: ["foldrun_search", "foldrun_search__eu"] });
   assert.equal(w("SomethingNew", {}), "SomethingNew");
 });
 
