@@ -17,7 +17,7 @@ const { moveToLibrary } = await import("../src/library.ts");
 
 const ws = path.join(root, "acme", "workspaces", "desk");
 const lib = path.join(root, "acme", "library");
-const put = (rel: string, text: string) => {
+const put = (rel: string, text: string | Buffer) => {
   fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
   fs.writeFileSync(path.join(ws, rel), text);
 };
@@ -47,12 +47,14 @@ test("a folder tool keeps its folder, not a flattened tool.md", () => {
   assert.equal(fs.existsSync(path.join(ws, "tools/fetcher")), false);
 });
 
-test("a folder holding a file the library cannot hold moves nothing", () => {
-  put("skills/diagrams/SKILL.md", "---\nname: diagrams\ndescription: x\n---\nDraw.\n");
-  put("skills/diagrams/logo.png", "\x89PNG");
-  assert.throws(() => moveToLibrary("acme", "desk", "skills/diagrams"), (e: Error & { status?: number }) => e.status === 409 && /logo\.png/.test(e.message));
-  assert.ok(fs.existsSync(path.join(ws, "skills/diagrams/logo.png")), "the original is untouched");
-  assert.equal(fs.existsSync(path.join(lib, "skills/diagrams")), false, "nothing reached the library");
+test("a skill moves with its binary attachments intact", () => {
+  put("skills/memory/SKILL.md", "---\nname: memory\ndescription: x\n---\nDraw.\n");
+  const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  put("skills/memory/logo.png", bytes);
+  assert.equal(moveToLibrary("acme", "desk", "skills/memory").moved, true);
+  assert.deepEqual(fs.readFileSync(path.join(lib, "skills/memory/logo.png")), bytes);
+  assert.deepEqual(fs.readdirSync(path.join(lib, "skills/memory")).sort(), ["SKILL.md", "logo.png"]);
+  assert.equal(fs.existsSync(path.join(ws, "skills/memory")), false);
 });
 
 test("a library file already there refuses the move unless overwrite; a dry run writes nothing", () => {
@@ -111,4 +113,12 @@ test("a link on the library side is refused: the copy must not land back in the 
   fs.symlinkSync(path.join(ws, "skills/loop"), path.join(lib, "skills/loop"));
   assert.throws(() => moveToLibrary("acme", "desk", "skills/loop", { overwrite: true }), (e: Error & { status?: number }) => e.status === 409 && /link/.test(e.message));
   assert.ok(fs.existsSync(path.join(ws, "skills/loop/SKILL.md")), "the original is untouched");
+});
+
+test("the library writer requires bytes even when an attachment path is normalized", async () => {
+  const { writeLibraryFile, readLibraryFileSent } = await import("../src/library.ts");
+  const rel = "brand//logo.png";
+  assert.throws(() => writeLibraryFile("acme", "skills", rel, "AP8="), /bytes/);
+  writeLibraryFile("acme", "skills", rel, Buffer.from([0, 255]));
+  assert.deepEqual(readLibraryFileSent("acme", "skills", "brand/logo.png"), { content: "AP8=", encoding: "base64" });
 });

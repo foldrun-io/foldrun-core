@@ -83,7 +83,7 @@ export async function deployProject(
   files: DeployFile[],
   opts: DeployOptions & { door?: DeployHookInput["door"]; who?: DeployHookInput["by"] } = {},
 ): Promise<DeployResult & DeployHooksSaid> {
-  const plan = planDeploy(tenant, workspace, files, { keepUntracked: opts.keepUntracked });
+  const plan = planDeploy(tenant, workspace, files, opts);
   // What the checks would refuse anyway asks no hook, and is answered from
   // this plan: handing it to deployWorkspace would plan again, and a run
   // that finished in between would let that second plan go live with no

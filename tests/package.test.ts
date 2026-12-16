@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { saveWorkspace, workspaceDir, blankTemplateFiles, readWorkspaceFile, listWorkspaces } from "../src/store.ts";
+import { readRevisionLocal } from "../src/history.ts";
 import { zip, unzip, crc32, ZipError } from "../src/zip.ts";
 import {
   packageOf,
@@ -345,3 +346,47 @@ test("audit: apply refuses when the workspace came or went since the caller chec
     assert.throws(() => applyImport("acme", "nope", ws, { expect: "merge" }), (e: unknown) => e instanceof PackageError && e.status === 409);
   });
 });
+
+test("a package carries a skill's attachments through both a new and an existing project", () =>
+  withData(() => {
+    desk();
+    const rel = "skills/house-style/logo.png";
+    const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    fs.writeFileSync(path.join(workspaceDir("acme", "blog"), rel), bytes);
+    const pkg = readPackage(packageZip(packageOf("acme", "blog", "workspace")));
+    applyImport("acme", "copy", pkg, {});
+    const file = path.join(workspaceDir("acme", "copy"), rel);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.ok(planImport("acme", "copy", pkg).unchanged.includes(rel));
+    fs.writeFileSync(file, "old");
+    applyImport("acme", "copy", pkg, { overwrite: true });
+    assert.deepEqual(fs.readFileSync(file), bytes);
+  }));
+
+test("merging a skill named memory never generates a bundle log or index", () =>
+  withData(() => {
+    desk();
+    const dir = path.join(workspaceDir("acme", "blog"), "skills/memory");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "SKILL.md"), "---\ndescription: Recall.\n---\n");
+    fs.writeFileSync(path.join(dir, "index.md"), "My index\n");
+    const pkg = readPackage(packageZip(packageOf("acme", "blog", "workspace")));
+    saveWorkspace("acme", "merge", blankTemplateFiles("merge"));
+    applyImport("acme", "merge", pkg, { overwrite: true });
+    const copied = path.join(workspaceDir("acme", "merge"), "skills/memory");
+    assert.equal(fs.readFileSync(path.join(copied, "index.md"), "utf8"), "My index\n");
+    assert.ok(!fs.existsSync(path.join(copied, "log.md")));
+  }));
+
+test("merging a skill journals exactly the normalized bytes on disk", () =>
+  withData(() => {
+    desk();
+    const rel = "skills/house-style/notes.md";
+    fs.writeFileSync(path.join(workspaceDir("acme", "blog"), rel), "house rules  \n\n");
+    const pkg = readPackage(packageZip(packageOf("acme", "blog", "workspace")));
+    saveWorkspace("acme", "merge", blankTemplateFiles("merge"));
+    const result = applyImport("acme", "merge", pkg, { overwrite: true });
+    const written = fs.readFileSync(path.join(workspaceDir("acme", "merge"), rel), "utf8");
+    assert.equal(written, "house rules\n");
+    assert.equal(readRevisionLocal("acme", "merge", result.revision!, rel)!.files[0].after, written);
+  }));

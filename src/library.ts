@@ -20,7 +20,9 @@ import { isGraphqlFileRef, isGraphqlTool } from "./graphql-tools.ts";
 import { isGrpcTool, isProtoFileRef } from "./grpc-tools.ts";
 import { toolSort, type ToolSort } from "./tool-sort.ts";
 import { KINDS } from "./kinds.ts";
-import { recordRevision, registerTreeReader } from "./history.ts";
+import { isUtf8 } from "node:buffer";
+import { attachmentSent, isSkillAsset, type SentFile } from "./deploy-file.ts";
+import { recordRevision, registerTreeReader, revisionFile, type RevisionFile } from "./history.ts";
 import {
   assertSafeName,
   assertCanonicalCase,
@@ -68,7 +70,7 @@ function assertLibraryPath(kind: LibraryKind, rel: string) {
   const norm = path.normalize(rel);
   assertCanonicalCase(norm);
   if (norm.startsWith("..") || path.isAbsolute(norm)) throw new Error(`illegal path: ${rel}`);
-  if (!TEXT_EXT.test(norm)) throw new Error(`unsupported file type: ${rel}`);
+  if (!TEXT_EXT.test(norm) && !isSkillAsset(`${kind}/${norm}`)) throw new Error(`unsupported file type: ${rel}`);
   // A flat tool is a lone .md; a folder tool is tool.md plus the code it
   // runs, so anything is allowed one level down inside a tool's own folder.
   // (A flat tool's .graphql documents sit beside it in tools/, FOL-679.)
@@ -251,13 +253,26 @@ function toolShape(file: string, rel: string): Pick<LibraryEntry, "transport" | 
   }
 }
 
-export function readLibraryFile(tenant: string, kind: LibraryKind, rel: string): string {
+function readLibraryBytes(tenant: string, kind: LibraryKind, rel: string): Buffer {
   const p = path.join(libraryDir(tenant, kind), assertLibraryPath(kind, rel));
   if (!fs.existsSync(p)) throw new Error(`not found: ${rel}`);
   // The same rule as a workspace file (FOL-83): a link inside the shelf that
   // leads out of it is not read through.
   assertLandsInside(libraryDir(tenant, kind), p, rel);
-  return fs.readFileSync(p, "utf8");
+  return fs.readFileSync(p);
+}
+
+export function readLibraryFile(tenant: string, kind: LibraryKind, rel: string): string {
+  const bytes = readLibraryBytes(tenant, kind, rel);
+  // A UTF-8 program can contain a literal NUL (the gallery browser does).
+  if (!isUtf8(bytes) || (isSkillAsset(`${kind}/${path.normalize(rel)}`) && bytes.includes(0))) throw new Error(`${rel} is not a text file`);
+  return bytes.toString("utf8");
+}
+
+export function readLibraryFileSent(tenant: string, kind: LibraryKind, rel: string): SentFile {
+  return isSkillAsset(`${kind}/${path.normalize(rel)}`)
+    ? attachmentSent(readLibraryBytes(tenant, kind, rel))
+    : { content: readLibraryFile(tenant, kind, rel) };
 }
 
 /** Is there already something here? For refusing to create over it. */
@@ -273,20 +288,23 @@ export function writeLibraryFile(
   tenant: string,
   kind: LibraryKind,
   rel: string,
-  content: string,
+  content: string | Buffer,
   meta: { by?: string; message?: string } = {},
 ) {
   // 512 KB: a folder tool's program is one file, and the gallery browser's is
   // past 256 KB. Still a file a person edits, not a store for data.
   if (content.length > MAX_EDITABLE_FILE) throw new Error("file too large");
   const norm = assertLibraryPath(kind, rel);
-  if (norm.endsWith(".md")) matter(content); // reject broken frontmatter
+  if (Buffer.isBuffer(content)) {
+    if (!isSkillAsset(`${kind}/${norm}`)) throw new Error(`${rel} must be text`);
+  } else if (isSkillAsset(`${kind}/${norm}`)) throw new Error(`${rel} must be sent as bytes`);
+  else if (norm.endsWith(".md")) matter(content); // reject broken frontmatter
   const p = path.join(libraryDir(tenant, kind), norm);
   // Before anything is created: mkdir below would otherwise make folders
   // through a linked directory too.
   assertLandsInside(libraryDir(tenant, kind), p, rel);
   const existed = fs.existsSync(p);
-  const before = existed ? fs.readFileSync(p, "utf8") : null;
+  const before = existed ? fs.readFileSync(p) : null;
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, content);
   // Executable where code lives: the scripts shelf, a skill's bundled
@@ -295,9 +313,10 @@ export function writeLibraryFile(
   if (kind === "scripts" || /scripts\//.test(norm) || (kind === "tools" && !norm.endsWith(".md"))) {
     fs.chmodSync(p, 0o755);
   }
-  syncBundleFor(p, existed ? "Update" : "Creation");
+  // A skill named memory or knowledge has no generated index or log.
+  if (kind !== "skills") syncBundleFor(p, existed ? "Update" : "Creation");
   // The account shelf has one history, keyed by kind/path.
-  recordRevision(tenant, "@library", [{ path: `${kind}/${norm}`, before, after: content }], meta);
+  recordRevision(tenant, "@library", [revisionFile(`${kind}/${norm}`, before, Buffer.from(content))], meta);
 }
 
 export function deleteLibraryPath(
@@ -314,7 +333,7 @@ export function deleteLibraryPath(
   const target = path.join(libraryDir(tenant, kind), norm);
   // The link itself may be removed; a linked folder above it may not be walked.
   assertLandsInside(libraryDir(tenant, kind), target, rel, false);
-  const gone: { path: string; before: string | null; after: null }[] = [];
+  const gone: RevisionFile[] = [];
   if (fs.existsSync(target)) {
     const entries = fs.statSync(target).isFile()
       ? [target]
@@ -322,7 +341,7 @@ export function deleteLibraryPath(
     for (const e of entries) {
       try {
         if (fs.statSync(e).isFile() && landsInside(libraryDir(tenant, kind), e)) {
-          gone.push({ path: `${kind}/${path.relative(libraryDir(tenant, kind), e).split(path.sep).join("/")}`, before: fs.readFileSync(e, "utf8"), after: null });
+          gone.push(revisionFile(`${kind}/${path.relative(libraryDir(tenant, kind), e).split(path.sep).join("/")}`, fs.readFileSync(e)));
         }
       } catch {
         // skip
@@ -447,7 +466,7 @@ export function libraryUsage(tenant: string, kind: LibraryKind, name: string): L
 // The account shelf as one tree, kind/path — see registerTreeReader.
 registerTreeReader((tenant, scope) => {
   if (scope !== "@library") return null;
-  const out: { path: string; before: null; after: string }[] = [];
+  const out: RevisionFile[] = [];
   for (const kind of LIBRARY_KINDS) {
     const dir = libraryDir(tenant, kind);
     if (!fs.existsSync(dir)) continue;
@@ -455,8 +474,9 @@ registerTreeReader((tenant, scope) => {
       const rel = String(entry).split(path.sep).join("/");
       const full = path.join(dir, rel);
       try {
-        if (!fs.statSync(full).isFile() || !TEXT_EXT.test(rel) || !landsInside(dir, full)) continue;
-        out.push({ path: `${kind}/${rel}`, before: null, after: fs.readFileSync(full, "utf8") });
+        const p = `${kind}/${rel}`;
+        if (!fs.statSync(full).isFile() || (!TEXT_EXT.test(rel) && !isSkillAsset(p)) || !landsInside(dir, full)) continue;
+        out.push(revisionFile(p, undefined, fs.readFileSync(full)));
       } catch {
         // skip
       }
@@ -483,7 +503,7 @@ const refusal = (message: string, status: number) => Object.assign(new Error(mes
  *
  * A skill or folder tool moves as its whole folder; anything else names one
  * file. Everything is checked before anything is written: a file the library
- * cannot hold (an image, a binary), one too large, broken frontmatter, or a
+ * cannot hold, one too large, broken frontmatter, or a
  * library file already at a path (unless `overwrite`) refuses the move and
  * nothing changes. Then every file is copied and the original deleted, in
  * one synchronous step. `dryRun` answers what would move.
@@ -542,7 +562,7 @@ export function moveToLibrary(
     : [unit];
   if (!members.length) throw refusal(`${unit} is empty — nothing to move`, 400);
 
-  const files: { from: string; to: string; replaces: boolean; content: string }[] = [];
+  const files: { from: string; to: string; replaces: boolean; content: string | Buffer }[] = [];
   const cannot: string[] = [];
   for (const from of members) {
     const to = from.slice(kind.length + 1);
@@ -552,16 +572,14 @@ export function moveToLibrary(
       cannot.push(from);
       continue;
     }
-    // Text in the library's sense: an allowed extension AND bytes that are
-    // UTF-8, or reading it as text would change it and the original goes.
     const bytes = fs.readFileSync(path.join(dir, from));
-    const content = bytes.toString("utf8");
-    if (!Buffer.from(content, "utf8").equals(bytes)) {
+    const content = isSkillAsset(from) ? bytes : bytes.toString("utf8");
+    if (typeof content === "string" && !Buffer.from(content, "utf8").equals(bytes)) {
       cannot.push(from);
       continue;
     }
     if (content.length > MAX_EDITABLE_FILE) throw refusal(`${from} is too large for the library (over ${Math.round(MAX_EDITABLE_FILE / 1024)} KB); nothing was moved`, 409);
-    if (to.endsWith(".md")) {
+    if (typeof content === "string" && to.endsWith(".md")) {
       let data: Record<string, unknown>;
       try {
         data = matter(content).data as Record<string, unknown>;
@@ -590,7 +608,7 @@ export function moveToLibrary(
     files.push({ from, to, replaces: libraryFileExists(tenant, kind as LibraryKind, to), content });
   }
   if (cannot.length) {
-    throw refusal(`${unit} holds files the shared library cannot hold (${cannot.join(", ")}) — only text files go there; nothing was moved`, 409);
+    throw refusal(`${unit} holds files the shared library cannot hold (${cannot.join(", ")}) — nothing was moved`, 409);
   }
   // A file already where one of these needs a folder (or a folder where one
   // needs a file) would stop the copy halfway: refuse it now.
@@ -629,12 +647,13 @@ export function moveToLibrary(
   if (opts.dryRun) return { ...answer, moved: false };
   // Copy, then delete; if anything fails on the way, put the library back
   // as it was (each undo is a revision too), so a move is all or nothing.
-  const done: { to: string; before: string | null }[] = [];
+  const done: { to: string; before: string | Buffer | null }[] = [];
   try {
     for (const f of files) {
       // On the undo list before the write: a writer that fails after the
       // file landed (its chmod, index or revision) is undone too.
-      done.push({ to: f.to, before: f.replaces ? readLibraryFile(tenant, kind as LibraryKind, f.to) : null });
+      const before = !f.replaces ? null : isSkillAsset(f.from) ? fs.readFileSync(path.join(shelf, f.to)) : readLibraryFile(tenant, kind as LibraryKind, f.to);
+      done.push({ to: f.to, before });
       writeLibraryFile(tenant, kind as LibraryKind, f.to, f.content, { by: opts.by, message: `moved from ${workspace}/${f.from}` });
     }
   } catch (err) {

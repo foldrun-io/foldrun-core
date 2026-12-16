@@ -97,6 +97,8 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
 
     const heads = await headsOf(h.deps, { tenant: "acme", workspace: "desk" });
     const m = await manifestsAt(h.deps, "acme", heads);
+    assert.equal(m.authored.trackSkillAssets, true, "a full import covers even a tree without attachments");
+    assert.equal(m.state.trackSkillAssets, undefined);
     const all = { ...m.authored.files, ...m.state.files };
     assert.equal(all["knowledge/logo.bin"].sha, sha256Hex(BINARY), "binary bytes are the same bytes");
     assert.equal(all["knowledge/big.bin"].sha, sha256Hex(BIG), "so are a large file's");

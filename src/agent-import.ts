@@ -25,6 +25,8 @@ import {
   workspaceTools,
   listWorkspaces,
 } from "./store.ts";
+import { isSkillAsset } from "./deploy-file.ts";
+import { readPlain } from "./safe-open.ts";
 import { libraryDir, libraryTools } from "./library.ts";
 import { isRuntimeTool, toolEntryName } from "./tool-names.ts";
 import { discoverSkills } from "./runner.ts";
@@ -57,7 +59,7 @@ const NOT_COPIED = /^agents\/[^/]+\/(memory|outputs|state|workspace|\.claude)(\/
 /** The files `importAgent` would copy, without writing anything. */
 export function agentSourceFiles(tenant: string, from: string, agent: string): string[] {
   const prefix = `agents/${agent}/`;
-  return listWorkspaceFiles(tenant, from).filter((p) => p.startsWith(prefix) && !NOT_COPIED.test(p));
+  return listWorkspaceFiles(tenant, from, { skillAssets: true }).filter((p) => p.startsWith(prefix) && !NOT_COPIED.test(p));
 }
 
 const list = (v: unknown): string[] =>
@@ -96,10 +98,11 @@ export function importAgent(
   const written: string[] = [];
   const message = `import agents/${agent} from ${from}${name !== agent ? ` as ${name}` : ""}`;
   let front: Record<string, unknown> = {};
+  const root = workspaceDir(tenant, from);
   for (const src of files) {
-    let content = readWorkspaceFile(tenant, from, src);
+    let content = isSkillAsset(src) ? readPlain(path.join(root, src), { root }) : readWorkspaceFile(tenant, from, src);
     const rel = src.slice(`agents/${agent}/`.length);
-    if (rel === "agent.md") {
+    if (rel === "agent.md" && typeof content === "string") {
       front = configMatter(content).data as Record<string, unknown>;
       // The folder is the name flows address; a `name:` that disagrees with
       // it is the first thing check would complain about.

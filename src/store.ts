@@ -29,7 +29,7 @@ import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { recordRevision, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
+import { recordRevision, revisionFile, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
 import { platform } from "./platform.ts";
@@ -85,7 +85,8 @@ import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
 import type { RunContext, RunInput, ConversationRecord, SessionMessage } from "./conversation.ts";
 import type { RunInputFile } from "./storage.ts";
-import { copyPlain, readPlainText, UnsafeFileError } from "./safe-open.ts";
+import { attachmentSent, deployFile, encodingProblem, fileBytes, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
+import { copyPlain, readPlain, UnsafeFileError } from "./safe-open.ts";
 
 // Where workspaces live. The hosted app keeps many under data/; the CLI runs
 // against one folder, which is what `foldrun run ./my-desk` has to mean.
@@ -291,10 +292,7 @@ export function ensureAccountFiles(tenant: string, dir = accountDir(tenant)): st
   return written;
 }
 
-export interface DeployFile {
-  path: string;
-  content: string;
-}
+export type { DeployFile } from "./deploy-file.ts";
 
 // Files whose names are part of a standard, and must be spelled exactly.
 // AGENTS.md is the Linux Foundation convention; SKILL.md is the Agent Skills
@@ -409,18 +407,58 @@ export function isPlatformPath(rel: string): boolean {
 /** What a deploy keeps whatever it ships — the rule above saveWorkspace's
  *  body. planDeploy reports removals through the same test, so a plan never
  *  lists a file the save would keep. */
-export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>): boolean {
+export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>, keepSkillAssets = false): boolean {
   return (
     // Platform bookkeeping (the vault, hook rotation state, the delivery
     // log, the trigger log, run history) — losing any of it on deploy
     // silently breaks something: agents lose secrets, a rotated hook
     // un-rotates, the record of why a schedule skipped is gone.
     isPlatformPath(rel) ||
-    /(^|\/)state\//.test(rel) ||
+    (keepSkillAssets && !shipped.has(rel) && isSkillAsset(rel)) ||
+    /^(?:agents\/[^/]+\/)?state\//.test(rel) ||
     rel === STORAGE_DIR ||
     rel.startsWith(`${STORAGE_DIR}/`) ||
-    (/(^|\/)memory\/[^/]+\.md$/.test(rel) && !shipped.has(rel))
+    (/^(?:agents\/[^/]+\/)?memory\/.+\.md$/.test(rel) && !shipped.has(rel))
   );
+}
+
+/** Check the tree that will exist after the swap. The same state file may
+ * deliberately be shipped and kept (the kept bytes win). A file and a
+ * directory, or two spellings on a case-insensitive disk, cannot coexist. */
+export function replacementProblem(shipped: ReadonlySet<string>, preserved: Iterable<string>, legacy = false) {
+  const paths = new Map<string, { name: string; file: boolean; source: string }>();
+  const check = (rel: string, incoming: boolean) => {
+    const parts = rel.split("/");
+    let name = "";
+    for (const part of parts) {
+      name = name ? name + "/" + part : part;
+      const key = name.normalize("NFC").toLowerCase();
+      const file = name === rel;
+      const other = paths.get(key);
+      if (other && (other.file !== file || other.name !== name)) {
+        return { where: other.source, message: `conflicts with ${incoming ? "shipped" : "preserved"} path "${rel}" — check file and folder names and case` };
+      }
+      if (incoming) paths.set(key, { name, file, source: rel });
+      else if (!other) break;
+    }
+  };
+  for (const rel of shipped) {
+    if (legacy && isSkillAsset(rel)) {
+      return { where: rel, message: "update the CLI to deploy skill attachments (Foldrun-Version: 2026-12-18 or later)" };
+    }
+    const issue = check(rel, true);
+    if (issue) return issue;
+  }
+  for (const rel of preserved) {
+    const issue = check(rel, false);
+    if (issue) return issue;
+  }
+}
+
+/** A legacy snapshot knew only editable text. It cannot establish that an
+ * attachment was absent. Other binary data is never part of source restore. */
+export function trackedOnRestore(file: DeployFile, trackSkillAssets = false): boolean {
+  return isSkillAsset(file.path) ? trackSkillAssets : !file.encoding;
 }
 
 export function saveWorkspace(
@@ -436,6 +474,8 @@ export function saveWorkspace(
      *  downloaded). A restore sets it: history holds source, so a file it
      *  never tracked is not one a restore may take away. */
     keepUntracked?: boolean;
+    trackSkillAssets?: boolean;
+    keepSkillAssets?: boolean;
   } = {},
 ) {
   if (files.length > 500) throw new Error("too many files");
@@ -448,6 +488,8 @@ export function saveWorkspace(
       throw new Error(`illegal file path: ${f.path}`);
     }
     assertCanonicalCase(norm);
+    const problem = encodingProblem({ ...f, path: norm });
+    if (problem) throw new Error(`${f.path}: ${problem}`);
     if (!IN_WORKSPACE_DIR.test(norm) && norm !== "project.md" && norm !== "AGENTS.md") {
       throw new Error(
         `unexpected file: ${f.path} — a project holds AGENTS.md plus ` +
@@ -468,11 +510,6 @@ export function saveWorkspace(
 
   const dir = workspaceDir(tenant, workspace);
 
-  // The scope above has to exist before anything under it runs, and this is
-  // the only chokepoint every hosted workspace passes through — the dashboard's
-  // New button, the API, and `git push` deploys all land here.
-  ensureAccountFiles(tenant);
-
   // A deploy replaces the workspace, but it must not destroy what it never
   // owned. Git is authoritative for the files it ships; the platform owns
   // everything an agent produced at run time. So:
@@ -485,7 +522,7 @@ export function saveWorkspace(
   //                    the pre-rename `files/` is NOT protected here: a
   //                    workspace still holding one loses it on deploy, which
   //                    is why adoptLegacyFilesDir runs on the read paths.
-  //   memory/*.md      kept when the deploy doesn't ship that file
+  //   memory/**/*.md   kept when the deploy doesn't ship that file
   //
   // That last rule is the subtle one. Memory is written from both sides: a
   // human commits a fact, and an agent learns one. Keeping only the files the
@@ -496,22 +533,26 @@ export function saveWorkspace(
   const shipped = new Set(files.map((f) => path.normalize(f.path)));
   // What is there now, for the revision: every editable file's content
   // before this save replaces the tree.
-  const before = new Map<string, string>();
+  const before = new Map<string, DeployFile>();
   if (fs.existsSync(dir)) {
-    for (const rel of listWorkspaceFiles(tenant, workspace)) {
+    for (const rel of listWorkspaceFiles(tenant, workspace, { skillAssets: true })) {
       try {
-        before.set(rel, readPlainText(path.join(dir, rel)));
+        before.set(rel, deployFile(rel, readPlain(path.join(dir, rel))));
       } catch {
         // vanished mid-read; not part of the revision
       }
     }
   }
 
-  const isAgentOwned = (rel: string) => keptOnDeploy(rel, shipped) || (meta.keepUntracked === true && !before.has(rel) && !shipped.has(rel));
+  const isAgentOwned = (rel: string) => {
+    if (keptOnDeploy(rel, shipped, meta.keepSkillAssets)) return true;
+    if (!meta.keepUntracked || shipped.has(rel)) return false;
+    const existing = before.get(rel);
+    return !existing || !trackedOnRestore(existing, meta.trackSkillAssets);
+  };
 
-  const snapshot = fs.existsSync(dir) ? fs.mkdtempSync(path.join(dataRoot(), ".keep-")) : null;
-  const preserved: string[] = [];
-  if (snapshot) {
+  const keepPaths: string[] = [];
+  if (fs.existsSync(dir)) {
     for (const entry of entriesNoFollow(dir)) {
       const rel = String(entry).split(path.sep).join("/");
       const from = path.join(dir, rel);
@@ -524,6 +565,22 @@ export function saveWorkspace(
       } catch {
         continue; // a file that vanished mid-deploy
       }
+      keepPaths.push(rel);
+    }
+  }
+  const issue = replacementProblem(shipped, keepPaths, meta.keepSkillAssets);
+  if (issue) throw new Error(`${issue.where}: ${issue.message}`);
+
+  // The scope above has to exist before anything under it runs, and this is
+  // the only chokepoint every hosted workspace passes through — the dashboard's
+  // New button, the API, and `git push` deploys all land here.
+  ensureAccountFiles(tenant);
+
+  const snapshot = keepPaths.length ? fs.mkdtempSync(path.join(dataRoot(), ".keep-")) : null;
+  const preserved: string[] = [];
+  if (snapshot) {
+    for (const rel of keepPaths) {
+      const from = path.join(dir, rel);
       const to = path.join(snapshot, rel);
       fs.mkdirSync(path.dirname(to), { recursive: true });
       try {
@@ -545,7 +602,7 @@ export function saveWorkspace(
   for (const f of files) {
     const target = path.join(dir, path.normalize(f.path));
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, f.content);
+    fs.writeFileSync(target, fileBytes(f));
     // Anything under an agent's scripts/ is meant to be run.
     if (isScript(f.path)) fs.chmodSync(target, 0o755);
   }
@@ -565,10 +622,10 @@ export function saveWorkspace(
   const keep = new Set(preserved);
   const changes: RevisionFile[] = files.map((f) => {
     const rel = path.normalize(f.path).split(path.sep).join("/");
-    return { path: rel, before: before.get(rel) ?? null, after: f.content };
+    return revisionFile(rel, before.get(rel), f);
   });
   for (const [rel, content] of before) {
-    if (!shipped.has(rel) && !keep.has(rel)) changes.push({ path: rel, before: content, after: null });
+    if (!shipped.has(rel) && !keep.has(rel)) changes.push(revisionFile(rel, content));
   }
   recordRevision(tenant, workspace, changes, {
     by: meta.by ?? (meta.commit ? "deploy" : "system"),
@@ -2909,13 +2966,6 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
 
 // ---------- file management (dashboard editing) ----------
 
-// Editable paths: project.md, .md files under agents/ or flows/, and an
-// agent's own scripts (text source files it runs with bash).
-// csv/tsv: a desk's registers and ledgers (who was emailed, what was
-// posted) are tables, and refusing them meant a register could be neither
-// seeded nor read through the door — only rewritten by a run (2026-09-15).
-const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
-
 /**
  * May this path be edited — and therefore, must it be listed?
  *
@@ -3073,7 +3123,7 @@ export function readAccountFile(tenant: string, rel: string): { content: string 
   }
 }
 
-export function listWorkspaceFiles(tenant: string, workspace: string): string[] {
+export function listWorkspaceFiles(tenant: string, workspace: string, opts: { skillAssets?: boolean } = {}): string[] {
   const dir = workspaceDir(tenant, workspace);
   if (!fs.existsSync(dir)) return [];
   const out: string[] = [];
@@ -3099,7 +3149,7 @@ export function listWorkspaceFiles(tenant: string, workspace: string): string[] 
     // One rule, asked of the writer — see isEditablePath. The four separate
     // predicates that used to live here disagreed with it twice, and both
     // times the symptom was a file you could save and could not see.
-    if (isEditablePath(rel)) out.push(rel);
+    if (isEditablePath(rel) || (opts.skillAssets && isSkillAsset(rel))) out.push(rel);
   }
   return out.sort();
 }
@@ -3150,8 +3200,18 @@ export function assertLandsInside(dir: string, full: string, rel: string, follow
 }
 
 export function readWorkspaceFile(tenant: string, workspace: string, rel: string): string {
+  return readWorkspaceBytes(tenant, workspace, rel, assertEditablePath(rel)).toString("utf8");
+}
+
+export function readWorkspaceFileSent(tenant: string, workspace: string, rel: string): SentFile {
+  return isSkillAsset(rel)
+    ? attachmentSent(readWorkspaceBytes(tenant, workspace, rel, rel))
+    : { content: readWorkspaceFile(tenant, workspace, rel) };
+}
+
+function readWorkspaceBytes(tenant: string, workspace: string, rel: string, norm: string): Buffer {
   const dir = workspaceDir(tenant, workspace);
-  const p = path.join(dir, assertEditablePath(rel));
+  const p = path.join(dir, norm);
   if (!fs.existsSync(p)) throw new Error(`file not found: ${rel}`);
   assertLandsInside(dir, p, rel);
   // The check above is by path. A link that stays inside the workspace is
@@ -3159,7 +3219,7 @@ export function readWorkspaceFile(tenant: string, workspace: string, rel: string
   // following a link and found still inside the workspace: a file or folder
   // swapped for a link out since the check is refused (SYMRACE).
   try {
-    return readPlainText(realLanding(p) ?? p, { root: dir });
+    return readPlain(realLanding(p) ?? p, { root: dir });
   } catch (err) {
     if (err instanceof UnsafeFileError) throw new Error(`illegal path: ${rel} leads out of the project through a symlink`);
     throw err;
@@ -3176,13 +3236,15 @@ export function writeWorkspaceFile(
   tenant: string,
   workspace: string,
   rel: string,
-  content: string,
+  content: string | Buffer,
   meta: ChangeMeta = {},
 ) {
   // 512 KB: a folder tool's program is one file, and the gallery browser's is
   // past 256 KB. Still a file a person edits, not a store for data.
-  if (content.length > MAX_EDITABLE_FILE) throw new Error("file too large");
-  matter(content); // reject files whose frontmatter doesn't parse
+  if (typeof content === "string") {
+    if (content.length > MAX_EDITABLE_FILE) throw new Error("file too large");
+    matter(content); // reject files whose frontmatter doesn't parse
+  } else if (!isSkillAsset(rel)) throw new Error(`${rel} must be text`);
   const dir = workspaceDir(tenant, workspace);
   // A write goes INTO a workspace; it never makes one. The mkdir below is
   // recursive, so until 30 Oct 2026 a write to a name that did not exist
@@ -3191,12 +3253,12 @@ export function writeWorkspaceFile(
   // /v1/workspaces, deploy and import apply. Those create through
   // saveWorkspace / applyImport, not through here.
   if (!fs.existsSync(dir)) throw Object.assign(new Error(`project ${workspace} not found`), { status: 404 });
-  const p = path.join(dir, assertEditablePath(rel));
+  const p = path.join(dir, typeof content === "string" ? assertEditablePath(rel) : rel);
   // Before anything is created: mkdir below would otherwise make folders
   // through a linked directory too.
   assertLandsInside(dir, p, rel);
   const existed = fs.existsSync(p);
-  const before = existed ? fs.readFileSync(p, "utf8") : null;
+  const before = existed ? fs.readFileSync(p) : null;
   fs.mkdirSync(path.dirname(p), { recursive: true });
   // One trailing newline, never a run of them.
   //
@@ -3206,7 +3268,7 @@ export function writeWorkspaceFile(
   // the editor's line gutter dutifully numbered all of it. Trailing blank
   // lines are not content in any format this holds (markdown, YAML
   // frontmatter, a script), and no author types thirty of them on purpose.
-  fs.writeFileSync(p, `${content.trimEnd()}\n`);
+  fs.writeFileSync(p, typeof content === "string" ? `${content.trimEnd()}\n` : content);
   // Code is executable wherever it lives: the scripts shelf, a skill's
   // bundled scripts/, or a folder tool's own directory. A run.mjs written
   // without the bit fails at exec, which reads as "the tool is broken".
@@ -3215,10 +3277,10 @@ export function writeWorkspaceFile(
       (/^tools\//.test(norm) && !norm.endsWith(".md"))) {
     fs.chmodSync(p, 0o755);
   }
-  syncBundleFor(p, existed ? "Update" : "Creation");
+  if (!SKILL_MEMBER.test(norm)) syncBundleFor(p, existed ? "Update" : "Creation");
   // The revision: what it was, what it is now. Identical content records
   // nothing — see history.ts.
-  recordRevision(tenant, workspace, [{ path: norm, before, after: fs.readFileSync(p, "utf8") }], meta);
+  recordRevision(tenant, workspace, [revisionFile(norm, before, fs.readFileSync(p))], meta);
   workspaceChanged(tenant, workspace, "write");
 }
 
@@ -3302,14 +3364,17 @@ export function renameWorkspaceFile(tenant: string, workspace: string, from: str
   const why = anchoredReason(path.normalize(from)) ?? anchoredReason(path.normalize(to));
   if (why) throw new Error(why);
   const dir = workspaceDir(tenant, workspace);
-  const src = path.join(dir, assertEditablePath(from));
-  const dst = path.join(dir, assertEditablePath(to));
+  const asset = isSkillAsset(from);
+  if (asset !== isSkillAsset(to)) throw new Error("a skill attachment can only be renamed to another attachment path");
+  const src = path.join(dir, asset ? from : assertEditablePath(from));
+  const dst = path.join(dir, asset ? to : assertEditablePath(to));
   if (!fs.existsSync(src)) throw new Error(`${from} does not exist`);
   if (fs.existsSync(dst)) throw new Error(`${to} already exists`);
   // The link itself may be moved; what is moved must not come from, or go
   // to, outside the workspace through a linked folder.
   assertLandsInside(dir, src, from, false);
   assertLandsInside(dir, dst, to);
+  if (asset && !fs.lstatSync(src).isFile()) throw new Error("a skill attachment must be a file");
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const moved = deletionsUnder(workspaceDir(tenant, workspace), path.normalize(from).replaceAll("\\", "/"));
   fs.renameSync(src, dst);
@@ -3325,21 +3390,22 @@ export function renameWorkspaceFile(tenant: string, workspace: string, from: str
         path: f.path === path.normalize(from).replaceAll("\\", "/") ? toNorm : f.path.replace(path.normalize(from).replaceAll("\\", "/"), toNorm),
         before: null,
         after: f.before,
+        ...(f.beforeEnc ? { enc: f.beforeEnc } : {}),
       })),
     ],
     { message: `renamed ${from} → ${to}`, ...meta },
   );
-  syncBundleFor(src);
-  syncBundleFor(dst, "Update");
+  if (!SKILL_MEMBER.test(path.normalize(from))) syncBundleFor(src);
+  if (!SKILL_MEMBER.test(toNorm)) syncBundleFor(dst, "Update");
   workspaceChanged(tenant, workspace, "write");
 }
 
-/** Every text file under a path, as revision entries recording deletion. */
+/** Every file under a path, as revision entries recording deletion. */
 function deletionsUnder(dir: string, norm: string): RevisionFile[] {
   const abs = path.join(dir, norm);
   if (!fs.existsSync(abs)) return [];
   if (fs.statSync(abs).isFile()) {
-    return [{ path: norm, before: fs.readFileSync(abs, "utf8"), after: null }];
+    return [revisionFile(norm, fs.readFileSync(abs))];
   }
   return fs
     .readdirSync(abs, { recursive: true })
@@ -3351,11 +3417,7 @@ function deletionsUnder(dir: string, norm: string): RevisionFile[] {
         return false;
       }
     })
-    .map((e) => ({
-      path: `${norm}/${e.split(path.sep).join("/")}`,
-      before: fs.readFileSync(path.join(abs, e), "utf8"),
-      after: null,
-    }));
+    .map((e) => revisionFile(`${norm}/${e.split(path.sep).join("/")}`, fs.readFileSync(path.join(abs, e))));
 }
 
 /**
@@ -3397,8 +3459,9 @@ export function assertDeletable(tenant: string, workspace: string, rel: string):
     assertLandsInside(dir, path.join(dir, norm), norm, false);
     return { norm, folder: true };
   }
-  const p = path.join(dir, assertEditablePath(norm));
+  const p = path.join(dir, isSkillAsset(rel) ? rel : assertEditablePath(norm));
   assertLandsInside(dir, p, norm, false);
+  if (isSkillAsset(rel) && fs.existsSync(p) && !fs.lstatSync(p).isFile()) throw new Error("a skill attachment must be a file");
   return { norm, folder: false };
 }
 
@@ -3416,7 +3479,7 @@ export function deleteWorkspacePath(tenant: string, workspace: string, rel: stri
   fs.rmSync(p, { force: true });
   recordRevision(tenant, workspace, gone, meta);
   // A bundle's index must stop naming what is gone.
-  syncBundleFor(p);
+  if (!SKILL_MEMBER.test(norm)) syncBundleFor(p);
   workspaceChanged(tenant, workspace, "write");
 }
 
@@ -6497,9 +6560,9 @@ function isAnthropicOrigin(baseUrl: string): boolean {
 registerTreeReader((tenant, scope) => {
   if (scope === "@library" || !fs.existsSync(workspaceDir(tenant, scope))) return null;
   const dir = workspaceDir(tenant, scope);
-  return listWorkspaceFiles(tenant, scope).flatMap((rel) => {
+  return listWorkspaceFiles(tenant, scope, { skillAssets: true }).flatMap((rel) => {
     try {
-      return [{ path: rel, before: null, after: fs.readFileSync(path.join(dir, rel), "utf8") }];
+      return [revisionFile(rel, undefined, readPlain(path.join(dir, rel)))];
     } catch {
       return [];
     }

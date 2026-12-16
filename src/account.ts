@@ -16,7 +16,7 @@ import path from "node:path";
 import { readTree } from "./deploy.ts";
 import { LIBRARY_KINDS, type LibraryKind } from "./library.ts";
 import { detectLayout, listWorkspaceDirs, type Layout } from "./layout.ts";
-import type { DeployFile } from "./store.ts";
+import { attachmentSent, deployFile, isSkillAsset, type DeployFile } from "./deploy-file.ts";
 
 export interface AccountWorkspace {
   name: string;
@@ -24,11 +24,9 @@ export interface AccountWorkspace {
   files: DeployFile[];
 }
 
-export interface LibraryFile {
+/** The path is relative to the kind's directory, as in the library API. */
+export interface LibraryFile extends DeployFile {
   kind: LibraryKind;
-  /** Relative to the kind's directory — what the library API calls `path`. */
-  path: string;
-  content: string;
 }
 
 export interface AccountTree {
@@ -42,8 +40,8 @@ export interface AccountTree {
 /** Anything that is bookkeeping rather than source, at either scope. */
 const NOT_SOURCE = new Set([".foldrun", ".git", "node_modules", "runs", "outputs", ".DS_Store"]);
 
-function walkFiles(root: string, rel = ""): { path: string; content: string }[] {
-  const out: { path: string; content: string }[] = [];
+function walkFiles(root: string, kind: LibraryKind, rel = ""): DeployFile[] {
+  const out: DeployFile[] = [];
   let entries: string[];
   try {
     entries = fs.readdirSync(root).sort();
@@ -56,8 +54,9 @@ function walkFiles(root: string, rel = ""): { path: string; content: string }[] 
     const next = rel ? `${rel}/${entry}` : entry;
     try {
       if (fs.lstatSync(full).isSymbolicLink()) continue;
-      if (fs.statSync(full).isDirectory()) out.push(...walkFiles(full, next));
-      else out.push({ path: next, content: fs.readFileSync(full, "utf8") });
+      if (fs.statSync(full).isDirectory()) out.push(...walkFiles(full, kind, next));
+      // A skill's attachment always travels as base64, as the library route reads and accepts it (an SVG is valid UTF-8 too).
+      else out.push(kind === "skills" ? (isSkillAsset(`skills/${next}`) ? { path: next, ...attachmentSent(fs.readFileSync(full)) } : deployFile(next, fs.readFileSync(full))) : { path: next, content: fs.readFileSync(full, "utf8") });
     } catch {
       /* unreadable: not source */
     }
@@ -70,12 +69,12 @@ export function readLibraryTree(accountRoot: string): LibraryFile[] {
   const out: LibraryFile[] = [];
   for (const kind of LIBRARY_KINDS) {
     const dir = path.join(accountRoot, "library", kind);
-    for (const f of walkFiles(dir)) {
+    for (const f of walkFiles(dir, kind)) {
       // `.gitkeep` and friends keep an empty library directory in git and are
       // not library entries: the write endpoint refuses a path with no known
       // extension, so shipping one would fail the deploy over a placeholder.
       if (f.path.split("/").some((seg) => seg.startsWith("."))) continue;
-      out.push({ kind, path: f.path, content: f.content });
+      out.push({ kind, ...f });
     }
   }
   return out;

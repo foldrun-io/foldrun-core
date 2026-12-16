@@ -38,6 +38,7 @@ import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { skillEffort, SKILL_EFFORT_TOKEN } from "./engine-loop.ts";
 import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -3875,7 +3876,8 @@ async function runStepBody(
     const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model);
     const rawEffort = step.effort ?? effortOverride ?? front.effort;
     const effortSource = step.effort ? "flow line" : effortOverride ? "flow" : "agent";
-    let effort = resolveEffort(rawEffort);
+    const requestedEffort = resolveEffort(rawEffort);
+    let effort = requestedEffort;
     if (isEffortWord(rawEffort)) {
       push(
         "error",
@@ -3982,9 +3984,10 @@ async function runStepBody(
         push("info", `test: ${summary}`, { effect: { kind: "diverted" as const, path: rel, summary } }),
     });
 
-    let prompt = step.instruction
+    const instruction = step.instruction
       ? resolveDocLinks(step.instruction, workspaceRoot)
       : "Begin your run now, following your instructions.";
+    let prompt = instruction;
     // The conversation's earlier turns go first, the request after them —
     // in the user turn, not the system prompt (conversation.ts says why).
     // FOL-275: which language to answer the person in, just ahead of their words.
@@ -3994,6 +3997,17 @@ async function runStepBody(
       push("info", replyLine.toLowerCase().replace(/^reply language/, "reply language (from the message)"));
     }
     if (conversation) prompt = `${conversation}\n\n${prompt}`;
+    // Resolve only the skill instruction, never earlier turns or pasted results.
+    const instructionStart = prompt.length - instruction.length;
+    // Fit once against the actual upstream, before egress replaces its URL.
+    const attemptInput = (env: Record<string, string | undefined>, gateway: boolean, level: typeof effort) => {
+      const fitted = skillEffort(model, level, env, gateway);
+      const filled = instruction.replaceAll(SKILL_EFFORT_TOKEN, fitted ?? "${CLAUDE_EFFORT}");
+      return {
+        effort: fitted,
+        prompt: filled === instruction ? prompt : prompt.slice(0, instructionStart) + filled + prompt.slice(instructionStart + instruction.length),
+      };
+    };
     if (context) prompt += `\n\n<previous_step_results>\n${context.slice(0, CONTEXT_CHARS)}\n</previous_step_results>`;
     // FOL-668: the files the step's inputs: names (with context: inputs, all it is handed beside its instruction).
     if (step.inputs?.length) {
@@ -4275,6 +4289,11 @@ async function runStepBody(
       if (!catalogs.has(base)) catalogs.set(base, await loadCatalog(base));
       return catalogs.get(base) ?? null;
     };
+    // Start again from the requested level on the fallback's own catalogue.
+    let fallbackEffort = requestedEffort;
+    const fitFallback = async () => {
+      if (requestedEffort) fallbackEffort = clampEffort(await catalogFor(true), fallbackWire, requestedEffort).effort;
+    };
     const catalogNow = (onFallback: boolean): Catalog | null => {
       const base = onFallback ? fallbackBase : primaryBase;
       return base === primaryBase ? catalog : base ? (catalogs.get(base) ?? null) : null;
@@ -4505,17 +4524,18 @@ async function runStepBody(
         push("info", `reuse: not used — ${manifest.problem}; the agent runs fresh and its answer is not kept`);
         return null;
       }
+      const input = attemptInput(rideEnv, onSupply || !!translator, effort);
       const key = reuseKey({
         tenant,
         workspace: ws,
         agent: step.agent,
         system: systemPrompt,
-        prompt,
+        prompt: input.prompt,
         route: {
           provider: modelRoute?.provider ?? providerLabel ?? null,
           model: wireModel,
           translator: translator?.label ?? null,
-          effort: effort ?? null,
+          effort: input.effort,
           // The reply allowance it ran under: a changed ceiling is a different run (Codex review).
           outputCeiling: outCeiling ?? null,
           maxTurns: step.maxTurns ?? null,
@@ -5252,17 +5272,18 @@ async function runStepBody(
         const declared = primary && Object.keys(providerEnv).length > 0;
         const atDoor = !commandStep && !declared && operatorAtDoorFor(keyName);
         const upstream = declared ? providerEnv : atDoor ? operatorDoorEnv(modelEnv) : modelEnv;
-        const env = commandStep ? {} : proxied(upstream, keyName);
         const translation = commandStep ? null : primary ? primaryTranslator : secondTranslator;
-        // Check the original URL and the actual grant. Ordinary egress
-        // rewrites the URL too, but forwards tool references unchanged.
+        const input = attemptInput(upstream, (primary && onSupply) || !!translation, primary ? effort : fallbackEffort);
+        const env = commandStep ? {} : proxied(upstream, keyName);
+        // Check the original URL after proxied registers this attempt's grant.
+        // Ordinary egress rewrites the URL too, but forwards tool references unchanged.
         const sdkToolReferences = !!translation || supportsToolReferences(upstream.ANTHROPIC_BASE_URL, grant.secrets[keyName]?.supply?.provider);
-        const a = isolatedArgsOf(env, translation, sdkToolReferences);
+        const a = isolatedArgsOf(env, translation, sdkToolReferences, input.prompt, input.effort);
         // On the args themselves, under a symbol: a copy ({ ...args }) keeps
         // it, and the sandbox never sees it.
         return Object.assign(a, { [METERED_AT_DOOR]: atDoor });
       };
-      const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, translation: TranslatorSpec | null, sdkToolReferences: boolean) => ({
+      const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, translation: TranslatorSpec | null, sdkToolReferences: boolean, userPrompt: string, level: typeof effort) => ({
         workspaceRoot,
         ...(reusePin ? { pinned: reusePin.files } : {}),
         ...(snapshotId ? { snapshot: { id: snapshotId } } : {}),
@@ -5278,9 +5299,9 @@ async function runStepBody(
           configWrites: step.approve === true && Boolean(step.approvedAt),
           ...(reusePin ? { privateHome: true } : {}),
           // A snapshot step is told where its folder is, and what comes back.
-          prompt: `${prompt}${snapshotId ? `\n\n${SNAPSHOT_NOTE}` : ""}${stepInputs ? `\n\n${inputsNote(stepInputs, { ...(platform.extractText ? { textBeside: textCandidates(stepInputs).map((f) => f.path) } : {}), ...(front.media === "as-is" ? { media: "as-is" as const } : {}) })}` : ""}`,
+          prompt: `${userPrompt}${snapshotId ? `\n\n${SNAPSHOT_NOTE}` : ""}${stepInputs ? `\n\n${inputsNote(stepInputs, { ...(platform.extractText ? { textBeside: textCandidates(stepInputs).map((f) => f.path) } : {}), ...(front.media === "as-is" ? { media: "as-is" as const } : {}) })}` : ""}`,
           model,
-          effort,
+          effort: level,
           systemPrompt,
           allowed,
           ...(disallowedTools.length ? { disallowedTools } : {}),
@@ -5842,6 +5863,7 @@ async function runStepBody(
         const first = outcome.timing;
         const firstSide = outcome.sideCostUsd;
         const fallbackName = `${MODEL_KEY_NAME}_FALLBACK`;
+        await fitFallback();
         const retryArgs = isolatedArgs(secondSupply, fallbackName);
         // The fallback's own translator, or none: a fallback that speaks
         // Anthropic must not inherit the primary's Chat-Completions door.
@@ -6240,7 +6262,7 @@ async function runStepBody(
             emit: (type, text) => push(type, text),
           })
         : null;
-      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean) => executeStep({
+      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, fallback: boolean) => executeStep({
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,
@@ -6252,9 +6274,8 @@ async function runStepBody(
         // The colleagues' inbox, read after every tool call — the same hook
         // a pod uses for a person's messages.
         ...(localInbox ? { inbox: localInbox } : {}),
-        prompt,
+        ...attemptInput(modelEnv, (!fallback && onSupply) || translated, fallback ? fallbackEffort : effort),
         model,
-        effort,
         systemPrompt,
         allowed,
         ...(disallowedTools.length ? { disallowedTools } : {}),
@@ -6360,7 +6381,7 @@ async function runStepBody(
           attemptRan.add(step); // reached the model (FOL-661)
           let out: Awaited<ReturnType<typeof attemptInProcess>>;
           try {
-            out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv, !!t);
+            out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv, !!t, modelEnv === secondSupply);
           } catch (err) {
             if (localGo?.open) delete localGo.open;
             throw err;
@@ -6442,6 +6463,7 @@ async function runStepBody(
         supplyState = "exhausted";
         const supplyBefore = step.supply;
         const before = lastLocal;
+        await fitFallback();
         outcome = await attemptThrough(secondSupply, fallbackEnv && secondSupply === fallbackEnv ? fallbackTranslator : null);
         if (outcome === before) {
           step.supply = supplyBefore;

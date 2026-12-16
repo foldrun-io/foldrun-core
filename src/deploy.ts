@@ -24,9 +24,11 @@ import path from "node:path";
 import {
   saveWorkspace,
   keptOnDeploy,
+  replacementProblem,
   workspaceDir,
   listRunSummaries,
   listWorkspaceFiles,
+  trackedOnRestore,
   parseFlow,
   parseToolDef,
   WORKSPACE_DIRS,
@@ -35,6 +37,8 @@ import {
   accountDir,
   frontmatterErrorText,
 } from "./store.ts";
+import { readPlain } from "./safe-open.ts";
+import { deployFile, fileBytes, encodingProblem, SKILL_MEMBER } from "./deploy-file.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
 import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import { libraryTools } from "./library.ts";
@@ -216,7 +220,7 @@ export function readTree(dir: string, opts: ReadTreeOptions = {}): DeployFile[] 
         walk(full, next);
       } else if (next === "AGENTS.md" || next === "project.md" || IN_WORKSPACE_DIR.test(next)) {
         if (!admit(next, stat.size)) continue;
-        out.push({ path: next, content: fs.readFileSync(full, "utf8") });
+        out.push(SKILL_MEMBER.test(next) ? deployFile(next, fs.readFileSync(full)) : { path: next, content: fs.readFileSync(full, "utf8") });
       }
     }
   };
@@ -587,6 +591,11 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
     if (norm.startsWith("..") || path.isAbsolute(norm) || norm.startsWith("runs")) {
       at(f.path, "illegal path");
     }
+    const problem = encodingProblem({ ...f, path: norm });
+    if (problem) {
+      at(f.path, problem);
+      unwritable.add(f.path);
+    }
     const base = norm.split("/").pop() ?? norm;
     for (const want of ["AGENTS.md", "SKILL.md"]) {
       if (base !== want && base.toLowerCase() === want.toLowerCase()) {
@@ -745,7 +754,7 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
       if (norm.startsWith("..") || path.isAbsolute(norm) || unwritable.has(f.path)) continue;
       const target = path.join(staged, norm);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, f.content);
+      fs.writeFileSync(target, fileBytes(f));
     }
     // Only a bundle that is a folder: a FILE called knowledge is not one
     // (readdir of it was an ENOTDIR, a 500 — FOL-199).
@@ -788,9 +797,9 @@ export function runsInFlight(tenant: string, workspace: string): string[] {
 }
 
 /** What a deploy would do, without doing it. */
-export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: { keepUntracked?: boolean } = {}): DeployPlan {
+export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: Pick<DeployOptions, "keepUntracked" | "trackSkillAssets" | "keepSkillAssets"> = {}): DeployPlan {
   const dir = workspaceDir(tenant, workspace);
-  const shipped = new Map(files.map((f) => [path.normalize(f.path), f.content]));
+  const shipped = new Map(files.map((f) => [path.normalize(f.path), f]));
 
   const present = new Set<string>();
   if (fs.existsSync(dir)) {
@@ -800,7 +809,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
       if (/(^|\/)(runs|outputs|\.results)\//.test(rel)) continue;
       if (rel === "secrets.json") continue;
       try {
-        if (!fs.statSync(path.join(dir, rel)).isFile()) continue;
+        if (!fs.lstatSync(path.join(dir, rel)).isFile()) continue;
       } catch {
         continue;
       }
@@ -810,13 +819,13 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
 
   const added: string[] = [];
   const updated: string[] = [];
-  for (const [rel, content] of shipped) {
+  for (const [rel, file] of shipped) {
     if (!present.has(rel)) {
       added.push(rel);
       continue;
     }
     try {
-      if (fs.readFileSync(path.join(dir, rel), "utf8") !== content) updated.push(rel);
+      if (!fs.readFileSync(path.join(dir, rel)).equals(fileBytes(file))) updated.push(rel);
     } catch {
       updated.push(rel);
     }
@@ -828,8 +837,18 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
   const shippedPaths = new Set(shipped.keys());
   // keepUntracked (a restore): what is not editable source stays, as
   // saveWorkspace keeps it — see its meta.keepUntracked.
-  const tracked = opts.keepUntracked ? new Set(listWorkspaceFiles(tenant, workspace)) : null;
-  const removed = [...present].filter((rel) => !shipped.has(rel) && !keptOnDeploy(rel, shippedPaths) && (!tracked || tracked.has(rel)));
+  const tracked = opts.keepUntracked ? new Set(listWorkspaceFiles(tenant, workspace, { skillAssets: opts.trackSkillAssets }).filter((rel) => {
+    if (shipped.has(rel) || keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets)) return false;
+    try {
+      return trackedOnRestore(deployFile(rel, readPlain(path.join(dir, rel))), opts.trackSkillAssets);
+    } catch {
+      return false;
+    }
+  })) : null;
+  const preserved = [...present].filter((rel) => keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets) || (tracked && !shipped.has(rel) && !tracked.has(rel)));
+  const kept = new Set(preserved);
+  const removed = [...present].filter((rel) => !shipped.has(rel) && !kept.has(rel));
+  const problem = replacementProblem(shippedPaths, preserved, opts.keepSkillAssets);
 
   return {
     files,
@@ -839,7 +858,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
     // deploy_block: (FOL-58) turns the scanner's findings into refusals —
     // scanned with what the Checks page passes too: the account's network:
     // and the library's outward tools (Codex review).
-    issues: [...deployIssues(files), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
+    issues: [...(problem ? [problem] : []), ...deployIssues(files), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
     warnings: [...deployWarnings(files), ...socketPriceWarnings(files)],
     blockedBy: runsInFlight(tenant, workspace),
   };
@@ -865,6 +884,10 @@ export interface DeployOptions {
   /** Keep what is not editable source (planDeploy, saveWorkspace): a
    *  restore takes history's tree, and history tracks source only. */
   keepUntracked?: boolean;
+  /** A client that cannot read attachments cannot delete them by omission. */
+  keepSkillAssets?: boolean;
+  /** Only a snapshot known to include attachments can remove absent ones. */
+  trackSkillAssets?: boolean;
   /** What the deploy.before hooks were asked about (deployProject): the
    *  deploy is refused (applied: false, `changedSinceAsked`) if the plan
    *  now changes other paths — checked in the call that writes. */
@@ -890,7 +913,7 @@ export function deployWorkspace(
   assertSafeName(tenant, "tenant");
   assertSafeName(workspace, "workspace");
 
-  const plan = planDeploy(tenant, workspace, files, { keepUntracked: opts.keepUntracked });
+  const plan = planDeploy(tenant, workspace, files, opts);
   const blocked = plan.blockedBy.length > 0 && !opts.force;
   if (plan.issues.length > 0 || blocked) {
     return { ...plan, applied: false, commit: null, preserved: 0 };
@@ -917,7 +940,7 @@ export function deployWorkspace(
     }
   }
 
-  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, keepUntracked: opts.keepUntracked });
+  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, keepUntracked: opts.keepUntracked, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
   const commit = opts.commit ?? null;
   if (commit) writeDeployedCommit(tenant, workspace, commit);
   return { ...plan, applied: true, commit, preserved }; // saveWorkspace told the platform

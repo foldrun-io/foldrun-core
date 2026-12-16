@@ -32,7 +32,8 @@ import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHE
 import { PackageError, isPackagedPath } from "./package.ts";
 import { assertCanonicalCase, assertSafeName, landsInside, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
-import { recordRevision, type RevisionFile } from "./history.ts";
+import { deployFile, encodingProblem, fileBytes, isSkillAsset, type DeployFile } from "./deploy-file.ts";
+import { recordRevision, revisionFile, type RevisionFile } from "./history.ts";
 import { MAX_EDITABLE_FILE } from "./paths.ts";
 import { readPlain, readPlainText } from "./safe-open.ts";
 
@@ -98,7 +99,7 @@ export interface SkillReview {
   /** Every change made to it, and every file left out, with the reason. */
   conversion: SkillConversion[];
   /** The converted files, relative to the skill's folder: what is written. */
-  files: { path: string; content: string }[];
+  files: DeployFile[];
   /** Files of the skill that are not written (listed in `conversion`). */
   left: string[];
   /** True while a blocking finding stands: it cannot be installed. */
@@ -125,7 +126,7 @@ export interface SkillImportPlan {
   digest: string;
   /** Paths written, relative to the skill's folder. */
   added: string[];
-  /** Files that are there with other text: written only with `overwrite`. */
+  /** Files that are there with other bytes: written only with `overwrite`. */
   overwritten: string[];
   unchanged: string[];
   /** Files already in the folder that the import does not have: kept. */
@@ -377,9 +378,12 @@ export function normalizeSkillName(raw: string): string {
  *  paths; the library's text shelf). */
 const LIBRARY_TEXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
 
-function whyLeftOut(target: SkillTarget, name: string, rel: string, content: string | null): string | null {
+function whyLeftOut(target: SkillTarget, name: string, rel: string, content: string | null, assetBytes?: number): string | null {
   if (rel.split("/")[0]!.toLowerCase() === SKILL_IMPORT_RECORD) return "the import writes its own record here";
-  if (content === null) return "not text — foldrun keeps a skill's text files only";
+  if (assetBytes !== undefined) {
+    return target === "library" && assetBytes > MAX_EDITABLE_FILE ? `larger than the library keeps (${Math.round(MAX_EDITABLE_FILE / 1024)} KB)` : null;
+  }
+  if (content === null) return "this file must be UTF-8 text";
   if (/(?:^|\/)(?:\.env(?:\.[^/]*)?|[^/]+\.env)$/.test(rel)) return "an .env file may hold secrets — put values in the vault (`foldrun secrets set NAME`)";
   if (target === "project") {
     return isPackagedPath(`skills/${name}/${rel}`) ? null : "a file type foldrun does not keep in a skill";
@@ -486,20 +490,27 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
   const base = target === "project" ? `workspace/skills/${name}` : `../../../../library/skills/${name}`;
   const conversion: SkillConversion[] = [];
   const findings: SkillFinding[] = [];
-  const files: { path: string; content: string }[] = [];
+  const files: DeployFile[] = [];
   const left: string[] = [];
   const oldFolder = src.folder ?? frontName ?? name;
   const pluginSkill = new RegExp(String.raw`\$\{CLAUDE_PLUGIN_ROOT\}/skills/${oldFolder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=/|["'\s)\`]|$)`, "gm");
 
   for (const f of src.files) {
-    let content = asText(f.bytes);
-    const why = whyLeftOut(target, name, f.path, content);
+    const asset = isSkillAsset(`skills/${name}/${f.path}`);
+    let content = asset ? null : asText(f.bytes);
+    const why = whyLeftOut(target, name, f.path, content, asset ? f.bytes.length : undefined);
     // SKILL.md is the skill: one that cannot be kept cannot be imported.
     if (why && f.path === "SKILL.md") throw refuse(`SKILL.md cannot be imported: ${why}`);
     if (why) {
       left.push(f.path);
       conversion.push({ file: f.path, change: "left out", reason: why });
       findings.push({ rule: "import/left-out", level: "confirm", file: f.path, message: `not imported: ${why}` });
+      continue;
+    }
+    // An attachment can be valid UTF-8 too (a PDF, for example). Neither
+    // substitutions nor a trailing newline belong in its bytes.
+    if (asset) {
+      files.push(deployFile(f.path, f.bytes));
       continue;
     }
     content = content!;
@@ -568,7 +579,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
   const order: Record<SkillFindingLevel, number> = { block: 0, confirm: 1, info: 2 };
   findings.sort((a, b) => order[a.level] - order[b.level] || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || (a.line ?? 0) - (b.line ?? 0));
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  if (files.reduce((n, f) => n + Buffer.byteLength(f.content), 0) > CONVERTED_TOTAL_MAX) throw refuse("the files are too large together once converted");
+  if (files.reduce((n, f) => n + Buffer.byteLength(f.content, f.encoding), 0) > CONVERTED_TOTAL_MAX) throw refuse("the files are too large together once converted");
 
   return {
     source,
@@ -587,9 +598,9 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
 /** The security review of the files that will be written, under the paths
  *  they will have, with nothing in the files able to quiet a finding. Run at
  *  review and again at apply: apply never trusts a review's own verdict. */
-function securityFindings(target: SkillTarget, name: string, files: { path: string; content: string }[]): SkillFinding[] {
+function securityFindings(target: SkillTarget, name: string, files: DeployFile[]): SkillFinding[] {
   const prefix = target === "project" ? `skills/${name}/` : `library/skills/${name}/`;
-  const scanned = scanFiles(files.map((f) => ({ path: prefix + f.path, content: f.content })), { untrusted: true, skillImport: true });
+  const scanned = scanFiles(files.map((f) => ({ ...f, path: prefix + f.path })), { untrusted: true, skillImport: true });
   // `curl … | sh` named after "never" in a document is a warning about it,
   // shown, not refused; in a script, or said plainly, it blocks.
   const warnedLine = (text: string): boolean => {
@@ -640,7 +651,7 @@ function nameFindings(originalName: string): SkillFinding[] {
 export function skillDigest(
   target: SkillTarget,
   name: string,
-  files: { path: string; content: string }[],
+  files: DeployFile[],
   meta: { source?: string; originalName?: string; notes?: { rule: string; file: string; line?: number }[] } = {},
 ): string {
   const h = crypto.createHash("sha256");
@@ -649,7 +660,7 @@ export function skillDigest(
   const notes = (meta.notes ?? []).map((n) => `${n.rule}\u0001${n.file}\u0001${n.line ?? ""}`).sort().join("\u0002");
   h.update(`foldrun-skill-import\0${target}\0${name}\0${meta.source ?? ""}\0${meta.originalName ?? ""}\0${notes}\0`);
   for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
-    const b = Buffer.from(f.content, "utf8");
+    const b = fileBytes(f);
     h.update(`${f.path}\0${b.length}\0`);
     h.update(b);
   }
@@ -756,7 +767,7 @@ function assertReviewShape(review: SkillReview): void {
   if (review.files.length > SKILL_IMPORT_LIMITS.maxEntries) throw refuse("the review holds too many files", 400);
   let total = 0;
   for (const f of review.files) {
-    const size = typeof f.content === "string" ? Buffer.byteLength(f.content) : 0;
+    const size = typeof f.content === "string" ? Buffer.byteLength(f.content, f.encoding === "base64" ? "base64" : "utf8") : 0;
     if (size > CONVERTED_MAX) throw refuse("a file in the review is too large", 400);
     total += size;
   }
@@ -770,7 +781,13 @@ function assertReviewShape(review: SkillReview): void {
     const key = f.path.normalize("NFC").toLowerCase();
     if (seen.has(key)) throw refuse(`the review names ${shown(f.path)} twice`, 400);
     seen.add(key);
-    const why = whyLeftOut(review.target, review.name, f.path, f.content);
+    const problem = encodingProblem({ ...f, path: `skills/${review.name}/${f.path}` });
+    if (problem) throw refuse(`${shown(f.path)}: ${problem}`);
+    const bytes = fileBytes(f);
+    const compiled = compiledProgram(f.path, bytes);
+    if (compiled) throw refuse(`${shown(f.path)} is ${compiled} — a skill brings its source, never a compiled program`);
+    const asset = isSkillAsset(`skills/${review.name}/${f.path}`);
+    const why = whyLeftOut(review.target, review.name, f.path, f.content, asset ? bytes.length : undefined);
     if (why) throw refuse(`the review names ${shown(f.path)}, which an import does not write: ${why}`, 400);
   }
   // A file that is also a folder, or one folder spelt two ways, cannot be
@@ -847,7 +864,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
       const has = fs.lstatSync(abs).mode & 0o7777;
       const needsExec = wantedMode(f, has) !== has;
       if (needsExec) state.update(`chmod\0${f}\0`);
-      if (f !== SKILL_IMPORT_RECORD && !needsExec && now.equals(Buffer.from(review.files.find((x) => x.path === f)!.content, "utf8"))) unchanged.push(f);
+      if (f !== SKILL_IMPORT_RECORD && !needsExec && now.equals(fileBytes(review.files.find((x) => x.path === f)!))) unchanged.push(f);
       else overwritten.push(f);
     }
   }
@@ -905,7 +922,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   const keptFindings: SkillFinding[] = [];
   let keptUnreviewed: string | null = null;
   if (opts.overwrite && kept.length) {
-    const keptFiles: { path: string; content: string }[] = [];
+    const keptFiles: DeployFile[] = [];
     let size = 0;
     for (const k of kept) {
       if (k === SKILL_IMPORT_RECORD) continue;
@@ -913,9 +930,9 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
         // As bytes, judged as incoming files are: text only if it is UTF-8
         // exactly, and the digest is of the bytes that stay on disk.
         const bytes = readPlain(path.join(folder, k), { root: fs.realpathSync(folder), maxBytes: CONVERTED_MAX });
-        const content = asText(bytes);
-        if (content === null || content.includes("\u0000") || (size += bytes.length) > CONVERTED_TOTAL_MAX) throw new Error("too large or not text");
-        keptFiles.push({ path: k, content });
+        const file = deployFile(k, bytes);
+        if ((size += bytes.length) > CONVERTED_TOTAL_MAX || compiledProgram(k, bytes) || (file.encoding && !isSkillAsset(`skills/${review.name}/${k}`))) throw new Error("cannot review this file");
+        keptFiles.push(file);
         state.update(`keep\0${k}\0`).update(crypto.createHash("sha256").update(bytes).digest("hex")).update("\0");
       } catch {
         keptUnreviewed ??= k;
@@ -1062,7 +1079,7 @@ export function applySkillImport(
   // skill's knowledge/ folder is its own, written exactly as reviewed.
   const shelf = "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "skills") : libraryDir(tenant, "skills");
   const folder = path.join(shelf, review.name);
-  const changes: { rel: string; before: Buffer | null; mode: number | null; after: string; ino: number; dev: number }[] = [];
+  const changes: { rel: string; before: Buffer | null; mode: number | null; after: Buffer; ino: number; dev: number }[] = [];
   // `fresh`: the name must still be free — linked into place, which fails
   // if another import put a file there since the plan (no overwrite race).
   const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false, exact = true) => {
@@ -1108,16 +1125,16 @@ export function applySkillImport(
         throw new Error(`${f.path} changed while the import was being written — plan again`);
       }
       const mode = before !== null ? fs.lstatSync(abs).mode & 0o7777 : null;
-      const after = Buffer.from(f.content, "utf8");
+      const after = fileBytes(f);
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
       const want = wantedMode(f.path, mode);
       if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && want === mode) continue;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       put(abs, after, want, planned.has(f.path), mode !== null);
       const st = fs.lstatSync(abs);
-      changes.push({ rel: f.path, before, mode, after: f.content, ino: st.ino, dev: st.dev });
+      changes.push({ rel: f.path, before, mode, after, ino: st.ino, dev: st.dev });
     }
-    const revFiles: RevisionFile[] = changes.map((c) => ({ path: `skills/${review.name}/${c.rel}`, before: c.before === null ? null : c.before.toString("utf8"), after: c.after }));
+    const revFiles: RevisionFile[] = changes.map((c) => revisionFile(`skills/${review.name}/${c.rel}`, c.before, c.after));
     const meta = { message, ...(opts.by ? { by: opts.by } : {}) };
     rev = changes.length ? recordRevision(tenant, "workspace" in where ? where.workspace : "@library", revFiles, meta) : null;
   } catch (err) {
@@ -1128,7 +1145,7 @@ export function applySkillImport(
       const abs = path.join(folder, c.rel);
       try {
         const st = fs.lstatSync(abs);
-        if (!samePlace() || !landsInside(shelf, abs, false) || st.ino !== c.ino || st.dev !== c.dev || !readPlain(abs, { maxBytes: CONVERTED_MAX, root: realShelf }).equals(Buffer.from(c.after, "utf8"))) {
+        if (!samePlace() || !landsInside(shelf, abs, false) || st.ino !== c.ino || st.dev !== c.dev || !readPlain(abs, { maxBytes: CONVERTED_MAX, root: realShelf }).equals(c.after)) {
           left.push(c.rel);
           continue;
         }

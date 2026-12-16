@@ -49,10 +49,11 @@ export { globMatcher, globProblem } from "./engine-tools.ts";
 export type { OpenedIdentity } from "./engine-tools.ts";
 import { ToolSearch, SEARCH_THRESHOLD, SEARCH_NAME, SEARCH_DESCRIPTION, SEARCH_SCHEMA } from "./tool-search.ts";
 import type { McpConnection } from "./engine-mcp.ts";
-import { SUPPLY_PROVIDERS } from "./model-supply.ts";
+import { SUPPLY_PROVIDERS, namedSupplyModel, effortRunsAs } from "./model-supply.ts";
 import { providerPreset } from "./providers.ts";
+import { resolveEffort, type Effort } from "./model-names.ts";
 import { SUMMARIZATION_SYSTEM_PROMPT, compacted, cutPoints, estimateTokens, fileLists, findCut, isContextOverflow, previousSummary, summaryRequest } from "./engine-compact.ts";
-import { DEFAULT_MAX_TOKENS, readOptions, showsThinking, takesEffort, effortFor, decide, after, emptyUsage, addUsage, type Json, type Block, type LoopOptions, type Decision, type Usage } from "./engine-common.ts";
+import { DEFAULT_MAX_TOKENS, engineModel, readOptions, showsThinking, takesEffort, effortFor, decide, after, emptyUsage, addUsage, type Json, type Block, type LoopOptions, type Decision, type Usage } from "./engine-common.ts";
 // The server tools the engine can send (FOL-304), from its public entry: foldrun code checks for it before asking the
 // gateway which it runs.
 export { serverToolsOf } from "./engine-common.ts";
@@ -208,6 +209,30 @@ export function fitEffortFor(base: string | undefined, word: string): string | n
     return p.send.effort ? (p.send.effort[word] ?? null) : word;
   }
   return word;
+}
+
+// Only koder skill expansions insert this token. Leave ordinary prompts and
+// the original placeholder (including a model default) alone.
+export const SKILL_EFFORT_TOKEN = "${FOLDRUN_SKILL_EFFORT}";
+
+/** The gateway resolves plan aliases using the platform's codeTiers catalogue. */
+type CodeTiers = Record<string, { provider: string; model: string } | undefined>;
+
+/** Called with the turn's options, after any runner catalogue clamp. */
+export function skillEffort(model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean, tiers?: CodeTiers): Effort | null {
+  const sent = engineModel(model, env);
+  const tier = gateway && /^foldrun\/(fast|default|max)$/i.exec(sent);
+  const target = tier ? tiers?.[tier[1].toLowerCase()] : undefined;
+  const resolved = target ? `${target.provider}/${target.model}` : sent;
+  const word = effortParam({ model: resolved, effort, env })?.effort;
+  if (typeof word !== "string") return null;
+  const route = gateway ? namedSupplyModel(resolved) : null;
+  return resolveEffort(route ? effortRunsAs(route.provider, route.model, word) : word);
+}
+
+export function fillSkillEffort(prompt: string, model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean, tiers?: CodeTiers): string {
+  if (!prompt.includes(SKILL_EFFORT_TOKEN)) return prompt;
+  return prompt.replaceAll(SKILL_EFFORT_TOKEN, skillEffort(model, effort, env, gateway, tiers) ?? "${CLAUDE_EFFORT}");
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>

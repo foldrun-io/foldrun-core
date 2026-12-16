@@ -115,6 +115,8 @@ export interface PublishInput {
   opId: string;
   by: string;
   message: string;
+  /** Coverage from a full scan. Omit on incremental writes to inherit the head. */
+  trackSkillAssets?: boolean;
   /** Per path, as the writer saw it. */
   changes: Changes;
   /** The bytes behind every `put` (by sha). Called only for blobs that must be
@@ -379,6 +381,10 @@ async function publishScope(deps: Deps, input: PublishInput, scope: Scope, chang
     const current = head ? await loadManifest(deps, ws.tenant, head[side]) : emptyManifest();
     const next = fold(side === "authored" ? { authored: current, state: emptyManifest() } : { authored: emptyManifest(), state: current }, changes, opId);
     const nextManifest = next[side];
+    if (side === "authored" && input.trackSkillAssets !== undefined) {
+      if (input.trackSkillAssets) nextManifest.trackSkillAssets = true;
+      else delete nextManifest.trackSkillAssets;
+    }
     // Never write a manifest we could not read back.
     assertManifest(nextManifest);
     const id = manifestId(nextManifest);
@@ -427,7 +433,9 @@ export async function publish(deps: Deps, input: PublishInput): Promise<PublishR
   validate(input.changes);
   const split: Record<Side, Changes> = { authored: {}, state: {} };
   for (const [p, c] of Object.entries(input.changes)) split[sideOf(p)!][p] = c;
-  const hasAuthored = Object.keys(split.authored).length > 0;
+  // A coverage change updates the authored manifest even if the only file
+  // changes in this reconciliation are on the state side.
+  const hasAuthored = Object.keys(split.authored).length > 0 || input.trackSkillAssets !== undefined;
   const hasState = Object.keys(split.state).length > 0;
 
   // Pin every blob this publish may name BEFORE anything checks that it exists.

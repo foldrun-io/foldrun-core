@@ -37,7 +37,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
-import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, assertEditablePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
+import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, readWorkspaceFileSent, assertEditablePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
+import { attachmentSent, restoreFile, isSkillAsset, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { dataRoot } from "./paths.ts";
 import { processState } from "./process-state.ts";
 import { opsError, opsLog } from "./ops-log.ts";
@@ -197,11 +198,6 @@ export function setBlobCache(c: BlobCache | null): void {
 type EntryFile = RevisionFile & {
   base?: string | null;
   handed?: string | null;
-  /** `after` is the file's bytes in base64: a file that is not UTF-8 text (an
-   *  image, a database). Such an entry is written down as version 2, which a
-   *  release from before 13 Nov 2026 sets aside instead of committing the
-   *  base64 as the file's text. */
-  enc?: "base64";
 };
 const bytesOfEntry = (f: EntryFile): Buffer => Buffer.from(f.after ?? "", f.enc === "base64" ? "base64" : "utf8");
 /** Is this exactly the UTF-8 of some text? (What a history page can show.) */
@@ -288,7 +284,7 @@ function journalChange(tenant: string, scope: string, files: RevisionFile[], met
   // history record, not the journal's (it can be a quarter megabyte a file).
   // The account shelf's paths are `<kind>/<file>` in its own history and
   // `library/<kind>/<file>` in its revisions (its folder is the account's).
-  const slim = files.map((f) => ({ path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after }));
+  const slim = files.map((f) => ({ path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after, ...(f.enc ? { enc: f.enc } : {}) }));
   enqueue(tenant, scope, { id: crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, restoredFrom: restoring.get(k) });
 }
 
@@ -1165,11 +1161,12 @@ function shaOnDisk(abs: string): string | null {
  * refuses, the later of two names that differ only by case, a file that could
  * not be read. Null when the folder is not there.
  */
-async function scanFolder(tenant: string, workspace: string): Promise<{ files: Map<string, FolderFile>; left: Set<string> } | null> {
+async function scanFolder(tenant: string, workspace: string): Promise<{ files: Map<string, FolderFile>; left: Set<string>; trackSkillAssets: boolean } | null> {
   const dir = folderOf(tenant, workspace);
   if (!fs.existsSync(dir)) return null;
   const found: { rel: string; abs: string; st: fs.Stats }[] = [];
   const left = new Set<string>();
+  const attachment = (rel: string) => isSkillAsset(rel.replace(/^library\//, ""));
   const walk = (rel: string) => {
     // A folder that cannot be listed (gone since its parent was read aside)
     // ends the scan: skipped, everything under it would read as deleted.
@@ -1206,7 +1203,8 @@ async function scanFolder(tenant: string, workspace: string): Promise<{ files: M
     let st: fs.Stats;
     try {
       st = fs.lstatSync(abs);
-    } catch {
+    } catch (err) {
+      if (["agents", "skills", "library"].includes(name) && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       continue;
     }
     if (st.isDirectory() && (AUTHORED_DIRS.includes(name) || STATE_DIRS.includes(name))) walk(name);
@@ -1216,7 +1214,10 @@ async function scanFolder(tenant: string, workspace: string): Promise<{ files: M
   const files = new Map<string, FolderFile>();
   const lower = new Set<string>();
   for (const f of found.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
-    if (isPlatformPath(f.rel)) continue;
+    if (isPlatformPath(f.rel)) {
+      if (attachment(f.rel)) left.add(f.rel);
+      continue;
+    }
     const fold = f.rel.toLowerCase();
     try {
       assertManifestPath(f.rel);
@@ -1227,7 +1228,7 @@ async function scanFolder(tenant: string, workspace: string): Promise<{ files: M
       left.add(f.rel);
     }
   }
-  return { files, left };
+  return { files, left, trackSkillAssets: ![...left].some(attachment) };
 }
 
 /** Send the large files among `changes` to the store from disk, pinned first
@@ -1349,13 +1350,18 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
     changes[rel] = { op: "put", base: pinned === undefined ? plainBase(rel, was) : pinnedTo!, sha, size: buf.length, mode };
   };
 
+  let trackSkillAssets: boolean | undefined;
   if (baseline.authored || baseline.state) {
     // Nothing is recorded for (part of) this workspace yet: its tree, as the
     // folder holds it now, is the first revision. That already contains this
     // entry's change, since the writer wrote before it journalled.
     // Every file, as scanFolder lists them (binaries too); each one's bytes are
     // read when the publish asks for them, never all at once.
-    for (const [rel, f] of (await scanFolder(tenant, workspace))?.files ?? []) {
+    const scan = await scanFolder(tenant, workspace);
+    // Only a scan of the authored tree establishes coverage. Incremental
+    // journal entries inherit it, including an earlier incomplete scan.
+    if (baseline.authored) trackSkillAssets = scan?.trackSkillAssets ?? false;
+    for (const [rel, f] of scan?.files ?? []) {
       const side = sideOf(rel)!;
       if ((side === "authored" && !baseline.authored) || (side === "state" && !baseline.state)) continue;
       onDisk.set(f.sha, f.abs);
@@ -1402,6 +1408,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
           by: entry.by,
           message: entry.message,
           changes: todo,
+          trackSkillAssets,
           restoredFrom: done.authored ? undefined : restoredFrom,
           bytesOf: async (sha) => {
             const b = bytes.get(sha) ?? (onDisk.has(sha) ? readPlain(onDisk.get(sha)!) : null);
@@ -1510,22 +1517,26 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
       if (!(p in want.files) && scan.left.has(p) && !taken.has(p.toLowerCase())) want.files[p] = have.files[p];
     }
     const changes = diffManifests(have, want);
-    if (!Object.keys(changes).length) return null;
+    // A skipped attachment appearing or disappearing changes coverage even
+    // when the tracked files are identical. Later edits inherit that coverage.
+    const coverageChanged = (head.authored.trackSkillAssets ?? false) !== scan.trackSkillAssets;
+    if (!Object.keys(changes).length && !coverageChanged) return null;
     // The heads it was diffed against are part of the id: the same changes
     // over a different head (the head was restored since) are a new repair,
     // not a retry of the earlier one.
-    const opId = opIdOf("jx", requestDigest("reconcile", { changes, heads: [heads.workspace?.id ?? null, heads.state?.id ?? null] }).slice(0, 40));
+    const opId = opIdOf("jx", requestDigest("reconcile", { changes, trackSkillAssets: scan.trackSkillAssets, heads: [heads.workspace?.id ?? null, heads.state?.id ?? null] }).slice(0, 40));
     const release = await uploadLarge(deps, tenant, changes, onDisk, opId);
     try {
       return await afterPublish(deps, ws, changes, await publish(deps, {
-      ws,
-      opId,
-      by,
-      message: "project content recorded",
-      changes,
-      // Read when asked, one file at a time; publish checks the bytes against
-      // the sha, so a file that changed since the scan fails this repair (the
-      // mark is put back and the next one sees the new bytes).
+        ws,
+        opId,
+        by,
+        message: "project content recorded",
+        trackSkillAssets: coverageChanged || Object.keys(changes).some((p) => sideOf(p) === "authored") ? scan.trackSkillAssets : undefined,
+        changes,
+        // Read when asked, one file at a time; publish checks the bytes against
+        // the sha, so a file that changed since the scan fails this repair (the
+        // mark is put back and the next one sees the new bytes).
         bytesOf: async (sha) => fs.promises.readFile(onDisk.get(sha)!),
       }));
     } finally {
@@ -2126,30 +2137,30 @@ export async function readRevisionDetail(tenant: string, workspace: string, id: 
   return { id: r.id, at: r.at, by: r.by, message: r.message, commit: null, files };
 }
 
-/** The whole tree at a revision (the files a restore would bring back), text.
+/** The whole tree at a revision (the files a restore would bring back).
  *  All of it or an error: a file whose blob cannot be had throws BlobMissing.
  *  Until 9 Nov 2026 such a file was left out, and a tree that lacks a file is
  *  indistinguishable from one where it was deleted — a restore from it would
  *  have removed the file from the folder (FOL-152). Through history.ts the
  *  error answers "no snapshot", and the restore refuses. */
-export async function snapshotFiles(tenant: string, workspace: string, id: string): Promise<{ path: string; content: string }[] | null> {
+export async function snapshotFiles(tenant: string, workspace: string, id: string): Promise<DeployFile[] | null> {
+  return (await revisionSnapshot(tenant, workspace, id))?.files ?? null;
+}
+
+async function revisionSnapshot(tenant: string, workspace: string, id: string) {
   const deps = S.backend;
   if (!deps) return null;
   const r = await deps.revisions.revision({ tenant, workspace }, id);
   if (!r) return null;
   const m = await loadManifest(deps, tenant, r.authored);
-  const out: { path: string; content: string }[] = [];
+  const out: DeployFile[] = [];
   for (const [p, e] of Object.entries(m.files).sort(([a], [b]) => a.localeCompare(b))) {
     const b = await blobBytes(deps, tenant, e.sha);
     if (!b) throw new BlobMissing(p, e.sha);
-    // Text only: this is what a restore writes back through a deploy, as text.
-    // A binary file is left where it is, as files outside history always were
-    // (13 Nov 2026: until then its bytes were decoded as text here, and a
-    // restore would have written the damaged copy over the file).
-    if (!isText(b)) continue;
-    out.push({ path: p, content: b.toString("utf8") });
+    const file = restoreFile(p, b);
+    if (file) out.push(file);
   }
-  return out;
+  return { files: out, trackSkillAssets: m.trackSkillAssets === true };
 }
 
 /** Restore = a NEW revision pointing at an old one's blobs. History is kept;
@@ -2179,7 +2190,7 @@ async function guarded<T>(what: string, tenant: string, workspace: string, fn: (
 const view: RevisionView = {
   list: (t, w, o) => guarded("list", t, w, () => listRevisionSummaries(t, w, o)),
   read: (t, w, id, p) => guarded("read", t, w, () => readRevisionDetail(t, w, id, p)),
-  snapshot: (t, w, id) => guarded("snapshot", t, w, () => snapshotFiles(t, w, id)),
+  snapshot: (t, w, id) => guarded("snapshot", t, w, () => revisionSnapshot(t, w, id)),
   get: (t, w, id) => guarded("get", t, w, () => revisionSummary(t, w, id)),
   // guarded() answers null whenever the journal is off; reads too, for a
   // pod that keeps no history of its own (history.ts storeServes).
@@ -2192,15 +2203,18 @@ const view: RevisionView = {
  *  the head has it; null otherwise, and the caller reads the folder (the
  *  fallback is the point: a head behind the folder, a missing blob, a store
  *  that is down, a binary file the tree reader never recorded). */
-export async function readHeadText(tenant: string, workspace: string, rel: string): Promise<string | null> {
+async function readHeadBytes(tenant: string, workspace: string, rel: string): Promise<Buffer | null> {
   if (!revisionReadsOn() || headBehind(tenant, workspace, rel)) return null;
   try {
-    const b = await readAtHead(tenant, workspace, rel);
-    return b ? b.toString("utf8") : null;
+    return await readAtHead(tenant, workspace, rel);
   } catch (err) {
     opsError("revisions.read_failed", err, { tenant, workspace }, "warn");
     return null;
   }
+}
+
+export async function readHeadText(tenant: string, workspace: string, rel: string): Promise<string | null> {
+  return (await readHeadBytes(tenant, workspace, rel))?.toString("utf8") ?? null;
 }
 
 /** The folder and the head were seen to disagree (a run's stage-in compares
@@ -2261,4 +2275,10 @@ export async function readWorkspaceFileVia(tenant: string, workspace: string, re
   const p = assertEditablePath(rel);
   const head = await readHeadText(tenant, workspace, p);
   return head !== null ? head : readWorkspaceFile(tenant, workspace, rel);
+}
+
+export async function readWorkspaceFileSentVia(tenant: string, workspace: string, rel: string): Promise<SentFile> {
+  if (!isSkillAsset(rel)) return { content: await readWorkspaceFileVia(tenant, workspace, rel) };
+  const head = await readHeadBytes(tenant, workspace, rel);
+  return head !== null ? attachmentSent(head) : readWorkspaceFileSent(tenant, workspace, rel);
 }

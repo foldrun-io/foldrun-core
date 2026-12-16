@@ -44,6 +44,9 @@ export interface ManifestEntry {
 
 export interface Manifest {
   v: 1;
+  /** The writer tracked skill attachments, even when none were present.
+   *  Absent on old trees, whose omissions must survive a restore. */
+  trackSkillAssets?: true;
   /** Absent: a workspace manifest (paths under the authored/state roots).
    *  "run-output": what one agent of one run left in outputs/ (FOL-126 phase 5):
    *  any legal relative path, never a head, never restored. Part of the
@@ -184,6 +187,7 @@ export function assertEntry(p: string, e: ManifestEntry): void {
 /** Everything parseManifest would refuse, checked on a manifest we are about
  *  to WRITE — a revision must never point at a manifest it cannot read back. */
 export function assertManifest(m: Manifest): void {
+  if (m.trackSkillAssets !== undefined && m.trackSkillAssets !== true) throw new Error("invalid skill attachment coverage");
   for (const [p, e] of Object.entries(m.files)) {
     assertManifestPath(p, m.kind);
     assertEntry(p, e);
@@ -209,7 +213,7 @@ export function canonicalManifest(m: Manifest): string {
     const e = m.files[p];
     files[p] = { sha: e.sha, size: e.size, mode: e.mode };
   }
-  return JSON.stringify(m.kind ? { v: 1, kind: m.kind, files } : { v: 1, files });
+  return JSON.stringify({ v: 1, ...(m.kind ? { kind: m.kind } : {}), ...(m.trackSkillAssets ? { trackSkillAssets: true } : {}), files });
 }
 
 export function manifestId(m: Manifest): ManifestId {
@@ -271,7 +275,7 @@ export function applyChanges(m: Manifest, changes: Changes): Manifest {
     if (c.op === "delete") delete files[p];
     else files[p] = { sha: c.sha, size: c.size, mode: c.mode };
   }
-  return { v: 1, files };
+  return { ...m, files };
 }
 
 /** The changes that turn `from` into `to`, with `from`'s shas as the bases. */

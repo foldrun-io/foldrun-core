@@ -15,10 +15,11 @@ import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore, type RevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, setBlobCache, flushRevisions, pendingRevisions, readAtHead, listRevisionSummaries, readRevisionDetail,
-  snapshotFiles, restoreRevision, reconcileWorkspace, needsReconcile, type BlobCache,
+  recordStepOutputs, snapshotFiles, restoreRevision, reconcileWorkspace, needsReconcile, readWorkspaceFileSentVia, readWorkspaceFileVia, type BlobCache,
 } from "../src/workspace-revisions.ts";
 import { headsOf, manifestsAt, type Deps } from "../src/publish.ts";
 import { MODE_EXEC } from "../src/manifest.ts";
+import { restoreSnapshot } from "../src/history.ts";
 
 const T = "acme";
 const W = "desk";
@@ -346,3 +347,137 @@ test("a revision one of whose blobs is missing has no snapshot: never a tree tha
   // refuses, rather than a tree that would delete memory/notes.md.
   assert.equal(await snapshotAt(T, W, rev.id), null);
 });
+
+test("the journal stores a skill attachment as the bytes a deploy restores", async () => {
+  setRevisionBackend(deps, ON);
+  writeWorkspaceFile(T, W, "skills/print/SKILL.md", "---\ndescription: Print it.\n---\n");
+  await flushRevisions();
+  const file = "skills/print/sample.pdf";
+  const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  writeWorkspaceFile(T, W, file, bytes);
+  await flushRevisions();
+  assert.deepEqual(await readAtHead(T, W, file), bytes);
+  const [latest] = await listRevisionSummaries(T, W);
+  assert.equal((await restoreSnapshot(T, W, latest.id))?.trackSkillAssets, true);
+  const snapshot = await snapshotFiles(T, W, latest.id);
+  assert.deepEqual(snapshot?.find((f) => f.path === file), { path: file, content: bytes.toString("base64"), encoding: "base64" });
+  // Distinguish the revision from the folder, then switch reads off.
+  fs.writeFileSync(path.join(workspaceDir(T, W), file), "PDF ");
+  assert.deepEqual(await readWorkspaceFileSentVia(T, W, file), { content: bytes.toString("base64"), encoding: "base64" });
+  await assert.rejects(readWorkspaceFileVia(T, W, file), /not an editable path/);
+  setRevisionBackend(deps, { ...ON, read: () => false });
+  assert.deepEqual(await readWorkspaceFileSentVia(T, W, file), { content: Buffer.from("PDF ").toString("base64"), encoding: "base64" });
+});
+
+test("renaming and deleting a skill attachment preserves bytes in the journal", async () => {
+  setRevisionBackend(deps, ON);
+  const from = "skills/memory/old.bin";
+  const to = "agents/writer/skills/other/new.png";
+  const bytes = Buffer.from([0xff, 0, 1]);
+  writeWorkspaceFile(T, W, from, bytes);
+  await flushRevisions();
+  assert.throws(() => renameWorkspaceFile(T, W, from, "flows/other.md"));
+  assert.throws(() => renameWorkspaceFile(T, W, from, "skills/other/.hidden/file.png"));
+  renameWorkspaceFile(T, W, from, to);
+  await flushRevisions();
+  assert.deepEqual(await readAtHead(T, W, to), bytes);
+  assert.equal(await readAtHead(T, W, from), null);
+  deleteWorkspacePath(T, W, to);
+  await flushRevisions();
+  assert.equal(await readAtHead(T, W, to), null);
+  assert.ok(!fs.existsSync(path.join(workspaceDir(T, W), "skills/memory/log.md")));
+});
+
+test("reconcile, run and restore carry coverage even before the first attachment", async () => {
+  setRevisionBackend(deps, ON);
+  const dir = workspaceDir(T, W);
+  const source = "tools/web/browse.mjs";
+  const content = "const nul = '\0';\n";
+  fs.mkdirSync(path.dirname(path.join(dir, source)), { recursive: true });
+  fs.writeFileSync(path.join(dir, source), content);
+  const repair = (await reconcileWorkspace(T, W))!.revision!;
+  const output = "agents/writer/outputs/report.csv";
+  const after = Buffer.from("report", "utf16le");
+  fs.mkdirSync(path.dirname(path.join(dir, output)), { recursive: true });
+  fs.writeFileSync(path.join(dir, output), after);
+  recordStepOutputs(T, W, [{ path: output, base: null, after }], { runId: "run-coverage" });
+  await flushRevisions();
+  const [run] = await listRevisionSummaries(T, W);
+  assert.equal(run.by, "run:run-coverage");
+  const added = "skills/print/later.png";
+  writeWorkspaceFile(T, W, added, Buffer.from([0, 255]));
+  await flushRevisions();
+  const restored = (await restoreRevision(T, W, repair.id, { by: "test", opId: "restore-coverage" }))!.revision!;
+  const { planDeploy } = await import("../src/deploy.ts");
+  for (const rev of [repair, run, restored]) {
+    const tree = (await restoreSnapshot(T, W, rev.id))!;
+    assert.ok(tree.trackSkillAssets);
+    assert.deepEqual(tree.files.find((f) => f.path === source), { path: source, content });
+    assert.ok(!tree.files.some((f) => f.path === output));
+    assert.ok(planDeploy(T, W, tree.files, { keepUntracked: true, trackSkillAssets: tree.trackSkillAssets }).removed.includes(added));
+  }
+});
+
+for (const stateChange of [false, true]) {
+  test(`a clean rescan restores attachment coverage with ${stateChange ? "only state changes" : "no file changes"}`, async () => {
+    setRevisionBackend(deps, ON);
+    const dir = workspaceDir(T, W);
+    const skipped = path.join(dir, "skills/print/cafe\u0301.png");
+    fs.mkdirSync(path.dirname(skipped), { recursive: true });
+    fs.writeFileSync(skipped, Buffer.from([255, 0]));
+    const initial = (await reconcileWorkspace(T, W))!.revision!;
+    assert.equal((await restoreSnapshot(T, W, initial.id))?.trackSkillAssets, false);
+
+    fs.unlinkSync(skipped);
+    if (stateChange) {
+      fs.mkdirSync(path.join(dir, "state"));
+      fs.writeFileSync(path.join(dir, "state/cursor.json"), "{}");
+    }
+    const repair = await reconcileWorkspace(T, W);
+    assert.equal(repair?.status, "committed");
+    assert.equal((await restoreSnapshot(T, W, repair.revision!.id))?.trackSkillAssets, true);
+    assert.equal(await reconcileWorkspace(T, W), null);
+
+    writeWorkspaceFile(T, W, "skills/print/later.md", "later");
+    await flushRevisions();
+    const [later] = await listRevisionSummaries(T, W);
+    assert.notEqual(later.id, repair.revision!.id);
+    assert.equal((await restoreSnapshot(T, W, later.id))?.trackSkillAssets, true);
+  });
+}
+
+for (const baseline of [true, false]) {
+  test(`skipped non-NFC attachments survive restore after ${baseline ? "the journal baseline" : "reconciliation of a covered head"} and later edits`, async () => {
+    setRevisionBackend(deps, ON);
+    const dir = workspaceDir(T, W);
+    const rel = "agents/writer/skills/print/cafe\u0301.png";
+    const bytes = Buffer.from([255, 0]);
+    if (!baseline) {
+      const initial = (await reconcileWorkspace(T, W))!.revision!;
+      assert.ok((await restoreSnapshot(T, W, initial.id))?.trackSkillAssets);
+    }
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), bytes);
+    if (baseline) {
+      writeWorkspaceFile(T, W, "skills/print/first.md", "first");
+      await flushRevisions();
+    } else {
+      assert.equal((await reconcileWorkspace(T, W))?.status, "committed");
+      assert.equal(await reconcileWorkspace(T, W), null);
+    }
+    writeWorkspaceFile(T, W, "skills/print/later.md", "later");
+    await flushRevisions();
+    const { deployWorkspace } = await import("../src/deploy.ts");
+    const revisions = await listRevisionSummaries(T, W);
+    assert.ok(revisions.length >= 2);
+    for (const rev of revisions.slice(0, 2)) {
+      const tree = (await restoreSnapshot(T, W, rev.id))!;
+      assert.equal(tree.trackSkillAssets, false);
+      assert.ok(!tree.files.some((f) => f.path === rel));
+      const result = deployWorkspace(T, W, tree.files, { keepUntracked: true, trackSkillAssets: tree.trackSkillAssets });
+      assert.ok(result.applied, JSON.stringify(result.issues));
+      assert.deepEqual(fs.readFileSync(path.join(dir, rel)), bytes);
+    }
+    await flushRevisions();
+  });
+}
