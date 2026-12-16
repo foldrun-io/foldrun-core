@@ -4506,6 +4506,8 @@ async function runStepBody(
           model: wireModel,
           translator: translator?.label ?? null,
           effort: effort ?? null,
+          // The reply allowance it ran under: a changed ceiling is a different run (Codex review).
+          outputCeiling: outCeiling ?? null,
           maxTurns: step.maxTurns ?? null,
           limits: stepLimits,
           timeoutSec: step.timeout ?? null,

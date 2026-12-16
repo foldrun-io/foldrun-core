@@ -1430,10 +1430,16 @@ function keyLine(lines: string[], key: string): number | undefined {
   if (key === REMOVED_OUTPUT_FIELD) {
     // Only the top-level YAML key belongs to this warning. The same file
     // can have an indented option or a schema property with the same name.
-    const first = lines.find((line, i) => i > 0 && /^\s*[^#\s]/.test(line));
+    // Only inside the frontmatter block: prose below it that happens to start
+    // with the same words is never pointed at (Codex review).
+    if (!/^---\s*$/.test(lines[0] ?? "")) return undefined;
+    const close = lines.findIndex((line, i) => i > 0 && /^---\s*$/.test(line));
+    if (close < 0) return undefined;
+    const block = lines.slice(0, close);
+    const first = block.find((line, i) => i > 0 && /^\s*[^#\s]/.test(line));
     const margin = first?.search(/\S/) ?? 0;
     const field = new RegExp(`^["']?${key}["']?\\s*:`);
-    const at = lines.findIndex((line) => line.search(/\S/) === margin && field.test(line.slice(margin)));
+    const at = block.findIndex((line) => line.search(/\S/) === margin && field.test(line.slice(margin)));
     return at < 0 ? undefined : at + 1;
   }
   const k = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

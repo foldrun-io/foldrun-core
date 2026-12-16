@@ -364,7 +364,7 @@ test("config/removed-field warns once at each old reply limit, even offline", ()
   ]);
   for (const f of warnings) {
     assert.equal(f.level, "warn");
-    assert.equal(f.message, "max_output_tokens: was removed (16 Dec 2026): foldrun sends the model's own maximum, so a reply is never cut short — delete this line.");
+    assert.equal(f.message, "max_output_tokens: was removed (16 Dec 2026): foldrun gives every reply the model's own maximum (its runtime default when that is not known) — delete this line.");
   }
   assert.equal(ruleDocsUrl("config/removed-field"), "https://docs.foldrun.io/checks#config-removed-field");
 });
@@ -484,4 +484,10 @@ test("config/ask-paid-wait: each use of a long-ask agent without a step ask: is 
   assert.match(step2.message, /\[\[long\]\] has ask: \{timeout: 120m\}.* one question up to 10 min and all of one agent's waits up to 10 min/, "the real ceiling: the step's timeout:");
   assert.match(found.find((f) => f.line === 7 && f.message.includes("on-fail"))!.message, /\[\[rescuer2\]\] \(on-fail: of long\).* up to 10 min/, "an ungated step's rescuer, with its timeout; the gated step's rescuer is not warned");
   assert.match(found.find((f) => f.line === 12)!.message, /delegate: pick of chooser.* one question up to 30 min and all of one agent's waits up to 30 min/, "a pick is not covered by the chooser's ask:");
+});
+
+test("config/removed-field never points at prose below the frontmatter (Codex review)", () => {
+  const found = scanFiles([{ path: "agents/a/agent.md", content: "---\n{name: a, max_output_tokens: 1000}\n---\n\nmax_output_tokens: is how I used to cap replies.\n" }]);
+  const w = found.filter((f) => f.rule === "config/removed-field");
+  assert.ok(w.every((f) => f.line === undefined || f.line <= 3), JSON.stringify(w));
 });

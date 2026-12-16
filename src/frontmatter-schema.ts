@@ -93,7 +93,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
   },
 };
 
-export const REMOVED_OUTPUT_WARNING = "max_output_tokens: was removed (16 Dec 2026): foldrun sends the model's own maximum, so a reply is never cut short — delete this line.";
+export const REMOVED_OUTPUT_WARNING = "max_output_tokens: was removed (16 Dec 2026): foldrun gives every reply the model's own maximum (its runtime default when that is not known) — delete this line.";
 
 export interface FieldProblem {
   key: string;
