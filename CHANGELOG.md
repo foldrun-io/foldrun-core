@@ -13,6 +13,46 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [65.0.0] — 2026-12-16
+
+### Breaking changes
+
+- `refreshCatalogSoon` from `@foldrun/core` — parameter 2 changed
+- `NetworkLevel` from `@foldrun/core/network` — its declaration changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `Catalog` from `@foldrun/core`
+- `readCatalog` from `@foldrun/core`
+- `loadCatalog` from `@foldrun/core`
+- `yamlScalar` from `@foldrun/core`
+- `Vocabulary` from `@foldrun/core`
+- `CompletionContext` from `@foldrun/core`
+- `yamlScalar` from `@foldrun/core/flow-patterns`
+
+### New in the public API
+
+- `isSafeName` from `@foldrun/core`
+- `projectAgentNames` from `@foldrun/core`
+- `projectFlowFiles` from `@foldrun/core`
+- `gatewayCompletions` from `@foldrun/core`
+- `STEP_NAME_PATTERN` from `@foldrun/core`
+- `STEP_NAME` from `@foldrun/core`
+- `MAX_DELEGATES` from `@foldrun/core`
+- `projectVocabulary` from `@foldrun/core`
+- `frontmatterJsonSchema` from `@foldrun/core`
+- `@foldrun/core/frontmatter-json-schema`
+- `schemaKinds` from `@foldrun/core/frontmatter-json-schema`
+- `frontmatterJsonSchema` from `@foldrun/core/frontmatter-json-schema`
+- `@foldrun/core/project-vocabulary`
+- `projectVocabulary` from `@foldrun/core/project-vocabulary`
+
+### feat
+
+- YAML frontmatter the same everywhere — one completion, one vocabulary, a JSON Schema (#470) ([43efe35](https://github.com/foldrun-io/foldrun-core/commit/43efe35))
+
 ## [64.1.0] — 2026-12-16
 
 - feat(tools): read the new server-tool names beside the old (anthropic-tools T5) (#468) ([85d4283](https://github.com/foldrun-io/foldrun-core/commit/85d4283))
