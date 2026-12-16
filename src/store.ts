@@ -407,13 +407,14 @@ export function isPlatformPath(rel: string): boolean {
 /** What a deploy keeps whatever it ships — the rule above saveWorkspace's
  *  body. planDeploy reports removals through the same test, so a plan never
  *  lists a file the save would keep. */
-export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>): boolean {
+export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>, keepSkillAssets = false): boolean {
   return (
     // Platform bookkeeping (the vault, hook rotation state, the delivery
     // log, the trigger log, run history) — losing any of it on deploy
     // silently breaks something: agents lose secrets, a rotated hook
     // un-rotates, the record of why a schedule skipped is gone.
     isPlatformPath(rel) ||
+    (keepSkillAssets && !shipped.has(rel) && isSkillAsset(rel)) ||
     /^(?:agents\/[^/]+\/)?state\//.test(rel) ||
     rel === STORAGE_DIR ||
     rel.startsWith(`${STORAGE_DIR}/`) ||
@@ -441,6 +442,7 @@ export function saveWorkspace(
      *  never tracked is not one a restore may take away. */
     keepUntracked?: boolean;
     trackSkillAssets?: boolean;
+    keepSkillAssets?: boolean;
   } = {},
 ) {
   if (files.length > 500) throw new Error("too many files");
@@ -515,7 +517,7 @@ export function saveWorkspace(
   }
 
   const isAgentOwned = (rel: string) => {
-    if (keptOnDeploy(rel, shipped)) return true;
+    if (keptOnDeploy(rel, shipped, meta.keepSkillAssets)) return true;
     if (!meta.keepUntracked || shipped.has(rel)) return false;
     const existing = before.get(rel);
     return !existing || !trackedOnRestore(existing, meta.trackSkillAssets);

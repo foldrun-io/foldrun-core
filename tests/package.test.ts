@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { saveWorkspace, workspaceDir, blankTemplateFiles, readWorkspaceFile, listWorkspaces } from "../src/store.ts";
+import { readRevisionLocal } from "../src/history.ts";
 import { zip, unzip, crc32, ZipError } from "../src/zip.ts";
 import {
   packageOf,
@@ -375,4 +376,17 @@ test("merging a skill named memory never generates a bundle log or index", () =>
     const copied = path.join(workspaceDir("acme", "merge"), "skills/memory");
     assert.equal(fs.readFileSync(path.join(copied, "index.md"), "utf8"), "My index\n");
     assert.ok(!fs.existsSync(path.join(copied, "log.md")));
+  }));
+
+test("merging a skill journals exactly the normalized bytes on disk", () =>
+  withData(() => {
+    desk();
+    const rel = "skills/house-style/notes.md";
+    fs.writeFileSync(path.join(workspaceDir("acme", "blog"), rel), "house rules  \n\n");
+    const pkg = readPackage(packageZip(packageOf("acme", "blog", "workspace")));
+    saveWorkspace("acme", "merge", blankTemplateFiles("merge"));
+    const result = applyImport("acme", "merge", pkg, { overwrite: true });
+    const written = fs.readFileSync(path.join(workspaceDir("acme", "merge"), rel), "utf8");
+    assert.equal(written, "house rules\n");
+    assert.equal(readRevisionLocal("acme", "merge", result.revision!, rel)!.files[0].after, written);
   }));

@@ -18,9 +18,18 @@ export function attachmentSent(bytes: Buffer): SentFile {
 }
 
 export function deployFile(path: string, bytes: Buffer): DeployFile {
-  return bytes.includes(0) || !isUtf8(bytes)
+  // A literal NUL is valid in authored UTF-8 (including gallery JavaScript).
+  // Run data can instead be a binary file with a text extension, e.g. UTF-16 CSV.
+  const runData = /^(?:agents\/[^/]+\/)?(?:state|storage|outputs|memory(?!\/.+\.md$))\//.test(path);
+  return !isUtf8(bytes) || (bytes.includes(0) && (runData || !SCRIPT_EXT.test(path)))
     ? { path, ...attachmentSent(bytes) }
     : { path, content: bytes.toString("utf8") };
+}
+
+/** Both local trees and published manifests restore source and skill attachments. */
+export function restoreFile(path: string, bytes: Buffer): DeployFile | null {
+  const file = deployFile(path, bytes);
+  return !file.encoding || isSkillAsset(path.replace(/^library\//, "")) ? file : null;
 }
 
 export function fileBytes(file: SentFile): Buffer {

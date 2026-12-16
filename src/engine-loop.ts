@@ -214,18 +214,24 @@ export function fitEffortFor(base: string | undefined, word: string): string | n
 // the original placeholder (including a model default) alone.
 export const SKILL_EFFORT_TOKEN = "${FOLDRUN_SKILL_EFFORT}";
 
+/** The gateway resolves plan aliases using the platform's codeTiers catalogue. */
+type CodeTiers = Record<string, { provider: string; model: string } | undefined>;
+
 /** Called with the turn's options, after any runner catalogue clamp. */
-export function skillEffort(model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean): string | null {
+export function skillEffort(model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean, tiers?: CodeTiers): string | null {
   const sent = engineModel(model, env);
-  const word = effortParam({ model: sent, effort, env })?.effort;
+  const tier = gateway && /^foldrun\/(fast|default|max)$/i.exec(sent);
+  const target = tier ? tiers?.[tier[1].toLowerCase()] : undefined;
+  const resolved = target ? `${target.provider}/${target.model}` : sent;
+  const word = effortParam({ model: resolved, effort, env })?.effort;
   if (typeof word !== "string") return null;
-  const route = gateway ? namedSupplyModel(sent) : null;
+  const route = gateway ? namedSupplyModel(resolved) : null;
   return route ? effortRunsAs(route.provider, route.model, word) : word;
 }
 
-export function fillSkillEffort(prompt: string, model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean): string {
+export function fillSkillEffort(prompt: string, model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean, tiers?: CodeTiers): string {
   if (!prompt.includes(SKILL_EFFORT_TOKEN)) return prompt;
-  return prompt.replaceAll(SKILL_EFFORT_TOKEN, skillEffort(model, effort, env, gateway) ?? "${CLAUDE_EFFORT}");
+  return prompt.replaceAll(SKILL_EFFORT_TOKEN, skillEffort(model, effort, env, gateway, tiers) ?? "${CLAUDE_EFFORT}");
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>

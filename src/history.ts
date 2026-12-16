@@ -39,7 +39,7 @@ import { processState } from "./process-state.ts";
 import path from "node:path";
 import crypto from "node:crypto";
 import { dataRoot } from "./paths.ts";
-import { deployFile, isSkillAsset, type DeployFile } from "./deploy-file.ts";
+import { deployFile, restoreFile, type DeployFile } from "./deploy-file.ts";
 import { mirrorOn } from "./mirror-base.ts";
 
 /**
@@ -318,7 +318,7 @@ function snapshot(tenant: string, scope: string, id: string): boolean {
   const file = treePath(tenant, scope, id);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ v: 2, files }));
+  fs.writeFileSync(tmp, JSON.stringify({ v: 2, trackSkillAssets: true, files }));
   fs.renameSync(tmp, file);
   return true;
 }
@@ -341,17 +341,17 @@ export interface RestoreSnapshot {
 }
 
 function localRestoreSnapshot(tenant: string, scope: string, id: string): RestoreSnapshot | null {
-  let manifest: { v: number; files: Record<string, string> };
+  let manifest: { v: number; trackSkillAssets?: boolean; files: Record<string, string> };
   try {
     manifest = JSON.parse(fs.readFileSync(treePath(tenant, scope, id), "utf8"));
   } catch {
     return null;
   }
   const files = Object.entries(manifest.files ?? {})
-    .map(([p, sha]) => deployFile(p, fs.readFileSync(blobPath(tenant, scope, sha))))
-    .filter((f) => !f.encoding || isSkillAsset(f.path))
+    .map(([p, sha]) => restoreFile(p, fs.readFileSync(blobPath(tenant, scope, sha))))
+    .filter((f) => f !== null)
     .sort((a, b) => a.path.localeCompare(b.path));
-  return { files, trackSkillAssets: manifest.v >= 2 };
+  return { files, trackSkillAssets: manifest.trackSkillAssets ?? manifest.v >= 2 };
 }
 
 /** Every revision of the scope that has a snapshot — one listing, rather

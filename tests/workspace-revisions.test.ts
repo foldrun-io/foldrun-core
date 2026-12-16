@@ -15,7 +15,7 @@ import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore, type RevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, setBlobCache, flushRevisions, pendingRevisions, readAtHead, listRevisionSummaries, readRevisionDetail,
-  snapshotFiles, restoreRevision, reconcileWorkspace, needsReconcile, readWorkspaceFileSentVia, readWorkspaceFileVia, type BlobCache,
+  recordStepOutputs, snapshotFiles, restoreRevision, reconcileWorkspace, needsReconcile, readWorkspaceFileSentVia, readWorkspaceFileVia, type BlobCache,
 } from "../src/workspace-revisions.ts";
 import { headsOf, manifestsAt, type Deps } from "../src/publish.ts";
 import { MODE_EXEC } from "../src/manifest.ts";
@@ -386,4 +386,34 @@ test("renaming and deleting a skill attachment preserves bytes in the journal", 
   await flushRevisions();
   assert.equal(await readAtHead(T, W, to), null);
   assert.ok(!fs.existsSync(path.join(workspaceDir(T, W), "skills/memory/log.md")));
+});
+
+test("reconcile, run and restore carry coverage even before the first attachment", async () => {
+  setRevisionBackend(deps, ON);
+  const dir = workspaceDir(T, W);
+  const source = "tools/web/browse.mjs";
+  const content = "const nul = '\0';\n";
+  fs.mkdirSync(path.dirname(path.join(dir, source)), { recursive: true });
+  fs.writeFileSync(path.join(dir, source), content);
+  const repair = (await reconcileWorkspace(T, W))!.revision!;
+  const output = "agents/writer/outputs/report.csv";
+  const after = Buffer.from("report", "utf16le");
+  fs.mkdirSync(path.dirname(path.join(dir, output)), { recursive: true });
+  fs.writeFileSync(path.join(dir, output), after);
+  recordStepOutputs(T, W, [{ path: output, base: null, after }], { runId: "run-coverage" });
+  await flushRevisions();
+  const [run] = await listRevisionSummaries(T, W);
+  assert.equal(run.by, "run:run-coverage");
+  const added = "skills/print/later.png";
+  writeWorkspaceFile(T, W, added, Buffer.from([0, 255]));
+  await flushRevisions();
+  const restored = (await restoreRevision(T, W, repair.id, { by: "test", opId: "restore-coverage" }))!.revision!;
+  const { planDeploy } = await import("../src/deploy.ts");
+  for (const rev of [repair, run, restored]) {
+    const tree = (await restoreSnapshot(T, W, rev.id))!;
+    assert.ok(tree.trackSkillAssets);
+    assert.deepEqual(tree.files.find((f) => f.path === source), { path: source, content });
+    assert.ok(!tree.files.some((f) => f.path === output));
+    assert.ok(planDeploy(T, W, tree.files, { keepUntracked: true, trackSkillAssets: tree.trackSkillAssets }).removed.includes(added));
+  }
 });

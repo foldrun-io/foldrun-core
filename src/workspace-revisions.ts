@@ -38,7 +38,7 @@ import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
 import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, readWorkspaceFileSent, assertEditablePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
-import { attachmentSent, deployFile, isSkillAsset, type DeployFile, type SentFile } from "./deploy-file.ts";
+import { attachmentSent, restoreFile, isSkillAsset, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { dataRoot } from "./paths.ts";
 import { processState } from "./process-state.ts";
 import { opsError, opsLog } from "./ops-log.ts";
@@ -285,9 +285,7 @@ function journalChange(tenant: string, scope: string, files: RevisionFile[], met
   // The account shelf's paths are `<kind>/<file>` in its own history and
   // `library/<kind>/<file>` in its revisions (its folder is the account's).
   const slim = files.map((f) => ({ path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after, ...(f.enc ? { enc: f.enc } : {}) }));
-  // The operation id survives in both revision stores. Mark source writes
-  // whose journal includes skill attachments, even when the last was deleted.
-  enqueue(tenant, scope, { id: "assets-" + crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, restoredFrom: restoring.get(k) });
+  enqueue(tenant, scope, { id: crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, restoredFrom: restoring.get(k) });
 }
 
 function enqueue(tenant: string, scope: string, entry: Entry): void {
@@ -1400,6 +1398,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
           by: entry.by,
           message: entry.message,
           changes: todo,
+          trackSkillAssets: true,
           restoredFrom: done.authored ? undefined : restoredFrom,
           bytesOf: async (sha) => {
             const b = bytes.get(sha) ?? (onDisk.has(sha) ? readPlain(onDisk.get(sha)!) : null);
@@ -1520,6 +1519,7 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
       opId,
       by,
       message: "project content recorded",
+      trackSkillAssets: true,
       changes,
       // Read when asked, one file at a time; publish checks the bytes against
       // the sha, so a file that changed since the scan fails this repair (the
@@ -2144,11 +2144,10 @@ async function revisionSnapshot(tenant: string, workspace: string, id: string) {
   for (const [p, e] of Object.entries(m.files).sort(([a], [b]) => a.localeCompare(b))) {
     const b = await blobBytes(deps, tenant, e.sha);
     if (!b) throw new BlobMissing(p, e.sha);
-    // A deploy can restore skill attachments. Other binary files stay on disk.
-    if (isSkillAsset(p.replace(/^library\//, ""))) out.push(deployFile(p, b));
-    else if (!b.includes(0) && isText(b)) out.push({ path: p, content: b.toString("utf8") });
+    const file = restoreFile(p, b);
+    if (file) out.push(file);
   }
-  return { files: out, trackSkillAssets: /^j[br]-assets-/.test(r.opId) };
+  return { files: out, trackSkillAssets: m.trackSkillAssets === true };
 }
 
 /** Restore = a NEW revision pointing at an old one's blobs. History is kept;

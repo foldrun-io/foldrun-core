@@ -109,3 +109,15 @@ test("paths are NFC, and names that differ only by case cannot share a manifest"
   assert.doesNotThrow(() => assertNoCaseCollisions({ v: 1, files: { "memory/Notes.md": e("a"), "memory/Other.md": e("b") } }));
   assert.throws(() => assertManifestPath("memory/" + "é".repeat(250)), /illegal manifest path/, "400 BYTES, not 400 characters");
 });
+
+test("attachment coverage is part of a manifest's identity and survives incremental updates", () => {
+  const legacy: Manifest = { v: 1, files: {} };
+  const covered: Manifest = { ...legacy, trackSkillAssets: true };
+  assert.notEqual(manifestId(legacy), manifestId(covered));
+  assert.equal(parseManifest(canonicalManifest(legacy)).trackSkillAssets, undefined);
+  const next = applyChanges(parseManifest(canonicalManifest(covered)), {
+    "memory/notes.md": { op: "put", base: null, ...e("a") },
+  });
+  assert.equal(next.trackSkillAssets, true);
+  assert.throws(() => parseManifest('{"v":1,"files":{},"trackSkillAssets":"true"}'), /coverage/);
+});

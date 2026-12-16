@@ -796,7 +796,7 @@ export function runsInFlight(tenant: string, workspace: string): string[] {
 }
 
 /** What a deploy would do, without doing it. */
-export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: Pick<DeployOptions, "keepUntracked" | "trackSkillAssets"> = {}): DeployPlan {
+export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: Pick<DeployOptions, "keepUntracked" | "trackSkillAssets" | "keepSkillAssets"> = {}): DeployPlan {
   const dir = workspaceDir(tenant, workspace);
   const shipped = new Map(files.map((f) => [path.normalize(f.path), f]));
 
@@ -837,14 +837,14 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
   // keepUntracked (a restore): what is not editable source stays, as
   // saveWorkspace keeps it — see its meta.keepUntracked.
   const tracked = opts.keepUntracked ? new Set(listWorkspaceFiles(tenant, workspace, { skillAssets: opts.trackSkillAssets }).filter((rel) => {
-    if (shipped.has(rel) || keptOnDeploy(rel, shippedPaths)) return false;
+    if (shipped.has(rel) || keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets)) return false;
     try {
       return trackedOnRestore(deployFile(rel, readPlain(path.join(dir, rel))), opts.trackSkillAssets);
     } catch {
       return false;
     }
   })) : null;
-  const removed = [...present].filter((rel) => !shipped.has(rel) && !keptOnDeploy(rel, shippedPaths) && (!tracked || tracked.has(rel)));
+  const removed = [...present].filter((rel) => !shipped.has(rel) && !keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets) && (!tracked || tracked.has(rel)));
 
   return {
     files,
@@ -880,6 +880,8 @@ export interface DeployOptions {
   /** Keep what is not editable source (planDeploy, saveWorkspace): a
    *  restore takes history's tree, and history tracks source only. */
   keepUntracked?: boolean;
+  /** A client that cannot read attachments cannot delete them by omission. */
+  keepSkillAssets?: boolean;
   /** Only a snapshot known to include attachments can remove absent ones. */
   trackSkillAssets?: boolean;
   /** What the deploy.before hooks were asked about (deployProject): the
@@ -934,7 +936,7 @@ export function deployWorkspace(
     }
   }
 
-  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, keepUntracked: opts.keepUntracked, trackSkillAssets: opts.trackSkillAssets });
+  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, keepUntracked: opts.keepUntracked, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
   const commit = opts.commit ?? null;
   if (commit) writeDeployedCommit(tenant, workspace, commit);
   return { ...plan, applied: true, commit, preserved }; // saveWorkspace told the platform

@@ -432,8 +432,9 @@ export function applyImport(
       const abs = path.join(dir, f.path);
       const before = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, isSkillAsset(f.path) ? fileBytes(f) : normalized(f.content));
-      changes.push(revisionFile(f.path, before, f));
+      const after = isSkillAsset(f.path) ? fileBytes(f) : Buffer.from(normalized(f.content));
+      fs.writeFileSync(abs, after);
+      changes.push(revisionFile(f.path, before, after));
       // Same rule as writeWorkspaceFile: code is executable wherever it lives.
       if (isCode(f.path)) fs.chmodSync(abs, 0o755);
     }
@@ -455,6 +456,7 @@ export function applyImport(
     const abs = path.join(dir, c.path);
     syncBundleFor(abs, c.before === null ? "Creation" : "Update");
     c.after = fs.readFileSync(abs, "utf8");
+    delete c.enc;
   }
   const rev = recordRevision(tenant, workspace, changes, meta);
   if (changes.length) notifyWorkspaceChanged(tenant, workspace, "write");

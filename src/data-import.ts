@@ -548,6 +548,7 @@ export async function importWorkspace(scan: WorkspaceScan, opts: ImportOptions):
       opId,
       by: opts.by ?? IMPORT_BY,
       message: "imported from a data folder",
+      trackSkillAssets: true,
       changes,
       bytesOf: async (sha) => {
         const f = bySha.get(sha);

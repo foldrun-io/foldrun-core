@@ -593,11 +593,16 @@ test("local snapshots omit binary run data and restore leaves its bytes alone", 
     fs.mkdirSync(dir, { recursive: true });
     const bytes = Buffer.from("report", "utf16le");
     fs.writeFileSync(path.join(dir, "report.csv"), bytes);
-    assert.ok(deployWorkspace("acme", "desk", workspace(), { commit: "ffffaaa" }).applied);
+    const source = "tools/web/browse.mjs";
+    const content = "const nul = '\0';\n";
+    assert.ok(deployWorkspace("acme", "desk", workspace({ [source]: content }), { commit: "ffffaaa" }).applied);
     const files = snapshotAtLocal("acme", "desk", "ffffaaa")!;
     assert.ok(!files.some((f) => f.path === "state/report.csv"));
+    assert.deepEqual(files.find((f) => f.path === source), { path: source, content });
+    fs.writeFileSync(path.join(dir, "..", source), "changed");
     assert.ok(deployWorkspace("acme", "desk", files, { keepUntracked: true }).applied);
     assert.deepEqual(fs.readFileSync(path.join(dir, "report.csv")), bytes);
+    assert.equal(fs.readFileSync(path.join(dir, "..", source), "utf8"), content);
   });
 });
 

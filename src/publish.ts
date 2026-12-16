@@ -115,6 +115,8 @@ export interface PublishInput {
   opId: string;
   by: string;
   message: string;
+  /** This writer includes skill attachments in authored content. */
+  trackSkillAssets?: boolean;
   /** Per path, as the writer saw it. */
   changes: Changes;
   /** The bytes behind every `put` (by sha). Called only for blobs that must be
@@ -379,6 +381,7 @@ async function publishScope(deps: Deps, input: PublishInput, scope: Scope, chang
     const current = head ? await loadManifest(deps, ws.tenant, head[side]) : emptyManifest();
     const next = fold(side === "authored" ? { authored: current, state: emptyManifest() } : { authored: emptyManifest(), state: current }, changes, opId);
     const nextManifest = next[side];
+    if (side === "authored" && input.trackSkillAssets) nextManifest.trackSkillAssets = true;
     // Never write a manifest we could not read back.
     assertManifest(nextManifest);
     const id = manifestId(nextManifest);

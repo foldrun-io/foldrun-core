@@ -114,3 +114,11 @@ test("a link on the library side is refused: the copy must not land back in the 
   assert.throws(() => moveToLibrary("acme", "desk", "skills/loop", { overwrite: true }), (e: Error & { status?: number }) => e.status === 409 && /link/.test(e.message));
   assert.ok(fs.existsSync(path.join(ws, "skills/loop/SKILL.md")), "the original is untouched");
 });
+
+test("the library writer requires bytes even when an attachment path is normalized", async () => {
+  const { writeLibraryFile, readLibraryFileSent } = await import("../src/library.ts");
+  const rel = "brand//logo.png";
+  assert.throws(() => writeLibraryFile("acme", "skills", rel, "AP8="), /bytes/);
+  writeLibraryFile("acme", "skills", rel, Buffer.from([0, 255]));
+  assert.deepEqual(readLibraryFileSent("acme", "skills", "brand/logo.png"), { content: "AP8=", encoding: "base64" });
+});

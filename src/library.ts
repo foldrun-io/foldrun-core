@@ -265,7 +265,7 @@ function readLibraryBytes(tenant: string, kind: LibraryKind, rel: string): Buffe
 export function readLibraryFile(tenant: string, kind: LibraryKind, rel: string): string {
   const bytes = readLibraryBytes(tenant, kind, rel);
   // A UTF-8 program can contain a literal NUL (the gallery browser does).
-  if (!isUtf8(bytes) || (isSkillAsset(`${kind}/${rel}`) && bytes.includes(0))) throw new Error(`${rel} is not a text file`);
+  if (!isUtf8(bytes) || (isSkillAsset(`${kind}/${path.normalize(rel)}`) && bytes.includes(0))) throw new Error(`${rel} is not a text file`);
   return bytes.toString("utf8");
 }
 
@@ -297,7 +297,8 @@ export function writeLibraryFile(
   const norm = assertLibraryPath(kind, rel);
   if (Buffer.isBuffer(content)) {
     if (!isSkillAsset(`${kind}/${norm}`)) throw new Error(`${rel} must be text`);
-  } else if (norm.endsWith(".md")) matter(content); // reject broken frontmatter
+  } else if (isSkillAsset(`${kind}/${norm}`)) throw new Error(`${rel} must be sent as bytes`);
+  else if (norm.endsWith(".md")) matter(content); // reject broken frontmatter
   const p = path.join(libraryDir(tenant, kind), norm);
   // Before anything is created: mkdir below would otherwise make folders
   // through a linked directory too.
