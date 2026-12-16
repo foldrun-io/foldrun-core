@@ -75,7 +75,7 @@ export function projectVocabulary(dir: string, opts: {
   storageFiles?: { path: string }[];
   secrets?: string[];
 } = {}): Vocabulary {
-  const agents = projectAgentNames(dir);
+  const agents = sorted([...projectAgentNames(dir), ...importedAgents(dir)].filter(isSafeName));
   const roots = opts.libraryDir ? [dir, opts.libraryDir] : [dir];
   const agentDirs = agents.map((a) => path.join(dir, "agents", a));
   const sharedSkills = skillPolicies(opts.galleryDir ? [...roots, opts.galleryDir] : roots);
@@ -102,7 +102,7 @@ export function projectVocabulary(dir: string, opts: {
     ...readToolDir(path.join(dir, "tools")),
   };
   return {
-    agents: sorted([...agents, ...importedAgents(dir)].filter(isSafeName)),
+    agents,
     flows: projectFlowFiles(dir).flatMap((file) => {
       let raw: string;
       try {

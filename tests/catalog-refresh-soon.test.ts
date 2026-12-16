@@ -102,3 +102,11 @@ test("a stalled gateway leaves the vocabulary request free to finish", async (t)
   await new Promise((r) => setImmediate(r));
   assert.equal((await gatewayCompletions(base, []))[0].id, "eventually");
 });
+
+test("an incomplete gateway URL has no catalogue and keeps its declared names", async () => {
+  const { gatewayCompletions, readCatalog } = await import("../src/catalog.ts");
+  const declared = [{ id: "configured", hint: "" }];
+  assert.equal(readCatalog("gateway.local"), null);
+  assert.deepEqual(await gatewayCompletions("gateway.local", declared), declared);
+  assert.deepEqual(await gatewayCompletions("gateway.local", []), []);
+});

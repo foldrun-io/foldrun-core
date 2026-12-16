@@ -125,6 +125,7 @@ export function parseModels(payload: unknown): CatalogModel[] {
 /** The cache as it stands, however old — null only when nothing was ever
  *  fetched. Reading never touches the network. */
 export function readCatalog(baseUrl: string, format?: string | null): Catalog | null {
+  if (!URL.canParse(baseUrl)) return null;
   const read = (file: string): Catalog | null => {
     try {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Catalog;
@@ -195,6 +196,7 @@ const refreshing = new Map<string, Promise<unknown>>();
  * own read (loadCatalog) is untouched.
  */
 export function refreshCatalogSoon(baseUrl: string, load: (baseUrl: string, format?: string | null) => Promise<unknown> = loadCatalog, now = Date.now(), format?: string | null): boolean {
+  if (!URL.canParse(baseUrl)) return false;
   const cached = readCatalog(baseUrl, format);
   if (cached && now - Date.parse(cached.fetchedAt) < TTL_MS) return false; // fresh: nothing to fetch
   const key = catalogKey(baseUrl, format);

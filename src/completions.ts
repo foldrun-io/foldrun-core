@@ -10,7 +10,7 @@
 // renders them.
 
 import { isEngineHook, type HookEvent } from "./hook-events.ts";
-import { STEP_NAME } from "./refs.ts";
+import { MAX_DELEGATES, refNames, STEP_NAME } from "./refs.ts";
 import { yamlScalar } from "./frontmatter-text.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
@@ -51,6 +51,8 @@ export interface Completion {
 export interface CompletionContext {
   /** Character offset where the replacement starts. */
   from: number;
+  /** End of an existing token being edited. Defaults to the cursor. */
+  to?: number;
   query: string;
   items: Completion[];
   /** Shown above the list, e.g. "HTTP method". */
@@ -464,6 +466,8 @@ export function completionsAt(
   const lineStart = before.lastIndexOf("\n") + 1;
   const line = before.slice(lineStart);
   const kind = fileKind(path);
+  const after = text.slice(cursor);
+  const tokenEnd = cursor + (/^[\p{L}\p{M}\p{N}_.@/-]+/u.exec(after)?.[0].length ?? 0);
 
   const close = text.indexOf("\n---", 3);
   const inFront = /^\uFEFF?---(?!-)/.test(text) && (close === -1 || cursor <= close);
@@ -544,6 +548,13 @@ export function completionsAt(
     return null;
   };
 
+  // A comma-separated scalar can mix bare and linked names. An opening
+  // single bracket belongs to the inline YAML list below.
+  const commaList = /^\s*(hooks|delegate):\s*(\S.*,)\s*([^,]*)$/.exec(line);
+  const commaField = commaList && !/^\[(?!\[)/.test(commaList[2]) ? commaList[1] : null;
+  const chosenNames = commaList && commaField ? refNames(commaList[2]) : [];
+  if (step && commaField === "delegate" && chosenNames.length >= MAX_DELEGATES) return null;
+
   // 1. [[wikilink]] — agents and flows, anywhere.
   const open = before.lastIndexOf("[[");
   if (open !== -1 && !before.slice(open).includes("]]") && !before.slice(open).includes("\n")) {
@@ -551,8 +562,10 @@ export function completionsAt(
     // A partially written link may already have one or both closing brackets.
     // Inside an inline YAML list its own closing bracket belongs to the list.
     const listOpen = /^\s*[\w-]+:\s*\[/.test(before.slice(lineStart, open));
-    const closing = /^\]{0,3}/.exec(text.slice(cursor, cursor + 3))![0].length;
-    const listContinues = listOpen && /^\s*[,\]]/.test(text.slice(cursor + closing));
+    const restOfLink = (listOpen ? /^[^,\[\]\r\n]*(?=\])/ : /^[^\[\]\r\n]*(?=\])/).exec(after);
+    const to = restOfLink ? cursor + restOfLink[0].length : tokenEnd;
+    const closing = /^\]{0,3}/.exec(text.slice(to, to + 3))![0].length;
+    const listContinues = listOpen && /^\s*[,\]]/.test(text.slice(to + closing));
     const listCloser = listOpen && !listContinues && closing > 0;
     const suffix = "]]".slice(closing - Number(listCloser));
 
@@ -564,26 +577,29 @@ export function completionsAt(
     const inlineOwner = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_-]*):\s*(?:\[.*)?\[\[[^\]]*$/)?.[1];
     const bullet = /^(\s*)-\s*\[\[/.exec(line);
     const block = bullet && blockList(bullet[1]);
-    const owner = inlineOwner ?? block?.owner;
+    const owner = commaField ?? inlineOwner ?? block?.owner;
+    const bareDash = !!block && before[open - 1] === "-";
     const closeLink = (item: Completion) => ({
       ...item,
-      insert: (inFront && owner ? yamlScalar(item.label, true) : item.label) + suffix,
+      insert: (bareDash ? " [[" : "") + (inFront && owner ? yamlScalar(item.label, true) : item.label) + suffix,
     });
     if (owner === "after" && (block?.chosen.length || before.slice(lineStart, open).includes(","))) return null;
     const byField: Record<string, Completion[]> = {
       tools: vocab.tools.map((t) => ({ label: t, hint: "your tool" })),
       skills: skillItems,
+      hooks,
       agents: vocab.agents.map((a) => ({ label: a, hint: "agent" })),
       "on-fail": agents,
       subagents: agents,
-      delegate: vocab.agents.map((a) => ({ label: a, hint: "agent" })),
+      delegate: agents,
       after: vocab.flows.map((f) => ({ label: `flow:${f}`, hint: "flow" })),
     };
     if (owner && Object.hasOwn(byField, owner)) {
       return {
-        from: open + 2,
+        from: bareDash ? open : open + 2,
+        to,
         query,
-        items: filter(byField[owner], query).map(closeLink),
+        items: filter(byField[owner].filter((i) => !chosenNames.includes(i.label)), query).map(closeLink),
         title: `${owner} — a link names one of your files; a bare name may be a built-in`,
       };
     }
@@ -606,7 +622,8 @@ export function completionsAt(
     // behaviour and the wrong thing to leave unsaid: the list used to say
     // "Link" in both cases and let people infer the difference.
     return {
-      from: open + 2,
+      from: bareDash ? open : open + 2,
+      to,
       query,
       items: filter(items, query).map(closeLink),
       title: resolvesLinks(path)
@@ -621,6 +638,7 @@ export function completionsAt(
     const query = before.slice(dollar + 2);
     return {
       from: dollar + 2,
+      to: cursor + /^\w*\}?/.exec(after)![0].length,
       query,
       items: filter(
         vocab.secrets.map((s) => ({ label: s, insert: `${s}}`, hint: "secret" })),
@@ -652,16 +670,17 @@ export function completionsAt(
       if (key === "after" && chosen.length) return null;
       const positional = step && key === "model";
       const remaining = positional ? all : all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
-      const closeList = !positional && (key === "after" || remaining.length === 1) && text[cursor] !== "]";
+      const closeList = !positional && (key === "after" || remaining.length === 1) && !/^\s*[,\]]/.test(text.slice(tokenEnd));
       const items = filter(remaining, partial).map((m) => ({
         ...m,
         // Close the list when it's the last one left, so the common case is
         // one keystroke rather than two.
-        insert: (m.insert ?? yamlScalar(m.label)) + (closeList ? "]" : ""),
+        insert: (m.insert ?? yamlScalar(m.label, true)) + (closeList ? "]" : ""),
       }));
       if (items.length) {
         return {
           from: cursor - partial.length,
+          to: tokenEnd,
           query: partial,
           items,
           title: key === "after" ? key : chosen.length
@@ -672,12 +691,13 @@ export function completionsAt(
     }
   }
 
-  const commaList = line.match(/^\s*(hooks|delegate):\s*(?!\[)([^\[\]]+,)\s*([^,\s]*)$/);
-  if (commaList) {
-    const [, key, chosen, partial] = commaList;
-    const names = chosen.split(",").map((n) => n.trim());
-    const items = key === "hooks" ? hooks : step ? agents : [];
-    return { from: cursor - partial.length, query: partial, items: filter(items.filter((i) => !names.includes(i.label)), partial), title: key };
+  if (commaField && commaList) {
+    const partial = commaList[3];
+    const items = commaField === "hooks" ? hooks : step ? agents : [];
+    return {
+      from: cursor - partial.length, to: tokenEnd, query: partial, title: commaField,
+      items: filter(items.filter((i) => !chosenNames.includes(i.label)), partial),
+    };
   }
 
   // 4. `key: value` — the value side of a known field.
@@ -778,7 +798,7 @@ export function completionsAt(
       const separated = before[from - 1] === ":"
         ? values.map((item) => ({ ...item, insert: " " + (item.insert ?? item.label) }))
         : values;
-      return { from, query: partial, items: separated, title: key };
+      return { from, to: tokenEnd, query: partial, items: separated, title: key };
     }
   }
 
@@ -801,12 +821,26 @@ export function completionsAt(
       const used = new Set(chosen.map((c) => listIdentity(owner, c)));
       return {
         from,
+        to: tokenEnd,
         query: partial,
-        items: filter(items.filter((i) => !used.has(listIdentity(owner, i.label))), partial).map(scalarItem),
+        items: filter(items.filter((i) => !used.has(listIdentity(owner, i.label))), partial).map((choice) => {
+          const item = scalarItem(choice);
+          return before[from - 1] === "-" ? { ...item, insert: " " + (item.insert ?? item.label) } : item;
+        }),
         title: titles[owner] ?? owner,
       };
     }
   }
+
+  // When the field already has a value, replace only the key. A field
+  // snippet (such as "retry: 1") is for a line still being written.
+  const keyMenu = (query: string, items: Completion[], title: string): CompletionContext => {
+    const to = query.length || /^[a-z_]/i.test(after) ? tokenEnd : cursor;
+    if (text[to] === ":") {
+      items = items.map((item) => ({ ...item, insert: (item.insert ?? item.label).split(":", 1)[0] }));
+    }
+    return { from: cursor - query.length, to, query, items, title };
+  };
 
   // 5. An indented mapping line under headers:, query: or env: — the credential
   //    goes in the value, so suggest the whole pair rather than the key alone.
@@ -838,12 +872,7 @@ export function completionsAt(
               },
             ]
           : [];
-      return {
-        from: cursor - partial.length,
-        query: partial,
-        items: [...matched, ...custom],
-        title: `${owner} — the value is where the credential goes`,
-      };
+      return keyMenu(partial, [...matched, ...custom], `${owner} — the value is where the credential goes`);
     }
   }
 
@@ -858,12 +887,8 @@ export function completionsAt(
       const schemaKind = isAgentsMd(path) ? "agents-md" : SCHEMA_OF[kind];
       const keys = new Set(schemaKind ? fieldsOfJob(schemaKind, job.name) : []);
       const partial = nested[2] ?? "";
-      return {
-        from: cursor - partial.length,
-        query: partial,
-        items: filter(fieldsFor(path, kind).filter((c) => keys.has(c.label.split(".")[0]!)), partial, Infinity),
-        title: `${job.title} — ${job.what}`,
-      };
+      const choices = fieldsFor(path, kind).filter((c) => keys.has(c.label.split(".")[0]!));
+      return keyMenu(partial, filter(choices, partial, Infinity), `${job.title} — ${job.what}`);
     }
   }
 
@@ -871,19 +896,13 @@ export function completionsAt(
   //    line inside the frontmatter.
   if (kind === "flow" && !inFront && /^\s+(?:[a-z][a-z_-]*)?$/.test(line)) {
     const partial = line.trim();
-    return {
-      from: cursor - partial.length,
-      query: partial,
-      items: filter(STEP_OPTIONS, partial, Infinity),
-      title: "Flow option",
-    };
+    return keyMenu(partial, filter(STEP_OPTIONS, partial, Infinity), "Flow option");
   }
 
   // 7. A bare word at the start of a frontmatter line — offer the fields for
   //    this kind of file. This is where you learn the format by writing it.
   if (inFront && /^[a-zA-Z_][a-zA-Z0-9_-]*$|^$/.test(line)) {
-    const from = cursor - line.length;
-    return { from, query: line, items: filter(fieldsFor(path, kind), line, Infinity), title: `${kind} fields` };
+    return keyMenu(line, filter(fieldsFor(path, kind), line, Infinity), `${kind} fields`);
   }
 
   return null;

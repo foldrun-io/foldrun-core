@@ -577,24 +577,35 @@ function safeMatter(raw: string): { data: Record<string, unknown> } {
 // cross-client convention other skills-compatible tools read and write).
 export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredSkill[] {
   const skillsDir = path.join(agentDir, subdir);
-  if (!fs.existsSync(skillsDir)) return [];
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(skillsDir).sort();
+  } catch {
+    return [];
+  }
   const out: DiscoveredSkill[] = [];
 
-  for (const entry of fs.readdirSync(skillsDir).sort()) {
+  for (const entry of entries) {
     const full = path.join(skillsDir, entry);
-    const stat = fs.statSync(full);
-
-    if (stat.isDirectory()) {
-      const skillMd = path.join(full, "SKILL.md");
-      if (!fs.existsSync(skillMd)) continue;
-      const { data } = safeMatter(fs.readFileSync(skillMd, "utf8"));
-      // The spec makes description essential — it is the only thing the model
-      // sees before activating the skill. Without one there is nothing to
-      // disclose, so the skill is skipped rather than offered blind. `check`
-      // reports it; here it is simply not loaded. Claude Code's `when_to_use`
-      // joins it (skill-fields.ts).
-      const description = skillChooseText(data);
-      if (!description) continue;
+    let folder: boolean;
+    let text: string;
+    try {
+      const stat = fs.statSync(full);
+      folder = stat.isDirectory();
+      if (!folder && !(stat.isFile() && entry.endsWith(".md"))) continue;
+      text = fs.readFileSync(folder ? path.join(full, "SKILL.md") : full, "utf8");
+    } catch {
+      continue; // An unreadable or missing manifest does not hide its siblings.
+    }
+    const { data } = safeMatter(text);
+    // The spec makes description essential — it is the only thing the model
+    // sees before activating the skill. Without one there is nothing to
+    // disclose, so the skill is skipped rather than offered blind. `check`
+    // reports it; here it is simply not loaded. Claude Code's `when_to_use`
+    // joins it (skill-fields.ts).
+    const description = skillChooseText(data);
+    if (!description) continue;
+    if (folder) {
       // A Codex skill keeps its label and its "only when named" policy in
       // agents/openai.yaml (FOL-799), read as a capped plain file inside the
       // skill's folder: a FIFO, a link out or a huge file is no sidecar.
@@ -611,10 +622,7 @@ export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredS
         invoke: skillInvoke(data, codex),
         ...(codex.displayName ? { label: codex.displayName } : {}),
       });
-    } else if (entry.endsWith(".md")) {
-      const { data } = safeMatter(fs.readFileSync(full, "utf8"));
-      const description = skillChooseText(data);
-      if (!description) continue;
+    } else {
       out.push({
         name: typeof data.name === "string" && data.name ? data.name : entry.replace(/\.md$/, ""),
         description,

@@ -55,7 +55,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { parseScripts } from "./script-tools.ts";
 import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
-import { refNames, STEP_NAME_PATTERN } from "./refs.ts";
+import { MAX_DELEGATES, refNames, STEP_NAME_PATTERN } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "./socket-trigger.ts";
@@ -2284,7 +2284,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
       else if (key === "preview") {
         step.preview = value.split(",").map((p) => p.trim().replace(/^(\.\.\/\.\.\/|workspace\/)?storage\//, "")).filter(Boolean);
       }
-      else if (key === "delegate") step.delegate = refNames(value).slice(0, 5);
+      else if (key === "delegate") step.delegate = refNames(value).slice(0, MAX_DELEGATES);
       else if (key === "max") {
         const n = parseCount(value, 1, 20);
         if (n === undefined) problem("a whole number of items, 1 to 20");

@@ -109,9 +109,22 @@ test("discovery uses deploy's agent import roots, tool precedence and callable h
   put("gallery/tools/format-text/tool.md", "---\nrun: run.py\n---");
   put("gallery/tools/report/tool.md", "---\nbase: https://api.example\n---");
   put("library/tools/report/tool.md", "---\nrun: run.py\n---");
+  for (const name of ["editor", "reviewer"]) {
+    put(`agents/${name}/scripts/${name}.py`);
+    put(`agents/${name}/skills/${name}.md`, "---\ndescription: Local task\n---");
+  }
   const v = projectVocabulary(root, { galleryDir: path.join(root, "gallery"), libraryDir: path.join(root, "library") });
   await t.test("native and imported agents appear once, symlinks are skipped", () => {
     assert.deepEqual(v.agents, ["editor", "reviewer", "writer"]);
+  });
+  await t.test("imported manifests receive their own private resources", () => {
+    for (const [name, dir] of [["editor", ".agents"], ["reviewer", ".claude"]]) {
+      for (const [line, label] of [["skills: [", name], ["  run: ", `scripts/${name}.py`]]) {
+        const doc = "---\n" + line;
+        const items = completionsAt(`${dir}/agents/${name}.md`, doc, doc.length, v)?.items;
+        assert.deepEqual(items?.map((item) => item.label), [label]);
+      }
+    }
   });
   await t.test("a numeric flow name never reaches the completion filter", () => {
     assert.deepEqual(v.flows, ["first"]);
@@ -179,4 +192,14 @@ test("unavailable flows do not hide the rest of the vocabulary", (t) => {
     return read(...args);
   });
   assert.deepEqual(projectVocabulary(root).flows, ["daily"]);
+});
+
+test("an unavailable skill entry does not hide its siblings", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vocab-skills-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const skills = path.join(root, "skills");
+  fs.mkdirSync(path.join(skills, "bad", "SKILL.md"), { recursive: true });
+  fs.symlinkSync("missing", path.join(skills, "dangling"));
+  fs.writeFileSync(path.join(skills, "good.md"), "---\ndescription: Good\n---");
+  assert.deepEqual(projectVocabulary(root).skills, ["good"]);
 });

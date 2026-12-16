@@ -97,7 +97,7 @@ test("hook references fit their owner, and step rescues insert a link", () => {
     { name: "verify", on: "webhook.before" }, { name: "policy", on: "deploy.before" },
   ] };
   const items = (p: string, text: string) => completionsAt(p, text, text.length, v)?.items ?? [];
-  for (const form of ["hooks: ", "hooks: [", "hooks:\n  - "]) {
+  for (const form of ["hooks: ", "hooks: [", "hooks:\n  - ", "hooks: [[", "hooks: [ [[", "hooks:\n  - [["]) {
     const names = (p: string) => items(p, "---\ntrigger: webhook\n" + form).map((i) => i.label);
     assert.deepEqual(names(PATH.flow), ["start", "verify"]);
     assert.deepEqual(names(PATH.agent), ["review", "start"]);
@@ -230,7 +230,7 @@ function accept(path: string, marked: string, label: string, vocabulary = vocab)
   const doc = marked.replace("|", "");
   const ctx = completionsAt(path, doc, cursor, vocabulary)!;
   const item = ctx.items.find((i) => i.label === label)!;
-  return doc.slice(0, ctx.from) + (item.insert ?? item.label) + doc.slice(cursor);
+  return doc.slice(0, ctx.from) + (item.insert ?? item.label) + doc.slice(ctx.to ?? cursor);
 }
 
 test("a linked tool in an inline list keeps the following item or closing delimiter", () => {
@@ -268,4 +268,30 @@ test("accepting a value after a bare colon produces a YAML mapping", () => {
     const doc = accept(PATH.flow, "---\n" + key + ":|\n---", value);
     assert.deepEqual(matter(doc).data, { [key]: value });
   }
+});
+
+test("a block list completion separates the name from the dash", () => {
+  for (const marker of ["-", "  -", "  -wr", "  - ", "  - wr"]) {
+    const doc = accept(PATH.agent, "---\nsubagents:\n" + marker + "|\n---", "writer");
+    assert.deepEqual(matter(doc).data.subagents, ["writer"], doc);
+  }
+  const linked = accept(PATH.agent, "---\nsubagents:\n  -[[wr|]]\n---", "writer");
+  assert.deepEqual(refNames(matter(linked).data.subagents), ["writer"]);
+});
+
+test("a skill containing flow punctuation remains one inline list entry", () => {
+  for (const name of ["design, review", "compile [scripts]"]) {
+    const doc = accept(PATH.agent, "---\nskills: [|]\n---", name, { ...vocab, skills: [name] });
+    assert.deepEqual(matter(doc).data.skills, [name], doc);
+  }
+});
+
+test("step delegation only offers a name the parser will keep", () => {
+  const start = "1. [[writer]]\n   delegate: ";
+  for (const next of ["", "wr", "[[wr"]) {
+    assert.ok(offered(PATH.flow, start + "a, b, c, d, " + next).has("writer"));
+    assert.equal(offered(PATH.flow, start + "a, b, c, d, e, " + next).size, 0);
+    assert.equal(offered(PATH.flow, start + "[[a]], b, c, d, e, " + next).size, 0);
+  }
+  assert.deepEqual(parseFlow("f.md", start + "a, b, c, d, writer, ignored").steps[0].delegate, ["a", "b", "c", "d", "writer"]);
 });
