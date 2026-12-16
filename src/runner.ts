@@ -1112,8 +1112,9 @@ export function sharedInstructions(agentDir: string, tenant: string): string | n
  * Which of an agent's in-scope skills load for this run.
  *
  * Two independent gates: `skills:` in the agent's frontmatter is an allowlist
- * (absent means everything in scope), and a skill's own `when:` names the run
- * tags it is for (absent means every run).
+ * (absent — `null` here — means everything in scope; `skills: []` means none),
+ * and a skill's own `when:` names the run tags it is for (absent means every
+ * run).
  *
  * Note what an empty `tags` means — a skill with `when:` matches nothing, so
  * an untagged run gets none of them. That is the intent, and it is also why
@@ -1122,7 +1123,7 @@ export function sharedInstructions(agentDir: string, tenant: string): string | n
  */
 export function applicableSkills<T extends { name: string; when: string[]; invoke?: SkillInvoke }>(
   skills: T[],
-  only: string[],
+  only: string[] | null,
   tags: string[],
 ): T[] {
   // A gallery skill is the platform's, in every account: it reaches an agent
@@ -1134,7 +1135,7 @@ export function applicableSkills<T extends { name: string; when: string[]; invok
   // it, as Claude Code keeps it out of a sub-agent's preloaded skills too.
   return skills
     .filter((s) => modelMayStart(s.invoke ?? "both"))
-    .filter((s) => (only.length === 0 ? !(s as { gallery?: boolean }).gallery : only.includes(s.name)))
+    .filter((s) => (only === null ? !(s as { gallery?: boolean }).gallery : only.includes(s.name)))
     .filter((s) => s.when.length === 0 || s.when.some((t) => tags.includes(t)));
 }
 
@@ -1519,8 +1520,7 @@ export function agentContext(
   // skills for a few tokens each.
   // Own skills, then the workspace's, then the workspace library — nearest
   // definition of a name wins, so a team default can be overridden locally.
-  // A bare step (a compaction turn) is given no skills at all: an empty
-  // `skills:` means "everything in scope" to applicableSkills, so none are read.
+  // A bare step (a compaction turn) is given no skills at all, so none are read.
   const skills = bare ? [] : skillsInScope(agentDir, tenant);
 
   // A skill with `when:` only loads when the run carries a matching tag —
@@ -1528,12 +1528,13 @@ export function agentContext(
   // one is genuinely relevant.
   // `skills:` is Claude Code's field for naming which skills an agent gets.
   // Absent, an agent inherits every skill in scope — knowledge cascades. Named,
-  // it's an allowlist, which is how you keep a focused agent focused.
-  const only: string[] = refNames(front.skills);
+  // it's an allowlist, which is how you keep a focused agent focused; an empty
+  // list (`skills: []`) gives it none, as `check` and the dashboard read it.
+  const only: string[] | null = front.skills === undefined || front.skills === null ? null : refNames(front.skills);
   const applicable = applicableSkills(skills, only, tags);
   // The gallery's skills an agent did not name are not "withheld" from it —
   // they were never its to have — so they are not counted in the note.
-  const withheld = skills.filter((s) => !s.gallery || only.includes(s.name)).length - applicable.length;
+  const withheld = skills.filter((s) => !s.gallery || (only ?? []).includes(s.name)).length - applicable.length;
 
   if (applicable.length) {
     const lines = applicable.map((s) => {

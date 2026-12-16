@@ -73,7 +73,7 @@ test("the runner never offers a person-only skill to the model, even one skills:
     assert.equal(by.background!.invoke, "model");
     assert.equal(by.background!.description, "House style. When to use: writing anything");
     assert.equal(by.plain!.invoke, "both");
-    assert.deepEqual(applicableSkills(found, [], []).map((s) => s.name), ["background", "plain"]);
+    assert.deepEqual(applicableSkills(found, null, []).map((s) => s.name), ["background", "plain"]);
     assert.deepEqual(applicableSkills(found, ["deploy", "plain"], []).map((s) => s.name), ["plain"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -278,11 +278,15 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   assert.equal(e("Review $1", "only"), "Review $1\n\nARGUMENTS: only");
   // A named argument; missing is empty.
   assert.equal(e("issue $issue on $branch.", "42", { names: ["issue", "branch"] }), "issue 42 on .");
-  assert.equal(e("Review $branch", "42", { names: ["issue", "branch"] }), "Review\n\nARGUMENTS: 42");
+  // A named one with no argument at its place still counts as taking one (Claude Code).
+  assert.equal(e("Review $branch", "42", { names: ["issue", "branch"] }), "Review ");
+  assert.equal(e("one $next", "a", { names: ["first", "next"] }), "one ");
   // Not declared: left alone (a shell variable in the body).
   assert.equal(e("echo $HOME", "", {}), "echo $HOME");
   // Escaped: kept as written, without its backslash.
   assert.equal(e("costs \\$1.00 for $0", "a"), "costs $1.00 for a");
+  // A doubled backslash stays, and the placeholder still expands.
+  assert.equal(e("x \\\\$0", "a"), "x \\\\a");
   // Directories, known and unknown.
   assert.equal(e("run ${CLAUDE_SKILL_DIR}/x.sh in ${CLAUDE_PROJECT_DIR} ${CLAUDE_PLUGIN_ROOT}", "", { skillDir: "/s", projectDir: "/p" }), "run /s/x.sh in /p ${CLAUDE_PLUGIN_ROOT}");
   // Nothing took the arguments: added at the end.
@@ -295,7 +299,11 @@ test("expandSkillBody fills arguments as Claude Code does", () => {
   // One pass: a value is not read again.
   assert.equal(e("$0", "$ARGUMENTS"), "$ARGUMENTS");
   assert.equal(e("x ${CLAUDE_SKILL_DIR}", "", { skillDir: "$0" }), "x $0");
-  assert.equal(e("id \\${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}", ""), "id ${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}");
+  // A backslash does not stop ${CLAUDE_*}; one not known stays as written.
+  assert.equal(e("id \\${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}", ""), "id \\${CLAUDE_SESSION_ID} ${CLAUDE_SESSION_ID}");
+  assert.equal(e("id \\${CLAUDE_SESSION_ID}", "", { sessionId: "s1" }), "id \\s1");
+  // ${CLAUDE_*} is filled after the arguments are in, as Claude Code does.
+  assert.equal(e("open $0", "${CLAUDE_SKILL_DIR}/a.md", { skillDir: "/s" }), "open /s/a.md");
 });
 
 test("disallowed-tools: whole tools under every name, and command patterns", () => {
@@ -374,4 +382,9 @@ test("check: arguments and disallowed-tools say koder uses them; allowed-tools n
   assert.match(by.arguments!, /only when a person starts the skill in koder/);
   assert.match(by["disallowed-tools"]!, /only when a person starts the skill in koder/);
   assert.match(by["allowed-tools"]!, /never pre-approves/);
+});
+
+test("check: an unquoted argument-hint ([issue-number]) is not a wrong type", () => {
+  const findings = scanFiles([{ path: "skills/tidy/SKILL.md", content: "---\nname: tidy\ndescription: Tidies.\nargument-hint: [issue-number]\n---\nGo.\n" }]);
+  assert.ok(!findings.some((f) => f.rule === "config/wrong-type"), JSON.stringify(findings));
 });

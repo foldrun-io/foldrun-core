@@ -802,3 +802,12 @@ test("Codex round 21: js-yaml's yaml.load is not PyYAML's", () => {
   const py = reviewSkill(source({ "SKILL.md": skill("x"), "scripts/y.py": "import yaml\nd = yaml.load(text)\n" }, "tidy"), { target: "project" });
   assert.ok(py.findings.some((f) => f.rule === "skill/unsafe-load"));
 });
+
+test("a skill with only arguments: or disallowed-tools: is a Claude Code skill, and the report says koder uses them", () => {
+  for (const extra of ["arguments: [issue]", "disallowed-tools: WebFetch"]) {
+    const review = reviewSkill(source({ "SKILL.md": skill("Do $issue.", `name: tidy\ndescription: Tidies a folder.\n${extra}`) }, "tidy"), { target: "project" });
+    assert.equal(review.source, "claude", extra);
+    const key = extra.split(":")[0]!;
+    assert.ok(review.conversion.some((c) => c.change === `${key}: kept, used by koder only`), extra);
+  }
+});
