@@ -90,3 +90,14 @@ test("chat: results of one turn split over two user messages — every tool mess
   assert.equal(last[1]!.type, "image_url");
   assert.equal(last.at(-1)!.text, "and then");
 });
+
+test("text documents survive both OpenAI formats even on an endpoint without PDFs", () => {
+  const doc = { type: "document", source: { type: "text", media_type: "text/plain", data: "read my text" } };
+  for (const translate of [toChatCompletions, toResponses]) {
+    for (const content of [[doc], [{ type: "tool_result", tool_use_id: "call_b", content: [doc] }]]) {
+      const body = JSON.stringify(translate(req(content), { stream: false, media: { pdf: false } }));
+      assert.match(body, /read my text/);
+      assert.doesNotMatch(body, /not delivered/);
+    }
+  }
+});

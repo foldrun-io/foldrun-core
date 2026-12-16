@@ -63,9 +63,9 @@ export function accountWorkspacesDir(dir: string): string | null {
   return null;
 }
 
-/** The workspaces under an account root, by name, sorted. */
-export function listWorkspaceDirs(accountRoot: string): string[] {
-  const dir = accountWorkspacesDir(accountRoot);
+/** The workspaces in the selected layout (by default the account's preferred layout), by name, sorted. */
+export function listWorkspaceDirs(accountRoot: string, layout?: typeof WORKSPACES_DIRS[number]): string[] {
+  const dir = layout ? path.join(accountRoot, layout) : accountWorkspacesDir(accountRoot);
   if (!dir) return [];
   try {
     return fs
