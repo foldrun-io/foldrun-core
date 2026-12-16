@@ -13,6 +13,27 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [60.0.0] — 2026-12-16
+
+### Breaking changes
+
+- a project hook named like a hook the team turns on in the library now refuses the run and the deploy instead of replacing the team's; rename the project's. (229aed5)
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `askDeployBefore` from `@foldrun/core/platform-hooks`
+- `DeployHooksSaid` from `@foldrun/core/deploy-project`
+- `resolveHooks` from `@foldrun/core/hooks`
+
+### New in the public API
+
+- `teamHookClashes` from `@foldrun/core/platform-hooks`
+- `teamHookShadowed` from `@foldrun/core/hooks`
+
+- fix(hooks)!: a project hook cannot replace a team hook of the same name (#452) ([229aed5](https://github.com/foldrun-io/foldrun-core/commit/229aed5))
+
 ## [59.0.0] — 2026-12-16
 
 ### Breaking changes
