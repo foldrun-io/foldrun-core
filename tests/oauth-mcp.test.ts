@@ -265,3 +265,25 @@ test("one rule for a resource, saved or inferred", async () => {
     assert.notEqual(mcpResourceProblem(bad), null, bad);
   }
 });
+
+test("a remote server cannot point the sign-in at http or loopback: the issuer, the token and registration endpoints stay https (FOL-677, C review)", async () => {
+  for (const [label, as, issuer] of [
+    ["issuer", { ...AS, issuer: "http://127.0.0.1:9000", authorization_endpoint: "https://a.example/authorize", token_endpoint: "https://a.example/token" }, "http://127.0.0.1:9000"],
+    ["token_endpoint", { ...AS, token_endpoint: "http://127.0.0.1:9000/token" }, "https://auth.example.com"],
+    ["registration_endpoint", { ...AS, registration_endpoint: "http://169.254.169.254/register" }, "https://auth.example.com"],
+  ] as const) {
+    const { fetcher } = fake({
+      "POST https://mcp.example.com/mcp": () => new Response("", { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://mcp.example.com/m"' } }),
+      "https://mcp.example.com/m": json({ resource: "https://mcp.example.com/mcp", authorization_servers: [issuer] }),
+      [`${issuer}/.well-known/oauth-authorization-server`]: json(as),
+    });
+    await assert.rejects(discoverMcpSignIn("https://mcp.example.com/mcp", fetcher), /not https/, label);
+  }
+  // A server on this machine may still use a local authorization server.
+  const local = fake({
+    "POST http://localhost:3000/mcp": () => new Response("", { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="http://localhost:3000/m"' } }),
+    "http://localhost:3000/m": json({ resource: "http://localhost:3000/mcp", authorization_servers: ["http://localhost:9000"] }),
+    "http://localhost:9000/.well-known/oauth-authorization-server": json({ ...AS, issuer: "http://localhost:9000", authorization_endpoint: "https://a.example/authorize", token_endpoint: "http://localhost:9000/token", registration_endpoint: "http://localhost:9000/register" }),
+  });
+  assert.equal((await discoverMcpSignIn("http://localhost:3000/mcp", local.fetcher)).client.token_url, "http://localhost:9000/token");
+});

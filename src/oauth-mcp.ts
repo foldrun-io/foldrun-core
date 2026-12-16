@@ -276,9 +276,18 @@ export async function discoverMcpSignIn(serverUrl: string, fetcher: Fetcher): Pr
   const bounded: Fetcher = (url, init) => fetcher(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : signal(deadline) });
   // MCP: the client picks one — the first that answers AND that foldrun may
   // use, so a legacy server listed first does not hide a usable second.
+  // Only a server on this machine may send the client to one (tests, a local
+  // dev stack). A remote server's document naming http://127.0.0.1 or
+  // http://169.254.169.254 would aim every later request — discovery, the
+  // registration, the token and refresh calls — at the caller's own network.
+  const local = new URL(serverUrl).protocol !== "https:";
+  const httpsOnly = (what: string, url: unknown) => {
+    if (!local && typeof url === "string" && new URL(url).protocol !== "https:") throw new Error(`the authorization server's ${what} ${clip(url)} is not https — an MCP server may not point the sign-in at http, loopback included`);
+  };
   for (const issuer of servers) {
     if (deadline.aborted) break;
     try {
+      httpsOnly("issuer", issuer);
       const got = await fetchOAuthMetadata(issuer, bounded);
       const md = got.metadata;
       // MCP authorization: PKCE is required, and a server that does not list
@@ -287,6 +296,7 @@ export async function discoverMcpSignIn(serverUrl: string, fetcher: Fetcher): Pr
         throw new Error(`the authorization server ${clip(md.issuer)} does not list PKCE S256 — MCP clients must refuse it`);
       }
       const c = clientConfigFromMetadata(got, { hasSecret: false, needsAuthorize: true });
+      for (const k of ["authorization_endpoint", "token_endpoint", "revocation_endpoint", "registration_endpoint", "device_authorization_endpoint", "pushed_authorization_request_endpoint"] as const) httpsOnly(k, (md as unknown as Record<string, unknown>)[k]);
       // Mix-up defence (RFC 9700 §4.4.2): the MCP server chose this issuer
       // and every connection shares one callback, so the answer must say who
       // issued it. A server that sends `iss` (RFC 9207) has it checked by the
