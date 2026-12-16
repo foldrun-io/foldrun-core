@@ -30,9 +30,11 @@
 /** How wide a step's network is. */
 import { keySpan, dropEmptyBlock } from "./frontmatter-text.ts";
 
-export type NetworkLevel = "open" | "trusted" | "none";
+import { nearestField } from "./nearest-field.ts";
+import { NETWORK_LEVELS as LEVELS } from "./frontmatter-fields.ts";
+export type NetworkLevel = (typeof LEVELS)[number];
 
-export const NETWORK_LEVELS: readonly NetworkLevel[] = ["open", "trusted", "none"];
+export const NETWORK_LEVELS: readonly NetworkLevel[] = LEVELS;
 
 /** One level's `network:` line, read. Absent fields inherit. */
 export interface NetworkSetting {
@@ -271,7 +273,8 @@ export function readNetwork(raw: unknown, where = "network"): { setting: Network
     if (typeof v === "string" && (NETWORK_LEVELS as readonly string[]).includes(v.trim().toLowerCase())) {
       return v.trim().toLowerCase() as NetworkLevel;
     }
-    problems.push(`${key} is ${NETWORK_LEVELS.join(", ")} — not ${shown(v)}.`);
+    const meant = typeof v === "string" && nearestField(v, NETWORK_LEVELS);
+    problems.push(`${key} is ${NETWORK_LEVELS.join(", ")} — not ${shown(v)}.${meant ? ` Did you mean ${meant}?` : ""}`);
     return undefined;
   };
   if (typeof raw === "string" && (NETWORK_LEVELS as readonly string[]).includes(raw.trim().toLowerCase())) {
@@ -281,7 +284,8 @@ export function readNetwork(raw: unknown, where = "network"): { setting: Network
     // A bare word that is not a level reads as a site only when it looks
     // like one — `network: closed` is a typo, not a domain called "closed".
     if (typeof raw === "string" && !raw.includes(".") && !raw.includes(",")) {
-      return { setting: null, problems: [`${where} is ${NETWORK_LEVELS.join(", ")}, a list of sites, or {level, allow, defaults} — not "${raw}".`] };
+      const meant = nearestField(raw.trim(), NETWORK_LEVELS);
+      return { setting: null, problems: [`${where} is ${NETWORK_LEVELS.join(", ")}, a list of sites, or {level, allow, defaults} — not "${raw}".${meant ? ` Did you mean ${meant}?` : ""}`] };
     }
     const allow = sites(raw, where);
     return { setting: problems.length && !allow.length ? null : { allow }, problems };

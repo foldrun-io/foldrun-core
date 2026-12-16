@@ -1,0 +1,67 @@
+// An editor validates the parsed YAML mapping. Markdown's fences and the
+// numbered lines around a flow step belong to the Markdown editor.
+import { FRONTMATTER, STEP_OPTIONS, type FieldSpec, type SchemaKind } from "./frontmatter-fields.ts";
+
+export const schemaKinds = [...Object.keys(FRONTMATTER), "step"] as readonly string[];
+
+interface Property {
+  description: string;
+  type: string | string[];
+  minItems?: number;
+  maxItems?: number;
+  items?: { type: "array"; minItems: number; maxItems: number; items: { type: string[] } };
+  deprecated?: boolean;
+  examples?: readonly string[];
+  enum?: readonly string[];
+  anyOf?: { type: string; pattern?: string; enum?: readonly string[]; items?: { enum: readonly string[] } }[];
+  properties?: Record<string, Property>;
+  additionalProperties?: boolean;
+}
+
+function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string, Property> {
+  return Object.fromEntries(fields.map((f) => {
+    const types = [f.type].flat().map((t) => t === "list" ? "array" : t);
+    const property: Property = { description: f.help, type: types.length === 1 ? types[0]! : types };
+    // YAML reads [[123]] and [[true]] as nested sequences with scalar leaves.
+    if (f.linkedName) {
+      property.type = ["string", "array"];
+      property.minItems = property.maxItems = 1;
+      property.items = { type: "array", minItems: 1, maxItems: 1, items: { type: ["string", "number", "boolean", "null"] } };
+    }
+    if (f.legacy) property.deprecated = true;
+    if (f.examples) property.examples = f.examples;
+    if (f.values) {
+      if (f.normalize) {
+        const words = [...f.values, ...Object.keys(f.aliases ?? {})].map((word) => word
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+          .replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`));
+        const pad = f.normalize === "trim-lowercase" ? "\\s*" : "";
+        property.anyOf = [{ type: "string", enum: f.values }, { type: "string", pattern: `^${pad}(?:${words.join("|")})${pad}$` }];
+      } else if (types.includes("array")) {
+        property.anyOf = types.map((type) => type === "array" ? { type, items: { enum: f.values! } } : { type, enum: f.values });
+      } else property.enum = f.values;
+    }
+    const members = jobs ? fields.filter((member) => member.job === f.key) : [];
+    if (members.length) {
+      property.properties = properties(members, false);
+      property.additionalProperties = false;
+    }
+    return [f.key, property];
+  }));
+}
+
+export function frontmatterJsonSchema(kind: string) {
+  if (!schemaKinds.includes(kind)) throw new Error(`Unknown schema kind "${kind}". Choose ${schemaKinds.join(", ")}.`);
+  const fields = kind === "step" ? STEP_OPTIONS : FRONTMATTER[kind as SchemaKind];
+  const conflicts = fields.flatMap(({ key, job }) => job ? [{
+    not: { required: [key, job], properties: { [job]: { required: [key] } } },
+  }] : []);
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: kind,
+    type: "object",
+    properties: properties(fields, true),
+    ...(conflicts.length ? { allOf: conflicts } : {}),
+    additionalProperties: false,
+  };
+}

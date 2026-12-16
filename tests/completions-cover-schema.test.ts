@@ -7,11 +7,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
-import { FRONTMATTER } from "../src/frontmatter-fields.ts";
+import { FRONTMATTER, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
+import { refNames } from "../src/refs.ts";
+import { parseFlow } from "../src/store.ts";
+import matter from "../src/matter.ts";
+import { validateSchema } from "../src/json-schema.ts";
+import { frontmatterJsonSchema } from "../src/frontmatter-json-schema.ts";
 import { TOOL_MAP, RETIRED_TOOLS, PLATFORM_GROUPS, BUILTIN_TOOLS } from "../src/tool-names.ts";
 
-const vocab: Vocabulary = { agents: [], flows: [], tools: [], skills: [], secrets: [], scripts: [], types: [] };
-const PATH: Record<string, string> = { agent: "agents/a/agent.md", flow: "flows/f.md", tool: "tools/t/tool.md", "agents-md": "AGENTS.md", eval: "evals/e.md", skill: "skills/s/SKILL.md" };
+const vocab: Vocabulary = {
+  agents: ["writer"], flows: ["release"], tools: ["ticket"], skills: ["edit"], secrets: ["TOKEN"],
+  scripts: ["workspace/scripts/build.py"], types: ["Guide"], models: [{ id: "catalogue-id", hint: "catalogue" }],
+  hooks: [{ name: "guard", on: "tool.before" }],
+};
+const PATH: Record<string, string> = { hook: "hooks/h/hook.md", agent: "agents/a/agent.md", flow: "flows/f.md", tool: "tools/t/tool.md", "agents-md": "AGENTS.md", eval: "evals/e.md", skill: "skills/s/SKILL.md" };
 const offered = (path: string, text: string) => new Set((completionsAt(path, text, text.length, vocab)?.items ?? []).map((i) => i.label));
 
 test("every closed value of every frontmatter field is offered after `key: `", () => {
@@ -59,4 +68,230 @@ test("disallowedTools: offers every group a denial takes away, inline and as a l
     const deny = offered(PATH.agent, form);
     for (const g of ["code", "write", "search", "history", "desks", "ask", "peers", "install", "Bash"]) assert.ok(deny.has(g), `${g} (${JSON.stringify(form)})`);
   }
+});
+
+test("all field names, list spellings, job values and step values follow the schema", () => {
+  for (const [kind, fields] of Object.entries(FRONTMATTER)) {
+    const path = PATH[kind];
+    assert.ok(path, kind);
+    for (const f of fields.filter((f) => !f.legacy)) {
+      for (const prefix of ["", f.key]) assert.ok(offered(path, "---\n" + prefix).has(f.key), kind + "/" + f.key);
+      if (f.values && f.job) for (const value of f.values) {
+        assert.ok(offered(path, `---\n${f.job}:\n  ${f.key}: `).has(value), kind + "/" + f.key + "/" + value);
+      }
+      if ([f.type].flat().includes("list")) {
+        assert.deepEqual(offered(path, `---\n${f.key}: [`), offered(path, `---\n${f.key}:\n  - `), kind + "/" + f.key);
+      }
+    }
+  }
+  for (const f of STEP_OPTIONS.filter((f) => !f.legacy)) {
+    const body = "---\nname: flow\n---\n1. [[writer]]\n   ";
+    assert.ok(offered(PATH.flow, body + f.key).has(f.key));
+    for (const v of f.values ?? []) assert.ok(offered(PATH.flow, body + f.key + ": ").has(v), f.key);
+  }
+});
+
+test("hook references fit their owner, and step rescues insert a link", () => {
+  const v: Vocabulary = { ...vocab, agents: ["writer"], tools: ["search-api"], hooks: [
+    { name: "review", on: "tool.after" }, { name: "start", on: "run.before" },
+    { name: "verify", on: "webhook.before" }, { name: "policy", on: "deploy.before" },
+  ] };
+  const items = (p: string, text: string) => completionsAt(p, text, text.length, v)?.items ?? [];
+  for (const form of ["hooks: ", "hooks: [", "hooks:\n  - ", "hooks: [[", "hooks: [ [[", "hooks:\n  - [["]) {
+    const names = (p: string) => items(p, "---\ntrigger: webhook\n" + form).map((i) => i.label);
+    assert.deepEqual(names(PATH.flow), ["start", "verify"]);
+    assert.deepEqual(names(PATH.agent), ["review", "start"]);
+    assert.deepEqual(names(PATH["agents-md"]), ["review", "start", "policy"]);
+    assert.deepEqual(names(PATH.skill), []);
+  }
+  for (const form of ["subagents: [", "subagents:\n  - "]) assert.equal(items(PATH.agent, "---\n" + form)[0].label, "writer");
+  const body = "1. [[writer]]\n   ";
+  assert.equal(items(PATH.flow, body + "on-fail: ")[0].insert, "[[writer]]");
+  assert.equal(items(PATH.flow, body + "delegate: ")[0].label, "writer");
+  assert.deepEqual(items(PATH.hook, "---\non: tool.before\ncan: [").map((i) => i.label), ["ask"]);
+  assert.ok(items(PATH.hook, "---\non: tool.after\ntool: ").some((i) => i.label === "Bash"));
+  assert.equal(items(PATH.hook, "---\non: agent.before\ntool: ").length, 0);
+  assert.deepEqual(items(PATH.agent, "---\nguardrail:\n  network: ").map((i) => i.label), ["open", "trusted", "none"]);
+});
+
+test("enum lists require a list field in the current mapping", () => {
+  for (const text of ["---\npriority: [", "---\ntrigger: [", "---\nother:\n  after: [", "---\nother:\n  after:\n    - "]) {
+    assert.equal(offered(PATH.flow, text).size, 0, text);
+  }
+});
+
+test("step model lists complete only on the option line", () => {
+  const start = "1. [[writer]]\n   model:";
+  assert.equal(offered(PATH.flow, start + "\n     - ").size, 0);
+  assert.ok(offered(PATH.flow, start + " [").has("catalogue-id"));
+});
+
+test("after completes exactly one predecessor, plain or linked", () => {
+  const v = { ...vocab, flows: ["first", "second"] };
+  const choices = (text: string) => completionsAt(PATH.flow, text, text.length, v)?.items ?? [];
+  for (const text of ["---\nafter: [first, ", "---\nafter:\n  - first\n  - ", "---\nafter: [first, [[", "---\nafter:\n  - first\n  - [["]) {
+    assert.deepEqual(choices(text), [], text);
+  }
+  assert.equal(choices("---\nafter: [")[0].insert, "first]");
+});
+
+test("tool grants retain case in both list forms, HTTP verbs ignore it", () => {
+  for (const text of ["tools: [Write, ", "tools:\n  - Write\n  - "]) {
+    const got = offered(PATH.agent, "---\n" + text);
+    assert.ok(got.has("write"));
+    assert.ok(!got.has("Write"));
+  }
+  for (const text of ["methods: [get, ", "methods:\n  - get\n  - "]) {
+    assert.ok(!offered(PATH.tool, "---\n" + text).has("GET"));
+  }
+});
+
+test("all list completion paths keep their owner across CRLF as well as LF", () => {
+  for (const [kind, fields] of Object.entries({ ...FRONTMATTER, step: STEP_OPTIONS })) {
+    const path = kind === "step" ? PATH.flow : PATH[kind];
+    const prefix = kind === "step" ? "1. [[writer]]\n   " : "---\n";
+    const complete = (text: string) => {
+      const ctx = completionsAt(path, text, text.length, vocab);
+      return ctx && { replace: text.slice(ctx.from), query: ctx.query, items: ctx.items };
+    };
+    for (const f of fields.filter((f) => [f.type].flat().includes("list"))) {
+      for (const key of [f.key, ...(f.job ? [f.job + ":\n  " + f.key] : [])]) {
+        for (const tail of [" [", " [used, ", " [used, [[", "\n    - ", "\n    - used\n    - ", "\n    - [[used]]\n    - [["]) {
+          const lf = prefix + key + ":" + tail;
+          assert.deepEqual(complete(lf.replaceAll("\n", "\r\n")), complete(lf), lf);
+        }
+      }
+    }
+  }
+});
+
+test("a retry can choose the same model again and leaves the list open", () => {
+  for (const suffix of ["", "]"]) {
+    const text = "1. [[writer]]\n   model: [catalogue-id, ";
+    const ctx = completionsAt(PATH.flow, text + suffix, text.length, vocab);
+    assert.deepEqual(ctx?.items.map((i) => i.insert), ["catalogue-id"]);
+  }
+});
+
+test("flow step targets offer agents and flows, while instructions can also link documents", () => {
+  const v = { ...vocab, docs: [{ name: "storage/report.txt", hint: "file" }] };
+  for (const prefix of ["1. ", "  2? ", "3!. "]) {
+    for (const [line, labels] of [[prefix + "[[", ["writer", "flow:release"]], [prefix + "[[writer]] — read [[", ["writer", "flow:release", "storage/report.txt"]]] as const) {
+      assert.deepEqual(completionsAt(PATH.flow, line, line.length, v)?.items.map((i) => i.label), labels);
+    }
+  }
+});
+
+test("every suggested rescue and predecessor inserts YAML accepted by its schema", () => {
+  const v = { ...vocab, agents: ["writer", "rescuer"], flows: ["first", "final"] };
+  for (const [kind, prefix, key] of [["step", "1. [[writer]]\n   ", "on-fail"], ["flow", "---\n", "after"]]) {
+    for (const partial of ["", "[[", ...(key === "after" ? ["fi", "[", "\n  - ", "[ [[", "\n  - [["] : [])]) {
+      const before = prefix + key + ": " + partial;
+      const suffix = partial.startsWith("[") && !partial.startsWith("[[") ? "]" : "";
+      const ctx = completionsAt(PATH.flow, before + suffix, before.length, v);
+      assert.equal(ctx?.items.length, 2, before);
+      for (const item of ctx!.items) {
+        const mapping = before.slice(prefix.length, ctx!.from) + (item.insert ?? item.label) + suffix;
+        const parsed = matter("---\n" + mapping + "\n---").data;
+        assert.deepEqual(validateSchema(parsed, frontmatterJsonSchema(kind)), [], mapping);
+      }
+    }
+  }
+});
+
+test("every offered field and step option value round-trips through YAML and its generated schema", () => {
+  const names = { ...vocab, agents: ["writer", "123", "true"], flows: ["first", "null"],
+    models: [{ id: "@preset/daily", hint: "" }, { id: "42", hint: "" }] };
+  for (const [kind, fields] of Object.entries({ ...FRONTMATTER, step: STEP_OPTIONS })) {
+    const step = kind === "step";
+    const prefix = step ? "1. [[writer]]\n   " : "---\n";
+    const schema = frontmatterJsonSchema(kind);
+    for (const f of fields.filter((f) => !f.legacy)) {
+      for (const key of [f.key, ...(f.job ? [f.job + ":\n  " + f.key] : [])]) {
+        const forms = [["", ""]];
+        if ([f.type].flat().includes("list")) forms.push(["[", "]"], ["\n    - ", ""]);
+        if (f.linkedName) forms.push(["[[", "]]"]);
+        for (const [start, end] of forms) {
+          const before = prefix + key + ": " + start;
+          const ctx = completionsAt(PATH[step ? "flow" : kind], before + end, before.length, names);
+          for (const item of ctx?.items ?? []) {
+            const mapping = before.slice(prefix.length, ctx!.from) + (item.insert ?? item.label) + end;
+            const parsed = matter("---\n" + mapping + "\n---").data;
+            assert.deepEqual(validateSchema(parsed, schema), [], kind + ": " + mapping);
+          }
+        }
+      }
+    }
+  }
+});
+
+function accept(path: string, marked: string, label: string, vocabulary = vocab) {
+  const cursor = marked.indexOf("|");
+  const doc = marked.replace("|", "");
+  const ctx = completionsAt(path, doc, cursor, vocabulary)!;
+  const item = ctx.items.find((i) => i.label === label)!;
+  return doc.slice(0, ctx.from) + (item.insert ?? item.label) + doc.slice(ctx.to ?? cursor);
+}
+
+test("a linked tool in an inline list keeps the following item or closing delimiter", () => {
+  for (const [tail, expected] of [["]], read]", ["ticket", "read"]], ["]] , read]", ["ticket", "read"]], ["]] ]", ["ticket"]], ["]]]", ["ticket"]]] as const) {
+    const doc = accept(PATH.agent, "---\ntools: [ [[|" + tail + "\n---", "ticket");
+    assert.deepEqual(refNames(matter(doc).data.tools), expected, doc);
+  }
+});
+
+test("a linked agent resolves to the selected spelling in YAML and Markdown", () => {
+  const agents = ["true", "null", "001"];
+  for (const name of agents) {
+    for (const form of ["[[|]]", "[ [[|]] ]", "\n  - [[|]]"]) {
+      const doc = accept(PATH.agent, "---\nsubagents: " + form + "\n---", name, { ...vocab, agents });
+      assert.deepEqual(refNames(matter(doc).data.subagents), [name], doc);
+    }
+    assert.equal(accept(PATH.flow, "1. [[|]]", name, { ...vocab, agents }), "1. [[" + name + "]]");
+  }
+});
+
+test("structural flow links only offer names the step parser consumes", () => {
+  const flows = ["Daily Report", "bad_name", "daily--report"];
+  const line = "1. [[";
+  const items = completionsAt(PATH.flow, line, line.length, { ...vocab, flows })!.items;
+  assert.deepEqual(items.map((i) => i.label), ["writer", "flow:daily--report"]);
+  for (const item of items) assert.equal(parseFlow("f.md", line + item.insert).steps.length, 1);
+});
+
+test("accepting a value after a bare colon produces a YAML mapping", () => {
+  for (const [key, value] of [["trigger", "manual"], ["model", "catalogue-id"], ["effort", "high"]]) {
+    for (const separator of ["", " "]) {
+      const doc = accept(PATH.flow, "---\n" + key + ":" + separator + value[0] + "|\n---", value);
+      assert.deepEqual(matter(doc).data, { [key]: value });
+    }
+    const doc = accept(PATH.flow, "---\n" + key + ":|\n---", value);
+    assert.deepEqual(matter(doc).data, { [key]: value });
+  }
+});
+
+test("a block list completion separates the name from the dash", () => {
+  for (const marker of ["-", "  -", "  -wr", "  - ", "  - wr"]) {
+    const doc = accept(PATH.agent, "---\nsubagents:\n" + marker + "|\n---", "writer");
+    assert.deepEqual(matter(doc).data.subagents, ["writer"], doc);
+  }
+  const linked = accept(PATH.agent, "---\nsubagents:\n  -[[wr|]]\n---", "writer");
+  assert.deepEqual(refNames(matter(linked).data.subagents), ["writer"]);
+});
+
+test("a skill containing flow punctuation remains one inline list entry", () => {
+  for (const name of ["design, review", "compile [scripts]"]) {
+    const doc = accept(PATH.agent, "---\nskills: [|]\n---", name, { ...vocab, skills: [name] });
+    assert.deepEqual(matter(doc).data.skills, [name], doc);
+  }
+});
+
+test("step delegation only offers a name the parser will keep", () => {
+  const start = "1. [[writer]]\n   delegate: ";
+  for (const next of ["", "wr", "[[wr"]) {
+    assert.ok(offered(PATH.flow, start + "a, b, c, d, " + next).has("writer"));
+    assert.equal(offered(PATH.flow, start + "a, b, c, d, e, " + next).size, 0);
+    assert.equal(offered(PATH.flow, start + "[[a]], b, c, d, e, " + next).size, 0);
+  }
+  assert.deepEqual(parseFlow("f.md", start + "a, b, c, d, writer, ignored").steps[0].delegate, ["a", "b", "c", "d", "writer"]);
 });

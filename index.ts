@@ -57,3 +57,6 @@ export * from "./src/credits.ts";
 export * from "./src/deploy.ts";
 export * from "./src/agent-import.ts";
 export * from "./src/account.ts";
+
+export { projectVocabulary } from "./src/project-vocabulary.ts";
+export { frontmatterJsonSchema } from "./src/frontmatter-json-schema.ts";

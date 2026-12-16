@@ -23,7 +23,8 @@
 import { opsError } from "./ops-log.ts";
 import { readCompute } from "./resources.ts";
 import { expandPlatformVars } from "./host-env.ts";
-import { FLOW_TRIGGERS, STEP_OPTIONS } from "./frontmatter-fields.ts";
+import { nearestField } from "./nearest-field.ts";
+import { FRONTMATTER, FLOW_TRIGGERS, STEP_OPTIONS } from "./frontmatter-fields.ts";
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -54,7 +55,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { parseScripts } from "./script-tools.ts";
 import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
-import { refNames } from "./refs.ts";
+import { MAX_DELEGATES, refNames, STEP_NAME_PATTERN } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "./socket-trigger.ts";
@@ -200,8 +201,10 @@ function workspacesRoot(tenant: string) {
 }
 const SAFE_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
+export const isSafeName = (name: string): boolean => SAFE_NAME.test(name);
+
 export function assertSafeName(name: string, kind: string) {
-  if (!SAFE_NAME.test(name)) throw new Error(`invalid ${kind} "${name}" — kebab-case only`);
+  if (!isSafeName(name)) throw new Error(`invalid ${kind} "${name}" — kebab-case only`);
 }
 
 /**
@@ -1713,6 +1716,11 @@ function inlineToolNames(data: Record<string, unknown>): string[] {
   return out;
 }
 
+export function projectAgentNames(root: string): string[] {
+  const dir = path.join(root, "agents");
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => fs.existsSync(path.join(dir, n, "agent.md"))).sort() : [];
+}
+
 export function listAgents(tenant: string, workspace: string): AgentInfo[] {
   const dir = path.join(workspaceDir(tenant, workspace), "agents");
   if (!fs.existsSync(dir)) return [];
@@ -1751,10 +1759,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
     }
     return names.flatMap((n) => toolSiteMap![n] ?? []);
   };
-  return fs
-    .readdirSync(dir)
-    .filter((n) => fs.existsSync(path.join(dir, n, "agent.md")))
-    .sort()
+  return projectAgentNames(workspaceDir(tenant, workspace))
     .map((name) => {
       // One agent whose YAML does not parse is that agent's problem, not
       // the account's: listed with defaults and the reason, never thrown
@@ -1865,7 +1870,7 @@ function bodyAfterFrontmatter(raw: string): string {
 // non-space or is empty, so the `\s*` before it has exactly one way to
 // match. With `(.*)` both could own the same spaces, which is quadratic on
 // a line of them — and a flow file is customer input.
-export const STEP_RE = /^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?([a-z0-9-]+)\]\]\s*(?:[—–-]\s*)?(\S.*|)$/;
+export const STEP_RE = new RegExp(String.raw`^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?(${STEP_NAME_PATTERN})\]\]\s*(?:[—–-]\s*)?(\S.*|)$`);
 
 // One quantifier after the colon; the value is trimmed by unquote(). A key
 // with nothing after it is an option with an empty value, which is what it
@@ -2178,7 +2183,11 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
       // A value the key cannot read is recorded, never guessed at. Every
       // one of these used to be coerced — Number("abc") || 0, clamped —
       // and the run went ahead with a number the author never wrote.
-      const problem = (text: string) => (step.problems ??= []).push(`${key}: ${value} — ${text}`);
+      const problem = (text: string) => {
+        const values = STEP_OPTIONS.find((f) => f.key === key)?.values;
+        const meant = values && nearestField(value, values);
+        (step.problems ??= []).push(`${key}: ${value} — ${text}${meant ? `; did you mean ${meant}?` : ""}`);
+      };
       if (key === "approve") step.approve = value !== "false";
       else if (key === "when") step.when = value;
       else if (key === "case") step.case = value;
@@ -2275,7 +2284,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
       else if (key === "preview") {
         step.preview = value.split(",").map((p) => p.trim().replace(/^(\.\.\/\.\.\/|workspace\/)?storage\//, "")).filter(Boolean);
       }
-      else if (key === "delegate") step.delegate = refNames(value).slice(0, 5);
+      else if (key === "delegate") step.delegate = refNames(value).slice(0, MAX_DELEGATES);
       else if (key === "max") {
         const n = parseCount(value, 1, 20);
         if (n === undefined) problem("a whole number of items, 1 to 20");
@@ -2316,17 +2325,14 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
   // and ran with the silent default. flows.md promises otherwise ("a value
   // the option cannot read is a check error, never a guess"); make it true
   // for these too, not only for step options.
-  const badEnum = (key: string, val: unknown, allowed: string[]) => {
-    if (typeof val === "string" && val.trim() && !allowed.includes(val.trim())) {
-      frontProblems.push(`${key}: ${val} — the values are ${allowed.join(", ")}.`);
+  for (const key of ["overlap", "issues", "priority", "catchup", "on", "signature"]) {
+    const values = FRONTMATTER.flow.find((f) => f.key === key)!.values!;
+    const val = data[key];
+    if (typeof val === "string" && val.trim() && !values.includes(val.trim())) {
+      const meant = nearestField(val.trim(), values);
+      frontProblems.push(`${key}: ${val} — the values are ${values.join(", ")}.${meant ? ` Did you mean ${meant}?` : ""}`);
     }
-  };
-  badEnum("overlap", data.overlap, ["skip", "queue"]);
-  badEnum("issues", data.issues, ["stay-open", "auto-close"]);
-  badEnum("priority", data.priority, ["high", "normal", "low"]);
-  badEnum("catchup", data.catchup, ["none", "last"]);
-  badEnum("on", data.on, ["completed", "failed", "blocked", "any"]);
-  badEnum("signature", data.signature, ["github", "stripe", "slack", "hmac", "standard"]);
+  }
   for (const p of checkFilter(data.filter)) frontProblems.push(p);
   // trigger: websocket (FOL-686): its address, headers, query and send:, as
   // the platform will open them; a problem refuses the deploy.
@@ -2759,14 +2765,25 @@ function groupBlocks(blocks: FlowBlock[]): FlowBlock[][] {
   return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
 }
 
+export function projectFlowFiles(root: string): string[] {
+  const dir = path.join(root, "flows");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => {
+    if (!entry.name.endsWith(".md")) return false;
+    if (!entry.isSymbolicLink()) return entry.isFile();
+    try {
+      return fs.statSync(path.join(dir, entry.name)).isFile();
+    } catch {
+      return false;
+    }
+  }).map((entry) => entry.name).sort();
+}
+
 export function listFlows(tenant: string, workspace: string): FlowInfo[] {
   const dir = path.join(workspaceDir(tenant, workspace), "flows");
   if (!fs.existsSync(dir)) return [];
   const owned = flowOwner(tenant, workspace);
-  return fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".md"))
-    .sort()
+  return projectFlowFiles(workspaceDir(tenant, workspace))
     .map((f) => owned(parseFlow(f, fs.readFileSync(path.join(dir, f), "utf8"))));
 }
 

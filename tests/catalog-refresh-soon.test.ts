@@ -40,3 +40,73 @@ test("a fresh catalogue on disk is never fetched for", () => {
   assert.equal(refreshCatalogSoon(base, load), false);
   assert.equal(calls, 0);
 });
+
+test("two cold editors share one in-flight listing; a declared model is offered immediately", async () => {
+  const { gatewayCompletions } = await import("../src/catalog.ts");
+  const base = "https://cold.example.com";
+  const { promise, resolve } = Promise.withResolvers<void>();
+  assert.equal(refreshCatalogSoon(base, async () => {
+    await promise;
+    const file = path.join(process.env.FOLDRUN_DATA!, "catalog", "cold.example.com.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ baseUrl: base, fetchedAt: new Date().toISOString(), models: [
+      { id: "discovered", contextLength: null, promptPrice: null, completionPrice: null },
+    ] }));
+  }), true);
+  const cold = [gatewayCompletions(base, []), gatewayCompletions(base, [])];
+  const declared = [{ id: "mapped", hint: "custom" }];
+  assert.deepEqual(await gatewayCompletions(base, declared), declared);
+  resolve();
+  for (const models of await Promise.all(cold)) assert.deepEqual(models.map((m) => m.id), ["discovered"]);
+});
+
+test("a fresh legacy path catalogue cannot supply or suppress a root refresh", async () => {
+  const base = "https://legacy.example.com";
+  const file = path.join(process.env.FOLDRUN_DATA!, "catalog", "legacy.example.com.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ baseUrl: base + "/other", fetchedAt: new Date().toISOString(), models: [] }));
+  const { readCatalog } = await import("../src/catalog.ts");
+  assert.equal(readCatalog(base), null);
+  assert.ok(readCatalog(base + "/other/"));
+  assert.equal(refreshCatalogSoon(base, async () => {}), true);
+});
+
+test("provider model listings use the provider's wire format", async (t) => {
+  const { gatewayCompletions } = await import("../src/catalog.ts");
+  const urls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    urls.push(url);
+    return Response.json({ data: [{ id: "listed" }] });
+  });
+  const base = "https://formats.example/gateway/v1/";
+  for (const format of ["openai", "responses", "anthropic"]) {
+    assert.equal((await gatewayCompletions(base, [], format))[0].id, "listed");
+  }
+  assert.deepEqual(urls, ["https://formats.example/gateway/v1/models", "https://formats.example/gateway/v1/v1/models"]);
+});
+
+test("a stalled gateway leaves the vocabulary request free to finish", async (t) => {
+  const { gatewayCompletions } = await import("../src/catalog.ts");
+  const gate = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, "fetch", () => gate.promise);
+  const base = "https://stalled.example";
+  try {
+    const result = await Promise.race([gatewayCompletions(base, []), new Promise((resolve) => {
+      const timer = setTimeout(() => resolve("still waiting"), 1500);
+      t.after(() => clearTimeout(timer));
+    })]);
+    assert.deepEqual(result, []);
+  } finally {
+    gate.resolve(Response.json({ data: [{ id: "eventually" }] }));
+  }
+  await new Promise((r) => setImmediate(r));
+  assert.equal((await gatewayCompletions(base, []))[0].id, "eventually");
+});
+
+test("an incomplete gateway URL has no catalogue and keeps its declared names", async () => {
+  const { gatewayCompletions, readCatalog } = await import("../src/catalog.ts");
+  const declared = [{ id: "configured", hint: "" }];
+  assert.equal(readCatalog("gateway.local"), null);
+  assert.deepEqual(await gatewayCompletions("gateway.local", declared), declared);
+  assert.deepEqual(await gatewayCompletions("gateway.local", []), []);
+});

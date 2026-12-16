@@ -9,10 +9,19 @@
 // go here. No React, no fetch — so the rules are testable and one component
 // renders them.
 
+import { isEngineHook, type HookEvent } from "./hook-events.ts";
+import { MAX_DELEGATES, refNames, STEP_NAME } from "./refs.ts";
+import { yamlScalar } from "./frontmatter-text.ts";
+import { TOOL_TITLES } from "./tool-titles.ts";
+import { BUILTIN_TOOLS } from "./tool-names.ts";
 import { PROVIDERS } from "./providers.ts";
-import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type Job, type SchemaKind } from "./frontmatter-fields.ts";
+import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
+  /** Private files overlay the shared lists only inside their agent. */
+  agentLocal?: { agent: string; skills: { name: string; modelMayStart: boolean }[]; scripts: string[] }[];
+  hookTools?: string[]; // callable names and MCP server matchers
+  hooks?: { name: string; on: HookEvent }[];
   agents: string[];
   flows: string[];
   skills: string[];
@@ -42,10 +51,19 @@ export interface Completion {
 export interface CompletionContext {
   /** Character offset where the replacement starts. */
   from: number;
+  /** End of an existing token being edited. Defaults to the cursor. */
+  to?: number;
   query: string;
   items: Completion[];
   /** Shown above the list, e.g. "HTTP method". */
   title: string;
+}
+
+// Keep the label people search for while inserting its YAML string spelling.
+function scalarItem(item: Completion): Completion {
+  if (item.insert !== undefined) return item;
+  const insert = yamlScalar(item.label);
+  return insert === item.label ? item : { ...item, insert };
 }
 
 // No model is written here (owner, 16 Dec 2026: "no need to keep claude at
@@ -99,17 +117,12 @@ export const UNDENIABLE: ReadonlySet<string> = new Set();
 
 export const BUILT_IN_TOOLS: readonly string[] = TOOL_GROUPS.map((c) => c.label);
 
-const SDK_TOOL_NAMES: Completion[] = [
-  { label: "Read", hint: "exact SDK name" },
-  { label: "Write", hint: "exact SDK name" },
-  { label: "Edit", hint: "exact SDK name" },
-  { label: "Glob", hint: "exact SDK name" },
-  { label: "Grep", hint: "exact SDK name" },
-  { label: "Bash", hint: "exact SDK name" },
-  { label: "MultiEdit", hint: "exact SDK name" },
-  { label: "NotebookEdit", hint: "exact SDK name" },
-  { label: "TodoWrite", hint: "exact SDK name" },
-];
+const SDK_TOOL_NAMES: Completion[] = [...BUILTIN_TOOLS].map((label) => ({ label, hint: "exact SDK name" }));
+
+// matchesTool accepts the short name of a server tool as well as its full
+// mcp__server__name. A grant like "history" runs recall_runs and read_run.
+const hookTools = [...new Set(TOOL_TITLES.flatMap((row) => row.names)
+  .filter((name) => name.startsWith("mcp__")).map((name) => name.split("__").at(-1)!))];
 
 const METHODS: Completion[] = ["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({ label: m }));
 
@@ -151,7 +164,7 @@ const FIELDS: Record<string, Completion[]> = {
   agent: [
     { label: "name", insert: "name: ", hint: "required" },
     { label: "description", insert: "description: ", hint: "required — what it does, and when" },
-    { label: "model", insert: "model: sonnet" },
+    { label: "model", insert: "model: " },
     { label: "effort", insert: "effort: high", hint: "how hard it thinks" },
     { label: "tools", insert: "tools:\n  - write", hint: "what the runtime gives it" },
     { label: "secrets", insert: "secrets:\n  - ", hint: "credentials it may spend" },
@@ -248,14 +261,14 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "trigger", insert: "trigger: manual" },
     { label: "schedule", insert: "schedule: \"0 6 * * MON\"" },
     { label: "timezone", insert: "timezone: Australia/Sydney" },
-    { label: "model", insert: "model: sonnet", hint: "every agent in the flow, unless its line says" },
+    { label: "model", insert: "model: ", hint: "every agent in the flow, unless its line says" },
     { label: "effort", insert: "effort: high", hint: "every agent in the flow, unless its line says" },
   ],
   evalFile: [
     { label: "name", insert: "name: " },
     { label: "agent", insert: "agent: " },
     { label: "flow", insert: "flow: ", hint: "instead of agent:" },
-    { label: "model", insert: "model: haiku", hint: "the judge's model" },
+    { label: "model", insert: "model: ", hint: "the judge's model" },
     { label: "effort", insert: "effort: low", hint: "the judge's effort" },
   ],
   // memory/ and knowledge/ are OKF bundles — `type` is the spec's one
@@ -375,7 +388,7 @@ const STEP_OPTION_TEMPLATES: Completion[] = [
   { label: "run", insert: "run: ", hint: "run this shell command in the agent's sandbox, no model" },
   { label: "output", insert: "output: json", hint: "the agent returns a JSON value" },
   { label: "each", insert: "each: items", hint: "fan out: lines | items | rows of <csv>" },
-  { label: "model", insert: "model: haiku" },
+  { label: "model", insert: "model: " },
   { label: "effort", insert: "effort: high", hint: "this agent in this flow only" },
   { label: "approve", insert: "approve: true", hint: "pause for a human" },
 ];
@@ -427,15 +440,16 @@ const QUERY_NAMES: Completion[] = [
 // `X-API-Key` and "auth" finds `Authorization`, without burying exact starts.
 // The box scrolls (smart-textarea.tsx, max-h-64): 16 cut a project's own
 // tools off once the built-in groups alone were 16 (4 Dec 2026).
+const listIdentity = (key: string, name: string) => key === "methods" ? name.toUpperCase() : name;
 const MAX_ITEMS = 40;
-const filter = (items: Completion[], query: string) => {
-  if (!query) return items.slice(0, MAX_ITEMS);
+const filter = (items: Completion[], query: string, limit = MAX_ITEMS) => {
+  if (!query) return items.slice(0, limit);
   const q = query.toLowerCase();
   const starts = items.filter((i) => i.label.toLowerCase().startsWith(q));
   const contains = items.filter(
     (i) => !i.label.toLowerCase().startsWith(q) && i.label.toLowerCase().includes(q),
   );
-  return [...starts, ...contains].slice(0, MAX_ITEMS);
+  return [...starts, ...contains].slice(0, limit);
 };
 
 /**
@@ -452,46 +466,153 @@ export function completionsAt(
   const lineStart = before.lastIndexOf("\n") + 1;
   const line = before.slice(lineStart);
   const kind = fileKind(path);
+  const after = text.slice(cursor);
+  const tokenEnd = cursor + (/^[\p{L}\p{M}\p{N}_.@/-]+/u.exec(after)?.[0].length ?? 0);
+
+  const close = text.indexOf("\n---", 3);
+  const inFront = /^\uFEFF?---(?!-)/.test(text) && (close === -1 || cursor <= close);
+  const schemaKind = inFront ? schemaKindOf(path) : null;
+  const step = kind === "flow" && !inFront && /^\s+/.test(line);
+  const headerText = text.slice(0, close < 0 ? undefined : close);
+  const scalar = (key: string) => headerText.match(new RegExp(`^${key}:[ \\t]*["']?([\\w.-]+)`, "m"))?.[1];
+  const webhook = schemaKind === "flow" && scalar("trigger") === "webhook";
+  const event = schemaKind === "hook" ? scalar("on") : undefined;
+  const hooks = (vocab.hooks ?? []).filter(({ on }) => {
+    if (schemaKind === "flow") return isEngineHook(on) && !on.startsWith("deploy.") && (on !== "webhook.before" || webhook);
+    if (schemaKind === "agents-md") return on !== "webhook.before";
+    return schemaKind === "agent" && on !== "webhook.before" && !on.startsWith("deploy.");
+  }).map(({ name, on }) => ({ label: name, hint: on }));
+  const owner = /^agents\/([^/]+)\//.exec(path)?.[1] ?? /^\.(?:agents|claude)\/agents\/([^/]+)\.md$/.exec(path)?.[1];
+  const local = vocab.agentLocal?.find((scope) => scope.agent === owner);
+  const skills = new Set(vocab.skills);
+  for (const skill of local?.skills ?? []) {
+    if (skill.modelMayStart) skills.add(skill.name);
+    else skills.delete(skill.name);
+  }
+  const skillItems = (local ? [...skills].sort() : vocab.skills).map((label) => ({ label, hint: "skill" }));
+  const scripts = local ? [...vocab.scripts, ...local.scripts].sort() : vocab.scripts;
+  const flows = vocab.flows.map((label) => ({ label, hint: "flow" }));
+  const agents = vocab.agents.map((label) => ({ label, hint: "agent" }));
+  const models = (vocab.models ?? []).map(({ id, hint }) => ({ label: id, hint }));
+  const field = (key: string) => (step ? STEP_OPTION_SCHEMA : schemaKind ? FRONTMATTER[schemaKind] : []).find((f) => f.key === key && !f.legacy);
+  const ownedField = (key: string, indent: string, prior: string) => {
+    const spec = field(key);
+    if (!indent || step) return spec;
+    for (const line of prior.trimEnd().split("\n").reverse()) {
+      const body = line.replace(/\s+#.*$/, "");
+      if (!body.trim() || body.trimStart().startsWith("#") || body.match(/^\s*/)![0].length >= indent.length) continue;
+      return spec?.job && body.trimEnd() === spec.job + ":" ? spec : undefined;
+    }
+    return undefined;
+  };
+  const listOptions = (key: string, indent: string, prior: string, inline: boolean): Completion[] | undefined => {
+    const spec = ownedField(key, indent, prior);
+    if (field(key) && (!spec || ![spec.type].flat().includes("list"))) return undefined;
+    if (step && !inline) return undefined;
+    switch (key) {
+      case "hooks": return hooks;
+      case "methods": return METHODS;
+      case "tools": return [...TOOL_GROUPS, ...vocab.tools.map((label) => ({ label, hint: "your tool" })), ...SDK_TOOL_NAMES];
+      case "disallowedTools": return [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }];
+      case "skills": return skillItems;
+      case "secrets": return vocab.secrets.map((label) => ({ label, hint: "secret" }));
+      case "agents": case "delegate": case "subagents": return agents;
+      case "model": return step ? models : undefined;
+      case "after": return spec && schemaKind === "flow" ? flows : undefined;
+      case "when": return [{ label: "schema" }, { label: "urgent" }];
+      case "expect": return ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` }));
+      case "can": if (event && event !== "tool.before") return []; break;
+    }
+    return spec?.values?.map((label) => ({ label }));
+  };
+
+  const blockList = (itemIndent: string) => {
+    const chosen: string[] = [];
+    let end = lineStart;
+    while (end > 0) {
+      const start = end > 1 ? before.lastIndexOf("\n", end - 2) + 1 : 0;
+      const previous = before.slice(start, end - 1).replace(/\r$/, "").replace(/\s+#.*$/, "");
+      end = start;
+      if (!previous.trim() || previous.trimStart().startsWith("#")) continue;
+      const entry = /^(\s*)-\s+(.*)$/.exec(previous);
+      if (entry && entry[1] === itemIndent) {
+        chosen.push(entry[2].trim());
+        continue;
+      }
+      const header = /^(\s*)([\w-]+):\s*$/.exec(previous);
+      if (header && header[1].length <= itemIndent.length) {
+        return { owner: header[2], indent: header[1], chosen, prior: before.slice(0, start) };
+      }
+      break;
+    }
+    return null;
+  };
+
+  // A comma-separated scalar can mix bare and linked names. An opening
+  // single bracket belongs to the inline YAML list below.
+  const commaList = /^\s*(hooks|delegate):\s*(\S.*,)\s*([^,]*)$/.exec(line);
+  const commaField = commaList && !/^\[(?!\[)/.test(commaList[2]) ? commaList[1] : null;
+  const chosenNames = commaList && commaField ? refNames(commaList[2]) : [];
+  if (step && commaField === "delegate" && chosenNames.length >= MAX_DELEGATES) return null;
 
   // 1. [[wikilink]] — agents and flows, anywhere.
   const open = before.lastIndexOf("[[");
   if (open !== -1 && !before.slice(open).includes("]]") && !before.slice(open).includes("\n")) {
     const query = before.slice(open + 2);
+    // A partially written link may already have one or both closing brackets.
+    // Inside an inline YAML list its own closing bracket belongs to the list.
+    const listOpen = /^\s*[\w-]+:\s*\[/.test(before.slice(lineStart, open));
+    const restOfLink = (listOpen ? /^[^,\[\]\r\n]*(?=\])/ : /^[^\[\]\r\n]*(?=\])/).exec(after);
+    const to = restOfLink ? cursor + restOfLink[0].length : tokenEnd;
+    const closing = /^\]{0,3}/.exec(text.slice(to, to + 3))![0].length;
+    const listContinues = listOpen && /^\s*[,\]]/.test(text.slice(to + closing));
+    const listCloser = listOpen && !listContinues && closing > 0;
+    const suffix = "]]".slice(closing - Number(listCloser));
 
     // Inside a frontmatter list that names files — `tools: [read, [[` or
     // `  - [[` under `skills:` — the bracket means "one of mine", so offer
     // that field's files and nothing else. `[[search]]` in tools: is how a
     // tool named after a runtime group gets granted; offering the group
     // here would defeat the point of the brackets.
-    const inlineOwner = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*):\s*(?:\[.*)?\[\[[^\]]*$/)?.[1];
-    const blockOwner = /^\s+-\s*\[\[/.test(line)
-      ? before.slice(0, lineStart).split("\n").reverse().find((l) => /^\s*[a-zA-Z_][a-zA-Z0-9_]*:\s*$/.test(l))?.trim().replace(":", "")
-      : undefined;
-    const owner = inlineOwner ?? blockOwner;
+    const inlineOwner = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_-]*):\s*(?:\[.*)?\[\[[^\]]*$/)?.[1];
+    const bullet = /^(\s*)-\s*\[\[/.exec(line);
+    const block = bullet && blockList(bullet[1]);
+    const owner = commaField ?? inlineOwner ?? block?.owner;
+    const bareDash = !!block && before[open - 1] === "-";
+    const closeLink = (item: Completion) => ({
+      ...item,
+      insert: (bareDash ? " [[" : "") + (inFront && owner ? yamlScalar(item.label, true) : item.label) + suffix,
+    });
+    if (owner === "after" && (block?.chosen.length || before.slice(lineStart, open).includes(","))) return null;
     const byField: Record<string, Completion[]> = {
       tools: vocab.tools.map((t) => ({ label: t, hint: "your tool" })),
-      skills: vocab.skills.map((sk) => ({ label: sk, hint: "skill" })),
+      skills: skillItems,
+      hooks,
       agents: vocab.agents.map((a) => ({ label: a, hint: "agent" })),
-      delegate: vocab.agents.map((a) => ({ label: a, hint: "agent" })),
+      "on-fail": agents,
+      subagents: agents,
+      delegate: agents,
       after: vocab.flows.map((f) => ({ label: `flow:${f}`, hint: "flow" })),
     };
-    if (owner && byField[owner]) {
+    if (owner && Object.hasOwn(byField, owner)) {
       return {
-        from: open + 2,
+        from: bareDash ? open : open + 2,
+        to,
         query,
-        items: filter(byField[owner], query).map((i) => ({ ...i, insert: `${i.label}]]` })),
+        items: filter(byField[owner].filter((i) => !chosenNames.includes(i.label)), query).map(closeLink),
         title: `${owner} — a link names one of your files; a bare name may be a built-in`,
       };
     }
 
+    const stepTarget = kind === "flow" && !inFront && /^\s*\d+[?!]?\.?\s+$/.test(before.slice(lineStart, open));
     const items: Completion[] = [
-      ...vocab.agents.map((a) => ({ label: a, hint: "agent" })),
-      ...vocab.flows.map((f) => ({ label: `flow:${f}`, hint: "flow" })),
+      ...agents,
+      ...vocab.flows.filter((f) => !stepTarget || STEP_NAME.test(f)).map((f) => ({ label: `flow:${f}`, hint: "flow" })),
       // Knowledge, memory and files join the same bracket: in a flow the
       // first link on a step line stays structural (the parser only reads
       // that one), and everywhere else the runner resolves these to the
       // real relative path before the model sees the prompt.
-      ...(vocab.docs ?? []).map((d) => ({ label: d.name, hint: d.hint })),
+      ...(stepTarget ? [] : vocab.docs ?? []).map((d) => ({ label: d.name, hint: d.hint })),
     ];
     // The bracket is offered everywhere, because a link between documents is
     // worth writing whether or not a model ever expands it. But only text
@@ -501,9 +622,10 @@ export function completionsAt(
     // behaviour and the wrong thing to leave unsaid: the list used to say
     // "Link" in both cases and let people infer the difference.
     return {
-      from: open + 2,
+      from: bareDash ? open : open + 2,
+      to,
       query,
-      items: filter(items, query),
+      items: filter(items, query).map(closeLink),
       title: resolvesLinks(path)
         ? "Link — expanded to a real path before the model sees it"
         : "Link — literal here; expanded only where text becomes a prompt",
@@ -516,6 +638,7 @@ export function completionsAt(
     const query = before.slice(dollar + 2);
     return {
       from: dollar + 2,
+      to: cursor + /^\w*\}?/.exec(after)![0].length,
       query,
       items: filter(
         vocab.secrets.map((s) => ({ label: s, insert: `${s}}`, hint: "secret" })),
@@ -529,44 +652,38 @@ export function completionsAt(
   //    been chosen yet, one at a time. Fixed combinations were the wrong
   //    model: nobody wants a menu of every permutation, they want to add the
   //    next verb.
-  const inlineList = line.match(/^(\s*)([a-zA-Z_][a-zA-Z0-9_]*):\s*\[([^\]]*)$/);
+  const inlineList = line.match(/^(\s*)([a-zA-Z_][a-zA-Z0-9_-]*):\s*\[([^\]]*)$/);
   if (inlineList) {
     const [, , key, inside] = inlineList;
     // The inline and block forms of a list are the same field — `tools: [a, b]`
     // and `tools:\n  - a` must complete identically, or the shorthand people
     // actually write is the one the editor abandons.
-    const options: Record<string, Completion[]> = {
-      methods: METHODS,
-      tags: [],
-      tools: [...TOOL_GROUPS, ...vocab.tools.map((t) => ({ label: t, hint: "your tool" })), ...SDK_TOOL_NAMES],
-      disallowedTools: [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }],
-      secrets: vocab.secrets.map((se) => ({ label: se, hint: "secret" })),
-      skills: vocab.skills.map((sk) => ({ label: sk, hint: "skill" })),
-      agents: vocab.agents.map((a) => ({ label: a, hint: "consult mid-run" })),
-      delegate: vocab.agents.map((a) => ({ label: a, hint: "agent" })),
-    };
-    const all = options[key];
+    const all = listOptions(key, inlineList[1], before.slice(0, lineStart), true);
     if (all) {
       const lastComma = inside.lastIndexOf(",");
       const partial = inside.slice(lastComma + 1).trim();
       const chosen = inside
         .slice(0, lastComma + 1)
         .split(",")
-        .map((s) => s.trim().toUpperCase())
+        .map((s) => listIdentity(key, s.trim()))
         .filter(Boolean);
-      const remaining = all.filter((m) => !chosen.includes(m.label.toUpperCase()));
+      if (key === "after" && chosen.length) return null;
+      const positional = step && key === "model";
+      const remaining = positional ? all : all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
+      const closeList = !positional && (key === "after" || remaining.length === 1) && !/^\s*[,\]]/.test(text.slice(tokenEnd));
       const items = filter(remaining, partial).map((m) => ({
         ...m,
         // Close the list when it's the last one left, so the common case is
         // one keystroke rather than two.
-        insert: remaining.length === 1 ? `${m.label}]` : m.label,
+        insert: (m.insert ?? yamlScalar(m.label, true)) + (closeList ? "]" : ""),
       }));
       if (items.length) {
         return {
           from: cursor - partial.length,
+          to: tokenEnd,
           query: partial,
           items,
-          title: chosen.length
+          title: key === "after" ? key : chosen.length
             ? `${key} — ${chosen.join(", ")} chosen; add another or type ]`
             : `${key} — pick one, then comma for the next`,
         };
@@ -574,13 +691,27 @@ export function completionsAt(
     }
   }
 
+  if (commaField && commaList) {
+    const partial = commaList[3];
+    const items = commaField === "hooks" ? hooks : step ? agents : [];
+    return {
+      from: cursor - partial.length, to: tokenEnd, query: partial, title: commaField,
+      items: filter(items.filter((i) => !chosenNames.includes(i.label)), partial),
+    };
+  }
+
   // 4. `key: value` — the value side of a known field.
-  const kv = line.match(/^(\s*)([a-zA-Z_][a-zA-Z0-9_]*):\s*(\S*)$/);
+  const kv = line.match(/^(\s*)([a-zA-Z_][a-zA-Z0-9_-]*):\s*(\S*)$/);
   if (kv) {
     const [, , key, partial] = kv;
     const from = cursor - partial.length;
+    const spec = ownedField(key, kv[1], before.slice(0, lineStart));
     const byKey: Record<string, Completion[]> = {
-      model: (vocab.models ?? []).map((m) => ({ label: m.id, hint: m.hint })),
+      model: models,
+      ...(schemaKind === "flow" && spec?.key === "after" ? { after: flows } : {}),
+      ...(schemaKind === "hook" && (!event || event === "tool.before" || event === "tool.after") ? { tool: [...new Set([...(vocab.hookTools ?? []), ...BUILTIN_TOOLS, ...hookTools])].map((label) => ({ label })) } : {}),
+      ...(hooks.length ? { hooks } : {}),
+      ...(step ? { delegate: agents, "on-fail": agents.map((a) => ({ ...a, insert: `[[${a.label}]]` })) } : {}),
       effort: EFFORTS,
       // `type:` is OKF's field and only OKF's — an open vocabulary describing
       // what a piece of knowledge is about, on knowledge and memory files.
@@ -599,12 +730,11 @@ export function completionsAt(
       timezone: TIMEZONES,
       agent: vocab.agents.map((a) => ({ label: a })),
       flow: vocab.flows.map((f) => ({ label: f })),
-      run: vocab.scripts.map((s) => ({ label: s, hint: "script" })),
+      run: scripts.map((s) => ({ label: s, hint: "script" })),
       // Before the bracket is open: a starting point. Once it's open, rule 3
       // takes over and adds verbs one at a time.
       methods: [
         { label: "[GET]", hint: "read-only — the default" },
-        { label: "[", hint: "build the list yourself" },
         { label: "[GET, POST]" },
         { label: "[POST]", hint: "GraphQL and RPC-style APIs" },
         { label: "[GET, POST, PUT, PATCH, DELETE]", hint: "full CRUD" },
@@ -617,11 +747,11 @@ export function completionsAt(
       verify: [
         { label: "test -s outputs/report.md", hint: "a file was produced" },
         { label: "npm run build" },
-        { label: "contains: ", hint: "the reply must mention this" },
-        { label: "not-contains: ", hint: "the reply must not mention this" },
-        { label: "matches: ", hint: "regular expression over the reply" },
+        { label: "contains: done", hint: "the reply must mention this" },
+        { label: "not-contains: error", hint: "the reply must not mention this" },
+        { label: "matches: ^OK", hint: "regular expression over the reply" },
         { label: "file: outputs/report.md", hint: "exists and is non-empty" },
-        { label: "judge: ", hint: "a fast model grades the reply against this sentence" },
+        { label: "judge: the reply cites a source", hint: "a fast model grades the reply against this sentence" },
       ],
       output: [{ label: "json", hint: "the reply ends with one ```json block" }],
       name: PROVIDERS.map((p) => ({ label: p.name, hint: `${p.title} — ${p.format}${p.baseUrl ? "" : ", needs base_url"}` })),
@@ -654,72 +784,63 @@ export function completionsAt(
     // included). A nested key counts only inside the job block that owns it
     // (guardrail:\n  sandbox: ), never inside some other mapping.
     // Only in the frontmatter: a `size: ` in the prose is not a field.
-    const close = text.indexOf("\n---", 3);
-    // The parser's opener (matter.ts opensFrontmatter): a BOM allowed, `----` is prose.
-    const inFront = /^\uFEFF?---(?!-)/.test(text) && (close === -1 || cursor <= close);
-    const schemaKind = inFront ? schemaKindOf(path) : null;
     // The key's parent is the nearest line above that is less indented
     // (comments and blank lines skipped); only a top-level job block counts.
-    let block: string | null = null;
-    if (kv[1] !== "") {
-      for (const l of before.slice(0, lineStart).split("\n").reverse()) {
-        const body = l.replace(/\s+#.*$/, "");
-        if (!body.trim() || body.trim().startsWith("#")) continue;
-        const ind = body.match(/^\s*/)![0].length;
-        if (ind >= kv[1].length) continue;
-        block = ind === 0 ? (body.match(/^([a-z]+):\s*$/)?.[1] ?? null) : null;
-        break;
-      }
-    }
-    const owned = kv[1] === "" || (!!schemaKind && !!block && (JOBS as readonly { name: string }[]).some((j) => j.name === block) && fieldsOfJob(schemaKind, block as Job).includes(key));
-    const allowed = schemaKind && owned ? FRONTMATTER[schemaKind]?.find((f) => f.key === key && !f.legacy)?.values : undefined;
+    const allowed = spec?.values ?? spec?.examples ?? (spec?.type === "boolean" ? ["true", "false"] : undefined);
+    if (key === "can" && event && event !== "tool.before") return null;
     const items = allowed
       ? [...(byKey[key] ?? []).filter((c) => allowed.includes(c.label)), ...allowed.filter((v) => !(byKey[key] ?? []).some((c) => c.label === v)).map((v) => ({ label: v }))]
-      : byKey[key];
-    if (items?.length) return { from, query: partial, items: filter(items, partial), title: key };
+      : Object.hasOwn(byKey, key) ? byKey[key] : undefined;
+    if (items?.length) {
+      const choices = filter(items, partial);
+      const scalarValue = spec && [spec.type].flat().includes("string") && key !== "methods";
+      const values = scalarValue ? choices.map(scalarItem) : choices;
+      const separated = before[from - 1] === ":"
+        ? values.map((item) => ({ ...item, insert: " " + (item.insert ?? item.label) }))
+        : values;
+      return { from, to: tokenEnd, query: partial, items: separated, title: key };
+    }
   }
 
   // 4. `- item` under a list field — look upward for the field name.
-  const listItem = line.match(/^(\s+)-\s*(\S*)$/);
+  const listItem = line.match(/^(\s*)-\s*(\S*)$/);
   if (listItem) {
     const partial = listItem[2];
     const from = cursor - partial.length;
-    const priorLines = before.slice(0, lineStart).split("\n").reverse();
-    const owner = priorLines.find((l) => /^\s*[a-zA-Z_][a-zA-Z0-9_]*:\s*$/.test(l))?.trim().replace(":", "");
-    const byOwner: Record<string, Completion[]> = {
-      // One list now: built-ins and your own tools are granted the same way.
-      // Groups first (they cover most needs), then your own tools — the ones
-      // you can't guess — then the exact SDK names.
-      tools: [
-        ...TOOL_GROUPS,
-        ...vocab.tools.map((t) => ({ label: t, hint: "your tool" })),
-        ...SDK_TOOL_NAMES,
-      ],
-      secrets: vocab.secrets.map((s) => ({ label: s, hint: "secret" })),
-      skills: vocab.skills.map((s) => ({ label: s, hint: "skill" })),
-      // Colleagues: a consult (agents:) or a delegate (subagents:).
-      agents: vocab.agents.map((a) => ({ label: a, hint: "consult — answers, no tools" })),
-      subagents: vocab.agents.map((a) => ({ label: a, hint: "delegate — own context and tools" })),
-      // Every group: a denial takes each away (tool-names.ts toolDenials).
-      disallowedTools: [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }],
-      when: [{ label: "schema" }, { label: "urgent" }],
-      expect: ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` })),
-    };
-    const items = owner ? byOwner[owner] : undefined;
+    const block = blockList(listItem[1]);
+    if (!block) return null;
+    const { owner, chosen, indent, prior } = block;
+    if (owner === "after" && chosen.length) return null;
+    const items = listOptions(owner, indent, prior, false);
     if (items) {
       const titles: Record<string, string> = {
         tools: "tools — built-ins and your own; anything here is granted",
         secrets: "secrets — resolved server-side, never shown to the model",
         skills: "skills — omit the list entirely to inherit all of them",
       };
+      const used = new Set(chosen.map((c) => listIdentity(owner, c)));
       return {
         from,
+        to: tokenEnd,
         query: partial,
-        items: filter(items, partial),
-        title: titles[owner!] ?? owner!,
+        items: filter(items.filter((i) => !used.has(listIdentity(owner, i.label))), partial).map((choice) => {
+          const item = scalarItem(choice);
+          return before[from - 1] === "-" ? { ...item, insert: " " + (item.insert ?? item.label) } : item;
+        }),
+        title: titles[owner] ?? owner,
       };
     }
   }
+
+  // When the field already has a value, replace only the key. A field
+  // snippet (such as "retry: 1") is for a line still being written.
+  const keyMenu = (query: string, items: Completion[], title: string): CompletionContext => {
+    const to = query.length || /^[a-z_]/i.test(after) ? tokenEnd : cursor;
+    if (text[to] === ":") {
+      items = items.map((item) => ({ ...item, insert: (item.insert ?? item.label).split(":", 1)[0] }));
+    }
+    return { from: cursor - query.length, to, query, items, title };
+  };
 
   // 5. An indented mapping line under headers:, query: or env: — the credential
   //    goes in the value, so suggest the whole pair rather than the key alone.
@@ -728,7 +849,7 @@ export function completionsAt(
     const partial = mapping[2] ?? "";
     const priorLines = before.slice(0, lineStart).split("\n").reverse();
     const owner = priorLines
-      .find((l) => /^\s*[a-zA-Z_][a-zA-Z0-9_]*:\s*$/.test(l))
+      .find((l) => /^\s*[a-zA-Z_][a-zA-Z0-9_-]*:\s*$/.test(l))
       ?.trim()
       .replace(":", "");
     const byOwner: Record<string, Completion[]> = {
@@ -751,56 +872,37 @@ export function completionsAt(
               },
             ]
           : [];
-      return {
-        from: cursor - partial.length,
-        query: partial,
-        items: [...matched, ...custom],
-        title: `${owner} — the value is where the credential goes`,
-      };
+      return keyMenu(partial, [...matched, ...custom], `${owner} — the value is where the credential goes`);
     }
   }
 
   // 5b. An indented line inside one of the four job blocks (governance,
   //     guardrail, observability, evaluation): that job's fields for this
   //     kind of file — the block takes nothing else.
-  const fmClose = text.indexOf("\n---", text.indexOf("---") + 3);
-  const insideFrontmatter = text.startsWith("---") && (fmClose === -1 || cursor <= fmClose);
-  const nested = line.match(/^(\s+)([a-zA-Z_][a-zA-Z0-9_]*|)$/);
-  if (insideFrontmatter && nested) {
+  const nested = line.match(/^(\s+)([a-zA-Z_][a-zA-Z0-9_-]*|)$/);
+  if (inFront && nested) {
     const header = before.slice(0, lineStart).split("\n").reverse().find((l) => /^\S/.test(l));
     const job = JOBS.find((j) => new RegExp(`^${j.name}\\s*:\\s*$`).test(header ?? ""));
     if (job) {
       const schemaKind = isAgentsMd(path) ? "agents-md" : SCHEMA_OF[kind];
       const keys = new Set(schemaKind ? fieldsOfJob(schemaKind, job.name) : []);
       const partial = nested[2] ?? "";
-      return {
-        from: cursor - partial.length,
-        query: partial,
-        items: filter(fieldsFor(path, kind).filter((c) => keys.has(c.label.split(".")[0]!)), partial),
-        title: `${job.title} — ${job.what}`,
-      };
+      const choices = fieldsFor(path, kind).filter((c) => keys.has(c.label.split(".")[0]!));
+      return keyMenu(partial, filter(choices, partial, Infinity), `${job.title} — ${job.what}`);
     }
   }
 
   // 6. An indented option under a flow step — the body's steps, never a
   //    line inside the frontmatter.
-  if (kind === "flow" && !insideFrontmatter && /^\s+(?:[a-z][a-z_-]*)?$/.test(line)) {
+  if (kind === "flow" && !inFront && /^\s+(?:[a-z][a-z_-]*)?$/.test(line)) {
     const partial = line.trim();
-    return {
-      from: cursor - partial.length,
-      query: partial,
-      items: filter(STEP_OPTIONS, partial),
-      title: "Flow option",
-    };
+    return keyMenu(partial, filter(STEP_OPTIONS, partial, Infinity), "Flow option");
   }
 
   // 7. A bare word at the start of a frontmatter line — offer the fields for
   //    this kind of file. This is where you learn the format by writing it.
-  const fmEnd = text.indexOf("\n---", text.indexOf("---") + 3);
-  const inFrontmatter = text.startsWith("---") && (fmEnd === -1 || cursor <= fmEnd);
-  if (inFrontmatter && /^[a-zA-Z_][a-zA-Z0-9_-]*$|^$/.test(line)) {
-    const from = cursor - line.length;
-    return { from, query: line, items: filter(fieldsFor(path, kind), line), title: `${kind} fields` };
+  if (inFront && /^[a-zA-Z_][a-zA-Z0-9_-]*$|^$/.test(line)) {
+    return keyMenu(line, filter(fieldsFor(path, kind), line, Infinity), `${kind} fields`);
   }
 
   return null;

@@ -3,6 +3,7 @@
 // field list alone from frontmatter-fields.ts.
 
 import { FRONTMATTER, JOBS, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
+import { nearestField } from "./nearest-field.ts";
 import { jobFold } from "./matter.ts";
 import { skillInvoke, skillPortability, skillFlagProblem, type CodexSkillMeta } from "./skill-fields.ts";
 import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, REMOVED_OUTPUT_FIELD, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
@@ -124,7 +125,7 @@ function belongsIn(key: string, kind: SchemaKind): string | null {
 export function frontmatterProblems(
   kind: SchemaKind,
   data: Record<string, unknown>,
-  near: (key: string, known: readonly string[]) => string | null,
+  near: (key: string, known: readonly string[]) => string | null = nearestField,
   /** A skill's Codex sidecar (agents/openai.yaml), when the caller has it:
    *  its policy counts in who may start the skill. `loaded: false` is a
    *  SKILL.md outside the roots the runtime reads (a doc example): its
@@ -133,7 +134,6 @@ export function frontmatterProblems(
 ): FieldProblem[] {
   const codex = skill.codex ?? {};
   const fields = FRONTMATTER[kind];
-  const known = fields.map((f) => f.key);
   const out: FieldProblem[] = [];
   // The four job blocks (matter.ts folds them): a key set both ways, and a
   // key left in a block that does not hold it.
@@ -145,12 +145,13 @@ export function frontmatterProblems(
     const block = data[job];
     if (!block || typeof block !== "object" || Array.isArray(block)) continue;
     for (const inner of Object.keys(block as Record<string, unknown>)) {
+      const meant = near(inner, fields.filter((f) => f.job === job).map((f) => f.key));
       const spec = fields.find((f) => f.key === inner);
       const message = spec?.job
         ? `\`${inner}:\` is a ${spec.job} field, not a ${job} one — move it into \`${spec.job}:\` or to the top. Inside \`${job}:\` it is not read`
         : spec
           ? `\`${inner}:\` belongs to none of the four jobs — write it at the top. Inside \`${job}:\` it is not read`
-          : `\`${inner}:\` inside \`${job}:\` is not a field foldrun reads${belongsIn(inner, kind) ? ` here — it is read in ${belongsIn(inner, kind)}` : ""}; it is ignored`;
+          : `\`${inner}:\` inside \`${job}:\` is not a field foldrun reads${belongsIn(inner, kind) ? ` here — it is read in ${belongsIn(inner, kind)}` : ""}; it is ignored${meant ? ` — did you mean ${meant}?` : ""}`;
       // A real setting in the wrong block is a setting silently not applied
       // — a guardrail written under governance: guards nothing — so it is an
       // error (Codex debate). A word foldrun does not read at all is a note.
@@ -168,7 +169,7 @@ export function frontmatterProblems(
         out.push({ key, rule: "config/removed-field", level: "warn", message: REMOVED_OUTPUT_WARNING });
         continue;
       }
-      const meant = near(key, known);
+      const meant = near(key, fields.filter((f) => !f.legacy).map((f) => f.key));
       const home = belongsIn(key, kind);
       if (meant && meant !== key) {
         out.push({ key, rule: "config/unknown-field", level: "warn", message: `\`${key}:\` is not a field foldrun reads — did you mean \`${meant}:\`? As written it is ignored` });
@@ -211,7 +212,8 @@ export function frontmatterProblems(
     // A retired model word fails every step that reaches it (FOL-753): an
     // error, so a deploy stops on it; the other values are ignored or fall
     // back, so they warn.
-    if (why) out.push({ key, rule: "config/invalid-value", level: key === "model" ? "error" : "warn", message: `\`${key}:\` ${why.replace(/^\w+: /, "")}` });
+    const meant = why && spec.values && typeof value === "string" ? near(value.trim(), spec.values) : null;
+    if (why) out.push({ key, rule: "config/invalid-value", level: key === "model" ? "error" : "warn", message: `\`${key}:\` ${why.replace(/^\w+: /, "")}${meant ? ` — did you mean ${meant}?` : ""}` });
   }
   // A cron every field of which is in range, on a day no month has —
   // `0 0 30 2 *`. The scheduler's own cronCanFire decides (30 Oct 2026), so

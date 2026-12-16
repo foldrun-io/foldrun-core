@@ -16,6 +16,13 @@
 // author's files, so `[[search]]` is your tool and `search` is the runtime's
 // group. Everywhere else the two are the same name.
 
+/** The name a numbered Markdown step can target, for its parser and editor. */
+export const STEP_NAME_PATTERN = "[a-z0-9-]+";
+export const STEP_NAME = new RegExp(`^${STEP_NAME_PATTERN}$`);
+
+/** Maximum number of agents a flow step may name as delegates. */
+export const MAX_DELEGATES = 5;
+
 /** One entry of a file-naming list. `mode` is the value of a map-form
  *  entry — `{bash: ask}` — and null for a plain name. */
 export interface Ref {

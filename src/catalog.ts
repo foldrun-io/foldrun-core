@@ -55,6 +55,7 @@ export interface CatalogModel {
 export interface Catalog {
   /** The base_url this catalogue was fetched from. */
   baseUrl: string;
+  modelsUrl?: string; // older catalogues were always read from <base>/v1/models
   fetchedAt: string;
   models: CatalogModel[];
 }
@@ -63,12 +64,21 @@ export interface Catalog {
  *  autocomplete hint is a smaller failure than a fetch on every keystroke. */
 const TTL_MS = 24 * 60 * 60 * 1000;
 
-const cacheFile = (baseUrl: string) => {
+const modelsUrl = (baseUrl: string, format?: string | null) =>
+  trimSlashes(baseUrl) + (format === "openai" || format === "responses" ? "/models" : "/v1/models");
+
+// OpenAI chat and Responses share a listing. Anthropic at the same base
+// has a different one. Keep the old cache names for Anthropic catalogues.
+const catalogKey = (baseUrl: string, format?: string | null) =>
+  (format === "openai" || format === "responses" ? "openai:" : "") + trimSlashes(baseUrl);
+
+const cacheFile = (baseUrl: string, format?: string | null) => {
   const u = new URL(baseUrl);
   // One file per endpoint, named legibly: catalog/openrouter.ai.json. A
   // gateway at a path or a port of its own gets its own file beside the
   // host's (FOL-713 B3b-4: two gateways on one host never evict each other).
-  const own = u.port || (u.pathname && u.pathname !== "/") ? `-${crypto.createHash("sha256").update(trimSlashes(baseUrl)).digest("hex").slice(0, 12)}` : "";
+  const id = catalogKey(baseUrl, format);
+  const own = id !== trimSlashes(baseUrl) || u.port || (u.pathname && u.pathname !== "/") ? `-${crypto.createHash("sha256").update(id).digest("hex").slice(0, 12)}` : "";
   return path.join(dataRoot(), "catalog", `${u.hostname.replace(/[^a-z0-9.-]/gi, "_")}${own}.json`);
 };
 
@@ -114,22 +124,23 @@ export function parseModels(payload: unknown): CatalogModel[] {
 
 /** The cache as it stands, however old — null only when nothing was ever
  *  fetched. Reading never touches the network. */
-export function readCatalog(baseUrl: string): Catalog | null {
+export function readCatalog(baseUrl: string, format?: string | null): Catalog | null {
+  if (!URL.canParse(baseUrl)) return null;
   const read = (file: string): Catalog | null => {
     try {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Catalog;
-      return Array.isArray(parsed.models) ? parsed : null;
+      if (!Array.isArray(parsed.models) || typeof parsed.baseUrl !== "string" || trimSlashes(parsed.baseUrl) !== trimSlashes(baseUrl)) return null;
+      return (parsed.modelsUrl ?? modelsUrl(parsed.baseUrl)) === modelsUrl(baseUrl, format) ? parsed : null;
     } catch {
       return null;
     }
   };
   // A gateway at a path or a port kept its list under the host's name before
   // it had a file of its own: still read there when that list is its own.
-  const own = read(cacheFile(baseUrl));
+  const own = read(cacheFile(baseUrl, format));
   if (own) return own;
   const host = path.join(dataRoot(), "catalog", `${new URL(baseUrl).hostname.replace(/[^a-z0-9.-]/gi, "_")}.json`);
-  const kept = host !== cacheFile(baseUrl) ? read(host) : null;
-  return kept && trimSlashes(kept.baseUrl) === trimSlashes(baseUrl) ? kept : null;
+  return host !== cacheFile(baseUrl, format) ? read(host) : null;
 }
 
 /** The most a gateway's model list may be, read: OpenRouter's is about
@@ -142,27 +153,26 @@ export const CATALOG_MAX_BYTES = 8 * 1024 * 1024;
  * date, not a reason to forget everything — and returns null only when
  * there is nothing at all to fall back on.
  */
-export async function loadCatalog(baseUrl: string): Promise<Catalog | null> {
+export async function loadCatalog(baseUrl: string, format?: string | null): Promise<Catalog | null> {
   // The cache file is named by host: another gateway on the same host (a
   // path or a port apart) is not this one's list (Codex on FOL-713 B3b-4a).
-  const kept = readCatalog(baseUrl);
-  const cached = kept && trimSlashes(kept.baseUrl) === trimSlashes(baseUrl) ? kept : null;
+  const cached = readCatalog(baseUrl, format);
   if (cached && Date.now() - Date.parse(cached.fetchedAt) < TTL_MS) return cached;
 
   try {
-    const res = await fetchUntrusted(`${trimSlashes(baseUrl)}/v1/models`, {
+    const res = await fetchUntrusted(modelsUrl(baseUrl, format), {
       signal: AbortSignal.timeout(10_000),
     }, { maxBytes: CATALOG_MAX_BYTES });
     if (!res.ok) throw new Error(`${res.status}`);
     const models = parseModels(await res.json());
     if (!models.length) throw new Error("empty model list");
-    const catalog: Catalog = { baseUrl, fetchedAt: new Date().toISOString(), models };
-    fs.mkdirSync(path.dirname(cacheFile(baseUrl)), { recursive: true });
+    const catalog: Catalog = { baseUrl, modelsUrl: modelsUrl(baseUrl, format), fetchedAt: new Date().toISOString(), models };
+    fs.mkdirSync(path.dirname(cacheFile(baseUrl, format)), { recursive: true });
     // Atomic like every other store write: a crashed refresh must not leave
     // half a JSON file where the whole catalogue used to be.
-    const tmp = cacheFile(baseUrl) + ".tmp";
+    const tmp = cacheFile(baseUrl, format) + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(catalog));
-    fs.renameSync(tmp, cacheFile(baseUrl));
+    fs.renameSync(tmp, cacheFile(baseUrl, format));
     return catalog;
   } catch {
     return cached; // stale beats nothing; null when there is no nothing
@@ -173,6 +183,7 @@ export async function loadCatalog(baseUrl: string): Promise<Catalog | null> {
  *  not tried again, whether it worked or not. */
 export const CATALOG_RETRY_MS = 5 * 60_000;
 const lastTried = new Map<string, number>();
+const refreshing = new Map<string, Promise<unknown>>();
 
 /**
  * Refresh a gateway's catalogue behind the caller, at most once per
@@ -184,16 +195,42 @@ const lastTried = new Map<string, number>();
  * one is in flight do not start another. True when one was started. A run's
  * own read (loadCatalog) is untouched.
  */
-export function refreshCatalogSoon(baseUrl: string, load: (baseUrl: string) => Promise<unknown> = loadCatalog, now = Date.now()): boolean {
-  const cached = readCatalog(baseUrl);
+export function refreshCatalogSoon(baseUrl: string, load: (baseUrl: string, format?: string | null) => Promise<unknown> = loadCatalog, now = Date.now(), format?: string | null): boolean {
+  if (!URL.canParse(baseUrl)) return false;
+  const cached = readCatalog(baseUrl, format);
   if (cached && now - Date.parse(cached.fetchedAt) < TTL_MS) return false; // fresh: nothing to fetch
-  const last = lastTried.get(baseUrl);
+  const key = catalogKey(baseUrl, format);
+  const last = lastTried.get(key);
   if (last !== undefined && now - last < CATALOG_RETRY_MS) return false;
-  lastTried.delete(baseUrl);
-  lastTried.set(baseUrl, now);
+  lastTried.delete(key);
+  lastTried.set(key, now);
   if (lastTried.size > 1000) lastTried.delete(lastTried.keys().next().value as string);
-  void load(baseUrl).catch(() => null);
+  const attempt = load(baseUrl, format).catch(() => null);
+  refreshing.set(key, attempt);
+  void attempt.then(() => {
+    if (refreshing.get(key) === attempt) refreshing.delete(key);
+  });
   return true;
+}
+
+/** Serve stale names immediately. Only an editor with no usable names waits
+ * for the first listing, sharing the refresh already started by another reader. */
+export async function gatewayCompletions(baseUrl: string, fallback: { id: string; hint: string }[], format?: string | null) {
+  const cached = catalogCompletions(readCatalog(baseUrl, format));
+  refreshCatalogSoon(baseUrl, loadCatalog, Date.now(), format);
+  if (cached.length) return cached;
+  if (fallback.length) return fallback;
+  const attempt = refreshing.get(catalogKey(baseUrl, format));
+  if (!attempt) return fallback;
+  // A fast first listing can fill the menu. A slow one warms the cache for
+  // the next reader without holding up the rest of the project vocabulary.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([attempt, new Promise<void>((resolve) => { timer = setTimeout(resolve, 150); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return catalogCompletions(readCatalog(baseUrl, format));
 }
 
 /** A preset reference — settings live in the gateway's dashboard, opaque to
