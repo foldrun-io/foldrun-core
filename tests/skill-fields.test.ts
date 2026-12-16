@@ -388,3 +388,11 @@ test("check: an unquoted argument-hint ([issue-number]) is not a wrong type", ()
   const findings = scanFiles([{ path: "skills/tidy/SKILL.md", content: "---\nname: tidy\ndescription: Tidies.\nargument-hint: [issue-number]\n---\nGo.\n" }]);
   assert.ok(!findings.some((f) => f.rule === "config/wrong-type"), JSON.stringify(findings));
 });
+
+test("expandSkillBody: a long run of backslashes is read once; ${CLAUDE_*} in the added ARGUMENTS: line is filled (Codex review)", () => {
+  const run = (n: number) => { const t = Date.now(); expandSkillBody("\\".repeat(n) + "x", "a"); return Date.now() - t; };
+  run(1000);
+  assert.ok(run(200_000) < 500, "linear in the backslash run");
+  assert.equal(expandSkillBody("Do it.", "${CLAUDE_SKILL_DIR}/a.md", { skillDir: "/s" }), "Do it.\n\nARGUMENTS: /s/a.md");
+  assert.equal(expandSkillBody("a \\$0 b \\\\$0", "x"), "a $0 b \\\\x");
+});

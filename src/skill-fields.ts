@@ -379,30 +379,35 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
   let took = false;
   // Argument placeholders first. Exactly one backslash before one keeps it as
   // written (`\$1.00`); a doubled one stays and the placeholder still expands.
-  const argued = body.replace(/(\\*)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|(\d+)|([A-Za-z_][A-Za-z0-9_]*))/g, (m, slashes: string, idx?: string, whole?: string, num?: string, name?: string) => {
+  // The pattern takes at most one backslash and counts the rest by looking
+  // back, so a long run of backslashes is read once, not again at each one.
+  const argued = body.replace(/(\\?)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|(\d+)|([A-Za-z_][A-Za-z0-9_]*))/g, (m, slash: string, idx: string | undefined, whole: string | undefined, num: string | undefined, name: string | undefined, at: number, src: string) => {
     const known = idx !== undefined || whole !== undefined || num !== undefined || (name !== undefined && names.has(name));
     if (!known) return m;
-    if (slashes.length === 1) return m.slice(1);
+    let before = 0;
+    for (let i = at - 1; i >= 0 && src[i] === "\\"; i--) before++;
+    if (slash && before === 0) return m.slice(1);
     if (whole !== undefined) {
       took = true;
-      return slashes + all;
+      return slash + all;
     }
     if (idx !== undefined || num !== undefined) {
       const n = Number(idx ?? num);
       // An indexed placeholder past the words typed stays as written.
       if (n >= words.length) return m;
       took = true;
-      return slashes + words[n]!;
+      return slash + words[n]!;
     }
     // A named one counts as taking an argument even when none is at its place:
     // it expands to nothing (Claude Code: "counts as receiving one only if it's named").
     took = true;
-    return slashes + (words[nameAt.get(name!)!] ?? "");
+    return slash + (words[nameAt.get(name!)!] ?? "");
   });
-  // Then `${CLAUDE_*}`, after the arguments are in, as Claude Code does; a
-  // backslash does not stop it. One not known here stays as written.
-  const out = argued.replace(/\$\{(CLAUDE_[A-Z_]+)\}/g, (m, envName: string) => (Object.hasOwn(env, envName) && env[envName] !== undefined ? env[envName]! : m));
-  return all !== "" && !took ? `${out.trimEnd()}\n\nARGUMENTS: ${all}` : out;
+  const withArgs = all !== "" && !took ? `${argued.trimEnd()}\n\nARGUMENTS: ${all}` : argued;
+  // Then `${CLAUDE_*}`, after the arguments are in (the added ARGUMENTS: line
+  // too), as Claude Code does; a backslash does not stop it. One not known
+  // here stays as written.
+  return withArgs.replace(/\$\{(CLAUDE_[A-Z_]+)\}/g, (m, envName: string) => (Object.hasOwn(env, envName) && env[envName] !== undefined ? env[envName]! : m));
 }
 
 // ── Tools a skill turns off (`disallowed-tools`) for the turn it starts.
