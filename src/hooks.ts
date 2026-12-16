@@ -306,8 +306,11 @@ export function resolveHooks(args: {
     }
     if (team && ownAt === "present" && sharedAt === "present") {
       errors.push(teamHookShadowed(name));
+      // The team's own copy must read too: a deploy that removes the
+      // project's can never mend a broken team hook (platform-hooks).
       const def = readHookDef(shared, "account");
-      if (!("error" in def)) teamShadowed.push(def);
+      if ("error" in def) errors.push(`the team's library ${def.error}`);
+      else teamShadowed.push(def);
       continue;
     }
     const dir = ownAt === "present" ? own : sharedAt === "present" ? shared : null;

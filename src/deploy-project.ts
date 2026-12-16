@@ -58,7 +58,7 @@ export async function askBeforeDeploy(
     updated: plan.updated,
     removed: plan.removed,
   });
-  const v = await askDeployBefore(tenant, workspace, input, [...plan.added, ...plan.updated, ...plan.removed]);
+  const v = await askDeployBefore(tenant, workspace, input, [...plan.added, ...plan.updated, ...plan.removed], plan.removed);
   const hooks = [...v.notes, ...v.results.map((r) => deployHookLine(r, "deploy.before")).filter((x): x is string => !!x)];
   return { input, hooks, ...(v.allow ? {} : { refusedBy: { hook: v.refuse?.hook ?? "", reason: v.refuse?.reason ?? "", failed: v.refuse?.failed === true } }) };
 }

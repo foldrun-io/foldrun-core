@@ -32,7 +32,9 @@
 import { runInEngine } from "./door.ts";
 import { resolveRunHooks, agentHooks, flowStartHooks, readWatchAnswer, runTarget, START_LIMITS, UnreadableHooks } from "./start-hooks.ts";
 import type { HookDef, HookEvent } from "./hooks.ts";
-import { readFlow, readRunStamped, writeRunIfUnchanged, type RunEvent, type RunRecord } from "./store.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { readFlow, readRunStamped, workspaceDir, writeRunIfUnchanged, type RunEvent, type RunRecord } from "./store.ts";
 import { opsLog } from "./ops-log.ts";
 
 export type PlatformHookEvent =
@@ -405,6 +407,23 @@ export function deployInput(args: Omit<DeployHookInput, "files"> & { added: stri
 }
 
 /** A hook folder a deploy changes: `hooks/<name>/…` in the project. */
+/** Every file under `dir`, as `prefix` + its path; null when it cannot be read. */
+function filesUnder(dir: string, prefix: string): string[] | null {
+  try {
+    const out: string[] = [];
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) {
+        const sub = filesUnder(path.join(dir, e.name), `${prefix}${e.name}/`);
+        if (sub === null) return null;
+        out.push(...sub);
+      } else out.push(`${prefix}${e.name}`);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 function touchesHook(changed: string[], name: string): boolean {
   const pre = `hooks/${name}/`;
   return changed.some((p) => p.startsWith(pre));
@@ -419,11 +438,19 @@ function touchesHook(changed: string[], name: string): boolean {
  * or does not read. The account's AGENTS.md is never mended by a project's
  * deploy, so it always holds.
  */
-function deployProblemMended(problem: string, changed: string[], removed: string[]): boolean {
+function deployProblemMended(problem: string, changed: string[], removed: string[], tenant: string, workspace: string): boolean {
+  // The team's own hook is broken: nothing a project deploys mends it.
+  if (problem.startsWith("the team's ")) return false;
   // A project hook named like a team hook: mended only by taking the
-  // project's copy away, never by an edit to it or to AGENTS.md.
+  // project's whole folder away (every file it has now, nothing added back),
+  // never by an edit to it or to AGENTS.md.
   const shadow = /^hooks\/([a-z0-9][a-z0-9-]*): the team's AGENTS\.md turns on/.exec(problem);
-  if (shadow) return removed.includes(`hooks/${shadow[1]}/hook.md`);
+  if (shadow) {
+    const pre = `hooks/${shadow[1]}/`;
+    const gone = new Set(removed);
+    const now = filesUnder(path.join(workspaceDir(tenant, workspace), "hooks", shadow[1]!), pre);
+    return now !== null && now.length > 0 && now.every((p) => gone.has(p)) && !changed.some((p) => p.startsWith(pre) && !gone.has(p));
+  }
   const touchesAgentsMd = changed.includes("AGENTS.md") || changed.includes("project.md");
   if (problem.startsWith("the project's AGENTS.md") || problem.startsWith("the project's project.md")) return touchesAgentsMd;
   const missing = /^no hook named ([a-z0-9][a-z0-9-]*) in hooks\//.exec(problem);
@@ -443,7 +470,7 @@ function deployProblemMended(problem: string, changed: string[], removed: string
  * broken (deployProblemMended). `changed`: every path the deploy changes —
  * the whole plan, never the capped list the hook reads.
  */
-export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed]): Promise<PlatformVerdict & { notes: string[] }> {
+export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed], removed: string[] = input.files.removed): Promise<PlatformVerdict & { notes: string[] }> {
   const found = platformHooksFor({ tenant, workspace, on: "deploy.before" });
   const { problems } = found;
   // Every problem mended (below): the hooks of every scope that does read are
@@ -451,7 +478,7 @@ export async function askDeployBefore(tenant: string, workspace: string, input: 
   const hooks = found.readable ?? found.hooks;
   const notes: string[] = [];
   for (const p of problems) {
-    if (!deployProblemMended(p, changed, input.files.removed)) {
+    if (!deployProblemMended(p, changed, removed, tenant, workspace)) {
       return { allow: false, refuse: { hook: "", reason: `${p} — no deploy goes live until it is mended`, failed: true }, results: [], notes: [`deploy.before hooks: ${p}`] };
     }
     notes.push(`deploy.before hooks: ${p} — this deploy mends it, so it was not held`);

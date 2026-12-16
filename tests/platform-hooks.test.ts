@@ -445,10 +445,22 @@ test("deploy.before: a project hook shadowing a team hook holds every deploy unt
       assert.equal(held.allow, false, updated.join());
       assert.match(held.refuse?.reason ?? "", /turns on its own freeze hook/);
     }
+    // Removing only hook.md (run.mjs left behind) does not mend it.
+    const half = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: ["hooks/freeze/hook.md"] }));
+    assert.match(half.refuse?.reason ?? "", /turns on its own freeze hook/);
+    // A removal past the hook payload's cap still counts (the full plan is passed).
+    const many = Array.from({ length: 600 }, (_, i) => `knowledge/n${i}.md`);
+    const far = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: [...many, "hooks/freeze/hook.md", "hooks/freeze/run.mjs"] }), [...many, "hooks/freeze/hook.md", "hooks/freeze/run.mjs"], [...many, "hooks/freeze/hook.md", "hooks/freeze/run.mjs"]);
+    assert.equal(far.refuse?.reason, "team freeze");
     // Removing the project's copy mends it, and the team's hook then answers.
     const team = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: ["hooks/freeze/hook.md", "hooks/freeze/run.mjs"] }));
     assert.equal(team.allow, false);
     assert.equal(team.refuse?.reason, "team freeze");
+    // A broken team hook is never mended by the project's deploy.
+    fs.rmSync(path.join(acct, "library", "hooks", "freeze", "run.mjs"));
+    const broken = await askDeployBefore("acme", "desk", deployInput({ ...base, added: [], updated: [], removed: ["hooks/freeze/hook.md", "hooks/freeze/run.mjs"] }));
+    assert.equal(broken.allow, false);
+    assert.match(broken.refuse?.reason ?? "", /the team's library/);
   } finally {
     fs.rmSync(path.join(acct, "AGENTS.md"), { force: true });
     fs.rmSync(path.join(acct, "library", "hooks", "freeze"), { recursive: true, force: true });

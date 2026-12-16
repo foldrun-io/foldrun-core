@@ -256,14 +256,16 @@ export function resolveRunHooks(args: { tenant: string; workspace: string; targe
   const found = r.hooks.filter((h) => h.on === args.on);
   // A team hook a project hook shadows (refused below) is still the team's
   // to ask, once a deploy removes the project's copy.
+  // In the order the names were listed, so the team's hooks are still asked first.
+  const inOrder = (hs: HookDef[]) => hs.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name));
   const shadowed = r.teamShadowed.filter((h) => h.on === args.on);
   const problems = [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors];
   // Unknown hooks: none is asked (the caller refuses on problems). `readable`
   // are the hooks of every scope that does read — for a caller that excuses
   // one broken scope (a deploy mending it) and must still ask the rest
   // (Codex r2, 13 Dec 2026).
-  if (unreadable.length) return { hooks: [], problems: [...unreadable, ...problems], readable: [...found, ...shadowed] };
-  return { hooks: found, problems, ...(shadowed.length ? { readable: [...found, ...shadowed] } : {}) };
+  if (unreadable.length) return { hooks: [], problems: [...unreadable, ...problems], readable: inOrder([...found, ...shadowed]) };
+  return { hooks: found, problems, ...(shadowed.length ? { readable: inOrder([...found, ...shadowed]) } : {}) };
 }
 
 /** An agent.md or AGENTS.md whose frontmatter cannot be read: its hooks are unknown, so a start is refused. */
