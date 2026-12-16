@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [63.0.1] — 2026-12-16
+
+- docs(starter): the scaffolded CLAUDE.md names tool_search (#461) ([9c63fe9](https://github.com/foldrun-io/foldrun-core/commit/9c63fe9))
+
 ## [63.0.0] — 2026-12-16
 
 ### Breaking changes
