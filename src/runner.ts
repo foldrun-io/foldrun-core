@@ -5273,11 +5273,11 @@ async function runStepBody(
         const atDoor = !commandStep && !declared && operatorAtDoorFor(keyName);
         const upstream = declared ? providerEnv : atDoor ? operatorDoorEnv(modelEnv) : modelEnv;
         const translation = commandStep ? null : primary ? primaryTranslator : secondTranslator;
-        // Check the original URL and the actual grant. Ordinary egress
-        // rewrites the URL too, but forwards tool references unchanged.
-        const sdkToolReferences = !!translation || supportsToolReferences(upstream.ANTHROPIC_BASE_URL, grant.secrets[keyName]?.supply?.provider);
         const input = attemptInput(upstream, (primary && onSupply) || !!translation, primary ? effort : fallbackEffort);
         const env = commandStep ? {} : proxied(upstream, keyName);
+        // Check the original URL after proxied registers this attempt's grant.
+        // Ordinary egress rewrites the URL too, but forwards tool references unchanged.
+        const sdkToolReferences = !!translation || supportsToolReferences(upstream.ANTHROPIC_BASE_URL, grant.secrets[keyName]?.supply?.provider);
         const a = isolatedArgsOf(env, translation, sdkToolReferences, input.prompt, input.effort);
         // On the args themselves, under a symbol: a copy ({ ...args }) keeps
         // it, and the sandbox never sees it.
