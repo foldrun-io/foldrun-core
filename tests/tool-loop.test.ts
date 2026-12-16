@@ -20,7 +20,7 @@ const opts: LoopOptions = {
   env: { ANTHROPIC_API_KEY: "sk-ant-test", ANTHROPIC_BASE_URL: "http://127.0.0.1:9" },
   maxTurns: 1,
   maxBudgetUsd: 0.01,
-  maxOutputTokens: 100,
+  maxOutputTokens: 32000,
   wallSeconds: 30,
 };
 
@@ -70,6 +70,8 @@ test("each session has its own home, config, memory and optional traffic off", (
     assert.ok(env.HOME!.startsWith(scratch));
     assert.ok(env.CLAUDE_CONFIG_DIR!.startsWith(scratch));
     assert.ok(options.cwd!.startsWith(scratch));
+    // This standalone SDK session gets its ceiling from the caller.
+    assert.equal(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, String(opts.maxOutputTokens));
     assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
     assert.equal(env.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
     assert.equal(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");

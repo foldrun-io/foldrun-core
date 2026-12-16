@@ -153,7 +153,6 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "description", insert: "description: ", hint: "required — what it does, and when" },
     { label: "model", insert: "model: sonnet" },
     { label: "effort", insert: "effort: high", hint: "how hard it thinks" },
-    { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "the longest one reply may be, in tokens" },
     { label: "tools", insert: "tools:\n  - write", hint: "what the runtime gives it" },
     { label: "secrets", insert: "secrets:\n  - ", hint: "credentials it may spend" },
     { label: "skills", insert: "skills:\n  - ", hint: "allowlist; omit to inherit all" },
@@ -251,7 +250,6 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "timezone", insert: "timezone: Australia/Sydney" },
     { label: "model", insert: "model: sonnet", hint: "every agent in the flow, unless its line says" },
     { label: "effort", insert: "effort: high", hint: "every agent in the flow, unless its line says" },
-    { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "every agent's longest reply, unless its line says" },
   ],
   evalFile: [
     { label: "name", insert: "name: " },
@@ -379,7 +377,6 @@ const STEP_OPTION_TEMPLATES: Completion[] = [
   { label: "each", insert: "each: items", hint: "fan out: lines | items | rows of <csv>" },
   { label: "model", insert: "model: haiku" },
   { label: "effort", insert: "effort: high", hint: "this agent in this flow only" },
-  { label: "max_output_tokens", insert: "max_output_tokens: 16000", hint: "the longest one reply may be, this agent in this flow only" },
   { label: "approve", insert: "approve: true", hint: "pause for a human" },
 ];
 

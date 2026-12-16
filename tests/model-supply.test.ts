@@ -11,11 +11,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startFlowRun, waitForRun } from "../src/runner.ts";
+import { buildFlowRun, driveRun, loadFlow, startFlowRun, waitForRun } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import { setSecret } from "../src/secrets.ts";
 import { ACCOUNT_MODEL_SECRETS } from "../src/model-credential.ts";
-import { billedTokenCost, runMeter, type RunRecord, type StepRecord } from "../src/store.ts";
+import { billedTokenCost, readRun, runMeter, writeRun, type RunRecord, type StepRecord } from "../src/store.ts";
 import type { SupplyAnswer } from "../src/model-supply.ts";
 import { supplyProviderOfToken, supplyToken, supplyViaOfToken } from "../src/model-supply.ts";
 import type { EgressGrant, EgressLease } from "../src/egress.ts";
@@ -321,31 +321,19 @@ test("a refusal from foldrun's models is never retried as a busy provider (e2e, 
   assert.equal(isTransientOverload("429 Too Many Requests: overloaded"), true, "a provider's own overload still is");
 });
 
-test("max_output_tokens: the runtime is told its limit — the agent's, a step's, never above the price list's ceiling (3 Nov 2026)", async () => {
-  const anthropic = (): SupplyAnswer => ({ kind: "foldrun", provider: "anthropic", tiers: { default: "claude-sonnet-5-5" }, ceilings: { "claude-sonnet-5-5": 32000 } });
-  const out = (c: Captured) => (c.calls[0].env as Record<string, string>).CLAUDE_CODE_MAX_OUTPUT_TOKENS;
-  // Unset: the ceiling, so the runtime never asks for more than may be sent.
-  await withAccount({ supply: anthropic() }, async (c) => {
+const withCeiling: SupplyAnswer = { kind: "foldrun", provider: "anthropic", tiers: { default: "claude-sonnet-5-5" }, ceilings: { "claude-sonnet-5-5": 32000 } };
+const outputLimit = (c: Captured) => (c.calls[0].env as Record<string, string>).CLAUDE_CODE_MAX_OUTPUT_TOKENS;
+
+test("the runner sends the model's full ceiling, or leaves the runtime default when unknown", async () => {
+  await withAccount({ supply: withCeiling }, async (c) => {
     const done = await run();
     assert.equal(done.status, "completed", events(done.steps[0]));
-    assert.equal(out(c), "32000");
+    assert.equal(outputLimit(c), "32000");
   });
-  // The agent's own, under the ceiling.
-  await withAccount({ supply: anthropic(), agentProvider: "max_output_tokens: 16000\n" }, async (c) => {
-    await run();
-    assert.equal(out(c), "16000");
-  });
-  // Above it: the ceiling, said on the step.
-  await withAccount({ supply: anthropic(), agentProvider: "max_output_tokens: 64000\n" }, async (c) => {
+  await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentProvider: "max_output_tokens: 1000\n" }, async (c) => {
     const done = await run();
-    assert.equal(out(c), "32000");
-    assert.match(events(done.steps[0]), /max_output_tokens: 64000 runs as 32000 — the price list's ceiling/);
-  });
-  // A step's own wins over the agent's.
-  await withAccount({ supply: anthropic(), agentProvider: "max_output_tokens: 16000\n" }, async (c) => {
-    const r = startFlowRun("acme", "desk", [{ ...step, maxOutputTokens: 8000 }], "f");
-    await waitForRun("acme", "desk", r.id, 20_000);
-    assert.equal(out(c), "8000");
+    assert.equal(done.status, "completed", events(done.steps[0]));
+    assert.equal(outputLimit(c), undefined);
   });
 });
 
@@ -362,29 +350,34 @@ test("Claude Code's attribution line is switched off on foldrun's door, whatever
   });
 });
 
-test("a flow's max_output_tokens is snapshotted on the run and reaches its steps (3 Nov 2026)", async () => {
-  const supply: SupplyAnswer = { kind: "foldrun", provider: "anthropic", tiers: { default: "claude-sonnet-5-5" }, ceilings: { "claude-sonnet-5-5": 32000 } };
-  await withAccount({ supply }, async (c) => {
+test("old limits on the agent, flow and nested step are ignored when the flow runs", async () => {
+  await withAccount({ supply: withCeiling, agentProvider: "max_output_tokens: 16000\n" }, async (c) => {
     const flows = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/flows");
     fs.mkdirSync(flows, { recursive: true });
-    fs.writeFileSync(path.join(flows, "f.md"), "---\ntrigger: manual\nmax_output_tokens: 12000\n---\n1. [[worker]] — work\n");
-    const r = startFlowRun("acme", "desk", [step], "f");
+    fs.writeFileSync(path.join(flows, "parent.md"), "---\ntrigger: manual\nmax_output_tokens: 12000\n---\n1. [[flow:child]]\n");
+    fs.writeFileSync(path.join(flows, "child.md"), "---\ntrigger: manual\nmax_output_tokens: 4000\n---\n1. [[worker]] — work\n   max_output_tokens: 2000\n");
+    const f = loadFlow("acme", "desk", "parent")!;
+    assert.equal(f.steps[0].instruction, "work");
+    assert.equal(f.steps[0].problems, undefined);
+    const r = startFlowRun("acme", "desk", f.steps, "parent");
     const done = (await waitForRun("acme", "desk", r.id, 20_000)).run!;
-    assert.equal(done.steps[0].flowMaxOutputTokens, 12000);
-    assert.equal(done.steps[0].maxOutputTokens, 12000);
-    assert.equal((c.calls[0].env as Record<string, string>).CLAUDE_CODE_MAX_OUTPUT_TOKENS, "12000");
+    assert.equal(done.status, "completed", events(done.steps[0]));
+    assert.ok(!("maxOutputTokens" in done.steps[0]));
+    assert.ok(!("flowMaxOutputTokens" in done.steps[0]));
+    assert.doesNotMatch(events(done.steps[0]), /max_output_tokens/);
+    assert.equal(outputLimit(c), "32000");
   });
 });
 
-test("a nested flow's max_output_tokens holds for its own steps; a step's own still wins (Codex review)", async () => {
-  const { loadFlow } = await import("../src/runner.ts");
-  await withAccount({ supply: { kind: "none" } }, async () => {
-    const flows = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/flows");
-    fs.mkdirSync(flows, { recursive: true });
-    fs.writeFileSync(path.join(flows, "child.md"), "---\ntrigger: manual\nmax_output_tokens: 4000\n---\n1. [[worker]] — a\n2. [[worker]] — b\n   max_output_tokens: 2000\n");
-    fs.writeFileSync(path.join(flows, "parent.md"), "---\ntrigger: manual\n---\n1. [[worker]] — first\n2. [[flow:child]]\n");
-    const f = loadFlow("acme", "desk", "parent")!;
-    assert.deepEqual(f.steps.map((s) => s.maxOutputTokens), [undefined, 4000, 2000]);
+test("a saved run carrying the old limits still loads and resumes at the model's ceiling", async () => {
+  await withAccount({ supply: withCeiling }, async (c) => {
+    const saved = buildFlowRun("acme", "desk", [step], "f", "running");
+    Object.assign(saved.steps[0], { maxOutputTokens: 1000, flowMaxOutputTokens: 2000 });
+    writeRun("acme", "desk", saved);
+    const loaded = readRun("acme", "desk", saved.id)!;
+    await driveRun("acme", "desk", loaded);
+    assert.equal(loaded.status, "completed", events(loaded.steps[0]));
+    assert.equal(outputLimit(c), "32000");
   });
 });
 

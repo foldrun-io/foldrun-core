@@ -5,7 +5,7 @@
 import { FRONTMATTER, JOBS, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 import { jobFold } from "./matter.ts";
 import { skillInvoke, skillPortability, skillFlagProblem, type CodexSkillMeta } from "./skill-fields.ts";
-import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, parseMaxOutputTokens, MAX_OUTPUT_TOKENS_CAP, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
+import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, REMOVED_OUTPUT_FIELD, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
 import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
 import { SECRET_NAME } from "./secrets.ts";
@@ -32,11 +32,6 @@ const DURATION = (min: number, max: number, unit = "") => (v: unknown) => {
   return null;
 };
 
-/** `max_output_tokens:` — a whole number of tokens the runtime can be told. */
-function maxOutputProblem(v: unknown): string | null {
-  return parseMaxOutputTokens(v) === undefined ? `${shown(v)} is not a number of tokens, 1 to ${MAX_OUTPUT_TOKENS_CAP}; the model's own limit applies` : null;
-}
-
 /** `model:` — a retired tier word (`fast`, `default`, `max`, …) is refused
  *  with the family it ran on (FOL-753, 6 Dec 2026); a step would fail on it. */
 function modelProblem(v: unknown): string | null {
@@ -54,7 +49,6 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
   "agent": {
     model: modelProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the agent runs at the model's default`),
-    max_output_tokens: maxOutputProblem,
     apis: apisProblem,
     remotes: remotesProblem,
     budget: (v) => budgetProblem(v, ["run"]),
@@ -71,7 +65,6 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     model: modelProblem,
     schedule: cronProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max`),
-    max_output_tokens: maxOutputProblem,
     at: (v) => (parseInstant(v) ? null : `"${String(v)}" is not an ISO 8601 instant — a once flow with it never fires`),
     // ws(s):// for trigger: websocket (FOL-686); which scheme fits which
     // trigger is the trigger's own check (flow-lint, socketTriggerProblems).
@@ -100,9 +93,11 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
   },
 };
 
+export const REMOVED_OUTPUT_WARNING = "max_output_tokens: was removed (16 Dec 2026): foldrun sends the model's own maximum, so a reply is never cut short — delete this line.";
+
 export interface FieldProblem {
   key: string;
-  rule: "config/unknown-field" | "config/wrong-type" | "config/invalid-value" | "config/missing-field" | "config/conflict" | "config/misplaced" | "config/cron-never-fires" | "config/idempotency-with-debounce" | "secret/signing-secret-value" | "skill/portability" | "skill/config";
+  rule: "config/unknown-field" | "config/removed-field" | "config/wrong-type" | "config/invalid-value" | "config/missing-field" | "config/conflict" | "config/misplaced" | "config/cron-never-fires" | "config/idempotency-with-debounce" | "secret/signing-secret-value" | "skill/portability" | "skill/config";
   level: "error" | "warn" | "info";
   message: string;
 }
@@ -169,6 +164,10 @@ export function frontmatterProblems(
     // A gRPC tool's `methods:` names Service/Method, not HTTP verbs (FOL-680).
     const check = kind === "tool" && key === "methods" && isGrpcData(data) ? grpcMethodsProblem : CHECKS[kind]?.[key];
     if (!spec) {
+      if ((kind === "agent" || kind === "flow") && key === REMOVED_OUTPUT_FIELD) {
+        out.push({ key, rule: "config/removed-field", level: "warn", message: REMOVED_OUTPUT_WARNING });
+        continue;
+      }
       const meant = near(key, known);
       const home = belongsIn(key, kind);
       if (meant && meant !== key) {

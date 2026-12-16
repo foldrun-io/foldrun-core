@@ -35,7 +35,6 @@ test("run: refuses every option that asks for a model or its tool calls", () => 
       "   run: npm test",
       "   model: opus",
       "   effort: high",
-      "   max_output_tokens: 1000",
       "   max_turns: 3",
       "   delegate: [[a]]",
       "   ask: which branch?",
@@ -47,13 +46,18 @@ test("run: refuses every option that asks for a model or its tool calls", () => 
   assert.deepEqual(said, [
     "run: — model:",
     "run: — effort:",
-    "run: — max_output_tokens:",
     "run: — max_turns:",
     "run: — delegate:",
     "run: — ask:",
     "run: — limits:",
     "run: — verify: judge:",
   ]);
+});
+
+test("a removed output limit does not prevent a command step from running", () => {
+  const s = flow("1. [[builder]] — Check.\n   run: npm test\n   max_output_tokens: 1000").steps[0]!;
+  assert.equal(s.run, "npm test");
+  assert.equal(s.problems, undefined);
 });
 
 test("run: on a [[flow:…]] target is refused", () => {

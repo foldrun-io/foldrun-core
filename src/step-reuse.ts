@@ -240,7 +240,7 @@ export interface ReuseKeyParts {
   /** The final user prompt, as the sandbox receives it. */
   prompt: string;
   /** As the executor will run it: the wire model, the effective output cap, the step's clock and money bounds. */
-  route: { provider: string | null; model: string; translator: string | null; effort: string | null; maxOutputTokens: number | null; maxTurns: number | null; limits: Record<string, number>; timeoutSec: number | null; budgetUsd: number | null };
+  route: { provider: string | null; model: string; translator: string | null; effort: string | null; maxTurns: number | null; limits: Record<string, number>; timeoutSec: number | null; budgetUsd: number | null };
   manifest: ManifestEntry[];
   /** Every image the step could run on, and the code that drives it (core's version). */
   /** The images, the runner code, the size class, which executor runs it and the resources it is given: a step that

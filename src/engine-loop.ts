@@ -102,7 +102,7 @@ export function endOf(stopReason: string | null, calls: number): { subtype: stri
     case "stop_sequence":
       return { subtype: "success" };
     case "max_tokens":
-      return { subtype: "error_max_output", error: "the reply was cut off at the output limit (max_output_tokens: in the flow file raises it) — the agent did not finish" };
+      return { subtype: "error_max_output", error: "the reply reached the model's own output limit — the agent did not finish" };
     case "refusal":
       return { subtype: "error_refusal", error: "the model declined to answer (stop reason: refusal) — the agent did not finish" };
     case "model_context_window_exceeded":

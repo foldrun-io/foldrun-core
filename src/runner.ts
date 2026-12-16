@@ -97,7 +97,6 @@ import {
   parseProvider,
   providerEnvFor,
   resolveEffort,
-  parseMaxOutputTokens,
   isEffortWord,
   EFFORT_LEVELS,
   checkFormatVersion,
@@ -3717,9 +3716,9 @@ async function runStepBody(
     const commandStep = step.run !== undefined;
     if (commandStep) {
       // The parser's own rules, read again here: a flow started straight from parsed steps (the CLI's local run)
-      // never went through check. maxOutputTokens is left out: a record carries the flow's default on it.
+      // never went through check.
       const written = !step.run?.trim() ? "the command is empty" : null;
-      const writtenRule = written ?? runStepProblems({ ...(step as unknown as FlowStep), maxOutputTokens: undefined })[0]?.replace(/^run: — /, "");
+      const writtenRule = written ?? runStepProblems(step as unknown as FlowStep)[0]?.replace(/^run: — /, "");
       const why = writtenRule
         ? writtenRule
         : !allowed.includes("Bash")
@@ -3945,20 +3944,10 @@ async function runStepBody(
     const subPrices = (declared: readonly string[]) =>
       subagentPrices(listProvider, { haiku: rideEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL, sonnet: rideEnv.ANTHROPIC_DEFAULT_SONNET_MODEL, opus: rideEnv.ANTHROPIC_DEFAULT_OPUS_MODEL, fable: rideEnv.ANTHROPIC_DEFAULT_FABLE_MODEL }, declared);
 
-    // `max_output_tokens:` — the step's own (or its flow's, snapshotted on
-    // the run), else the agent's; on foldrun's models never above the price
-    // list's ceiling for the model it runs, so the runtime knows its real
-    // limit up front instead of the gateway cutting it short (3 Nov 2026).
-    const askedOut = step.maxOutputTokens ?? parseMaxOutputTokens(front.max_output_tokens);
+    // Give the runtime the model's full allowance. Without a price list
+    // ceiling, leave the runtime's own default in place.
     const outCeiling = onSupply && supply.kind === "foldrun" ? supply.ceilings?.[wireModel] ?? supply.ceilings?.[supplyModelId(wireModel)] : undefined;
-    const maxOut = askedOut && outCeiling ? Math.min(askedOut, outCeiling) : (askedOut ?? outCeiling);
-    if (askedOut && outCeiling && askedOut > outCeiling) {
-      push("info", `max_output_tokens: ${askedOut} runs as ${outCeiling} — the price list's ceiling for ${wireModel} on foldrun's models`);
-    }
-    const outputEnv: Record<string, string> = maxOut ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOut) } : {};
-    if (maxOut && !(askedOut && outCeiling && askedOut > outCeiling)) {
-      push("info", `max_output_tokens: ${maxOut}${askedOut ? "" : " — the price list's ceiling on foldrun's models"}`);
-    }
+    const outputEnv: Record<string, string> = outCeiling ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(outCeiling) } : {};
 
     fs.mkdirSync(path.join(agentDir, "outputs"), { recursive: true });
     fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
@@ -4517,7 +4506,6 @@ async function runStepBody(
           model: wireModel,
           translator: translator?.label ?? null,
           effort: effort ?? null,
-          maxOutputTokens: maxOut ?? null,
           maxTurns: step.maxTurns ?? null,
           limits: stepLimits,
           timeoutSec: step.timeout ?? null,
@@ -7211,12 +7199,6 @@ export function buildFlowRun(
 ): RunRecord {
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
-  let flowMaxOut: number | undefined;
-  try {
-    flowMaxOut = readFlow(tenant, workspace, flowName)?.maxOutputTokens;
-  } catch {
-    flowMaxOut = undefined;
-  }
   const run: RunRecord = {
     id: id ?? newRunId(),
     flow: flowName,
@@ -7247,11 +7229,6 @@ export function buildFlowRun(
       model: s.model,
       ...(s.models ? { models: s.models } : {}),
       effort: s.effort,
-      // The flow's default snapshotted here, as a step's own options are:
-      // what the run started with is what it runs with. A step from a
-      // nested flow carries that flow's own (expandSubflows).
-      ...((s.maxOutputTokens ?? s.flowMaxOutputTokens ?? flowMaxOut) ? { maxOutputTokens: s.maxOutputTokens ?? s.flowMaxOutputTokens ?? flowMaxOut } : {}),
-      ...((s.flowMaxOutputTokens ?? flowMaxOut) ? { flowMaxOutputTokens: s.flowMaxOutputTokens ?? flowMaxOut } : {}),
       approve: s.approve,
       when: s.when,
       case: s.case,
@@ -9046,8 +9023,6 @@ function driveRunInner(
             instruction: job,
             group: parent.group,
             ...(up ? { sizeUp: up } : {}),
-            // A job done for a step is held to that step's output limit.
-            ...(parent.maxOutputTokens ? { maxOutputTokens: parent.maxOutputTokens } : {}),
             optional: true,
             timeout: parent.timeout,
             attempts: 1,
@@ -10018,9 +9993,6 @@ function driveRunInner(
             optional: false,
             model: step.model,
             effort: step.effort,
-            // The step's output limit (its own, or the flow's snapshotted
-            // on it) holds for whoever takes the step over (Codex review).
-            ...(step.maxOutputTokens ? { maxOutputTokens: step.maxOutputTokens } : {}),
             timeout: step.timeout,
             // The rescuer inherits the contract, not just the job: a step
             // that promised data still owes data when someone else does it,
@@ -10174,10 +10146,6 @@ function driveRunInner(
               instruction: m[2].trim(),
               group: chooser.group,
               optional: false,
-              // The output limit of the flow the chooser was written in, as a
-              // step of that file would have it (Codex review); the chooser's
-              // own options are its own.
-              ...(chooser.flowMaxOutputTokens ? { maxOutputTokens: chooser.flowMaxOutputTokens, flowMaxOutputTokens: chooser.flowMaxOutputTokens } : {}),
               // FOL-668: a chooser held to its inputs hands its picks no more than it saw (Codex r1, A3).
               ...(chooser.context ? { context: chooser.context } : {}),
               ...(chooser.inputs ? { inputs: chooser.inputs } : {}),
@@ -10475,17 +10443,11 @@ function expandSubflows(
     for (const ns of nestedSteps) {
       const g = base + ns.group;
       maxGroup = Math.max(maxGroup, g);
-      // The nested flow's own output limit holds for its steps (a step's
-      // own still wins), as its file says (Codex review).
-      const flowMax = ns.flowMaxOutputTokens ?? nested.maxOutputTokens;
-      const maxOut = ns.maxOutputTokens ?? flowMax;
       out.push({
         ...ns,
         group: g,
         optional: ns.optional || step.optional,
         instruction: ns.instruction || step.instruction,
-        ...(maxOut ? { maxOutputTokens: maxOut } : {}),
-        ...(flowMax ? { flowMaxOutputTokens: flowMax } : {}),
       });
     }
     group = maxGroup;

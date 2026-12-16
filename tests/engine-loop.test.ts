@@ -298,7 +298,7 @@ both("only a reply the model ended itself finishes the step (FOL-211)", async ({
   assert.equal(cut.out!.status, "failed");
   assert.equal(cut.out!.stopReason, "max_tokens");
   assert.equal(cut.events.filter((e) => e.type === "error").length, 1, "said once");
-  assert.ok(cut.events.some((e) => e.type === "error" && /cut off at the output limit/.test(e.text)));
+  assert.ok(cut.events.some((e) => e.type === "error" && /reached the model's own output limit/.test(e.text)));
   assert.equal(cut.out!.result, "Here is the first half of the");
 
   // A pause the provider made is carried on, then the finish counts.
@@ -652,7 +652,7 @@ both("a reply cut off at the output limit mid-call: the call never runs and the 
   assert.equal(r.out!.status, "failed");
   assert.equal(r.requests.length, 1, "no further turn");
   assert.equal(fs.existsSync(path.join(r.agentDir, "out.txt")), false, "a half-written call is not run");
-  assert.ok(r.events.some((e) => e.type === "error" && /cut off at the output limit/.test(e.text)));
+  assert.ok(r.events.some((e) => e.type === "error" && /reached the model's own output limit/.test(e.text)));
 });
 
 

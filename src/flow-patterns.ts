@@ -20,7 +20,7 @@
 //
 // Pure: string in, string out. The caller reads and writes the file.
 
-import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, STEP_RE, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
+import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, REMOVED_OUTPUT_FIELD, STEP_RE, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
 import { STEP_OPTIONS } from "./frontmatter-fields.ts";
 import { resolveEffort } from "./model-names.ts";
 import { parseStepLimits } from "./limits.ts";
@@ -54,7 +54,7 @@ export const PATTERN_OPTION_KEYS = [
  *  not options: `optional` and `approve` edits set them. */
 export const RULE_OPTION_KEYS: readonly string[] = STEP_OPTIONS.filter((o) => !o.legacy).map((o) => o.key);
 export type PatternOptionKey = (typeof PATTERN_OPTION_KEYS)[number];
-export type RuleOptionKey = PatternOptionKey | "output" | "schema" | "parallel" | "model" | "effort" | "max_output_tokens" | "max_turns" | "limits" | "timeout" | "preview" | "delegate" | "inputs" | "context" | "reuse";
+export type RuleOptionKey = PatternOptionKey | "output" | "schema" | "parallel" | "model" | "effort" | "max_turns" | "limits" | "timeout" | "preview" | "delegate" | "inputs" | "context" | "reuse";
 export type PatternOptions = Partial<Record<RuleOptionKey, string | null>>;
 
 export type PatternEdit =
@@ -303,7 +303,7 @@ function setStepInstructionLF(raw: string, index: number, text: string): string 
   let cont = first + 1;
   while (cont < end && /^\s+\S/.test(lines[cont])) {
     const opt = lines[cont].match(OPTION_RE);
-    if ((opt && STEP_OPTION_KEYS.has(opt[2])) || MARKDOWN_BLOCK_RE.test(lines[cont].trim())) break;
+    if ((opt && (STEP_OPTION_KEYS.has(opt[2]) || opt[2] === REMOVED_OUTPUT_FIELD)) || MARKDOWN_BLOCK_RE.test(lines[cont].trim())) break;
     cont++;
   }
   lines.splice(first, cont - first, `${prefix}${next}`.trimEnd());

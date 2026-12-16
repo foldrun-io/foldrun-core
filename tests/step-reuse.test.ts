@@ -197,7 +197,7 @@ import { globMatcher } from "../src/engine-tools.ts";
 
 const parts = (over: Partial<ReuseKeyParts> = {}): ReuseKeyParts => ({
   tenant: "acme", workspace: "desk", agent: "checker", system: "S", prompt: "P",
-  route: { provider: null, model: "m", translator: null, effort: null, maxOutputTokens: null, maxTurns: null, limits: {}, timeoutSec: null, budgetUsd: null },
+  route: { provider: null, model: "m", translator: null, effort: null, maxTurns: null, limits: {}, timeoutSec: null, budgetUsd: null },
   manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 1, size: 1 }], runtime: { image: "i", slimImage: "s", core: "c", size: "small" },
   checks: { verify: null, output: null, schema: null }, ...over,
 });
