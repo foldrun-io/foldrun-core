@@ -809,7 +809,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
       if (/(^|\/)(runs|outputs|\.results)\//.test(rel)) continue;
       if (rel === "secrets.json") continue;
       try {
-        if (!fs.statSync(path.join(dir, rel)).isFile()) continue;
+        if (!fs.lstatSync(path.join(dir, rel)).isFile()) continue;
       } catch {
         continue;
       }

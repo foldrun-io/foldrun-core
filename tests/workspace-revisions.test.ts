@@ -418,6 +418,34 @@ test("reconcile, run and restore carry coverage even before the first attachment
   }
 });
 
+for (const stateChange of [false, true]) {
+  test(`a clean rescan restores attachment coverage with ${stateChange ? "only state changes" : "no file changes"}`, async () => {
+    setRevisionBackend(deps, ON);
+    const dir = workspaceDir(T, W);
+    const skipped = path.join(dir, "skills/print/cafe\u0301.png");
+    fs.mkdirSync(path.dirname(skipped), { recursive: true });
+    fs.writeFileSync(skipped, Buffer.from([255, 0]));
+    const initial = (await reconcileWorkspace(T, W))!.revision!;
+    assert.equal((await restoreSnapshot(T, W, initial.id))?.trackSkillAssets, false);
+
+    fs.unlinkSync(skipped);
+    if (stateChange) {
+      fs.mkdirSync(path.join(dir, "state"));
+      fs.writeFileSync(path.join(dir, "state/cursor.json"), "{}");
+    }
+    const repair = await reconcileWorkspace(T, W);
+    assert.equal(repair?.status, "committed");
+    assert.equal((await restoreSnapshot(T, W, repair.revision!.id))?.trackSkillAssets, true);
+    assert.equal(await reconcileWorkspace(T, W), null);
+
+    writeWorkspaceFile(T, W, "skills/print/later.md", "later");
+    await flushRevisions();
+    const [later] = await listRevisionSummaries(T, W);
+    assert.notEqual(later.id, repair.revision!.id);
+    assert.equal((await restoreSnapshot(T, W, later.id))?.trackSkillAssets, true);
+  });
+}
+
 for (const baseline of [true, false]) {
   test(`skipped non-NFC attachments survive restore after ${baseline ? "the journal baseline" : "reconciliation of a covered head"} and later edits`, async () => {
     setRevisionBackend(deps, ON);

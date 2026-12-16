@@ -433,9 +433,9 @@ export async function publish(deps: Deps, input: PublishInput): Promise<PublishR
   validate(input.changes);
   const split: Record<Side, Changes> = { authored: {}, state: {} };
   for (const [p, c] of Object.entries(input.changes)) split[sideOf(p)!][p] = c;
-  // Losing coverage changes the authored manifest even if the only file
+  // A coverage change updates the authored manifest even if the only file
   // changes in this reconciliation are on the state side.
-  const hasAuthored = Object.keys(split.authored).length > 0 || input.trackSkillAssets === false;
+  const hasAuthored = Object.keys(split.authored).length > 0 || input.trackSkillAssets !== undefined;
   const hasState = Object.keys(split.state).length > 0;
 
   // Pin every blob this publish may name BEFORE anything checks that it exists.

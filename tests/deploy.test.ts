@@ -636,6 +636,21 @@ test("a legacy deploy cannot replace attachment bytes with a UTF-8 copy or add a
     assert.deepEqual(fs.readFileSync(path.join(root, "acme/workspaces/desk", rel)), bytes);
   }));
 
+test("a symlink to a file in state does not block deploying a directory at the same path", () =>
+  withData((root) => {
+    const dir = path.join(root, "acme/workspaces/desk");
+    const target = path.join(root, "target");
+    fs.mkdirSync(path.join(dir, "state"), { recursive: true });
+    fs.writeFileSync(target, "original");
+    fs.symlinkSync(target, path.join(dir, "state/cache"));
+
+    const rel = "state/cache/settings.json";
+    const result = deployWorkspace("acme", "desk", workspace({ [rel]: "{}" }));
+    assert.ok(result.applied, JSON.stringify(result.issues));
+    assert.equal(fs.readFileSync(path.join(dir, rel), "utf8"), "{}");
+    assert.equal(fs.readFileSync(target, "utf8"), "original");
+  }));
+
 test("a preserved attachment cannot collide with a shipped file or directory during replacement", () =>
   withData((root) => {
     const rel = "skills/print/images.md/logo.png";

@@ -1517,10 +1517,10 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
       if (!(p in want.files) && scan.left.has(p) && !taken.has(p.toLowerCase())) want.files[p] = have.files[p];
     }
     const changes = diffManifests(have, want);
-    // A skipped file can be the only change. Clear inherited coverage even
-    // then, so the next incremental edit cannot claim a complete snapshot.
-    const lostCoverage = head.authored.trackSkillAssets && !scan.trackSkillAssets;
-    if (!Object.keys(changes).length && !lostCoverage) return null;
+    // A skipped attachment appearing or disappearing changes coverage even
+    // when the tracked files are identical. Later edits inherit that coverage.
+    const coverageChanged = (head.authored.trackSkillAssets ?? false) !== scan.trackSkillAssets;
+    if (!Object.keys(changes).length && !coverageChanged) return null;
     // The heads it was diffed against are part of the id: the same changes
     // over a different head (the head was restored since) are a new repair,
     // not a retry of the earlier one.
@@ -1532,7 +1532,7 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
         opId,
         by,
         message: "project content recorded",
-        trackSkillAssets: lostCoverage || Object.keys(changes).some((p) => sideOf(p) === "authored") ? scan.trackSkillAssets : undefined,
+        trackSkillAssets: coverageChanged || Object.keys(changes).some((p) => sideOf(p) === "authored") ? scan.trackSkillAssets : undefined,
         changes,
         // Read when asked, one file at a time; publish checks the bytes against
         // the sha, so a file that changed since the scan fails this repair (the
