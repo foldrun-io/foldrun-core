@@ -1161,11 +1161,12 @@ function shaOnDisk(abs: string): string | null {
  * refuses, the later of two names that differ only by case, a file that could
  * not be read. Null when the folder is not there.
  */
-async function scanFolder(tenant: string, workspace: string): Promise<{ files: Map<string, FolderFile>; left: Set<string> } | null> {
+async function scanFolder(tenant: string, workspace: string): Promise<{ files: Map<string, FolderFile>; left: Set<string>; trackSkillAssets: boolean } | null> {
   const dir = folderOf(tenant, workspace);
   if (!fs.existsSync(dir)) return null;
   const found: { rel: string; abs: string; st: fs.Stats }[] = [];
   const left = new Set<string>();
+  const attachment = (rel: string) => isSkillAsset(rel.replace(/^library\//, ""));
   const walk = (rel: string) => {
     // A folder that cannot be listed (gone since its parent was read aside)
     // ends the scan: skipped, everything under it would read as deleted.
@@ -1202,7 +1203,8 @@ async function scanFolder(tenant: string, workspace: string): Promise<{ files: M
     let st: fs.Stats;
     try {
       st = fs.lstatSync(abs);
-    } catch {
+    } catch (err) {
+      if (["agents", "skills", "library"].includes(name) && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       continue;
     }
     if (st.isDirectory() && (AUTHORED_DIRS.includes(name) || STATE_DIRS.includes(name))) walk(name);
@@ -1212,7 +1214,10 @@ async function scanFolder(tenant: string, workspace: string): Promise<{ files: M
   const files = new Map<string, FolderFile>();
   const lower = new Set<string>();
   for (const f of found.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
-    if (isPlatformPath(f.rel)) continue;
+    if (isPlatformPath(f.rel)) {
+      if (attachment(f.rel)) left.add(f.rel);
+      continue;
+    }
     const fold = f.rel.toLowerCase();
     try {
       assertManifestPath(f.rel);
@@ -1223,7 +1228,7 @@ async function scanFolder(tenant: string, workspace: string): Promise<{ files: M
       left.add(f.rel);
     }
   }
-  return { files, left };
+  return { files, left, trackSkillAssets: ![...left].some(attachment) };
 }
 
 /** Send the large files among `changes` to the store from disk, pinned first
@@ -1345,13 +1350,18 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
     changes[rel] = { op: "put", base: pinned === undefined ? plainBase(rel, was) : pinnedTo!, sha, size: buf.length, mode };
   };
 
+  let trackSkillAssets: boolean | undefined;
   if (baseline.authored || baseline.state) {
     // Nothing is recorded for (part of) this workspace yet: its tree, as the
     // folder holds it now, is the first revision. That already contains this
     // entry's change, since the writer wrote before it journalled.
     // Every file, as scanFolder lists them (binaries too); each one's bytes are
     // read when the publish asks for them, never all at once.
-    for (const [rel, f] of (await scanFolder(tenant, workspace))?.files ?? []) {
+    const scan = await scanFolder(tenant, workspace);
+    // Only a scan of the authored tree establishes coverage. Incremental
+    // journal entries inherit it, including an earlier incomplete scan.
+    if (baseline.authored) trackSkillAssets = scan?.trackSkillAssets ?? false;
+    for (const [rel, f] of scan?.files ?? []) {
       const side = sideOf(rel)!;
       if ((side === "authored" && !baseline.authored) || (side === "state" && !baseline.state)) continue;
       onDisk.set(f.sha, f.abs);
@@ -1398,7 +1408,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
           by: entry.by,
           message: entry.message,
           changes: todo,
-          trackSkillAssets: true,
+          trackSkillAssets,
           restoredFrom: done.authored ? undefined : restoredFrom,
           bytesOf: async (sha) => {
             const b = bytes.get(sha) ?? (onDisk.has(sha) ? readPlain(onDisk.get(sha)!) : null);
@@ -1507,23 +1517,26 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
       if (!(p in want.files) && scan.left.has(p) && !taken.has(p.toLowerCase())) want.files[p] = have.files[p];
     }
     const changes = diffManifests(have, want);
-    if (!Object.keys(changes).length) return null;
+    // A skipped file can be the only change. Clear inherited coverage even
+    // then, so the next incremental edit cannot claim a complete snapshot.
+    const lostCoverage = head.authored.trackSkillAssets && !scan.trackSkillAssets;
+    if (!Object.keys(changes).length && !lostCoverage) return null;
     // The heads it was diffed against are part of the id: the same changes
     // over a different head (the head was restored since) are a new repair,
     // not a retry of the earlier one.
-    const opId = opIdOf("jx", requestDigest("reconcile", { changes, heads: [heads.workspace?.id ?? null, heads.state?.id ?? null] }).slice(0, 40));
+    const opId = opIdOf("jx", requestDigest("reconcile", { changes, trackSkillAssets: scan.trackSkillAssets, heads: [heads.workspace?.id ?? null, heads.state?.id ?? null] }).slice(0, 40));
     const release = await uploadLarge(deps, tenant, changes, onDisk, opId);
     try {
       return await afterPublish(deps, ws, changes, await publish(deps, {
-      ws,
-      opId,
-      by,
-      message: "project content recorded",
-      trackSkillAssets: true,
-      changes,
-      // Read when asked, one file at a time; publish checks the bytes against
-      // the sha, so a file that changed since the scan fails this repair (the
-      // mark is put back and the next one sees the new bytes).
+        ws,
+        opId,
+        by,
+        message: "project content recorded",
+        trackSkillAssets: lostCoverage || Object.keys(changes).some((p) => sideOf(p) === "authored") ? scan.trackSkillAssets : undefined,
+        changes,
+        // Read when asked, one file at a time; publish checks the bytes against
+        // the sha, so a file that changed since the scan fails this repair (the
+        // mark is put back and the next one sees the new bytes).
         bytesOf: async (sha) => fs.promises.readFile(onDisk.get(sha)!),
       }));
     } finally {

@@ -24,9 +24,9 @@ test("skill effort follows the engine model, endpoint, gateway and cloud catalog
   assert.equal(fillSkillEffort(prompt, "custom", fitted.effort, {}, false), "Do it at medium.");
 });
 
-test("the runner fills the cloud task after fitting effort to the live catalogue", async () => {
+async function checkRunnerEffort(host: string, expected: string | null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cloud-effort-"));
-  const env = { FOLDRUN_DATA: dir, FOLDRUN_RUN_ISOLATION: "fake", ANTHROPIC_BASE_URL: "https://catalog.example" };
+  const env = { FOLDRUN_DATA: dir, FOLDRUN_RUN_ISOLATION: "fake", ANTHROPIC_BASE_URL: `https://${host}` };
   const before = new Map(Object.keys(env).map((k) => [k, process.env[k]]));
   const isolation = platform.isolation;
   const calls: RunInContainerArgs[] = [];
@@ -41,15 +41,15 @@ test("the runner fills the cloud task after fitting effort to the live catalogue
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
     fs.writeFileSync(path.join(ws, "agents/coder/agent.md"), "\uFEFF---\nname: coder\nmodel: custom\neffort: >-\n  max\n---\nWrite.\n");
     fs.mkdirSync(path.join(dir, "catalog"));
-    fs.writeFileSync(path.join(dir, "catalog/catalog.example.json"), JSON.stringify({
+    fs.writeFileSync(path.join(dir, `catalog/${host}.json`), JSON.stringify({
       baseUrl: env.ANTHROPIC_BASE_URL, fetchedAt: new Date().toISOString(),
       models: [{ id: "custom", tools: true, reasoning: true, efforts: ["medium", "low"] }],
     }));
     const run = startFlowRun("acme", "desk", [{ agent: "coder", group: 1, optional: false, instruction: "Ship at ${FOLDRUN_SKILL_EFFORT}." }], "adhoc:coder");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(calls.length, 1, JSON.stringify(done?.steps[0]?.events));
-    assert.equal(calls[0].input.effort, "medium");
-    assert.match(calls[0].input.prompt, /Ship at medium\./);
+    assert.equal(calls[0].input.effort, expected);
+    assert.ok(calls[0].input.prompt.includes(`Ship at ${expected ?? "${CLAUDE_EFFORT}"}.`), calls[0].input.prompt);
   } finally {
     registerPlatform({ isolation });
     for (const [key, value] of before) {
@@ -58,7 +58,11 @@ test("the runner fills the cloud task after fitting effort to the live catalogue
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}
+
+test("the runner fits both prompt and request to the catalogue", () => checkRunnerEffort("catalog.example", "medium"));
+test("the runner fits both prompt and request to Moonshot before proxying", () => checkRunnerEffort("api.moonshot.ai", "high"));
+test("the runner omits effort for MiMo and leaves the placeholder alone", () => checkRunnerEffort("api.xiaomimimo.com", null));
 
 test("a fallback resolves skill effort against its own model and catalogue", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-fallback-effort-"));

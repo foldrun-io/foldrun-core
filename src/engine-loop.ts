@@ -51,6 +51,7 @@ import { ToolSearch, SEARCH_THRESHOLD, SEARCH_NAME, SEARCH_DESCRIPTION, SEARCH_S
 import type { McpConnection } from "./engine-mcp.ts";
 import { SUPPLY_PROVIDERS, namedSupplyModel, effortRunsAs } from "./model-supply.ts";
 import { providerPreset } from "./providers.ts";
+import { resolveEffort, type Effort } from "./model-names.ts";
 import { SUMMARIZATION_SYSTEM_PROMPT, compacted, cutPoints, estimateTokens, fileLists, findCut, isContextOverflow, previousSummary, summaryRequest } from "./engine-compact.ts";
 import { DEFAULT_MAX_TOKENS, engineModel, readOptions, showsThinking, takesEffort, effortFor, decide, after, emptyUsage, addUsage, type Json, type Block, type LoopOptions, type Decision, type Usage } from "./engine-common.ts";
 // The server tools the engine can send (FOL-304), from its public entry: foldrun code checks for it before asking the
@@ -218,7 +219,7 @@ export const SKILL_EFFORT_TOKEN = "${FOLDRUN_SKILL_EFFORT}";
 type CodeTiers = Record<string, { provider: string; model: string } | undefined>;
 
 /** Called with the turn's options, after any runner catalogue clamp. */
-export function skillEffort(model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean, tiers?: CodeTiers): string | null {
+export function skillEffort(model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean, tiers?: CodeTiers): Effort | null {
   const sent = engineModel(model, env);
   const tier = gateway && /^foldrun\/(fast|default|max)$/i.exec(sent);
   const target = tier ? tiers?.[tier[1].toLowerCase()] : undefined;
@@ -226,7 +227,7 @@ export function skillEffort(model: string, effort: string | null | undefined, en
   const word = effortParam({ model: resolved, effort, env })?.effort;
   if (typeof word !== "string") return null;
   const route = gateway ? namedSupplyModel(resolved) : null;
-  return route ? effortRunsAs(route.provider, route.model, word) : word;
+  return resolveEffort(route ? effortRunsAs(route.provider, route.model, word) : word);
 }
 
 export function fillSkillEffort(prompt: string, model: string, effort: string | null | undefined, env: Record<string, string | undefined>, gateway: boolean, tiers?: CodeTiers): string {

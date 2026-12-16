@@ -24,6 +24,7 @@ import path from "node:path";
 import {
   saveWorkspace,
   keptOnDeploy,
+  replacementProblem,
   workspaceDir,
   listRunSummaries,
   listWorkspaceFiles,
@@ -844,7 +845,10 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
       return false;
     }
   })) : null;
-  const removed = [...present].filter((rel) => !shipped.has(rel) && !keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets) && (!tracked || tracked.has(rel)));
+  const preserved = [...present].filter((rel) => keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets) || (tracked && !shipped.has(rel) && !tracked.has(rel)));
+  const kept = new Set(preserved);
+  const removed = [...present].filter((rel) => !shipped.has(rel) && !kept.has(rel));
+  const problem = replacementProblem(shippedPaths, preserved, opts.keepSkillAssets);
 
   return {
     files,
@@ -854,7 +858,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
     // deploy_block: (FOL-58) turns the scanner's findings into refusals —
     // scanned with what the Checks page passes too: the account's network:
     // and the library's outward tools (Codex review).
-    issues: [...deployIssues(files), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
+    issues: [...(problem ? [problem] : []), ...deployIssues(files), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
     warnings: [...deployWarnings(files), ...socketPriceWarnings(files)],
     blockedBy: runsInFlight(tenant, workspace),
   };

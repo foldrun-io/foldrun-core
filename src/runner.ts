@@ -38,7 +38,7 @@ import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
-import { fillSkillEffort } from "./engine-loop.ts";
+import { skillEffort, SKILL_EFFORT_TOKEN } from "./engine-loop.ts";
 import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -3999,9 +3999,14 @@ async function runStepBody(
     if (conversation) prompt = `${conversation}\n\n${prompt}`;
     // Resolve only the skill instruction, never earlier turns or pasted results.
     const instructionStart = prompt.length - instruction.length;
-    const attemptPrompt = (env: Record<string, string | undefined>, gateway: boolean, level: typeof effort) => {
-      const filled = fillSkillEffort(instruction, model, level, env, gateway);
-      return filled === instruction ? prompt : prompt.slice(0, instructionStart) + filled + prompt.slice(instructionStart + instruction.length);
+    // Fit once against the actual upstream, before egress replaces its URL.
+    const attemptInput = (env: Record<string, string | undefined>, gateway: boolean, level: typeof effort) => {
+      const fitted = skillEffort(model, level, env, gateway);
+      const filled = instruction.replaceAll(SKILL_EFFORT_TOKEN, fitted ?? "${CLAUDE_EFFORT}");
+      return {
+        effort: fitted,
+        prompt: filled === instruction ? prompt : prompt.slice(0, instructionStart) + filled + prompt.slice(instructionStart + instruction.length),
+      };
     };
     if (context) prompt += `\n\n<previous_step_results>\n${context.slice(0, CONTEXT_CHARS)}\n</previous_step_results>`;
     // FOL-668: the files the step's inputs: names (with context: inputs, all it is handed beside its instruction).
@@ -4519,17 +4524,18 @@ async function runStepBody(
         push("info", `reuse: not used — ${manifest.problem}; the agent runs fresh and its answer is not kept`);
         return null;
       }
+      const input = attemptInput(rideEnv, onSupply || !!translator, effort);
       const key = reuseKey({
         tenant,
         workspace: ws,
         agent: step.agent,
         system: systemPrompt,
-        prompt: attemptPrompt(rideEnv, onSupply || !!translator, effort),
+        prompt: input.prompt,
         route: {
           provider: modelRoute?.provider ?? providerLabel ?? null,
           model: wireModel,
           translator: translator?.label ?? null,
-          effort: effort ?? null,
+          effort: input.effort,
           // The reply allowance it ran under: a changed ceiling is a different run (Codex review).
           outputCeiling: outCeiling ?? null,
           maxTurns: step.maxTurns ?? null,
@@ -5266,14 +5272,13 @@ async function runStepBody(
         const declared = primary && Object.keys(providerEnv).length > 0;
         const atDoor = !commandStep && !declared && operatorAtDoorFor(keyName);
         const upstream = declared ? providerEnv : atDoor ? operatorDoorEnv(modelEnv) : modelEnv;
-        const env = commandStep ? {} : proxied(upstream, keyName);
         const translation = commandStep ? null : primary ? primaryTranslator : secondTranslator;
         // Check the original URL and the actual grant. Ordinary egress
         // rewrites the URL too, but forwards tool references unchanged.
         const sdkToolReferences = !!translation || supportsToolReferences(upstream.ANTHROPIC_BASE_URL, grant.secrets[keyName]?.supply?.provider);
-        const level = primary ? effort : fallbackEffort;
-        const userPrompt = attemptPrompt(upstream, (primary && onSupply) || !!translation, level);
-        const a = isolatedArgsOf(env, translation, sdkToolReferences, userPrompt, level);
+        const input = attemptInput(upstream, (primary && onSupply) || !!translation, primary ? effort : fallbackEffort);
+        const env = commandStep ? {} : proxied(upstream, keyName);
+        const a = isolatedArgsOf(env, translation, sdkToolReferences, input.prompt, input.effort);
         // On the args themselves, under a symbol: a copy ({ ...args }) keeps
         // it, and the sandbox never sees it.
         return Object.assign(a, { [METERED_AT_DOOR]: atDoor });
@@ -6269,9 +6274,8 @@ async function runStepBody(
         // The colleagues' inbox, read after every tool call — the same hook
         // a pod uses for a person's messages.
         ...(localInbox ? { inbox: localInbox } : {}),
-        prompt: attemptPrompt(modelEnv, (!fallback && onSupply) || translated, fallback ? fallbackEffort : effort),
+        ...attemptInput(modelEnv, (!fallback && onSupply) || translated, fallback ? fallbackEffort : effort),
         model,
-        effort: fallback ? fallbackEffort : effort,
         systemPrompt,
         allowed,
         ...(disallowedTools.length ? { disallowedTools } : {}),

@@ -417,3 +417,39 @@ test("reconcile, run and restore carry coverage even before the first attachment
     assert.ok(planDeploy(T, W, tree.files, { keepUntracked: true, trackSkillAssets: tree.trackSkillAssets }).removed.includes(added));
   }
 });
+
+for (const baseline of [true, false]) {
+  test(`skipped non-NFC attachments survive restore after ${baseline ? "the journal baseline" : "reconciliation of a covered head"} and later edits`, async () => {
+    setRevisionBackend(deps, ON);
+    const dir = workspaceDir(T, W);
+    const rel = "agents/writer/skills/print/cafe\u0301.png";
+    const bytes = Buffer.from([255, 0]);
+    if (!baseline) {
+      const initial = (await reconcileWorkspace(T, W))!.revision!;
+      assert.ok((await restoreSnapshot(T, W, initial.id))?.trackSkillAssets);
+    }
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), bytes);
+    if (baseline) {
+      writeWorkspaceFile(T, W, "skills/print/first.md", "first");
+      await flushRevisions();
+    } else {
+      assert.equal((await reconcileWorkspace(T, W))?.status, "committed");
+      assert.equal(await reconcileWorkspace(T, W), null);
+    }
+    writeWorkspaceFile(T, W, "skills/print/later.md", "later");
+    await flushRevisions();
+    const { deployWorkspace } = await import("../src/deploy.ts");
+    const revisions = await listRevisionSummaries(T, W);
+    assert.ok(revisions.length >= 2);
+    for (const rev of revisions.slice(0, 2)) {
+      const tree = (await restoreSnapshot(T, W, rev.id))!;
+      assert.equal(tree.trackSkillAssets, false);
+      assert.ok(!tree.files.some((f) => f.path === rel));
+      const result = deployWorkspace(T, W, tree.files, { keepUntracked: true, trackSkillAssets: tree.trackSkillAssets });
+      assert.ok(result.applied, JSON.stringify(result.issues));
+      assert.deepEqual(fs.readFileSync(path.join(dir, rel)), bytes);
+    }
+    await flushRevisions();
+  });
+}

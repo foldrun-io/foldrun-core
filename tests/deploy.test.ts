@@ -21,7 +21,7 @@ import {
   deployedCommit,
   runsInFlight,
 } from "../src/deploy.ts";
-import { keptOnDeploy, type DeployFile } from "../src/store.ts";
+import { keptOnDeploy, saveWorkspace, type DeployFile } from "../src/store.ts";
 
 function withData(body: (root: string) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-deploy-"));
@@ -617,3 +617,40 @@ test("redeploying the same ASCII attachment as base64 makes no revision", async 
     assert.equal(listRevisionsLocal("acme", "desk").length, 1);
   });
 });
+
+test("a legacy deploy cannot replace attachment bytes with a UTF-8 copy or add an attachment", () =>
+  withData((root) => {
+    const legacy = { keepSkillAssets: true };
+    const rel = "agents/writer/skills/print/logo.png";
+    const bytes = Buffer.from([255, 0, 128]);
+    const files = workspace({ [rel]: bytes.toString("utf8") });
+    assert.throws(() => saveWorkspace("acme", "desk", files, legacy), /update the CLI/);
+    assert.ok(!fs.existsSync(path.join(root, "acme")));
+    assert.ok(deployWorkspace("acme", "desk", [...workspace(), { path: rel, content: bytes.toString("base64"), encoding: "base64" }]).applied);
+    for (const request of [files, workspace({ "skills/print//new.svg": "<svg/>" })]) {
+      const result = deployWorkspace("acme", "desk", request, legacy);
+      assert.equal(result.applied, false);
+      assert.match(result.issues[0].message, /update the CLI/);
+    }
+    assert.ok(deployWorkspace("acme", "desk", workspace(), legacy).applied);
+    assert.deepEqual(fs.readFileSync(path.join(root, "acme/workspaces/desk", rel)), bytes);
+  }));
+
+test("a preserved attachment cannot collide with a shipped file or directory during replacement", () =>
+  withData((root) => {
+    const rel = "skills/print/images.md/logo.png";
+    const dir = path.join(root, "acme/workspaces/desk");
+    assert.ok(deployWorkspace("acme", "desk", workspace({ [rel]: "original", "skills/print/live.md": "live" })).applied);
+    for (const opts of [{ keepUntracked: true }, { keepSkillAssets: true }]) {
+      for (const shipped of ["skills/print/images.md", rel + "/inside.md", "skills/Print/images.md/other.md", rel.toUpperCase().replace("SKILLS/", "skills/")]) {
+        const files = workspace({ [shipped]: "new" });
+        const result = deployWorkspace("acme", "desk", files, opts);
+        assert.equal(result.applied, false, shipped);
+        assert.match(result.issues[0].message, /conflicts with preserved|update the CLI/);
+        assert.throws(() => saveWorkspace("acme", "desk", files, opts), /conflicts with preserved|update the CLI/);
+        assert.equal(fs.readFileSync(path.join(dir, rel), "utf8"), "original");
+        assert.equal(fs.readFileSync(path.join(dir, "skills/print/live.md"), "utf8"), "live");
+      }
+    }
+    assert.ok(deployWorkspace("acme", "desk", workspace({ "skills/print/images.md": "new" })).applied);
+  }));

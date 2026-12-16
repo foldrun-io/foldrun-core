@@ -422,6 +422,39 @@ export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>, keepSkil
   );
 }
 
+/** Check the tree that will exist after the swap. The same state file may
+ * deliberately be shipped and kept (the kept bytes win). A file and a
+ * directory, or two spellings on a case-insensitive disk, cannot coexist. */
+export function replacementProblem(shipped: ReadonlySet<string>, preserved: Iterable<string>, legacy = false) {
+  const paths = new Map<string, { name: string; file: boolean; source: string }>();
+  const check = (rel: string, incoming: boolean) => {
+    const parts = rel.split("/");
+    let name = "";
+    for (const part of parts) {
+      name = name ? name + "/" + part : part;
+      const key = name.normalize("NFC").toLowerCase();
+      const file = name === rel;
+      const other = paths.get(key);
+      if (other && (other.file !== file || other.name !== name)) {
+        return { where: other.source, message: `conflicts with ${incoming ? "shipped" : "preserved"} path "${rel}" — check file and folder names and case` };
+      }
+      if (incoming) paths.set(key, { name, file, source: rel });
+      else if (!other) break;
+    }
+  };
+  for (const rel of shipped) {
+    if (legacy && isSkillAsset(rel)) {
+      return { where: rel, message: "update the CLI to deploy skill attachments (Foldrun-Version: 2026-12-17 or later)" };
+    }
+    const issue = check(rel, true);
+    if (issue) return issue;
+  }
+  for (const rel of preserved) {
+    const issue = check(rel, false);
+    if (issue) return issue;
+  }
+}
+
 /** A legacy snapshot knew only editable text. It cannot establish that an
  * attachment was absent. Other binary data is never part of source restore. */
 export function trackedOnRestore(file: DeployFile, trackSkillAssets = false): boolean {
@@ -477,11 +510,6 @@ export function saveWorkspace(
 
   const dir = workspaceDir(tenant, workspace);
 
-  // The scope above has to exist before anything under it runs, and this is
-  // the only chokepoint every hosted workspace passes through — the dashboard's
-  // New button, the API, and `git push` deploys all land here.
-  ensureAccountFiles(tenant);
-
   // A deploy replaces the workspace, but it must not destroy what it never
   // owned. Git is authoritative for the files it ships; the platform owns
   // everything an agent produced at run time. So:
@@ -523,9 +551,8 @@ export function saveWorkspace(
     return !existing || !trackedOnRestore(existing, meta.trackSkillAssets);
   };
 
-  const snapshot = fs.existsSync(dir) ? fs.mkdtempSync(path.join(dataRoot(), ".keep-")) : null;
-  const preserved: string[] = [];
-  if (snapshot) {
+  const keepPaths: string[] = [];
+  if (fs.existsSync(dir)) {
     for (const entry of entriesNoFollow(dir)) {
       const rel = String(entry).split(path.sep).join("/");
       const from = path.join(dir, rel);
@@ -538,6 +565,22 @@ export function saveWorkspace(
       } catch {
         continue; // a file that vanished mid-deploy
       }
+      keepPaths.push(rel);
+    }
+  }
+  const issue = replacementProblem(shipped, keepPaths, meta.keepSkillAssets);
+  if (issue) throw new Error(`${issue.where}: ${issue.message}`);
+
+  // The scope above has to exist before anything under it runs, and this is
+  // the only chokepoint every hosted workspace passes through — the dashboard's
+  // New button, the API, and `git push` deploys all land here.
+  ensureAccountFiles(tenant);
+
+  const snapshot = keepPaths.length ? fs.mkdtempSync(path.join(dataRoot(), ".keep-")) : null;
+  const preserved: string[] = [];
+  if (snapshot) {
+    for (const rel of keepPaths) {
+      const from = path.join(dir, rel);
       const to = path.join(snapshot, rel);
       fs.mkdirSync(path.dirname(to), { recursive: true });
       try {
