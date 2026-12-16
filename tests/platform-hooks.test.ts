@@ -526,6 +526,7 @@ test("deploy refusals name the right place to mend: the team's hook in the team'
   assert.match(deployRefusalMessage({ hook: "freeze", reason: "bug", failed: true, team: true }), /mend it in the team's library \(library\/hooks\/freeze\/\)/);
   assert.match(deployRefusalMessage({ hook: "local", reason: "bug", failed: true }), /deploying a change to hooks\/local\//);
   assert.match(deployRefusalMessage({ hook: "", reason: "the team's library hooks/x: no run.mjs", failed: true }), /team's library or the team's AGENTS\.md/);
+  assert.match(deployRefusalMessage({ hook: "", reason: "the account's AGENTS.md: hooks: is a name or a list of names", failed: true }), /team's library or the team's AGENTS\.md/);
   reset();
   const acct = path.join(ROOT, "acme");
   fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze]\n---\n");

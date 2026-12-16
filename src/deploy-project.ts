@@ -34,7 +34,7 @@ export function deployRefusalMessage(r: NonNullable<DeployHooksSaid["refusedBy"]
   // Refused by the deploy itself, not a hook (a project hook named like a team hook).
   if (!r.failed && !r.hook) return `${r.reason} — nothing was deployed`;
   // The team's own hooks or list: nothing in the project's deploy mends them.
-  if (r.failed && !r.hook && /\bthe team's\b/.test(r.reason)) return `the deploy.before hooks could not be read (${r.reason}), so nothing was deployed — mend it in the team's library or the team's AGENTS.md`;
+  if (r.failed && !r.hook && /\bthe (?:team|account)'s\b/.test(r.reason)) return `the deploy.before hooks could not be read (${r.reason}), so nothing was deployed — mend it in the team's library or the team's AGENTS.md`;
   if (r.failed && !r.hook) return `the deploy.before hooks could not be read (${r.reason}), so nothing was deployed — mend it by deploying a change to hooks/ (or AGENTS.md), or in the editor`;
   if (r.failed && r.team) return `the team's deploy.before hook ${r.hook} failed (${r.reason}), so nothing was deployed — mend it in the team's library (library/hooks/${r.hook}/)`;
   return r.failed
