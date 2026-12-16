@@ -245,7 +245,8 @@ const heldPath = (runId: string, rel: string) => `${RUN_INPUTS_PREFIX}${runId}/$
  * holdRunInputs does, once the run exists.
  */
 export function resolveRunInputs(tenant: string, workspace: string, paths: string[]): RunInputFile[] {
-  const files = readIndex(tenant, workspace).files;
+  const now = Date.now();
+  const files = readIndex(tenant, workspace).files.filter((f) => !isExpiredApiFile(f.path, now));
   const out: RunInputFile[] = [];
   const seen = new Set<string>();
   for (const p of paths) {
@@ -471,6 +472,21 @@ export function mimeFor(rel: string): string {
   return MIME[path.extname(rel).toLowerCase()] ?? "application/octet-stream";
 }
 
+/** The type a file is kept under: its extension's, and only when the
+ *  extension says nothing, the type the upload declared (a plain
+ *  type/subtype, lower-cased, never HTML, XML or script). A known extension is
+ *  never relabelled by a sender. */
+function typeOf(rel: string, declared?: string): string {
+  const byName = mimeFor(rel);
+  if (byName !== "application/octet-stream" || !declared) return byName;
+  const t = declared.split(";")[0].trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/.test(t)) return byName;
+  // Nothing a browser would run or render as a page: HTML, XML (an SVG is
+  // +xml) and script. Office types are zip packages and pass.
+  if (t === "text/html" || t === "application/xhtml+xml" || t === "text/xml" || t === "application/xml" || t.endsWith("+xml") || t.includes("javascript") || t.includes("ecmascript")) return byName;
+  return t;
+}
+
 // ---------- the index ----------
 
 export function readIndex(tenant: string, workspace: string): Index {
@@ -514,13 +530,52 @@ function indexRemove(tenant: string, workspace: string, index: Index, rel: strin
   writeIndex(tenant, workspace, { version: 1, files: index.files.filter((f) => f.path !== rel) });
 }
 
+/**
+ * A Files API object past the expiry its id carries (api-files.ts: the id
+ * `file_<rand>_x<unix seconds, base36>` is the folder). Expired is gone at
+ * every door, not only `/v1/files`: the Storage page, a download, a preview,
+ * a share link and a run's copy no longer find it (Codex review). Its
+ * bytes stay counted until they are deleted (the sweep, plan F2).
+ */
+/** Under `api-files/`, the Files API's own folder. */
+export function isApiFilesPath(rel: string): boolean {
+  return rel === "api-files" || rel.startsWith("api-files/");
+}
+
+/** `api-files/` is the Files API's own (api-files.ts): written by an upload
+ *  alone, so a file's id names the bytes uploaded under it and nothing
+ *  else, as Anthropic's do. Another writer (the Storage page, a run's
+ *  copy-back, a signed upload) is refused, and may still delete. */
+export function assertNotApiFiles(rel: string): string {
+  if (isApiFilesPath(rel)) {
+    throw Object.assign(new Error(`${rel} is under api-files/, which only the Files API (/v1/files) writes: put the file elsewhere`), { status: 409 });
+  }
+  return rel;
+}
+
+export function isExpiredApiFile(rel: string, now = Date.now()): boolean {
+  const m = /^api-files\/file_[a-z2-7]{24}_x([0-9a-z]{1,11})\/[^/]+$/.exec(rel);
+  if (!m) return false;
+  const at = parseInt(m[1], 36);
+  return Number.isSafeInteger(at) && at <= 8_640_000_000 && at * 1000 <= now;
+}
+
+/** The project's Files API objects past their expiry, still in the index
+ *  until something deletes them (api-files.ts sweepExpiredApiFiles). */
+export function expiredApiFiles(tenant: string, workspace: string, now = Date.now()): FileRecord[] {
+  return readIndex(tenant, workspace).files.filter((f) => isExpiredApiFile(f.path, now));
+}
+
 export function listStorage(tenant: string, workspace: string): FileRecord[] {
-  // foldrun's own records (a run's held inputs) are not the workspace's files.
-  return readIndex(tenant, workspace).files.filter((f) => !isReservedPath(f.path)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  // foldrun's own records (a run's held inputs) are not the workspace's files,
+  // and an expired Files API object is no file at all.
+  const now = Date.now();
+  return readIndex(tenant, workspace).files.filter((f) => !isReservedPath(f.path) && !isExpiredApiFile(f.path, now)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export function getFile(tenant: string, workspace: string, rel: string): FileRecord | null {
   const norm = assertFilePath(rel);
+  if (isExpiredApiFile(norm)) return null;
   return readIndex(tenant, workspace).files.find((f) => f.path === norm) ?? null;
 }
 
@@ -1200,12 +1255,12 @@ export async function putFile(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { admit?: StorageAdmit } = {},
+  opts: { admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
 ): Promise<FileRecord> {
   // A person's upload. A run's harvest writes through putFileQuietly, into a
   // workspace that was there when the run began.
   requireWorkspace(tenant, workspace);
-  const record = await putFileQuietly(tenant, workspace, rel, body, by, opts.admit ? { admit: opts.admit } : {});
+  const record = await putFileQuietly(tenant, workspace, rel, body, by, { ...(opts.admit ? { admit: opts.admit } : {}), ...(opts.mime ? { mime: opts.mime } : {}), ...(opts.filesApi ? { filesApi: true } : {}) });
   // A run's copy-back announces once, for all its files, from harvestFiles.
   if (!by.startsWith("run:")) await announceFiles(tenant, workspace, [record.path], by);
   return record;
@@ -1217,9 +1272,11 @@ async function putFileQuietly(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { secret?: string | null; admit?: StorageAdmit } = {},
+  opts: { secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
 ): Promise<FileRecord> {
   const norm = assertNotReserved(assertFilePath(rel));
+  if (!opts.filesApi) assertNotApiFiles(norm);
+  const mime = typeOf(norm, opts.mime);
   if (body.length > maxBytes()) {
     throw new Error(`${norm} is ${Math.round(body.length / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
   }
@@ -1293,13 +1350,13 @@ async function putFileQuietly(
     // collected this very blob (it was unreferenced then). We hold the bytes,
     // so put them back before the index points at them. put is a no-op when
     // the object is there.
-    if (!(await driver.has(key))) await driver.put(key, body, mimeFor(norm));
+    if (!(await driver.has(key))) await driver.put(key, body, mime);
 
     const record: FileRecord = {
       path: norm,
       sha,
       size: body.length,
-      mime: mimeFor(norm),
+      mime,
       updatedAt: new Date().toISOString(),
       by,
       ...(opts.secret ? { secret: opts.secret } : {}),
@@ -1327,7 +1384,7 @@ export async function registerUpload(
   by: string,
   opts: { admit?: StorageAdmit } = {},
 ): Promise<FileRecord> {
-  const norm = assertNotReserved(assertFilePath(rel));
+  const norm = assertNotApiFiles(assertNotReserved(assertFilePath(rel)));
   if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("expected a sha256");
   requireWorkspace(tenant, workspace);
   const driver = driverFor(tenant, workspace);
@@ -1498,6 +1555,9 @@ export async function downloadUrl(
   opts: { inline?: boolean } = {},
 ): Promise<string | null> {
   const inlineType = opts.inline ? previewType(record.path) ?? undefined : undefined;
+  // A Files API object that expires is streamed, never signed: a link signed
+  // for five minutes must not outlive its expiry (Codex review).
+  if (/^api-files\/file_[a-z2-7]{24}_x[0-9a-z]{1,11}\/[^/]+$/.test(record.path)) return null;
   return driverFor(tenant, workspace).presignGet(
     blobKey(tenant, workspace, record.sha),
     path.basename(record.path),
@@ -1537,7 +1597,7 @@ export async function uploadUrl(
   size?: number,
   opts: { admit?: StorageAdmit } = {},
 ): Promise<string | null> {
-  const norm = assertNotReserved(assertFilePath(rel));
+  const norm = assertNotApiFiles(assertNotReserved(assertFilePath(rel)));
   if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("expected a sha256");
   requireWorkspace(tenant, workspace);
   // The limits, before a byte moves, and the length signed into the URL so
@@ -1668,10 +1728,16 @@ export async function materializeFiles(tenant: string, workspace: string): Promi
   const root = path.join(workspaceDir(tenant, workspace), STORAGE_DIR);
   const driver = driverFor(tenant, workspace);
   const brought: string[] = [];
+  // The Files API's objects are not a run's files (F1): a copy here could be
+  // edited in place through a hard link to the blob, outlive the file's
+  // expiry or delete, and serve a share's fallback. Any copy an older build
+  // made goes, on every machine that stages a run.
+  fs.rmSync(path.join(root, "api-files"), { recursive: true, force: true });
 
   for (const record of readIndex(tenant, workspace).files) {
-    // A run's held inputs are staged into its own step, never mirrored.
-    if (isReservedPath(record.path)) continue;
+    // A run's held inputs are staged into its own step, never mirrored; nor
+    // are the Files API's objects (removed whole below).
+    if (isReservedPath(record.path) || isApiFilesPath(record.path)) continue;
     const target = path.join(root, record.path);
     try {
       const stat = fs.statSync(target);
