@@ -46,9 +46,13 @@ test("a blank workspace has no agents, flows or example knowledge", () => {
 test("an agent is copied with its own skills, without its memory", () => {
   withData(() => {
     desks();
+    const asset = "agents/reviewer/skills/house-style/logo.png";
+    const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    fs.writeFileSync(path.join(workspaceDir("acme", "blog"), asset), bytes);
     const r = importAgent("acme", "blog", "reviewer", "fresh", { by: "test" });
+    assert.deepEqual(fs.readFileSync(path.join(workspaceDir("acme", "fresh"), asset)), bytes);
     assert.equal(r.name, "reviewer");
-    assert.deepEqual(r.files.sort(), ["agents/reviewer/agent.md", "agents/reviewer/skills/house-style/SKILL.md"]);
+    assert.deepEqual(r.files.sort(), ["agents/reviewer/agent.md", "agents/reviewer/skills/house-style/SKILL.md", asset]);
     assert.equal(fs.existsSync(path.join(workspaceDir("acme", "fresh"), "agents/reviewer/memory")), false);
     assert.deepEqual(listAgents("acme", "fresh").map((a) => a.name), ["reviewer"]);
     // What the copy names that the target lacks, said — not refused.

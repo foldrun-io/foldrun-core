@@ -37,7 +37,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
-import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, assertEditablePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
+import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, readWorkspaceFileSent, assertEditablePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
+import { attachmentSent, deployFile, isSkillAsset, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { dataRoot } from "./paths.ts";
 import { processState } from "./process-state.ts";
 import { opsError, opsLog } from "./ops-log.ts";
@@ -197,11 +198,6 @@ export function setBlobCache(c: BlobCache | null): void {
 type EntryFile = RevisionFile & {
   base?: string | null;
   handed?: string | null;
-  /** `after` is the file's bytes in base64: a file that is not UTF-8 text (an
-   *  image, a database). Such an entry is written down as version 2, which a
-   *  release from before 13 Nov 2026 sets aside instead of committing the
-   *  base64 as the file's text. */
-  enc?: "base64";
 };
 const bytesOfEntry = (f: EntryFile): Buffer => Buffer.from(f.after ?? "", f.enc === "base64" ? "base64" : "utf8");
 /** Is this exactly the UTF-8 of some text? (What a history page can show.) */
@@ -288,8 +284,10 @@ function journalChange(tenant: string, scope: string, files: RevisionFile[], met
   // history record, not the journal's (it can be a quarter megabyte a file).
   // The account shelf's paths are `<kind>/<file>` in its own history and
   // `library/<kind>/<file>` in its revisions (its folder is the account's).
-  const slim = files.map((f) => ({ path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after }));
-  enqueue(tenant, scope, { id: crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, restoredFrom: restoring.get(k) });
+  const slim = files.map((f) => ({ path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after, ...(f.enc ? { enc: f.enc } : {}) }));
+  // The operation id survives in both revision stores. Mark source writes
+  // whose journal includes skill attachments, even when the last was deleted.
+  enqueue(tenant, scope, { id: "assets-" + crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, restoredFrom: restoring.get(k) });
 }
 
 function enqueue(tenant: string, scope: string, entry: Entry): void {
@@ -2126,30 +2124,31 @@ export async function readRevisionDetail(tenant: string, workspace: string, id: 
   return { id: r.id, at: r.at, by: r.by, message: r.message, commit: null, files };
 }
 
-/** The whole tree at a revision (the files a restore would bring back), text.
+/** The whole tree at a revision (the files a restore would bring back).
  *  All of it or an error: a file whose blob cannot be had throws BlobMissing.
  *  Until 9 Nov 2026 such a file was left out, and a tree that lacks a file is
  *  indistinguishable from one where it was deleted — a restore from it would
  *  have removed the file from the folder (FOL-152). Through history.ts the
  *  error answers "no snapshot", and the restore refuses. */
-export async function snapshotFiles(tenant: string, workspace: string, id: string): Promise<{ path: string; content: string }[] | null> {
+export async function snapshotFiles(tenant: string, workspace: string, id: string): Promise<DeployFile[] | null> {
+  return (await revisionSnapshot(tenant, workspace, id))?.files ?? null;
+}
+
+async function revisionSnapshot(tenant: string, workspace: string, id: string) {
   const deps = S.backend;
   if (!deps) return null;
   const r = await deps.revisions.revision({ tenant, workspace }, id);
   if (!r) return null;
   const m = await loadManifest(deps, tenant, r.authored);
-  const out: { path: string; content: string }[] = [];
+  const out: DeployFile[] = [];
   for (const [p, e] of Object.entries(m.files).sort(([a], [b]) => a.localeCompare(b))) {
     const b = await blobBytes(deps, tenant, e.sha);
     if (!b) throw new BlobMissing(p, e.sha);
-    // Text only: this is what a restore writes back through a deploy, as text.
-    // A binary file is left where it is, as files outside history always were
-    // (13 Nov 2026: until then its bytes were decoded as text here, and a
-    // restore would have written the damaged copy over the file).
-    if (!isText(b)) continue;
-    out.push({ path: p, content: b.toString("utf8") });
+    // A deploy can restore skill attachments. Other binary files stay on disk.
+    if (isSkillAsset(p.replace(/^library\//, ""))) out.push(deployFile(p, b));
+    else if (!b.includes(0) && isText(b)) out.push({ path: p, content: b.toString("utf8") });
   }
-  return out;
+  return { files: out, trackSkillAssets: /^j[br]-assets-/.test(r.opId) };
 }
 
 /** Restore = a NEW revision pointing at an old one's blobs. History is kept;
@@ -2179,7 +2178,7 @@ async function guarded<T>(what: string, tenant: string, workspace: string, fn: (
 const view: RevisionView = {
   list: (t, w, o) => guarded("list", t, w, () => listRevisionSummaries(t, w, o)),
   read: (t, w, id, p) => guarded("read", t, w, () => readRevisionDetail(t, w, id, p)),
-  snapshot: (t, w, id) => guarded("snapshot", t, w, () => snapshotFiles(t, w, id)),
+  snapshot: (t, w, id) => guarded("snapshot", t, w, () => revisionSnapshot(t, w, id)),
   get: (t, w, id) => guarded("get", t, w, () => revisionSummary(t, w, id)),
   // guarded() answers null whenever the journal is off; reads too, for a
   // pod that keeps no history of its own (history.ts storeServes).
@@ -2192,15 +2191,18 @@ const view: RevisionView = {
  *  the head has it; null otherwise, and the caller reads the folder (the
  *  fallback is the point: a head behind the folder, a missing blob, a store
  *  that is down, a binary file the tree reader never recorded). */
-export async function readHeadText(tenant: string, workspace: string, rel: string): Promise<string | null> {
+async function readHeadBytes(tenant: string, workspace: string, rel: string): Promise<Buffer | null> {
   if (!revisionReadsOn() || headBehind(tenant, workspace, rel)) return null;
   try {
-    const b = await readAtHead(tenant, workspace, rel);
-    return b ? b.toString("utf8") : null;
+    return await readAtHead(tenant, workspace, rel);
   } catch (err) {
     opsError("revisions.read_failed", err, { tenant, workspace }, "warn");
     return null;
   }
+}
+
+export async function readHeadText(tenant: string, workspace: string, rel: string): Promise<string | null> {
+  return (await readHeadBytes(tenant, workspace, rel))?.toString("utf8") ?? null;
 }
 
 /** The folder and the head were seen to disagree (a run's stage-in compares
@@ -2261,4 +2263,10 @@ export async function readWorkspaceFileVia(tenant: string, workspace: string, re
   const p = assertEditablePath(rel);
   const head = await readHeadText(tenant, workspace, p);
   return head !== null ? head : readWorkspaceFile(tenant, workspace, rel);
+}
+
+export async function readWorkspaceFileSentVia(tenant: string, workspace: string, rel: string): Promise<SentFile> {
+  if (!isSkillAsset(rel)) return { content: await readWorkspaceFileVia(tenant, workspace, rel) };
+  const head = await readHeadBytes(tenant, workspace, rel);
+  return head !== null ? attachmentSent(head) : readWorkspaceFileSent(tenant, workspace, rel);
 }

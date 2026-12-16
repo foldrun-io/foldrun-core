@@ -70,6 +70,7 @@ export interface ScanFile {
   /** Relative to the workspace root (`agents/x/agent.md`), or `library/…`. */
   path: string;
   content: string;
+  encoding?: "base64";
 }
 
 export interface ScanFinding {
@@ -1922,6 +1923,8 @@ function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullab
 }
 
 export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFinding[] {
+  // Scan what the file holds, never the base64 that carried it here.
+  if (files.some((f) => f.encoding)) files = files.map((f) => f.encoding === "base64" ? { path: f.path, content: Buffer.from(f.content, "base64").toString("utf8") } : f);
   const want = options.only?.length ? new Set(options.only) : null;
   const enabled = (rule: string) => !want || want.has(rule) || want.has(scanRule(rule)?.category ?? "") || rule === "check/ignore-needs-reason";
   const findings: ScanFinding[] = [];

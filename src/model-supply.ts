@@ -602,6 +602,7 @@ const QWEN38_RUNS: Record<string, string> = { low: "low", medium: "medium", high
 export function effortRunsAs(provider: SupplyProviderName, model: string, word: string): string | null {
   if (!(EFFORT_ORDER as readonly string[]).includes(word)) return null;
   const p = SUPPLY_PROVIDERS[provider];
+  if ((p.send?.fields && !p.send.fields.includes("output_config")) || p.send?.drop?.includes("output_config")) return null;
   if (p.send?.effort) return p.send.effort[word] ?? null;
   if (provider === "deepseek") return DEEPSEEK_RUNS[word] ?? null;
   if (provider === "qwen" && /^qwen3\.8/i.test(model)) return QWEN38_RUNS[word] ?? null;

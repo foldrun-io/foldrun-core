@@ -15,10 +15,11 @@ import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore, type RevisionStore } from "../src/revision-store.ts";
 import {
   setRevisionBackend, resetJournalForTests, setBlobCache, flushRevisions, pendingRevisions, readAtHead, listRevisionSummaries, readRevisionDetail,
-  snapshotFiles, restoreRevision, reconcileWorkspace, needsReconcile, type BlobCache,
+  snapshotFiles, restoreRevision, reconcileWorkspace, needsReconcile, readWorkspaceFileSentVia, readWorkspaceFileVia, type BlobCache,
 } from "../src/workspace-revisions.ts";
 import { headsOf, manifestsAt, type Deps } from "../src/publish.ts";
 import { MODE_EXEC } from "../src/manifest.ts";
+import { restoreSnapshot } from "../src/history.ts";
 
 const T = "acme";
 const W = "desk";
@@ -345,4 +346,44 @@ test("a revision one of whose blobs is missing has no snapshot: never a tree tha
   // Through history (what the restore route asks): no snapshot, so the restore
   // refuses, rather than a tree that would delete memory/notes.md.
   assert.equal(await snapshotAt(T, W, rev.id), null);
+});
+
+test("the journal stores a skill attachment as the bytes a deploy restores", async () => {
+  setRevisionBackend(deps, ON);
+  writeWorkspaceFile(T, W, "skills/print/SKILL.md", "---\ndescription: Print it.\n---\n");
+  await flushRevisions();
+  const file = "skills/print/sample.pdf";
+  const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  writeWorkspaceFile(T, W, file, bytes);
+  await flushRevisions();
+  assert.deepEqual(await readAtHead(T, W, file), bytes);
+  const [latest] = await listRevisionSummaries(T, W);
+  assert.equal((await restoreSnapshot(T, W, latest.id))?.trackSkillAssets, true);
+  const snapshot = await snapshotFiles(T, W, latest.id);
+  assert.deepEqual(snapshot?.find((f) => f.path === file), { path: file, content: bytes.toString("base64"), encoding: "base64" });
+  // Distinguish the revision from the folder, then switch reads off.
+  fs.writeFileSync(path.join(workspaceDir(T, W), file), "PDF ");
+  assert.deepEqual(await readWorkspaceFileSentVia(T, W, file), { content: bytes.toString("base64"), encoding: "base64" });
+  await assert.rejects(readWorkspaceFileVia(T, W, file), /not an editable path/);
+  setRevisionBackend(deps, { ...ON, read: () => false });
+  assert.deepEqual(await readWorkspaceFileSentVia(T, W, file), { content: Buffer.from("PDF ").toString("base64"), encoding: "base64" });
+});
+
+test("renaming and deleting a skill attachment preserves bytes in the journal", async () => {
+  setRevisionBackend(deps, ON);
+  const from = "skills/memory/old.bin";
+  const to = "agents/writer/skills/other/new.png";
+  const bytes = Buffer.from([0xff, 0, 1]);
+  writeWorkspaceFile(T, W, from, bytes);
+  await flushRevisions();
+  assert.throws(() => renameWorkspaceFile(T, W, from, "flows/other.md"));
+  assert.throws(() => renameWorkspaceFile(T, W, from, "skills/other/.hidden/file.png"));
+  renameWorkspaceFile(T, W, from, to);
+  await flushRevisions();
+  assert.deepEqual(await readAtHead(T, W, to), bytes);
+  assert.equal(await readAtHead(T, W, from), null);
+  deleteWorkspacePath(T, W, to);
+  await flushRevisions();
+  assert.equal(await readAtHead(T, W, to), null);
+  assert.ok(!fs.existsSync(path.join(workspaceDir(T, W), "skills/memory/log.md")));
 });

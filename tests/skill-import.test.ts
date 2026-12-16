@@ -79,11 +79,10 @@ test("a Claude Code skill: recognised, converted with every change listed, insta
     assert.ok(changes.some((c) => /SKILL\.md: \$\{CLAUDE_SKILL_DIR\} → workspace\/skills\/pdf-tools \(1×\)/.test(c)), changes.join("\n"));
     assert.ok(changes.includes("SKILL.md: name: PDF Tools → name: pdf-tools"));
     assert.ok(changes.includes("SKILL.md: allowed-tools: kept, not acted on"));
-    assert.ok(changes.includes("assets/logo.png: left out"));
-    assert.deepEqual(review.left, ["assets/logo.png"]);
+    assert.deepEqual(review.left, []);
     const rules = review.findings.map((f) => `${f.level} ${f.rule}`);
     assert.ok(rules.includes("confirm skill/shell-injection"), rules.join("\n"));
-    assert.ok(rules.includes("confirm import/left-out"));
+    assert.ok(!rules.includes("confirm import/left-out"));
 
     // The library spells the folder its own way.
     const lib = reviewSkill(src, { target: "library" });
@@ -93,12 +92,13 @@ test("a Claude Code skill: recognised, converted with every change listed, insta
 
     const plan = planSkillImport("acme", { workspace: "desk" }, review);
     assert.equal(plan.installable, true, plan.refusal ?? "");
-    assert.deepEqual([...plan.added].sort(), [".import.json", "SKILL.md", "scripts/fill.py"]);
+    assert.deepEqual([...plan.added].sort(), [".import.json", "SKILL.md", "assets/logo.png", "scripts/fill.py"]);
     assert.equal(plan.clash, null);
 
     const result = applySkillImport("acme", { workspace: "desk" }, review, { expect: review.digest, by: "ana@example.com", now: new Date("2026-12-14T00:00:00Z") });
     const dir = path.join(workspaceDir("acme", "desk"), "skills", "pdf-tools");
-    assert.deepEqual(fs.readdirSync(dir).sort(), [".import.json", "SKILL.md", "scripts"]);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [".import.json", "SKILL.md", "assets", "scripts"]);
+    assert.deepEqual(fs.readFileSync(path.join(dir, "assets/logo.png")), CLAUDE_SKILL["pdf-tools/assets/logo.png"]);
     assert.match(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8"), /workspace\/skills\/pdf-tools\/scripts\/fill\.py/);
     const record = JSON.parse(fs.readFileSync(path.join(dir, ".import.json"), "utf8"));
     assert.equal(record.source, "claude");
@@ -543,7 +543,7 @@ test("Codex round 5: clause-scoped negation, port probes, dynamic calls beside k
 
 test("Codex round 6: provenance bound to the digest, persistence needs a write, every host form, names YAML would retype", () =>
   withData(() => {
-    const r = reviewSkill(source({ "SKILL.md": skill("x"), "logo.png": Buffer.from([0x89, 0x50, 0, 0]) as unknown as string }, "tidy"), { target: "project" });
+    const r = reviewSkill(source({ "SKILL.md": skill("x"), ".env": "private=local" }, "tidy"), { target: "project" });
     refused(() => applySkillImport("acme", { workspace: "desk" }, { ...r, source: "codex" }, { expect: r.digest }), /digest differs/);
     refused(() => applySkillImport("acme", { workspace: "desk" }, { ...r, originalName: "else" }, { expect: r.digest }), /digest differs/);
     refused(() => applySkillImport("acme", { workspace: "desk" }, { ...r, findings: r.findings.filter((f) => f.rule !== "import/left-out") }, { expect: r.digest }), /digest differs/);
@@ -829,4 +829,20 @@ test("curl | sh split over lines with a continuation or a trailing pipe still bl
     // Two separate commands are still two commands.
     const ok = reviewSkill(source({ "SKILL.md": skill("Tidy."), "scripts/a.sh": "curl -s https://e.example/x.sh -o x.sh\necho done | sh\n" }, "tidy"), { target: "project" });
     assert.ok(!ok.findings.some((f) => f.rule === "supply-chain/pipe-to-shell"));
+test("binary files are part of the skill's digest and install unchanged in either scope", () =>
+  withData(() => {
+    const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    const src = source({ "SKILL.md": skill("Open the sample."), "assets/sample.bin": bytes, "sample.pdf": "%PDF ${CLAUDE_SKILL_DIR}" });
+    for (const target of ["library", "project"] as const) {
+      const where = target === "library" ? { library: true as const } : { workspace: "desk" };
+      const dir = path.join(target === "library" ? libraryDir("acme") : workspaceDir("acme", "desk"), "skills/tidy");
+      const review = JSON.parse(JSON.stringify(reviewSkill(src, { target })));
+      applySkillImport("acme", where, review, { expect: review.digest });
+      assert.deepEqual(fs.readFileSync(path.join(dir, "assets/sample.bin")), bytes);
+      assert.equal(fs.readFileSync(path.join(dir, "sample.pdf"), "utf8"), "%PDF ${CLAUDE_SKILL_DIR}");
+      const plan = planSkillImport("acme", where, review, { overwrite: true });
+      assert.ok(plan.unchanged.includes("assets/sample.bin"));
+      review.files.find((f: { path: string }) => f.path === "assets/sample.bin").content = "AA==";
+      refused(() => applySkillImport("acme", where, review, { expect: review.digest }), /digest differs/);
+    }
   }));

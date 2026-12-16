@@ -42,7 +42,9 @@ import {
   workspaceDir,
   type DeployFile,
 } from "./store.ts";
-import { recordRevision, type RevisionFile } from "./history.ts";
+import { deployFile, fileBytes, isSkillAsset, SKILL_MEMBER } from "./deploy-file.ts";
+import { readPlain } from "./safe-open.ts";
+import { recordRevision, revisionFile, type RevisionFile } from "./history.ts";
 import { libraryDir, libraryTools } from "./library.ts";
 import { discoverSkills } from "./runner.ts";
 import { listSecrets } from "./secrets.ts";
@@ -100,7 +102,7 @@ const NOT_PACKAGED =
 export function isPackagedPath(rel: string): boolean {
   if (rel === "AGENTS.md" || rel === "project.md") return true;
   if (!AUTHORED_TOP.has(rel.split("/")[0]!)) return false;
-  return !NOT_PACKAGED.test(rel) && isEditablePath(rel);
+  return !NOT_PACKAGED.test(rel) && (isEditablePath(rel) || isSkillAsset(rel));
 }
 
 /** Largest one file in a package — what a deploy carries, not the 512 KB a
@@ -114,7 +116,7 @@ export function packageOf(tenant: string, workspace: string, kind: PackageKind, 
   if (!listWorkspaces(tenant).some((w) => w.name === workspace)) {
     throw new PackageError(`no project called "${workspace}" in this account`, 404);
   }
-  const all = listWorkspaceFiles(tenant, workspace).filter(isPackagedPath);
+  const all = listWorkspaceFiles(tenant, workspace, { skillAssets: true }).filter(isPackagedPath);
   const read = (p: string) => readWorkspaceFile(tenant, workspace, p);
 
   let paths: string[];
@@ -128,7 +130,10 @@ export function packageOf(tenant: string, workspace: string, kind: PackageKind, 
     label = name;
     paths = kind === "flow" ? flowClosure(tenant, workspace, name, all, read) : agentClosure([name], all, read, false);
   }
-  const files = paths.sort().map((p) => ({ path: p, content: read(p) }));
+  const root = workspaceDir(tenant, workspace);
+  const files = paths.sort().map((p) => isSkillAsset(p)
+    ? deployFile(p, readPlain(path.join(root, p), { root }))
+    : { path: p, content: read(p) });
   return {
     manifest: {
       format: "foldrun-package",
@@ -146,7 +151,7 @@ export function packageOf(tenant: string, workspace: string, kind: PackageKind, 
 export function packageZip(pkg: Package): Buffer {
   return zip([
     { path: MANIFEST_FILE, data: Buffer.from(`${JSON.stringify(pkg.manifest, null, 2)}\n`) },
-    ...pkg.files.map((f) => ({ path: f.path, data: Buffer.from(f.content, "utf8") })),
+    ...pkg.files.map((f) => ({ path: f.path, data: fileBytes(f) })),
   ]);
 }
 
@@ -261,6 +266,10 @@ export function readPackage(buf: Buffer): Package {
       skipped.push(e.path);
       continue;
     }
+    if (isSkillAsset(e.path)) {
+      files.push(deployFile(e.path, e.data));
+      continue;
+    }
     const content = e.data.toString("utf8");
     if (!Buffer.from(content, "utf8").equals(e.data)) throw new PackageError(`${e.path} is not UTF-8 text`, 400);
     try {
@@ -357,7 +366,7 @@ export function planImport(tenant: string, workspace: string, pkg: Package): Imp
       continue;
     }
     if (!exists || !fs.existsSync(abs)) added.push(f.path);
-    else if (sameText(fs.readFileSync(abs, "utf8"), f.content)) unchanged.push(f.path);
+    else if (isSkillAsset(f.path) ? fs.readFileSync(abs).equals(fileBytes(f)) : sameText(fs.readFileSync(abs, "utf8"), f.content)) unchanged.push(f.path);
     else overwritten.push(f.path);
   }
   // Checked before anything is written, so an import is all or nothing: a
@@ -421,10 +430,10 @@ export function applyImport(
     for (const f of pkg.files) {
       if (!write.has(f.path)) continue;
       const abs = path.join(dir, f.path);
-      const before = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null;
+      const before = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, normalized(f.content));
-      changes.push({ path: f.path, before, after: null });
+      fs.writeFileSync(abs, isSkillAsset(f.path) ? fileBytes(f) : normalized(f.content));
+      changes.push(revisionFile(f.path, before, f));
       // Same rule as writeWorkspaceFile: code is executable wherever it lives.
       if (isCode(f.path)) fs.chmodSync(abs, 0o755);
     }
@@ -434,7 +443,7 @@ export function applyImport(
       const abs = path.join(dir, c.path);
       try {
         if (c.before === null) fs.rmSync(abs, { force: true });
-        else fs.writeFileSync(abs, c.before);
+        else fs.writeFileSync(abs, c.before, c.beforeEnc);
       } catch {
         // best effort — the error below is the one to report
       }
@@ -442,6 +451,7 @@ export function applyImport(
     throw new PackageError(`the import could not be written, and nothing was kept: ${err instanceof Error ? err.message : String(err)}`, 500, { cause: err });
   }
   for (const c of changes) {
+    if (SKILL_MEMBER.test(c.path)) continue;
     const abs = path.join(dir, c.path);
     syncBundleFor(abs, c.before === null ? "Creation" : "Update");
     c.after = fs.readFileSync(abs, "utf8");

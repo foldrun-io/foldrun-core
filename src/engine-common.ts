@@ -42,6 +42,11 @@ export const TIER_DEFAULTS: Record<string, string> = {
   opus: "claude-opus-5-5",
 };
 
+export function engineModel(written: string, env: Record<string, string | undefined>): string {
+  const model = resolveModel(written);
+  return familyRemap(model, env) ?? (Object.hasOwn(TIER_DEFAULTS, model) ? TIER_DEFAULTS[model] : undefined) ?? model;
+}
+
 export type Json = Record<string, unknown>;
 export type Block = Json & { type: string };
 export type HookFn = (input: Json, toolUseId?: string, extra?: { signal: AbortSignal }) => Promise<Json | undefined> | Json | undefined;
@@ -314,7 +319,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   if (!written) throw new Error(`the ${engine} engine needs a model`);
   // The same model words a step takes (FOL-753): a retired tier word runs
   // on its family (resolveModel), a pinned family (`opus-5.5`) is its full id.
-  const model = resolveModel(written);
+  const model = engineModel(written, env);
   const limits = commandLimitsOf(options.commandLimits);
   // Tools the host brings, as EngineTool objects: they sit beside the
   // built-in ones and go through canUseTool and the hooks like them.
@@ -353,7 +358,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     // Only a bare family is remapped, as admission reads it (wireModelOf).
     // A set remap wins even when it names the family itself; the
     // runtime's default only when it is unset.
-    model: familyRemap(model, env) ?? (Object.hasOwn(TIER_DEFAULTS, model) ? TIER_DEFAULTS[model] : undefined) ?? model,
+    model,
     systemPrompt: typeof options.systemPrompt === "string" ? options.systemPrompt : "",
     ...(typeof options.systemTail === "string" && options.systemTail ? { systemTail: options.systemTail } : {}),
     // Bash says the limits it keeps here (Codex): the model plans its commands from the description.

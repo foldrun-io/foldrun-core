@@ -39,6 +39,7 @@ import { processState } from "./process-state.ts";
 import path from "node:path";
 import crypto from "node:crypto";
 import { dataRoot } from "./paths.ts";
+import { deployFile, isSkillAsset, type DeployFile } from "./deploy-file.ts";
 import { mirrorOn } from "./mirror-base.ts";
 
 /**
@@ -75,7 +76,7 @@ function readTree(tenant: string, scope: string): RevisionFile[] | null {
   return null;
 }
 
-/** The scope's tree as the registered readers see it (text files only), or null. */
+/** The scope's tree as the registered readers see it, or null. */
 export function currentTree(tenant: string, scope: string): RevisionFile[] | null {
   return readTree(tenant, scope);
 }
@@ -140,6 +141,19 @@ export interface RevisionFile {
   before: string | null;
   /** Null when the change deleted it. */
   after: string | null;
+  /** The journal already uses enc for a run's binary output. */
+  enc?: "base64";
+  beforeEnc?: "base64";
+}
+
+export function revisionFile(path: string, before?: DeployFile | Buffer | null, after?: DeployFile | Buffer): RevisionFile {
+  const was = Buffer.isBuffer(before) ? deployFile(path, before) : before;
+  const now = Buffer.isBuffer(after) ? deployFile(path, after) : after;
+  return {
+    path, before: was?.content ?? null, after: now?.content ?? null,
+    ...(was?.encoding ? { beforeEnc: was.encoding } : {}),
+    ...(now?.encoding ? { enc: now.encoding } : {}),
+  };
 }
 
 export interface Revision {
@@ -201,7 +215,10 @@ export function recordRevision(
   files: RevisionFile[],
   meta: { by?: string; message?: string; id?: string; commit?: string | null } = {},
 ): Revision | null {
-  const changed = files.filter((f) => f.before !== f.after);
+  const changed = files.filter((f) => {
+    if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
+    return !Buffer.from(f.before, f.beforeEnc).equals(Buffer.from(f.after, f.enc));
+  });
   if (changed.length === 0) return null;
 
   // A pod whose folders are a copy of the heads (revisions.mirror): the
@@ -218,7 +235,7 @@ export function recordRevision(
     } catch {
       // the revision store is not allowed to break a save; workspace-revisions logs and retries
     }
-    return { id: meta.id ?? newRevisionId(), at, by, message, commit: meta.commit ?? null, files: changed.map((f) => ({ path: f.path, before: clip(f.before), after: clip(f.after) })) };
+    return { id: meta.id ?? newRevisionId(), at, by, message, commit: meta.commit ?? null, files: changed.map((f) => ({ path: f.path, before: clip(f.before, f.beforeEnc), after: clip(f.after, f.enc) })) };
   }
 
   const dir = historyDir(tenant, scope);
@@ -239,8 +256,8 @@ export function recordRevision(
     commit: meta.commit ?? null,
     files: changed.map((f) => ({
       path: f.path,
-      before: clip(f.before),
-      after: clip(f.after),
+      before: clip(f.before, f.beforeEnc),
+      after: clip(f.after, f.enc),
     })),
   };
   assertSafeName(rev.id, "revision id");
@@ -268,7 +285,7 @@ export function recordRevision(
 
 // ----------------------------------------------------------------- snapshots
 
-const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+const sha256 = (s: string | Buffer) => crypto.createHash("sha256").update(s).digest("hex");
 const treePath = (tenant: string, scope: string, id: string) => path.join(historyDir(tenant, scope), "trees", `${id}.json`);
 const blobPath = (tenant: string, scope: string, sha: string) => path.join(historyDir(tenant, scope), "blobs", sha.slice(0, 2), sha);
 
@@ -287,12 +304,13 @@ function snapshot(tenant: string, scope: string, id: string): boolean {
   const files: Record<string, string> = {};
   for (const f of tree) {
     if (f.after === null) continue;
-    const sha = sha256(f.after);
+    const bytes = f.enc ? Buffer.from(f.after, f.enc) : f.after;
+    const sha = sha256(bytes);
     const blob = blobPath(tenant, scope, sha);
     if (!fs.existsSync(blob)) {
       fs.mkdirSync(path.dirname(blob), { recursive: true });
       const tmp = `${blob}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, f.after);
+      fs.writeFileSync(tmp, bytes);
       fs.renameSync(tmp, blob);
     }
     files[f.path] = sha;
@@ -300,7 +318,7 @@ function snapshot(tenant: string, scope: string, id: string): boolean {
   const file = treePath(tenant, scope, id);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ v: 1, files }));
+  fs.writeFileSync(tmp, JSON.stringify({ v: 2, files }));
   fs.renameSync(tmp, file);
   return true;
 }
@@ -312,17 +330,28 @@ export function hasSnapshotLocal(tenant: string, scope: string, id: string): boo
 }
 
 /** The whole tree at revision `id`, or null when it has no snapshot. */
-export function snapshotAtLocal(tenant: string, scope: string, id: string): { path: string; content: string }[] | null {
+export function snapshotAtLocal(tenant: string, scope: string, id: string): DeployFile[] | null {
   assertSafeName(id, "revision id");
+  return localRestoreSnapshot(tenant, scope, id)?.files ?? null;
+}
+
+export interface RestoreSnapshot {
+  files: DeployFile[];
+  trackSkillAssets: boolean;
+}
+
+function localRestoreSnapshot(tenant: string, scope: string, id: string): RestoreSnapshot | null {
   let manifest: { v: number; files: Record<string, string> };
   try {
     manifest = JSON.parse(fs.readFileSync(treePath(tenant, scope, id), "utf8"));
   } catch {
     return null;
   }
-  return Object.entries(manifest.files ?? {})
-    .map(([p, sha]) => ({ path: p, content: fs.readFileSync(blobPath(tenant, scope, sha), "utf8") }))
+  const files = Object.entries(manifest.files ?? {})
+    .map(([p, sha]) => deployFile(p, fs.readFileSync(blobPath(tenant, scope, sha))))
+    .filter((f) => !f.encoding || isSkillAsset(f.path))
     .sort((a, b) => a.path.localeCompare(b.path));
+  return { files, trackSkillAssets: manifest.v >= 2 };
 }
 
 /** Every revision of the scope that has a snapshot — one listing, rather
@@ -443,8 +472,14 @@ function pick(all: RevisionSummary[], want: { moment: number } | { id: string })
   return hit ? { id: hit.id, at: hit.at, by: hit.by, message: hit.message } : null;
 }
 
-const clip = (s: string | null) =>
-  s === null ? null : s.length > MAX_INLINE ? `[${s.length} bytes — too large to keep inline]` : s;
+const clip = (s: string | null, enc?: "base64") => {
+  if (s === null) return null;
+  if (enc) {
+    const bytes = Buffer.from(s, enc);
+    return `(binary file, ${bytes.length} bytes, sha256 ${sha256(bytes).slice(0, 12)})`;
+  }
+  return s.length > MAX_INLINE ? `[${s.length} bytes — too large to keep inline]` : s;
+};
 
 /** "edited tools/x/run.py", "created 3 files", "deleted flows/old.md". */
 function describe(files: RevisionFile[]): string {
@@ -585,7 +620,7 @@ export interface RevisionView {
    *  the changed paths out (rows say []), which is what makes "all" cheap. */
   list(tenant: string, scope: string, opts: { forPath?: string; limit?: number; paths?: boolean }): Promise<RevisionSummary[] | null>;
   read(tenant: string, scope: string, id: string, forPath?: string): Promise<Revision | null>;
-  snapshot(tenant: string, scope: string, id: string): Promise<{ path: string; content: string }[] | null>;
+  snapshot(tenant: string, scope: string, id: string): Promise<RestoreSnapshot | null>;
   /** One revision by id, looked up rather than listed (paths []); null when
    *  the store has none. Optional: a view without it is asked through `list`. */
   get?(tenant: string, scope: string, id: string): Promise<RevisionSummary | null>;
@@ -638,8 +673,8 @@ function viewFor(scope: string): RevisionView | null {
       return r && { ...r, files: r.files.filter((f) => onShelf(f.path)).map((f) => ({ ...f, path: shelfPath(f.path) })) };
     },
     async snapshot(tenant, s, id) {
-      const files = await v.snapshot(tenant, s, id);
-      return files && files.filter((f) => onShelf(f.path)).map((f) => ({ ...f, path: shelfPath(f.path) }));
+      const snapshot = await v.snapshot(tenant, s, id);
+      return snapshot && { ...snapshot, files: snapshot.files.filter((f) => onShelf(f.path)).map((f) => ({ ...f, path: shelfPath(f.path) })) };
     },
     ...(v.get ? { get: (tenant: string, s: string, id: string) => v.get!(tenant, s, id) } : {}),
     ...(v.on ? { on: () => v.on!() } : {}),
@@ -694,11 +729,15 @@ export async function readRevision(tenant: string, scope: string, id: string, fo
   return fromStore ?? readRevisionLocal(tenant, scope, id, forPath);
 }
 
-export async function snapshotAt(tenant: string, scope: string, id: string): Promise<{ path: string; content: string }[] | null> {
+export async function snapshotAt(tenant: string, scope: string, id: string): Promise<DeployFile[] | null> {
+  return (await restoreSnapshot(tenant, scope, id))?.files ?? null;
+}
+
+export async function restoreSnapshot(tenant: string, scope: string, id: string): Promise<RestoreSnapshot | null> {
   assertSafeName(id, "revision id");
   const view = viewFor(scope);
   const fromStore = view ? await view.snapshot(tenant, scope, id) : null;
-  return fromStore ?? snapshotAtLocal(tenant, scope, id);
+  return fromStore ?? localRestoreSnapshot(tenant, scope, id);
 }
 
 export async function hasSnapshot(tenant: string, scope: string, id: string): Promise<boolean> {

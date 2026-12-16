@@ -21,7 +21,7 @@ import {
   deployedCommit,
   runsInFlight,
 } from "../src/deploy.ts";
-import type { DeployFile } from "../src/store.ts";
+import { keptOnDeploy, type DeployFile } from "../src/store.ts";
 
 function withData(body: (root: string) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-deploy-"));
@@ -519,5 +519,96 @@ test("own keys off on the platform (models.byok): a deploy whose files name a pr
     } finally {
       registerPlatform({ ownModelKeys: prev });
     }
+  });
+});
+
+test("only the project's and agent's own state and memory survive a deploy", () =>
+  withData((root) => {
+    const ws = path.join(root, "acme/workspaces/desk");
+    assert.equal(keptOnDeploy("library/skills/memory/notes.md", new Set()), false);
+    const skills = {
+      "skills/state/SKILL.md": "---\ndescription: Do it.\n---\n",
+      "skills/memory/SKILL.md": "---\ndescription: Recall it.\n---\n",
+      "skills/memory/notes.md": "Notes\n",
+      "agents/writer/skills/state/data.bin": "data",
+      "agents/writer/skills/memory/SKILL.md": "---\ndescription: Recall it here.\n---\n",
+    };
+    const first = deployWorkspace("acme", "desk", workspace(skills));
+    assert.ok(first.applied, JSON.stringify(first.issues));
+    const other = ["tools/state/run.mjs", "hooks/memory/hook.md", "knowledge/state/a.md", "evals/state/a.md", "scripts/memory/a.md"];
+    const dropped = [...Object.keys(skills), ...other].sort();
+    const kept = ["state/nested/seen.json", "agents/writer/state/a", "memory/fact.md", "agents/writer/memory/fact.md", "memory/state/learned.md", "agents/writer/memory/a/b.md"];
+    for (const rel of [...other, ...kept]) {
+      fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
+      fs.writeFileSync(path.join(ws, rel), "saved\n");
+    }
+    assert.deepEqual(planDeploy("acme", "desk", workspace()).removed, dropped);
+    assert.ok(deployWorkspace("acme", "desk", workspace(), { expectRemoved: dropped }).applied);
+    for (const rel of dropped) assert.ok(!fs.existsSync(path.join(ws, rel)), rel);
+    for (const rel of kept) assert.equal(fs.readFileSync(path.join(ws, rel), "utf8"), "saved\n", rel);
+  }));
+
+test("skill attachments survive a JSON deploy, a second plan and a restore", async () => {
+  const { snapshotAtLocal } = await import("../src/history.ts");
+  withData((root) => {
+    const src = path.join(root, "src");
+    const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    const rel = "agents/writer/skills/state/assets/sample.bin";
+    fs.mkdirSync(path.dirname(path.join(src, rel)), { recursive: true });
+    fs.writeFileSync(path.join(src, rel), bytes);
+    const files = [...workspace(), ...JSON.parse(JSON.stringify(readTree(src)))];
+    const out = deployWorkspace("acme", "desk", files, { commit: "abc1234" });
+    assert.ok(out.applied, JSON.stringify(out.issues));
+    const dst = path.join(root, "acme/workspaces/desk", rel);
+    assert.deepEqual(fs.readFileSync(dst), bytes);
+    assert.deepEqual(planDeploy("acme", "desk", files).updated, []);
+    fs.writeFileSync(dst, Buffer.from([0xfe]));
+    assert.deepEqual(planDeploy("acme", "desk", files).updated, [rel]);
+    assert.ok(deployWorkspace("acme", "desk", snapshotAtLocal("acme", "desk", "abc1234")!).applied);
+    assert.deepEqual(fs.readFileSync(dst), bytes);
+    assert.ok(!deployWorkspace("acme", "desk", [...workspace(), { path: rel, encoding: "base64", content: "%%%" }]).applied);
+    assert.deepEqual(fs.readFileSync(dst), bytes);
+  });
+});
+
+test("a legacy restore keeps attachments in the plan and on disk, a modern snapshot can remove them", () =>
+  withData((root) => {
+    const rel = "skills/print/logo.svg";
+    const file = path.join(root, "acme/workspaces/desk", rel);
+    assert.ok(deployWorkspace("acme", "desk", workspace({ [rel]: "logo", "skills/print/a.md": "remove" })).applied);
+    const legacy = { keepUntracked: true };
+    assert.deepEqual(planDeploy("acme", "desk", workspace(), legacy).removed, ["skills/print/a.md"]);
+    assert.ok(deployWorkspace("acme", "desk", workspace(), legacy).applied);
+    assert.equal(fs.readFileSync(file, "utf8"), "logo");
+    const modern = { ...legacy, trackSkillAssets: true };
+    assert.deepEqual(planDeploy("acme", "desk", workspace(), modern).removed, [rel]);
+    assert.ok(deployWorkspace("acme", "desk", workspace(), modern).applied);
+    assert.ok(!fs.existsSync(file));
+  }));
+
+test("local snapshots omit binary run data and restore leaves its bytes alone", async () => {
+  const { snapshotAtLocal } = await import("../src/history.ts");
+  withData((root) => {
+    const dir = path.join(root, "acme/workspaces/desk/state");
+    fs.mkdirSync(dir, { recursive: true });
+    const bytes = Buffer.from("report", "utf16le");
+    fs.writeFileSync(path.join(dir, "report.csv"), bytes);
+    assert.ok(deployWorkspace("acme", "desk", workspace(), { commit: "ffffaaa" }).applied);
+    const files = snapshotAtLocal("acme", "desk", "ffffaaa")!;
+    assert.ok(!files.some((f) => f.path === "state/report.csv"));
+    assert.ok(deployWorkspace("acme", "desk", files, { keepUntracked: true }).applied);
+    assert.deepEqual(fs.readFileSync(path.join(dir, "report.csv")), bytes);
+  });
+});
+
+test("redeploying the same ASCII attachment as base64 makes no revision", async () => {
+  const { listRevisionsLocal } = await import("../src/history.ts");
+  withData(() => {
+    const rel = "skills/print/logo.svg";
+    const content = "<svg/> ";
+    assert.ok(deployWorkspace("acme", "desk", workspace({ [rel]: content })).applied);
+    const files = [...workspace(), { path: rel, content: Buffer.from(content).toString("base64"), encoding: "base64" as const }];
+    assert.ok(deployWorkspace("acme", "desk", files).applied);
+    assert.equal(listRevisionsLocal("acme", "desk").length, 1);
   });
 });

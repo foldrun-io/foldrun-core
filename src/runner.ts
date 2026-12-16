@@ -38,6 +38,7 @@ import { isProxyEnvName } from "./env-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
+import { fillSkillEffort } from "./engine-loop.ts";
 import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
@@ -3983,7 +3984,7 @@ async function runStepBody(
     });
 
     let prompt = step.instruction
-      ? resolveDocLinks(step.instruction, workspaceRoot)
+      ? fillSkillEffort(resolveDocLinks(step.instruction, workspaceRoot), model, effort, rideEnv, onSupply || !!translator)
       : "Begin your run now, following your instructions.";
     // The conversation's earlier turns go first, the request after them —
     // in the user turn, not the system prompt (conversation.ts says why).
