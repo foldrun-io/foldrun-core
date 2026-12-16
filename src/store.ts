@@ -444,7 +444,7 @@ export function replacementProblem(shipped: ReadonlySet<string>, preserved: Iter
   };
   for (const rel of shipped) {
     if (legacy && isSkillAsset(rel)) {
-      return { where: rel, message: "update the CLI to deploy skill attachments (Foldrun-Version: 2026-12-17 or later)" };
+      return { where: rel, message: "update the CLI to deploy skill attachments (Foldrun-Version: 2026-12-18 or later)" };
     }
     const issue = check(rel, true);
     if (issue) return issue;
