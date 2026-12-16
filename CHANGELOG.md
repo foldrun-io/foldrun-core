@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [65.0.1] — 2026-12-16
+
+### fix
+
+- frontmatter follow-ups — linked delegates and hooks, whole model ids, bare colons, unreadable tools, numeric waits, value replacement in the flow editor, field context, bracket pairing, CLI --to and skill exclusions (#473) ([c21f306](https://github.com/foldrun-io/foldrun-core/commit/c21f306))
+
 ## [65.0.0] — 2026-12-16
 
 ### Breaking changes
