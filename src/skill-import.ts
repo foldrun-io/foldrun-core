@@ -31,9 +31,10 @@ import { opensFrontmatter } from "./matter.ts";
 import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE, SKILL_FIELDS_KODER_ONLY } from "./skill-fields.ts";
 import { PackageError, isPackagedPath } from "./package.ts";
 import { assertCanonicalCase, assertSafeName, landsInside, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
-import { libraryDir } from "./library.ts";
+import { libraryDir, LIBRARY_TEXT_EXT } from "./library.ts";
 import { deployFile, encodingProblem, fileBytes, isSkillAsset, type DeployFile } from "./deploy-file.ts";
 import { recordRevision, revisionFile, type RevisionFile } from "./history.ts";
+import { assertManifestPath } from "./manifest.ts";
 import { MAX_EDITABLE_FILE } from "./paths.ts";
 import { readPlain, readPlainText } from "./safe-open.ts";
 
@@ -332,6 +333,35 @@ function fromEntries(entries: { path: string; bytes: Buffer }[], skipped: string
   };
 }
 
+/** Native multipart publication keeps the source exactly as supplied. */
+export function uploadedSkill(entries: SkillFile[], target: SkillTarget) {
+  if (entries.length > SKILL_IMPORT_LIMITS.maxEntries) throw refuse("too many skill files");
+  if (entries.some((f) => f.path.includes("\\") || f.path.split("/").some((p) => p.toLowerCase() === ".git" || p.toLowerCase() === ".skill-api.json"))) {
+    throw refuse("reserved or invalid skill file path");
+  }
+  if (entries.reduce((sum, f) => sum + f.bytes.length, 0) > SKILL_IMPORT_LIMITS.maxTotalBytes) throw refuse("skill source exceeds 25 MiB", 413);
+  const source = fromEntries(entries, [], null);
+  const directory = source.folder;
+  if (!directory || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(directory) || directory.length > 64) {
+    throw refuse("send files under one skill directory named in kebab-case, at most 64 characters");
+  }
+  const files = source.files.map(({ path, bytes }) => {
+    const content = asText(bytes);
+    const why = whyLeftOut(target, directory, path, content);
+    if (bytes.length > SKILL_IMPORT_LIMITS.maxFileBytes) throw refuse(`${path}: skill file exceeds 5 MB`, 413);
+    try { assertManifestPath(`${target === "library" ? "library/" : ""}skills/${directory}/${path}`); }
+    catch { throw refuse(`invalid source path: ${shown(path)}`); }
+    if (why || content === null) throw refuse(`${path}: ${why ?? "expected UTF-8 text"}`);
+    return { path, content };
+  });
+  const header = readSkillFront(files.find((f) => f.path === "SKILL.md")!.content);
+  const { name, description } = header.data;
+  if (header.cut || header.failed || name !== directory || typeof description !== "string" || !description.trim()) {
+    throw refuse("SKILL.md requires a name matching its directory and a non-empty description");
+  }
+  return { directory, name, description, files };
+}
+
 // ---------------------------------------------------------------- 2. review
 
 /** Refused at import: what a skill should never do. The skill rules a check
@@ -376,9 +406,8 @@ export function normalizeSkillName(raw: string): string {
 
 /** The file types each target keeps in a skill (the project's editable
  *  paths; the library's text shelf). */
-const LIBRARY_TEXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
-
 function whyLeftOut(target: SkillTarget, name: string, rel: string, content: string | null, assetBytes?: number): string | null {
+  if (rel.toLowerCase() === ".skill-api.json") return "reserved skill metadata";
   if (rel.split("/")[0]!.toLowerCase() === SKILL_IMPORT_RECORD) return "the import writes its own record here";
   if (assetBytes !== undefined) {
     return target === "library" && assetBytes > MAX_EDITABLE_FILE ? `larger than the library keeps (${Math.round(MAX_EDITABLE_FILE / 1024)} KB)` : null;
@@ -386,14 +415,15 @@ function whyLeftOut(target: SkillTarget, name: string, rel: string, content: str
   if (content === null) return "this file must be UTF-8 text";
   if (/(?:^|\/)(?:\.env(?:\.[^/]*)?|[^/]+\.env)$/.test(rel)) return "an .env file may hold secrets — put values in the vault (`foldrun secrets set NAME`)";
   if (target === "project") {
-    return isPackagedPath(`skills/${name}/${rel}`) ? null : "a file type foldrun does not keep in a skill";
+    const sourcePath = `skills/${name}/${rel}`;
+    return isPackagedPath(sourcePath) && !isSkillAsset(sourcePath) ? null : "a file type foldrun does not keep in a skill";
   }
   try {
     assertCanonicalCase(rel);
   } catch {
     return "a standard file name in the wrong case";
   }
-  if (!LIBRARY_TEXT.test(rel)) return "a file type the library does not keep";
+  if (!LIBRARY_TEXT_EXT.test(rel)) return "a file type the library does not keep";
   if (rel.split("/").some((c) => Buffer.byteLength(c) > 255)) return "a name longer than a disk holds (255 bytes)";
   if (content.length > MAX_EDITABLE_FILE) return `larger than the library keeps (${Math.round(MAX_EDITABLE_FILE / 1024)} KB)`;
   return null;
@@ -673,7 +703,7 @@ export function skillDigest(
  *  project's skills in (a name there would clash). The shelf and the folder
  *  above it must be plain folders, checked before anything under them is
  *  listed or read: a linked shelf would lead every read and write out. */
-function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also: string[]; workspace?: string } {
+export function skillShelf(tenant: string, where: SkillImportWhere): { root: string; also: string[]; workspace?: string } {
   let out: { root: string; also: string[]; workspace?: string };
   if ("workspace" in where) {
     assertSafeName(where.workspace, "workspace");
@@ -822,11 +852,59 @@ function wantedMode(rel: string, mode: number | null): number {
  *  apply to refuse one changed since. Not part of the plan's JSON. */
 const SEEN: unique symbol = Symbol("skill-import.seen");
 
+export function skillNameCollision(shelf: ReturnType<typeof skillShelf>, name: string, replacing = name) {
+  // Another skill of this name in another folder: the runner would see two.
+  let otherSkill: string | null = null;
+  let unreadable = false;
+  // Each skill's SKILL.md read as a plain file (never a link, never a
+  // FIFO that would hang the read); one that cannot be read leaves the
+  // name's freedom unknown: refused, not assumed.
+  for (const root of [shelf.root, ...shelf.also]) {
+    const label = root === shelf.root ? "skills" : ".agents/skills";
+    let entries: fs.Dirent[] = [];
+    try {
+      const st = fs.existsSync(root) ? fs.lstatSync(root) : null;
+      if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new Error("not a plain folder");
+      entries = st ? fs.readdirSync(root, { withFileTypes: true }) : [];
+    } catch {
+      unreadable = true;
+    }
+    for (const e of entries) {
+      // A link is followed as the runner follows it (statSync); one that
+      // leads nowhere, or out, is read below and refused as unreadable.
+      let isDir = e.isDirectory();
+      if (e.isSymbolicLink()) {
+        try {
+          isDir = fs.statSync(path.join(root, e.name)).isDirectory();
+        } catch {
+          unreadable = true;
+          continue;
+        }
+      }
+      if ((root === shelf.root && e.name === replacing) || otherSkill) continue;
+      const flat = !isDir && e.name.endsWith(".md");
+      if (!isDir && !flat) continue;
+      const file = flat ? path.join(root, e.name) : path.join(root, e.name, "SKILL.md");
+      if (!flat && !fs.existsSync(file)) continue;
+      try {
+        const data = readSkillFront(readPlainText(file, { root, maxBytes: CONVERTED_MAX })).data;
+        // Only what the runner loads competes: a file with no description is not a skill to it.
+        if (!skillChooseText(data)) continue;
+        const n = typeof data.name === "string" && data.name ? data.name : flat ? e.name.slice(0, -3) : e.name;
+        if (n === name) otherSkill = flat ? `${label}/${e.name}` : `${label}/${e.name}/SKILL.md`;
+      } catch {
+        unreadable = true;
+      }
+    }
+  }
+  return { otherSkill, unreadable };
+}
+
 export function planSkillImport(tenant: string, where: SkillImportWhere, review: SkillReview, opts: { overwrite?: boolean } = {}): SkillImportPlan {
   assertReviewShape(review);
   const target: SkillTarget = "workspace" in where ? "project" : "library";
   if (target !== review.target) throw refuse(`the skill was reviewed for the ${review.target}, not the ${target} — review it again`, 409);
-  const shelf = shelfOf(tenant, where);
+  const shelf = skillShelf(tenant, where);
   const folder = path.join(shelf.root, review.name);
   const listed = filesUnder(folder, opts.overwrite === true);
   const there = listed.files;
@@ -870,52 +948,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
   }
   const mine = new Set([...review.files.map((f) => f.path), SKILL_IMPORT_RECORD]);
   const kept = there.filter((p) => !mine.has(p));
-  // Another skill of this name in another folder: the runner would see two.
-  let otherSkill: string | null = null;
-  let unreadable = false;
-  {
-    // Each skill's SKILL.md read as a plain file (never a link, never a
-    // FIFO that would hang the read); one that cannot be read leaves the
-    // name's freedom unknown: refused, not assumed.
-    for (const root of [shelf.root, ...shelf.also]) {
-      const label = root === shelf.root ? "skills" : ".agents/skills";
-      let entries: fs.Dirent[] = [];
-      try {
-        const st = fs.existsSync(root) ? fs.lstatSync(root) : null;
-        if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new Error("not a plain folder");
-        entries = st ? fs.readdirSync(root, { withFileTypes: true }) : [];
-      } catch {
-        unreadable = true;
-      }
-      for (const e of entries) {
-        // A link is followed as the runner follows it (statSync); one that
-        // leads nowhere, or out, is read below and refused as unreadable.
-        let isDir = e.isDirectory();
-        if (e.isSymbolicLink()) {
-          try {
-            isDir = fs.statSync(path.join(root, e.name)).isDirectory();
-          } catch {
-            unreadable = true;
-            continue;
-          }
-        }
-        if ((root === shelf.root && e.name === review.name && isDir) || otherSkill) continue;
-        const flat = !isDir && e.name.endsWith(".md");
-        if (!isDir && !flat) continue;
-        const file = flat ? path.join(root, e.name) : path.join(root, e.name, "SKILL.md");
-        if (!flat && !fs.existsSync(file)) continue;
-        try {
-          const data = readSkillFront(readPlainText(file, { root, maxBytes: CONVERTED_MAX })).data;
-          // Only what the runner loads competes: a file with no description is not a skill to it.
-          if (!skillChooseText(data)) continue;
-          const n = typeof data.name === "string" && data.name ? data.name : flat ? e.name.slice(0, -3) : e.name;
-          if (n === review.name) otherSkill = flat ? `${label}/${e.name}` : `${label}/${e.name}/SKILL.md`;
-        } catch {
-          unreadable = true;
-        }
-      }
-    }
-  }
+  const { otherSkill, unreadable } = skillNameCollision(shelf, review.name);
   // An overwrite keeps what the folder holds and the import lacks: those
   // files become part of the installed skill (a helper its SKILL.md runs, an
   // agents/openai.yaml), so they are reviewed with it, at plan and at apply.

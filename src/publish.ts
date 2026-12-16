@@ -110,6 +110,8 @@ export class PublishError extends Error {
 }
 
 export interface PublishInput {
+  /** A named history entry even when its authored files are identical. */
+  forceRevision?: boolean;
   ws: WorkspaceRef;
   /** Idempotency key for THIS logical publish; the same on every retry. */
   opId: string;
@@ -363,7 +365,7 @@ const guardOf = (deps: Deps, ws: WorkspaceRef) => (deps.workspaceExists ? { guar
 async function publishScope(deps: Deps, input: PublishInput, scope: Scope, changes: Changes, opId: string): Promise<PublishResult> {
   const ws: WorkspaceRef = { ...input.ws, scope };
   const side: Side = scope === "workspace" ? "authored" : "state";
-  const digest = requestDigest("publish", { by: input.by, message: input.message, changes });
+  const digest = requestDigest("publish", { by: input.by, message: input.message, changes, ...(input.forceRevision && { forceRevision: true }) });
   const earlier = await deps.revisions.operation(ws, opId);
   if (earlier) {
     if (earlier.digest !== digest) throw new OpIdReused(opId);
@@ -388,7 +390,7 @@ async function publishScope(deps: Deps, input: PublishInput, scope: Scope, chang
     // Never write a manifest we could not read back.
     assertManifest(nextManifest);
     const id = manifestId(nextManifest);
-    if (head && id === head[side]) {
+    if (head && id === head[side] && !(input.forceRevision && scope === "workspace")) {
       await deps.revisions.recordNoop(ws, opId, digest);
       return { status: "unchanged", revision: head, conflicts: next.conflicts };
     }
@@ -444,7 +446,7 @@ export async function publish(deps: Deps, input: PublishInput): Promise<PublishR
   if (shas.length) await deps.pins?.pinBlobs(input.ws.tenant, shas, holder, { ttlMs: PUBLISH_PIN_TTL_MS });
   try {
     // A call with no changes at all is the (empty) first publish of a workspace.
-    const ws = hasAuthored || !hasState ? await publishScope(deps, input, "workspace", split.authored, input.opId) : null;
+    const ws = hasAuthored || !hasState || input.forceRevision ? await publishScope(deps, input, "workspace", split.authored, input.opId) : null;
     const st = hasState ? await publishScope(deps, input, "state", split.state, stateOpId(input.opId)) : null;
     return combine(ws, st);
   } finally {

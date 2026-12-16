@@ -203,6 +203,7 @@ const bytesOfEntry = (f: EntryFile): Buffer => Buffer.from(f.after ?? "", f.enc 
 /** Is this exactly the UTF-8 of some text? (What a history page can show.) */
 const isText = (b: Buffer): boolean => Buffer.from(b.toString("utf8"), "utf8").equals(b);
 interface Entry {
+  forceRevision?: boolean;
   id: string;
   files: EntryFile[];
   by: string;
@@ -254,7 +255,7 @@ export function noteAccountFilesChanged(tenant: string): void {
 function persist(tenant: string, workspace: string, e: Entry): void {
   const store = entryStore();
   try {
-    e.handle = store.put({ v: e.files.some((f) => f.enc) ? 2 : 1, tenant, workspace, id: e.id, files: e.files as JournalRecord["files"], by: e.by, message: e.message, at: e.at, restoredFrom: e.restoredFrom, baseRev: e.baseRev });
+    e.handle = store.put({ v: e.files.some((f) => f.enc) ? 2 : 1, tenant, workspace, id: e.id, files: e.files as JournalRecord["files"], by: e.by, message: e.message, at: e.at, forceRevision: e.forceRevision, restoredFrom: e.restoredFrom, baseRev: e.baseRev });
     e.store = store;
   } catch (err) {
     opsError("revisions.journal_not_persisted", err, { tenant, workspace, store: store.kind }, "warn");
@@ -272,7 +273,7 @@ function forget(tenant: string, workspace: string, e: Entry): void {
 
 /** Called by history.recordRevision for every change set. Synchronous and
  *  cheap; the commit happens in the background (flushRevisions waits for it). */
-function journalChange(tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string }): void {
+function journalChange(tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string }): void {
   if (!S.backend) return;
   const k = key(tenant, scope);
   if (!safe(S.gate.journal)) {
@@ -285,7 +286,7 @@ function journalChange(tenant: string, scope: string, files: RevisionFile[], met
   // The account shelf's paths are `<kind>/<file>` in its own history and
   // `library/<kind>/<file>` in its revisions (its folder is the account's).
   const slim = files.map((f) => ({ path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after, ...(f.enc ? { enc: f.enc } : {}) }));
-  enqueue(tenant, scope, { id: crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, restoredFrom: restoring.get(k) });
+  enqueue(tenant, scope, { id: crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, forceRevision: meta.forceRevision, restoredFrom: meta.restoredFrom ?? restoring.get(k) });
 }
 
 function enqueue(tenant: string, scope: string, entry: Entry): void {
@@ -1017,7 +1018,7 @@ export async function recoverJournal(opts: { minAgeMs?: number } = {}): Promise<
           }
           const e = store.read(tenant, workspace, handle);
           if ((e.v !== 1 && e.v !== 2) || !Array.isArray(e.files)) throw new Error("not a journal entry");
-          found.push({ id: e.id, files: e.files, by: e.by, message: e.message, at: e.at, restoredFrom: e.restoredFrom, baseRev: e.baseRev, store, handle });
+          found.push({ id: e.id, files: e.files, by: e.by, message: e.message, at: e.at, forceRevision: e.forceRevision, restoredFrom: e.restoredFrom, baseRev: e.baseRev, store, handle });
         } catch (err) {
           // a torn or foreign entry: set it aside, never replay it
           opsError("revisions.journal_file_unreadable", err, { tenant, workspace }, "warn");
@@ -1381,7 +1382,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
       put(f.path, bytesOfEntry(f), side, f.base, f.handed);
     }
   }
-  if (!Object.keys(changes).length) return null;
+  if (!Object.keys(changes).length && !entry.forceRevision) return null;
   // A restore tag only counts when that revision is in the store.
   const restoredFrom = entry.restoredFrom && (await deps.revisions.revision(ws, entry.restoredFrom)) ? entry.restoredFrom : undefined;
   const prefix = baseline.authored || baseline.state ? "jb" : "jr";
@@ -1398,7 +1399,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
       const done = await sidesDone(deps, ws, entry.id);
       const todo: Changes = {};
       for (const [p, c] of Object.entries(changes)) if (!done[sideOf(p)!]) todo[p] = c;
-      if (!Object.keys(todo).length) return null;
+      if (!Object.keys(todo).length && (!entry.forceRevision || done.authored)) return null;
       try {
         return await afterPublish(deps, ws, todo, await publish(deps, {
           ws,
@@ -1407,6 +1408,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
           opId: done.opId ?? opIdOf(prefix, entry.id),
           by: entry.by,
           message: entry.message,
+          forceRevision: entry.forceRevision && !done.authored,
           changes: todo,
           trackSkillAssets,
           restoredFrom: done.authored ? undefined : restoredFrom,
@@ -2034,6 +2036,37 @@ async function blobBytes(deps: Deps, tenant: string, sha: string): Promise<Buffe
   }
 }
 
+/** A compact receipt for the complete contents of an authored subtree.
+ * Moving a flat file into a folder must also remove the original path. */
+export type TreeReceipt = { message: string; root?: string; removedFile?: string; digest?: string };
+export function treeDigest(files: [string, string, number][]) {
+  return sha256Hex(JSON.stringify(files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
+}
+
+export async function confirmsRevisionTree(tenant: string, workspace: string, receipt: TreeReceipt, includeHistory = false): Promise<boolean> {
+  const deps = S.backend;
+  if (!deps) return false;
+  const ws = { tenant, workspace };
+  const matches = async (revision: Revision) => {
+    if (!receipt.root) return true; // A history-only change.
+    const manifest = await loadManifest(deps, tenant, revision.authored);
+    if (receipt.removedFile && manifest.files[receipt.removedFile]) return false;
+    const prefix = receipt.root + "/";
+    const files = Object.entries(manifest.files).filter(([p]) => p === receipt.root || p.startsWith(prefix));
+    return treeDigest(files.map(([p, entry]) => [p, entry.sha, entry.mode])) === receipt.digest;
+  };
+  const { workspace: head } = await headsOf(deps, ws);
+  if (head && sha256Hex(head.message) === receipt.message && await matches(head)) return true;
+  if (!includeHistory) return false;
+  let before: number | undefined;
+  for (;;) {
+    const rows = await deps.revisions.revisions(ws, { limit: PAGE, before });
+    for (const row of rows) if (sha256Hex(row.message) === receipt.message && await matches(row)) return true;
+    if (rows.length < PAGE) return false;
+    before = rows[rows.length - 1].seq;
+  }
+}
+
 /** One file of the workspace as its heads hold it: head → manifest → blob.
  *  Null when there is no such file (or no head yet). */
 export async function readAtHead(tenant: string, workspace: string, rel: string): Promise<Buffer | null> {
@@ -2085,9 +2118,9 @@ export async function listRevisionSummaries(tenant: string, workspace: string, o
     for (let i = 0; i < revs.length && out.length < want; i += 8) {
       const rows = await Promise.all(
         revs.slice(i, i + 8).map(async (r) => {
-          if (!withPaths) return { id: r.id, at: r.at, by: r.by, message: r.message, commit: null, paths: [] } as RevisionSummary;
+          if (!withPaths) return { id: r.id, at: r.at, by: r.by, message: r.message, ...(r.restoredFrom && { restoredFrom: r.restoredFrom }), commit: null, paths: [] } as RevisionSummary;
           const [mine, parent] = await Promise.all([loadManifest(deps, tenant, r.authored), parentManifest(deps, tenant, workspace, r)]);
-          return { id: r.id, at: r.at, by: r.by, message: r.message, commit: null, paths: Object.keys(diffManifests(parent, mine)).sort() } as RevisionSummary;
+          return { id: r.id, at: r.at, by: r.by, message: r.message, ...(r.restoredFrom && { restoredFrom: r.restoredFrom }), commit: null, paths: Object.keys(diffManifests(parent, mine)).sort() } as RevisionSummary;
         }),
       );
       for (const row of rows) {
@@ -2110,7 +2143,7 @@ export async function revisionSummary(tenant: string, workspace: string, id: str
   const deps = S.backend;
   if (!deps) return null;
   const r = await deps.revisions.revision({ tenant, workspace }, id);
-  return r ? { id: r.id, at: r.at, by: r.by, message: r.message, commit: null, paths: [] } : null;
+  return r ? { id: r.id, at: r.at, by: r.by, message: r.message, ...(r.restoredFrom && { restoredFrom: r.restoredFrom }), commit: null, paths: [] } : null;
 }
 
 /** One revision with what changed, in history.ts's Revision shape (text
@@ -2143,11 +2176,11 @@ export async function readRevisionDetail(tenant: string, workspace: string, id: 
  *  indistinguishable from one where it was deleted — a restore from it would
  *  have removed the file from the folder (FOL-152). Through history.ts the
  *  error answers "no snapshot", and the restore refuses. */
-export async function snapshotFiles(tenant: string, workspace: string, id: string): Promise<DeployFile[] | null> {
-  return (await revisionSnapshot(tenant, workspace, id))?.files ?? null;
+export async function snapshotFiles(tenant: string, workspace: string, id: string, root?: string): Promise<DeployFile[] | null> {
+  return (await revisionSnapshot(tenant, workspace, id, root))?.files ?? null;
 }
 
-async function revisionSnapshot(tenant: string, workspace: string, id: string) {
+async function revisionSnapshot(tenant: string, workspace: string, id: string, root?: string) {
   const deps = S.backend;
   if (!deps) return null;
   const r = await deps.revisions.revision({ tenant, workspace }, id);
@@ -2155,6 +2188,7 @@ async function revisionSnapshot(tenant: string, workspace: string, id: string) {
   const m = await loadManifest(deps, tenant, r.authored);
   const out: DeployFile[] = [];
   for (const [p, e] of Object.entries(m.files).sort(([a], [b]) => a.localeCompare(b))) {
+    if (root && p !== root && !p.startsWith(root + "/")) continue;
     const b = await blobBytes(deps, tenant, e.sha);
     if (!b) throw new BlobMissing(p, e.sha);
     const file = restoreFile(p, b);
@@ -2190,7 +2224,7 @@ async function guarded<T>(what: string, tenant: string, workspace: string, fn: (
 const view: RevisionView = {
   list: (t, w, o) => guarded("list", t, w, () => listRevisionSummaries(t, w, o)),
   read: (t, w, id, p) => guarded("read", t, w, () => readRevisionDetail(t, w, id, p)),
-  snapshot: (t, w, id) => guarded("snapshot", t, w, () => revisionSnapshot(t, w, id)),
+  snapshot: (t, w, id, root) => guarded("snapshot", t, w, () => revisionSnapshot(t, w, id, root)),
   get: (t, w, id) => guarded("get", t, w, () => revisionSummary(t, w, id)),
   // guarded() answers null whenever the journal is off; reads too, for a
   // pod that keeps no history of its own (history.ts storeServes).

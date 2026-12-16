@@ -24,12 +24,12 @@ import { isUtf8 } from "node:buffer";
 import { attachmentSent, isSkillAsset, type SentFile } from "./deploy-file.ts";
 import { recordRevision, registerTreeReader, revisionFile, type RevisionFile } from "./history.ts";
 import {
+  writeSourceFiles,
   assertSafeName,
   assertCanonicalCase,
   buildMemoryIndex,
   parseToolDef,
   readToolDir,
-  syncBundleFor,
   listWorkspaces,
   listAgents,
   workspaceDir,
@@ -64,13 +64,13 @@ export function libraryDir(tenant: string, kind?: LibraryKind) {
     : path.join(dataRoot(), tenant, "library");
 }
 
-const TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
+export const LIBRARY_TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
 
 function assertLibraryPath(kind: LibraryKind, rel: string) {
   const norm = path.normalize(rel);
   assertCanonicalCase(norm);
   if (norm.startsWith("..") || path.isAbsolute(norm)) throw new Error(`illegal path: ${rel}`);
-  if (!TEXT_EXT.test(norm) && !isSkillAsset(`${kind}/${norm}`)) throw new Error(`unsupported file type: ${rel}`);
+  if (!LIBRARY_TEXT_EXT.test(norm) && !isSkillAsset(`${kind}/${norm}`)) throw new Error(`unsupported file type: ${rel}`);
   // A flat tool is a lone .md; a folder tool is tool.md plus the code it
   // runs, so anything is allowed one level down inside a tool's own folder.
   // (A flat tool's .graphql documents sit beside it in tools/, FOL-679.)
@@ -222,7 +222,7 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
   for (const entry of fs.readdirSync(dir, { recursive: true })) {
     const rel = String(entry);
     const full = path.join(dir, rel);
-    if (!fs.statSync(full).isFile() || !TEXT_EXT.test(rel) || !landsInside(dir, full)) continue;
+    if (!fs.statSync(full).isFile() || !LIBRARY_TEXT_EXT.test(rel) || !landsInside(dir, full)) continue;
     // The memory index is generated, so it isn't an entry in its own list.
     if ((kind === "memory" || kind === "knowledge") &&
         ["index.md", "log.md"].includes(rel)) continue;
@@ -305,18 +305,10 @@ export function writeLibraryFile(
   assertLandsInside(libraryDir(tenant, kind), p, rel);
   const existed = fs.existsSync(p);
   const before = existed ? fs.readFileSync(p) : null;
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, content);
-  // Executable where code lives: the scripts shelf, a skill's bundled
-  // scripts/, and now a folder tool's own code — a tool whose run.mjs is not
-  // executable fails at the exec, which reads as "the tool is broken".
-  if (kind === "scripts" || /scripts\//.test(norm) || (kind === "tools" && !norm.endsWith(".md"))) {
-    fs.chmodSync(p, 0o755);
-  }
-  // A skill named memory or knowledge has no generated index or log.
-  if (kind !== "skills") syncBundleFor(p, existed ? "Update" : "Creation");
-  // The account shelf has one history, keyed by kind/path.
-  recordRevision(tenant, "@library", [revisionFile(`${kind}/${norm}`, before, Buffer.from(content))], meta);
+  const code = kind === "scripts" || /scripts\//.test(norm) || (kind === "tools" && !norm.endsWith(".md"));
+  writeSourceFiles(tenant, "@library", path.dirname(libraryDir(tenant, kind)), [{
+    ...revisionFile(`${kind}/${norm}`, before, Buffer.from(content)), mode: code ? 0o755 : undefined,
+  }], meta);
 }
 
 export function deleteLibraryPath(
@@ -475,7 +467,7 @@ registerTreeReader((tenant, scope) => {
       const full = path.join(dir, rel);
       try {
         const p = `${kind}/${rel}`;
-        if (!fs.statSync(full).isFile() || (!TEXT_EXT.test(rel) && !isSkillAsset(p)) || !landsInside(dir, full)) continue;
+        if (!fs.statSync(full).isFile() || (!LIBRARY_TEXT_EXT.test(rel) && !isSkillAsset(p)) || !landsInside(dir, full)) continue;
         out.push(revisionFile(p, undefined, fs.readFileSync(full)));
       } catch {
         // skip
