@@ -28,7 +28,8 @@ test("a workspace skill is announced at workspace/skills/…, and that path open
     const got = Object.fromEntries(skillsInScope(agentDir, "default").map((s) => [s.name, s]));
     assert.equal(got["plain-english"].path, "workspace/skills/plain-english/SKILL.md");
     assert.equal(got["plain-english"].dir, "workspace/skills/plain-english");
-    assert.equal(got["cross-client"].path, "workspace/.agents/skills/cross-client/SKILL.md");
+    // Not deployed, so never read by a run: koder reads it in place, check says to move it.
+    assert.equal(got["cross-client"], undefined);
     assert.equal(got.own.path, "skills/own/SKILL.md");
 
     const opened = expandVirtual(got["plain-english"].path, { agentDir, workspaceRoot: ws, libraryRoot: path.join(ws, "no-library") });

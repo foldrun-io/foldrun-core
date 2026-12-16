@@ -10778,10 +10778,13 @@ export function scriptMounts(agentDir: string, tenant: string): Record<string, s
 
 /**
  * The skills an agent can see, nearest first, each with the path the agent
- * is told to read it at. Own skills, then the workspace's, then the
- * workspace's `.agents/skills/` (the cross-client convention, scanned after
- * the native location so a foldrun-native skill wins a name clash), then the
- * account library. The nearest definition of a name wins.
+ * is told to read it at. Own skills, then the workspace's, then the account
+ * library. The nearest definition of a name wins.
+ *
+ * Only foldrun's own folders: other agents' skill folders (`.agents/skills/`,
+ * `.claude/skills/`) are not deployed, so a run never reads them, here or on
+ * the platform — koder reads them in place on a laptop, and `foldrun check`
+ * says to move or import one (owner, 16 Dec 2026: one place for skills).
  *
  * The workspace's are written `workspace/skills/…`, the one spelling for the
  * workspace root, which the file tools expand themselves. `../../skills/…`
@@ -10801,7 +10804,6 @@ export function skillsInScope(agentDir: string, tenant: string): DiscoveredSkill
   const workspaceRoot = path.join(agentDir, "..", "..");
   add(agentDir, "");
   add(workspaceRoot, "workspace/");
-  add(workspaceRoot, "workspace/", ".agents/skills");
   // The account library keeps its relative path: `account/` is expanded by
   // the file tools only, and a skill's bundled scripts are run from the shell.
   add(path.join(libraryDir(tenant)), "../../../../library/");
