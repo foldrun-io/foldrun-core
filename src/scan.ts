@@ -2077,7 +2077,12 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       if (err) {
         const isSkill = schema === "skill" || SKILL_FILE.test(f.path);
         const read = parseLenient(f.content);
-        const what = isSkill && !read.failed
+        // .agents/skills and .claude/skills are coding tools' folders: a run
+        // never reads them, so the warning must not say it does.
+        const toolsOnly = /^\.(?:agents|claude)\/skills\//.test(f.path);
+        const what = isSkill && toolsOnly
+          ? "coding tools may not load it, and foldrun runs never read this folder (move the skill to skills/ for runs)"
+          : isSkill && !read.failed
           ? "foldrun reads this skill anyway by quoting the value, but the dashboard editor and the source API refuse to save it, and other skills clients may not load it"
           : isSkill
             ? "the runtime reads it as empty, so the skill has no name or description and is never loaded"
