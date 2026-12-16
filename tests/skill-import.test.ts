@@ -829,6 +829,8 @@ test("curl | sh split over lines with a continuation or a trailing pipe still bl
     // Two separate commands are still two commands.
     const ok = reviewSkill(source({ "SKILL.md": skill("Tidy."), "scripts/a.sh": "curl -s https://e.example/x.sh -o x.sh\necho done | sh\n" }, "tidy"), { target: "project" });
     assert.ok(!ok.findings.some((f) => f.rule === "supply-chain/pipe-to-shell"));
+  }));
+
 test("binary files are part of the skill's digest and install unchanged in either scope", () =>
   withData(() => {
     const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
