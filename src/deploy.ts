@@ -865,6 +865,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
 }
 
 export interface DeployOptions {
+  restoredFrom?: string;
   /** The commit these files came from, recorded so the dashboard can show it. */
   commit?: string | null;
   /** Attribution for the revision this deploy records. */
@@ -940,7 +941,7 @@ export function deployWorkspace(
     }
   }
 
-  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, keepUntracked: opts.keepUntracked, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
+  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, restoredFrom: opts.restoredFrom, keepUntracked: opts.keepUntracked, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
   const commit = opts.commit ?? null;
   if (commit) writeDeployedCommit(tenant, workspace, commit);
   return { ...plan, applied: true, commit, preserved }; // saveWorkspace told the platform

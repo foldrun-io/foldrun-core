@@ -29,6 +29,7 @@ export interface JournalRecord {
   by: string;
   message: string;
   at: string;
+  forceRevision?: boolean;
   restoredFrom?: string;
   /** A run's copy-back: the revisions (workspace head, state head) its stage-in
    *  started from. Each file's base is read from these, not from the folder. */

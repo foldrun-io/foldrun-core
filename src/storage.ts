@@ -1223,7 +1223,7 @@ async function takeFileLock(file: string): Promise<() => void> {
       } catch {
         continue; // released between the open and the stat
       }
-      if (Date.now() > deadline) throw new Error("the file store is busy — another change is being saved; try again");
+      if (Date.now() > deadline) throw Object.assign(new Error("the file store is busy — another change is being saved; try again"), { status: 503 });
       await nap(15 + Math.floor(Math.random() * 20));
     }
   }

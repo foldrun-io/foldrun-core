@@ -86,7 +86,9 @@ export function currentTree(tenant: string, scope: string): RevisionFile[] | nul
  * here: this module cannot import it, it imports the store which imports this).
  * Called after the legacy record is written; never throws into the writer.
  */
-type Journal = (tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string }) => void;
+export const SKILL_HISTORY_PREFIX = "Skill release ";
+
+type Journal = (tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string }) => void;
 export function registerJournal(fn: Journal | null) {
   REG.journal = fn;
 }
@@ -157,6 +159,7 @@ export function revisionFile(path: string, before?: DeployFile | Buffer | null, 
 }
 
 export interface Revision {
+  restoredFrom?: string;
   id: string;
   at: string;
   /** Who: a signed-in email, "api-key", "agent:<name>", "deploy", "system". */
@@ -169,6 +172,7 @@ export interface Revision {
 
 /** The index line: everything but the content. */
 export interface RevisionSummary {
+  restoredFrom?: string;
   id: string;
   at: string;
   by: string;
@@ -186,6 +190,25 @@ const historyDir = (tenant: string, scope: string) => {
   if (scope !== "@library") assertSafeName(scope, "workspace");
   return path.join(dataRoot(), tenant, ".history", scope);
 };
+
+/** Keep local snapshots with the workspace, including on installations without a revision backend. */
+export function moveLocalHistory(tenant: string, from: string, to: string, moveRecords: () => void) {
+  const src = historyDir(tenant, from), dest = historyDir(tenant, to);
+  const old = fs.existsSync(dest) ? fs.mkdtempSync(path.join(path.dirname(dest), ".rename-")) : null;
+  let moved = false;
+  if (old) fs.renameSync(dest, path.join(old, "previous"));
+  try {
+    if (fs.existsSync(src)) { fs.renameSync(src, dest); moved = true; }
+    moveRecords();
+  } catch (err) {
+    if (moved) fs.renameSync(dest, src);
+    if (old) fs.renameSync(path.join(old, "previous"), dest);
+    throw err;
+  } finally {
+    if (old && !fs.existsSync(path.join(old, "previous"))) fs.rmdirSync(old);
+  }
+  if (old) fs.rmSync(old, { recursive: true, force: true });
+}
 
 /** Refuse (400) a deploy's `commit` that cannot be a revision id. A writer
  *  calls this BEFORE it writes: checked only in recordRevision, after the
@@ -213,13 +236,15 @@ export function recordRevision(
   tenant: string,
   scope: string,
   files: RevisionFile[],
-  meta: { by?: string; message?: string; id?: string; commit?: string | null } = {},
+  meta: { by?: string; message?: string; id?: string; commit?: string | null; forceRevision?: boolean; restoredFrom?: string } = {},
 ): Revision | null {
-  const changed = files.filter((f) => {
+  const changed = meta.forceRevision ? files : files.filter((f) => {
     if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
     return !Buffer.from(f.before, f.beforeEnc).equals(Buffer.from(f.after, f.enc));
   });
-  if (changed.length === 0) return null;
+  if (!changed.length && !meta.forceRevision) return null;
+  if (!meta.forceRevision && meta.message?.startsWith(SKILL_HISTORY_PREFIX)) meta = { ...meta, message: "Edit: " + meta.message };
+  const tag = { ...(meta.forceRevision && { forceRevision: true }), ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }) };
 
   // A pod whose folders are a copy of the heads (revisions.mirror): the
   // revisions store is the history, and this disk is a cache that goes with
@@ -231,7 +256,7 @@ export function recordRevision(
     const by = meta.by ?? "system";
     const message = meta.message ?? describe(changed);
     try {
-      REG.journal!(tenant, scope, changed, { by, message, at });
+      REG.journal!(tenant, scope, changed, { by, message, at, ...tag });
     } catch {
       // the revision store is not allowed to break a save; workspace-revisions logs and retries
     }
@@ -249,6 +274,7 @@ export function recordRevision(
   if (meta.commit) assertCommitId(meta.commit);
   const commitId = meta.commit && !fs.existsSync(path.join(dir, `${meta.commit}.json`)) ? meta.commit : null;
   const rev: Revision = {
+    ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }),
     id: meta.id ?? commitId ?? newRevisionId(),
     at: new Date().toISOString(),
     by: meta.by ?? "system",
@@ -261,8 +287,8 @@ export function recordRevision(
     })),
   };
   assertSafeName(rev.id, "revision id");
-  fs.writeFileSync(path.join(dir, `${rev.id}.json`), JSON.stringify(rev));
   const line: RevisionSummary = {
+    ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }),
     id: rev.id,
     at: rev.at,
     by: rev.by,
@@ -273,10 +299,14 @@ export function recordRevision(
   // The tree as it stands now (the writer has already written), so this
   // revision can be restored to exactly — including files a save rewrote
   // outside this call, such as a bundle's generated index.
-  snapshot(tenant, scope, rev.id);
-  fs.appendFileSync(path.join(dir, "index.jsonl"), `${JSON.stringify(line)}\n`);
+  const captured = snapshot(tenant, scope, rev.id);
+  if (!captured && meta.forceRevision) throw new Error("source snapshot unavailable");
+  fs.writeFileSync(path.join(dir, `${rev.id}.json`), JSON.stringify(rev));
+  // The revision file is authoritative. A missing index line is rebuilt on
+  // read, so failure to append it must not roll back an already recorded edit.
+  try { fs.appendFileSync(path.join(dir, "index.jsonl"), `${JSON.stringify(line)}\n`); } catch { /* rebuildIndex */ }
   try {
-    REG.journal?.(tenant, scope, changed, { by: rev.by, message: rev.message, at: rev.at });
+    REG.journal?.(tenant, scope, changed, { ...tag, by: rev.by, message: rev.message, at: rev.at });
   } catch {
     // the revision store is not allowed to break a save; workspace-revisions logs and retries
   }
@@ -330,9 +360,9 @@ export function hasSnapshotLocal(tenant: string, scope: string, id: string): boo
 }
 
 /** The whole tree at revision `id`, or null when it has no snapshot. */
-export function snapshotAtLocal(tenant: string, scope: string, id: string): DeployFile[] | null {
+export function snapshotAtLocal(tenant: string, scope: string, id: string, root?: string): DeployFile[] | null {
   assertSafeName(id, "revision id");
-  return localRestoreSnapshot(tenant, scope, id)?.files ?? null;
+  return localRestoreSnapshot(tenant, scope, id, root)?.files ?? null;
 }
 
 export interface RestoreSnapshot {
@@ -340,7 +370,7 @@ export interface RestoreSnapshot {
   trackSkillAssets: boolean;
 }
 
-function localRestoreSnapshot(tenant: string, scope: string, id: string): RestoreSnapshot | null {
+function localRestoreSnapshot(tenant: string, scope: string, id: string, root?: string): RestoreSnapshot | null {
   let manifest: { v: number; trackSkillAssets?: boolean; files: Record<string, string> };
   try {
     manifest = JSON.parse(fs.readFileSync(treePath(tenant, scope, id), "utf8"));
@@ -348,6 +378,7 @@ function localRestoreSnapshot(tenant: string, scope: string, id: string): Restor
     return null;
   }
   const files = Object.entries(manifest.files ?? {})
+    .filter(([p]) => !root || p === root || p.startsWith(root + "/"))
     .map(([p, sha]) => restoreFile(p, fs.readFileSync(blobPath(tenant, scope, sha))))
     .filter((f) => f !== null)
     .sort((a, b) => a.path.localeCompare(b.path));
@@ -409,8 +440,8 @@ export function ensureBaselineLocal(tenant: string, scope: string, by = "foldrun
     commit: null,
     files: [],
   };
-  fs.writeFileSync(path.join(dir, `${rev.id}.json`), JSON.stringify(rev));
   if (!snapshot(tenant, scope, rev.id)) return null;
+  fs.writeFileSync(path.join(dir, `${rev.id}.json`), JSON.stringify(rev));
   const line: RevisionSummary = { id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: null, paths: [] };
   fs.appendFileSync(path.join(dir, "index.jsonl"), `${JSON.stringify(line)}\n`);
   return rev.id;
@@ -548,7 +579,7 @@ function rebuildIndex(dir: string): RevisionSummary[] {
     try {
       const file = path.join(dir, f);
       const rev = JSON.parse(fs.readFileSync(file, "utf8")) as Revision;
-      rows.push({ id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: rev.commit, paths: rev.files.map((x) => x.path), written: fs.statSync(file).mtimeMs });
+      rows.push({ ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }), id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: rev.commit, paths: rev.files.map((x) => x.path), written: fs.statSync(file).mtimeMs });
     } catch {
       // a revision half-written by a process that died: not one
     }
@@ -620,7 +651,7 @@ export interface RevisionView {
    *  the changed paths out (rows say []), which is what makes "all" cheap. */
   list(tenant: string, scope: string, opts: { forPath?: string; limit?: number; paths?: boolean }): Promise<RevisionSummary[] | null>;
   read(tenant: string, scope: string, id: string, forPath?: string): Promise<Revision | null>;
-  snapshot(tenant: string, scope: string, id: string): Promise<RestoreSnapshot | null>;
+  snapshot(tenant: string, scope: string, id: string, root?: string): Promise<RestoreSnapshot | null>;
   /** One revision by id, looked up rather than listed (paths []); null when
    *  the store has none. Optional: a view without it is asked through `list`. */
   get?(tenant: string, scope: string, id: string): Promise<RevisionSummary | null>;
@@ -672,8 +703,8 @@ function viewFor(scope: string): RevisionView | null {
       const r = await v.read(tenant, s, id, forPath === undefined ? undefined : SHELF + forPath);
       return r && { ...r, files: r.files.filter((f) => onShelf(f.path)).map((f) => ({ ...f, path: shelfPath(f.path) })) };
     },
-    async snapshot(tenant, s, id) {
-      const snapshot = await v.snapshot(tenant, s, id);
+    async snapshot(tenant, s, id, root) {
+      const snapshot = await v.snapshot(tenant, s, id, root && SHELF + root);
       return snapshot && { ...snapshot, files: snapshot.files.filter((f) => onShelf(f.path)).map((f) => ({ ...f, path: shelfPath(f.path) })) };
     },
     ...(v.get ? { get: (tenant: string, s: string, id: string) => v.get!(tenant, s, id) } : {}),
@@ -686,7 +717,7 @@ function viewFor(scope: string): RevisionView | null {
 async function combinedRows(
   tenant: string,
   scope: string,
-  opts: { forPath?: string; limit?: number; paths?: boolean },
+  opts: { forPath?: string; limit?: number; paths?: boolean; strict?: boolean },
   restorableOnly = false,
 ): Promise<{ rows: RevisionSummary[]; stored: Set<string> }> {
   const limit = opts.limit ?? 200;
@@ -694,6 +725,7 @@ async function combinedRows(
   // of history (FOL-152).
   const view = viewFor(scope);
   const mine = view ? await view.list(tenant, scope, { ...opts, limit }) : null;
+  if (opts.strict && mirrorOn() && !mine) throw Object.assign(new Error("source history is unavailable"), { status: 503 });
   let local = listRevisionsLocal(tenant, scope, { forPath: opts.forPath, limit: Infinity });
   if (restorableOnly) {
     const have = snapshotIds(tenant, scope);
@@ -704,11 +736,11 @@ async function combinedRows(
   const seen = new Set(mine.map((r) => r.id));
   return { rows: [...mine, ...local.filter((r) => !seen.has(r.id) && r.at < oldest)].slice(0, limit), stored: seen };
 }
-async function combined(tenant: string, scope: string, opts: { forPath?: string; limit?: number; paths?: boolean }, restorableOnly = false): Promise<RevisionSummary[]> {
+async function combined(tenant: string, scope: string, opts: { forPath?: string; limit?: number; paths?: boolean; strict?: boolean }, restorableOnly = false): Promise<RevisionSummary[]> {
   return (await combinedRows(tenant, scope, opts, restorableOnly)).rows;
 }
 
-export async function listRevisions(tenant: string, scope: string, opts: { forPath?: string; limit?: number } = {}): Promise<RevisionSummary[]> {
+export async function listRevisions(tenant: string, scope: string, opts: { forPath?: string; limit?: number; paths?: boolean; strict?: boolean } = {}): Promise<RevisionSummary[]> {
   return combined(tenant, scope, opts);
 }
 
@@ -729,15 +761,15 @@ export async function readRevision(tenant: string, scope: string, id: string, fo
   return fromStore ?? readRevisionLocal(tenant, scope, id, forPath);
 }
 
-export async function snapshotAt(tenant: string, scope: string, id: string): Promise<DeployFile[] | null> {
-  return (await restoreSnapshot(tenant, scope, id))?.files ?? null;
+export async function snapshotAt(tenant: string, scope: string, id: string, root?: string): Promise<DeployFile[] | null> {
+  return (await restoreSnapshot(tenant, scope, id, root))?.files ?? null;
 }
 
-export async function restoreSnapshot(tenant: string, scope: string, id: string): Promise<RestoreSnapshot | null> {
+export async function restoreSnapshot(tenant: string, scope: string, id: string, root?: string): Promise<RestoreSnapshot | null> {
   assertSafeName(id, "revision id");
   const view = viewFor(scope);
-  const fromStore = view ? await view.snapshot(tenant, scope, id) : null;
-  return fromStore ?? localRestoreSnapshot(tenant, scope, id);
+  const fromStore = view ? await view.snapshot(tenant, scope, id, root) : null;
+  return fromStore ?? localRestoreSnapshot(tenant, scope, id, root);
 }
 
 export async function hasSnapshot(tenant: string, scope: string, id: string): Promise<boolean> {

@@ -29,7 +29,7 @@ import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { recordRevision, revisionFile, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
+import { moveLocalHistory, recordRevision, revisionFile, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
 import { platform } from "./platform.ts";
@@ -474,6 +474,7 @@ export function saveWorkspace(
      *  downloaded). A restore sets it: history holds source, so a file it
      *  never tracked is not one a restore may take away. */
     keepUntracked?: boolean;
+    restoredFrom?: string;
     trackSkillAssets?: boolean;
     keepSkillAssets?: boolean;
   } = {},
@@ -630,6 +631,8 @@ export function saveWorkspace(
   recordRevision(tenant, workspace, changes, {
     by: meta.by ?? (meta.commit ? "deploy" : "system"),
     message: meta.message ?? (meta.commit ? `deployed ${meta.commit.slice(0, 7)}` : undefined),
+    restoredFrom: meta.restoredFrom,
+    forceRevision: !!meta.restoredFrom,
     commit: meta.commit ?? null,
   });
 
@@ -3232,6 +3235,68 @@ export interface ChangeMeta {
   message?: string;
 }
 
+/** Apply an editor change set and journal it once. Folder publications supply
+ * exact bytes and modes. Individual editor calls normalize their own input. */
+export function writeSourceFiles(
+  tenant: string, scope: string, dir: string,
+  files: (RevisionFile & { mode?: number })[],
+  meta: ChangeMeta & { forceRevision?: boolean },
+  pruneUnder?: string,
+) {
+  for (const f of files) {
+    if (path.normalize(f.path) !== f.path || path.isAbsolute(f.path) || f.path.split("/").includes("..")) throw new Error("invalid source path");
+    assertLandsInside(dir, path.join(dir, f.path), f.path);
+  }
+  const undo: (() => void)[] = [];
+  const mkdir = (folder: string) => {
+    const first = fs.mkdirSync(folder, { recursive: true });
+    if (first) undo.push(() => {
+      for (let p = folder; p.length >= first.length; p = path.dirname(p)) fs.rmdirSync(p);
+    });
+  };
+  try {
+    for (const f of files.filter(f => f.after === null)) {
+      const p = path.join(dir, f.path);
+      if (f.before === null) continue;
+      const mode = fs.statSync(p).mode & 0o777;
+      fs.unlinkSync(p);
+      undo.push(() => { fs.writeFileSync(p, f.before!, f.beforeEnc); fs.chmodSync(p, mode); });
+    }
+    if (pruneUnder) {
+      const root = path.join(dir, pruneUnder);
+      const prune = (p: string) => {
+        const entries = fs.readdirSync(p, { withFileTypes: true });
+        for (const e of entries) if (e.isDirectory()) prune(path.join(p, e.name));
+        if (!fs.readdirSync(p).length) {
+          const mode = fs.statSync(p).mode & 0o777;
+          fs.rmdirSync(p);
+          undo.push(() => fs.mkdirSync(p, { mode }));
+        }
+      };
+      if (fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) prune(root);
+    }
+    for (const f of files) {
+      if (f.after === null) continue;
+      const p = path.join(dir, f.path);
+      mkdir(path.dirname(p));
+      const mode = f.before === null ? null : fs.statSync(p).mode & 0o777;
+      undo.push(() => {
+        if (mode === null) fs.rmSync(p, { force: true });
+        else { fs.writeFileSync(p, f.before!, f.beforeEnc); fs.chmodSync(p, mode); }
+      });
+      fs.writeFileSync(p, f.after, f.enc);
+      if (f.mode !== undefined) fs.chmodSync(p, f.mode);
+      const skill = scope === "@library" ? f.path.startsWith("skills/") : SKILL_MEMBER.test(f.path);
+      if (!pruneUnder && !skill) syncBundleFor(p, f.before === null ? "Creation" : "Update");
+    }
+    recordRevision(tenant, scope, files, meta);
+  } catch (err) {
+    for (const restore of undo.reverse()) restore();
+    throw err;
+  }
+  if (scope !== "@library") workspaceChanged(tenant, scope, "write");
+}
+
 export function writeWorkspaceFile(
   tenant: string,
   workspace: string,
@@ -3259,29 +3324,12 @@ export function writeWorkspaceFile(
   assertLandsInside(dir, p, rel);
   const existed = fs.existsSync(p);
   const before = existed ? fs.readFileSync(p) : null;
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  // One trailing newline, never a run of them.
-  //
-  // Models end a document with blank lines — several, sometimes dozens — and
-  // nothing trimmed them, so every save kept whatever the last writer left.
-  // A reader sees it as a file that scrolls for a page after the text stops;
-  // the editor's line gutter dutifully numbered all of it. Trailing blank
-  // lines are not content in any format this holds (markdown, YAML
-  // frontmatter, a script), and no author types thirty of them on purpose.
-  fs.writeFileSync(p, typeof content === "string" ? `${content.trimEnd()}\n` : content);
-  // Code is executable wherever it lives: the scripts shelf, a skill's
-  // bundled scripts/, or a folder tool's own directory. A run.mjs written
-  // without the bit fails at exec, which reads as "the tool is broken".
   const norm = rel.replaceAll("\\", "/");
-  if (/^scripts\//.test(norm) || /(^|\/)scripts\//.test(norm) ||
-      (/^tools\//.test(norm) && !norm.endsWith(".md"))) {
-    fs.chmodSync(p, 0o755);
-  }
-  if (!SKILL_MEMBER.test(norm)) syncBundleFor(p, existed ? "Update" : "Creation");
-  // The revision: what it was, what it is now. Identical content records
-  // nothing — see history.ts.
-  recordRevision(tenant, workspace, [revisionFile(norm, before, fs.readFileSync(p))], meta);
-  workspaceChanged(tenant, workspace, "write");
+  const code = /(^|\/)scripts\//.test(norm) || (/^tools\//.test(norm) && !norm.endsWith(".md"));
+  const after = typeof content === "string" ? Buffer.from(`${content.trimEnd()}\n`) : content;
+  writeSourceFiles(tenant, workspace, dir, [{
+    ...revisionFile(path.normalize(rel), before, after), mode: code ? 0o755 : undefined,
+  }], meta);
 }
 
 /** Tell the platform, and never let its listener fail a write. */
@@ -3563,7 +3611,7 @@ export function renameWorkspace(tenant: string, from: string, to: string) {
   // Its runs and trigger log in the database follow the name; if they cannot,
   // the folder goes back, so the two never disagree about where the workspace is.
   try {
-    records()?.workspaceMove(tenant, from, to);
+    moveLocalHistory(tenant, from, to, () => records()?.workspaceMove(tenant, from, to));
   } catch (err) {
     fs.renameSync(dest, src);
     throw err;
