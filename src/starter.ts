@@ -282,7 +282,8 @@ foldrun deploy --url <server> --token $FOLDRUN_TOKEN
 \`\`\`
 
 \`check\` is cheap and catches a broken flow before a schedule fires it at 3am.
-Run it after edits, the way you would run a typecheck.
+Run it after edits, the way you would run a typecheck. For an editor or coding agent,
+\`foldrun check --schema <kind>\` prints the format and \`foldrun workspace vocabulary --json\` lists the names in this project.
 
 It is also the security scanner: a key written into a file, hidden text in
 knowledge or skills, an agent that reads the web while holding a secret and

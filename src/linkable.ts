@@ -47,7 +47,7 @@ export function linkableDocs(
   for (const kind of ["knowledge", "memory"] as const) {
     const dir = path.join(workspaceRoot, kind);
     if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir, { recursive: true }).map(String)) {
+    for (const entry of fs.readdirSync(dir, { recursive: true }).map(String).sort()) {
       if (!entry.endsWith(".md")) continue;
       // index.md and log.md are generated views of the bundle, not concepts
       // to link at — offering them invites a link to a file that will be
@@ -78,7 +78,7 @@ export function linkableDocs(
   // files rather than documents with a title.
   const stateDir = path.join(workspaceRoot, "state");
   if (fs.existsSync(stateDir)) {
-    for (const entry of fs.readdirSync(stateDir, { recursive: true }).map(String)) {
+    for (const entry of fs.readdirSync(stateDir, { recursive: true }).map(String).sort()) {
       try {
         if (!fs.statSync(path.join(stateDir, entry)).isFile()) continue;
       } catch {
@@ -89,12 +89,7 @@ export function linkableDocs(
   }
 
   // The file store, under the directory the resolver actually indexes.
-  const seen = new Set<string>();
-  for (const f of storageFiles) {
-    if (seen.has(f.path)) continue;
-    seen.add(f.path);
-    out.push({ name: `${STORAGE_DIR}/${f.path}`, hint: "file" });
-  }
+  const seen = new Set(storageFiles.map((f) => f.path));
   const filesDir = path.join(workspaceRoot, STORAGE_DIR);
   if (fs.existsSync(filesDir)) {
     for (const entry of fs.readdirSync(filesDir, { recursive: true }).map(String)) {
@@ -106,9 +101,12 @@ export function linkableDocs(
         continue;
       }
       seen.add(fwd);
-      out.push({ name: `${STORAGE_DIR}/${fwd}`, hint: "file" });
     }
   }
+
+  // Hosted listings arrive by modification time. Offer the same paths in
+  // the same order on disk, including when the cap cuts the list short.
+  for (const file of [...seen].sort()) out.push({ name: `${STORAGE_DIR}/${file}`, hint: "file" });
 
   // The folders themselves. The resolver has always accepted these — an
   // instruction that says WHERE without naming a file is a real thing to

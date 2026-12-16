@@ -40,3 +40,22 @@ test("a fresh catalogue on disk is never fetched for", () => {
   assert.equal(refreshCatalogSoon(base, load), false);
   assert.equal(calls, 0);
 });
+
+test("two cold editors share one in-flight listing; a declared model is offered immediately", async () => {
+  const { gatewayCompletions } = await import("../src/catalog.ts");
+  const base = "https://cold.example.com";
+  const { promise, resolve } = Promise.withResolvers<void>();
+  assert.equal(refreshCatalogSoon(base, async () => {
+    await promise;
+    const file = path.join(process.env.FOLDRUN_DATA!, "catalog", "cold.example.com.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ baseUrl: base, fetchedAt: new Date().toISOString(), models: [
+      { id: "discovered", contextLength: null, promptPrice: null, completionPrice: null },
+    ] }));
+  }), true);
+  const cold = [gatewayCompletions(base, []), gatewayCompletions(base, [])];
+  const declared = [{ id: "mapped", hint: "custom" }];
+  assert.deepEqual(await gatewayCompletions(base, declared), declared);
+  resolve();
+  for (const models of await Promise.all(cold)) assert.deepEqual(models.map((m) => m.id), ["discovered"]);
+});

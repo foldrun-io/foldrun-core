@@ -23,7 +23,8 @@
 import { opsError } from "./ops-log.ts";
 import { readCompute } from "./resources.ts";
 import { expandPlatformVars } from "./host-env.ts";
-import { FLOW_TRIGGERS, STEP_OPTIONS } from "./frontmatter-fields.ts";
+import { nearestField } from "./nearest-field.ts";
+import { FRONTMATTER, FLOW_TRIGGERS, STEP_OPTIONS } from "./frontmatter-fields.ts";
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -1713,6 +1714,11 @@ function inlineToolNames(data: Record<string, unknown>): string[] {
   return out;
 }
 
+export function projectAgentNames(root: string): string[] {
+  const dir = path.join(root, "agents");
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => fs.existsSync(path.join(dir, n, "agent.md"))).sort() : [];
+}
+
 export function listAgents(tenant: string, workspace: string): AgentInfo[] {
   const dir = path.join(workspaceDir(tenant, workspace), "agents");
   if (!fs.existsSync(dir)) return [];
@@ -1751,10 +1757,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
     }
     return names.flatMap((n) => toolSiteMap![n] ?? []);
   };
-  return fs
-    .readdirSync(dir)
-    .filter((n) => fs.existsSync(path.join(dir, n, "agent.md")))
-    .sort()
+  return projectAgentNames(workspaceDir(tenant, workspace))
     .map((name) => {
       // One agent whose YAML does not parse is that agent's problem, not
       // the account's: listed with defaults and the reason, never thrown
@@ -2178,7 +2181,11 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
       // A value the key cannot read is recorded, never guessed at. Every
       // one of these used to be coerced — Number("abc") || 0, clamped —
       // and the run went ahead with a number the author never wrote.
-      const problem = (text: string) => (step.problems ??= []).push(`${key}: ${value} — ${text}`);
+      const problem = (text: string) => {
+        const values = STEP_OPTIONS.find((f) => f.key === key)?.values;
+        const meant = values && nearestField(value, values);
+        (step.problems ??= []).push(`${key}: ${value} — ${text}${meant ? `; did you mean ${meant}?` : ""}`);
+      };
       if (key === "approve") step.approve = value !== "false";
       else if (key === "when") step.when = value;
       else if (key === "case") step.case = value;
@@ -2316,17 +2323,14 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
   // and ran with the silent default. flows.md promises otherwise ("a value
   // the option cannot read is a check error, never a guess"); make it true
   // for these too, not only for step options.
-  const badEnum = (key: string, val: unknown, allowed: string[]) => {
-    if (typeof val === "string" && val.trim() && !allowed.includes(val.trim())) {
-      frontProblems.push(`${key}: ${val} — the values are ${allowed.join(", ")}.`);
+  for (const key of ["overlap", "issues", "priority", "catchup", "on", "signature"]) {
+    const values = FRONTMATTER.flow.find((f) => f.key === key)!.values!;
+    const val = data[key];
+    if (typeof val === "string" && val.trim() && !values.includes(val.trim())) {
+      const meant = nearestField(val.trim(), values);
+      frontProblems.push(`${key}: ${val} — the values are ${values.join(", ")}.${meant ? ` Did you mean ${meant}?` : ""}`);
     }
-  };
-  badEnum("overlap", data.overlap, ["skip", "queue"]);
-  badEnum("issues", data.issues, ["stay-open", "auto-close"]);
-  badEnum("priority", data.priority, ["high", "normal", "low"]);
-  badEnum("catchup", data.catchup, ["none", "last"]);
-  badEnum("on", data.on, ["completed", "failed", "blocked", "any"]);
-  badEnum("signature", data.signature, ["github", "stripe", "slack", "hmac", "standard"]);
+  }
   for (const p of checkFilter(data.filter)) frontProblems.push(p);
   // trigger: websocket (FOL-686): its address, headers, query and send:, as
   // the platform will open them; a problem refuses the deploy.
@@ -2759,14 +2763,16 @@ function groupBlocks(blocks: FlowBlock[]): FlowBlock[][] {
   return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
 }
 
+export function projectFlowFiles(root: string): string[] {
+  const dir = path.join(root, "flows");
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort() : [];
+}
+
 export function listFlows(tenant: string, workspace: string): FlowInfo[] {
   const dir = path.join(workspaceDir(tenant, workspace), "flows");
   if (!fs.existsSync(dir)) return [];
   const owned = flowOwner(tenant, workspace);
-  return fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".md"))
-    .sort()
+  return projectFlowFiles(workspaceDir(tenant, workspace))
     .map((f) => owned(parseFlow(f, fs.readFileSync(path.join(dir, f), "utf8"))));
 }
 

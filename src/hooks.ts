@@ -32,51 +32,11 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { nearestField } from "./nearest-field.ts";
 import matter from "./matter.ts";
 
-/** `webhook.before` is a flow's, at its webhook's door before any run (door.ts);
- *  `run.before` is asked before any new run is made at a door (start-hooks.ts,
- *  In/Out S3); `run.after` when a run has ended and `failure.before` when an
- *  agent failed, before a retry or a rescue (the runner's, start-hooks.ts
- *  resolveRunHooks); the platform's own (platform-hooks.ts): `approval.*`
- *  when a person decides a gate, `secret.before` and `network.before` in the
- *  egress proxy, `notify.before` before an alert or `notify:` leaves,
- *  `deploy.*` around a project deploy; the rest are an agent's, inside its
- *  sandbox (step-exec.ts). One rule for every name: `<thing>.before` /
- *  `<thing>.after` (owner, 13 Dec 2026). */
-export const HOOK_EVENTS = [
-  "tool.before", "tool.after", "agent.before", "agent.after",
-  "model.before", "model.after", "subagent.before", "subagent.after",
-  "memory.before", "compaction.before",
-  "webhook.before", "run.before", "run.after", "failure.before",
-  "approval.before", "approval.after", "secret.before", "network.before",
-  "notify.before", "deploy.before", "deploy.after",
-] as const;
-export type HookEvent = (typeof HOOK_EVENTS)[number];
-/** The events an agent fires, inside its own sandbox: a hook of another event
- *  named in an agent's `hooks:` (a start hook on an agent, for its direct runs)
- *  is not an agent hook. */
-export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set([
-  "tool.before", "tool.after", "agent.before", "agent.after",
-  "model.before", "model.after", "subagent.before", "subagent.after",
-  "memory.before", "compaction.before",
-]);
-/** The events the runner asks about a run, outside any sandbox: they run where
- *  start hooks run (door.ts's engine — no filesystem, network, process or
- *  secrets), on what happened, never as the agent's process. */
-export const RUN_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set(["run.before", "run.after", "failure.before"]);
-/** The platform's own events (platform-hooks.ts): asked by the platform where
- *  the thing happens — a gate decided, the egress proxy filling a secret or
- *  reaching a site, a notification leaving, a deploy — in the same engine as
- *  the runner's hooks, never as an agent's process. */
-export const PLATFORM_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set([
-  "approval.before", "approval.after", "secret.before", "network.before",
-  "notify.before", "deploy.before", "deploy.after",
-]);
-/** Runs in the sandboxed JavaScript engine, not as a process: a door's, the runner's or the platform's. */
-export const isEngineHook = (on: HookEvent): boolean => on === "webhook.before" || RUN_HOOK_EVENTS.has(on) || PLATFORM_HOOK_EVENTS.has(on);
-/** A hook that is not an agent's: named on an agent it does not gate its tools, and does not stop reuse. */
-export const isRunHook = (on: unknown): boolean => typeof on === "string" && (RUN_HOOK_EVENTS.has(on as HookEvent) || PLATFORM_HOOK_EVENTS.has(on as HookEvent));
+import { HOOK_EVENTS, HOOK_CAN, PLATFORM_HOOK_EVENTS, isEngineHook, type HookEvent } from "./hook-events.ts";
+export * from "./hook-events.ts";
 
 /** Event names that are gone, and what replaced them (13 Dec 2026: a flow
  *  calls agents, it has no steps). A hook.md still on an old name loads as the
@@ -105,7 +65,6 @@ export const HOOK_CODE_MAX = 100 * 1024;
  *  tool.before hook may answer `decision: "ask"` — the call waits for a person
  *  to approve it. Only tool.before hooks, for now: a agent.before ask would park
  *  the step, which is not built. */
-export const HOOK_CAN = ["ask"] as const;
 export type HookCan = (typeof HOOK_CAN)[number];
 /** The longest reason an asking hook may give: it is shown to the person. */
 export const ASK_REASON_MAX = 500;
@@ -166,7 +125,8 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     on = RENAMED_EVENTS[on];
   }
   if (typeof on !== "string" || !(HOOK_EVENTS as readonly string[]).includes(on)) {
-    return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (a run that ended is on: run.after)" : ""}` };
+    const meant = typeof on === "string" ? nearestField(on, HOOK_EVENTS) : null;
+    return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (a run that ended is on: run.after)" : meant ? ` — did you mean ${meant}?` : ""}` };
   }
   const event = on as HookEvent;
   if (data.tool !== undefined && (typeof data.tool !== "string" || !data.tool.trim())) {
@@ -192,7 +152,9 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   }
   const can = data.can === undefined ? [] : Array.isArray(data.can) ? data.can : typeof data.can === "string" ? data.can.split(",").map((x) => x.trim()).filter(Boolean) : null;
   if (can === null || can.some((x) => typeof x !== "string" || !(HOOK_CAN as readonly string[]).includes(x))) {
-    return { error: `hooks/${name}/hook.md: can: is a list of what the hook may do beyond allow and deny — ${HOOK_CAN.join(", ")}` };
+    const bad = can?.find((x) => typeof x === "string" && !(HOOK_CAN as readonly string[]).includes(x));
+    const meant = typeof bad === "string" && nearestField(bad, HOOK_CAN);
+    return { error: `hooks/${name}/hook.md: can: is a list of what the hook may do beyond allow and deny — ${HOOK_CAN.join(", ")}${meant ? ` — did you mean ${meant}?` : ""}` };
   }
   if (can.includes("ask") && event !== "tool.before") {
     return { error: `hooks/${name}/hook.md: can: [ask] is only for a tool.before hook — it asks a person to approve one call` };

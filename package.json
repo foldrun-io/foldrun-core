@@ -47,6 +47,8 @@
       "./local-sandbox",
       "./local-resources",
       "./frontmatter-read",
+      "./frontmatter-json-schema",
+      "./project-vocabulary",
       "./skill-fields",
       "./skill-import",
       "./model-names"

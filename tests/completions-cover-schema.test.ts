@@ -7,11 +7,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
-import { FRONTMATTER } from "../src/frontmatter-fields.ts";
+import { FRONTMATTER, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
 import { TOOL_MAP, RETIRED_TOOLS, PLATFORM_GROUPS, BUILTIN_TOOLS } from "../src/tool-names.ts";
 
-const vocab: Vocabulary = { agents: [], flows: [], tools: [], skills: [], secrets: [], scripts: [], types: [] };
-const PATH: Record<string, string> = { agent: "agents/a/agent.md", flow: "flows/f.md", tool: "tools/t/tool.md", "agents-md": "AGENTS.md", eval: "evals/e.md", skill: "skills/s/SKILL.md" };
+const vocab: Vocabulary = {
+  agents: ["writer"], flows: ["release"], tools: ["ticket"], skills: ["edit"], secrets: ["TOKEN"],
+  scripts: ["workspace/scripts/build.py"], types: ["Guide"], models: [{ id: "catalogue-id", hint: "catalogue" }],
+  hooks: [{ name: "guard", on: "tool.before" }],
+};
+const PATH: Record<string, string> = { hook: "hooks/h/hook.md", agent: "agents/a/agent.md", flow: "flows/f.md", tool: "tools/t/tool.md", "agents-md": "AGENTS.md", eval: "evals/e.md", skill: "skills/s/SKILL.md" };
 const offered = (path: string, text: string) => new Set((completionsAt(path, text, text.length, vocab)?.items ?? []).map((i) => i.label));
 
 test("every closed value of every frontmatter field is offered after `key: `", () => {
@@ -59,4 +63,48 @@ test("disallowedTools: offers every group a denial takes away, inline and as a l
     const deny = offered(PATH.agent, form);
     for (const g of ["code", "write", "search", "history", "desks", "ask", "peers", "install", "Bash"]) assert.ok(deny.has(g), `${g} (${JSON.stringify(form)})`);
   }
+});
+
+test("all field names, list spellings, job values and step values follow the schema", () => {
+  for (const [kind, fields] of Object.entries(FRONTMATTER)) {
+    const path = PATH[kind];
+    assert.ok(path, kind);
+    for (const f of fields.filter((f) => !f.legacy)) {
+      for (const prefix of ["", f.key]) assert.ok(offered(path, "---\n" + prefix).has(f.key), kind + "/" + f.key);
+      if (f.values && f.job) for (const value of f.values) {
+        assert.ok(offered(path, `---\n${f.job}:\n  ${f.key}: `).has(value), kind + "/" + f.key + "/" + value);
+      }
+      if ([f.type].flat().includes("list")) {
+        assert.deepEqual(offered(path, `---\n${f.key}: [`), offered(path, `---\n${f.key}:\n  - `), kind + "/" + f.key);
+      }
+    }
+  }
+  for (const f of STEP_OPTIONS.filter((f) => !f.legacy)) {
+    const body = "---\nname: flow\n---\n1. [[writer]]\n   ";
+    assert.ok(offered(PATH.flow, body + f.key).has(f.key));
+    for (const v of f.values ?? []) assert.ok(offered(PATH.flow, body + f.key + ": ").has(v), f.key);
+  }
+});
+
+test("hook references fit their owner, and step rescues insert a link", () => {
+  const v: Vocabulary = { ...vocab, agents: ["writer"], tools: ["search-api"], hooks: [
+    { name: "review", on: "tool.after" }, { name: "start", on: "run.before" },
+    { name: "verify", on: "webhook.before" }, { name: "policy", on: "deploy.before" },
+  ] };
+  const items = (p: string, text: string) => completionsAt(p, text, text.length, v)?.items ?? [];
+  for (const form of ["hooks: ", "hooks: [", "hooks:\n  - "]) {
+    const names = (p: string) => items(p, "---\ntrigger: webhook\n" + form).map((i) => i.label);
+    assert.deepEqual(names(PATH.flow), ["start", "verify"]);
+    assert.deepEqual(names(PATH.agent), ["review", "start"]);
+    assert.deepEqual(names(PATH["agents-md"]), ["review", "start", "policy"]);
+    assert.deepEqual(names(PATH.skill), []);
+  }
+  for (const form of ["subagents: [", "subagents:\n  - "]) assert.equal(items(PATH.agent, "---\n" + form)[0].label, "writer");
+  const body = "1. [[writer]]\n   ";
+  assert.equal(items(PATH.flow, body + "on-fail: ")[0].insert, "[[writer]]");
+  assert.equal(items(PATH.flow, body + "delegate: ")[0].label, "writer");
+  assert.deepEqual(items(PATH.hook, "---\non: tool.before\ncan: [").map((i) => i.label), ["ask"]);
+  assert.ok(items(PATH.hook, "---\non: tool.after\ntool: ").some((i) => i.label === "Bash"));
+  assert.equal(items(PATH.hook, "---\non: agent.before\ntool: ").length, 0);
+  assert.deepEqual(items(PATH.agent, "---\nguardrail:\n  network: ").map((i) => i.label), ["open", "trusted", "none"]);
 });

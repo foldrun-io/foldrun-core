@@ -173,6 +173,7 @@ export async function loadCatalog(baseUrl: string): Promise<Catalog | null> {
  *  not tried again, whether it worked or not. */
 export const CATALOG_RETRY_MS = 5 * 60_000;
 const lastTried = new Map<string, number>();
+const refreshing = new Map<string, Promise<unknown>>();
 
 /**
  * Refresh a gateway's catalogue behind the caller, at most once per
@@ -192,8 +193,23 @@ export function refreshCatalogSoon(baseUrl: string, load: (baseUrl: string) => P
   lastTried.delete(baseUrl);
   lastTried.set(baseUrl, now);
   if (lastTried.size > 1000) lastTried.delete(lastTried.keys().next().value as string);
-  void load(baseUrl).catch(() => null);
+  const attempt = load(baseUrl).catch(() => null);
+  refreshing.set(baseUrl, attempt);
+  void attempt.then(() => {
+    if (refreshing.get(baseUrl) === attempt) refreshing.delete(baseUrl);
+  });
   return true;
+}
+
+/** Serve stale names immediately. Only an editor with no usable names waits
+ * for the first listing, sharing the refresh already started by another reader. */
+export async function gatewayCompletions(baseUrl: string, fallback: { id: string; hint: string }[]) {
+  const cached = catalogCompletions(readCatalog(baseUrl));
+  refreshCatalogSoon(baseUrl);
+  if (cached.length) return cached;
+  if (fallback.length) return fallback;
+  await refreshing.get(baseUrl);
+  return catalogCompletions(readCatalog(baseUrl));
 }
 
 /** A preset reference — settings live in the gateway's dashboard, opaque to
