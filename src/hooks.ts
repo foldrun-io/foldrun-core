@@ -301,9 +301,10 @@ export function resolveHooks(args: {
     const team = args.teamNames?.includes(name) ?? false;
     const sharedAt = ownAt === "absent" || team ? pathState(shared) : "absent";
     if (ownAt === "unreadable" || sharedAt === "unreadable") {
-      // The team's own folder is the team's to mend: said as the team's, so a
-      // project's deploy never counts as mending it (platform-hooks).
-      errors.push(ownAt !== "unreadable" && team ? `the team's library hooks/${name}: its folder could not be read` : `hooks/${name}: its folder could not be read`);
+      // A team hook that cannot be resolved (its folder, or the project's of
+      // the same name, unreadable) is said as the team's, so a project's
+      // deploy never counts as mending it (platform-hooks).
+      errors.push(team && (sharedAt !== "absent" || ownAt !== "unreadable") ? `the team's hook ${name} cannot be resolved: ${sharedAt === "unreadable" ? "its library folder" : "the project's hooks/" + name} could not be read` : `hooks/${name}: its folder could not be read`);
       continue;
     }
     if (team && ownAt === "present" && sharedAt === "present") {

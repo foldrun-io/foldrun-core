@@ -31,7 +31,7 @@
 
 import { runInEngine } from "./door.ts";
 import { resolveRunHooks, agentHooks, flowStartHooks, readWatchAnswer, runTarget, START_LIMITS, UnreadableHooks } from "./start-hooks.ts";
-import { hookNames, teamHookShadowed, type HookDef, type HookEvent } from "./hooks.ts";
+import { hookNames, isHookName, teamHookShadowed, type HookDef, type HookEvent } from "./hooks.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
 import { libraryDir } from "./library.ts";
 import fs from "node:fs";
@@ -434,12 +434,25 @@ function teamHookNamesOf(tenant: string): string[] {
  */
 export function teamHookClashes(tenant: string, workspace: string, changed: string[], removed: string[]): string[] {
   const gone = new Set(removed);
-  return teamHookNamesOf(tenant).filter((name) => {
+  const root = workspaceDir(tenant, workspace);
+  // Names checked before they touch a path, as resolveHooks does.
+  return teamHookNamesOf(tenant).filter(isHookName).filter((name) => {
     if (!fs.existsSync(path.join(libraryDir(tenant), "hooks", name))) return false;
-    const pre = `hooks/${name}/`;
-    const after = new Set(filesUnder(path.join(workspaceDir(tenant, workspace), "hooks", name), pre).filter((p) => !gone.has(p)));
-    for (const p of changed) if (p.startsWith(pre) && !gone.has(p)) after.add(p);
-    return after.size > 0;
+    const exact = `hooks/${name}`;
+    const pre = `${exact}/`;
+    // What a deploy keeps whatever its plan says (planDeploy never removes
+    // these), so they are not counted as staying.
+    const keptAnyway = (p: string) => /(^|\/)(runs|outputs|\.results)\//.test(p);
+    let after = false;
+    try {
+      const st = fs.lstatSync(path.join(root, exact));
+      after = st.isDirectory()
+        ? filesUnder(path.join(root, exact), pre).some((p) => !gone.has(p) && !keptAnyway(p))
+        : !gone.has(exact);
+    } catch {
+      after = false;
+    }
+    return after || changed.some((p) => (p === exact || p.startsWith(pre)) && !gone.has(p));
   });
 }
 
@@ -483,8 +496,14 @@ function deployProblemMended(problem: string, changed: string[]): boolean {
  * broken (deployProblemMended). `changed`: every path the deploy changes —
  * the whole plan, never the capped list the hook reads.
  */
-export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed], removed: string[] = input.files.removed): Promise<PlatformVerdict & { notes: string[] }> {
-  const clashes = teamHookClashes(tenant, workspace, changed, removed);
+export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed], removed?: string[]): Promise<PlatformVerdict & { notes: string[] }> {
+  // The uncapped removals: given, or, from a caller that passed only the
+  // whole plan, every changed path that is neither added nor updated in the
+  // capped list and is there now (a run still refuses any clash this misses).
+  const allRemoved = removed ?? (input.files.truncated
+    ? changed.filter((p) => !input.files.added.includes(p) && !input.files.updated.includes(p) && fs.existsSync(path.join(workspaceDir(tenant, workspace), p)))
+    : input.files.removed);
+  const clashes = teamHookClashes(tenant, workspace, changed, allRemoved);
   if (clashes.length) {
     return { allow: false, refuse: { hook: "", reason: clashes.map(teamHookShadowed).join("; ") }, results: [], notes: [] };
   }
