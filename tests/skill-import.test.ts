@@ -473,12 +473,12 @@ test("Codex round 3: NUL content, a knowledge/ folder kept as reviewed, hard lin
       fs.rmSync(elsewhere, { recursive: true, force: true });
     }
 
-    // A skill of that name under .agents/skills clashes too.
+    // A skill of that name under .agents/skills does not clash: a run never reads it, and moving it is the way out.
     const alt = path.join(workspaceDir("acme", "desk"), ".agents", "skills", "sweep");
     fs.mkdirSync(alt, { recursive: true });
     fs.writeFileSync(path.join(alt, "SKILL.md"), skill("s", "name: sweep\ndescription: d"));
     const sw = reviewSkill(source({ "SKILL.md": skill("s", "name: sweep\ndescription: d") }, "sweep"), { target: "project" });
-    assert.equal(planSkillImport("acme", { workspace: "desk" }, sw).clash?.otherSkill, ".agents/skills/sweep/SKILL.md");
+    assert.equal(planSkillImport("acme", { workspace: "desk" }, sw).clash?.otherSkill ?? null, null);
   }));
 
 test("Codex round 4: folder spelling, deep archives, yaml loader arguments, safety instructions, a secret in the original name, the review's own name", () => {
@@ -598,7 +598,10 @@ test("Codex round 9: decoded data on a program's input, a linked .agents", () =>
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-agents-"));
     try {
       fs.symlinkSync(elsewhere, path.join(workspaceDir("acme", "desk"), ".agents"));
-      refused(() => planSkillImport("acme", { workspace: "desk" }, reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" })), /\.agents is not a plain folder/);
+      // .agents is no longer read for a clash (a run never reads it), so a link there is not followed at all.
+      fs.writeFileSync(path.join(elsewhere, "marker"), "x");
+      assert.doesNotThrow(() => planSkillImport("acme", { workspace: "desk" }, reviewSkill(source({ "SKILL.md": skill("x") }, "tidy"), { target: "project" })));
+      assert.deepEqual(fs.readdirSync(elsewhere), ["marker"]);
     } finally {
       fs.rmSync(elsewhere, { recursive: true, force: true });
     }

@@ -677,17 +677,9 @@ function shelfOf(tenant: string, where: SkillImportWhere): { root: string; also:
     }
     if (!exists) throw refuse(`no project called "${where.workspace}" in this account`, 404);
     const ws = workspaceDir(tenant, where.workspace);
-    // .agents/skills counts only where .agents is a plain folder of the
-    // project: a link there would lead the name check out of it.
-    let agentsDir = false;
-    try {
-      const st = fs.lstatSync(path.join(ws, ".agents"));
-      agentsDir = st.isDirectory() && !st.isSymbolicLink();
-      if (!agentsDir) throw refuse(".agents is not a plain folder of the project — the name check cannot read it", 409);
-    } catch (err) {
-      if (err instanceof PackageError) throw err;
-    }
-    out = { root: path.join(ws, "skills"), also: agentsDir ? [path.join(ws, ".agents", "skills")] : [], workspace: where.workspace };
+    // Only skills/ clashes: a run reads no other skill folder of the project
+    // (.agents/skills is not deployed), so moving one from there is allowed.
+    out = { root: path.join(ws, "skills"), also: [], workspace: where.workspace };
   } else {
     out = { root: libraryDir(tenant, "skills"), also: [] };
   }
