@@ -13,6 +13,54 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [66.0.0] — 2026-12-16
+
+### Breaking changes
+
+- `DeployFile` from `@foldrun/core` — its declaration line changed
+- `saveWorkspace` from `@foldrun/core` — parameter 4 changed
+- `writeWorkspaceFile` from `@foldrun/core` — parameter 4 changed
+- `writeLibraryFile` from `@foldrun/core` — parameter 4 changed
+- `RevisionView` from `@foldrun/core` — snapshot changed
+- `planDeploy` from `@foldrun/core` — parameter 4 changed
+- `LibraryFile` from `@foldrun/core` — its declaration line changed
+- `RevisionView` from `@foldrun/core/history` — snapshot changed
+- `SkillReview` from `@foldrun/core/skill-import` — files changed
+- `skillDigest` from `@foldrun/core/skill-import` — parameter 3 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `keptOnDeploy` from `@foldrun/core`
+- `listWorkspaceFiles` from `@foldrun/core`
+- `RevisionFile` from `@foldrun/core`
+- `DeployOptions` from `@foldrun/core`
+- `RevisionFile` from `@foldrun/core/history`
+- `ScanFile` from `@foldrun/core/scan`
+
+### New in the public API
+
+- `replacementProblem` from `@foldrun/core`
+- `trackedOnRestore` from `@foldrun/core`
+- `readWorkspaceFileSent` from `@foldrun/core`
+- `isSkillAsset` from `@foldrun/core`
+- `attachmentSent` from `@foldrun/core`
+- `readLibraryFileSent` from `@foldrun/core`
+- `revisionFile` from `@foldrun/core`
+- `RestoreSnapshot` from `@foldrun/core`
+- `restoreSnapshot` from `@foldrun/core`
+- `revisionFile` from `@foldrun/core/history`
+- `RestoreSnapshot` from `@foldrun/core/history`
+- `restoreSnapshot` from `@foldrun/core/history`
+- `SKILL_EFFORT_TOKEN` from `@foldrun/core/engine-loop`
+- `skillEffort` from `@foldrun/core/engine-loop`
+- `fillSkillEffort` from `@foldrun/core/engine-loop`
+
+### fix
+
+- skill attachments as bytes (API 2026-12-18), state/memory skills on deploy, koder ${CLAUDE_EFFORT} (#472) ([a4f558a](https://github.com/foldrun-io/foldrun-core/commit/a4f558a))
+
 ## [65.0.1] — 2026-12-16
 
 ### fix
