@@ -8,6 +8,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { FRONTMATTER, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
+import matter from "../src/matter.ts";
+import { validateSchema } from "../src/json-schema.ts";
+import { frontmatterJsonSchema } from "../src/frontmatter-json-schema.ts";
 import { TOOL_MAP, RETIRED_TOOLS, PLATFORM_GROUPS, BUILTIN_TOOLS } from "../src/tool-names.ts";
 
 const vocab: Vocabulary = {
@@ -138,5 +141,84 @@ test("tool grants retain case in both list forms, HTTP verbs ignore it", () => {
   }
   for (const text of ["methods: [get, ", "methods:\n  - get\n  - "]) {
     assert.ok(!offered(PATH.tool, "---\n" + text).has("GET"));
+  }
+});
+
+test("all list completion paths keep their owner across CRLF as well as LF", () => {
+  for (const [kind, fields] of Object.entries({ ...FRONTMATTER, step: STEP_OPTIONS })) {
+    const path = kind === "step" ? PATH.flow : PATH[kind];
+    const prefix = kind === "step" ? "1. [[writer]]\n   " : "---\n";
+    const complete = (text: string) => {
+      const ctx = completionsAt(path, text, text.length, vocab);
+      return ctx && { replace: text.slice(ctx.from), query: ctx.query, items: ctx.items };
+    };
+    for (const f of fields.filter((f) => [f.type].flat().includes("list"))) {
+      for (const key of [f.key, ...(f.job ? [f.job + ":\n  " + f.key] : [])]) {
+        for (const tail of [" [", " [used, ", " [used, [[", "\n    - ", "\n    - used\n    - ", "\n    - [[used]]\n    - [["]) {
+          const lf = prefix + key + ":" + tail;
+          assert.deepEqual(complete(lf.replaceAll("\n", "\r\n")), complete(lf), lf);
+        }
+      }
+    }
+  }
+});
+
+test("a retry can choose the same model again and leaves the list open", () => {
+  for (const suffix of ["", "]"]) {
+    const text = "1. [[writer]]\n   model: [catalogue-id, ";
+    const ctx = completionsAt(PATH.flow, text + suffix, text.length, vocab);
+    assert.deepEqual(ctx?.items.map((i) => i.insert), ["catalogue-id"]);
+  }
+});
+
+test("flow step targets offer agents and flows, while instructions can also link documents", () => {
+  const v = { ...vocab, docs: [{ name: "storage/report.txt", hint: "file" }] };
+  for (const prefix of ["1. ", "  2? ", "3!. "]) {
+    for (const [line, labels] of [[prefix + "[[", ["writer", "flow:release"]], [prefix + "[[writer]] — read [[", ["writer", "flow:release", "storage/report.txt"]]] as const) {
+      assert.deepEqual(completionsAt(PATH.flow, line, line.length, v)?.items.map((i) => i.label), labels);
+    }
+  }
+});
+
+test("every suggested rescue and predecessor inserts YAML accepted by its schema", () => {
+  const v = { ...vocab, agents: ["writer", "rescuer"], flows: ["first", "final"] };
+  for (const [kind, prefix, key] of [["step", "1. [[writer]]\n   ", "on-fail"], ["flow", "---\n", "after"]]) {
+    for (const partial of ["", "[[", ...(key === "after" ? ["fi", "[", "\n  - ", "[ [[", "\n  - [["] : [])]) {
+      const before = prefix + key + ": " + partial;
+      const suffix = partial.startsWith("[") && !partial.startsWith("[[") ? "]" : "";
+      const ctx = completionsAt(PATH.flow, before + suffix, before.length, v);
+      assert.equal(ctx?.items.length, 2, before);
+      for (const item of ctx!.items) {
+        const mapping = before.slice(prefix.length, ctx!.from) + (item.insert ?? item.label) + suffix;
+        const parsed = matter("---\n" + mapping + "\n---").data;
+        assert.deepEqual(validateSchema(parsed, frontmatterJsonSchema(kind)), [], mapping);
+      }
+    }
+  }
+});
+
+test("every offered field and step option value round-trips through YAML and its generated schema", () => {
+  const names = { ...vocab, agents: ["writer", "123", "true"], flows: ["first", "null"],
+    models: [{ id: "@preset/daily", hint: "" }, { id: "42", hint: "" }] };
+  for (const [kind, fields] of Object.entries({ ...FRONTMATTER, step: STEP_OPTIONS })) {
+    const step = kind === "step";
+    const prefix = step ? "1. [[writer]]\n   " : "---\n";
+    const schema = frontmatterJsonSchema(kind);
+    for (const f of fields.filter((f) => !f.legacy)) {
+      for (const key of [f.key, ...(f.job ? [f.job + ":\n  " + f.key] : [])]) {
+        const forms = [["", ""]];
+        if ([f.type].flat().includes("list")) forms.push(["[", "]"], ["\n    - ", ""]);
+        if (f.linkedName) forms.push(["[[", "]]"]);
+        for (const [start, end] of forms) {
+          const before = prefix + key + ": " + start;
+          const ctx = completionsAt(PATH[step ? "flow" : kind], before + end, before.length, names);
+          for (const item of ctx?.items ?? []) {
+            const mapping = before.slice(prefix.length, ctx!.from) + (item.insert ?? item.label) + end;
+            const parsed = matter("---\n" + mapping + "\n---").data;
+            assert.deepEqual(validateSchema(parsed, schema), [], kind + ": " + mapping);
+          }
+        }
+      }
+    }
   }
 });

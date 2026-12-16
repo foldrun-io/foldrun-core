@@ -28,7 +28,8 @@ import { joinGroup, splitToRail, type Groups } from "./arrange.ts";
 import { lintFlow } from "./flow-lint.ts";
 import { toLF, asRaw } from "./eol.ts";
 import { removalImpact, stepLabel, type RemovalImpact } from "./step-removal.ts";
-import { keySpan, InlineBlockError } from "./frontmatter-text.ts";
+export { yamlScalar } from "./frontmatter-text.ts";
+import { keySpan, InlineBlockError, yamlScalar } from "./frontmatter-text.ts";
 
 // ---------- flow files ----------
 
@@ -737,18 +738,6 @@ export function editFrontmatterList(raw: string, key: string, name: string, acti
   for (const i of [...drop].reverse()) lines.splice(i, 1);
   if (drop.length === items.length) lines[k.index] = `${k.indent}${key}: []${comment}`;
   return lines.join(eol);
-}
-
-const YAML_WORDS = /^(true|false|yes|no|on|off|null|~|y|n)$/i;
-
-/** A YAML scalar for a one-line value: plain when plain reads back as the
- *  same string, double-quoted (JSON is valid YAML) when it would not. */
-export function yamlScalar(value: string): string {
-  const v = oneLine(value);
-  // Plain in block context may hold anything but ": " and " #", once it
-  // starts with a letter; YAML's words for true/false/null are not strings.
-  const plain = /^[A-Za-z(]/.test(v) && !/:(\s|$)|\s#|\t/.test(v) && !YAML_WORDS.test(v);
-  return plain ? v : JSON.stringify(v);
 }
 
 /** Set one scalar key — `description:`, `model:`. Replaces its line (and the

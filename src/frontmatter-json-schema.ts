@@ -7,6 +7,9 @@ export const schemaKinds = [...Object.keys(FRONTMATTER), "step"] as readonly str
 interface Property {
   description: string;
   type: string | string[];
+  minItems?: number;
+  maxItems?: number;
+  items?: { type: "array"; minItems: number; maxItems: number; items: { type: string[] } };
   deprecated?: boolean;
   examples?: readonly string[];
   enum?: readonly string[];
@@ -19,6 +22,12 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
   return Object.fromEntries(fields.map((f) => {
     const types = [f.type].flat().map((t) => t === "list" ? "array" : t);
     const property: Property = { description: f.help, type: types.length === 1 ? types[0]! : types };
+    // YAML reads [[123]] and [[true]] as nested sequences with scalar leaves.
+    if (f.linkedName) {
+      property.type = ["string", "array"];
+      property.minItems = property.maxItems = 1;
+      property.items = { type: "array", minItems: 1, maxItems: 1, items: { type: ["string", "number", "boolean", "null"] } };
+    }
     if (f.legacy) property.deprecated = true;
     if (f.examples) property.examples = f.examples;
     if (f.values) {

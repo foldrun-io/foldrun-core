@@ -10,12 +10,15 @@
 // renders them.
 
 import { isEngineHook, type HookEvent } from "./hook-events.ts";
+import { yamlScalar } from "./frontmatter-text.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
 import { PROVIDERS } from "./providers.ts";
 import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
+  /** Private files overlay the shared lists only inside their agent. */
+  agentLocal?: { agent: string; skills: { name: string; modelMayStart: boolean }[]; scripts: string[] }[];
   hookTools?: string[]; // callable names and MCP server matchers
   hooks?: { name: string; on: HookEvent }[];
   agents: string[];
@@ -51,6 +54,13 @@ export interface CompletionContext {
   items: Completion[];
   /** Shown above the list, e.g. "HTTP method". */
   title: string;
+}
+
+// Keep the label people search for while inserting its YAML string spelling.
+function scalarItem(item: Completion): Completion {
+  if (item.insert !== undefined) return item;
+  const insert = yamlScalar(item.label);
+  return insert === item.label ? item : { ...item, insert };
 }
 
 // No model is written here (owner, 16 Dec 2026: "no need to keep claude at
@@ -467,6 +477,16 @@ export function completionsAt(
     if (schemaKind === "agents-md") return on !== "webhook.before";
     return schemaKind === "agent" && on !== "webhook.before" && !on.startsWith("deploy.");
   }).map(({ name, on }) => ({ label: name, hint: on }));
+  const owner = /^agents\/([^/]+)\//.exec(path)?.[1] ?? /^\.(?:agents|claude)\/agents\/([^/]+)\.md$/.exec(path)?.[1];
+  const local = vocab.agentLocal?.find((scope) => scope.agent === owner);
+  const skills = new Set(vocab.skills);
+  for (const skill of local?.skills ?? []) {
+    if (skill.modelMayStart) skills.add(skill.name);
+    else skills.delete(skill.name);
+  }
+  const skillItems = (local ? [...skills].sort() : vocab.skills).map((label) => ({ label, hint: "skill" }));
+  const scripts = local ? [...vocab.scripts, ...local.scripts].sort() : vocab.scripts;
+  const flows = vocab.flows.map((label) => ({ label, hint: "flow" }));
   const agents = vocab.agents.map((label) => ({ label, hint: "agent" }));
   const models = (vocab.models ?? []).map(({ id, hint }) => ({ label: id, hint }));
   const field = (key: string) => (step ? STEP_OPTION_SCHEMA : schemaKind ? FRONTMATTER[schemaKind] : []).find((f) => f.key === key && !f.legacy);
@@ -489,11 +509,11 @@ export function completionsAt(
       case "methods": return METHODS;
       case "tools": return [...TOOL_GROUPS, ...vocab.tools.map((label) => ({ label, hint: "your tool" })), ...SDK_TOOL_NAMES];
       case "disallowedTools": return [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }];
-      case "skills": return vocab.skills.map((label) => ({ label, hint: "skill" }));
+      case "skills": return skillItems;
       case "secrets": return vocab.secrets.map((label) => ({ label, hint: "secret" }));
       case "agents": case "delegate": case "subagents": return agents;
       case "model": return step ? models : undefined;
-      case "after": return spec && schemaKind === "flow" ? vocab.flows.map((label) => ({ label, hint: "flow" })) : undefined;
+      case "after": return spec && schemaKind === "flow" ? flows : undefined;
       case "when": return [{ label: "schema" }, { label: "urgent" }];
       case "expect": return ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` }));
       case "can": if (event && event !== "tool.before") return []; break;
@@ -506,7 +526,7 @@ export function completionsAt(
     let end = lineStart;
     while (end > 0) {
       const start = end > 1 ? before.lastIndexOf("\n", end - 2) + 1 : 0;
-      const previous = before.slice(start, end - 1).replace(/\s+#.*$/, "");
+      const previous = before.slice(start, end - 1).replace(/\r$/, "").replace(/\s+#.*$/, "");
       end = start;
       if (!previous.trim() || previous.trimStart().startsWith("#")) continue;
       const entry = /^(\s*)-\s+(.*)$/.exec(previous);
@@ -546,7 +566,7 @@ export function completionsAt(
     if (owner === "after" && (block?.chosen.length || before.slice(lineStart, open).includes(","))) return null;
     const byField: Record<string, Completion[]> = {
       tools: vocab.tools.map((t) => ({ label: t, hint: "your tool" })),
-      skills: vocab.skills.map((sk) => ({ label: sk, hint: "skill" })),
+      skills: skillItems,
       agents: vocab.agents.map((a) => ({ label: a, hint: "agent" })),
       "on-fail": agents,
       subagents: agents,
@@ -562,14 +582,15 @@ export function completionsAt(
       };
     }
 
+    const stepTarget = kind === "flow" && !inFront && /^\s*\d+[?!]?\.?\s+$/.test(before.slice(lineStart, open));
     const items: Completion[] = [
-      ...vocab.agents.map((a) => ({ label: a, hint: "agent" })),
+      ...agents,
       ...vocab.flows.map((f) => ({ label: `flow:${f}`, hint: "flow" })),
       // Knowledge, memory and files join the same bracket: in a flow the
       // first link on a step line stays structural (the parser only reads
       // that one), and everywhere else the runner resolves these to the
       // real relative path before the model sees the prompt.
-      ...(vocab.docs ?? []).map((d) => ({ label: d.name, hint: d.hint })),
+      ...(stepTarget ? [] : vocab.docs ?? []).map((d) => ({ label: d.name, hint: d.hint })),
     ];
     // The bracket is offered everywhere, because a link between documents is
     // worth writing whether or not a model ever expands it. But only text
@@ -623,12 +644,14 @@ export function completionsAt(
         .map((s) => listIdentity(key, s.trim()))
         .filter(Boolean);
       if (key === "after" && chosen.length) return null;
-      const remaining = all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
+      const positional = step && key === "model";
+      const remaining = positional ? all : all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
+      const closeList = !positional && (key === "after" || remaining.length === 1) && text[cursor] !== "]";
       const items = filter(remaining, partial).map((m) => ({
         ...m,
         // Close the list when it's the last one left, so the common case is
         // one keystroke rather than two.
-        insert: (m.insert ?? m.label) + ((key === "after" || remaining.length === 1) && text[cursor] !== "]" ? "]" : ""),
+        insert: (m.insert ?? yamlScalar(m.label)) + (closeList ? "]" : ""),
       }));
       if (items.length) {
         return {
@@ -656,8 +679,10 @@ export function completionsAt(
   if (kv) {
     const [, , key, partial] = kv;
     const from = cursor - partial.length;
+    const spec = ownedField(key, kv[1], before.slice(0, lineStart));
     const byKey: Record<string, Completion[]> = {
       model: models,
+      ...(schemaKind === "flow" && spec?.key === "after" ? { after: flows } : {}),
       ...(schemaKind === "hook" && (!event || event === "tool.before" || event === "tool.after") ? { tool: [...new Set([...(vocab.hookTools ?? []), ...BUILTIN_TOOLS, ...hookTools])].map((label) => ({ label })) } : {}),
       ...(hooks.length ? { hooks } : {}),
       ...(step ? { delegate: agents, "on-fail": agents.map((a) => ({ ...a, insert: `[[${a.label}]]` })) } : {}),
@@ -679,12 +704,11 @@ export function completionsAt(
       timezone: TIMEZONES,
       agent: vocab.agents.map((a) => ({ label: a })),
       flow: vocab.flows.map((f) => ({ label: f })),
-      run: vocab.scripts.map((s) => ({ label: s, hint: "script" })),
+      run: scripts.map((s) => ({ label: s, hint: "script" })),
       // Before the bracket is open: a starting point. Once it's open, rule 3
       // takes over and adds verbs one at a time.
       methods: [
         { label: "[GET]", hint: "read-only — the default" },
-        { label: "[", hint: "build the list yourself" },
         { label: "[GET, POST]" },
         { label: "[POST]", hint: "GraphQL and RPC-style APIs" },
         { label: "[GET, POST, PUT, PATCH, DELETE]", hint: "full CRUD" },
@@ -697,11 +721,11 @@ export function completionsAt(
       verify: [
         { label: "test -s outputs/report.md", hint: "a file was produced" },
         { label: "npm run build" },
-        { label: "contains: ", hint: "the reply must mention this" },
-        { label: "not-contains: ", hint: "the reply must not mention this" },
-        { label: "matches: ", hint: "regular expression over the reply" },
+        { label: "contains: done", hint: "the reply must mention this" },
+        { label: "not-contains: error", hint: "the reply must not mention this" },
+        { label: "matches: ^OK", hint: "regular expression over the reply" },
         { label: "file: outputs/report.md", hint: "exists and is non-empty" },
-        { label: "judge: ", hint: "a fast model grades the reply against this sentence" },
+        { label: "judge: the reply cites a source", hint: "a fast model grades the reply against this sentence" },
       ],
       output: [{ label: "json", hint: "the reply ends with one ```json block" }],
       name: PROVIDERS.map((p) => ({ label: p.name, hint: `${p.title} — ${p.format}${p.baseUrl ? "" : ", needs base_url"}` })),
@@ -736,13 +760,16 @@ export function completionsAt(
     // Only in the frontmatter: a `size: ` in the prose is not a field.
     // The key's parent is the nearest line above that is less indented
     // (comments and blank lines skipped); only a top-level job block counts.
-    const spec = ownedField(key, kv[1], before.slice(0, lineStart));
     const allowed = spec?.values ?? spec?.examples ?? (spec?.type === "boolean" ? ["true", "false"] : undefined);
     if (key === "can" && event && event !== "tool.before") return null;
     const items = allowed
       ? [...(byKey[key] ?? []).filter((c) => allowed.includes(c.label)), ...allowed.filter((v) => !(byKey[key] ?? []).some((c) => c.label === v)).map((v) => ({ label: v }))]
       : Object.hasOwn(byKey, key) ? byKey[key] : undefined;
-    if (items?.length) return { from, query: partial, items: filter(items, partial), title: key };
+    if (items?.length) {
+      const choices = filter(items, partial);
+      const scalarValue = spec && [spec.type].flat().includes("string") && key !== "methods";
+      return { from, query: partial, items: scalarValue ? choices.map(scalarItem) : choices, title: key };
+    }
   }
 
   // 4. `- item` under a list field — look upward for the field name.
@@ -765,7 +792,7 @@ export function completionsAt(
       return {
         from,
         query: partial,
-        items: filter(items.filter((i) => !used.has(listIdentity(owner, i.label))), partial),
+        items: filter(items.filter((i) => !used.has(listIdentity(owner, i.label))), partial).map(scalarItem),
         title: titles[owner] ?? owner,
       };
     }

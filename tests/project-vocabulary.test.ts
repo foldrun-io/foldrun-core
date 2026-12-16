@@ -24,6 +24,10 @@ test("schemas describe every field, enum and job member", () => {
       if (f.job) assert.deepEqual(properties[f.job].properties?.[f.key], p);
     }
   }
+  const step = frontmatterJsonSchema("step");
+  for (const bad of [[], ["writer"], [["one", "two"]], { name: "writer" }]) {
+    assert.ok(validateSchema({ "on-fail": bad }, step).length, JSON.stringify(bad));
+  }
   assert.throws(() => frontmatterJsonSchema("__proto__"), /Unknown schema/);
   const problems = frontmatterProblems("agent", { efort: "high", size: "hevy" }, nearestField);
   assert.ok(problems.every((p) => /did you mean/.test(p.message)));
@@ -41,6 +45,13 @@ test("project discovery combines only the scopes supplied by the caller", (t) =>
   put("flows/daily.md", "---\nname: daily\n---");
   put("library/tools/check/tool.md", "---\nrun: main.py\n---");
   put("agents/writer/skills/edit/SKILL.md", "---\ndescription: Edit prose\n---");
+  put("agents/writer/scripts/build.py", "");
+  put("agents/writer/skills/local-only/SKILL.md", "---\ndescription: Manual\ndisable-model-invocation: true\n---");
+  put("skills/edit/SKILL.md", "---\ndescription: Manual\ndisable-model-invocation: true\n---");
+  put("skills/common/SKILL.md", "---\ndescription: Common\n---");
+  put("agents/writer/skills/common/SKILL.md", "---\ndescription: Manual\n---");
+  put("agents/writer/skills/common/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false");
+  put("library/skills/edit/SKILL.md", "---\ndescription: Shadowed\n---");
   put("scripts/publish.py", "");
   put("library/scripts/helper.py", "");
   put("knowledge/house.md", "---\ntitle: Style\ntype: Guide\n---");
@@ -54,7 +65,19 @@ test("project discovery combines only the scopes supplied by the caller", (t) =>
   assert.deepEqual(v.agents, ["writer"]);
   assert.deepEqual(v.flows, ["daily"]);
   assert.deepEqual(v.tools, ["check"]);
-  assert.deepEqual(v.skills, ["edit"]);
+  const labels = (file: string, line: string) => {
+    const text = "---\n" + line;
+    return completionsAt(file, text, text.length, v)?.items.map((i) => i.label);
+  };
+  for (const form of ["skills: [", "skills:\n  - ", "skills: [[", "skills:\n  - [["]) {
+    assert.deepEqual(labels("agents/writer/agent.md", form), ["edit"]);
+    assert.deepEqual(labels("agents/other/agent.md", form), ["common"]);
+  }
+  const shared = ["account/scripts/helper.py", "workspace/scripts/publish.py"];
+  assert.deepEqual(labels("agents/writer/agent.md", "  run: "), [...shared, "scripts/build.py"].sort());
+  assert.deepEqual(labels("agents/other/agent.md", "  run: "), shared);
+  assert.deepEqual(labels("tools/build/tool.md", "run: "), shared);
+  assert.deepEqual(v.skills, ["common"]);
   assert.deepEqual(v.hooks, [{ name: "log", on: "tool.after" }, { name: "open", on: "run.before" }]);
   assert.deepEqual(v.scripts, ["account/scripts/helper.py", "workspace/scripts/publish.py"]);
   assert.deepEqual(v.types, ["Guide"]);
@@ -76,7 +99,7 @@ test("discovery uses deploy's agent import roots, tool precedence and callable h
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, body);
   };
-  for (const rel of ["agents/writer/agent.md", ".agents/agents/writer.md", ".agents/agents/editor.md", ".claude/agents/editor.md", ".claude/agents/reviewer.md"]) put(rel);
+  for (const rel of ["agents/writer/agent.md", ".agents/agents/writer.md", ".agents/agents/editor.md", ".claude/agents/editor.md", ".claude/agents/reviewer.md", ".claude/agents/code_reviewer.md", "agents/bad_name/agent.md"]) put(rel);
   fs.symlinkSync("editor.md", path.join(root, ".agents/agents/linked.md"));
   put("flows/broken.md", "---\nname: 123\n---");
   put("flows/first.md", "---\nname: first\n---");

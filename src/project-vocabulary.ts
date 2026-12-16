@@ -11,8 +11,9 @@ import { parseScripts } from "./script-tools.ts";
 import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
 import { linkableDocs } from "./linkable.ts";
 import { readBundle } from "./okf.ts";
+import { modelMayStart } from "./skill-fields.ts";
 import { discoverSkills } from "./runner.ts";
-import { projectAgentNames, projectFlowFiles, parseFlow, readToolDir, type ToolDef } from "./store.ts";
+import { isSafeName, projectAgentNames, projectFlowFiles, parseFlow, readToolDir, type ToolDef } from "./store.ts";
 
 const sorted = (names: Iterable<string>) => [...new Set(names)].sort();
 
@@ -26,6 +27,17 @@ function scripts(base: string, prefix: string): string[] {
       return []; // A broken link or a file removed during the listing.
     }
   });
+}
+
+// Nearest definition wins, including a skill reserved for human invocation.
+function skillPolicies(roots: string[]) {
+  const policies = new Map<string, boolean>();
+  for (const root of roots) {
+    for (const skill of discoverSkills(root)) {
+      if (!policies.has(skill.name)) policies.set(skill.name, modelMayStart(skill.invoke ?? "both"));
+    }
+  }
+  return policies;
 }
 
 function importedAgents(dir: string): string[] {
@@ -65,7 +77,13 @@ export function projectVocabulary(dir: string, opts: {
   const agents = projectAgentNames(dir);
   const roots = opts.libraryDir ? [dir, opts.libraryDir] : [dir];
   const agentDirs = agents.map((a) => path.join(dir, "agents", a));
-  const skillRoots = [...roots, ...agentDirs, ...(opts.galleryDir ? [opts.galleryDir] : [])];
+  const sharedSkills = skillPolicies(opts.galleryDir ? [...roots, opts.galleryDir] : roots);
+  const agentLocal = agents.flatMap((agent) => {
+    const base = path.join(dir, "agents", agent);
+    const skills = Array.from(skillPolicies([base]), ([name, modelMayStart]) => ({ name, modelMayStart }));
+    const localScripts = sorted(scripts(base, "scripts/"));
+    return skills.length || localScripts.length ? [{ agent, skills, scripts: localScripts }] : [];
+  });
   const hooks = new Map<string, NonNullable<Vocabulary["hooks"]>[number]>();
   const seen = new Set<string>();
   for (const base of roots) {
@@ -83,14 +101,14 @@ export function projectVocabulary(dir: string, opts: {
     ...readToolDir(path.join(dir, "tools")),
   };
   return {
-    agents: sorted([...agents, ...importedAgents(dir)]),
+    agents: sorted([...agents, ...importedAgents(dir)].filter(isSafeName)),
     flows: projectFlowFiles(dir).map((f) => parseFlow(f, fs.readFileSync(path.join(dir, "flows", f), "utf8")).name).filter((name) => typeof name === "string" && name.trim()),
     tools: sorted(Object.keys(tools)),
     hookTools: sorted(Object.values(tools).flatMap((def) => hookMatchers(def, dir, opts.tenant))),
-    skills: sorted(skillRoots.flatMap((base) => discoverSkills(base).map((s) => s.name))),
+    skills: sorted([...sharedSkills].flatMap(([name, allowed]) => allowed ? [name] : [])),
+    agentLocal,
     hooks: sorted(hooks.keys()).map((n) => hooks.get(n)!),
-    scripts: sorted([...scripts(dir, "workspace/scripts/"), ...(opts.libraryDir ? scripts(opts.libraryDir, "account/scripts/") : []),
-      ...agentDirs.flatMap((a) => scripts(a, "scripts/"))]),
+    scripts: sorted([...scripts(dir, "workspace/scripts/"), ...(opts.libraryDir ? scripts(opts.libraryDir, "account/scripts/") : [])]),
     types: sorted([...roots, ...agentDirs].flatMap((base) => ["knowledge", "memory"].flatMap((kind) =>
       readBundle(path.join(base, kind)).map((d) => d.type).filter(Boolean)))),
     docs: linkableDocs(dir, opts.storageFiles),

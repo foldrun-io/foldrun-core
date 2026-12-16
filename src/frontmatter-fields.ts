@@ -31,6 +31,8 @@ export interface FieldSpec {
   values?: readonly string[];
   /** Additional spellings accepted after trimming and lowercasing. */
   aliases?: Readonly<Record<string, string>>;
+  /** A scalar reference can also be written [[name]], a nested sequence in YAML. */
+  linkedName?: boolean;
   /** Known examples of a field that also accepts free text. */
   examples?: readonly string[];
   /** Another function validates this field in full and is the one place
@@ -434,11 +436,11 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "effort", type: "string", ...EFFORT, validated: true, help: "how hard to think, this agent in this flow only" },
   { key: "max_turns", type: "number", validated: true, help: "the most model turns before the agent is stopped" },
   { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, over the agent's own, key by key (`{web.search: 10}`)" },
-  { key: "on-fail", type: "string", validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
-  { key: "onfail", type: "string", validated: true, legacy: true, help: "the older spelling of on-fail" },
+  { key: "on-fail", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
+  { key: "onfail", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
   { key: "wait", type: "string", examples: ["event"], validated: true, help: "pause first (`90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
   { key: "preview", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
-  { key: "delegate", type: "string", validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
+  { key: "delegate", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
   { key: "inputs", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: workspace/… paths or globs, comma-separated, or none" },
   { key: "context", type: "string", values: ["all", "inputs"], validated: true, help: "inputs: hand the agent its instruction and inputs: only, not the earlier results" },
   { key: "reuse", type: "boolean", validated: true, help: "a read-only checker given exactly what an earlier run had takes that answer: nothing runs" },

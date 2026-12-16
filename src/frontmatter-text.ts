@@ -2,6 +2,18 @@
 // of the four job blocks. No node imports — the flow canvas (flow-patterns.ts)
 // runs in the browser and edits frontmatter with it too.
 
+const YAML_WORDS = /^(true|false|yes|no|on|off|null|~|y|n)$/i;
+
+/** A YAML scalar for a one-line value: plain when plain reads back as the
+ *  same string, double-quoted (JSON is valid YAML) when it would not. */
+export function yamlScalar(value: string): string {
+  const v = value.replace(/[\r\n]+/g, " ").trim();
+  // Plain in block context may hold anything but ": " and " #", once it
+  // starts with a letter; YAML's words for true/false/null are not strings.
+  const plain = /^[A-Za-z(]/.test(v) && !/:(\s|$)|\s#|\t/.test(v) && !YAML_WORDS.test(v);
+  return plain ? v : JSON.stringify(v);
+}
+
 /** A block header on its own line — an anchor and a trailing `# comment`
  *  allowed. */
 const JOB_BLOCK = /^["']?(governance|guardrail|observability|evaluation)["']?\s*:\s*(&\S+\s*)?(#.*)?$/;
