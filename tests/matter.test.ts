@@ -118,13 +118,15 @@ const VAZA_SKILL =
 
 test("a skill whose YAML only parses leniently is a check warning, at its line, in the workspace and the library", () => {
   for (const p of ["skills/house-style/SKILL.md", "library/skills/house-style/SKILL.md", "skills/house-style.md", ".agents/skills/house-style/SKILL.md"]) {
+    const toolsOnly = p.startsWith(".agents/");
     const f = checkFiles([{ path: "AGENTS.md", content: "---\nname: lab\n---\n" }, { path: p, content: VAZA_SKILL }] as never).find((x) => x.rule === "config/invalid-frontmatter");
     assert.ok(f, `reported for ${p}`);
     assert.equal(f.level, "warn");
     assert.equal(f.file, p);
     assert.equal(f.line, 3, "the description's line");
     assert.match(f.message, /frontmatter does not parse — .*line 3, column 81\. Quote a value/);
-    assert.match(f.message, /reads this skill anyway by quoting/);
+    // A coding tools' folder is never read by a run: the warning says so, not "reads it anyway".
+    assert.match(f.message, toolsOnly ? /foldrun runs never read this folder/ : /reads this skill anyway by quoting/);
   }
   // The runtime still reads it, so the warning does not lie about that.
   assert.equal(parseLenient(VAZA_SKILL).data.name, "house-style");

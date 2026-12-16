@@ -126,7 +126,6 @@ function missingFor(tenant: string, to: string, name: string, front: Record<stri
   for (const [base, sub] of [
     [path.join(ws, "agents", name), "skills"],
     [ws, "skills"],
-    [ws, ".agents/skills"],
     [libraryDir(tenant), "skills"],
     // The platform's gallery skills are in every account.
     ...(platform.galleryDir() ? [[platform.galleryDir()!, "skills"] as const] : []),

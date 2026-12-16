@@ -1787,11 +1787,11 @@ export const STRICT_FRONTMATTER_PATH = /^(AGENTS\.md|agents\/[^/]+\/agent\.md|fl
 /** A skill file in either layout the runtime discovers: <name>/SKILL.md, or
  *  the flat <name>.md, under skills/ or .agents/skills/, in the library too. */
 /** A folder skill's SKILL.md in a root the runtime discovers (skillsInScope:
- *  an agent's skills/, the project's skills/ and .agents/skills/, the
+ *  an agent's skills/, the project's skills/, the
  *  library's): the only layout whose agents/openai.yaml it reads. */
-const SKILL_FOLDER_FILE = /^(?:library\/|agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\/SKILL\.md$/;
+const SKILL_FOLDER_FILE = /^(?:library\/|agents\/[^/]+\/)?skills\/[^/]+\/SKILL\.md$/;
 /** A flat skill (`<root>/skills/<name>.md`) in the same roots. */
-const SKILL_FLAT_FILE = /^(?:library\/|agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\.md$/;
+const SKILL_FLAT_FILE = /^(?:library\/|agents\/[^/]+\/)?skills\/[^/]+\.md$/;
 const SKILL_FILE = /(?:^|\/)skills\/(?:[^/]+\/SKILL\.md|[^/]+\.md)$/;
 
 const RUNTIME_WRITTEN = /(?:^|\/)(?:\.cache|\.npm|\.local|\.pnpm-store|\.yarn|\.foldrun)\//;
@@ -2077,7 +2077,12 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       if (err) {
         const isSkill = schema === "skill" || SKILL_FILE.test(f.path);
         const read = parseLenient(f.content);
-        const what = isSkill && !read.failed
+        // .agents/skills and .claude/skills are coding tools' folders: a run
+        // never reads them, so the warning must not say it does.
+        const toolsOnly = /^\.(?:agents|claude)\/skills\//.test(f.path);
+        const what = isSkill && toolsOnly
+          ? "coding tools may not load it, and foldrun runs never read this folder (move the skill to skills/ for runs)"
+          : isSkill && !read.failed
           ? "foldrun reads this skill anyway by quoting the value, but the dashboard editor and the source API refuse to save it, and other skills clients may not load it"
           : isSkill
             ? "the runtime reads it as empty, so the skill has no name or description and is never loaded"
