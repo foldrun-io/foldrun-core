@@ -84,7 +84,19 @@ export interface FileRecord {
   secret?: string;
 }
 
+interface UploadTicket {
+  path: string;
+  sha: string;
+  size?: number;
+  expiresAt: number;
+  sequence?: number;
+  consumed?: boolean;
+}
+
+type UploadTickets = Record<string, UploadTicket>;
+
 interface Index {
+  uploads?: UploadTickets;
   version: 1;
   files: FileRecord[];
 }
@@ -496,7 +508,7 @@ export function readIndex(tenant: string, workspace: string): Index {
   try {
     const raw = JSON.parse(fs.readFileSync(indexPath(tenant, workspace), "utf8")) as Index;
     if (!Array.isArray(raw?.files)) return { version: 1, files: [] };
-    return { version: 1, files: raw.files };
+    return { version: 1, files: raw.files, ...(raw.uploads && { uploads: raw.uploads }) };
   } catch {
     return { version: 1, files: [] };
   }
@@ -515,10 +527,17 @@ function writeIndex(tenant: string, workspace: string, index: Index) {
 /** Save one record, where `index` is the index it was read from (the file
  *  store rewrites the whole file; the database upserts one row, which is why
  *  two writers of different paths never touch each other). */
-function indexPut(tenant: string, workspace: string, index: Index, record: FileRecord) {
+function indexPut(tenant: string, workspace: string, index: Index, record: FileRecord, uploads?: UploadTickets) {
   const port = records(tenant, workspace);
-  if (port) return port.filePut(tenant, workspace, record);
-  writeIndex(tenant, workspace, { version: 1, files: [...index.files.filter((f) => f.path !== record.path), record] });
+  if (port) {
+    const doc = uploads && { kind: STORAGE_UPLOADS_DOC, key: workspace, data: uploads };
+    port.filePut(tenant, workspace, record, doc);
+    // Main's three-argument port saves just the file. Keep its verified stage
+    // available for retry until the receipt has also been saved under the lock.
+    if (uploads && !port.filePutCommitsDoc) saveTickets(tenant, workspace, index, uploads);
+    return;
+  }
+  writeIndex(tenant, workspace, { ...index, ...(uploads && { uploads }), files: [...index.files.filter((f) => f.path !== record.path), record] });
 }
 
 function indexRemove(tenant: string, workspace: string, index: Index, rel: string) {
@@ -527,7 +546,7 @@ function indexRemove(tenant: string, workspace: string, index: Index, rel: strin
     port.fileDelete(tenant, workspace, rel);
     return;
   }
-  writeIndex(tenant, workspace, { version: 1, files: index.files.filter((f) => f.path !== rel) });
+  writeIndex(tenant, workspace, { ...index, files: index.files.filter((f) => f.path !== rel) });
 }
 
 /**
@@ -598,10 +617,13 @@ export interface Driver {
   /** The bytes as a stream, optionally one inclusive byte range — so a route
    *  hands a file on without holding all of it in memory. */
   open(key: string, range?: { start: number; end: number }): Promise<ReadableStream<Uint8Array>>;
-  /** Server-side copy to another key (s3 only — the fs driver's blobs move
-   *  with their directory). Used when a workspace is renamed. */
-  copy?(from: string, to: string): Promise<void>;
+  /** Server-side copy. Supply a MIME type to replace client-set metadata
+   *  (including Content-Encoding) when taking an upload snapshot. */
+  copy?(from: string, to: string, mime?: string, sourceETag?: string): Promise<void>;
+  /** S3 identity for conditional snapshots and canonical integrity checks. */
+  head?(key: string): Promise<{ size: number; etag: string; version: string | null } | null>;
   remove(key: string): Promise<void>;
+  removePrefix?(prefix: string): Promise<void>;
   /** A URL a browser can GET directly, or null when the driver has no such
    *  thing (fs) and the route must stream the bytes itself. */
   /** `inlineType`: show it rather than save it — only ever a type from
@@ -1005,25 +1027,43 @@ function s3Driver(cfg: S3Config): Driver {
       return res.ok;
     },
     async size(key) {
+      return (await this.head!(key))?.size ?? null;
+    },
+    async head(key) {
       const res = await s3Request(cfg, "HEAD", key);
       if (res.status === 404) return null;
       if (!res.ok) await fail(res, "head");
-      const n = Number(res.headers.get("content-length"));
-      return Number.isSafeInteger(n) && n >= 0 ? n : null;
+      const length = res.headers.get("content-length");
+      const size = Number(length);
+      const etag = res.headers.get("etag");
+      if (!length || !Number.isSafeInteger(size) || size < 0 || !etag) throw new Error("incomplete S3 HEAD response");
+      return { size, etag, version: res.headers.get("x-amz-version-id") };
     },
     async open(key, range) {
       const res = await s3Request(cfg, "GET", key, undefined, undefined, range ? { range: `bytes=${range.start}-${range.end}` } : {});
       if (!res.ok || !res.body) await fail(res, "get");
       return res.body as ReadableStream<Uint8Array>;
     },
-    async copy(from, to) {
+    async copy(from, to, mime, sourceETag) {
       // CopyObject: the bytes move inside the store, never through here.
-      const res = await s3Request(cfg, "PUT", to, undefined, undefined, {
+      const res = await s3Request(cfg, "PUT", to, undefined, mime, {
         "x-amz-copy-source": `/${cfg.bucket}/${uriEncode(from, true)}`,
+        ...(sourceETag ? { "x-amz-copy-source-if-match": sourceETag } : {}),
+        ...(mime ? { "x-amz-metadata-directive": "REPLACE" } : {}),
       });
       // S3 can answer 200 with an <Error> body when a copy fails part-way.
-      const text = res.ok ? await res.text() : "";
-      if (!res.ok || /<Error>/.test(text)) throw new Error(`s3 copy failed: ${res.status} ${text.slice(0, 300)}`);
+      const text = await res.text();
+      if (!res.ok || /<Error\b/.test(text)) {
+        const error = new Error(`s3 copy failed: ${res.status} ${text.slice(0, 300)}`);
+        if (res.status === 412) throw uploadChanged();
+        throw error;
+      }
+    },
+    async removePrefix(prefix) {
+      const { s3BlobStore } = await import("./s3-blob-store.ts");
+      for await (const object of s3BlobStore(cfg).list!(prefix)) {
+        await this.remove(object.key);
+      }
     },
     async remove(key) {
       const res = await s3Request(cfg, "DELETE", key);
@@ -1367,84 +1407,254 @@ async function putFileQuietly(
   });
 }
 
-/** Register bytes a browser PUT straight to the bucket. Same bookkeeping as
- *  putFile, minus the bytes — the platform never saw them.
- *
- *  `_claimed` is the size the browser says it sent, kept for the callers that
- *  pass it and never believed (30 Oct 2026): the record, the per-file limit
- *  and the quota all use the length the store reports. It used to store the
- *  claim, so an object registered as 0 bytes (or -1e12) sat outside every
- *  limit and lowered the quota line for everything after it. */
+// Both the bucket lifecycle and the ticket registry bound abandoned uploads.
+export const STORAGE_UPLOADS_DOC = "storage-uploads";
+const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
+
+function stagingPrefix(tenant: string, workspace: string) {
+  return `upload-staging/${tenant}/${workspace}/`;
+}
+
+function readTickets(tenant: string, workspace: string, index: Index): UploadTickets {
+  const port = records(tenant, workspace);
+  if (!port) return index.uploads ?? {};
+  if (!port.docs) throw new Error("the records store cannot track signed uploads");
+  return (port.docs.get(tenant, workspace, STORAGE_UPLOADS_DOC, workspace) as UploadTickets | undefined) ?? {};
+}
+
+function saveTickets(tenant: string, workspace: string, index: Index, uploads: UploadTickets) {
+  const port = records(tenant, workspace);
+  if (port) {
+    if (!port.docs) throw new Error("the records store cannot track signed uploads");
+    port.docs.put(tenant, workspace, STORAGE_UPLOADS_DOC, workspace, uploads);
+  } else {
+    writeIndex(tenant, workspace, { ...index, uploads });
+  }
+}
+
+// Old clients return only the signed tuple. Sequence preserves issuance order
+// even for two URLs issued in one millisecond and stored in a JSONB object.
+function latestUploadId(uploads: UploadTickets, path: string, sha: string, size: number) {
+  const now = Date.now();
+  let latest: UploadTicket | undefined;
+  let id: string | undefined;
+  for (const [key, ticket] of Object.entries(uploads)) {
+    if (ticket.path !== path || ticket.sha !== sha || ticket.size !== size || ticket.consumed || ticket.expiresAt <= now) continue;
+    if (!latest || (ticket.sequence ?? 0) > (latest.sequence ?? 0) ||
+        (ticket.sequence === latest.sequence && ticket.expiresAt >= latest.expiresAt)) {
+      latest = ticket;
+      id = key;
+    }
+  }
+  return id;
+}
+
+function ticketFor(uploads: UploadTickets, id: string, norm: string, sha: string, size: number) {
+  const ticket = uploads[id];
+  if (!ticket || ticket.expiresAt <= Date.now() || ticket.path !== norm || ticket.sha !== sha ||
+      (ticket.size !== undefined && ticket.size !== size)) {
+    throw Object.assign(new Error("no matching upload id — request a new upload URL"), { status: 400 });
+  }
+  return ticket;
+}
+
+async function streamSha256(reader: ReadableStreamDefaultReader<Uint8Array>, expectedSize: number): Promise<string> {
+  let size = 0;
+  const hash = crypto.createHash("sha256");
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        if (size !== expectedSize) throw uploadChanged();
+        return hash.digest("hex");
+      }
+      size += value.byteLength;
+      if (size > expectedSize) {
+        await reader.cancel();
+        throw uploadChanged();
+      }
+      hash.update(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function uploadChanged() {
+  return Object.assign(new Error("upload changed during verification — retry registration"), { status: 409 });
+}
+
+// Pin the inode across hashing and lock acquisition. The pathname may be
+// removed, replaced, or edited through a hard link while we're waiting.
+async function verifyLocalUpload(file: string) {
+  const handle = await fs.promises.open(file, "r").catch((err) => {
+    if (err.code === "ENOENT") throw new Error("no object at that key — the upload did not complete");
+    throw err;
+  });
+  try {
+    const before = await handle.stat({ bigint: true });
+    const size = Number(before.size);
+    const digest = size > maxBytes() ? null
+      : await streamSha256(Readable.toWeb(handle.createReadStream({ autoClose: false })).getReader(), size);
+    return {
+      size,
+      digest,
+      close: () => handle.close(),
+      confirm() {
+        const now = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+        if (!now || before.dev !== now.dev || before.ino !== now.ino || before.size !== now.size ||
+            before.mtimeNs !== now.mtimeNs || before.ctimeNs !== now.ctimeNs) throw uploadChanged();
+      },
+    };
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+}
+
+/** HEAD avoids copying oversized objects. The conditional copy freezes exactly
+ *  those bytes with server-controlled metadata, including Content-Encoding. */
+async function snapshotUpload(driver: Driver, source: string, prefix: string, mime: string) {
+  const object = await driver.head!(source);
+  if (!object) throw Object.assign(new Error("no staged upload — PUT the file before registering it"), { status: 400 });
+  if (object.size > maxBytes()) return { size: object.size, snapshot: null };
+  const snapshot = `${prefix}snapshots/${crypto.randomUUID()}`;
+  await driver.copy!(source, snapshot, mime, object.etag);
+  return { size: object.size, snapshot };
+}
+
+// Another path can legitimately replace the shared blob with identical bytes.
+// Verify its contents, then confirm that both the receipt and blob still match.
+async function retryCommittedUpload(driver: Driver, tenant: string, workspace: string, norm: string, sha: string, size: number, id: string) {
+  const key = blobKey(tenant, workspace, sha);
+  const canonical = await driver.head!(key);
+  if (!canonical || canonical.size !== size || canonical.size > maxBytes()) throw uploadChanged();
+  const digest = await streamSha256((await driver.open(key)).getReader(), size);
+  if (digest !== sha) throw uploadChanged();
+  return withFileStoreLock(tenant, workspace, async () => {
+    requireWorkspace(tenant, workspace);
+    const index = readIndex(tenant, workspace);
+    const ticket = ticketFor(readTickets(tenant, workspace, index), id, norm, sha, size);
+    const previous = index.files.find(f => f.path === norm);
+    const current = await driver.head!(key);
+    if (!ticket.consumed || previous?.sha !== sha || previous.size !== size ||
+        current?.size !== size || current.etag !== canonical.etag || current.version !== canonical.version) throw uploadChanged();
+    await driver.remove(stagingPrefix(tenant, workspace) + id).catch(() => {});
+    return previous;
+  });
+}
+
+/** Register a signed PUT by promoting its verified snapshot. Local registrations
+ *  retain their legacy measured-size semantics. */
 export async function registerUpload(
   tenant: string,
   workspace: string,
   rel: string,
   sha: string,
-  _claimed: number,
+  claimed: number,
   by: string,
-  opts: { admit?: StorageAdmit } = {},
+  opts: { admit?: StorageAdmit; uploadId?: string } = {},
 ): Promise<FileRecord> {
   const norm = assertNotApiFiles(assertNotReserved(assertFilePath(rel)));
   if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("expected a sha256");
   requireWorkspace(tenant, workspace);
   const driver = driverFor(tenant, workspace);
   const key = blobKey(tenant, workspace, sha);
-  return withFileStoreLock(tenant, workspace, async () => {
-    // Inside the lock, so a collect cannot remove the object between the
-    // check that it is there and the index naming it.
-    // Trust nothing the browser said: not that the PUT landed, not its size.
-    const size = await driver.size(key);
-    if (size === null) {
-      throw new Error("no object at that key — the upload did not complete");
+  const prefix = stagingPrefix(tenant, workspace);
+  // Resolve the ticket and take its snapshot under the same workspace lock.
+  const attempt = driver.kind === "s3" ? await withFileStoreLock(tenant, workspace, async () => {
+    requireWorkspace(tenant, workspace);
+    const uploads = readTickets(tenant, workspace, readIndex(tenant, workspace));
+    const id = opts.uploadId === undefined ? latestUploadId(uploads, norm, sha, claimed) : opts.uploadId;
+    if (!id || !/^[0-9a-f-]{36}$/.test(id)) {
+      throw Object.assign(new Error("expected an upload id — request a new upload URL"), { status: 409 });
     }
-    const index = readIndex(tenant, workspace);
-    assertNoNameClash(index.files, norm);
-    const previous = index.files.find((f) => f.path === norm);
-    const record: FileRecord = {
-      path: norm,
-      sha,
-      size,
-      mime: mimeFor(norm),
-      updatedAt: new Date().toISOString(),
-      by,
-    };
-    const files = [...index.files.filter((f) => f.path !== norm), record];
-    // putFile's two limits, on the real length. A refused object is removed:
-    // nothing names it, so it would sit in the bucket unreachable and billed —
-    // unless a record already names these bytes, which are then not ours to drop.
-    const refuse = async (message: string): Promise<never> => {
-      if (!index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
-      throw new Error(message);
-    };
-    if (size > maxBytes()) {
-      await refuse(`${norm} is ${Math.round(size / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
-    }
-    if (bytesOf(files) > quotaBytes() && bytesOf(files) > bytesOf(index.files)) {
-      await refuse(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
-    }
-    // The host's say, on the length the store reported, after the limits:
-    // refused, the object goes as any refused one does.
-    if (opts.admit) {
-      const added = bytesOf(files) - bytesOf(index.files);
-      if (added > 0) {
-        try {
-          await opts.admit(added);
-        } catch (err) {
-          // A refusal removes it, as any refused object; a host that could
-          // not answer leaves it, so the same registration can be retried.
-          const status = (err as { status?: unknown })?.status;
-          if (typeof status === "number" && status < 500 && !index.files.some((f) => f.sha === sha)) await driver.remove(key).catch(() => {});
-          throw err;
+    const ticket = ticketFor(uploads, id, norm, sha, claimed);
+    const stage = prefix + id;
+    const upload = ticket.consumed ? null : await snapshotUpload(driver, stage, prefix, mimeFor(norm));
+    return { id, stage, upload };
+  }) : null;
+  if (attempt && !attempt.upload) return retryCommittedUpload(driver, tenant, workspace, norm, sha, claimed, attempt.id);
+  const stage = attempt?.stage;
+  const local = attempt ? null : await verifyLocalUpload(blobPath(tenant, workspace, sha));
+  const snapshot = attempt?.upload?.snapshot;
+  const size = attempt?.upload?.size ?? local!.size;
+  try {
+    const digest = snapshot ? await streamSha256((await driver.open(snapshot)).getReader(), size) : local?.digest;
+    const record = await withFileStoreLock(tenant, workspace, async () => {
+      requireWorkspace(tenant, workspace);
+      const index = readIndex(tenant, workspace);
+      assertNoNameClash(index.files, norm);
+      const previous = index.files.find((f) => f.path === norm);
+      const referenced = index.files.some((f) => f.sha === sha);
+      local?.confirm();
+      const uploads = attempt ? readTickets(tenant, workspace, index) : undefined;
+      const ticket = attempt && uploads && ticketFor(uploads, attempt.id, norm, sha, claimed);
+      if (ticket?.consumed) return null;
+      const record: FileRecord = {
+        path: norm,
+        sha,
+        size,
+        mime: mimeFor(norm),
+        updatedAt: new Date().toISOString(),
+        by,
+      };
+      const files = [...index.files.filter((f) => f.path !== norm), record];
+      // putFile's two limits, on the real length. A refused object is removed:
+      // nothing names it, so it would sit in the bucket unreachable and billed —
+      // unless a record already names these bytes, which are then not ours to drop.
+      const removeRefused = async () => {
+        if (stage) await driver.remove(stage).catch(() => {});
+        if (local && !referenced) {
+          local.confirm();
+          await driver.remove(key).catch(() => {});
+        }
+      };
+      const refuse = async (message: string): Promise<never> => {
+        await removeRefused();
+        throw Object.assign(new Error(message), { status: 400 });
+      };
+      if (size > maxBytes()) {
+        await refuse(`${norm} is ${Math.round(size / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
+      }
+      if (bytesOf(files) > quotaBytes() && bytesOf(files) > bytesOf(index.files)) {
+        await refuse(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
+      }
+      if (stage && size !== claimed) await refuse("uploaded bytes do not match the claimed size");
+      if (digest !== sha) await refuse("uploaded bytes do not match the claimed sha256");
+      // The host's say, on the length the store reported, after the limits:
+      // refused, the object goes as any refused one does.
+      if (opts.admit) {
+        const added = bytesOf(files) - bytesOf(index.files);
+        if (added > 0) {
+          try {
+            await opts.admit(added);
+          } catch (err) {
+            // A refusal removes it, as any refused object; a host that could
+            // not answer leaves it, so the same registration can be retried.
+            const status = (err as { status?: unknown })?.status;
+            if (typeof status === "number" && status < 500) await removeRefused();
+            throw err;
+          }
         }
       }
-    }
-    indexPut(tenant, workspace, index, record);
-    if (previous && previous.sha !== sha) await collectLocked(tenant, workspace, previous.sha);
-    return record;
-  }).then(async (record) => {
+      local?.confirm();
+      if (snapshot) await driver.copy!(snapshot, key);
+      if (ticket) ticket.consumed = true;
+      indexPut(tenant, workspace, index, record, uploads);
+      if (previous && previous.sha !== sha) await collectLocked(tenant, workspace, previous.sha);
+      if (stage) await driver.remove(stage).catch(() => {});
+      return record;
+    });
+    // Keep a failed verification attached to this registration while the
+    // finally block removes its snapshot.
+    if (!record) return await retryCommittedUpload(driver, tenant, workspace, norm, sha, claimed, attempt!.id);
     await announceFiles(tenant, workspace, [record.path], by);
     return record;
-  });
+  } finally {
+    await local?.close();
+    if (snapshot) await driver.remove(snapshot).catch(() => {});
+  }
 }
 
 export async function readFileBytes(
@@ -1588,7 +1798,7 @@ export function previewType(rel: string): string | null {
   return PREVIEW_TYPES[path.extname(rel).toLowerCase()] ?? null;
 }
 
-/** A link the browser can PUT to, plus the key it will land at. Null on fs. */
+/** The signed URL for callers that register by path, sha and size. */
 export async function uploadUrl(
   tenant: string,
   workspace: string,
@@ -1597,28 +1807,58 @@ export async function uploadUrl(
   size?: number,
   opts: { admit?: StorageAdmit } = {},
 ): Promise<string | null> {
+  return (await uploadTicket(tenant, workspace, rel, sha, size, opts))?.url ?? null;
+}
+
+/** The PUT URL and its registration id. On fs the client sends the bytes to putFile. */
+export async function uploadTicket(
+  tenant: string,
+  workspace: string,
+  rel: string,
+  sha: string,
+  size?: number,
+  opts: { admit?: StorageAdmit } = {},
+): Promise<{ url: string; uploadId: string } | null> {
   const norm = assertNotApiFiles(assertNotReserved(assertFilePath(rel)));
   if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("expected a sha256");
   requireWorkspace(tenant, workspace);
-  // The limits, before a byte moves, and the length signed into the URL so
-  // the bucket refuses any other (30 Oct 2026). registerUpload checks the
-  // real object again; this is what keeps an oversized one from ever landing
-  // — an object that is PUT and never registered was otherwise unbounded.
-  assertNoNameClash(readIndex(tenant, workspace).files, norm);
-  if (size !== undefined) {
-    if (!Number.isSafeInteger(size) || size <= 0) throw new Error("size must be the file's length in bytes, a whole number above 0");
-    if (size > maxBytes()) throw new Error(`${norm} is ${Math.round(size / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
-    const files = readIndex(tenant, workspace).files;
-    const next = [...files.filter((f) => f.path !== norm), { sha, size }];
-    if (bytesOf(next) > quotaBytes() && bytesOf(next) > bytesOf(files)) {
-      throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
+  const driver = driverFor(tenant, workspace);
+  return withFileStoreLock(tenant, workspace, async () => {
+    requireWorkspace(tenant, workspace);
+    const index = readIndex(tenant, workspace);
+    // The limits, before a byte moves, and the length signed into the URL so
+    // the bucket refuses any other (30 Oct 2026). registerUpload checks the
+    // real object again; this is what keeps an oversized one from ever landing
+    // — an object that is PUT and never registered was otherwise unbounded.
+    assertNoNameClash(index.files, norm);
+    if (size !== undefined) {
+      if (!Number.isSafeInteger(size) || size <= 0) throw new Error("size must be the file's length in bytes, a whole number above 0");
+      if (size > maxBytes()) throw new Error(`${norm} is ${Math.round(size / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
+      const files = index.files;
+      const next = [...files.filter((f) => f.path !== norm), { sha, size }];
+      if (bytesOf(next) > quotaBytes() && bytesOf(next) > bytesOf(files)) {
+        throw new Error(`project file quota exceeded (${quotaBytes() / 1e6}MB)`);
+      }
+      // The host's say, before a URL is signed; without a size, registerUpload
+      // asks it on the measured length.
+      const added = bytesOf(next) - bytesOf(files);
+      if (opts.admit && added > 0) await opts.admit(added);
     }
-    // The host's say, before a URL is signed; without a size, registerUpload
-    // asks it on the measured length.
-    const added = bytesOf(next) - bytesOf(files);
-    if (opts.admit && added > 0) await opts.admit(added);
-  }
-  return driverFor(tenant, workspace).presignPut(blobKey(tenant, workspace, sha), mimeFor(norm), undefined, size);
+    if (driver.kind === "fs") return null;
+    const uploads = readTickets(tenant, workspace, index);
+    const now = Date.now();
+    let sequence = 1;
+    for (const [id, ticket] of Object.entries(uploads)) {
+      if (ticket.expiresAt <= now) delete uploads[id];
+      else sequence = Math.max(sequence, (ticket.sequence ?? 0) + 1);
+    }
+    const uploadId = crypto.randomUUID();
+    const url = await driver.presignPut(stagingPrefix(tenant, workspace) + uploadId, mimeFor(norm), undefined, size);
+    if (!url) throw new Error("object store did not sign the upload");
+    uploads[uploadId] = { path: norm, sha, size, sequence, expiresAt: now + UPLOAD_TTL_MS };
+    saveTickets(tenant, workspace, index, uploads);
+    return { url, uploadId };
+  });
 }
 
 // ---------- a workspace deleted or renamed ----------
@@ -1635,9 +1875,9 @@ function storeDirOf(tenant: string, workspace: string): string | null {
  * index (30 Oct 2026). Called when a workspace is deleted — the store is kept
  * by name beside the folder, so it used to outlive it: the files stayed
  * downloadable under the old name, public links kept serving them, and a new
- * workspace given the same name inherited them. Best effort per object (a
- * leaked object costs storage; the index going is what makes them
- * unreachable), and a no-op when there is no store.
+ * workspace given the same name inherited them. Staged uploads must go before
+ * the name is reused. Indexed blobs can be removed best effort because losing
+ * the index makes them unreachable.
  */
 export async function purgeWorkspaceStorage(tenant: string, workspace: string): Promise<void> {
   if (!fileStoreEnabled()) return;
@@ -1647,14 +1887,15 @@ export async function purgeWorkspaceStorage(tenant: string, workspace: string): 
 async function purgeUnlocked(tenant: string, workspace: string): Promise<void> {
   const dir = storeDirOf(tenant, workspace);
   const port = records(tenant, workspace);
-  // With the index in the database the folder need not exist (a bucket holds
-  // the objects), so the rows decide whether there is anything to purge.
-  if (!dir || (!fs.existsSync(dir) && !(port && port.fileList(tenant, workspace).length))) return;
+  if (!dir) return;
   const driver = driverFor(tenant, workspace);
   if (driver.kind !== "fs") {
+    // A workspace can have only an abandoned PUT, with no directory or rows.
+    await driver.removePrefix!(stagingPrefix(tenant, workspace));
     const shas = new Set(readIndex(tenant, workspace).files.map((f) => f.sha));
     for (const sha of shas) await driver.remove(blobKey(tenant, workspace, sha)).catch(() => {});
   }
+  port?.docs?.drop(tenant, workspace, STORAGE_UPLOADS_DOC, null);
   if (port) for (const f of port.fileList(tenant, workspace)) port.fileDelete(tenant, workspace, f.path);
   fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -1690,12 +1931,21 @@ async function moveUnlocked(tenant: string, from: string, to: string): Promise<v
   // Whatever a store under the new name held belonged to a workspace of that
   // name that no longer exists. (The file index has not moved yet: it moves
   // below, after the bytes, so rows under `to` are that stale store's.)
-  if (fs.existsSync(dest) || (port && port.fileList(tenant, to).length)) await purgeUnlocked(tenant, to);
-  if (!fs.existsSync(src) && !(port && port.fileList(tenant, from).length)) return;
+  await purgeUnlocked(tenant, to);
   const driver = driverFor(tenant, from);
+  if (driver.kind === "s3") await driver.removePrefix!(stagingPrefix(tenant, from));
+  port?.docs?.drop(tenant, from, STORAGE_UPLOADS_DOC, null);
+  if (!fs.existsSync(src) && !(port && port.fileList(tenant, from).length)) return;
   const shas = driver.kind === "fs" ? [] : [...new Set(readIndex(tenant, from).files.map((f) => f.sha))];
   if (shas.length && !driver.copy) throw new Error(`the ${driver.kind} store cannot move files to a new project name`);
   for (const sha of shas) await driver.copy!(blobKey(tenant, from, sha), blobKey(tenant, to, sha));
+  if (!port) {
+    const index = readIndex(tenant, from);
+    if (index.uploads) {
+      delete index.uploads;
+      writeIndex(tenant, from, index);
+    }
+  }
   if (fs.existsSync(src)) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.renameSync(src, dest);

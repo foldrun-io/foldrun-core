@@ -172,7 +172,9 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
     },
     triggerRead: (t, w, limit) => (triggers.get(k(t, w)) ?? []).slice(-limit).reverse(),
     fileList: (t, w) => [...(files.get(k(t, w))?.values() ?? [])].map((f) => ({ ...f })),
-    filePut(t, w, f) {
+    filePutCommitsDoc: true,
+    filePut(t, w, f, doc) {
+      if (doc) this.docs!.put(t, w, doc.kind, doc.key, doc.data);
       const m = files.get(k(t, w)) ?? new Map();
       m.set(f.path, { ...f });
       files.set(k(t, w), m);

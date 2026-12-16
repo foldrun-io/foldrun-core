@@ -170,7 +170,9 @@ export interface RecordsPort {
 
   // ---- the storage/ file index
   fileList(tenant: string, workspace: string): FileRecord[];
-  filePut(tenant: string, workspace: string, record: FileRecord): void;
+  /** Set by ports that commit the optional receipt in the same transaction as the file. */
+  filePutCommitsDoc?: true;
+  filePut(tenant: string, workspace: string, record: FileRecord, doc?: { kind: string; key: string; data: unknown }): void;
   fileDelete(tenant: string, workspace: string, path: string): boolean;
 
   // ---- a workspace as a whole
