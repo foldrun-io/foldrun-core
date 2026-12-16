@@ -8,6 +8,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { FRONTMATTER, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
+import { refNames } from "../src/refs.ts";
+import { parseFlow } from "../src/store.ts";
 import matter from "../src/matter.ts";
 import { validateSchema } from "../src/json-schema.ts";
 import { frontmatterJsonSchema } from "../src/frontmatter-json-schema.ts";
@@ -220,5 +222,50 @@ test("every offered field and step option value round-trips through YAML and its
         }
       }
     }
+  }
+});
+
+function accept(path: string, marked: string, label: string, vocabulary = vocab) {
+  const cursor = marked.indexOf("|");
+  const doc = marked.replace("|", "");
+  const ctx = completionsAt(path, doc, cursor, vocabulary)!;
+  const item = ctx.items.find((i) => i.label === label)!;
+  return doc.slice(0, ctx.from) + (item.insert ?? item.label) + doc.slice(cursor);
+}
+
+test("a linked tool in an inline list keeps the following item or closing delimiter", () => {
+  for (const [tail, expected] of [["]], read]", ["ticket", "read"]], ["]] , read]", ["ticket", "read"]], ["]] ]", ["ticket"]], ["]]]", ["ticket"]]] as const) {
+    const doc = accept(PATH.agent, "---\ntools: [ [[|" + tail + "\n---", "ticket");
+    assert.deepEqual(refNames(matter(doc).data.tools), expected, doc);
+  }
+});
+
+test("a linked agent resolves to the selected spelling in YAML and Markdown", () => {
+  const agents = ["true", "null", "001"];
+  for (const name of agents) {
+    for (const form of ["[[|]]", "[ [[|]] ]", "\n  - [[|]]"]) {
+      const doc = accept(PATH.agent, "---\nsubagents: " + form + "\n---", name, { ...vocab, agents });
+      assert.deepEqual(refNames(matter(doc).data.subagents), [name], doc);
+    }
+    assert.equal(accept(PATH.flow, "1. [[|]]", name, { ...vocab, agents }), "1. [[" + name + "]]");
+  }
+});
+
+test("structural flow links only offer names the step parser consumes", () => {
+  const flows = ["Daily Report", "bad_name", "daily--report"];
+  const line = "1. [[";
+  const items = completionsAt(PATH.flow, line, line.length, { ...vocab, flows })!.items;
+  assert.deepEqual(items.map((i) => i.label), ["writer", "flow:daily--report"]);
+  for (const item of items) assert.equal(parseFlow("f.md", line + item.insert).steps.length, 1);
+});
+
+test("accepting a value after a bare colon produces a YAML mapping", () => {
+  for (const [key, value] of [["trigger", "manual"], ["model", "catalogue-id"], ["effort", "high"]]) {
+    for (const separator of ["", " "]) {
+      const doc = accept(PATH.flow, "---\n" + key + ":" + separator + value[0] + "|\n---", value);
+      assert.deepEqual(matter(doc).data, { [key]: value });
+    }
+    const doc = accept(PATH.flow, "---\n" + key + ":|\n---", value);
+    assert.deepEqual(matter(doc).data, { [key]: value });
   }
 });

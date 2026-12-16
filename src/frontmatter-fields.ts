@@ -29,7 +29,9 @@ export interface FieldSpec {
   type: FieldType | FieldType[];
   /** Canonical words offered by the editor. */
   values?: readonly string[];
-  /** Additional spellings accepted after trimming and lowercasing. */
+  /** How the reader compares enum values. Completions keep the canonical spelling. */
+  normalize?: "lowercase" | "trim-lowercase";
+  /** Additional accepted spellings. */
   aliases?: Readonly<Record<string, string>>;
   /** A scalar reference can also be written [[name]], a nested sequence in YAML. */
   linkedName?: boolean;
@@ -107,7 +109,7 @@ export const EFFORT_ALIASES: Readonly<Record<string, (typeof EFFORT_LEVELS)[numb
   full: "max",
 };
 
-const EFFORT = { values: EFFORT_LEVELS, aliases: EFFORT_ALIASES };
+const EFFORT = { values: EFFORT_LEVELS, aliases: EFFORT_ALIASES, normalize: "trim-lowercase" } as const;
 
 const LOCALE = { validated: true } as const;
 
@@ -146,7 +148,7 @@ const AGENT: FieldSpec[] = [
   { key: "language", type: "string", ...LOCALE, help: "BCP-47 tag" },
   { key: "region", type: "string", ...LOCALE, help: "two-letter country" },
   { key: "currency", type: "string", ...LOCALE, help: "three letters" },
-  { key: "units", type: "string", values: UNITS, ...LOCALE, help: "metric | imperial" },
+  { key: "units", type: "string", values: UNITS, normalize: "lowercase", ...LOCALE, help: "metric | imperial" },
   { key: "calendar", type: "string", ...LOCALE, help: "an Intl calendar" },
   { key: "schedule", type: ["string", "object"], validated: true, legacy: true, help: "refused: only a flow has a clock" },
   { key: "use", type: ["list", "string"], validated: true, legacy: true, help: "retired: write tools:" },
@@ -168,7 +170,7 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "language", type: "string", ...LOCALE, help: "default language" },
   { key: "region", type: "string", ...LOCALE, help: "default region" },
   { key: "currency", type: "string", ...LOCALE, help: "default currency" },
-  { key: "units", type: "string", values: UNITS, ...LOCALE, help: "default units" },
+  { key: "units", type: "string", values: UNITS, normalize: "lowercase", ...LOCALE, help: "default units" },
   { key: "calendar", type: "string", ...LOCALE, help: "default calendar" },
   { key: "notify", type: ["string", "object"], help: "an email or URL told about failed runs and waiting approvals" },
   { key: "budget", type: ["number", "string"], help: "USD per month, or N/day | N/week | N/month" },
@@ -207,7 +209,7 @@ const FLOW: FieldSpec[] = [
   { key: "url", type: "string", help: "trigger: watch — the page watched; trigger: websocket — the wss:// address the platform holds open (https:// with protocol: sse)" },
   { key: "every", type: ["string", "number"], help: "trigger: watch — how often" },
   { key: "path", type: "string", help: "trigger: storage — the prefix under storage/" },
-  { key: "protocol", type: "string", values: ["websocket", "sse"], validated: true, help: "trigger: websocket — websocket (the default) | sse: url: answers text/event-stream, resumed with Last-Event-ID" },
+  { key: "protocol", type: "string", values: ["websocket", "sse"], normalize: "trim-lowercase", validated: true, help: "trigger: websocket — websocket (the default) | sse: url: answers text/event-stream, resumed with Last-Event-ID" },
   { key: "headers", type: "object", validated: true, help: "trigger: websocket — headers on the opening request; ${SECRET} is filled by the platform, over wss:// or https:// only" },
   { key: "query", type: "object", validated: true, help: "trigger: websocket — query parameters on url:; ${SECRET} is filled by the platform, over wss:// or https:// only" },
   { key: "protocols", type: ["list", "string"], validated: true, help: "trigger: websocket — Sec-WebSocket-Protocol values to offer, in order" },
@@ -425,7 +427,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "timeout", type: ["number", "string"], validated: true, help: "how long before the agent is cut off: seconds, or a duration (90s, 15m, 2h)" },
   { key: "verify", type: "string", validated: true, help: "the agent fails unless this passes: a shell command, or contains:/not-contains:/matches:/file:/judge:" },
   { key: "run", type: "string", validated: true, help: "run this shell command in the agent's sandbox instead of the model; exit 0 passes" },
-  { key: "output", type: "string", values: ["json"], validated: true, help: "the reply ends with one JSON value, handed to the next agent as data" },
+  { key: "output", type: "string", values: ["json"], normalize: "trim-lowercase", validated: true, help: "the reply ends with one JSON value, handed to the next agent as data" },
   { key: "schema", type: ["object", "string"], validated: true, help: "with output: json — the JSON Schema the value must satisfy (inline, a block, or a file)" },
   { key: "each", type: "string", validated: true, help: "fan out: once per line, per JSON item, or per CSV row (`rows of <path>`)" },
   { key: "max", type: "number", validated: true, help: "cap how many runs `each:` makes" },

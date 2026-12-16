@@ -10,6 +10,7 @@
 // renders them.
 
 import { isEngineHook, type HookEvent } from "./hook-events.ts";
+import { STEP_NAME } from "./refs.ts";
 import { yamlScalar } from "./frontmatter-text.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
@@ -551,8 +552,9 @@ export function completionsAt(
     // Inside an inline YAML list its own closing bracket belongs to the list.
     const listOpen = /^\s*[\w-]+:\s*\[/.test(before.slice(lineStart, open));
     const closing = /^\]{0,3}/.exec(text.slice(cursor, cursor + 3))![0].length;
-    const suffix = "]]".slice(Math.max(0, closing - Number(listOpen)));
-    const closeLink = (i: Completion) => ({ ...i, insert: i.label + suffix });
+    const listContinues = listOpen && /^\s*[,\]]/.test(text.slice(cursor + closing));
+    const listCloser = listOpen && !listContinues && closing > 0;
+    const suffix = "]]".slice(closing - Number(listCloser));
 
     // Inside a frontmatter list that names files — `tools: [read, [[` or
     // `  - [[` under `skills:` — the bracket means "one of mine", so offer
@@ -563,6 +565,10 @@ export function completionsAt(
     const bullet = /^(\s*)-\s*\[\[/.exec(line);
     const block = bullet && blockList(bullet[1]);
     const owner = inlineOwner ?? block?.owner;
+    const closeLink = (item: Completion) => ({
+      ...item,
+      insert: (inFront && owner ? yamlScalar(item.label, true) : item.label) + suffix,
+    });
     if (owner === "after" && (block?.chosen.length || before.slice(lineStart, open).includes(","))) return null;
     const byField: Record<string, Completion[]> = {
       tools: vocab.tools.map((t) => ({ label: t, hint: "your tool" })),
@@ -585,7 +591,7 @@ export function completionsAt(
     const stepTarget = kind === "flow" && !inFront && /^\s*\d+[?!]?\.?\s+$/.test(before.slice(lineStart, open));
     const items: Completion[] = [
       ...agents,
-      ...vocab.flows.map((f) => ({ label: `flow:${f}`, hint: "flow" })),
+      ...vocab.flows.filter((f) => !stepTarget || STEP_NAME.test(f)).map((f) => ({ label: `flow:${f}`, hint: "flow" })),
       // Knowledge, memory and files join the same bracket: in a flow the
       // first link on a step line stays structural (the parser only reads
       // that one), and everywhere else the runner resolves these to the
@@ -768,7 +774,11 @@ export function completionsAt(
     if (items?.length) {
       const choices = filter(items, partial);
       const scalarValue = spec && [spec.type].flat().includes("string") && key !== "methods";
-      return { from, query: partial, items: scalarValue ? choices.map(scalarItem) : choices, title: key };
+      const values = scalarValue ? choices.map(scalarItem) : choices;
+      const separated = before[from - 1] === ":"
+        ? values.map((item) => ({ ...item, insert: " " + (item.insert ?? item.label) }))
+        : values;
+      return { from, query: partial, items: separated, title: key };
     }
   }
 

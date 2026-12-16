@@ -55,7 +55,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { parseScripts } from "./script-tools.ts";
 import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
-import { refNames } from "./refs.ts";
+import { refNames, STEP_NAME_PATTERN } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "./socket-trigger.ts";
@@ -1870,7 +1870,7 @@ function bodyAfterFrontmatter(raw: string): string {
 // non-space or is empty, so the `\s*` before it has exactly one way to
 // match. With `(.*)` both could own the same spaces, which is quadratic on
 // a line of them — and a flow file is customer input.
-export const STEP_RE = /^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?([a-z0-9-]+)\]\]\s*(?:[—–-]\s*)?(\S.*|)$/;
+export const STEP_RE = new RegExp(String.raw`^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?(${STEP_NAME_PATTERN})\]\]\s*(?:[—–-]\s*)?(\S.*|)$`);
 
 // One quantifier after the colon; the value is trimmed by unquote(). A key
 // with nothing after it is an option with an empty value, which is what it
@@ -2767,7 +2767,16 @@ function groupBlocks(blocks: FlowBlock[]): FlowBlock[][] {
 
 export function projectFlowFiles(root: string): string[] {
   const dir = path.join(root, "flows");
-  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort() : [];
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => {
+    if (!entry.name.endsWith(".md")) return false;
+    if (!entry.isSymbolicLink()) return entry.isFile();
+    try {
+      return fs.statSync(path.join(dir, entry.name)).isFile();
+    } catch {
+      return false;
+    }
+  }).map((entry) => entry.name).sort();
 }
 
 export function listFlows(tenant: string, workspace: string): FlowInfo[] {

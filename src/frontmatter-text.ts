@@ -6,11 +6,12 @@ const YAML_WORDS = /^(true|false|yes|no|on|off|null|~|y|n)$/i;
 
 /** A YAML scalar for a one-line value: plain when plain reads back as the
  *  same string, double-quoted (JSON is valid YAML) when it would not. */
-export function yamlScalar(value: string): string {
+export function yamlScalar(value: string, flowCollection = false): string {
   const v = value.replace(/[\r\n]+/g, " ").trim();
   // Plain in block context may hold anything but ": " and " #", once it
   // starts with a letter; YAML's words for true/false/null are not strings.
-  const plain = /^[A-Za-z(]/.test(v) && !/:(\s|$)|\s#|\t/.test(v) && !YAML_WORDS.test(v);
+  const plain = /^[A-Za-z(]/.test(v) && !/:(\s|$)|\s#|\t/.test(v) && !YAML_WORDS.test(v)
+    && !(flowCollection && /[\[\]{},]/.test(v));
   return plain ? v : JSON.stringify(v);
 }
 

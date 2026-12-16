@@ -31,11 +31,12 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
     if (f.legacy) property.deprecated = true;
     if (f.examples) property.examples = f.examples;
     if (f.values) {
-      if (f.aliases) {
-        const words = [...f.values, ...Object.keys(f.aliases)].map((word) => word
+      if (f.normalize) {
+        const words = [...f.values, ...Object.keys(f.aliases ?? {})].map((word) => word
           .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
           .replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`));
-        property.anyOf = [{ type: "string", enum: f.values }, { type: "string", pattern: `^\\s*(?:${words.join("|")})\\s*$` }];
+        const pad = f.normalize === "trim-lowercase" ? "\\s*" : "";
+        property.anyOf = [{ type: "string", enum: f.values }, { type: "string", pattern: `^${pad}(?:${words.join("|")})${pad}$` }];
       } else if (types.includes("array")) {
         property.anyOf = types.map((type) => type === "array" ? { type, items: { enum: f.values! } } : { type, enum: f.values });
       } else property.enum = f.values;
@@ -52,11 +53,15 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
 export function frontmatterJsonSchema(kind: string) {
   if (!schemaKinds.includes(kind)) throw new Error(`Unknown schema kind "${kind}". Choose ${schemaKinds.join(", ")}.`);
   const fields = kind === "step" ? STEP_OPTIONS : FRONTMATTER[kind as SchemaKind];
+  const conflicts = fields.flatMap(({ key, job }) => job ? [{
+    not: { required: [key, job], properties: { [job]: { required: [key] } } },
+  }] : []);
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: kind,
     type: "object",
     properties: properties(fields, true),
+    ...(conflicts.length ? { allOf: conflicts } : {}),
     additionalProperties: false,
   };
 }

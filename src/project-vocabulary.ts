@@ -71,6 +71,7 @@ export function projectVocabulary(dir: string, opts: {
   tenant?: string; // scope of cached remote OpenAPI documents
   libraryDir?: string;
   galleryDir?: string | null;
+  includeHumanOnlySkills?: boolean; // Older API versions listed every discovered skill.
   storageFiles?: { path: string }[];
   secrets?: string[];
 } = {}): Vocabulary {
@@ -102,10 +103,19 @@ export function projectVocabulary(dir: string, opts: {
   };
   return {
     agents: sorted([...agents, ...importedAgents(dir)].filter(isSafeName)),
-    flows: projectFlowFiles(dir).map((f) => parseFlow(f, fs.readFileSync(path.join(dir, "flows", f), "utf8")).name).filter((name) => typeof name === "string" && name.trim()),
+    flows: projectFlowFiles(dir).flatMap((file) => {
+      let raw: string;
+      try {
+        raw = fs.readFileSync(path.join(dir, "flows", file), "utf8");
+      } catch {
+        return []; // A single inaccessible or deleted flow cannot hide the other names.
+      }
+      const { name } = parseFlow(file, raw);
+      return typeof name === "string" && name.trim() ? [name] : [];
+    }),
     tools: sorted(Object.keys(tools)),
     hookTools: sorted(Object.values(tools).flatMap((def) => hookMatchers(def, dir, opts.tenant))),
-    skills: sorted([...sharedSkills].flatMap(([name, allowed]) => allowed ? [name] : [])),
+    skills: sorted([...sharedSkills].flatMap(([name, allowed]) => allowed || opts.includeHumanOnlySkills ? [name] : [])),
     agentLocal,
     hooks: sorted(hooks.keys()).map((n) => hooks.get(n)!),
     scripts: sorted([...scripts(dir, "workspace/scripts/"), ...(opts.libraryDir ? scripts(opts.libraryDir, "account/scripts/") : [])]),

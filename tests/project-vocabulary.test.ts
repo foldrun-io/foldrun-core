@@ -143,3 +143,40 @@ test("effort aliases and their normalized spellings validate while completions s
   const text = "---\neffort: ";
   assert.deepEqual(completionsAt("flows/f.md", text, text.length, { agents: [], flows: [], skills: [], tools: [], secrets: [], scripts: [], types: [] })!.items.map((i) => i.label), ["low", "medium", "high", "xhigh", "max"]);
 });
+
+test("job members can appear at either level, once per field", () => {
+  const schema = frontmatterJsonSchema("agent");
+  assert.ok(validateSchema({ network: "open", guardrail: { network: "none" } }, schema).length);
+  for (const doc of [{ network: "open" }, { guardrail: { network: "none" } }, { network: "open", guardrail: { sandbox: "own" } }]) {
+    assert.deepEqual(validateSchema(doc, schema), []);
+  }
+});
+
+test("schema enums accept the case and whitespace each reader normalizes", () => {
+  for (const kind of ["agent", "agents-md"]) {
+    const schema = frontmatterJsonSchema(kind);
+    assert.deepEqual(validateSchema({ units: "Imperial" }, schema), []);
+    assert.ok(validateSchema({ units: " Imperial " }, schema).length);
+  }
+  const schema = frontmatterJsonSchema("flow");
+  assert.deepEqual(validateSchema({ protocol: " SSE " }, schema), []);
+  assert.deepEqual(validateSchema({ output: "JSON" }, frontmatterJsonSchema("step")), []);
+  assert.ok(validateSchema({ protocol: "smtp" }, schema).length);
+});
+
+test("unavailable flows do not hide the rest of the vocabulary", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vocabulary-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "flows");
+  fs.mkdirSync(path.join(dir, "archive.md"), { recursive: true });
+  fs.symlinkSync("gone", path.join(dir, "dangling.md"));
+  fs.writeFileSync(path.join(dir, "daily.md"), "");
+  const removed = path.join(dir, "removed.md");
+  fs.writeFileSync(removed, "");
+  const read = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    if (args[0] === removed) throw new Error("flow disappeared after listing");
+    return read(...args);
+  });
+  assert.deepEqual(projectVocabulary(root).flows, ["daily"]);
+});
