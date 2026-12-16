@@ -483,7 +483,7 @@ test("deploy.before: a library hook only the project turns on is still mended by
 test("deploy.before: a file at a team hook's path is a clash, a bad name is not walked, an unreadable project copy is never mended by AGENTS.md (Codex review)", async () => {
   reset();
   const acct = path.join(ROOT, "acme");
-  fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze, .]\n---\n");
+  fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze]\n---\n");
   hook("freeze", "deploy.before", "export default () => ({})", path.join(acct, "library"));
   const base = { account: "acme", project: "desk", door: "deploy" as const, by: { name: "bo@example.com", role: "editor", person: true }, commit: null, isNew: false };
   const ask = (added: string[], updated: string[], removed: string[]) =>
@@ -491,7 +491,13 @@ test("deploy.before: a file at a team hook's path is a clash, a bad name is not 
   try {
     const file = await ask(["hooks/freeze"], [], []);
     assert.match(file.refuse?.reason ?? "", /turns on its own freeze hook/);
-    assert.doesNotMatch(file.refuse?.reason ?? "", /hooks\/\./, "a bad name is never a path");
+    const cased = await ask(["hooks/Freeze/hook.md"], [], []);
+    assert.match(cased.refuse?.reason ?? "", /turns on its own freeze hook/, "case does not hide a clash");
+    // A bad name in the team's list is never joined to a path (resolveHooks reports it).
+    fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze, .]\n---\n");
+    const bad = await ask(["flows/x.md"], [], []);
+    assert.doesNotMatch(bad.refuse?.reason ?? "", /hooks\/\.:/, "a bad name is never a path");
+    fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze]\n---\n");
     hook("freeze", "deploy.before", "export default () => ({})");
     fs.chmodSync(path.join(WS, "hooks", "freeze"), 0o000);
     if (process.getuid?.() !== 0) {

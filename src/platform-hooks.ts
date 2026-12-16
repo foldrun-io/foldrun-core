@@ -409,15 +409,22 @@ export function deployInput(args: Omit<DeployHookInput, "files"> & { added: stri
 }
 
 /** A hook folder a deploy changes: `hooks/<name>/…` in the project. */
-/** Every file under `dir`, as `prefix` + its path; [] when there is none. */
-function filesUnder(dir: string, prefix: string): string[] {
+/** Every file under `dir`, as `prefix` + its path; null when any of it cannot be read. */
+function filesUnder(dir: string, prefix: string): string[] | null {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
-    return [];
+    return null;
   }
-  return entries.flatMap((e) => (e.isDirectory() ? filesUnder(path.join(dir, e.name), `${prefix}${e.name}/`) : [`${prefix}${e.name}`]));
+  const out: string[] = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) { out.push(`${prefix}${e.name}`); continue; }
+    const sub = filesUnder(path.join(dir, e.name), `${prefix}${e.name}/`);
+    if (sub === null) return null;
+    out.push(...sub);
+  }
+  return out;
 }
 
 /** The names the team's AGENTS.md turns on. */
@@ -433,26 +440,29 @@ function teamHookNamesOf(tenant: string): string[] {
  * resolveHooks), so such a deploy is refused before it is written.
  */
 export function teamHookClashes(tenant: string, workspace: string, changed: string[], removed: string[]): string[] {
-  const gone = new Set(removed);
+  // Compared without case: on a case-insensitive disk hooks/Freeze is hooks/freeze.
+  const gone = new Set(removed.map((p) => p.toLowerCase()));
   const root = workspaceDir(tenant, workspace);
   // Names checked before they touch a path, as resolveHooks does.
   return teamHookNamesOf(tenant).filter(isHookName).filter((name) => {
     if (!fs.existsSync(path.join(libraryDir(tenant), "hooks", name))) return false;
     const exact = `hooks/${name}`;
     const pre = `${exact}/`;
-    // What a deploy keeps whatever its plan says (planDeploy never removes
-    // these), so they are not counted as staying.
-    const keptAnyway = (p: string) => /(^|\/)(runs|outputs|\.results)\//.test(p);
-    let after = false;
+    const under = (p: string) => { const l = p.toLowerCase(); return l === exact || l.startsWith(pre); };
+    if (changed.some((p) => under(p) && !gone.has(p.toLowerCase()))) return true;
+    // What is there now stays unless this deploy removes it. Anything that
+    // cannot be read, and anything a deploy keeps on its own (runs/,
+    // outputs/, state/ … under the folder), counts as staying: the folder
+    // then survives, and a run would refuse the clash.
+    let st: fs.Stats;
     try {
-      const st = fs.lstatSync(path.join(root, exact));
-      after = st.isDirectory()
-        ? filesUnder(path.join(root, exact), pre).some((p) => !gone.has(p) && !keptAnyway(p))
-        : !gone.has(exact);
-    } catch {
-      after = false;
+      st = fs.lstatSync(path.join(root, exact));
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== "ENOENT";
     }
-    return after || changed.some((p) => (p === exact || p.startsWith(pre)) && !gone.has(p));
+    if (!st.isDirectory()) return !gone.has(exact);
+    const now = filesUnder(path.join(root, exact), pre);
+    return now === null || now.some((p) => !gone.has(p.toLowerCase()));
   });
 }
 
@@ -497,12 +507,9 @@ function deployProblemMended(problem: string, changed: string[]): boolean {
  * the whole plan, never the capped list the hook reads.
  */
 export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed], removed?: string[]): Promise<PlatformVerdict & { notes: string[] }> {
-  // The uncapped removals: given, or, from a caller that passed only the
-  // whole plan, every changed path that is neither added nor updated in the
-  // capped list and is there now (a run still refuses any clash this misses).
-  const allRemoved = removed ?? (input.files.truncated
-    ? changed.filter((p) => !input.files.added.includes(p) && !input.files.updated.includes(p) && fs.existsSync(path.join(workspaceDir(tenant, workspace), p)))
-    : input.files.removed);
+  // The uncapped removals: given, or else the capped list, so a removal past
+  // the cap counts as staying — a clash is refused, never let through.
+  const allRemoved = removed ?? input.files.removed;
   const clashes = teamHookClashes(tenant, workspace, changed, allRemoved);
   if (clashes.length) {
     return { allow: false, refuse: { hook: "", reason: clashes.map(teamHookShadowed).join("; ") }, results: [], notes: [] };
