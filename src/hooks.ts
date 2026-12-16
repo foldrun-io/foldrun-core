@@ -272,8 +272,11 @@ export function resolveHooks(args: {
   libraryRoot: string;
   names: string[];
   teamNames?: readonly string[];
-}): { hooks: HookDef[]; missing: string[]; errors: string[]; notes: string[] } {
+}): { hooks: HookDef[]; missing: string[]; errors: string[]; notes: string[]; teamShadowed: HookDef[] } {
   const hooks: HookDef[] = [];
+  // The team's own hook of each refused clash: a caller that lets a deploy
+  // mend the clash still asks it (platform-hooks askDeployBefore).
+  const teamShadowed: HookDef[] = [];
   const missing: string[] = [];
   const errors: string[] = [];
   const notes: string[] = [];
@@ -303,6 +306,8 @@ export function resolveHooks(args: {
     }
     if (team && ownAt === "present" && sharedAt === "present") {
       errors.push(teamHookShadowed(name));
+      const def = readHookDef(shared, "account");
+      if (!("error" in def)) teamShadowed.push(def);
       continue;
     }
     const dir = ownAt === "present" ? own : sharedAt === "present" ? shared : null;
@@ -314,7 +319,7 @@ export function resolveHooks(args: {
       if (def.renamedFrom) notes.push(renamedNote(def));
     }
   }
-  return { hooks, missing, errors, notes };
+  return { hooks, missing, errors, notes, teamShadowed };
 }
 
 /**

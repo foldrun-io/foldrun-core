@@ -419,7 +419,11 @@ function touchesHook(changed: string[], name: string): boolean {
  * or does not read. The account's AGENTS.md is never mended by a project's
  * deploy, so it always holds.
  */
-function deployProblemMended(problem: string, changed: string[]): boolean {
+function deployProblemMended(problem: string, changed: string[], removed: string[]): boolean {
+  // A project hook named like a team hook: mended only by taking the
+  // project's copy away, never by an edit to it or to AGENTS.md.
+  const shadow = /^hooks\/([a-z0-9][a-z0-9-]*): the team's AGENTS\.md turns on/.exec(problem);
+  if (shadow) return removed.includes(`hooks/${shadow[1]}/hook.md`);
   const touchesAgentsMd = changed.includes("AGENTS.md") || changed.includes("project.md");
   if (problem.startsWith("the project's AGENTS.md") || problem.startsWith("the project's project.md")) return touchesAgentsMd;
   const missing = /^no hook named ([a-z0-9][a-z0-9-]*) in hooks\//.exec(problem);
@@ -444,10 +448,10 @@ export async function askDeployBefore(tenant: string, workspace: string, input: 
   const { problems } = found;
   // Every problem mended (below): the hooks of every scope that does read are
   // still asked — mending the project's AGENTS.md never skips the account's.
-  const hooks = found.hooks.length ? found.hooks : found.readable ?? [];
+  const hooks = found.readable ?? found.hooks;
   const notes: string[] = [];
   for (const p of problems) {
-    if (!deployProblemMended(p, changed)) {
+    if (!deployProblemMended(p, changed, input.files.removed)) {
       return { allow: false, refuse: { hook: "", reason: `${p} — no deploy goes live until it is mended`, failed: true }, results: [], notes: [`deploy.before hooks: ${p}`] };
     }
     notes.push(`deploy.before hooks: ${p} — this deploy mends it, so it was not held`);
@@ -457,7 +461,9 @@ export async function askDeployBefore(tenant: string, workspace: string, input: 
   const deadline = Date.now() + PLATFORM_LIMITS.budgetMs;
   for (const h of hooks) {
     const left = deadline - Date.now();
-    const mendable = touchesHook(changed, h.name);
+    // Only the project's own hook is mended by changing hooks/<name>/: a
+    // team (library) hook is never failed open by a project's deploy.
+    const mendable = h.scope === "workspace" && touchesHook(changed, h.name);
     const v = left > 0
       ? await runPlatformHooks([h], "deploy.before", input, { key: tenant, failClosed: !mendable, budgetMs: left })
       : { allow: mendable, results: [{ hook: h.name, did: "error" as const, text: `the deploy.before hooks took longer than ${PLATFORM_LIMITS.budgetMs / 1000} s together`, ms: 0 }], ...(mendable ? {} : { refuse: { hook: h.name, reason: `the deploy.before hooks took longer than ${PLATFORM_LIMITS.budgetMs / 1000} s together`, failed: true } }) };
