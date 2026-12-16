@@ -55,7 +55,7 @@ export function readFrontmatter(file: string): Record<string, unknown> {
 }
 import { parseScripts } from "./script-tools.ts";
 import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
-import { MAX_DELEGATES, refNames, STEP_NAME_PATTERN } from "./refs.ts";
+import { MAX_DELEGATES, refNames, STEP_RE } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
 import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "./socket-trigger.ts";
@@ -987,9 +987,9 @@ function readToolDir(dir: string, scope: "workspace" | "account" = "workspace"):
   const out: Record<string, ToolDef> = {};
   const broken: string[] = [];
 
-  const add = (raw: string, fallbackName: string, folder: string | null) => {
+  const add = (manifest: string, fallbackName: string, folder: string | null) => {
     try {
-      const { data, content } = matter(raw);
+      const { data, content } = matter(fs.readFileSync(manifest, "utf8"));
       // A COPY, because the qualification below is a mutation and the object
       // is not ours: gray-matter caches its result by the input string, so two
       // byte-identical definitions at different scopes are handed the same
@@ -1035,11 +1035,11 @@ function readToolDir(dir: string, scope: "workspace" | "account" = "workspace"):
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
       const manifest = path.join(dir, entry.name, "tool.md");
-      if (fs.existsSync(manifest)) add(fs.readFileSync(manifest, "utf8"), entry.name, entry.name);
+      if (fs.existsSync(manifest)) add(manifest, entry.name, entry.name);
       continue;
     }
     if (!entry.name.endsWith(".md")) continue;
-    add(fs.readFileSync(path.join(dir, entry.name), "utf8"), entry.name.replace(/\.md$/, ""), null);
+    add(path.join(dir, entry.name), entry.name.replace(/\.md$/, ""), null);
   }
   // Reported through the definitions map so a caller that only wants tools
   // can ignore it, and the runner can say what is actually wrong.
@@ -1864,13 +1864,7 @@ function bodyAfterFrontmatter(raw: string): string {
   return m ? raw.slice(m[0].length) : raw;
 }
 
-// A step targets an agent — `[[writer]]` — or another flow — `[[flow:digest]]`,
-// which is how one flow triggers another.
-// `(\S.*|)` rather than `(.*)`: the instruction either starts with a
-// non-space or is empty, so the `\s*` before it has exactly one way to
-// match. With `(.*)` both could own the same spaces, which is quadratic on
-// a line of them — and a flow file is customer input.
-export const STEP_RE = new RegExp(String.raw`^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?(${STEP_NAME_PATTERN})\]\]\s*(?:[—–-]\s*)?(\S.*|)$`);
+export { STEP_RE } from "./refs.ts";
 
 // One quantifier after the colon; the value is trimmed by unquote(). A key
 // with nothing after it is an option with an empty value, which is what it

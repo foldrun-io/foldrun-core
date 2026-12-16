@@ -20,6 +20,14 @@
 export const STEP_NAME_PATTERN = "[a-z0-9-]+";
 export const STEP_NAME = new RegExp(`^${STEP_NAME_PATTERN}$`);
 
+// A step targets an agent — `[[writer]]` — or another flow — `[[flow:digest]]`,
+// which is how one flow triggers another.
+// `(\S.*|)` rather than `(.*)`: the instruction either starts with a
+// non-space or is empty, so the `\s*` before it has exactly one way to
+// match. With `(.*)` both could own the same spaces, which is quadratic on
+// a line of them — and a flow file is customer input.
+export const STEP_RE = new RegExp(String.raw`^\s*(\d+)([?!])?\.?\s+\[\[(flow:)?(${STEP_NAME_PATTERN})\]\]\s*(?:[—–-]\s*)?(\S.*|)$`);
+
 /** Maximum number of agents a flow step may name as delegates. */
 export const MAX_DELEGATES = 5;
 

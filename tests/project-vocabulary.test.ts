@@ -203,3 +203,22 @@ test("an unavailable skill entry does not hide its siblings", (t) => {
   fs.writeFileSync(path.join(skills, "good.md"), "---\ndescription: Good\n---");
   assert.deepEqual(projectVocabulary(root).skills, ["good"]);
 });
+
+test("unavailable tools leave sibling tools and flows in the vocabulary", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vocab-tools-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "tools/broken/tool.md"), { recursive: true });
+  fs.symlinkSync("missing", path.join(root, "tools/dangling.md"));
+  fs.writeFileSync(path.join(root, "tools/good.md"), "---\ncommand: good\n---");
+  fs.mkdirSync(path.join(root, "flows"));
+  fs.writeFileSync(path.join(root, "flows/daily.md"), "");
+  const v = projectVocabulary(root);
+  assert.deepEqual(v.tools, ["good"]);
+  assert.deepEqual(v.flows, ["daily"]);
+});
+
+test("the generated step schema accepts a wait in seconds, a duration or an event", () => {
+  for (const wait of [30, "30m", "event"]) {
+    assert.deepEqual(validateSchema({ wait }, frontmatterJsonSchema("step")), []);
+  }
+});

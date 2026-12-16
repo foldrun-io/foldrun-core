@@ -10,7 +10,7 @@
 // renders them.
 
 import { isEngineHook, type HookEvent } from "./hook-events.ts";
-import { MAX_DELEGATES, refNames, STEP_NAME } from "./refs.ts";
+import { MAX_DELEGATES, refNames, STEP_NAME, STEP_RE } from "./refs.ts";
 import { yamlScalar } from "./frontmatter-text.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
@@ -452,6 +452,47 @@ const filter = (items: Completion[], query: string, limit = MAX_ITEMS) => {
   return [...starts, ...contains].slice(0, limit);
 };
 
+// Walk up the YAML indentation to find the mapping that owns this value.
+function mappingPath(indent: number, prior: string): string {
+  const parents: string[] = [];
+  for (const line of prior.split("\n").reverse()) {
+    if (!indent) break;
+    const body = line.replace(/\s+#.*$/, "").trimEnd();
+    if (!body.trim() || body.trimStart().startsWith("#")) continue;
+    const margin = body.length - body.trimStart().length;
+    if (margin >= indent) continue;
+    const header = /^([\w-]+):$/.exec(body.trimStart());
+    if (!header) return "";
+    parents.unshift(header[1]);
+    indent = margin;
+  }
+  return parents.join(".");
+}
+
+// parseFlow reads indented options after a numbered step, except inside
+// the deeper-indented YAML document owned by a schema: option.
+function inFlowStep(prior: string, margin: number): boolean {
+  for (const line of prior.split(/\r?\n/).reverse()) {
+    if (!line.trim()) continue;
+    if (STEP_RE.test(line)) return true;
+    const indent = line.length - line.trimStart().length;
+    if (indent > 0 && indent < margin && line.trim() === "schema:") return false;
+    margin = Math.min(margin, indent);
+  }
+  return false;
+}
+
+// Length of a one-line scalar, including its quotes and any space before
+// the value. Leave the comment, trailing whitespace and next name in place.
+function scalarLength(rest: string, delimiter?: RegExp): number {
+  const value = rest.trimStart();
+  if (!value || /^[#\[{|>]/.test(value)) return 0;
+  const quoted = /^(?:"(?:\\.|[^"\\])*"?|'(?:''|[^'])*'?)/.exec(value);
+  const plain = value.split(/\s#/, 1)[0];
+  const scalar = quoted?.[0] ?? (delimiter ? plain.split(delimiter, 1)[0] : plain).trimEnd();
+  return rest.length - value.length + scalar.length;
+}
+
 /**
  * What can go at the cursor?
  * @returns null when nothing sensible can be suggested.
@@ -469,10 +510,14 @@ export function completionsAt(
   const after = text.slice(cursor);
   const tokenEnd = cursor + (/^[\p{L}\p{M}\p{N}_.@/-]+/u.exec(after)?.[0].length ?? 0);
 
-  const close = text.indexOf("\n---", 3);
-  const inFront = /^\uFEFF?---(?!-)/.test(text) && (close === -1 || cursor <= close);
+  const hasFront = /^\uFEFF?---(?!-)/.test(text);
+  const close = hasFront ? text.indexOf("\n---", 3) : -1;
+  const inFront = hasFront && (close === -1 || cursor <= close);
   const schemaKind = inFront ? schemaKindOf(path) : null;
-  const step = kind === "flow" && !inFront && /^\s+/.test(line);
+  const prior = before.slice(0, lineStart);
+  const indent = line.length - line.trimStart().length;
+  const step = kind === "flow" && !inFront && indent > 0
+    && inFlowStep(prior.slice(close >= 0 ? close + 4 : 0), indent);
   const headerText = text.slice(0, close < 0 ? undefined : close);
   const scalar = (key: string) => headerText.match(new RegExp(`^${key}:[ \\t]*["']?([\\w.-]+)`, "m"))?.[1];
   const webhook = schemaKind === "flow" && scalar("trigger") === "webhook";
@@ -498,16 +543,11 @@ export function completionsAt(
   const ownedField = (key: string, indent: string, prior: string) => {
     const spec = field(key);
     if (!indent || step) return spec;
-    for (const line of prior.trimEnd().split("\n").reverse()) {
-      const body = line.replace(/\s+#.*$/, "");
-      if (!body.trim() || body.trimStart().startsWith("#") || body.match(/^\s*/)![0].length >= indent.length) continue;
-      return spec?.job && body.trimEnd() === spec.job + ":" ? spec : undefined;
-    }
-    return undefined;
+    return spec?.job && mappingPath(indent.length, prior) === spec.job ? spec : undefined;
   };
   const listOptions = (key: string, indent: string, prior: string, inline: boolean): Completion[] | undefined => {
     const spec = ownedField(key, indent, prior);
-    if (field(key) && (!spec || ![spec.type].flat().includes("list"))) return undefined;
+    if ((kind === "flow" || field(key)) && (!spec || ![spec.type].flat().includes("list"))) return undefined;
     if (step && !inline) return undefined;
     switch (key) {
       case "hooks": return hooks;
@@ -548,6 +588,16 @@ export function completionsAt(
     return null;
   };
 
+  // Fix a missing mapping separator even when the caret is several list
+  // entries past the colon. Keep the already written entries verbatim.
+  const separateValue = (menu: CompletionContext): CompletionContext => {
+    const colon = /^\s*[\w-]+:(?!\s)/.exec(line);
+    if (!colon) return menu;
+    const from = lineStart + colon[0].length;
+    const prefix = " " + text.slice(from, menu.from);
+    return { ...menu, from, items: menu.items.map((i) => ({ ...i, insert: prefix + (i.insert ?? i.label) })) };
+  };
+
   // A comma-separated scalar can mix bare and linked names. An opening
   // single bracket belongs to the inline YAML list below.
   const commaList = /^\s*(hooks|delegate):\s*(\S.*,)\s*([^,]*)$/.exec(line);
@@ -561,7 +611,7 @@ export function completionsAt(
     const query = before.slice(open + 2);
     // A partially written link may already have one or both closing brackets.
     // Inside an inline YAML list its own closing bracket belongs to the list.
-    const listOpen = /^\s*[\w-]+:\s*\[/.test(before.slice(lineStart, open));
+    const listOpen = /^\s*[\w-]+:\s*\[(?!\[)/.test(before.slice(lineStart, open));
     const restOfLink = (listOpen ? /^[^,\[\]\r\n]*(?=\])/ : /^[^\[\]\r\n]*(?=\])/).exec(after);
     const to = restOfLink ? cursor + restOfLink[0].length : tokenEnd;
     const closing = /^\]{0,3}/.exec(text.slice(to, to + 3))![0].length;
@@ -581,7 +631,7 @@ export function completionsAt(
     const bareDash = !!block && before[open - 1] === "-";
     const closeLink = (item: Completion) => ({
       ...item,
-      insert: (bareDash ? " [[" : "") + (inFront && owner ? yamlScalar(item.label, true) : item.label) + suffix,
+      insert: (bareDash ? " [[" : "") + (inFront && owner && !commaField ? yamlScalar(item.label, true) : item.label) + suffix,
     });
     if (owner === "after" && (block?.chosen.length || before.slice(lineStart, open).includes(","))) return null;
     const byField: Record<string, Completion[]> = {
@@ -594,14 +644,19 @@ export function completionsAt(
       delegate: agents,
       after: vocab.flows.map((f) => ({ label: `flow:${f}`, hint: "flow" })),
     };
-    if (owner && Object.hasOwn(byField, owner)) {
-      return {
+    const fieldContext = kind !== "flow" || inFront || step;
+    if (owner && kind === "flow" && fieldContext) {
+      const spec = ownedField(owner, block?.indent ?? line.slice(0, indent), block?.prior ?? prior);
+      if (!spec || spec.values) return null;
+    }
+    if (fieldContext && owner && Object.hasOwn(byField, owner)) {
+      return separateValue({
         from: bareDash ? open : open + 2,
         to,
         query,
         items: filter(byField[owner].filter((i) => !chosenNames.includes(i.label)), query).map(closeLink),
         title: `${owner} — a link names one of your files; a bare name may be a built-in`,
-      };
+      });
     }
 
     const stepTarget = kind === "flow" && !inFront && /^\s*\d+[?!]?\.?\s+$/.test(before.slice(lineStart, open));
@@ -621,7 +676,7 @@ export function completionsAt(
     // knowledge or tool document the link stays literal, which is the right
     // behaviour and the wrong thing to leave unsaid: the list used to say
     // "Link" in both cases and let people infer the difference.
-    return {
+    const menu = {
       from: bareDash ? open : open + 2,
       to,
       query,
@@ -630,6 +685,7 @@ export function completionsAt(
         ? "Link — expanded to a real path before the model sees it"
         : "Link — literal here; expanded only where text becomes a prompt",
     };
+    return inFront && owner ? separateValue(menu) : menu;
   }
 
   // 2. ${SECRET} — inside a header, env or query value.
@@ -661,7 +717,8 @@ export function completionsAt(
     const all = listOptions(key, inlineList[1], before.slice(0, lineStart), true);
     if (all) {
       const lastComma = inside.lastIndexOf(",");
-      const partial = inside.slice(lastComma + 1).trim();
+      const typed = inside.slice(lastComma + 1).trimStart();
+      const partial = typed.replace(/^["']/, "");
       const chosen = inside
         .slice(0, lastComma + 1)
         .split(",")
@@ -670,7 +727,11 @@ export function completionsAt(
       if (key === "after" && chosen.length) return null;
       const positional = step && key === "model";
       const remaining = positional ? all : all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
-      const closeList = !positional && (key === "after" || remaining.length === 1) && !/^\s*[,\]]/.test(text.slice(tokenEnd));
+      const from = cursor - typed.length;
+      const value = text.slice(from).split(/[\r\n]/, 1)[0];
+      const to = from + scalarLength(value, /[,\]]/);
+      if (to < cursor) return null;
+      const closeList = !positional && (key === "after" || remaining.length === 1) && !/^\s*[,\]]/.test(text.slice(to));
       const items = filter(remaining, partial).map((m) => ({
         ...m,
         // Close the list when it's the last one left, so the common case is
@@ -678,15 +739,14 @@ export function completionsAt(
         insert: (m.insert ?? yamlScalar(m.label, true)) + (closeList ? "]" : ""),
       }));
       if (items.length) {
-        return {
-          from: cursor - partial.length,
-          to: tokenEnd,
+        return separateValue({
+          from, to,
           query: partial,
           items,
           title: key === "after" ? key : chosen.length
             ? `${key} — ${chosen.join(", ")} chosen; add another or type ]`
             : `${key} — pick one, then comma for the next`,
-        };
+        });
       }
     }
   }
@@ -694,18 +754,28 @@ export function completionsAt(
   if (commaField && commaList) {
     const partial = commaList[3];
     const items = commaField === "hooks" ? hooks : step ? agents : [];
-    return {
+    if (kind === "flow" && !ownedField(commaField, line.slice(0, indent), prior)) return null;
+    return separateValue({
       from: cursor - partial.length, to: tokenEnd, query: partial, title: commaField,
       items: filter(items.filter((i) => !chosenNames.includes(i.label)), partial),
-    };
+    });
   }
 
   // 4. `key: value` — the value side of a known field.
-  const kv = line.match(/^(\s*)([a-zA-Z_][a-zA-Z0-9_-]*):\s*(\S*)$/);
+  const kv = line.match(/^(\s*)([a-zA-Z_][a-zA-Z0-9_-]*):[ \t]*(.*)$/);
   if (kv) {
-    const [, , key, partial] = kv;
-    const from = cursor - partial.length;
-    const spec = ownedField(key, kv[1], before.slice(0, lineStart));
+    const [, margin, key, typed] = kv;
+    const from = cursor - typed.length;
+    const spec = ownedField(key, margin, prior);
+    if (kind === "flow" && !spec) return null;
+    if (["name", "format", "auth", "params"].includes(key)) {
+      const parent = mappingPath(margin.length, prior);
+      if (!field("provider") || (parent !== "provider" && parent !== "provider.fallback")) return null;
+    }
+    const lineValue = text.slice(from).split(/[\r\n]/, 1)[0];
+    const length = scalarLength(lineValue, key === "hooks" || key === "delegate" ? /,/ : undefined);
+    if (typed.length > length || /^[ \t]*[\[{|>]/.test(lineValue)) return null;
+    const partial = typed.replace(/^["']/, "").replace(/["']$/, "");
     const byKey: Record<string, Completion[]> = {
       model: models,
       ...(schemaKind === "flow" && spec?.key === "after" ? { after: flows } : {}),
@@ -795,10 +865,9 @@ export function completionsAt(
       const choices = filter(items, partial);
       const scalarValue = spec && [spec.type].flat().includes("string") && key !== "methods";
       const values = scalarValue ? choices.map(scalarItem) : choices;
-      const separated = before[from - 1] === ":"
-        ? values.map((item) => ({ ...item, insert: " " + (item.insert ?? item.label) }))
-        : values;
-      return { from, to: tokenEnd, query: partial, items: separated, title: key };
+      const to = from + length;
+      const separated = text[to] === "#" ? values.map((i) => ({ ...i, insert: (i.insert ?? i.label) + " " })) : values;
+      return separateValue({ from, to, query: partial, items: separated, title: key });
     }
   }
 
@@ -894,7 +963,7 @@ export function completionsAt(
 
   // 6. An indented option under a flow step — the body's steps, never a
   //    line inside the frontmatter.
-  if (kind === "flow" && !inFront && /^\s+(?:[a-z][a-z_-]*)?$/.test(line)) {
+  if (step && /^\s+(?:[a-z][a-z_-]*)?$/.test(line)) {
     const partial = line.trim();
     return keyMenu(partial, filter(STEP_OPTIONS, partial, Infinity), "Flow option");
   }

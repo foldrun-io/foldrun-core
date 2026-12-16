@@ -33,6 +33,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { nearestField } from "./nearest-field.ts";
+import { stripLink } from "./refs.ts";
 import matter from "./matter.ts";
 
 import { HOOK_EVENTS, HOOK_CAN, PLATFORM_HOOK_EVENTS, isEngineHook, type HookEvent } from "./hook-events.ts";
@@ -204,7 +205,7 @@ export function listHookDirs(hooksDir: string): string[] {
 /** The names a frontmatter `hooks:` holds — a list, or one name. */
 export function hookNames(raw: unknown): string[] {
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
-  return list.map((x) => String(x).trim()).filter(Boolean);
+  return list.map((x) => String(x).trim()).filter(Boolean).map((name) => stripLink(name).name || name);
 }
 
 /** The warning a run carries for a hook still on an old event name. */
