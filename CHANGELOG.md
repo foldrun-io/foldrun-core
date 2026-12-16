@@ -13,6 +13,21 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [61.0.0] — 2026-12-16
+
+### Breaking changes
+
+- `putFile` from `@foldrun/core` — parameter 6 changed
+
+### New in the public API
+
+- `isApiFilesPath` from `@foldrun/core`
+- `assertNotApiFiles` from `@foldrun/core`
+- `isExpiredApiFile` from `@foldrun/core`
+- `expiredApiFiles` from `@foldrun/core`
+
+- feat(storage): the Files API's objects in a project's storage (#454) ([81590cb](https://github.com/foldrun-io/foldrun-core/commit/81590cb))
+
 ## [60.0.0] — 2026-12-16
 
 ### Breaking changes
