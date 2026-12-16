@@ -6,12 +6,14 @@
 // No dependency: node:http.
 
 import http from "node:http";
+import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 
 export interface FakeS3 {
   endpoint: string;
-  objects: Map<string, { body: Buffer; modifiedAt: Date }>;
+  objects: Map<string, { body: Buffer; modifiedAt: Date; encoding?: string }>;
   requests: { method: string; key: string; headers: http.IncomingHttpHeaders }[];
+  beforeRequest?: (request: FakeS3["requests"][number]) => void | Promise<void>;
   /** Answer the next `n` requests with `status` (e.g. 503) before behaving. */
   failNext(n: number, status: number): void;
   /** Hold every response this long. */
@@ -20,11 +22,12 @@ export interface FakeS3 {
 }
 
 export async function fakeS3(bucket = "test-bucket"): Promise<FakeS3> {
-  const objects = new Map<string, { body: Buffer; modifiedAt: Date }>();
+  const objects = new Map<string, { body: Buffer; modifiedAt: Date; encoding?: string }>();
   const requests: FakeS3["requests"] = [];
   let failures = 0;
   let failStatus = 503;
   let holdMs = 0;
+  const etag = (body: Buffer) => '"' + createHash("md5").update(body).digest("hex") + '"';
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c));
@@ -33,6 +36,7 @@ export async function fakeS3(bucket = "test-bucket"): Promise<FakeS3> {
       const prefix = `/${bucket}/`;
       const key = decodeURIComponent(url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname);
       requests.push({ method: req.method!, key, headers: req.headers });
+      await api.beforeRequest?.(requests[requests.length - 1]);
       if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
       if (failures > 0) {
         failures--;
@@ -46,7 +50,26 @@ export async function fakeS3(bucket = "test-bucket"): Promise<FakeS3> {
             res.writeHead(412).end("<Error><Code>PreconditionFailed</Code></Error>");
             return;
           }
-          objects.set(key, { body, modifiedAt: new Date() });
+          const source = req.headers["x-amz-copy-source"];
+          if (typeof source === "string") {
+            const original = objects.get(decodeURIComponent(source.slice(prefix.length)));
+            if (!original) {
+              res.writeHead(404).end("<Error><Code>NoSuchKey</Code></Error>");
+              return;
+            }
+            const match = req.headers["x-amz-copy-source-if-match"];
+            if (match && match !== etag(original.body)) {
+              res.writeHead(412).end();
+              return;
+            }
+            const replace = req.headers["x-amz-metadata-directive"] === "REPLACE";
+            objects.set(key, {
+              body: original.body, modifiedAt: new Date(),
+              encoding: replace ? req.headers["content-encoding"] : original.encoding,
+            });
+          } else {
+            objects.set(key, { body, modifiedAt: new Date(), encoding: req.headers["content-encoding"] });
+          }
           res.writeHead(200).end();
           return;
         }
@@ -84,7 +107,8 @@ export async function fakeS3(bucket = "test-bucket"): Promise<FakeS3> {
           }
           const range = /^bytes=(\d+)-(\d+)$/.exec(String(req.headers.range ?? ""));
           const slice = range ? o.body.subarray(Number(range[1]), Number(range[2]) + 1) : o.body;
-          res.writeHead(range ? 206 : 200, { "content-length": slice.length, "last-modified": o.modifiedAt.toUTCString() });
+          if (o.encoding) res.setHeader("content-encoding", o.encoding);
+          res.writeHead(range ? 206 : 200, { etag: etag(o.body), "content-length": slice.length, "last-modified": o.modifiedAt.toUTCString() });
           res.end(req.method === "GET" ? slice : undefined);
           return;
         }
@@ -100,7 +124,7 @@ export async function fakeS3(bucket = "test-bucket"): Promise<FakeS3> {
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
-  return {
+  const api: FakeS3 = {
     endpoint: `http://127.0.0.1:${port}`,
     objects,
     requests,
@@ -113,4 +137,5 @@ export async function fakeS3(bucket = "test-bucket"): Promise<FakeS3> {
     },
     close: () => new Promise<void>((r) => (server.closeAllConnections?.(), server.close(() => r()))),
   };
+  return api;
 }

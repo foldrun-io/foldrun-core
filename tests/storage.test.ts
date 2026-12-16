@@ -2,21 +2,26 @@
 // that cannot be checked by reading the code — that the SigV4 signature this
 // module produces is the signature S3 expects.
 //
-//   node --test tests/files.test.ts
+//   node --test tests/storage.test.ts
 //
-// Nothing here talks to a network. The s3 driver is exercised through its
-// signing, which is pure; the rest runs on the fs driver, which is what a
-// self-hoster and the CLI get anyway.
+// The S3 and role credential endpoints are local test servers.
 
-import { test, beforeEach, afterEach } from "node:test";
+import { test, beforeEach, afterEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { fakeS3 } from "./fake-s3.ts";
 
 import {
   assertFilePath,
+  blobKey,
+  registerUpload,
+  uploadUrl,
+  uploadTicket,
+  purgeWorkspaceStorage,
+  moveWorkspaceStorage,
   putFile,
   listStorage,
   getFile,
@@ -512,6 +517,334 @@ test("a registered upload records the size the store reports, never the one clai
   const rec = await registerUpload(TENANT, WS, "big.bin", sha, -1e12, "user:me");
   assert.equal(rec.size, 700, "a negative claim used to be stored, and lowered the quota line");
   assert.equal(usedBytes(TENANT, WS), 700);
+});
+
+test("registration refuses same-length bytes with the wrong sha and preserves the previous file", async () => {
+  const { registerUpload } = await import("../src/storage.ts");
+  const original = Buffer.from("original");
+  const file = await putFile(TENANT, WS, "kept.bin", original, "user:me");
+  const claimed = crypto.createHash("sha256").update("expected").digest("hex");
+  fs.writeFileSync(blobPath(TENANT, WS, claimed), Buffer.from("mismatch"));
+  await assert.rejects(registerUpload(TENANT, WS, file.path, claimed, original.length, "user:me"), { status: 400 });
+  assert.deepEqual(getFile(TENANT, WS, file.path), file);
+  assert.deepEqual(await readFileBytes(TENANT, WS, file.path), original);
+});
+
+test("filesystem registration hashes outside the lock and detects a replaced blob before indexing", async (t) => {
+  const bytes = Buffer.from("parked contents");
+  const sha = parkObject(bytes);
+  const file = blobPath(TENANT, WS, sha);
+  const lock = path.join(root, TENANT, "storage", `.${WS}.lock`);
+  const locksDuringHash: boolean[] = [];
+  const update = crypto.Hash.prototype.update;
+  t.mock.method(crypto.Hash.prototype, "update", function (this: crypto.Hash, chunk: crypto.BinaryLike) {
+    if (chunk instanceof Uint8Array && Buffer.from(chunk).equals(bytes)) {
+      locksDuringHash.push(fs.existsSync(lock));
+      fs.writeFileSync(file + ".new", Buffer.alloc(bytes.length));
+      fs.renameSync(file + ".new", file);
+    }
+    return update.call(this, chunk);
+  });
+  await assert.rejects(registerUpload(TENANT, WS, "file.bin", sha, bytes.length, "user:me"), { status: 409 });
+  assert.deepEqual(locksDuringHash, [false]);
+  assert.equal(getFile(TENANT, WS, "file.bin"), null);
+  assert.deepEqual(fs.readFileSync(file), Buffer.alloc(bytes.length));
+});
+
+async function storageBucket(t: TestContext) {
+  const server = await fakeS3();
+  t.after(() => server.close());
+  const env = { FOLDRUN_STORAGE_DRIVER: "s3", FOLDRUN_S3_ENDPOINT: server.endpoint, FOLDRUN_S3_BUCKET: "test-bucket",
+    FOLDRUN_S3_PATH_STYLE: "true", FOLDRUN_S3_ACCESS_KEY_ID: "test", FOLDRUN_S3_SECRET_ACCESS_KEY: "test" };
+  for (const [k, v] of Object.entries(env)) {
+    const previous = process.env[k];
+    process.env[k] = v;
+    t.after(() => { if (previous === undefined) delete process.env[k]; else process.env[k] = previous; });
+  }
+  return server;
+}
+
+test("a staged upload is checked before it can replace a Files API blob, even without a signed size", async (t) => {
+  const server = await storageBucket(t);
+  const bytes = Buffer.from("original");
+  const file = await putFile(TENANT, WS, "api-files/kept.bin", bytes, "user:me", { filesApi: true });
+  const ticket = await uploadTicket(TENANT, WS, "alias.bin", file.sha);
+  assert.ok(ticket);
+  const { url: signed, uploadId } = ticket;
+  const url = new URL(signed);
+  const stage = decodeURIComponent(url.pathname.slice("/test-bucket/".length));
+  assert.notEqual(stage, `t/${TENANT}/w/${WS}/blobs/${file.sha}`);
+  const register = () => registerUpload(TENANT, WS, "alias.bin", file.sha, bytes.length, "user:me", { uploadId });
+  assert.equal((await fetch(url, { method: "PUT", body: "mismatch" })).status, 200);
+  assert.deepEqual(await readFileBytes(TENANT, WS, file.path), bytes);
+  await assert.rejects(register(), { status: 400 });
+  assert.equal(getFile(TENANT, WS, "alias.bin"), null);
+  assert.deepEqual(await readFileBytes(TENANT, WS, file.path), bytes);
+  assert.equal(server.objects.size, 1, "the refused stage and its snapshot were removed");
+  assert.equal((await fetch(url, { method: "PUT", body: bytes })).status, 200);
+  assert.equal((await register()).size, bytes.length);
+  assert.equal(server.objects.size, 1);
+  assert.equal((await register()).size, bytes.length, "retry after registration");
+});
+
+test("reusing the upload URL during admission cannot change the verified snapshot", async (t) => {
+  const server = await storageBucket(t);
+  // The URL is still usable after verification. Change staging during the
+  // admission check and make sure publication uses the verified snapshot.
+  const fresh = Buffer.from("new file");
+  const sha = crypto.createHash("sha256").update(fresh).digest("hex");
+  const ticket = await uploadTicket(TENANT, WS, "new.bin", sha, fresh.length);
+  assert.ok(ticket);
+  const { url: next, uploadId } = ticket;
+  assert.equal((await fetch(next, { method: "PUT", body: fresh })).status, 200);
+  await registerUpload(TENANT, WS, "new.bin", sha, fresh.length, "user:me", {
+    uploadId,
+    admit: async () => { assert.equal((await fetch(next, { method: "PUT", body: "replaced" })).status, 200); },
+  });
+  assert.deepEqual(await readFileBytes(TENANT, WS, "new.bin"), fresh);
+  assert.equal(server.objects.size, 1, "the attempt and its snapshot were cleaned up");
+});
+
+const uploadBody = Buffer.from("expected");
+const uploadSha = crypto.createHash("sha256").update(uploadBody).digest("hex");
+async function signUpload(rel = "file.bin", workspace = WS) {
+  const ticket = await uploadTicket(TENANT, workspace, rel, uploadSha, uploadBody.length);
+  assert.ok(ticket);
+  const { url, uploadId } = ticket;
+  return {
+    url, uploadId,
+    put: () => fetch(url, { method: "PUT", body: uploadBody }),
+    finish: (by = "user:me") => registerUpload(TENANT, workspace, rel, uploadSha, uploadBody.length, by, { uploadId }),
+  };
+}
+
+test("signed attempts bind the id, path, sha and length before publication", async (t) => {
+  await storageBucket(t);
+  const a = await signUpload();
+  assert.equal(new URL(a.url).pathname, `/test-bucket/upload-staging/${TENANT}/${WS}/${a.uploadId}`);
+  await fetch(a.url, { method: "PUT", body: uploadBody, headers: { "content-encoding": "gzip" } });
+  const register = (rel: string, sha: string, size: number, uploadId?: string) =>
+    registerUpload(TENANT, WS, rel, sha, size, "user:me", { uploadId });
+  await assert.rejects(register("other.bin", uploadSha, 8), { status: 409 });
+  await assert.rejects(register("file.bin", uploadSha, 8, crypto.randomUUID()), { status: 400 });
+  await assert.rejects(register("other.bin", uploadSha, 8, a.uploadId), { status: 400 });
+  await assert.rejects(register("file.bin", "0".repeat(64), 8, a.uploadId), { status: 400 });
+  await assert.rejects(register("file.bin", uploadSha, 1, a.uploadId), { status: 400 });
+  assert.deepEqual(listStorage(TENANT, WS), []);
+  await a.finish();
+  assert.deepEqual(await readFileBytes(TENANT, WS, "file.bin"), uploadBody);
+
+  const b = await uploadTicket(TENANT, WS, "unsigned.bin", uploadSha);
+  assert.ok(b);
+  await fetch(b.url, { method: "PUT", body: uploadBody });
+  await assert.rejects(register("unsigned.bin", uploadSha, 1, b.uploadId), /claimed size/);
+});
+
+test("registration without an id verifies the newest matching live PUT and consumes it", async (t) => {
+  await storageBucket(t);
+  const first = await signUpload();
+  await first.put();
+  const url = await uploadUrl(TENANT, WS, "file.bin", uploadSha, uploadBody.length);
+  assert.equal(typeof url, "string");
+  const finish = (size = uploadBody.length, sha = uploadSha) => registerUpload(TENANT, WS, "file.bin", sha, size, "legacy");
+  await assert.rejects(finish(1), { status: 409 });
+  await assert.rejects(finish(uploadBody.length, "0".repeat(64)), { status: 409 });
+  await fetch(url!, { method: "PUT", body: "mismatch" });
+  await assert.rejects(finish(), /do not match the claimed sha256/);
+  assert.equal(getFile(TENANT, WS, "file.bin"), null);
+  await fetch(url!, { method: "PUT", body: uploadBody });
+  assert.equal((await finish()).sha, uploadSha);
+  assert.equal((await finish()).sha, uploadSha, "the older unused ticket is still eligible");
+  await assert.rejects(finish(), { status: 409 });
+  await signUpload();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 25 * 60 * 60 * 1000 });
+  await assert.rejects(finish(), { status: 409 });
+});
+
+test("purge clears staging and rejects a late PUT after the name is reused", async (t) => {
+  const bucket = await storageBucket(t);
+  const a = await signUpload();
+  await a.put();
+  const prefix = `upload-staging/${TENANT}/${WS}/`;
+  const neighbor = `upload-staging/${TENANT}/${WS}-other/keep`;
+  for (const key of [prefix + "snapshots/a", prefix + "snapshots/b", neighbor]) {
+    bucket.objects.set(key, { body: uploadBody, modifiedAt: new Date() });
+  }
+  await purgeWorkspaceStorage(TENANT, WS);
+  assert.deepEqual([...bucket.objects.keys()], [neighbor]);
+  const fresh = await signUpload();
+  await a.put();
+  await assert.rejects(a.finish(), /no matching upload id/);
+  await assert.rejects(fresh.finish(), /no staged upload/);
+});
+
+test("rename invalidates late PUTs to both names", async (t) => {
+  const bucket = await storageBucket(t);
+  const dest = WS + "-renamed";
+  fs.mkdirSync(workspaceDir(TENANT, dest), { recursive: true });
+  const attempts = [await signUpload(), await signUpload("file.bin", dest)];
+  for (const a of attempts) await a.put();
+  await moveWorkspaceStorage(TENANT, WS, dest);
+  assert.equal(bucket.objects.size, 0);
+  for (const a of attempts) {
+    await a.put();
+    await assert.rejects(a.finish(), /no matching upload id/);
+    await assert.rejects(registerUpload(TENANT, dest, "file.bin", uploadSha, uploadBody.length, "user:me", a), /no matching upload id/);
+  }
+});
+
+test("two registrations that both snapshot one PUT promote and announce it once", async (t) => {
+  const bucket = await storageBucket(t);
+  const { platform } = await import("../src/platform.ts");
+  const flows = path.join(workspaceDir(TENANT, WS), "flows");
+  fs.mkdirSync(flows, { recursive: true });
+  fs.writeFileSync(path.join(flows, "intake.md"), "---\ntrigger: storage\npath: file.bin\n---\n1. [[writer]] — read\n");
+  const announcements = t.mock.method(platform, "admitTrigger", async () => ({ admit: false, reason: "paused", detail: "test flow" }));
+  const a = await signUpload();
+  await a.put();
+  bucket.beforeRequest = async ({ method, key }) => {
+    if (method !== "GET" || !key.includes("/snapshots/")) return;
+    bucket.beforeRequest = undefined;
+    await a.finish("user:first");
+  };
+  assert.equal((await a.finish("user:second")).by, "user:first");
+  const canonical = blobKey(TENANT, WS, uploadSha);
+  assert.equal(bucket.requests.filter(r => r.method === "PUT" && r.key === canonical).length, 1);
+  assert.equal(announcements.mock.callCount(), 1);
+  assert.deepEqual([...bucket.objects.keys()], [canonical]);
+});
+
+test("losing a stage after its snapshot still promotes the verified bytes over a damaged blob", async (t) => {
+  const bucket = await storageBucket(t);
+  await putFile(TENANT, WS, "file.bin", uploadBody, "user:old");
+  const canonical = blobKey(TENANT, WS, uploadSha);
+  const a = await signUpload();
+  await a.put();
+  bucket.beforeRequest = ({ method, key }) => {
+    if (method !== "GET" || !key.includes("/snapshots/")) return;
+    bucket.beforeRequest = undefined;
+    bucket.objects.delete(`upload-staging/${TENANT}/${WS}/${a.uploadId}`);
+    bucket.objects.set(canonical, { body: Buffer.from("mismatch"), modifiedAt: new Date() });
+  };
+  assert.equal((await a.finish()).by, "user:me");
+  assert.deepEqual(await readFileBytes(TENANT, WS, "file.bin"), uploadBody);
+});
+
+test("a concurrent registration cannot report success over missing or corrupt canonical bytes", async (t) => {
+  const bucket = await storageBucket(t);
+  const canonical = blobKey(TENANT, WS, uploadSha);
+  for (const corrupt of [false, true]) {
+    const a = await signUpload();
+    await a.put();
+    bucket.beforeRequest = async ({ method, key }) => {
+      if (method !== "GET" || !key.includes("/snapshots/")) return;
+      bucket.beforeRequest = undefined;
+      await a.finish();
+      if (corrupt) bucket.objects.set(canonical, { body: Buffer.from("mismatch"), modifiedAt: new Date() });
+      else bucket.objects.delete(canonical);
+    };
+    await assert.rejects(a.finish(), { status: 409 });
+  }
+});
+
+test("cleanup failure and identical writes at other names preserve a consumed receipt", async (t) => {
+  const bucket = await storageBucket(t);
+  const a = await signUpload();
+  await a.put();
+  bucket.beforeRequest = ({ method, key }) => {
+    if (method === "DELETE" && key.endsWith(a.uploadId)) {
+      bucket.beforeRequest = undefined;
+      bucket.failNext(1, 503);
+    }
+  };
+  const committed = await a.finish();
+  assert.equal(bucket.objects.size, 2);
+  const b = await signUpload("staged-copy.bin");
+  await b.put();
+  await b.finish();
+  await putFile(TENANT, WS, "copy.bin", uploadBody, "user:other");
+  const puts = bucket.requests.filter(r => r.method === "PUT").length;
+  assert.deepEqual(await a.finish("user:retry"), committed);
+  assert.equal(bucket.requests.filter(r => r.method === "PUT").length, puts);
+  assert.deepEqual([...bucket.objects.keys()], [blobKey(TENANT, WS, uploadSha)]);
+});
+
+test("the records port commits a receipt with its file and revokes issued ids on rename", async (t) => {
+  const { fakeRecords } = await import("./fake-records.ts");
+  const { platform, registerPlatform } = await import("../src/platform.ts");
+  const previous = platform.records;
+  registerPlatform({ records: fakeRecords() });
+  t.after(() => registerPlatform({ records: previous }));
+  await storageBucket(t);
+  const a = await signUpload();
+  await a.put();
+  const committed = await a.finish();
+  await putFile(TENANT, WS, "other.bin", uploadBody, "user:other");
+  assert.deepEqual(await a.finish("user:retry"), committed);
+  const b = await signUpload("new.bin");
+  await moveWorkspaceStorage(TENANT, WS, WS + "-renamed");
+  await b.put();
+  await assert.rejects(b.finish(), /no matching upload id/);
+});
+
+test("the three-argument records port consumes a legacy client's signed ticket", async (t) => {
+  const { fakeRecords } = await import("./fake-records.ts");
+  const { platform, registerPlatform } = await import("../src/platform.ts");
+  const port = fakeRecords();
+  delete port.filePutCommitsDoc;
+  const put = port.filePut.bind(port);
+  port.filePut = (tenant, workspace, file) => put(tenant, workspace, file);
+  const previous = platform.records;
+  registerPlatform({ records: port });
+  t.after(() => registerPlatform({ records: previous }));
+  await storageBucket(t);
+  const a = await signUpload();
+  await a.put();
+  const finish = () => registerUpload(TENANT, WS, "file.bin", uploadSha, uploadBody.length, "legacy");
+  const file = await finish();
+  await assert.rejects(finish(), { status: 409 });
+  assert.deepEqual(await a.finish(), file);
+});
+
+test("refusal or success for one attempt leaves the other identical PUT available", async (t) => {
+  await storageBucket(t);
+  for (const refuse of [true, false]) {
+    const a = await signUpload();
+    const b = await signUpload();
+    assert.notEqual(a.uploadId, b.uploadId);
+    await a.put();
+    const registration = registerUpload(TENANT, WS, "file.bin", uploadSha, uploadBody.length, "user:a", {
+      uploadId: a.uploadId,
+      admit: async () => {
+        await b.put();
+        if (refuse) throw Object.assign(new Error("refused"), { status: 403 });
+      },
+    });
+    if (refuse) await assert.rejects(registration, { status: 403 });
+    else await registration;
+    assert.equal((await b.finish("user:b")).by, "user:b");
+    await deleteFile(TENANT, WS, "file.bin");
+  }
+});
+
+test("a completed retry hashes outside the lock and rechecks the canonical identity inside", async (t) => {
+  const bucket = await storageBucket(t);
+  const a = await signUpload();
+  await a.put();
+  const committed = await a.finish();
+  const lock = path.join(root, TENANT, "storage", `.${WS}.lock`);
+  const reads: boolean[] = [];
+  bucket.beforeRequest = ({ method }) => {
+    if (method === "GET") reads.push(fs.existsSync(lock));
+  };
+  assert.deepEqual(await a.finish("user:retry"), committed);
+  assert.deepEqual(reads, [false]);
+  bucket.beforeRequest = ({ method, key }) => {
+    if (method === "HEAD" && key === blobKey(TENANT, WS, uploadSha) && fs.existsSync(lock)) {
+      bucket.objects.set(key, { body: Buffer.from("mismatch"), modifiedAt: new Date() });
+    }
+  };
+  await assert.rejects(a.finish(), { status: 409 });
 });
 
 test("a registered upload over the per-file limit is refused and its object removed", async () => {
