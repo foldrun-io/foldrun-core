@@ -137,6 +137,9 @@ export interface ExecOptions {
    *  host's paths. A name that resolves to nothing refuses the step. */
   hookNames?: string[];
   hookBase?: Record<string, unknown>;
+  /** Of hookNames, those the team's AGENTS.md turns on: a project hook may
+   *  not replace one (hooks.ts resolveHooks). */
+  teamHookNames?: string[];
   /** Which loop runs the turns: the SDK (the default) or foldrun's own
    *  (engine-loop.ts). The caller's choice, from configuration it trusts —
    *  never read from `env`, which carries the tenant's secrets by name. */
@@ -570,7 +573,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // model. Each runs in the agent's directory with a bare environment.
   let hooks = opts.hooks ?? [];
   if (opts.hookNames?.length) {
-    const r = resolveHooks({ workspaceRoot, libraryRoot, names: opts.hookNames });
+    const r = resolveHooks({ workspaceRoot, libraryRoot, names: opts.hookNames, ...(opts.teamHookNames?.length ? { teamNames: opts.teamHookNames } : {}) });
     const bad = [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors];
     if (bad.length) {
       emit("error", `hooks: ${bad.join("; ")} — the agent is refused rather than run without its hooks`);

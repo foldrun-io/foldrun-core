@@ -124,6 +124,7 @@ export interface ContainerStepInput {
   /** `hooks:` names, resolved inside the sandbox against its own roots. */
   hookNames?: string[];
   hookBase?: Record<string, unknown>;
+  teamHookNames?: string[];
   toolOwners?: Record<string, string>;
   /** The declared `apis:` owners by wire name, for a call's display (set with or without limits). */
   apiOwners?: Record<string, string>;
@@ -1245,7 +1246,7 @@ try {
     ...(input.a2a && Array.isArray(input.a2a.remotes) ? { remoteNames: input.a2a.remotes.map((r) => r.name).filter((n) => typeof n === "string") } : {}),
     consultNames: (input.consults ?? []).map((c) => c.name),
     delegateNames: (input.delegates ?? []).map((d) => d.name),
-    ...(input.hookNames?.length ? { hookNames: input.hookNames, hookBase: input.hookBase ?? {} } : {}),
+    ...(input.hookNames?.length ? { hookNames: input.hookNames, hookBase: input.hookBase ?? {}, ...(input.teamHookNames?.length ? { teamHookNames: input.teamHookNames } : {}) } : {}),
     // Slim browsing: the platform put this step on the slim image to browse
     // through the account's pod, and named the file the web tool logs its
     // reconnects to. A lost pod stops the step; what it wrote decides what

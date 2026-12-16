@@ -249,19 +249,34 @@ export function hookNames(raw: unknown): string[] {
 export const renamedNote = (h: Pick<HookDef, "name" | "on" | "renamedFrom">): string =>
   `warning: hooks/${h.name}/hook.md says on: ${h.renamedFrom}, an event name that was renamed; it runs as ${h.on} for now — write on: ${h.on}, the old name will stop working`;
 
+/** A project hook named like one the team turns on. */
+export const teamHookShadowed = (name: string): string =>
+  `hooks/${name}: the team's AGENTS.md turns on its own ${name} hook (library/hooks/${name}), and a project hook may not replace it — rename the project's hooks/${name}`;
+
 /**
  * The hooks one agent runs, in order: what the account turned on, then the
  * workspace, then the agent itself, each name once. A name resolves to the
  * workspace's own hooks/ first, then the library's. Names that resolve to
  * nothing come back in `missing` — `foldrun check` errors on them, and a run
  * refuses to start the step rather than run unguarded.
+ *
+ * `teamNames` are the names the team's AGENTS.md turns on. A team hook cannot
+ * be replaced by a project's: when the library has one of those names and the
+ * project has a hook of the same name, that is an error (rename the
+ * project's), never the project's code running in the team's place
+ * (settings-and-skills plan, row 4: caps only tighten). A name only the
+ * project has still resolves to the project's.
  */
 export function resolveHooks(args: {
   workspaceRoot: string;
   libraryRoot: string;
   names: string[];
-}): { hooks: HookDef[]; missing: string[]; errors: string[]; notes: string[] } {
+  teamNames?: readonly string[];
+}): { hooks: HookDef[]; missing: string[]; errors: string[]; notes: string[]; teamShadowed: HookDef[] } {
   const hooks: HookDef[] = [];
+  // The team's own hook of each refused clash: a caller that lets a deploy
+  // mend the clash still asks it (platform-hooks askDeployBefore).
+  const teamShadowed: HookDef[] = [];
   const missing: string[] = [];
   const errors: string[] = [];
   const notes: string[] = [];
@@ -283,21 +298,34 @@ export function resolveHooks(args: {
     // The library only when the project's is confirmed absent: a folder that
     // cannot be looked at is an error, never a fall to another hook (Codex).
     const ownAt = pathState(own);
-    const sharedAt = ownAt === "absent" ? pathState(shared) : "absent";
+    const team = args.teamNames?.includes(name) ?? false;
+    const sharedAt = ownAt === "absent" || team ? pathState(shared) : "absent";
     if (ownAt === "unreadable" || sharedAt === "unreadable") {
-      errors.push(`hooks/${name}: its folder could not be read`);
+      // A team hook that cannot be resolved (its folder, or the project's of
+      // the same name, unreadable) is said as the team's, so a project's
+      // deploy never counts as mending it (platform-hooks).
+      errors.push(team && (sharedAt !== "absent" || ownAt !== "unreadable") ? `the team's hook ${name} cannot be resolved: ${sharedAt === "unreadable" ? "its library folder" : "the project's hooks/" + name} could not be read` : `hooks/${name}: its folder could not be read`);
+      continue;
+    }
+    if (team && ownAt === "present" && sharedAt === "present") {
+      errors.push(teamHookShadowed(name));
+      // The team's own copy must read too: a deploy that removes the
+      // project's can never mend a broken team hook (platform-hooks).
+      const def = readHookDef(shared, "account");
+      if ("error" in def) errors.push(`the team's library ${def.error}`);
+      else teamShadowed.push(def);
       continue;
     }
     const dir = ownAt === "present" ? own : sharedAt === "present" ? shared : null;
     if (!dir) { missing.push(name); continue; }
     const def = readHookDef(dir, dir === own ? "workspace" : "account");
-    if ("error" in def) errors.push(def.error);
+    if ("error" in def) errors.push(dir === shared && team ? `the team's library ${def.error}` : def.error);
     else {
       hooks.push(def);
       if (def.renamedFrom) notes.push(renamedNote(def));
     }
   }
-  return { hooks, missing, errors, notes };
+  return { hooks, missing, errors, notes, teamShadowed };
 }
 
 /**

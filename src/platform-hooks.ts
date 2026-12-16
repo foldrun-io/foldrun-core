@@ -31,8 +31,12 @@
 
 import { runInEngine } from "./door.ts";
 import { resolveRunHooks, agentHooks, flowStartHooks, readWatchAnswer, runTarget, START_LIMITS, UnreadableHooks } from "./start-hooks.ts";
-import type { HookDef, HookEvent } from "./hooks.ts";
-import { readFlow, readRunStamped, writeRunIfUnchanged, type RunEvent, type RunRecord } from "./store.ts";
+import { hookNames, isHookName, teamHookShadowed, type HookDef, type HookEvent } from "./hooks.ts";
+import { configMatter } from "./matter.ts";
+import { libraryDir } from "./library.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { accountDir, readFlow, readRunStamped, workspaceDir, writeRunIfUnchanged, type RunEvent, type RunRecord } from "./store.ts";
 import { opsLog } from "./ops-log.ts";
 
 export type PlatformHookEvent =
@@ -405,6 +409,90 @@ export function deployInput(args: Omit<DeployHookInput, "files"> & { added: stri
 }
 
 /** A hook folder a deploy changes: `hooks/<name>/…` in the project. */
+/** Every file under `dir`, as `prefix` + its path; null when any of it cannot be read. */
+function filesUnder(dir: string, prefix: string): string[] | null {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const out: string[] = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) { out.push(`${prefix}${e.name}`); continue; }
+    const sub = filesUnder(path.join(dir, e.name), `${prefix}${e.name}/`);
+    if (sub === null) return null;
+    out.push(...sub);
+  }
+  return out;
+}
+
+/** The names the team's AGENTS.md turns on, read once for a whole decision;
+ *  an error when the file is there and cannot be read. A list that is not
+ *  names is resolveRunHooks's to report (it refuses there); here it adds none. */
+function teamHookNamesOf(tenant: string): { names: string[] } | { error: string } {
+  const dir = accountDir(tenant);
+  for (const file of ["AGENTS.md", "project.md"]) {
+    const p = path.join(dir, file);
+    let text: string;
+    try {
+      text = fs.readFileSync(p, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      return { error: `the team's ${file} could not be read (${(err as Error).message})` };
+    }
+    try {
+      return { names: hookNames((configMatter(text).data ?? {}).hooks) };
+    } catch {
+      return { names: [] };
+    }
+  }
+  return { names: [] };
+}
+
+/**
+ * The team hooks this deploy would leave shadowed: a name the team's
+ * AGENTS.md turns on, a hook of that name in the library, and a project hook
+ * of that name after the deploy (what is there now, less what it removes,
+ * plus what it brings). A project hook may not replace a team hook (hooks.ts
+ * resolveHooks), so such a deploy is refused before it is written.
+ */
+export function teamHookClashes(tenant: string, workspace: string, changed: string[], removed: string[], teamNames: string[]): string[] {
+  const gone = new Set(removed);
+  const root = workspaceDir(tenant, workspace);
+  let hookDirs: string[] | null;
+  try {
+    hookDirs = fs.readdirSync(path.join(root, "hooks"));
+  } catch (err) {
+    hookDirs = (err as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+  }
+  // Names checked before they touch a path, as resolveHooks does.
+  return teamNames.filter(isHookName).filter((name) => {
+    if (!fs.existsSync(path.join(libraryDir(tenant), "hooks", name))) return false;
+    // Without case for the name (on a case-insensitive disk hooks/Freeze is
+    // hooks/freeze), exact for each path: a case-only rename is not a removal.
+    const under = (p: string) => { const l = p.toLowerCase(); return l === `hooks/${name}` || l.startsWith(`hooks/${name}/`); };
+    if (changed.some((p) => under(p) && !gone.has(p))) return true;
+    if (hookDirs === null) return true;
+    // What is there now stays unless this deploy removes it, path by path.
+    // Anything that cannot be read counts as staying: a run would then
+    // refuse the clash, so the deploy is refused instead of let through.
+    for (const real of hookDirs.filter((d) => d.toLowerCase() === name)) {
+      const rel = `hooks/${real}`;
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(path.join(root, rel));
+      } catch {
+        return true;
+      }
+      if (!st.isDirectory()) { if (!gone.has(rel)) return true; continue; }
+      const now = filesUnder(path.join(root, rel), `${rel}/`);
+      if (now === null || now.some((p) => !gone.has(p))) return true;
+    }
+    return false;
+  });
+}
+
 function touchesHook(changed: string[], name: string): boolean {
   const pre = `hooks/${name}/`;
   return changed.some((p) => p.startsWith(pre));
@@ -420,6 +508,12 @@ function touchesHook(changed: string[], name: string): boolean {
  * deploy, so it always holds.
  */
 function deployProblemMended(problem: string, changed: string[]): boolean {
+  // The team's own hook is broken: nothing a project deploys mends it.
+  if (problem.startsWith("the team's ")) return false;
+  // A project hook named like a team hook: askDeployBefore refuses any deploy
+  // that would keep or bring one (teamHookClashes), so one that got this far
+  // takes the project's copy away.
+  if (/^hooks\/[a-z0-9][a-z0-9-]*: the team's AGENTS\.md turns on/.test(problem)) return true;
   const touchesAgentsMd = changed.includes("AGENTS.md") || changed.includes("project.md");
   if (problem.startsWith("the project's AGENTS.md") || problem.startsWith("the project's project.md")) return touchesAgentsMd;
   const missing = /^no hook named ([a-z0-9][a-z0-9-]*) in hooks\//.exec(problem);
@@ -439,12 +533,25 @@ function deployProblemMended(problem: string, changed: string[]): boolean {
  * broken (deployProblemMended). `changed`: every path the deploy changes —
  * the whole plan, never the capped list the hook reads.
  */
-export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed]): Promise<PlatformVerdict & { notes: string[] }> {
+export async function askDeployBefore(tenant: string, workspace: string, input: DeployHookInput, changed: string[] = [...input.files.added, ...input.files.updated, ...input.files.removed], removed?: string[]): Promise<PlatformVerdict & { notes: string[]; teamHook?: boolean }> {
+  // The uncapped removals: given, or else the capped list, so a removal past
+  // the cap counts as staying — a clash is refused, never let through.
+  const allRemoved = removed ?? input.files.removed;
+  // One read of the team's list for every decision below; none is a refusal.
+  const teamRead = teamHookNamesOf(tenant);
+  if ("error" in teamRead) {
+    return { allow: false, refuse: { hook: "", reason: teamRead.error, failed: true }, results: [], notes: [] };
+  }
+  const clashes = teamHookClashes(tenant, workspace, changed, allRemoved, teamRead.names);
+  if (clashes.length) {
+    return { allow: false, refuse: { hook: "", reason: clashes.map(teamHookShadowed).join("; ") }, results: [], notes: [] };
+  }
   const found = platformHooksFor({ tenant, workspace, on: "deploy.before" });
   const { problems } = found;
+  const team = new Set(teamRead.names);
   // Every problem mended (below): the hooks of every scope that does read are
   // still asked — mending the project's AGENTS.md never skips the account's.
-  const hooks = found.hooks.length ? found.hooks : found.readable ?? [];
+  const hooks = found.readable ?? found.hooks;
   const notes: string[] = [];
   for (const p of problems) {
     if (!deployProblemMended(p, changed)) {
@@ -457,13 +564,16 @@ export async function askDeployBefore(tenant: string, workspace: string, input: 
   const deadline = Date.now() + PLATFORM_LIMITS.budgetMs;
   for (const h of hooks) {
     const left = deadline - Date.now();
-    const mendable = touchesHook(changed, h.name);
+    // Only the project's own hook is mended by changing hooks/<name>/: a
+    // team (library) hook is never failed open by a project's deploy.
+    const mendable = touchesHook(changed, h.name) && !(h.scope === "account" && team.has(h.name));
     const v = left > 0
       ? await runPlatformHooks([h], "deploy.before", input, { key: tenant, failClosed: !mendable, budgetMs: left })
       : { allow: mendable, results: [{ hook: h.name, did: "error" as const, text: `the deploy.before hooks took longer than ${PLATFORM_LIMITS.budgetMs / 1000} s together`, ms: 0 }], ...(mendable ? {} : { refuse: { hook: h.name, reason: `the deploy.before hooks took longer than ${PLATFORM_LIMITS.budgetMs / 1000} s together`, failed: true } }) };
     results.push(...v.results);
     if (mendable && v.results.some((r) => r.did === "error")) notes.push(`hook ${h.name} failed on deploy.before; this deploy changes hooks/${h.name}/, so it was not held closed`);
-    if (!v.allow) return { ...v, results, notes };
+    // Said to the deployer as the team's hook, mended in the team's library.
+    if (!v.allow) return { ...v, results, notes, ...(h.scope === "account" && team.has(h.name) ? { teamHook: true } : {}) };
   }
   return { allow: true, results, notes };
 }

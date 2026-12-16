@@ -680,7 +680,7 @@ test("a compaction step is really bare: no account, workspace or agent hooks, no
     const base = { run_id: "r", step: 0, agent: "loaded", workspace: "desk" };
     const normal = stepHookOpts(dir, "acme", { hooks: ["agent-hook"] }, false, base);
     assert.deepEqual(normal.names, ["acct-hook", "ws-hook", "agent-hook"], "the fixture does hold hooks at all three levels");
-    assert.deepEqual(normal.opts, { hookNames: ["acct-hook", "ws-hook", "agent-hook"], hookBase: base });
+    assert.deepEqual(normal.opts, { hookNames: ["acct-hook", "ws-hook", "agent-hook"], teamHookNames: ["acct-hook"], hookBase: base });
     const bare = stepHookOpts(dir, "acme", { hooks: ["agent-hook"] }, true, base);
     assert.deepEqual(bare.names, []);
     assert.deepEqual(JSON.parse(JSON.stringify(bare.opts)), {}, "what the executor's spec is spread from carries no hooks");

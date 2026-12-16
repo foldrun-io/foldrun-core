@@ -18,7 +18,7 @@ export interface DeployHooksSaid {
   /** Lines a deployer reads: what deploy.before and deploy.after said. */
   hooks: string[];
   /** deploy.before refused (or failed, held closed): nothing was written. */
-  refusedBy?: { hook: string; reason: string; failed: boolean };
+  refusedBy?: { hook: string; reason: string; failed: boolean; team?: boolean };
 }
 
 /** One hook result as a line the deployer reads. */
@@ -31,7 +31,12 @@ export function deployHookLine(r: PlatformHookResult, on: "deploy.before" | "dep
 
 /** The deployer's sentence for a refusal. */
 export function deployRefusalMessage(r: NonNullable<DeployHooksSaid["refusedBy"]>): string {
+  // Refused by the deploy itself, not a hook (a project hook named like a team hook).
+  if (!r.failed && !r.hook) return `${r.reason} — nothing was deployed`;
+  // The team's own hooks or list: nothing in the project's deploy mends them.
+  if (r.failed && !r.hook && /\bthe (?:team|account)'s\b/.test(r.reason)) return `the deploy.before hooks could not be read (${r.reason}), so nothing was deployed — mend it in the team's library or the team's AGENTS.md`;
   if (r.failed && !r.hook) return `the deploy.before hooks could not be read (${r.reason}), so nothing was deployed — mend it by deploying a change to hooks/ (or AGENTS.md), or in the editor`;
+  if (r.failed && r.team) return `the team's deploy.before hook ${r.hook} failed (${r.reason}), so nothing was deployed — mend it in the team's library (library/hooks/${r.hook}/)`;
   return r.failed
     ? `the deploy.before hook ${r.hook} failed (${r.reason}), so nothing was deployed — mend it by deploying a change to hooks/${r.hook}/ (or AGENTS.md), or in the editor`
     : `hook ${r.hook} refused this deploy: ${r.reason} — nothing was deployed`;
@@ -58,9 +63,9 @@ export async function askBeforeDeploy(
     updated: plan.updated,
     removed: plan.removed,
   });
-  const v = await askDeployBefore(tenant, workspace, input, [...plan.added, ...plan.updated, ...plan.removed]);
+  const v = await askDeployBefore(tenant, workspace, input, [...plan.added, ...plan.updated, ...plan.removed], plan.removed);
   const hooks = [...v.notes, ...v.results.map((r) => deployHookLine(r, "deploy.before")).filter((x): x is string => !!x)];
-  return { input, hooks, ...(v.allow ? {} : { refusedBy: { hook: v.refuse?.hook ?? "", reason: v.refuse?.reason ?? "", failed: v.refuse?.failed === true } }) };
+  return { input, hooks, ...(v.allow ? {} : { refusedBy: { hook: v.refuse?.hook ?? "", reason: v.refuse?.reason ?? "", failed: v.refuse?.failed === true, ...(v.teamHook ? { team: true } : {}) } }) };
 }
 
 /** deploy.after, once the deploy is live. Never throws. */
