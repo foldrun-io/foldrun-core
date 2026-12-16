@@ -9,6 +9,14 @@ import { serverToolsOf } from "../src/engine-common.ts";
 import { secondModelProblems, isRuntimeTool, isOwnToolRef, toolRefs, builtinToolNames, linkedToolNames } from "../src/tool-names.ts";
 import { deployWarnings } from "../src/deploy.ts";
 
+test("serverToolsOf keeps both gateway browse types under web_browse with their limits", () => {
+  for (const type of ["web_browse_20251125", "foldrun_web_browse_20251125"]) {
+    const browse = { type, name: "web_browse", max_uses: 2, allowed_domains: ["example.com"] };
+    assert.deepEqual(serverToolsOf([browse]), [browse]);
+    assert.deepEqual(serverToolsOf([{ type, name: "foldrun_web_browse" }, { type, name: "web_fetch" }]), []);
+  }
+});
+
 test("serverToolsOf: debate and review go only with a model, rebuilt from their known fields; the web tools as before", () => {
   assert.deepEqual(serverToolsOf([
     { type: "web_search_20250305", name: "web_search", max_uses: 3 },

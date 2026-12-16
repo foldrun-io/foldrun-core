@@ -85,8 +85,8 @@ export interface LoopOptions {
   programs?: boolean;
   /** Where Symbols installs language servers, and the client's own read rule (FOL-297; ToolContext). */
   toolsDir?: string;
-  /** Server tools the gateway runs itself (FOL-304), sent as written in the request's tools — only
-   *  web_search_* / web_fetch_* / foldrun_web_browse_* types; their blocks come back in the reply. */
+  /** Server tools the gateway runs itself (FOL-304). Both web_browse_20251125 and
+   *  foldrun_web_browse_20251125 use the name web_browse. */
   serverTools?: { type: string; name: string; [k: string]: unknown }[];
   readable?: (file: string) => boolean;
   /** The caller's own rule, asked about a file as it was opened, before its bytes are used; false refuses it
@@ -448,7 +448,8 @@ const AREA_VERB = /^[a-z]{2,20}_[a-z]{2,20}$/;
 const NOT_GENERIC = new Set(["foldrun_web_browse", "web_browse", "web_search", "web_fetch", "text_editor", "code_execution", "tool_search", "computer_use"]);
 const notGeneric = (name: string) => NOT_GENERIC.has(name) || name.endsWith("_toolset");
 export function serverToolsOf(raw: unknown[]): { type: string; name: string; [k: string]: unknown }[] {
-  const ok: Record<string, RegExp> = { web_search: /^web_search_\d{8}$/, web_fetch: /^web_fetch_\d{8}$/, web_browse: /^foldrun_web_browse_\d{8}$/ };
+  // Both browse declarations are called web_browse. Only the shipped date has a new spelling.
+  const ok: Record<string, RegExp> = { web_search: /^web_search_\d{8}$/, web_fetch: /^web_fetch_\d{8}$/, web_browse: /^(?:web_browse_20251125|foldrun_web_browse_\d{8})$/ };
   const second: Record<string, RegExp> = { foldrun_debate: /^foldrun_debate_\d{8}$/, foldrun_review: /^foldrun_review_\d{8}$/ };
   const out: { type: string; name: string; [k: string]: unknown }[] = [];
   for (const t of raw) {
