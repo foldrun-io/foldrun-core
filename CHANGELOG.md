@@ -13,6 +13,35 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [62.0.0] — 2026-12-16
+
+### Breaking changes
+
+- max_output_tokens: is no longer read on agents, flows or flow lines; check warns, and a reply always runs to the model's own limit. (897f550)
+- `AgentInfo` from `@foldrun/core` — maxOutputTokens is gone
+- `FlowStep` from `@foldrun/core` — maxOutputTokens is gone
+- `FlowInfo` from `@foldrun/core` — maxOutputTokens is gone
+- `MAX_OUTPUT_TOKENS_CAP` from `@foldrun/core` is gone (it was never deprecated)
+- `parseMaxOutputTokens` from `@foldrun/core` is gone (it was never deprecated)
+- `StepRecord` from `@foldrun/core` — maxOutputTokens is gone
+- `RuleOptionKey` from `@foldrun/core` — its declaration changed
+- `RuleOptionKey` from `@foldrun/core/flow-patterns` — its declaration changed
+- `ScanOptions` from `@foldrun/core/scan` — outputCeiling is gone
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `parseFlow` from `@foldrun/core`
+
+### New in the public API
+
+- `REMOVED_OUTPUT_FIELD` from `@foldrun/core`
+
+### feat
+
+- remove max_output_tokens; foldrun sends the model's own maximum (#456) ([897f550](https://github.com/foldrun-io/foldrun-core/commit/897f550))
+
 ## [61.0.0] — 2026-12-16
 
 ### Breaking changes
