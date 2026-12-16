@@ -197,7 +197,7 @@ import { globMatcher } from "../src/engine-tools.ts";
 
 const parts = (over: Partial<ReuseKeyParts> = {}): ReuseKeyParts => ({
   tenant: "acme", workspace: "desk", agent: "checker", system: "S", prompt: "P",
-  route: { provider: null, model: "m", translator: null, effort: null, maxOutputTokens: null, maxTurns: null, limits: {}, timeoutSec: null, budgetUsd: null },
+  route: { provider: null, model: "m", translator: null, effort: null, outputCeiling: null, maxTurns: null, limits: {}, timeoutSec: null, budgetUsd: null },
   manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 1, size: 1 }], runtime: { image: "i", slimImage: "s", core: "c", size: "small" },
   checks: { verify: null, output: null, schema: null }, ...over,
 });
@@ -213,7 +213,7 @@ test("the key is canonical, and every part moves it", () => {
     parts({ manifest: [{ path: "storage/a.md", sha256: "y", mtimeMs: 1, size: 1 }] }),
     parts({ manifest: [{ path: "storage/a.md", sha256: "x", mtimeMs: 2, size: 1 }] }),
     parts({ runtime: { image: "i2", slimImage: "s", core: "c", size: "small" } }), parts({ runtime: { image: "i", slimImage: "s2", core: "c", size: "small" } }),
-    parts({ route: { ...parts().route, timeoutSec: 60 } }), parts({ route: { ...parts().route, budgetUsd: 1 } }),
+    parts({ route: { ...parts().route, timeoutSec: 60 } }), parts({ route: { ...parts().route, outputCeiling: 64000 } }), parts({ route: { ...parts().route, budgetUsd: 1 } }),
     parts({ checks: { verify: "contains: x", output: null, schema: null } }), parts({ checks: { verify: null, output: "json", schema: { type: "object", required: ["z"] } } }),
   ];
   for (const p of moved) assert.notEqual(reuseKey(p), k, JSON.stringify(p));

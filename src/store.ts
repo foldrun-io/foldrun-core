@@ -1137,8 +1137,6 @@ export interface AgentInfo {
    *  the interface did not say so, so every consumer had to re-read the file
    *  to show it. */
   effort: string | null;
-  /** `max_output_tokens:` — the longest one reply may be, when it says. */
-  maxOutputTokens?: number;
   tools: string[];
   apis: ApiSpec[];
   /** `remotes:` — the outside A2A agents it may call, the entries that read
@@ -1439,14 +1437,6 @@ export interface FlowStep {
   parallel?: number;
   /** `max_turns:` — the most model turns this step may take before it is
    *  stopped, beside `budget:` (money) and `timeout:` (time). */
-  /** `max_output_tokens:` — the longest one model reply may be, in tokens.
-   *  On a run's step: the step's own, else the flow's, snapshotted when the
-   *  run was created (createFlowRun); the agent's is read at the step. */
-  maxOutputTokens?: number;
-  /** The `max_output_tokens:` default of the flow this step was written in
-   *  (a nested flow's own, when it came from one): what a `delegate:`
-   *  chooser's picks are held to. Set by expansion and createFlowRun. */
-  flowMaxOutputTokens?: number;
   maxTurns?: number;
   /** `limits: {web.search: 10}` — this step's call limits, over the agent's
    *  (nearest wins per key). See limits.ts. */
@@ -1473,8 +1463,6 @@ export interface FlowInfo {
   model: string | null;
   /** Same, for effort. */
   effort: string | null;
-  /** `max_output_tokens:` — every step's longest reply unless it says. */
-  maxOutputTokens?: number;
   /** What a new fire does while a run of this flow is still live:
    *  "skip" doesn't start one, "queue" starts it but the worker holds it
    *  until the live run finishes. Unset keeps today's behaviour (runs may
@@ -1824,7 +1812,6 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         // Text only from a scalar: a mapping or list is not a model name.
         ...(typeof data.model === "string" || typeof data.model === "number" || typeof data.model === "boolean" ? { declaredModel: String(data.model) } : {}),
         effort: data.effort ?? null,
-        ...(parseMaxOutputTokens(data.max_output_tokens) ? { maxOutputTokens: parseMaxOutputTokens(data.max_output_tokens) } : {}),
         tools,
         apis: parseApis(data.apis),
         remotes: parseRemotes(data.remotes),
@@ -1892,6 +1879,10 @@ const OPTION_RE = /^(\s+)([a-z_-]+):(.*)$/;
  *  key. The consistency suite reads this list against the docs. */
 export const STEP_OPTION_KEYS: ReadonlySet<string> = new Set(STEP_OPTIONS.map((o) => o.key));
 
+// In old flows this still ends a wrapped instruction. Treating it as
+// ordinary prose would send the discarded setting to the model.
+export const REMOVED_OUTPUT_FIELD = "max_output_tokens";
+
 /** A line that opens a markdown block rather than continuing a sentence:
  *  a heading, a bullet, a numbered item, a quote, a rule, or a paragraph
  *  that opens in bold. Tested against the line already trimmed, so it says
@@ -1901,16 +1892,6 @@ export const MARKDOWN_BLOCK_RE = /^(?:#{1,6}\s|[-*+]\s|>\s|\d+[.)]\s|\*\*|__|---
 /** The most fan-out instances `parallel:` may run at once — the fan-out's
  *  own hard cap, since more slots than items is no cap. */
 export const PARALLEL_CAP = 20;
-/** The most `max_output_tokens:` may say — 2^20, above any model's own
- *  limit today (Kimi's 1,048,576): a ceiling on typos, not on models. */
-export const MAX_OUTPUT_TOKENS_CAP = 1_048_576;
-
-/** `max_output_tokens:` as a whole number of tokens, or undefined when it
- *  is not one in range (YAML may hand over a number or a string). */
-export function parseMaxOutputTokens(v: unknown): number | undefined {
-  const n = typeof v === "number" ? v : typeof v === "string" && /^\s*\d+\s*$/.test(v) ? Number(v) : NaN;
-  return Number.isInteger(n) && n >= 1 && n <= MAX_OUTPUT_TOKENS_CAP ? n : undefined;
-}
 
 /** The most turns `max_turns:` may allow. A turn is one model reply, tool
  *  calls included; a step that needs more than this is not one step. */
@@ -2056,7 +2037,6 @@ export function runStepProblems(step: FlowStep): string[] {
   if (step.subflow) no(`[[flow:${step.subflow}]]`, "a run: line runs in an agent's sandbox; name the agent whose environment it uses");
   if (step.model !== undefined) no("model:", "a run: line calls no model");
   if (step.effort !== undefined) no("effort:", "a run: line calls no model");
-  if (step.maxOutputTokens !== undefined) no("max_output_tokens:", "a run: line calls no model");
   if (step.maxTurns !== undefined) no("max_turns:", "a run: line has no turns");
   if (step.delegate?.length) no("delegate:", "a run: line hands nothing to an agent");
   if (step.ask !== undefined) no("ask:", "the answer would go to a model");
@@ -2065,7 +2045,7 @@ export function runStepProblems(step: FlowStep): string[] {
   return out;
 }
 
-export function parseFlow(file: string, raw: string): FlowInfo {
+export function parseFlow(file: string, raw: string, onRemovedOption?: (line: number) => void): FlowInfo {
   // A flow saved with CRLF (Windows, some editors) read as no steps at all:
   // every line kept its "\r", which STEP_RE's `.` will not match. Read it as
   // LF; the line count, and so every step's `line`, is the same.
@@ -2173,6 +2153,11 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     // document, not a sentence somebody wrapped, and the indentation is a
     // list's own margin.
     const opt = line.match(OPTION_RE);
+    if (opt?.[2] === REMOVED_OUTPUT_FIELD) {
+      if (steps.length) onRemovedOption?.(lineNo + offset);
+      open = null;
+      continue;
+    }
     const isOption = !!opt && STEP_OPTION_KEYS.has(opt[2]);
     if (open && /^\s+\S/.test(line) && !isOption) {
       if (MARKDOWN_BLOCK_RE.test(line.trim())) {
@@ -2301,11 +2286,6 @@ export function parseFlow(file: string, raw: string): FlowInfo {
         if (n === undefined) problem(`a whole number of instances to run at once, 1 to ${PARALLEL_CAP}`);
         else step.parallel = n;
       }
-      else if (key === "max_output_tokens") {
-        const n = parseMaxOutputTokens(value);
-        if (n === undefined) problem(`a whole number of tokens, 1 to ${MAX_OUTPUT_TOKENS_CAP}`);
-        else step.maxOutputTokens = n;
-      }
       else if (key === "max_turns") {
         const n = parseCount(value, 1, MAX_TURNS_CAP);
         if (n === undefined) problem(`a whole number of turns, 1 to ${MAX_TURNS_CAP}`);
@@ -2362,7 +2342,6 @@ export function parseFlow(file: string, raw: string): FlowInfo {
     timezone: data.timezone ?? null,
     model: data.model ?? null,
     effort: data.effort ?? null,
-    ...(parseMaxOutputTokens(data.max_output_tokens) ? { maxOutputTokens: parseMaxOutputTokens(data.max_output_tokens) } : {}),
     overlap: data.overlap === "skip" || data.overlap === "queue" ? data.overlap : null,
     ...(data.issues === "auto-close" || data.issues === "stay-open" ? { issues: data.issues } : {}),
     live: data.live === true,
@@ -2659,7 +2638,7 @@ function updateFlowStepInstructionLF(raw: string, index: number, instruction: st
 function updateFlowStepLF(
   raw: string,
   index: number,
-  options: Partial<Record<"model" | "effort" | "max_output_tokens" | "retry" | "timeout" | "verify" | "when" | "case" | "else" | "loop" | "until" | "each" | "max" | "limits", string | number | null>>,
+  options: Partial<Record<"model" | "effort" | "retry" | "timeout" | "verify" | "when" | "case" | "else" | "loop" | "until" | "each" | "max" | "limits", string | number | null>>,
 ): string {
   const { head, preamble, blocks } = splitFlowBlocks(raw);
   if (!Number.isInteger(index) || index < 0 || index >= blocks.length) {
@@ -2669,12 +2648,6 @@ function updateFlowStepLF(
   const clamp: Record<string, (v: string) => string | null> = {
     model: (v) => v || null,
     effort: (v) => resolveEffort(v) ?? null,
-    max_output_tokens: (v) => {
-      if (!v) return null;
-      const n = parseMaxOutputTokens(v);
-      if (n === undefined) throw new Error(`max_output_tokens: ${v} is not a whole number of tokens, 1 to ${MAX_OUTPUT_TOKENS_CAP}`);
-      return String(n);
-    },
     verify: (v) => v || null,
     when: (v) => v || null,
     case: (v) => v || null,
@@ -4160,9 +4133,6 @@ export interface StepRecord {
   schema?: Record<string, unknown> | boolean;
   schemaPath?: string;
   parallel?: number;
-  maxOutputTokens?: number;
-  /** See FlowStep: the default of the flow this step was written in. */
-  flowMaxOutputTokens?: number;
   maxTurns?: number;
   limits?: Record<string, number>;
   /** The parsed JSON an `output: json` step returned. Kept beside the prose

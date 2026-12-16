@@ -404,7 +404,6 @@ test("Rules: every option of an agent line is written and read back as set", () 
       wait: "event",
       timeout: "15m",
       max_turns: "20",
-      max_output_tokens: "4000",
       limits: "{web.search: 10}",
       model: "sonnet",
       effort: "high",
@@ -430,7 +429,6 @@ test("Rules: every option of an agent line is written and read back as set", () 
   assert.equal(s.waitFor, "event");
   assert.equal(s.timeout, 900);
   assert.equal(s.maxTurns, 20);
-  assert.equal(s.maxOutputTokens, 4000);
   assert.deepEqual(s.limits, { "web.search": 10 });
   assert.equal(s.model, "sonnet");
   assert.equal(s.effort, "high");
@@ -440,6 +438,12 @@ test("Rules: every option of an agent line is written and read back as set", () 
   assert.equal(s.context, "inputs");
   // The other line is untouched.
   assert.match(out, /^1\. \[\[writer\]\] — draft it\n2\. \[\[editor\]\] — tighten it\n/);
+});
+
+test("editing an instruction leaves a removed option alone, and the editor cannot set it", () => {
+  const raw = "1. [[writer]] — draft it\n   max_output_tokens: 4000\n";
+  assert.equal(applyPatternEdit(raw, { op: "instruction", step: 0, text: "rewrite it" }), raw.replace("draft it", "rewrite it"));
+  assert.throws(() => applyPatternEdit(raw, { op: "options", step: 0, set: { max_output_tokens: "100" } as never }), /not an option/);
 });
 
 test("Rules: run:, reuse: and a cleared option; reuse on a writer is refused by the parser", () => {

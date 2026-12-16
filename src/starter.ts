@@ -473,7 +473,6 @@ Indented under an agent's line, any of:
 | \`verify: judge: <claim>\` | a model grades the claim against the output |
 | \`verify: contains:\` / \`not-contains:\` / \`matches:\` / \`file:\` | the cheap checks, no shell |
 | \`model:\` / \`effort:\` | override the flow's default for this agent; \`model: [haiku, sonnet]\` is one per attempt (cheap first, the bigger one only after a failed try) |
-| \`max_output_tokens:\` | the longest one reply may be, in tokens, for this agent |
 | \`loop: 3\` / \`until: <condition>\` | repeat until it holds, at most 5 |
 | \`each: lines\` | run once per line of the previous result |
 | \`each: rows of <path>\` | run once per CSV row |

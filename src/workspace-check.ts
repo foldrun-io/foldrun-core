@@ -53,7 +53,7 @@ export function checkOptions(tenant: string, workspace: string): ScanOptions {
  * and its tiers the platform knows). An account AGENTS.md provider: block
  * runs instead, and its own key's models are not the platform's to say.
  */
-function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions, "effortRunsAs" | "outputCeiling"> {
+function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions, "effortRunsAs"> {
   if (parseProvider(accountProvider)?.baseUrl) return {};
   let answer: ReturnType<NonNullable<typeof platform.modelSupply>> | undefined;
   try {
@@ -71,13 +71,6 @@ function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions
       if (!id) return null; // a Claude family the provider does not remap: Claude takes every level
       const runs = effortRunsAs(provider, id, effort);
       return runs ? { effort: runs, model: id, on } : null;
-    },
-    outputCeiling: (model) => {
-      const family = isLatestFamily(model) ? claudeFamily(model) : null;
-      // A pinned family (`opus-5.5`) is looked up by the id it is sent as.
-      const id = family ? supplyFamilyModels(tiers)[family] : resolveModel(model);
-      const ceiling = id ? answer.ceilings?.[id] : undefined;
-      return id && ceiling ? { ceiling, model: id, on } : null;
     },
   };
 }
