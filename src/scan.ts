@@ -1054,7 +1054,13 @@ const PIPE_TO_SHELL = /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b
 
 function scanSupplyChain(file: ScanFile, lines: string[], push: Push) {
   for (let i = 0; i < lines.length; i++) {
-    if (PIPE_TO_SHELL.test(lines[i]!)) {
+    // A shell reads `curl … \` or `curl … |` and the next line as one
+    // command: joined (at most 5 lines) so a line break does not hide it.
+    let joined = lines[i]!;
+    for (let j = i + 1; j < lines.length && j <= i + 5 && /(?:\\|\|)\s*$/.test(lines[j - 1]!); j++) {
+      joined = `${joined.replace(/\\\s*$/, " ")} ${lines[j]!}`;
+    }
+    if (PIPE_TO_SHELL.test(lines[i]!) || PIPE_TO_SHELL.test(joined)) {
       push("supply-chain/pipe-to-shell", file.path, i + 1, lines[i]!, "downloads and runs a script unreviewed");
     }
   }
