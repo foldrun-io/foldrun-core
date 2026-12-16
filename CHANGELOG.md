@@ -13,6 +13,29 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [63.0.0] — 2026-12-16
+
+### Breaking changes
+
+- `dropRetrySafe` from `@foldrun/core` — parameter 2 changed
+- `Driver` from `@foldrun/core` — copy changed
+- `registerUpload` from `@foldrun/core` — parameter 5 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `ClassifyContext` from `@foldrun/core/browser-pod`
+- `SubagentSpec` from `@foldrun/core/subagents`
+
+### New in the public API
+
+- `STORAGE_UPLOADS_DOC` from `@foldrun/core`
+- `uploadTicket` from `@foldrun/core`
+
+- fix(storage): a signed upload is checked against its sha256 before it is stored (#460) ([b58a605](https://github.com/foldrun-io/foldrun-core/commit/b58a605))
+- feat(tools): load rarely used tools on demand (FOL-436, anthropic-tools T3) (#458) ([cc30515](https://github.com/foldrun-io/foldrun-core/commit/cc30515))
+
 ## [62.0.0] — 2026-12-16
 
 ### Breaking changes
