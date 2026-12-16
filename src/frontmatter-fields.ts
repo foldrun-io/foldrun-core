@@ -259,7 +259,7 @@ const SKILL: FieldSpec[] = [
   { key: "paths", type: ["string", "list"], help: "Claude Code: file globs that load the skill — not acted on here (when: tags)" },
   { key: "shell", type: "string", help: "Claude Code: bash | powershell for ! command blocks — not acted on here" },
   { key: "arguments", type: ["string", "list"], help: "Claude Code: names for the words after /<skill>, used as $name — koder fills them; an agent reads the skill with no arguments" },
-  { key: "argument-hint", type: "string", help: "Claude Code: the hint shown while typing /<skill> — koder shows it" },
+  { key: "argument-hint", type: ["string", "list"], help: "Claude Code: the hint shown while typing /<skill> — koder shows it; `[issue-number]` unquoted reads as a list and is fine" },
 ];
 
 const EVAL: FieldSpec[] = [

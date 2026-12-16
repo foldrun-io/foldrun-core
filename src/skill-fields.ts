@@ -356,10 +356,13 @@ export interface SkillExpandContext {
  * and `$N` (0-based, shell-style words; one past the words given stays as
  * written), `$name` from `arguments:` (empty when not given),
  * `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}`, `${CLAUDE_SESSION_ID}`,
- * `${CLAUDE_EFFORT}` (each left as written when not known). `\$` before
- * any of these keeps it as written. One pass: a value is never read again
- * as a placeholder. When something was typed and no argument placeholder
- * took it, `ARGUMENTS: <typed>` is added at the end.
+ * `${CLAUDE_EFFORT}` (each left as written when not known), filled after
+ * the arguments as Claude Code does. A single `\` before an argument
+ * placeholder keeps it as written; a doubled one stays and the placeholder
+ * expands; a backslash does not stop `${CLAUDE_*}`. An argument value is never
+ * read again as an argument placeholder. A named placeholder counts as taking
+ * an argument even when it expands to nothing. When something was typed and
+ * no argument placeholder took it, `ARGUMENTS: <typed>` is added at the end.
  */
 export function expandSkillBody(body: string, typed: string, ctx: SkillExpandContext = {}): string {
   // As typed, without the space around it — but an escaped last space (`a\ `) is part of it.
@@ -374,28 +377,37 @@ export function expandSkillBody(body: string, typed: string, ctx: SkillExpandCon
     CLAUDE_EFFORT: ctx.effort,
   };
   let took = false;
-  const out = body.replace(/(\\?)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|\{(CLAUDE_[A-Z_]+)\}|(\d+)|([A-Za-z_][A-Za-z0-9_]*))/g, (m, esc: string, idx?: string, whole?: string, envName?: string, num?: string, name?: string) => {
-    const known = idx !== undefined || whole !== undefined || num !== undefined || (envName !== undefined && Object.hasOwn(env, envName)) || (name !== undefined && names.has(name));
+  // Argument placeholders first. Exactly one backslash before one keeps it as
+  // written (`\$1.00`); a doubled one stays and the placeholder still expands.
+  // The pattern takes at most one backslash and counts the rest by looking
+  // back, so a long run of backslashes is read once, not again at each one.
+  const argued = body.replace(/(\\?)\$(?:ARGUMENTS\[(\d+)\]|(ARGUMENTS)\b|(\d+)|([A-Za-z_][A-Za-z0-9_]*))/g, (m, slash: string, idx: string | undefined, whole: string | undefined, num: string | undefined, name: string | undefined, at: number, src: string) => {
+    const known = idx !== undefined || whole !== undefined || num !== undefined || (name !== undefined && names.has(name));
     if (!known) return m;
-    if (esc) return m.slice(1);
-    // A directory or id not known here stays as written.
-    if (envName !== undefined && env[envName] === undefined) return m;
+    let before = 0;
+    for (let i = at - 1; i >= 0 && src[i] === "\\"; i--) before++;
+    if (slash && before === 0) return m.slice(1);
     if (whole !== undefined) {
       took = true;
-      return all;
+      return slash + all;
     }
     if (idx !== undefined || num !== undefined) {
       const n = Number(idx ?? num);
-      if (n >= words.length) return m.slice(esc.length);
+      // An indexed placeholder past the words typed stays as written.
+      if (n >= words.length) return m;
       took = true;
-      return words[n]!;
+      return slash + words[n]!;
     }
-    if (envName !== undefined) return env[envName]!;
-    const at = nameAt.get(name!)!;
-    if (at < words.length) took = true;
-    return words[at] ?? "";
+    // A named one counts as taking an argument even when none is at its place:
+    // it expands to nothing (Claude Code: "counts as receiving one only if it's named").
+    took = true;
+    return slash + (words[nameAt.get(name!)!] ?? "");
   });
-  return all !== "" && !took ? `${out.trimEnd()}\n\nARGUMENTS: ${all}` : out;
+  const withArgs = all !== "" && !took ? `${argued.trimEnd()}\n\nARGUMENTS: ${all}` : argued;
+  // Then `${CLAUDE_*}`, after the arguments are in (the added ARGUMENTS: line
+  // too), as Claude Code does; a backslash does not stop it. One not known
+  // here stays as written.
+  return withArgs.replace(/\$\{(CLAUDE_[A-Z_]+)\}/g, (m, envName: string) => (Object.hasOwn(env, envName) && env[envName] !== undefined ? env[envName]! : m));
 }
 
 // ── Tools a skill turns off (`disallowed-tools`) for the turn it starts.

@@ -28,7 +28,7 @@ import crypto from "node:crypto";
 import { unzip, ZipError } from "./zip.ts";
 import { scanFiles, scanRule, type ScanFinding } from "./scan.ts";
 import { opensFrontmatter } from "./matter.ts";
-import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE } from "./skill-fields.ts";
+import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE, SKILL_FIELDS_KODER_ONLY } from "./skill-fields.ts";
 import { PackageError, isPackagedPath } from "./package.ts";
 import { assertCanonicalCase, assertSafeName, landsInside, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir } from "./library.ts";
@@ -402,7 +402,7 @@ function asText(b: Buffer): string | null {
   return s;
 }
 
-const CLAUDE_FIELDS = ["when_to_use", "disable-model-invocation", "user-invocable", "argument-hint", ...Object.keys(SKILL_FIELDS_ELSEWHERE)];
+const CLAUDE_FIELDS = ["when_to_use", "disable-model-invocation", "user-invocable", "argument-hint", ...Object.keys(SKILL_FIELDS_ELSEWHERE), ...Object.keys(SKILL_FIELDS_KODER_ONLY)];
 const CLAUDE_TEXT = /\$\{?CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\b|(?:^|\s)!`[^`\n]+`|^\s*```!\s*$/m;
 
 /** A name as a YAML string: one YAML would read as a number, a flag or
@@ -554,7 +554,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
   if (hasSidecar && !left.includes("agents/openai.yaml")) {
     conversion.push({ file: "agents/openai.yaml", change: "kept as it is", reason: "foldrun reads a Codex skill's agents/openai.yaml: its display name and allow_implicit_invocation" });
   }
-  for (const p of skillPortability(front)) conversion.push({ file: "SKILL.md", change: `${p.key}: kept, not acted on`, reason: p.message });
+  for (const p of skillPortability(front)) conversion.push({ file: "SKILL.md", change: Object.hasOwn(SKILL_FIELDS_KODER_ONLY, p.key) ? `${p.key}: kept, used by koder only` : `${p.key}: kept, not acted on`, reason: p.message });
   if (!skillChooseText(front)) {
     findings.push({ rule: "import/no-description", level: "confirm", file: "SKILL.md", message: "SKILL.md has no description — foldrun does not offer a skill to the model until it has one" });
   }

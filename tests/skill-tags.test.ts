@@ -25,39 +25,39 @@ const ON_EITHER = skill("triage", ["release", "incident"]);
 const names = (s: { name: string }[]) => s.map((x) => x.name);
 
 test("a skill with no `when:` loads on a run that carries no tags", () => {
-  assert.deepEqual(names(applicableSkills([ALWAYS], [], [])), ["house-style"]);
+  assert.deepEqual(names(applicableSkills([ALWAYS], null, [])), ["house-style"]);
 });
 
 test("a skill with `when:` is withheld from an untagged run", () => {
-  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], [], [])), ["house-style"]);
+  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], null, [])), ["house-style"]);
 });
 
 // The regression itself. Before the fix this returned ["house-style"] for
 // every run, no matter what the flow was tagged with.
 test("a matching tag loads the skill it gates", () => {
-  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], [], ["release"])), [
+  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], null, ["release"])), [
     "house-style",
     "changelog",
   ]);
 });
 
 test("a non-matching tag is not a match for a different one", () => {
-  assert.deepEqual(names(applicableSkills([ON_RELEASE], [], ["incident"])), []);
+  assert.deepEqual(names(applicableSkills([ON_RELEASE], null, ["incident"])), []);
 });
 
 test("any one of a skill's tags is enough", () => {
-  assert.deepEqual(names(applicableSkills([ON_EITHER], [], ["incident"])), ["triage"]);
-  assert.deepEqual(names(applicableSkills([ON_EITHER], [], ["release"])), ["triage"]);
+  assert.deepEqual(names(applicableSkills([ON_EITHER], null, ["incident"])), ["triage"]);
+  assert.deepEqual(names(applicableSkills([ON_EITHER], null, ["release"])), ["triage"]);
 });
 
 test("extra tags on the run are harmless", () => {
-  assert.deepEqual(names(applicableSkills([ON_RELEASE], [], ["release", "nightly"])), [
+  assert.deepEqual(names(applicableSkills([ON_RELEASE], null, ["release", "nightly"])), [
     "changelog",
   ]);
 });
 
 test("an absent `skills:` allowlist admits everything in scope", () => {
-  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], [], ["release"])), [
+  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], null, ["release"])), [
     "house-style",
     "changelog",
   ]);
@@ -110,4 +110,9 @@ test("every hop from the run record to the filter carries the tags", () => {
   for (const args of runStepCalls) {
     assert.match(args, /\btags\b/, "runStep is called without the run's tags");
   }
+});
+
+test("`skills: []` gives an agent no skills; absent gives every one in scope", () => {
+  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], [], ["release"])), []);
+  assert.deepEqual(names(applicableSkills([ALWAYS, ON_RELEASE], null, ["release"])), ["house-style", "changelog"]);
 });

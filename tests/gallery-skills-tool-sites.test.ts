@@ -65,7 +65,7 @@ test("a gallery skill is in scope under the library's path, but only an agent th
     assert.equal(g.path, "../../../../library/skills/modern-website/SKILL.md");
     assert.equal(g.hasReferences, true);
 
-    assert.deepEqual(applicableSkills(all, [], []).map((s) => s.name), ["house-style"], "unnamed: the account's own only");
+    assert.deepEqual(applicableSkills(all, null, []).map((s) => s.name), ["house-style"], "unnamed: the account's own only");
     assert.deepEqual(applicableSkills(all, ["modern-website"], []).map((s) => s.name), ["modern-website"]);
   } finally {
     if (prev === undefined) delete process.env.FOLDRUN_DATA; else process.env.FOLDRUN_DATA = prev;
