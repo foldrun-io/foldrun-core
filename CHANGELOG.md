@@ -13,6 +13,26 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [64.0.0] — 2026-12-16
+
+### Breaking changes
+
+- `Driver` from `@foldrun/core` — get changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `listWorkspaceDirs` from `@foldrun/core`
+- `readRecordBytes` from `@foldrun/core`
+- `listWorkspaceDirs` from `@foldrun/core/layout`
+
+### New in the public API
+
+- `readFileIndex` from `@foldrun/core`
+
+- feat(files): text documents kept in OpenAI-shaped messages; storage reads for the gateway (F2) (#463) ([63b08dc](https://github.com/foldrun-io/foldrun-core/commit/63b08dc))
+
 ## [63.0.1] — 2026-12-16
 
 - docs(starter): the scaffolded CLAUDE.md names tool_search (#461) ([9c63fe9](https://github.com/foldrun-io/foldrun-core/commit/9c63fe9))
