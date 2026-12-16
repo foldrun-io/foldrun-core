@@ -23,9 +23,11 @@ import type { FileRecord } from "./storage.ts";
  *  3b): the hot reads — one run, a workspace's run list, its live runs — asked
  *  of the database directly. Optional: a port without it is read through its
  *  synchronous twin, so a caller can always ask the async form. The rest of
- *  the port (writes, the trigger log, the storage index, counts, moves) is
+ *  the port (writes, the trigger log, the full storage list, counts, moves) is
  *  still synchronous: see the phase 3b report for the list. */
 export interface RecordsPortAsync {
+  /** Only records under the requested Files API folders. Null selects the filesystem index. */
+  fileRecordsForIds?(tenant: string, workspace: string, ids: string[], signal: AbortSignal): Promise<FileRecord[] | null>;
   runGet(tenant: string, workspace: string, id: string): Promise<RunRecord | null>;
   runSummaries(tenant: string, workspace: string): Promise<RunSummary[]>;
   runLive(tenant: string, workspace: string): Promise<RunRecord[]>;

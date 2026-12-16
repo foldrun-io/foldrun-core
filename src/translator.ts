@@ -87,6 +87,11 @@ export const NOT_SHOWN = {
   pdf: "[a PDF was here, but this model endpoint cannot be shown PDFs — it was not delivered; read it with a script if you need its text]",
 } as const;
 
+function documentText(block: Json): string | undefined {
+  const src = block.source as Json | undefined;
+  if (block.type === "document" && src?.type === "text" && typeof src.data === "string") return src.data;
+}
+
 function pdfData(block: Json): { filename: string; data: string; mime: string } | null {
   const src = block.source as Json | undefined;
   if (src?.type !== "base64" || typeof src.data !== "string") return null;
@@ -197,12 +202,16 @@ export function modelRejectsReasoning(model: string): boolean {
   return /^(gpt-3|gpt-4|chatgpt|gpt-5-chat|davinci|babbage)/.test(id);
 }
 
-function textOf(content: unknown): string {
+function textOf(content: unknown, includeDocuments = false): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .filter((b) => b && typeof b === "object" && (b as Json).type === "text")
-    .map((b) => String((b as Json).text ?? ""))
+    .flatMap((b) => {
+      if (!b || typeof b !== "object") return [];
+      if (b.type === "text") return [String(b.text ?? "")];
+      const text = includeDocuments ? documentText(b) : undefined;
+      return text === undefined ? [] : [text];
+    })
     .join("\n");
 }
 
@@ -305,7 +314,7 @@ export function toChatCompletions(
     for (const b of Array.isArray(content) ? (content as Json[]) : []) {
       if (b.type === "tool_result") {
         const inner = b.content;
-        const text = typeof inner === "string" ? inner : textOf(inner);
+        const text = textOf(inner, true);
         const notes: string[] = [];
         const attached: Json[] = [];
         for (const x of Array.isArray(inner) ? (inner as Json[]) : []) {
@@ -316,7 +325,7 @@ export function toChatCompletions(
               notes.push(NOT_SHOWN.image);
               drop.add("images this endpoint cannot be shown");
             }
-          } else if (x.type === "document") {
+          } else if (x.type === "document" && documentText(x) === undefined) {
             const d = pdfs ? pdfData(x) : null;
             if (d) attached.push({ type: "file", file: { filename: d.filename, file_data: `data:${d.mime};base64,${d.data}` } });
             else {
@@ -345,6 +354,11 @@ export function toChatCompletions(
           drop.add("images this endpoint cannot be shown");
         }
       } else if (b.type === "document") {
+        const text = documentText(b);
+        if (text !== undefined) {
+          parts.push({ type: "text", text });
+          continue;
+        }
         const d = pdfs ? pdfData(b) : null;
         if (d) parts.push({ type: "file", file: { filename: d.filename, file_data: `data:${d.mime};base64,${d.data}` } });
         else {
@@ -491,7 +505,7 @@ export function toResponses(
     for (const b of Array.isArray(content) ? (content as Json[]) : []) {
       if (b.type === "tool_result") {
         const inner = b.content;
-        const text = typeof inner === "string" ? inner : textOf(inner);
+        const text = textOf(inner, true);
         // A tool result that holds images (a picture the agent opened) or a
         // PDF it read is sent as a list of parts, which Responses takes in a
         // tool output (FOL-163: PDFs too). What this endpoint cannot be shown
@@ -510,7 +524,7 @@ export function toResponses(
                 if (src?.type === "url" && typeof src.url === "string") return [{ type: "input_image", image_url: src.url, detail: "auto" }];
                 return [];
               }
-              if (x.type === "document") {
+              if (x.type === "document" && documentText(x) === undefined) {
                 const d = showPdfs ? pdfData(x) : null;
                 if (d) return [{ type: "input_file", filename: d.filename, file_data: `data:${d.mime};base64,${d.data}` }];
                 notes.push(NOT_SHOWN.pdf);
@@ -528,7 +542,7 @@ export function toResponses(
       } else if (b.type === "image" && !showImages) {
         parts.push({ type: "input_text", text: NOT_SHOWN.image });
         drop.add("images this endpoint cannot be shown");
-      } else if (b.type === "document" && !showPdfs) {
+      } else if (b.type === "document" && !showPdfs && documentText(b) === undefined) {
         parts.push({ type: "input_text", text: NOT_SHOWN.pdf });
         drop.add("PDFs (this endpoint cannot be shown them)");
       } else if (b.type === "image") {

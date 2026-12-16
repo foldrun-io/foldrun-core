@@ -50,6 +50,7 @@
 
 import { opsError } from "./ops-log.ts";
 import fs from "node:fs";
+import { BlobNotFound, BlobStoreError } from "./blob-types.ts";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
@@ -514,6 +515,19 @@ export function readIndex(tenant: string, workspace: string): Index {
   }
 }
 
+/** Strict read for attachment resolution. Only a missing index represents an empty project. */
+export async function readFileIndex(tenant: string, workspace: string, signal: AbortSignal): Promise<FileRecord[]> {
+  if (!fileStoreEnabled()) return [];
+  try {
+    const raw = JSON.parse(await fs.promises.readFile(indexPath(tenant, workspace), { encoding: "utf8", signal }));
+    if (!Array.isArray(raw?.files)) throw new Error("invalid project file index");
+    return raw.files;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+}
+
 /** Write-and-rename. A half-written index is a workspace that has lost every
  *  file it owns, which is not a state worth risking to save a syscall. */
 function writeIndex(tenant: string, workspace: string, index: Index) {
@@ -609,7 +623,7 @@ export function usedBytes(tenant: string, workspace: string): number {
 export interface Driver {
   kind: "fs" | "s3";
   put(key: string, body: Buffer, mime: string): Promise<void>;
-  get(key: string): Promise<Buffer>;
+  get(key: string, signal?: AbortSignal): Promise<Buffer>;
   has(key: string): Promise<boolean>;
   /** The object's real length, or null when there is none — what the store
    *  holds, never what a browser said it sent (30 Oct 2026). */
@@ -659,8 +673,8 @@ function fsDriver(tenant: string, workspace: string): Driver {
       fs.writeFileSync(tmp, body);
       fs.renameSync(tmp, target);
     },
-    async get(key) {
-      return fs.readFileSync(at(key));
+    async get(key, signal) {
+      return fs.promises.readFile(at(key), { signal });
     },
     async has(key) {
       return fs.existsSync(at(key));
@@ -782,7 +796,7 @@ export function storeOrigin(env: NodeJS.ProcessEnv = process.env): string | null
 let cached: (Credentials & { expiresAt: number }) | null = null;
 const REFRESH_EARLY_MS = 5 * 60_000;
 
-async function credentials(cfg: S3Config): Promise<Credentials> {
+async function credentials(cfg: S3Config, signal?: AbortSignal): Promise<Credentials> {
   if (cfg.accessKeyId && cfg.secretAccessKey) return { accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey };
   if (cached && Date.now() < cached.expiresAt - REFRESH_EARLY_MS) return cached;
   const full = process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI;
@@ -793,7 +807,8 @@ async function credentials(cfg: S3Config): Promise<Credentials> {
   const tokenFile = process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE;
   const token = tokenFile ? fs.readFileSync(tokenFile, "utf8").trim() : process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN;
   if (token) headers.authorization = token;
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(5_000) });
+  const timeout = AbortSignal.timeout(5_000);
+  const res = await fetch(url, { headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!res.ok) throw new Error(`s3: the container credential endpoint answered ${res.status}`);
   const body = (await res.json()) as { AccessKeyId?: string; SecretAccessKey?: string; Token?: string; Expiration?: string };
   if (!body.AccessKeyId || !body.SecretAccessKey) throw new Error("s3: the container credential endpoint returned no key");
@@ -952,7 +967,7 @@ export async function s3Request(
   signal?: AbortSignal,
   opts: S3RequestOptions = {},
 ): Promise<Response> {
-  const creds = await credentials(cfg);
+  const creds = await credentials(cfg, signal);
   const { host, origin, canonicalUri } = target(cfg, key);
   const { amzDate, dateStamp } = stamps(new Date());
   const scope = `${dateStamp}/${cfg.region}/s3/aws4_request`;
@@ -1017,8 +1032,16 @@ function s3Driver(cfg: S3Config): Driver {
       const res = await s3Request(cfg, "PUT", key, body, mime);
       if (!res.ok) await fail(res, "put");
     },
-    async get(key) {
-      const res = await s3Request(cfg, "GET", key);
+    async get(key, signal) {
+      const res = await s3Request(cfg, "GET", key, undefined, undefined, {}, signal);
+      if (res.status === 404) {
+        await res.body?.cancel();
+        throw new BlobNotFound(key);
+      }
+      if (res.status === 403) {
+        await res.body?.cancel();
+        throw new BlobStoreError("s3 get failed: 403", 403);
+      }
       if (!res.ok) await fail(res, "get");
       return Buffer.from(await res.arrayBuffer());
     },
@@ -1685,12 +1708,16 @@ export async function storedSize(tenant: string, workspace: string, rel: string)
 /** The bytes of exactly this record's version, by its hash: what a caller
  *  that checked the record (its mark, FOL-808) reads, so a newer version
  *  saved in between is never what it hands out. Null when the blob is gone. */
-export async function readRecordBytes(tenant: string, workspace: string, record: FileRecord): Promise<Buffer | null> {
+export async function readRecordBytes(tenant: string, workspace: string, record: FileRecord, signal?: AbortSignal): Promise<Buffer | null> {
   const driver = driverFor(tenant, workspace);
   const key = blobKey(tenant, workspace, record.sha);
   // Collected since the record was read (a replace or a delete): not found.
-  if (!(await driver.has(key))) return null;
-  return driver.get(key).catch(async (err) => ((await driver.has(key)) ? Promise.reject(err) : null));
+  try {
+    return await driver.get(key, signal);
+  } catch (err) {
+    if (err instanceof BlobNotFound || (driver.kind === "fs" && (err as NodeJS.ErrnoException).code === "ENOENT")) return null;
+    throw err;
+  }
 }
 
 /** The stored length of exactly this record's version. */
