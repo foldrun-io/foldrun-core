@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [59.0.0] — 2026-12-16
+
+### Breaking changes
+
+- a skill kept only in a project's .agents/skills/ is no longer read by foldrun run; move it to skills/<name>/. (99e29ea)
+
+- fix(skills)!: a run reads skills from skills/ only (#450) ([99e29ea](https://github.com/foldrun-io/foldrun-core/commit/99e29ea))
+
 ## [58.0.0] — 2026-12-16
 
 ### Breaking changes
