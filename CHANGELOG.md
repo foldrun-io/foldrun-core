@@ -13,6 +13,48 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [67.0.0] — 2026-12-16
+
+### Breaking changes
+
+- `saveWorkspace` from `@foldrun/core` — parameter 4 changed
+- `recordRevision` from `@foldrun/core` — parameter 4 changed
+- `RevisionView` from `@foldrun/core` — snapshot changed
+- `listRevisions` from `@foldrun/core` — parameter 3 changed
+- `recordRevision` from `@foldrun/core/history` — parameter 4 changed
+- `RevisionView` from `@foldrun/core/history` — snapshot changed
+- `listRevisions` from `@foldrun/core/history` — parameter 3 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `Revision` from `@foldrun/core`
+- `RevisionSummary` from `@foldrun/core`
+- `snapshotAtLocal` from `@foldrun/core`
+- `snapshotAt` from `@foldrun/core`
+- `restoreSnapshot` from `@foldrun/core`
+- `DeployOptions` from `@foldrun/core`
+- `Revision` from `@foldrun/core/history`
+- `RevisionSummary` from `@foldrun/core/history`
+- `snapshotAtLocal` from `@foldrun/core/history`
+- `snapshotAt` from `@foldrun/core/history`
+- `restoreSnapshot` from `@foldrun/core/history`
+
+### New in the public API
+
+- `writeSourceFiles` from `@foldrun/core`
+- `LIBRARY_TEXT_EXT` from `@foldrun/core`
+- `SKILL_HISTORY_PREFIX` from `@foldrun/core`
+- `moveLocalHistory` from `@foldrun/core`
+- `SKILL_HISTORY_PREFIX` from `@foldrun/core/history`
+- `moveLocalHistory` from `@foldrun/core/history`
+- `uploadedSkill` from `@foldrun/core/skill-import`
+- `skillShelf` from `@foldrun/core/skill-import`
+- `skillNameCollision` from `@foldrun/core/skill-import`
+
+- feat(skills): Anthropic's Skills API over the skills shelves (S1) (#476) ([de3192e](https://github.com/foldrun-io/foldrun-core/commit/de3192e))
+
 ## [66.0.0] — 2026-12-16
 
 ### Breaking changes
