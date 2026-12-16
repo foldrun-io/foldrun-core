@@ -13,6 +13,34 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [58.0.0] — 2026-12-16
+
+### Breaking changes
+
+- an agent with skills: [] used to get every skill; it now gets none. (718fa53)
+- `applicableSkills` from `@foldrun/core` — parameter 2 changed
+- `ApproveLink` from `@foldrun/core` — its declaration changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+- `RunSummaryStep` from `@foldrun/core`
+- `StepLinks` from `@foldrun/core`
+- `ApprovalDecision` from `@foldrun/core`
+- `approveLinkToken` from `@foldrun/core`
+- `approveLinkPath` from `@foldrun/core`
+
+### New in the public API
+
+- `StepGate` from `@foldrun/core`
+- `adoptGateAnswers` from `@foldrun/core`
+- `isStepGateId` from `@foldrun/core`
+
+- fix(skills): skills: [] gives none; arguments fill as Claude Code does; importer and argument-hint (#448) ([718fa53](https://github.com/foldrun-io/foldrun-core/commit/718fa53))
+- feat(approvals): one answer per gate opening (FOL-793) (#447) ([9cbf32f](https://github.com/foldrun-io/foldrun-core/commit/9cbf32f))
+
 ## [57.2.1] — 2026-12-15
 
 - fix(health): a provider block that names no model is checked on the latest Haiku (#446) ([805385c](https://github.com/foldrun-io/foldrun-core/commit/805385c))
