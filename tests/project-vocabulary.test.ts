@@ -1,3 +1,6 @@
+import { validateSchema } from "../src/json-schema.ts";
+import { matchesTool } from "../src/hooks.ts";
+import { completionsAt } from "../src/completions.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +20,7 @@ test("schemas describe every field, enum and job member", () => {
       const p = properties[f.key];
       assert.equal(p.description, f.help);
       assert.equal(!!p.deprecated, !!f.legacy);
-      assert.deepEqual(p.enum ?? p.anyOf?.find((s) => s.items)?.items?.enum, f.values);
+      assert.deepEqual(p.enum ?? p.anyOf?.find((s) => s.items)?.items?.enum ?? p.anyOf?.[0].enum, f.values);
       if (f.job) assert.deepEqual(properties[f.job].properties?.[f.key], p);
     }
   }
@@ -63,4 +66,57 @@ test("project discovery combines only the scopes supplied by the caller", (t) =>
   assert.deepEqual(local.hooks, [v.hooks![0]]);
   assert.deepEqual(local.tools, []);
   assert.deepEqual(local.secrets, []);
+});
+
+test("discovery uses deploy's agent import roots, tool precedence and callable hook matchers", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vocab-project-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const put = (file: string, body = "") => {
+    const target = path.join(root, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, body);
+  };
+  for (const rel of ["agents/writer/agent.md", ".agents/agents/writer.md", ".agents/agents/editor.md", ".claude/agents/editor.md", ".claude/agents/reviewer.md"]) put(rel);
+  fs.symlinkSync("editor.md", path.join(root, ".agents/agents/linked.md"));
+  put("flows/broken.md", "---\nname: 123\n---");
+  put("flows/first.md", "---\nname: first\n---");
+  put("tools/ticket/tool.md", "---\nbase: https://api.example\n---");
+  put("tools/remote/tool.md", "---\ncommand: server\n---");
+  put("gallery/tools/ticket/tool.md", "---\nrun: run.py\n---");
+  put("gallery/tools/format-text/tool.md", "---\nrun: run.py\n---");
+  put("gallery/tools/report/tool.md", "---\nbase: https://api.example\n---");
+  put("library/tools/report/tool.md", "---\nrun: run.py\n---");
+  const v = projectVocabulary(root, { galleryDir: path.join(root, "gallery"), libraryDir: path.join(root, "library") });
+  await t.test("native and imported agents appear once, symlinks are skipped", () => {
+    assert.deepEqual(v.agents, ["editor", "reviewer", "writer"]);
+  });
+  await t.test("a numeric flow name never reaches the completion filter", () => {
+    assert.deepEqual(v.flows, ["first"]);
+    const text = "---\nafter: [";
+    assert.equal(completionsAt("flows/f.md", text, text.length, v)?.items[0].label, "first");
+  });
+  await t.test("a project can grant a gallery tool without an installed copy", () => {
+    assert.deepEqual(v.tools, ["format-text", "remote", "report", "ticket"]);
+    assert.ok(!projectVocabulary(root).tools.includes("format-text"));
+  });
+  await t.test("a suggested hook matcher catches its wire name under the winning definition", () => {
+    const text = "---\non: tool.before\ntool: ";
+    const labels = completionsAt("hooks/test/hook.md", text, text.length, v)!.items.map((i) => i.label);
+    for (const [matcher, wire] of [["call_ticket", "mcp__foldrun_apis__call_ticket"], ["format_text", "mcp__foldrun_scripts__format_text"], ["report", "mcp__foldrun_scripts__report"], ["mcp__remote__*", "mcp__remote__search"]]) {
+      assert.ok(labels.includes(matcher) && matchesTool(matcher, wire), matcher);
+    }
+    for (const wrong of ["ticket", "remote", "format-text", "call_report"]) assert.ok(!labels.includes(wrong), wrong);
+  });
+});
+
+test("effort aliases and their normalized spellings validate while completions stay canonical", () => {
+  for (const kind of ["agent", "flow", "eval", "step"]) {
+    const schema = frontmatterJsonSchema(kind);
+    for (const effort of ["quick", "highest", "  QuIcK  ", "high"]) {
+      assert.deepEqual(validateSchema({ effort }, schema), [], kind + "/" + effort);
+    }
+    assert.ok(validateSchema({ effort: "quicker" }, schema).length);
+  }
+  const text = "---\neffort: ";
+  assert.deepEqual(completionsAt("flows/f.md", text, text.length, { agents: [], flows: [], skills: [], tools: [], secrets: [], scripts: [], types: [] })!.items.map((i) => i.label), ["low", "medium", "high", "xhigh", "max"]);
 });

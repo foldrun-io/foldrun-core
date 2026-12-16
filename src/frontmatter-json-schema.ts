@@ -10,7 +10,7 @@ interface Property {
   deprecated?: boolean;
   examples?: readonly string[];
   enum?: readonly string[];
-  anyOf?: { type: string; enum?: readonly string[]; items?: { enum: readonly string[] } }[];
+  anyOf?: { type: string; pattern?: string; enum?: readonly string[]; items?: { enum: readonly string[] } }[];
   properties?: Record<string, Property>;
   additionalProperties?: boolean;
 }
@@ -22,7 +22,12 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
     if (f.legacy) property.deprecated = true;
     if (f.examples) property.examples = f.examples;
     if (f.values) {
-      if (types.includes("array")) {
+      if (f.aliases) {
+        const words = [...f.values, ...Object.keys(f.aliases)].map((word) => word
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+          .replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`));
+        property.anyOf = [{ type: "string", enum: f.values }, { type: "string", pattern: `^\\s*(?:${words.join("|")})\\s*$` }];
+      } else if (types.includes("array")) {
         property.anyOf = types.map((type) => type === "array" ? { type, items: { enum: f.values! } } : { type, enum: f.values });
       } else property.enum = f.values;
     }

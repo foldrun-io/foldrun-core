@@ -108,3 +108,35 @@ test("hook references fit their owner, and step rescues insert a link", () => {
   assert.equal(items(PATH.hook, "---\non: agent.before\ntool: ").length, 0);
   assert.deepEqual(items(PATH.agent, "---\nguardrail:\n  network: ").map((i) => i.label), ["open", "trusted", "none"]);
 });
+
+test("enum lists require a list field in the current mapping", () => {
+  for (const text of ["---\npriority: [", "---\ntrigger: [", "---\nother:\n  after: [", "---\nother:\n  after:\n    - "]) {
+    assert.equal(offered(PATH.flow, text).size, 0, text);
+  }
+});
+
+test("step model lists complete only on the option line", () => {
+  const start = "1. [[writer]]\n   model:";
+  assert.equal(offered(PATH.flow, start + "\n     - ").size, 0);
+  assert.ok(offered(PATH.flow, start + " [").has("catalogue-id"));
+});
+
+test("after completes exactly one predecessor, plain or linked", () => {
+  const v = { ...vocab, flows: ["first", "second"] };
+  const choices = (text: string) => completionsAt(PATH.flow, text, text.length, v)?.items ?? [];
+  for (const text of ["---\nafter: [first, ", "---\nafter:\n  - first\n  - ", "---\nafter: [first, [[", "---\nafter:\n  - first\n  - [["]) {
+    assert.deepEqual(choices(text), [], text);
+  }
+  assert.equal(choices("---\nafter: [")[0].insert, "first]");
+});
+
+test("tool grants retain case in both list forms, HTTP verbs ignore it", () => {
+  for (const text of ["tools: [Write, ", "tools:\n  - Write\n  - "]) {
+    const got = offered(PATH.agent, "---\n" + text);
+    assert.ok(got.has("write"));
+    assert.ok(!got.has("Write"));
+  }
+  for (const text of ["methods: [get, ", "methods:\n  - get\n  - "]) {
+    assert.ok(!offered(PATH.tool, "---\n" + text).has("GET"));
+  }
+});

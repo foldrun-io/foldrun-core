@@ -3,7 +3,7 @@
 // caller that needs these few functions does not load the whole of store.ts
 // and everything it reaches (FOL-265: foldrun code loaded all of core, about
 // 67 MB, for resolveModel and resolveEffort on every turn).
-import { EFFORT_LEVELS } from "./frontmatter-fields.ts";
+import { EFFORT_LEVELS, EFFORT_ALIASES } from "./frontmatter-fields.ts";
 export { EFFORT_LEVELS } from "./frontmatter-fields.ts";
 
 // Model selection (owner, 6 Dec 2026, FOL-753): a model is named by its
@@ -146,39 +146,6 @@ export function modelWordProblem(value: unknown): string | null {
 // narrow theirs, so a level added upstream is one line here.
 export type Effort = (typeof EFFORT_LEVELS)[number];
 
-const EFFORT_ALIASES: Record<string, Effort> = {
-  low: "low",
-  min: "low",
-  minimal: "low",
-  lowest: "low",
-  fast: "low",
-  quick: "low",
-
-  medium: "medium",
-  med: "medium",
-  mid: "medium",
-  moderate: "medium",
-  normal: "medium",
-  balanced: "medium",
-
-  high: "high",
-  default: "high", // the SDK's default, said out loud
-  deep: "high",
-
-  xhigh: "xhigh",
-  "x-high": "xhigh",
-  "extra-high": "xhigh",
-  extrahigh: "xhigh",
-  "very-high": "xhigh",
-  veryhigh: "xhigh",
-  higher: "xhigh",
-
-  max: "max",
-  maximum: "max",
-  highest: "max",
-  full: "max",
-};
-
 /**
  * `null` for both "not set" and "not a level we know" — unlike a model, the
  * set is closed, so passing an unrecognised word through would be a 400 from
@@ -187,7 +154,8 @@ const EFFORT_ALIASES: Record<string, Effort> = {
  */
 export function resolveEffort(value: unknown): Effort | null {
   if (typeof value !== "string" || !value.trim()) return null;
-  return EFFORT_ALIASES[value.trim().toLowerCase()] ?? null;
+  const word = value.trim().toLowerCase();
+  return EFFORT_LEVELS.find((level) => level === word) ?? (Object.hasOwn(EFFORT_ALIASES, word) ? EFFORT_ALIASES[word] : null);
 }
 
 /** True when a non-empty `effort:` was written but names no level — the

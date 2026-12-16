@@ -201,8 +201,10 @@ function workspacesRoot(tenant: string) {
 }
 const SAFE_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
+export const isSafeName = (name: string): boolean => SAFE_NAME.test(name);
+
 export function assertSafeName(name: string, kind: string) {
-  if (!SAFE_NAME.test(name)) throw new Error(`invalid ${kind} "${name}" — kebab-case only`);
+  if (!isSafeName(name)) throw new Error(`invalid ${kind} "${name}" — kebab-case only`);
 }
 
 /**

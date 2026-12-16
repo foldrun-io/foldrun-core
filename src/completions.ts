@@ -13,9 +13,10 @@ import { isEngineHook, type HookEvent } from "./hook-events.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
 import { PROVIDERS } from "./providers.ts";
-import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type Job, type SchemaKind } from "./frontmatter-fields.ts";
+import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
+  hookTools?: string[]; // callable names and MCP server matchers
   hooks?: { name: string; on: HookEvent }[];
   agents: string[];
   flows: string[];
@@ -426,6 +427,7 @@ const QUERY_NAMES: Completion[] = [
 // `X-API-Key` and "auth" finds `Authorization`, without burying exact starts.
 // The box scrolls (smart-textarea.tsx, max-h-64): 16 cut a project's own
 // tools off once the built-in groups alone were 16 (4 Dec 2026).
+const listIdentity = (key: string, name: string) => key === "methods" ? name.toUpperCase() : name;
 const MAX_ITEMS = 40;
 const filter = (items: Completion[], query: string, limit = MAX_ITEMS) => {
   if (!query) return items.slice(0, limit);
@@ -468,7 +470,20 @@ export function completionsAt(
   const agents = vocab.agents.map((label) => ({ label, hint: "agent" }));
   const models = (vocab.models ?? []).map(({ id, hint }) => ({ label: id, hint }));
   const field = (key: string) => (step ? STEP_OPTION_SCHEMA : schemaKind ? FRONTMATTER[schemaKind] : []).find((f) => f.key === key && !f.legacy);
-  const listOptions = (key: string): Completion[] | undefined => {
+  const ownedField = (key: string, indent: string, prior: string) => {
+    const spec = field(key);
+    if (!indent || step) return spec;
+    for (const line of prior.trimEnd().split("\n").reverse()) {
+      const body = line.replace(/\s+#.*$/, "");
+      if (!body.trim() || body.trimStart().startsWith("#") || body.match(/^\s*/)![0].length >= indent.length) continue;
+      return spec?.job && body.trimEnd() === spec.job + ":" ? spec : undefined;
+    }
+    return undefined;
+  };
+  const listOptions = (key: string, indent: string, prior: string, inline: boolean): Completion[] | undefined => {
+    const spec = ownedField(key, indent, prior);
+    if (field(key) && (!spec || ![spec.type].flat().includes("list"))) return undefined;
+    if (step && !inline) return undefined;
     switch (key) {
       case "hooks": return hooks;
       case "methods": return METHODS;
@@ -478,18 +493,46 @@ export function completionsAt(
       case "secrets": return vocab.secrets.map((label) => ({ label, hint: "secret" }));
       case "agents": case "delegate": case "subagents": return agents;
       case "model": return step ? models : undefined;
-      case "after": return schemaKind === "flow" ? vocab.flows.map((label) => ({ label, hint: "flow" })) : undefined;
+      case "after": return spec && schemaKind === "flow" ? vocab.flows.map((label) => ({ label, hint: "flow" })) : undefined;
       case "when": return [{ label: "schema" }, { label: "urgent" }];
       case "expect": return ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` }));
       case "can": if (event && event !== "tool.before") return []; break;
     }
-    return field(key)?.values?.map((label) => ({ label }));
+    return spec?.values?.map((label) => ({ label }));
+  };
+
+  const blockList = (itemIndent: string) => {
+    const chosen: string[] = [];
+    let end = lineStart;
+    while (end > 0) {
+      const start = end > 1 ? before.lastIndexOf("\n", end - 2) + 1 : 0;
+      const previous = before.slice(start, end - 1).replace(/\s+#.*$/, "");
+      end = start;
+      if (!previous.trim() || previous.trimStart().startsWith("#")) continue;
+      const entry = /^(\s*)-\s+(.*)$/.exec(previous);
+      if (entry && entry[1] === itemIndent) {
+        chosen.push(entry[2].trim());
+        continue;
+      }
+      const header = /^(\s*)([\w-]+):\s*$/.exec(previous);
+      if (header && header[1].length <= itemIndent.length) {
+        return { owner: header[2], indent: header[1], chosen, prior: before.slice(0, start) };
+      }
+      break;
+    }
+    return null;
   };
 
   // 1. [[wikilink]] — agents and flows, anywhere.
   const open = before.lastIndexOf("[[");
   if (open !== -1 && !before.slice(open).includes("]]") && !before.slice(open).includes("\n")) {
     const query = before.slice(open + 2);
+    // A partially written link may already have one or both closing brackets.
+    // Inside an inline YAML list its own closing bracket belongs to the list.
+    const listOpen = /^\s*[\w-]+:\s*\[/.test(before.slice(lineStart, open));
+    const closing = /^\]{0,3}/.exec(text.slice(cursor, cursor + 3))![0].length;
+    const suffix = "]]".slice(Math.max(0, closing - Number(listOpen)));
+    const closeLink = (i: Completion) => ({ ...i, insert: i.label + suffix });
 
     // Inside a frontmatter list that names files — `tools: [read, [[` or
     // `  - [[` under `skills:` — the bracket means "one of mine", so offer
@@ -497,10 +540,10 @@ export function completionsAt(
     // tool named after a runtime group gets granted; offering the group
     // here would defeat the point of the brackets.
     const inlineOwner = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_-]*):\s*(?:\[.*)?\[\[[^\]]*$/)?.[1];
-    const blockOwner = /^\s+-\s*\[\[/.test(line)
-      ? before.slice(0, lineStart).split("\n").reverse().find((l) => /^\s*[a-zA-Z_][a-zA-Z0-9_-]*:\s*$/.test(l))?.trim().replace(":", "")
-      : undefined;
-    const owner = inlineOwner ?? blockOwner;
+    const bullet = /^(\s*)-\s*\[\[/.exec(line);
+    const block = bullet && blockList(bullet[1]);
+    const owner = inlineOwner ?? block?.owner;
+    if (owner === "after" && (block?.chosen.length || before.slice(lineStart, open).includes(","))) return null;
     const byField: Record<string, Completion[]> = {
       tools: vocab.tools.map((t) => ({ label: t, hint: "your tool" })),
       skills: vocab.skills.map((sk) => ({ label: sk, hint: "skill" })),
@@ -514,7 +557,7 @@ export function completionsAt(
       return {
         from: open + 2,
         query,
-        items: filter(byField[owner], query).map((i) => ({ ...i, insert: `${i.label}]]` })),
+        items: filter(byField[owner], query).map(closeLink),
         title: `${owner} — a link names one of your files; a bare name may be a built-in`,
       };
     }
@@ -538,7 +581,7 @@ export function completionsAt(
     return {
       from: open + 2,
       query,
-      items: filter(items, query),
+      items: filter(items, query).map(closeLink),
       title: resolvesLinks(path)
         ? "Link — expanded to a real path before the model sees it"
         : "Link — literal here; expanded only where text becomes a prompt",
@@ -570,28 +613,29 @@ export function completionsAt(
     // The inline and block forms of a list are the same field — `tools: [a, b]`
     // and `tools:\n  - a` must complete identically, or the shorthand people
     // actually write is the one the editor abandons.
-    const all = listOptions(key);
+    const all = listOptions(key, inlineList[1], before.slice(0, lineStart), true);
     if (all) {
       const lastComma = inside.lastIndexOf(",");
       const partial = inside.slice(lastComma + 1).trim();
       const chosen = inside
         .slice(0, lastComma + 1)
         .split(",")
-        .map((s) => s.trim().toUpperCase())
+        .map((s) => listIdentity(key, s.trim()))
         .filter(Boolean);
-      const remaining = all.filter((m) => !chosen.includes(m.label.toUpperCase()));
+      if (key === "after" && chosen.length) return null;
+      const remaining = all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
       const items = filter(remaining, partial).map((m) => ({
         ...m,
         // Close the list when it's the last one left, so the common case is
         // one keystroke rather than two.
-        insert: remaining.length === 1 ? `${m.insert ?? m.label}]` : m.insert ?? m.label,
+        insert: (m.insert ?? m.label) + ((key === "after" || remaining.length === 1) && text[cursor] !== "]" ? "]" : ""),
       }));
       if (items.length) {
         return {
           from: cursor - partial.length,
           query: partial,
           items,
-          title: chosen.length
+          title: key === "after" ? key : chosen.length
             ? `${key} — ${chosen.join(", ")} chosen; add another or type ]`
             : `${key} — pick one, then comma for the next`,
         };
@@ -614,7 +658,7 @@ export function completionsAt(
     const from = cursor - partial.length;
     const byKey: Record<string, Completion[]> = {
       model: models,
-      ...(schemaKind === "hook" && (!event || event === "tool.before" || event === "tool.after") ? { tool: [...new Set([...BUILTIN_TOOLS, ...vocab.tools, ...hookTools])].map((label) => ({ label })) } : {}),
+      ...(schemaKind === "hook" && (!event || event === "tool.before" || event === "tool.after") ? { tool: [...new Set([...(vocab.hookTools ?? []), ...BUILTIN_TOOLS, ...hookTools])].map((label) => ({ label })) } : {}),
       ...(hooks.length ? { hooks } : {}),
       ...(step ? { delegate: agents, "on-fail": agents.map((a) => ({ ...a, insert: `[[${a.label}]]` })) } : {}),
       effort: EFFORTS,
@@ -692,19 +736,7 @@ export function completionsAt(
     // Only in the frontmatter: a `size: ` in the prose is not a field.
     // The key's parent is the nearest line above that is less indented
     // (comments and blank lines skipped); only a top-level job block counts.
-    let block: string | null = null;
-    if (kv[1] !== "") {
-      for (const l of before.slice(0, lineStart).split("\n").reverse()) {
-        const body = l.replace(/\s+#.*$/, "");
-        if (!body.trim() || body.trim().startsWith("#")) continue;
-        const ind = body.match(/^\s*/)![0].length;
-        if (ind >= kv[1].length) continue;
-        block = ind === 0 ? (body.match(/^([a-z]+):\s*$/)?.[1] ?? null) : null;
-        break;
-      }
-    }
-    const owned = kv[1] === "" || (!!schemaKind && !!block && (JOBS as readonly { name: string }[]).some((j) => j.name === block) && fieldsOfJob(schemaKind, block as Job).includes(key));
-    const spec = owned || step ? field(key) : undefined;
+    const spec = ownedField(key, kv[1], before.slice(0, lineStart));
     const allowed = spec?.values ?? spec?.examples ?? (spec?.type === "boolean" ? ["true", "false"] : undefined);
     if (key === "can" && event && event !== "tool.before") return null;
     const items = allowed
@@ -718,32 +750,23 @@ export function completionsAt(
   if (listItem) {
     const partial = listItem[2];
     const from = cursor - partial.length;
-    const priorLines = before.slice(0, lineStart).split("\n").reverse();
-    const chosen = new Set<string>();
-    let owner: string | undefined;
-    for (const previous of priorLines) {
-      const content = previous.replace(/\s+#.*$/, "");
-      if (!content.trim() || content.trimStart().startsWith("#")) continue;
-      const entry = content.match(/^(\s*)-\s+(.*)$/);
-      if (entry && entry[1].length === listItem[1].length) {
-        chosen.add(entry[2].trim().toUpperCase());
-        continue;
-      }
-      owner = content.match(/^\s*([\w-]+):\s*$/)?.[1];
-      break;
-    }
-    const items = owner ? listOptions(owner) : undefined;
+    const block = blockList(listItem[1]);
+    if (!block) return null;
+    const { owner, chosen, indent, prior } = block;
+    if (owner === "after" && chosen.length) return null;
+    const items = listOptions(owner, indent, prior, false);
     if (items) {
       const titles: Record<string, string> = {
         tools: "tools — built-ins and your own; anything here is granted",
         secrets: "secrets — resolved server-side, never shown to the model",
         skills: "skills — omit the list entirely to inherit all of them",
       };
+      const used = new Set(chosen.map((c) => listIdentity(owner, c)));
       return {
         from,
         query: partial,
-        items: filter(items.filter((i) => !chosen.has(i.label.toUpperCase())), partial),
-        title: titles[owner!] ?? owner!,
+        items: filter(items.filter((i) => !used.has(listIdentity(owner, i.label))), partial),
+        title: titles[owner] ?? owner,
       };
     }
   }

@@ -4,10 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Vocabulary } from "./completions.ts";
 import { listHookDirs, readHookDef } from "./hooks.ts";
+import { buildApiTools } from "./api-tools.ts";
+import { attachGraphql } from "./graphql-tools.ts";
+import { attachOperations } from "./openapi.ts";
+import { parseScripts } from "./script-tools.ts";
+import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
 import { linkableDocs } from "./linkable.ts";
 import { readBundle } from "./okf.ts";
 import { discoverSkills } from "./runner.ts";
-import { projectAgentNames, projectFlowFiles, parseFlow, readToolDir } from "./store.ts";
+import { projectAgentNames, projectFlowFiles, parseFlow, readToolDir, type ToolDef } from "./store.ts";
 
 const sorted = (names: Iterable<string>) => [...new Set(names)].sort();
 
@@ -23,7 +28,35 @@ function scripts(base: string, prefix: string): string[] {
   });
 }
 
+function importedAgents(dir: string): string[] {
+  return SUBAGENT_IMPORT_DIRS.flatMap((rel) => {
+    try {
+      return fs.readdirSync(path.join(dir, rel), { withFileTypes: true })
+        .filter((f) => f.isFile() && f.name.endsWith(".md")).map((f) => f.name.slice(0, -3));
+    } catch {
+      return [];
+    }
+  });
+}
+
+// Register the same HTTP operations as a run, using only local definitions
+// and an already cached OpenAPI document. No credentials or calls are needed.
+function hookMatchers(def: ToolDef, root: string, tenant?: string): string[] {
+  if (def.kind === "mcp") return [`mcp__${def.name}__*`];
+  const matcher = (server: string, name: string) => name.includes("__") ? `mcp__${server}__${name}` : name;
+  if (def.kind === "script") return parseScripts([def.spec]).map((s) => matcher("foldrun_scripts", s.name));
+  const remote = /^https?:\/\//i.test(def.spec.openapi ?? "");
+  const specs = remote && !tenant ? [def.spec] : attachOperations([def.spec], tenant ?? "", root).specs;
+  const api = buildApiTools("", attachGraphql(specs).specs, undefined, { env: {}, missing: [] });
+  try {
+    return api.toolNames.map((name) => matcher("foldrun_apis", name.slice("mcp__foldrun_apis__".length)));
+  } finally {
+    api.close();
+  }
+}
+
 export function projectVocabulary(dir: string, opts: {
+  tenant?: string; // scope of cached remote OpenAPI documents
   libraryDir?: string;
   galleryDir?: string | null;
   storageFiles?: { path: string }[];
@@ -44,10 +77,16 @@ export function projectVocabulary(dir: string, opts: {
       if (!("error" in def)) hooks.set(name, { name, on: def.on });
     }
   }
+  const tools = {
+    ...(opts.galleryDir && readToolDir(path.join(opts.galleryDir, "tools"), "account")),
+    ...(opts.libraryDir && readToolDir(path.join(opts.libraryDir, "tools"), "account")),
+    ...readToolDir(path.join(dir, "tools")),
+  };
   return {
-    agents,
-    flows: projectFlowFiles(dir).map((f) => parseFlow(f, fs.readFileSync(path.join(dir, "flows", f), "utf8")).name),
-    tools: sorted(roots.flatMap((base) => Object.keys(readToolDir(path.join(base, "tools"), base === dir ? "workspace" : "account")))),
+    agents: sorted([...agents, ...importedAgents(dir)]),
+    flows: projectFlowFiles(dir).map((f) => parseFlow(f, fs.readFileSync(path.join(dir, "flows", f), "utf8")).name).filter((name) => typeof name === "string" && name.trim()),
+    tools: sorted(Object.keys(tools)),
+    hookTools: sorted(Object.values(tools).flatMap((def) => hookMatchers(def, dir, opts.tenant))),
     skills: sorted(skillRoots.flatMap((base) => discoverSkills(base).map((s) => s.name))),
     hooks: sorted(hooks.keys()).map((n) => hooks.get(n)!),
     scripts: sorted([...scripts(dir, "workspace/scripts/"), ...(opts.libraryDir ? scripts(opts.libraryDir, "account/scripts/") : []),

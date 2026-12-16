@@ -27,9 +27,10 @@ export interface FieldSpec {
   /** What YAML may hand over. "list" is also offered where the runtime
    *  splits `a, b` on one line, so such fields list "string" too. */
   type: FieldType | FieldType[];
-  /** The values that do something, when the set is closed and has no
-   *  aliases. Anything else is reported. */
+  /** Canonical words offered by the editor. */
   values?: readonly string[];
+  /** Additional spellings accepted after trimming and lowercasing. */
+  aliases?: Readonly<Record<string, string>>;
   /** Known examples of a field that also accepts free text. */
   examples?: readonly string[];
   /** Another function validates this field in full and is the one place
@@ -76,6 +77,36 @@ export const FLOW_TRIGGERS = ["manual", "schedule", "webhook", "email", "flow", 
 /** The effort levels; store.ts re-exports it with the aliases beside. */
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
+export const EFFORT_ALIASES: Readonly<Record<string, (typeof EFFORT_LEVELS)[number]>> = {
+  min: "low",
+  minimal: "low",
+  lowest: "low",
+  fast: "low",
+  quick: "low",
+
+  med: "medium",
+  mid: "medium",
+  moderate: "medium",
+  normal: "medium",
+  balanced: "medium",
+
+  default: "high", // the SDK's default, said out loud
+  deep: "high",
+
+  "x-high": "xhigh",
+  "extra-high": "xhigh",
+  extrahigh: "xhigh",
+  "very-high": "xhigh",
+  veryhigh: "xhigh",
+  higher: "xhigh",
+
+  maximum: "max",
+  highest: "max",
+  full: "max",
+};
+
+const EFFORT = { values: EFFORT_LEVELS, aliases: EFFORT_ALIASES };
+
 const LOCALE = { validated: true } as const;
 
 const AGENT: FieldSpec[] = [
@@ -83,7 +114,7 @@ const AGENT: FieldSpec[] = [
   { key: "description", type: "string", help: "what it does and when — other agents and people read it" },
   { key: "owner", type: "string", help: "the person accountable for it — an email or a name; else the project's, else the account's" },
   { key: "model", type: "string", help: "fable | opus | sonnet | haiku (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" },
-  { key: "effort", type: "string", values: EFFORT_LEVELS, help: "how long it thinks" },
+  { key: "effort", type: "string", ...EFFORT, help: "how long it thinks" },
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "the sandbox it rents; anything else becomes large" },
   { key: "media", type: "string", values: ["text", "as-is"], help: "what an image handed to it becomes: text (the default — read on foldrun's servers, no image tokens) or as-is (it looks at the image itself: UIs, charts, designs); recordings and documents are always read into text" },
   { key: "resources", type: "object", help: "{cpu, memory, disk} in numbers, over the size class's figures key by key — cpu 0.5–8, memory 256Mi–16Gi, disk 1–40Gi" },
@@ -159,7 +190,7 @@ const FLOW: FieldSpec[] = [
   { key: "schedule", type: "string", help: "cron, when trigger: schedule" },
   { key: "timezone", type: "string", validated: true, help: "the zone its schedule reads in" },
   { key: "model", type: "string", help: "every agent's model in this flow, unless its line says" },
-  { key: "effort", type: "string", values: EFFORT_LEVELS, help: "every agent's effort in this flow, unless its line says" },
+  { key: "effort", type: "string", ...EFFORT, help: "every agent's effort in this flow, unless its line says" },
   { key: "overlap", type: "string", values: ["skip", "queue"], validated: true, help: "skip | queue" },
   { key: "issues", type: "string", values: ["stay-open", "auto-close"], help: "what a good run does to this flow's open issues: stay-open (the default — a person resolves them) or auto-close" },
   { key: "priority", type: "string", values: PRIORITIES, validated: true, help: "high | normal | low" },
@@ -272,7 +303,7 @@ const EVAL: FieldSpec[] = [
   { key: "agent", type: "string", help: "the agent it tests" },
   { key: "flow", type: "string", help: "or the flow" },
   { key: "model", type: "string", help: "the judge's model" },
-  { key: "effort", type: "string", values: EFFORT_LEVELS, help: "the judge's effort" },
+  { key: "effort", type: "string", ...EFFORT, help: "the judge's effort" },
   { key: "trigger", type: "string", values: ["deploy", "manual", "runs"], help: "deploy (default) | manual | runs — runs: grade real finished runs of the agent or flow instead of running cases" },
   { key: "sample", type: ["number", "string"], validated: true, help: "trigger: runs — the share of finished runs graded, 0 to 100 percent (default 25)" },
   { key: "improve", type: ["boolean", "number"], validated: true, help: "trigger: runs — true (or a count, default 5): propose a fix once that many graded runs failed" },
@@ -400,7 +431,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "loop", type: "number", validated: true, help: "while the `until:` marker line is missing, the previous group and this one run again: at most this many extra cycles (5 at most)" },
   { key: "until", type: "string", validated: true, help: "with loop: the marker that ends it, alone on a line of this agent's result" },
   { key: "model", type: ["string", "list"], validated: true, help: "the model for this agent in this flow; a list is one per attempt (cheap first)" },
-  { key: "effort", type: "string", values: EFFORT_LEVELS, validated: true, help: "how hard to think, this agent in this flow only" },
+  { key: "effort", type: "string", ...EFFORT, validated: true, help: "how hard to think, this agent in this flow only" },
   { key: "max_turns", type: "number", validated: true, help: "the most model turns before the agent is stopped" },
   { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, over the agent's own, key by key (`{web.search: 10}`)" },
   { key: "on-fail", type: "string", validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
