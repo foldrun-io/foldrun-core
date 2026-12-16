@@ -520,3 +520,23 @@ test("deploy.before: a file at a team hook's path is a clash, a bad name is not 
     fs.rmSync(path.join(acct, "library", "hooks", "freeze"), { recursive: true, force: true });
   }
 });
+
+test("deploy refusals name the right place to mend: the team's hook in the team's library (Codex review)", async () => {
+  const { deployRefusalMessage } = await import("../src/deploy-project.ts");
+  assert.match(deployRefusalMessage({ hook: "freeze", reason: "bug", failed: true, team: true }), /mend it in the team's library \(library\/hooks\/freeze\/\)/);
+  assert.match(deployRefusalMessage({ hook: "local", reason: "bug", failed: true }), /deploying a change to hooks\/local\//);
+  assert.match(deployRefusalMessage({ hook: "", reason: "the team's library hooks/x: no run.mjs", failed: true }), /team's library or the team's AGENTS\.md/);
+  reset();
+  const acct = path.join(ROOT, "acme");
+  fs.writeFileSync(path.join(acct, "AGENTS.md"), "---\nhooks: [freeze]\n---\n");
+  hook("freeze", "deploy.before", "export default () => { throw new Error('bug') }", path.join(acct, "library"));
+  const base = { account: "acme", project: "desk", door: "deploy" as const, by: { name: "bo@example.com", role: "editor", person: true }, commit: null, isNew: false };
+  try {
+    const v = await askDeployBefore("acme", "desk", deployInput({ ...base, added: ["flows/x.md"], updated: [], removed: [] }));
+    assert.equal(v.allow, false);
+    assert.equal(v.teamHook, true);
+  } finally {
+    fs.rmSync(path.join(acct, "AGENTS.md"), { force: true });
+    fs.rmSync(path.join(acct, "library", "hooks", "freeze"), { recursive: true, force: true });
+  }
+});
