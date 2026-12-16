@@ -1296,20 +1296,22 @@ export function stepHookOpts(
   front: { hooks?: unknown },
   bare: boolean,
   base: { run_id: string | null; step: number | null; agent: string; workspace: string },
-): { names: string[]; opts: { hookNames?: string[]; hookBase?: typeof base } } {
+): { names: string[]; teamNames: string[]; opts: { hookNames?: string[]; teamHookNames?: string[]; hookBase?: typeof base } } {
+  const teamNames = bare ? [] : hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks);
   const names = bare
     ? []
     : [...new Set([
-        ...hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks),
+        ...teamNames,
         ...hookNames(readAgentsMd(workspaceRootOf(agentDir))?.data?.hooks),
         ...hookNames(front.hooks),
       ])];
   // Only step hooks: a start or delivery hook named in the same lists is the door's (S3), so it neither runs
   // here nor stops the step being reused. A name that is missing or does not parse stays: the step refuses it.
-  const r = names.length ? resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names }) : null;
+  const r = names.length ? resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names, teamNames }) : null;
   const notStep = new Set((r?.hooks ?? []).filter((h) => !STEP_HOOK_EVENTS.has(h.on)).map((h) => h.name));
   const stepNames = names.filter((n) => !notStep.has(n));
-  return { names: stepNames, opts: stepNames.length ? { hookNames: stepNames, hookBase: base } : {} };
+  const team = teamNames.filter((n) => stepNames.includes(n));
+  return { names: stepNames, teamNames: team, opts: stepNames.length ? { hookNames: stepNames, ...(team.length ? { teamHookNames: team } : {}), hookBase: base } : {} };
 }
 
 /** A run's runner hooks of one event (`run.after`, `failure.before`): the
@@ -1375,13 +1377,14 @@ export function askingStepHooks(tenant: string, workspace: string, agent: string
   } catch {
     return [];
   }
+  const teamNames = hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks);
   const names = [...new Set([
-    ...hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks),
+    ...teamNames,
     ...hookNames(readAgentsMd(workspaceRootOf(agentDir))?.data?.hooks),
     ...hookNames(front.hooks),
   ])];
   if (!names.length) return [];
-  const { hooks, missing, errors } = resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names });
+  const { hooks, missing, errors } = resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names, teamNames });
   // A hook that is missing or broken refuses the whole step before any hook runs: nothing can ask.
   if (missing.length || errors.length) return [];
   return hooks.filter(hookMayAsk).map((h) => ({ name: h.name, bash: matchesTool(h.tool, "Bash") }));
@@ -4407,7 +4410,7 @@ async function runStepBody(
     if (limitOpts.limits) push("info", `limits: ${Object.entries(stepLimits).map(([k, n]) => `${k} ${n}`).join(", ")} — each time an agent runs (a retry or fan-out instance counts afresh); a call past one is refused`);
     // `hooks:` — the account's, the workspace's, then the agent's own, each
     // once; resolved and run inside the step (hooks.ts, step-exec.ts).
-    const { names: stepHookNames, opts: hookOpts } = stepHookOpts(agentDir, tenant, front, bareStep, { run_id: runId ?? null, step: stepIndex ?? null, agent: step.agent, workspace: path.basename(workspaceRootOf(agentDir)) });
+    const { names: stepHookNames, teamNames: teamHookNames, opts: hookOpts } = stepHookOpts(agentDir, tenant, front, bareStep, { run_id: runId ?? null, step: stepIndex ?? null, agent: step.agent, workspace: path.basename(workspaceRootOf(agentDir)) });
     if (stepHookNames.length) push("info", `hooks: ${stepHookNames.join(", ")}`);
     // FOL-167: a tool.before hook granted `can: [ask]` may hand a call to a
     // person. Resolved here only to know that: the executor resolves (and
@@ -4415,7 +4418,7 @@ async function runStepBody(
     // agent's `ask: {timeout}` and draws on the step's paid waiting, shared
     // with ask_person — whether or not the agent has tools: [ask].
     const hookAsk: { timeoutSec: number; waitLeftSec?: number } | null = stepHookNames.length
-      && resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names: stepHookNames }).hooks.some(hookMayAsk)
+      && resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names: stepHookNames, teamNames: teamHookNames }).hooks.some(hookMayAsk)
       ? { timeoutSec: askTimeoutSec(front) }
       : null;
 

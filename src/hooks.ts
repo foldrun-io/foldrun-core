@@ -249,17 +249,29 @@ export function hookNames(raw: unknown): string[] {
 export const renamedNote = (h: Pick<HookDef, "name" | "on" | "renamedFrom">): string =>
   `warning: hooks/${h.name}/hook.md says on: ${h.renamedFrom}, an event name that was renamed; it runs as ${h.on} for now — write on: ${h.on}, the old name will stop working`;
 
+/** A project hook named like one the team turns on. */
+export const teamHookShadowed = (name: string): string =>
+  `hooks/${name}: the team's AGENTS.md turns on its own ${name} hook (library/hooks/${name}), and a project hook may not replace it — rename the project's hooks/${name}`;
+
 /**
  * The hooks one agent runs, in order: what the account turned on, then the
  * workspace, then the agent itself, each name once. A name resolves to the
  * workspace's own hooks/ first, then the library's. Names that resolve to
  * nothing come back in `missing` — `foldrun check` errors on them, and a run
  * refuses to start the step rather than run unguarded.
+ *
+ * `teamNames` are the names the team's AGENTS.md turns on. A team hook cannot
+ * be replaced by a project's: when the library has one of those names and the
+ * project has a hook of the same name, that is an error (rename the
+ * project's), never the project's code running in the team's place
+ * (settings-and-skills plan, row 4: caps only tighten). A name only the
+ * project has still resolves to the project's.
  */
 export function resolveHooks(args: {
   workspaceRoot: string;
   libraryRoot: string;
   names: string[];
+  teamNames?: readonly string[];
 }): { hooks: HookDef[]; missing: string[]; errors: string[]; notes: string[] } {
   const hooks: HookDef[] = [];
   const missing: string[] = [];
@@ -283,9 +295,14 @@ export function resolveHooks(args: {
     // The library only when the project's is confirmed absent: a folder that
     // cannot be looked at is an error, never a fall to another hook (Codex).
     const ownAt = pathState(own);
-    const sharedAt = ownAt === "absent" ? pathState(shared) : "absent";
+    const team = args.teamNames?.includes(name) ?? false;
+    const sharedAt = ownAt === "absent" || team ? pathState(shared) : "absent";
     if (ownAt === "unreadable" || sharedAt === "unreadable") {
       errors.push(`hooks/${name}: its folder could not be read`);
+      continue;
+    }
+    if (team && ownAt === "present" && sharedAt === "present") {
+      errors.push(teamHookShadowed(name));
       continue;
     }
     const dir = ownAt === "present" ? own : sharedAt === "present" ? shared : null;

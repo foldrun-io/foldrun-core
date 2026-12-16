@@ -251,7 +251,7 @@ export function resolveRunHooks(args: { tenant: string; workspace: string; targe
     ...(isUnreadableHooks(args.moreHooks) ? [] : hookNames(args.moreHooks)),
   ])];
   const r = names.length
-    ? resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names })
+    ? resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names, teamNames: listed(account, "the account's AGENTS.md") })
     : { hooks: [] as HookDef[], missing: [] as string[], errors: [] as string[] };
   const found = r.hooks.filter((h) => h.on === args.on);
   const problems = [...r.missing.map((n) => `no hook named ${n} in hooks/ or the library`), ...r.errors];
