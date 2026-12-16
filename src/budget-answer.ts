@@ -16,10 +16,8 @@
 // ends with the answer the person was given.
 
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { records } from "./records.ts";
-import { readRunStamped, workspaceDir, writeRunIfUnchanged, type RunRecord } from "./store.ts";
+import { claimOnce, storedOnce } from "./answer-claim.ts";
+import { readRunStamped, writeRunIfUnchanged, type RunRecord } from "./store.ts";
 import { platform } from "./platform.ts";
 import { budgetGateOpen, budgetStopText, usd } from "./run-budget.ts";
 
@@ -41,13 +39,7 @@ export interface BudgetAnswer {
   at: string;
 }
 
-const KIND = "budget-answer";
-const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
-
-function claimFile(tenant: string, workspace: string, runId: string, gate: string): string {
-  if (!SAFE.test(runId) || !SAFE.test(gate)) throw new Error("budget answer: unsafe run or gate id");
-  return path.join(workspaceDir(tenant, workspace), "runs", runId, "budget-answers", `${gate}.json`);
-}
+const PLACE = { kind: "budget-answer", folder: "budget-answers" };
 
 function asAnswer(v: unknown): BudgetAnswer | null {
   if (!v || typeof v !== "object") return null;
@@ -60,46 +52,16 @@ export function newBudgetAnswerId(): string {
 }
 
 /**
- * Claim the gate's one answer. Returns the answer that holds: `a` itself when
- * this call won, else the one already there. Never two.
+ * Claim the gate's one answer (answer-claim.ts). Returns the answer that
+ * holds: `a` itself when this call won, else the one already there. Never two.
  */
-export async function claimBudgetAnswer(tenant: string, workspace: string, runId: string, a: BudgetAnswer): Promise<BudgetAnswer> {
-  const port = records(tenant, workspace);
-  if (port?.async?.stepClaim) {
-    if (!SAFE.test(runId) || !SAFE.test(a.gate)) throw new Error("budget answer: unsafe run or gate id");
-    const held = asAnswer(await port.async.stepClaim(tenant, workspace, runId, KIND, a.gate, a));
-    if (!held) throw new Error("budget answer: the stored claim cannot be read");
-    return held;
-  }
-  const file = claimFile(tenant, workspace, runId, a.gate);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  // Written whole first, then linked into place: link() refuses an existing
-  // name, so exactly one claim lands, and a reader never sees half of one.
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(a), { flag: "wx" });
-  try {
-    fs.linkSync(tmp, file);
-    return a;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    const held = asAnswer(JSON.parse(fs.readFileSync(file, "utf8")));
-    if (!held) throw new Error("budget answer: the stored claim cannot be read");
-    return held;
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
+export function claimBudgetAnswer(tenant: string, workspace: string, runId: string, a: BudgetAnswer): Promise<BudgetAnswer> {
+  return claimOnce(tenant, workspace, runId, PLACE, a.gate, a, asAnswer);
 }
 
 /** The answer claimed for a gate, or null: nobody has answered it. */
-export async function storedBudgetAnswer(tenant: string, workspace: string, runId: string, gate: string): Promise<BudgetAnswer | null> {
-  if (!SAFE.test(runId) || !SAFE.test(gate)) return null;
-  const port = records(tenant, workspace);
-  if (port?.async?.stepClaim && port.async.stepGet) return asAnswer(await port.async.stepGet(tenant, workspace, runId, KIND, gate));
-  try {
-    return asAnswer(JSON.parse(fs.readFileSync(claimFile(tenant, workspace, runId, gate), "utf8")));
-  } catch {
-    return null;
-  }
+export function storedBudgetAnswer(tenant: string, workspace: string, runId: string, gate: string): Promise<BudgetAnswer | null> {
+  return storedOnce(tenant, workspace, runId, PLACE, gate, asAnswer);
 }
 
 /**

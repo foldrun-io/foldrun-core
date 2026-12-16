@@ -16,6 +16,13 @@ import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
 import { claimBudgetAnswer, layBudgetAnswer, newBudgetAnswerId, type BudgetAnswer } from "./budget-answer.ts";
+import { claimGateAnswer, layGateAnswer, storedGateAnswer, legacyGateMark, legacyGateWaiting, legacyStepGateId, newGateAnswerId, openStepGate, type GateAnswer } from "./gate-answer.ts";
+
+/** A gate id that names one opening of an approval gate (FOL-793), not a
+ *  budget gate (bg-…) or a live hook approval (q_…). */
+export function isStepGateId(id: string): boolean {
+  return /^sg-[0-9a-f]{16}$/.test(id);
+}
 import { approvalInput, askApprovalAfter, askApprovalBefore, noteOnRun, type ApprovalHookInput } from "./platform-hooks.ts";
 
 export interface ApprovalDecision {
@@ -47,6 +54,10 @@ export interface ApprovalDecision {
    * them. See readApproveLink.
    */
   link?: string;
+  /** FOL-793: the deadline the approve_within: sweep found passed — refused
+   *  (409) when the run's deadline is another one now: its gates were
+   *  answered and new ones opened since. */
+  dueBy?: string;
   /**
    * FOL-669: the budget gate this decision answers (BudgetGate.id). A budget
    * gate is decided only by naming it — an answer meant for one opening never
@@ -76,7 +87,9 @@ export const APPROVE_LINK_DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  *  kept working, once, for runs that were already waiting when this
  *  changed. */
 export type ApproveLink =
-  | { kind: "step"; step: number; expiresAt: string; approver: string | null }
+  /** `gate` (FOL-793): the opening the link was minted for; absent on a link
+   *  minted before openings had ids, which decides the step's current one. */
+  | { kind: "step"; step: number; expiresAt: string; approver: string | null; gate?: string }
   | { kind: "run" };
 
 /** The link's lifetime: the flow's `approve_within:` when it has one —
@@ -88,10 +101,10 @@ export function approveLinkTtlMs(flow: Pick<FlowInfo, "approveWithin"> | null | 
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64url");
 const unb64 = (s: string) => Buffer.from(s, "base64url").toString("utf8");
 
-function signLink(tenant: string, workspace: string, runId: string, step: number, expires: number, approver: string): string {
+function signLink(tenant: string, workspace: string, runId: string, step: number, expires: number, approver: string, gate = ""): string {
   return crypto
     .createHmac("sha256", installKey())
-    .update(`approve-link:${tenant}/${workspace}/${runId}/${step}/${expires}/${approver}`)
+    .update(`approve-link:${tenant}/${workspace}/${runId}/${step}/${expires}/${approver}${gate ? `/${gate}` : ""}`)
     .digest("hex")
     .slice(0, 32);
 }
@@ -111,11 +124,14 @@ export function approveLinkToken(
   tenant: string,
   workspace: string,
   runId: string,
-  link: { step: number; expiresAt: number; approver?: string | null },
+  link: { step: number; expiresAt: number; approver?: string | null; gate?: string | null },
 ): string {
   const approver = (link.approver ?? "").trim().toLowerCase();
   const expires = Math.floor(link.expiresAt);
-  return `${link.step}.${expires}.${approver ? b64(approver) : "-"}.${signLink(tenant, workspace, runId, link.step, expires, approver)}`;
+  // FOL-793: bound to the opening it was sent for, so a link left unused
+  // while that opening was answered elsewhere never decides a later one.
+  const gate = link.gate && isStepGateId(link.gate) ? link.gate : "";
+  return `${link.step}.${expires}.${approver ? b64(approver) : "-"}.${gate ? `${gate}.` : ""}${signLink(tenant, workspace, runId, link.step, expires, approver, gate)}`;
 }
 
 /** The path an emailed link opens — absolute when the caller prefixes the
@@ -125,7 +141,7 @@ export function approveLinkPath(
   tenant: string,
   workspace: string,
   runId: string,
-  link: { step: number; expiresAt: number; approver?: string | null },
+  link: { step: number; expiresAt: number; approver?: string | null; gate?: string | null },
 ): string {
   return `/v1/approve/${tenant}/${workspace}/${runId}?token=${approveLinkToken(tenant, workspace, runId, link)}`;
 }
@@ -148,9 +164,12 @@ export function readApproveLink(
   const invalid = { error: "invalid token", status: 401 as const };
   if (!presented) return invalid;
   const parts = presented.split(".");
-  if (parts.length === 4) {
-    const [stepText, expText, approverText, sig] = parts;
+  if (parts.length === 4 || parts.length === 5) {
+    const [stepText, expText, approverText] = parts;
+    const gate = parts.length === 5 ? parts[3] : "";
+    const sig = parts[parts.length - 1];
     if (!/^\d+$/.test(stepText) || !/^\d+$/.test(expText)) return invalid;
+    if (parts.length === 5 && !isStepGateId(gate)) return invalid;
     let approver = "";
     try {
       approver = approverText === "-" ? "" : unb64(approverText);
@@ -159,9 +178,9 @@ export function readApproveLink(
     }
     const step = Number(stepText);
     const expires = Number(expText);
-    if (!same(sig, signLink(tenant, workspace, runId, step, expires, approver))) return invalid;
+    if (!same(sig, signLink(tenant, workspace, runId, step, expires, approver, gate))) return invalid;
     if (now >= expires) return { error: "this link has expired — open the run in the dashboard to decide it", status: 410 };
-    return { link: { kind: "step", step, expiresAt: new Date(expires).toISOString(), approver: approver || null } };
+    return { link: { kind: "step", step, expiresAt: new Date(expires).toISOString(), approver: approver || null, ...(gate ? { gate } : {}) } };
   }
   if (same(presented, approveToken(tenant, workspace, runId))) return { link: { kind: "run" } };
   return invalid;
@@ -199,6 +218,8 @@ export function checkApproveLink(
   const waiting = run.steps
     .map((s, i) => ({ s, i }))
     .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor !== "event" && (link.kind === "run" || i === link.step))
+    // FOL-793: a link minted for one opening decides only it.
+    .filter(({ s, i }) => link.kind !== "step" || !link.gate || (s.gate ? s.gate.id === link.gate && !s.gate.answer : legacyGateWaiting(s) && legacyStepGateId(run.id, i, legacyGateMark(run, s)) === link.gate))
     .map(({ i }) => i);
   const approver = link.kind === "step" ? link.approver : null;
   // A flow that names its approvers is asking for a person; a link is a
@@ -241,6 +262,7 @@ export async function decideApproval(
 ): Promise<{ run: RunRecord; steps: number[] }> {
   const run = readRun(tenant, workspace, runId);
   if (!run) throw new ApprovalError("run not found", 404);
+  if (d.dueBy !== undefined && run.approveBy !== d.dueBy) throw new ApprovalError("the gates that were due were answered meanwhile", 409);
 
   // A link decides what it was minted for, as whom it was minted for.
   let allowed: number[] | null = null;
@@ -251,16 +273,33 @@ export async function decideApproval(
     d = { ...d, actor: check.approver ? { email: check.approver, role: null } : null };
   }
   // FOL-669: a budget gate is its own question, answered only by naming it.
-  if (d.gate !== undefined || d.raise !== undefined) return decideBudget(tenant, workspace, run, d, allowed);
+  // FOL-793: a gate id may also name one opening of an approval gate (sg-…).
+  const stepGate = typeof d.gate === "string" && isStepGateId(d.gate) ? d.gate : null;
+  if (stepGate === null && (d.gate !== undefined || d.raise !== undefined)) return decideBudget(tenant, workspace, run, d, allowed);
+  if (d.raise !== undefined) throw new ApprovalError("raise answers a budget gate — this gate is an approval gate", 400);
 
   // With no step named, a decision is for the gates waiting on a person: a
   // `wait: event` step waits on its event, and is approved by its payload or
   // rejected by name (5 Nov 2026: an unnamed reject failed it too).
   // A step held by an open budget gate is never decided here (FOL-669).
+  // A named gate decides that opening only, and only while it waits.
   const waiting = run.steps
     .map((s, i) => ({ s, i }))
-    .filter(({ s, i }) => s.status === "awaiting-approval" && !budgetGateOpen(s) && (d.step === undefined ? s.waitFor !== "event" : d.step === i) && (allowed === null || allowed.includes(i)));
+    .filter(({ s, i }) =>
+      s.status === "awaiting-approval" &&
+      !budgetGateOpen(s) &&
+      (stepGate !== null ? s.gate?.id === stepGate && !s.gate.answer : true) &&
+      (d.step === undefined ? stepGate !== null || s.waitFor !== "event" : d.step === i) &&
+      (allowed === null || allowed.includes(i)),
+    );
   if (waiting.length === 0) {
+    if (stepGate !== null) {
+      const was = run.steps.find((s) => s.gate?.id === stepGate);
+      // The record keeps the current opening of each step, not every old
+      // one: an id it does not show is an opening that closed (or never was).
+      if (!was) throw new ApprovalError("no approval gate of this run is waiting under that id — it was answered, or the step has opened again since under a new id", 409);
+      throw new ApprovalError(was.gate!.answer ? `that approval gate was already answered (${was.gate!.decision ?? "decided"} ${was.gate!.by ?? ""})`.trim() : "that approval gate is not waiting any more", 409);
+    }
     const held = run.steps.find((s) => budgetGateOpen(s))?.budgetGate;
     throw new ApprovalError(
       held ? `the run is waiting at a budget gate — answer it by naming it (gate: "${held.id}"), with raise: <usd> to continue with more, or decision "reject" to stop` : "nothing is awaiting approval",
@@ -278,26 +317,166 @@ export async function decideApproval(
   // with its own agent's hooks (Codex, 13 Dec 2026: an unnamed approval
   // decides several); each gate's lines go on its own agent.
   const gateInput = (s: RunRecord["steps"][number], i: number): ApprovalHookInput => approvalInput(tenant, workspace, run, {
-    gate: { kind: s.ask ? "ask" : "approve", agent: s.agent ?? null, at: i + 1, ...(s.ask ? { question: s.ask.slice(0, 1000) } : {}) },
+    gate: { kind: s.ask ? "ask" : "approve", agent: s.agent ?? null, at: i + 1, ...(s.ask ? { question: s.ask.slice(0, 1000) } : {}), ...(s.gate ? { id: s.gate.id } : {}) },
     decision: d.decision,
     by: { email: d.actor?.email ?? null, role: d.actor?.role ?? null, via: d.by },
     ...(note || reason ? { note: d.decision === "approve" ? note : reason } : {}),
   });
   const asked = d.system ? null : await askEveryGate(tenant, workspace, run, d.decision, waiting.map(({ s, i }) => ({ i, input: gateInput(s, i) })));
+
+  // `wait: event` keeps its own path (released by its payload, or by hand);
+  // every gate a person is asked at is decided by its one claimed answer.
+  if (waiting.every(({ s }) => s.waitFor === "event")) return decideEventByHand(tenant, workspace, runId, run, d, waiting, asked, note, reason);
+
+  // The openings this decision saw before the hooks: only they are decided
+  // (an opening answered and replaced meanwhile is not this decision's).
+  const gates = await gateIdsFor(tenant, workspace, runId, waiting.map(({ s, i }) => ({ i, gate: s.gate?.id ?? null, parked: legacyGateMark(run, s) })), d.link, d.dueBy);
+  const at = new Date().toISOString();
+  const won: { i: number; a: GateAnswer }[] = [];
+  let lost: GateAnswer | null = null;
+  // Several openings at once (an unnamed decision) are claimed in one fixed
+  // order, and a decision that loses its first stops there: two opposite
+  // decisions over the same openings never each win some (Codex r2). One it
+  // loses later was named on its own by someone, and stays theirs.
+  const ordered = [...gates].sort((x, y) => (x.gate < y.gate ? -1 : 1));
+  if (ordered.length > 1) {
+    for (const { gate } of ordered) {
+      const held = await storedGateAnswer(tenant, workspace, runId, gate);
+      if (held) throw new ApprovalError(`the run moved on — one of those gates was already answered (${held.decision === "approve" ? "approved" : "rejected"} ${held.byText}); nothing was changed`, 409);
+    }
+  }
+  for (const { i, gate } of ordered) {
+    const mine: GateAnswer = {
+      gate,
+      id: newGateAnswerId(),
+      decision: d.decision,
+      byText: d.by,
+      ...(d.decision === "approve" && note ? { note: note.slice(0, 4000) } : {}),
+      ...(d.decision === "reject" && reason ? { reason: reason.slice(0, 4000) } : {}),
+      ...(d.link !== undefined ? { link: linkDigest(d.link) } : {}),
+      ...(asked?.lines.get(i)?.length ? { lines: asked.lines.get(i)!.slice(0, 50) } : {}),
+      at,
+    };
+    // One answer per opening, across every process: the claim decides, the
+    // record shows it. A loser writes nothing — an approval never undoes a
+    // rejection (or an expiry) that won, and the second click is told so.
+    const held = await claimGateAnswer(tenant, workspace, runId, mine);
+    if (held.id === mine.id) won.push({ i, a: mine });
+    else {
+      lost = held;
+      if (won.length === 0) break;
+    }
+  }
+  if (won.length === 0) {
+    throw new ApprovalError(`that gate was already answered${lost ? ` — ${lost.decision === "approve" ? "approved" : "rejected"} ${lost.byText}` : ""}`, 409);
+  }
+  const decided: number[] = [];
+  let written: RunRecord | null = null;
+  let stopped = false;
+  // Lines the run up only when this decision's own write left nothing
+  // waiting (Codex r2): never a decider whose write left a gate open.
+  let closedLast = false;
+  for (const { i, a } of won) {
+    // The approval.after hooks are asked before a parked run is lined up
+    // again (enqueue false), so their lines land on a record no worker is
+    // driving yet.
+    const laid = await layGateAnswer(tenant, workspace, runId, a, a.lines ?? [], { enqueue: false });
+    if (laid.run) written = laid.run;
+    if (laid.step !== null && laid.run) closedLast = laid.run.steps.every((s) => s.status !== "awaiting-approval");
+    if (laid.stopped) stopped = true;
+    if (laid.step !== null) decided.push(laid.step);
+    else if (laid.held) decided.push(i);
+  }
+  if (decided.length === 0) {
+    throw new ApprovalError(stopped ? "the run was stopped — its approval gate no longer waits" : "that gate is not waiting any more — it was answered, or the run moved on", 409);
+  }
+  if (asked) {
+    for (const { i, input } of asked.inputs) {
+      if (decided.includes(i)) await noteOnRun(tenant, workspace, runId, await askApprovalAfter(tenant, workspace, written ?? run, input), i);
+    }
+  }
+  const latest = readRun(tenant, workspace, runId) ?? written ?? run;
+  // A parked run has no process polling for this decision — the worker
+  // that was driving it gave its slot back at the gate. Line it up again.
+  // Runs without the marker still have their starter polling the file, and
+  // enqueueing those too would put two drivers on one record.
+  if (closedLast && latest.parkedAt && !latest.stopRequested && latest.status !== "failed" && latest.status !== "completed" && latest.steps.every((s) => s.status !== "awaiting-approval")) {
+    await platform.enqueueResume(tenant, workspace, runId);
+  }
+  // In the run's order, whatever order the openings were claimed in.
+  return { run: latest, steps: decided.sort((x, y) => x - y) };
+}
+
+/**
+ * The gate ids of the steps a decision closes (FOL-793). A step that parked
+ * before gates had ids (a run waiting across the release) is given one here
+ * by a conditional write — two deciders racing both end on the same id, so
+ * their claims meet. Only steps still waiting at a gate are returned.
+ */
+async function gateIdsFor(tenant: string, workspace: string, runId: string, seen: { i: number; gate: string | null; parked: string }[], link?: string, dueBy?: string): Promise<{ i: number; gate: string }[]> {
+  for (let n = 0; n < 20; n++) {
+    const got = await readRunStamped(tenant, workspace, runId);
+    if (!got) throw new ApprovalError("run not found", 404);
+    const fresh = got.run;
+    if (dueBy !== undefined && fresh.approveBy !== dueBy) throw new ApprovalError("the gates that were due were answered meanwhile", 409);
+    const expected = new Map(seen.map((x) => [x.i, x]));
+    const indexes = seen.map(({ i }) => i);
+    if (link !== undefined) {
+      const check = checkApproveLink(tenant, workspace, fresh, link);
+      if (!check.ok) throw new ApprovalError(check.message, check.status);
+    }
+    const still = indexes.filter((i) => {
+      const s = fresh.steps[i];
+      if (!s || s.status !== "awaiting-approval" || budgetGateOpen(s) || s.gate?.answer) return false;
+      // An opening seen with an id must still be that one; one seen without
+      // (a legacy park) may be given its id now, but never one opened since.
+      const want = expected.get(i)!;
+      if (want.gate) return s.gate?.id === want.gate;
+      return legacyGateMark(fresh, s) === want.parked && (!s.gate || s.gate.id === legacyStepGateId(runId, i, want.parked));
+    });
+    if (still.length === 0) throw new ApprovalError("the run moved on — that gate is not waiting any more; nothing was changed", 409);
+    // A decision over several openings decides none when one was answered
+    // meanwhile: someone else decided part of it (Codex r4). One a person
+    // names on its own in the instant between this read and the claims
+    // stays theirs, and the answer says which this decision decided.
+    if (seen.length > 1 && still.length < seen.length) throw new ApprovalError("the run moved on — one of those gates was answered meanwhile; nothing was changed", 409);
+    const missing = still.filter((i) => !fresh.steps[i]!.gate);
+    if (missing.length === 0) return still.map((i) => ({ i, gate: fresh.steps[i]!.gate!.id }));
+    for (const i of missing) {
+      const s = fresh.steps[i]!;
+      // Derived, not random: every decider of this legacy park reaches the
+      // same id, even after a stale write took it off the record (Codex r2).
+      const mark = legacyGateMark(fresh, s);
+      openStepGate(s, mark, legacyStepGateId(runId, i, mark));
+    }
+    await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp);
+  }
+  throw new ApprovalError("the run kept changing while this decision was written — try again", 409);
+}
+
+/**
+ * A `wait: event` step decided by hand (a person names it, or its payload
+ * was stored by deliverEvent): its own path, as before FOL-793 — a machine
+ * holds its key, and the release is not a person's gate answer.
+ */
+async function decideEventByHand(
+  tenant: string,
+  workspace: string,
+  runId: string,
+  run: RunRecord,
+  d: ApprovalDecision,
+  waiting: { s: RunRecord["steps"][number]; i: number }[],
+  asked: { lines: Map<number, RunEvent[]>; inputs: { i: number; input: ApprovalHookInput }[] } | null,
+  note: string,
+  reason: string,
+): Promise<{ run: RunRecord; steps: number[] }> {
   const decide = (target: RunRecord, gates: { s: RunRecord["steps"][number]; i: number }[]) => {
     const now = new Date().toISOString();
     for (const { s, i } of gates) {
       if (asked) s.events.push(...(asked.lines.get(i) ?? []));
       s.status = d.decision === "approve" ? "pending" : "failed";
-      // Record the decision itself, not just its effect on status. `pending`
-      // is also what a step looks like before anyone was asked, so without
-      // this a run that was approved and then interrupted comes back asking
-      // the same person the same question.
       if (d.decision === "approve") {
         s.approvedAt = now;
-        // An approval can carry guidance — it rides the step record into the
-        // prompt (see runner.ts), so "yes, but…" is one gesture, not a yes
-        // followed by a chase.
         if (note) s.approvalNote = note.slice(0, 4000);
       }
       s.events.push({
@@ -309,64 +488,34 @@ export async function decideApproval(
             : `rejected ${d.by}${reason ? `: ${reason.slice(0, 200)}` : ""}`,
       });
     }
-    // The deadline belonged to the gate that just closed. Leaving it on the
-    // record would hand a later gate in the same run a deadline that has
-    // already passed.
     if (target.steps.every((s) => s.status !== "awaiting-approval")) target.approveBy = null;
-    // A link decides once. Written as a digest on the record, so a step that
-    // parks again — a loop, a rerun from the gate — is not decided by the
-    // same forwarded mail.
-    if (d.link !== undefined) {
-      target.approvalLinksUsed = [...(target.approvalLinksUsed ?? []), linkDigest(d.link)].slice(-50);
-    }
   };
 
   let written = run;
-  if (!asked) {
-    // No hook was asked (a clock's or an event's decision): nothing was
-    // awaited since the read, so the record read is the one written.
-    decide(run, waiting);
-    await writeRunAsync(tenant, workspace, run);
-  } else {
-    // The hooks were awaited: a decision, an expiry or a stop may have landed
-    // meanwhile (Codex, 13 Dec 2026). Written only over a copy on which every
-    // gate the hooks were asked about still waits, and over nothing newer.
-    let done = false;
-    for (let attempt = 0; attempt < 5 && !done; attempt++) {
-      const got = await readRunStamped(tenant, workspace, runId);
-      if (!got) throw new ApprovalError("run not found", 404);
-      const fresh = got.run;
-      if (d.link !== undefined) {
-        const check = checkApproveLink(tenant, workspace, fresh, d.link);
-        if (!check.ok) throw new ApprovalError(check.message, check.status);
-      }
-      const still = waiting.map(({ i }) => ({ s: fresh.steps[i]!, i }));
-      if (still.some(({ s }) => !s || s.status !== "awaiting-approval" || budgetGateOpen(s))) {
-        throw new ApprovalError("the run moved on while the approval hooks were asked — that gate is not waiting any more; nothing was changed", 409);
-      }
-      decide(fresh, still);
-      if (await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp)) {
-        written = fresh;
-        done = true;
-      }
+  let done = false;
+  for (let attempt = 0; attempt < 5 && !done; attempt++) {
+    const got = await readRunStamped(tenant, workspace, runId);
+    if (!got) throw new ApprovalError("run not found", 404);
+    const fresh = got.run;
+    const still = waiting.map(({ i }) => ({ s: fresh.steps[i]!, i }));
+    if (still.some(({ s }) => !s || s.status !== "awaiting-approval" || budgetGateOpen(s))) {
+      throw new ApprovalError("the run moved on — that step is not waiting any more; nothing was changed", 409);
     }
-    if (!done) throw new ApprovalError("the run kept changing while this decision was written — try again", 409);
-    // approval.after: the decision is written; the project's hooks watch it,
-    // one gate at a time. Asked before a parked run is lined up again, so
-    // their lines land on a record no worker is driving yet.
+    decide(fresh, still);
+    if (await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp)) {
+      written = fresh;
+      done = true;
+    }
+  }
+  if (!done) throw new ApprovalError("the run kept changing while this decision was written — try again", 409);
+  if (asked) {
     for (const { i, input } of asked.inputs) {
       await noteOnRun(tenant, workspace, runId, await askApprovalAfter(tenant, workspace, written, input), i);
     }
   }
-
-  // A parked run has no process polling for this decision — the worker
-  // that was driving it gave its slot back at the gate. Line it up again.
-  // Runs without the marker still have their starter polling the file, and
-  // enqueueing those too would put two drivers on one record.
   if (written.parkedAt && written.steps.every((s) => s.status !== "awaiting-approval")) {
     await platform.enqueueResume(tenant, workspace, runId);
   }
-
   return { run: written, steps: waiting.map(({ i }) => i) };
 }
 
@@ -557,12 +706,21 @@ export async function expireStaleGate(
     return true;
   }
   if (!run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event")) return false;
-  await decideApproval(tenant, workspace, run.id, {
-    decision: "reject",
-    system: true,
-    by: "automatically — nobody answered in time",
-    reason: `no decision within the flow's approve_within: (due ${run.approveBy})`,
-  });
+  try {
+    await decideApproval(tenant, workspace, run.id, {
+      decision: "reject",
+      // FOL-793: only the gates this deadline was for — gates answered and
+      // replaced since carry a deadline of their own.
+      dueBy: run.approveBy,
+      system: true,
+      by: "automatically — nobody answered in time",
+      reason: `no decision within the flow's approve_within: (due ${run.approveBy})`,
+    });
+  } catch (err) {
+    // FOL-793: a person's answer claimed first wins; the clock writes nothing.
+    if ((err as { status?: number }).status === 409) return false;
+    throw err;
+  }
   return true;
 }
 

@@ -4,6 +4,7 @@
 // flow, so there is a single execution path.
 
 import { recoverBudgetAnswers, showClaimedBudgetAnswers } from "./budget-answer.ts";
+import { openStepGate, recoverGateAnswers, showClaimedGateAnswers, stepGateOpen } from "./gate-answer.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
@@ -6599,6 +6600,8 @@ async function waitForDecision(
     // FOL-669: a budget answer claimed and not shown (its writer died after
     // the claim) is shown from here, so this poll never waits on it for ever.
     await showClaimedBudgetAnswers(tenant, workspace, latest);
+    // FOL-793: the same for an approval gate's claimed answer.
+    await showClaimedGateAnswers(tenant, workspace, latest);
   }
 }
 
@@ -7476,6 +7479,8 @@ export function adoptDecisions(run: RunRecord, disk: RunRecord | null): boolean 
     if (d.approvalNote) s.approvalNote = d.approvalNote;
     // FOL-669: a budget gate's answer (and a stop's skip) landed meanwhile.
     if (d.budgetGate) s.budgetGate = d.budgetGate;
+    // FOL-793: an approval gate's answer, as its opening shows it.
+    if (d.gate) s.gate = d.gate;
     if (d.skipReason) s.skipReason = d.skipReason;
     any = true;
   });
@@ -7501,6 +7506,22 @@ export function adoptBudgetAnswers(run: RunRecord, disk: RunRecord): void {
   if (disk.budgetStop && !run.budgetStop) run.budgetStop = disk.budgetStop;
   const b = effectiveBudget(run);
   if (b !== null && (run.budgetUsd ?? 0) < b) run.budgetUsd = b;
+  if (run.steps.every((s) => s.status !== "awaiting-approval")) run.approveBy = null;
+}
+
+/** The approval-gate half (FOL-793), for every save while one is open: only
+ *  steps whose stored copy shows the same opening answered. */
+export function adoptGateAnswers(run: RunRecord, disk: RunRecord): void {
+  run.steps.forEach((s, i) => {
+    const d = disk.steps[i];
+    if (!d || !stepGateOpen(s) || d.gate?.id !== s.gate!.id || !d.gate.answer) return;
+    s.status = d.status;
+    s.events = d.events;
+    s.gate = d.gate;
+    if (d.approvedAt) s.approvedAt = d.approvedAt;
+    if (d.approvalNote) s.approvalNote = d.approvalNote;
+  });
+  if (disk.approvalLinksUsed?.length) run.approvalLinksUsed = [...new Set([...(run.approvalLinksUsed ?? []), ...disk.approvalLinksUsed])].slice(-50);
   if (run.steps.every((s) => s.status !== "awaiting-approval")) run.approveBy = null;
 }
 
@@ -7678,6 +7699,8 @@ function driveRunInner(
     // FOL-669: an answer at a budget gate (a raise, once, a stop) that
     // landed since this copy was read is kept, never written over.
     if (disk && run.steps.some((s) => s.status === "awaiting-approval" && s.budgetGate && !s.budgetGate.answeredAt)) adoptBudgetAnswers(run, disk);
+    // FOL-793: an approval gate's answer the same way.
+    if (disk && run.steps.some((s) => stepGateOpen(s))) adoptGateAnswers(run, disk);
     if (disk?.stopRequested) {
       run.stopRequested = true;
       // Who stopped it (an A2A caller's cancel, say) travels with the flag.
@@ -7934,7 +7957,11 @@ function driveRunInner(
       // FOL-669: a budget gate's answer is its claim (budget-answer.ts). One
       // the record does not show — an older copy was written over it — is
       // laid on before the run goes on.
-      if (await showClaimedBudgetAnswers(tenant, workspace, run)) {
+      // FOL-793: an approval gate's answer the same way.
+      const shownBudget = await showClaimedBudgetAnswers(tenant, workspace, run);
+      // This driver carries on with the run itself: nothing to line up.
+      const shownGate = await showClaimedGateAnswers(tenant, workspace, run, 0, Date.now(), { enqueue: false });
+      if (shownBudget || shownGate) {
         // Shown by a conditional write: the record is the truth now.
         const fresh = readRun(tenant, workspace, run.id);
         if (fresh) Object.assign(run, fresh);
@@ -8815,6 +8842,9 @@ function driveRunInner(
           for (const step of holdForBudget ? [] : needsApproval) {
             step.status = "awaiting-approval";
             const t = new Date().toISOString();
+            // FOL-793: a person's gate gets a new id each time it opens; its
+            // one answer is claimed under it. wait: event keeps its own path.
+            if (step.waitFor !== "event") openStepGate(step, t);
             step.events.push({
               t,
               type: "info",
@@ -8882,6 +8912,9 @@ function driveRunInner(
             // Shown by a conditional write (a stop written meanwhile stands),
             // which lines the run up itself when nothing still asks.
             await showClaimedBudgetAnswers(tenant, workspace, run);
+            // FOL-793: and an approval gate's answer claimed before the park.
+            // The enqueue just below is this path's alone (Codex r4).
+            await showClaimedGateAnswers(tenant, workspace, run, 0, Date.now(), { enqueue: false });
             // Enqueue on what is on the record, not on which read noticed
             // the answer: a gate answered by the preview save left nothing
             // for adoptDecisions to find, and the run waited for reconcile.
@@ -8913,8 +8946,11 @@ function driveRunInner(
               // FOL-669: the budget gate's answer, and a stop's reason.
               run.steps[i].budgetGate = s.budgetGate;
               run.steps[i].skipReason = s.skipReason;
+              // FOL-793: the approval gate's answer, as its opening shows it.
+              if (s.gate) run.steps[i].gate = s.gate;
             });
             if (latest.budgetStop) run.budgetStop = latest.budgetStop;
+            if (latest.approvalLinksUsed?.length) run.approvalLinksUsed = [...new Set([...(run.approvalLinksUsed ?? []), ...latest.approvalLinksUsed])].slice(-50);
             if (effectiveBudget(run) !== null && run.budgetUsd !== effectiveBudget(run)) run.budgetUsd = effectiveBudget(run);
           }
           run.status = "running";
@@ -10564,7 +10600,9 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
         const stillAsking = summary.steps.some((s) => s.status === "awaiting-approval");
         // FOL-669: a budget gate's answer counts the same — a continue left
         // pending, or a stop whose held steps were skipped.
-        const answered = summary.steps.some((s) => (s.approvedAt || s.budgetGate?.answeredAt) && s.status === "pending") || !!summary.budgetStop;
+        // FOL-793: a gate's rejection counts too — its writer may have died
+        // before lining the run up, and nothing else would.
+        const answered = summary.steps.some((s) => (s.approvedAt || s.budgetGate?.answeredAt) && s.status === "pending") || !!summary.budgetStop || summary.steps.some((s) => s.gate?.decision === "reject" && s.status === "failed");
         // FOL-669: a budget answer claimed and never shown (its writer died
         // between the two) refuses every later answer: show it and line the
         // run up. Async, beside the sweep; the claim's age keeps it off a
@@ -10575,6 +10613,14 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
             const parkedRun = readRun(tenant, ws, summary.id);
             if (parkedRun) await recoverBudgetAnswers(tenant, ws, parkedRun, now);
           })().catch((err) => opsError("reconcile.budget_answer_failed", err, { tenant, workspace: ws, runId: summary.id }));
+        }
+        // FOL-793: the same for an approval gate's claimed answer.
+        if (stillAsking && summary.steps.some((s) => s.status === "awaiting-approval" && (s.gate ? !s.gate.answer : s.waitFor !== "event"))) {
+          const ws = workspace.name;
+          void (async () => {
+            const parkedRun = readRun(tenant, ws, summary.id);
+            if (parkedRun) await recoverGateAnswers(tenant, ws, parkedRun, now);
+          })().catch((err) => opsError("reconcile.gate_answer_failed", err, { tenant, workspace: ws, runId: summary.id }));
         }
         if (stillAsking || !answered) continue;
 
