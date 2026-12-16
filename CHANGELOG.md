@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [64.1.0] — 2026-12-16
+
+- feat(tools): read the new server-tool names beside the old (anthropic-tools T5) (#468) ([85d4283](https://github.com/foldrun-io/foldrun-core/commit/85d4283))
+
 ## [64.0.1] — 2026-12-16
 
 - fix(scan): curl | sh split over lines by a continuation or trailing pipe is still pipe-to-shell ([fc5213f](https://github.com/foldrun-io/foldrun-core/commit/fc5213f))
