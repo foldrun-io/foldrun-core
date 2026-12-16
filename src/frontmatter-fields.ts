@@ -440,7 +440,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, over the agent's own, key by key (`{web.search: 10}`)" },
   { key: "on-fail", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
   { key: "onfail", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
-  { key: "wait", type: "string", examples: ["event"], validated: true, help: "pause first (`90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
+  { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
   { key: "preview", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
   { key: "delegate", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
   { key: "inputs", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: workspace/… paths or globs, comma-separated, or none" },

@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { FRONTMATTER, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
 import { refNames } from "../src/refs.ts";
+import { hookNames } from "../src/hooks.ts";
 import { parseFlow } from "../src/store.ts";
 import matter from "../src/matter.ts";
 import { validateSchema } from "../src/json-schema.ts";
@@ -294,4 +295,39 @@ test("step delegation only offers a name the parser will keep", () => {
     assert.equal(offered(PATH.flow, start + "[[a]], b, c, d, e, " + next).size, 0);
   }
   assert.deepEqual(parseFlow("f.md", start + "a, b, c, d, writer, ignored").steps[0].delegate, ["a", "b", "c", "d", "writer"]);
+});
+
+test("editing the second linked delegate keeps both targets resolvable", () => {
+  const doc = accept(PATH.flow, "1. [[writer]]\n   delegate: [[first]], [[wr|]]", "writer");
+  assert.deepEqual(parseFlow("f.md", doc).steps[0].delegate, ["first", "writer"]);
+});
+
+test("comma-separated linked hooks read back as the selected hook names", () => {
+  for (const file of [PATH.agent, PATH["agents-md"]]) {
+    for (const name of ["guard", "true"]) {
+      const doc = accept(file, "---\nhooks: log, [[|\n---", name, { ...vocab, hooks: [{ name, on: "tool.before" }] });
+      assert.deepEqual(hookNames(matter(doc).data.hooks), ["log", name], doc);
+    }
+  }
+});
+
+test("hook lists and links after a bare colon make a YAML mapping", () => {
+  for (const [form, expected] of [
+    ["[|]", ["guard"]], ["[[|]]", ["guard"]], ["[log, |]", ["log", "guard"]],
+    ["[log, [[|]]]", ["log", "guard"]],
+  ] as const) {
+    const doc = accept(PATH.agent, "---\nname: a\nhooks:" + form + "\n---", "guard");
+    assert.deepEqual(hookNames(matter(doc).data.hooks), expected, doc);
+  }
+});
+
+test("completing a model consumes its qualifier or context suffix", () => {
+  for (const model of ["llama:free", "claude-sonnet[1m]"]) {
+    const doc = accept(PATH.flow, "---\nmodel: |" + model + " # keep\n---", "catalogue-id");
+    assert.equal(doc, "---\nmodel: catalogue-id # keep\n---");
+  }
+  for (const old of ["|llama:free", '| "llama:free"', '"c|atalogue:0"']) {
+    const doc = accept(PATH.flow, "1. [[writer]]\n   model: [" + old + ", fallback]", "catalogue-id");
+    assert.deepEqual(parseFlow("f.md", doc).steps[0].models, ["catalogue-id", "fallback"], doc);
+  }
 });
