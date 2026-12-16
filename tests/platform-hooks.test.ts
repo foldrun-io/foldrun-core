@@ -282,10 +282,30 @@ test("a decision is written only over a copy where its gate still waits: a stop 
   stopped.status = "failed";
   stopped.steps[0]!.status = "failed";
   writeRun("acme", "desk", stopped);
-  await assert.rejects(pending, (err: Error & { status?: number }) => err.status === 409 && /moved on while the approval hooks were asked/.test(err.message));
+  await assert.rejects(pending, (err: Error & { status?: number }) => err.status === 409 && /moved on/.test(err.message));
   const run = readRun("acme", "desk", "run-1")!;
   assert.equal(run.status, "failed");
   assert.equal(run.steps[0]!.status, "failed", "the stop was not overwritten");
+});
+
+test("FOL-793: a gate with an id, stopped while the hooks ran: the claim is never shown over the stop", async () => {
+  reset();
+  agentsMd("hooks: [slow]");
+  hook("slow", "approval.before", "export default () => ({ note: 'looked' })");
+  park();
+  const parked = readRun("acme", "desk", "run-1")!;
+  parked.steps.forEach((s, i) => { if (s.status === "awaiting-approval") s.gate = { id: `sg-${String(i).padStart(16, "0")}`, kind: "step", openedAt: new Date().toISOString() }; });
+  writeRun("acme", "desk", parked);
+  const pending = decideApproval("acme", "desk", "run-1", { decision: "approve", note: "ok", by: "by a human", actor: { email: "bo@example.com", role: "editor" } });
+  const stopped = readRun("acme", "desk", "run-1")!;
+  stopped.status = "failed";
+  stopped.stopRequested = true;
+  stopped.steps.forEach((s) => { if (s.status === "awaiting-approval") s.status = "failed"; });
+  writeRun("acme", "desk", stopped);
+  await assert.rejects(pending, (err: Error & { status?: number }) => err.status === 409 && /stopped|moved on/.test(err.message));
+  const run = readRun("acme", "desk", "run-1")!;
+  assert.equal(run.status, "failed");
+  assert.ok(run.steps.every((s) => s.status !== "pending"), "the stop was not overwritten");
 });
 
 test("notify.before never reads or places a signed approval link: the platform adds them after the hook, in its own places (Codex r1, r2)", async () => {

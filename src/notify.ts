@@ -42,6 +42,7 @@ import { getSecret, secretSites, signingSecretShown, accountSecretUsableIn } fro
 import { siteCovers } from "./network.ts";
 import { publicUrl } from "./webhook.ts";
 import { approveLinkPath, approveLinkTtlMs } from "./approvals.ts";
+import { legacyGateMark, legacyGateWaiting, legacyStepGateId } from "./gate-answer.ts";
 import { noteSecretUse, healthKey } from "./secret-health.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
 import { platform, type MailFace } from "./platform.ts";
@@ -498,6 +499,8 @@ export interface StepLinks {
   /** Index into run.steps. */
   step: number;
   agent: string;
+  /** FOL-793: the gate opening the links decide (StepRecord.gate.id). */
+  gate?: string;
   approveUrl: string;
   rejectUrl: string;
 }
@@ -548,8 +551,9 @@ export function approvalLinks(
     // A budget gate (FOL-669) is answered on the run page, the API or the
     // CLI by naming it; a link decides a step, and gets none.
     if (s.budgetGate && !s.budgetGate.answeredAt) return;
-    const approveUrl = `${base}${approveLinkPath(tenant, workspace, run.id, { step: i, expiresAt, approver })}`;
-    links.push({ step: i, agent: s.agent, approveUrl, rejectUrl: `${approveUrl}&decision=reject` });
+    // FOL-793: bound to this opening, so it never decides a later one.
+    const approveUrl = `${base}${approveLinkPath(tenant, workspace, run.id, { step: i, expiresAt, approver, gate: s.gate ? (s.gate.answer ? null : s.gate.id) : legacyGateWaiting(s) ? legacyStepGateId(run.id, i, legacyGateMark(run, s)) : null })}`;
+    links.push({ step: i, agent: s.agent, ...(s.gate ? { gate: s.gate.id } : {}), approveUrl, rejectUrl: `${approveUrl}&decision=reject` });
   });
   if (links.length === 0) return null;
   return { approveUrl: links[0].approveUrl, rejectUrl: links[0].rejectUrl, links };
@@ -866,6 +870,11 @@ export async function sendRunNotification(
     finishedAt: run.finishedAt,
     // FOL-669: why it waits, and the figures — answered with POST
     // …/runs/<id>/approve {gate, raise?} or `foldrun approve <id> --raise`.
+    // FOL-793: each gate waiting on a person, by its id — what POST
+    // …/runs/<id>/approve {gate} names, link or no link.
+    ...(!budgetGate && waitingSteps.some((s) => s.gate && !s.gate.answer)
+      ? { gates: run.steps.flatMap((s, i) => (s.status === "awaiting-approval" && s.gate && !s.gate.answer ? [{ gate: s.gate.id, step: i, agent: s.agent }] : [])) }
+      : {}),
     ...(budgetGate ? { reason: "budget", budget: { gate: budgetGate.id, spentUsd: budgetGate.spentUsd, ceilingUsd: budgetGate.ceilingUsd, steps: budgetGate.steps, ...(budgetGate.creditsPerUsd ? { creditsPerUsd: budgetGate.creditsPerUsd, spentCredits: usdToCredits(budgetGate.spentUsd, budgetGate.creditsPerUsd), budgetCredits: usdToCredits(budgetGate.ceilingUsd, budgetGate.creditsPerUsd) } : {}) } } : {}),
   };
 

@@ -3952,6 +3952,28 @@ export interface BudgetGate {
   answer?: string;
 }
 
+/**
+ * FOL-793: one opening of an approval gate (`approve`, `!`, `ask:`) on a
+ * step — a new id each time the step parks there. A decision may name it
+ * (`gate` on POST …/approve), and its one answer is claimed before it is
+ * shown here (gate-answer.ts), so two people (or a person and the
+ * approve_within: clock) can never both decide it. `wait: event` keeps its
+ * own path and gets none; a budget gate is `budgetGate`.
+ */
+export interface StepGate {
+  id: string;
+  kind: "step";
+  /** When the step parked at this gate. */
+  openedAt: string;
+  /** The id of the answer claimed for it, once one was shown. */
+  answer?: string;
+  /** When it was answered, and how. */
+  answeredAt?: string;
+  decision?: "approve" | "reject";
+  /** Who, as the decision reads ("by a human", "via emailed link"). */
+  by?: string;
+}
+
 export interface StepRecord {
   /** The step execution running now or last (FOL-713 B3b): one admitted
    *  run of the step, kept through a re-attach, a room deferral and an
@@ -4201,6 +4223,8 @@ export interface StepRecord {
    *  `answeredAt` set: continue was chosen; `raisedTo` set: the ceiling
    *  became that many USD, absent: once. A stop fails the step instead. */
   budgetGate?: BudgetGate;
+  /** FOL-793: the approval gate this step last parked at (StepGate). */
+  gate?: StepGate;
   status:
     | "pending"
     | "awaiting-approval"
@@ -5291,6 +5315,8 @@ export interface RunSummaryStep {
   waitingSince?: string;
   /** FOL-669: the run's budget is what holds it (StepRecord.budgetGate). */
   budgetGate?: BudgetGate;
+  /** FOL-793: the approval gate it waits at, or last waited at (StepRecord.gate). */
+  gate?: StepGate;
   /** For search (FOL-72 step 9): the tools it called, how many of its calls
    *  errored, and its model. Absent on rows written before 19 Oct 2026. */
   tools?: string[];
@@ -5426,6 +5452,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
         ...(s.waitFor ? { waitFor: s.waitFor } : {}),
         ...(s.ask ? { ask: s.ask } : {}),
         ...(s.budgetGate ? { budgetGate: s.budgetGate } : {}),
+        ...(s.gate ? { gate: s.gate } : {}),
         ...(s.status === "awaiting-approval" ? { instruction: s.instruction, waitingSince: s.events.at(-1)?.t ?? run.startedAt } : {}),
         ...(s.startedAt ? { startedAt: s.startedAt } : {}),
         ...(s.finishedAt ? { finishedAt: s.finishedAt } : {}),
