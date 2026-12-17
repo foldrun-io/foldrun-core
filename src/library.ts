@@ -1,9 +1,8 @@
-// The account library: shared skills, scripts, memory and tool definitions
+// The account library: shared skills, memory and tool definitions
 // that every workspace in the account can use.
 //
 //   data/<tenant>/library/
 //   ├── skills/<name>/SKILL.md   Agent Skills format, shared
-//   ├── scripts/<file>           shared executables
 //   ├── memory/*.md              organisation-wide knowledge
 //   └── tools/<name>.md          reusable API definitions (frontmatter = ApiSpec)
 //
@@ -14,6 +13,7 @@
 import { platform } from "./platform.ts";
 import fs from "node:fs";
 import path from "node:path";
+import { assertCurrentToolPath } from "./retired-tool-path.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, MAX_EDITABLE_FILE } from "./paths.ts";
 import matter from "./matter.ts";
 import { isGraphqlFileRef, isGraphqlTool } from "./graphql-tools.ts";
@@ -41,12 +41,9 @@ import {
 } from "./store.ts";
 
 
-export type LibraryKind = "skills" | "scripts" | "memory" | "knowledge" | "tools" | "hooks";
-// Same order as the workspace nav and asset pages — one list, one order.
-// Order matters and is asserted: it is the order every noun list in the
-// product uses. Tools then scripts, because a script is material a tool
-// points at — see the KINDS table, which is where the order is declared.
-export const LIBRARY_KINDS: LibraryKind[] = ["tools", "hooks", "knowledge", "memory", "skills", "scripts"];
+export type LibraryKind = "skills" | "memory" | "knowledge" | "tools" | "hooks";
+// The library follows the account navigation order in KINDS.
+export const LIBRARY_KINDS: LibraryKind[] = ["tools", "hooks", "knowledge", "memory", "skills"];
 
 export function libraryDir(tenant: string, kind?: LibraryKind) {
   // Alongside the workspace in single-workspace mode: ./library, so a shared
@@ -203,7 +200,7 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
         out.push({
           ...describe(skillMd, entry),
           path: `${entry}/SKILL.md`,
-          hasScripts: fs.existsSync(path.join(full, "scripts")),
+          hasScripts: fs.lstatSync(path.join(full, "scripts"), { throwIfNoEntry: false })?.isDirectory() ?? false,
           files: folderFiles(full, entry),
           updatedAt: fs.statSync(skillMd).mtime.toISOString(),
         });
@@ -298,14 +295,23 @@ export function writeLibraryFile(
   if (Buffer.isBuffer(content)) {
     if (!isSkillAsset(`${kind}/${norm}`)) throw new Error(`${rel} must be text`);
   } else if (isSkillAsset(`${kind}/${norm}`)) throw new Error(`${rel} must be sent as bytes`);
-  else if (norm.endsWith(".md")) matter(content); // reject broken frontmatter
+  else if (norm.endsWith(".md")) {
+    const parsed = matter(content);
+    assertCurrentToolPath(kind + "/" + norm, parsed.data, content);
+  }
+  persistLibraryFile(tenant, kind, norm, content, meta);
+}
+
+// The move's undo restores validated paths using the original bytes, including
+// definitions that predate the current write rules.
+function persistLibraryFile(tenant: string, kind: LibraryKind, norm: string, content: string | Buffer, meta: { by?: string; message?: string }) {
   const p = path.join(libraryDir(tenant, kind), norm);
   // Before anything is created: mkdir below would otherwise make folders
   // through a linked directory too.
-  assertLandsInside(libraryDir(tenant, kind), p, rel);
+  assertLandsInside(libraryDir(tenant, kind), p, norm);
   const existed = fs.existsSync(p);
   const before = existed ? fs.readFileSync(p) : null;
-  const code = kind === "scripts" || /scripts\//.test(norm) || (kind === "tools" && !norm.endsWith(".md"));
+  const code = /scripts\//.test(norm) || (kind === "tools" && !norm.endsWith(".md"));
   writeSourceFiles(tenant, "@library", path.dirname(libraryDir(tenant, kind)), [{
     ...revisionFile(`${kind}/${norm}`, before, Buffer.from(content)), mode: code ? 0o755 : undefined,
   }], meta);
@@ -482,12 +488,12 @@ registerTreeReader((tenant, scope) => {
 
 /** The workspace folders "Move to shared" applies to: the library's kinds
  *  but hooks, whose run.mjs is code a shared hook is made for on purpose. */
-export const SHAREABLE_KINDS = ["skills", "tools", "scripts", "knowledge", "memory"] as const;
+export const SHAREABLE_KINDS = ["skills", "tools", "knowledge", "memory"] as const;
 
 const refusal = (message: string, status: number) => Object.assign(new Error(message), { status });
 
 /**
- * Move a workspace's skill, tool, script, knowledge or memory file into the
+ * Move a workspace's skill, tool, knowledge or memory file into the
  * account library — the dashboard's and `foldrun source share`'s "Move to
  * shared", done here in one call (5 Nov 2026). Done by the client it copied
  * one file and deleted the folder (a skill's other files were lost), and a
@@ -578,6 +584,7 @@ export function moveToLibrary(
       } catch {
         throw refusal(`${from} has frontmatter that does not parse; fix it first — nothing was moved`, 409);
       }
+      assertCurrentToolPath(from, data, content);
       // A flat GraphQL tool that names .graphql files beside it would arrive
       // in the library without them, its operations resolving against
       // whatever the library's tools/ holds (FOL-679). Read from the very
@@ -668,7 +675,7 @@ export function moveToLibrary(
     for (const d of done.reverse()) {
       try {
         if (d.before === null) deleteLibraryPath(tenant, kind as LibraryKind, d.to, { by: opts.by, message: "move to shared undone" });
-        else writeLibraryFile(tenant, kind as LibraryKind, d.to, d.before, { by: opts.by, message: "move to shared undone" });
+        else persistLibraryFile(tenant, kind as LibraryKind, assertLibraryPath(kind as LibraryKind, d.to), d.before, { by: opts.by, message: "move to shared undone" });
       } catch {
         // best effort: the error below says the move failed
       }

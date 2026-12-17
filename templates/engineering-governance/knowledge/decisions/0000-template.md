@@ -37,7 +37,7 @@ What becomes easier, what becomes harder, what we accept.
 ## Controls
 
 Links to the checks that hold the team to it, e.g.
-[top-level-commands](../../scripts/controls/top-level-commands.mjs), or
+[top-level-commands](../../skills/controls/scripts/top-level-commands.mjs), or
 "needs judgement", with the reason no check can.
 
 ## Links

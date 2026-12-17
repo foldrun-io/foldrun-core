@@ -6,4 +6,4 @@ index 403f971..8e319f2 100644
    test:
      steps:
        - run: npm test
--      - run: node scripts/controls/test.mjs
+-      - run: node skills/controls/scripts/test.mjs

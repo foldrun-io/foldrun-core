@@ -37,7 +37,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
-import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, readWorkspaceFileSent, assertEditablePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
+import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, readWorkspaceFileSent, assertReadableSourcePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
 import { attachmentSent, restoreFile, isSkillAsset, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { dataRoot } from "./paths.ts";
 import { processState } from "./process-state.ts";
@@ -2306,7 +2306,7 @@ export async function readHeadTree(tenant: string, workspace: string): Promise<{
  *  the folder exactly as readWorkspaceFile answers (same path rules, same
  *  "file not found"). */
 export async function readWorkspaceFileVia(tenant: string, workspace: string, rel: string): Promise<string> {
-  const p = assertEditablePath(rel);
+  const p = assertReadableSourcePath(rel);
   const head = await readHeadText(tenant, workspace, p);
   return head !== null ? head : readWorkspaceFile(tenant, workspace, rel);
 }

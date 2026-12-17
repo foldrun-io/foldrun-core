@@ -165,6 +165,7 @@ export function frontmatterProblems(
     // A gRPC tool's `methods:` names Service/Method, not HTTP verbs (FOL-680).
     const check = kind === "tool" && key === "methods" && isGrpcData(data) ? grpcMethodsProblem : CHECKS[kind]?.[key];
     if (!spec) {
+      if (kind === "agent" && key === "scripts") continue; // The scanner names the replacement folder tool.
       if ((kind === "agent" || kind === "flow") && key === REMOVED_OUTPUT_FIELD) {
         out.push({ key, rule: "config/removed-field", level: "warn", message: REMOVED_OUTPUT_WARNING });
         continue;
@@ -241,6 +242,9 @@ export function frontmatterProblems(
     const raw = (data.notify as { signing_secret?: unknown }).signing_secret;
     const why = raw === undefined ? null : signingSecretProblem(raw);
     if (why) out.push({ key: "notify", rule: "secret/signing-secret-value", level: "warn", message: `\`notify: signing_secret:\` ${why}` });
+  }
+  if (kind === "tool" && data.description === "TODO: describe this tool") {
+    out.push({ key: "description", rule: "config/missing-field", level: "warn", message: "Replace the TODO description with what this tool does." });
   }
   if (kind === "skill" && !(typeof data.description === "string" && data.description.trim())) {
     out.push({ key: "description", rule: "config/missing-field", level: "warn", message: "no `description:` — a skill without one is never loaded; the model chooses a skill by it" });

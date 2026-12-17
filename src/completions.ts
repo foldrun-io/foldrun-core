@@ -19,7 +19,7 @@ import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, sch
 
 export interface Vocabulary {
   /** Private files overlay the shared lists only inside their agent. */
-  agentLocal?: { agent: string; skills: { name: string; modelMayStart: boolean }[]; scripts: string[] }[];
+  agentLocal?: { agent: string; skills: { name: string; modelMayStart: boolean }[] }[];
   hookTools?: string[]; // callable names and MCP server matchers
   hooks?: { name: string; on: HookEvent }[];
   agents: string[];
@@ -27,7 +27,6 @@ export interface Vocabulary {
   skills: string[];
   tools: string[];
   secrets: string[];
-  scripts: string[]; // already prefixed: workspace/scripts/x.py
   /** Everything [[ ]] can point at besides agents and flows: knowledge and
    *  memory docs, and paths in the file store. One reference syntax for the
    *  whole workspace — the Obsidian instinct, honoured. */
@@ -169,7 +168,6 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "tools", insert: "tools:\n  - write", hint: "what the runtime gives it" },
     { label: "secrets", insert: "secrets:\n  - ", hint: "credentials it may spend" },
     { label: "skills", insert: "skills:\n  - ", hint: "allowlist; omit to inherit all" },
-    { label: "scripts", insert: "scripts:\n  - name: \n    run: \n    description: " },
     { label: "runtime", insert: "runtime:\n  python: \"3\"\n  packages: []" },
     { label: "resources", insert: "resources:\n  cpu: 2\n  memory: 4Gi", hint: "cores, memory and disk in numbers, over the size class's" },
     { label: "mcpServers", insert: "mcpServers:\n  " },
@@ -540,7 +538,6 @@ export function completionsAt(
     else skills.delete(skill.name);
   }
   const skillItems = (local ? [...skills].sort() : vocab.skills).map((label) => ({ label, hint: "skill" }));
-  const scripts = local ? [...vocab.scripts, ...local.scripts].sort() : vocab.scripts;
   const flows = vocab.flows.map((label) => ({ label, hint: "flow" }));
   const agents = vocab.agents.map((label) => ({ label, hint: "agent" }));
   const models = (vocab.models ?? []).map(({ id, hint }) => ({ label: id, hint }));
@@ -814,7 +811,6 @@ export function completionsAt(
       timezone: TIMEZONES,
       agent: vocab.agents.map((a) => ({ label: a })),
       flow: vocab.flows.map((f) => ({ label: f })),
-      run: scripts.map((s) => ({ label: s, hint: "script" })),
       // Before the bracket is open: a starting point. Once it's open, rule 3
       // takes over and adds verbs one at a time.
       methods: [

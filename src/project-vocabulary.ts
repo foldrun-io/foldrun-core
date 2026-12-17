@@ -17,18 +17,6 @@ import { isSafeName, projectAgentNames, projectFlowFiles, parseFlow, readToolDir
 
 const sorted = (names: Iterable<string>) => [...new Set(names)].sort();
 
-function scripts(base: string, prefix: string): string[] {
-  const dir = path.join(base, "scripts");
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { recursive: true }).map(String).flatMap((rel) => {
-    try {
-      return fs.statSync(path.join(dir, rel)).isFile() ? [prefix + rel.split(path.sep).join("/")] : [];
-    } catch {
-      return []; // A broken link or a file removed during the listing.
-    }
-  });
-}
-
 // Nearest definition wins, including a skill reserved for human invocation.
 function skillPolicies(roots: string[]) {
   const policies = new Map<string, boolean>();
@@ -82,8 +70,7 @@ export function projectVocabulary(dir: string, opts: {
   const agentLocal = agents.flatMap((agent) => {
     const base = path.join(dir, "agents", agent);
     const skills = Array.from(skillPolicies([base]), ([name, modelMayStart]) => ({ name, modelMayStart }));
-    const localScripts = sorted(scripts(base, "scripts/"));
-    return skills.length || localScripts.length ? [{ agent, skills, scripts: localScripts }] : [];
+    return skills.length ? [{ agent, skills }] : [];
   });
   const hooks = new Map<string, NonNullable<Vocabulary["hooks"]>[number]>();
   const seen = new Set<string>();
@@ -118,7 +105,6 @@ export function projectVocabulary(dir: string, opts: {
     skills: sorted([...sharedSkills].flatMap(([name, allowed]) => allowed || opts.includeHumanOnlySkills ? [name] : [])),
     agentLocal,
     hooks: sorted(hooks.keys()).map((n) => hooks.get(n)!),
-    scripts: sorted([...scripts(dir, "workspace/scripts/"), ...(opts.libraryDir ? scripts(opts.libraryDir, "account/scripts/") : [])]),
     types: sorted([...roots, ...agentDirs].flatMap((base) => ["knowledge", "memory"].flatMap((kind) =>
       readBundle(path.join(base, kind)).map((d) => d.type).filter(Boolean)))),
     docs: linkableDocs(dir, opts.storageFiles),

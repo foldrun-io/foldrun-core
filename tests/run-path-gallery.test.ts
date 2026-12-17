@@ -16,20 +16,20 @@ import { registerPlatform, resetPlatform } from "../src/platform.ts";
 function tree() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "run-path-"));
   const agentDir = path.join(root, "ws", "agents", "a");
-  const libScripts = path.join(root, "library", "scripts");
+  const libTools = path.join(root, "library", "tools");
   const gallery = path.join(root, "gallery");
   fs.mkdirSync(agentDir, { recursive: true });
-  fs.mkdirSync(libScripts, { recursive: true });
+  fs.mkdirSync(libTools, { recursive: true });
   fs.mkdirSync(path.join(gallery, "tools", "web"), { recursive: true });
   fs.writeFileSync(path.join(gallery, "tools", "web", "run.mjs"), "");
-  return { root, agentDir, libScripts, gallery };
+  return { root, agentDir, libTools, gallery };
 }
 
 test("with no copy in the library, the gallery's program is the one that runs", () => {
   const t = tree();
   registerPlatform({ galleryDir: () => t.gallery });
   try {
-    assert.equal(resolveRunPath(t.agentDir, "account/tools/web/run.mjs", t.libScripts), path.join(t.gallery, "tools", "web", "run.mjs"));
+    assert.equal(resolveRunPath(t.agentDir, "account/tools/web/run.mjs", t.libTools), path.join(t.gallery, "tools", "web", "run.mjs"));
   } finally {
     resetPlatform();
     fs.rmSync(t.root, { recursive: true, force: true });
@@ -43,7 +43,7 @@ test("an installed copy still wins over the gallery", () => {
   fs.writeFileSync(own, "");
   registerPlatform({ galleryDir: () => t.gallery });
   try {
-    assert.equal(resolveRunPath(t.agentDir, "account/tools/web/run.mjs", t.libScripts), own);
+    assert.equal(resolveRunPath(t.agentDir, "account/tools/web/run.mjs", t.libTools), own);
   } finally {
     resetPlatform();
     fs.rmSync(t.root, { recursive: true, force: true });
@@ -53,7 +53,20 @@ test("an installed copy still wins over the gallery", () => {
 test("with no gallery at all, the library path is answered as before", () => {
   const t = tree();
   try {
-    assert.equal(resolveRunPath(t.agentDir, "account/tools/web/run.mjs", t.libScripts), path.join(t.root, "library", "tools", "web", "run.mjs"));
+    assert.equal(resolveRunPath(t.agentDir, "account/tools/web/run.mjs", t.libTools), path.join(t.root, "library", "tools", "web", "run.mjs"));
+  } finally {
+    fs.rmSync(t.root, { recursive: true, force: true });
+  }
+});
+
+test("retired script paths do not resolve, including relative paths back to the shared directory", () => {
+  const t = tree();
+  try {
+    for (const run of ["scripts/x.py", "../../scripts/x.py", "workspace/scripts/x.py", "account/scripts/x.py", "shared/x.py", "library/x.py"]) {
+      assert.equal(resolveRunPath(t.agentDir, run, t.libTools), null, run);
+    }
+    const helper = "workspace/tools/report/scripts/run.py";
+    assert.equal(resolveRunPath(t.agentDir, helper, t.libTools), path.join(t.root, "ws/tools/report/scripts/run.py"));
   } finally {
     fs.rmSync(t.root, { recursive: true, force: true });
   }

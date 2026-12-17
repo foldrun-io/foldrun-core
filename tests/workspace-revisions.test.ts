@@ -145,14 +145,14 @@ test("state/ moves on its own head: a state write never makes a source revision"
 
 test("an executable script keeps its mode", async () => {
   setRevisionBackend(deps, ON);
-  fs.mkdirSync(path.join(workspaceDir(T, W), "scripts"), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir(T, W), "scripts", "run.sh"), "#!/bin/sh\necho hi\n", { mode: 0o755 });
+  fs.mkdirSync(path.join(workspaceDir(T, W), "tools", "print"), { recursive: true });
+  fs.writeFileSync(path.join(workspaceDir(T, W), "tools", "print", "run.sh"), "#!/bin/sh\necho hi\n", { mode: 0o755 });
   const { recordRevision } = await import("../src/history.ts");
-  recordRevision(T, W, [{ path: "scripts/run.sh", before: null, after: "#!/bin/sh\necho hi\n" }], { by: "deploy", message: "script" });
+  recordRevision(T, W, [{ path: "tools/print/run.sh", before: null, after: "#!/bin/sh\necho hi\n" }], { by: "deploy", message: "script" });
   await flushRevisions();
   const heads = await headsOf(deps, { tenant: T, workspace: W });
   const m = await manifestsAt(deps, T, heads);
-  assert.equal(m.authored.files["scripts/run.sh"].mode, MODE_EXEC);
+  assert.equal(m.authored.files["tools/print/run.sh"].mode, MODE_EXEC);
   assert.notEqual(m.authored.files["AGENTS.md"].mode, MODE_EXEC);
 });
 

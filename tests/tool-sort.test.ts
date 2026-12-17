@@ -10,6 +10,7 @@ import { scanFiles } from "../src/scan.ts";
 import { frontmatterProblems } from "../src/frontmatter-schema.ts";
 import { toolStarter, graphqlToolStarter, websocketToolStarter, grpcToolStarter, KINDS } from "../src/kinds.ts";
 import { completionsAt } from "../src/completions.ts";
+import { retiredFlowPaths, retiredInlineMcpPaths, retiredToolPath } from "../src/retired-tool-path.ts";
 import matter from "gray-matter";
 
 test("toolSort: the fields say what a tool is", () => {
@@ -175,11 +176,11 @@ test("check: tool/scripts-field names the folder tool to write", () => {
   const f = findings.filter((x) => x.rule === "tool/scripts-field");
   const own = f.filter((x) => x.file === "agents/a/agent.md");
   assert.equal(own.length, 1);
-  assert.equal(own[0]!.level, "warn");
+  assert.equal(own[0]!.level, "error");
   assert.equal(own[0]!.line, 3, "the scripts: line");
   assert.match(own[0]!.message, /tools\/ads_summary\/tool\.md.*move scripts\/summary\.py beside it and write run: summary\.py.*list ads_summary in tools:/);
   const lib = f.filter((x) => x.file.startsWith("library/scripts/"));
-  assert.equal(lib.length, 2, "one per program, a folder once");
+  assert.equal(lib.length, 3, "one per loose file");
   assert.match(lib.find((x) => x.file === "library/scripts/clean.py")!.message, /library\/tools\/clean\/tool\.md with run: clean\.py/);
   assert.equal(f.filter((x) => x.file === "agents/b/agent.md").length, 0);
 });
@@ -212,7 +213,7 @@ test("every starter core ships is a folder with no transport: line, and reads as
 });
 
 test("the editor no longer offers transport:", () => {
-  const vocab = { agents: [], flows: [], tools: [], skills: [], secrets: [], scripts: [], types: [] };
+  const vocab = { agents: [], flows: [], tools: [], skills: [], secrets: [], types: [] };
   const text = "---\nname: x\n";
   const offered = (completionsAt("tools/t/tool.md", text, text.length, vocab)?.items ?? []).map((c) => c.label);
   assert.equal(offered.includes("transport"), false);
@@ -223,4 +224,20 @@ test("a url: beside run: stays an MCP server, as the runner reads it; an old tra
   assert.equal(toolSort({ url: "https://x/mcp", run: "run.py" })?.sort, "mcp");
   assert.equal(toolSort({ transport: "script", url: "https://x/mcp", run: "run.py" })?.sort, "code");
   assert.equal(toolSort({ run: "run.py" })?.sort, "code");
+});
+
+test("flow migration checks distinguish stdin text, pattern text and file operands", () => {
+  assert.deepEqual(retiredFlowPaths({ run: "cat <<< 'scripts/example.py'" }), []);
+  assert.deepEqual(retiredFlowPaths({ run: "cat < 'scripts/example.py'" }), ["scripts/example.py"]);
+  for (const option of ["-f scripts/list", "--file scripts/list", "--file=scripts/list"]) {
+    assert.deepEqual(retiredFlowPaths({ verify: "grep -q " + option + " results" }), ["scripts/list"]);
+  }
+  assert.deepEqual(retiredFlowPaths({ verify: "grep -e scripts/pattern results" }), []);
+});
+
+test("inline and folder MCP migration checks find interpreter entry points after flags", () => {
+  const server = { command: "node", args: ["--enable-source-maps", "--conditions", "dev", "scripts/server.mjs"] };
+  assert.equal(retiredInlineMcpPaths({ server }).length, 1);
+  assert.match(retiredToolPath("tools/server/tool.md", server, "")!, /scripts\/server.mjs/);
+  assert.deepEqual(retiredInlineMcpPaths({ server: { command: "node", args: ["-e", "scripts/literal"] } }), []);
 });

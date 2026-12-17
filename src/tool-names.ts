@@ -234,16 +234,6 @@ export function grantedBuiltinNames(front: { tools?: unknown; disallowedTools?: 
   });
 }
 
-/** The `scripts:` entries `disallowedTools:` leaves: one is denied by its
- *  name as written (`send-mail`) or as the runner registers it (`send_mail`). */
-export function keptScripts(raw: unknown, d: Denials): unknown[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((e) => {
-    const name = typeof e === "string" ? e : e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : null;
-    return !name || !(d.own.has(name) || d.own.has(name.replace(/[^a-zA-Z0-9_]/g, "_")));
-  });
-}
-
 /** Everything a run may call after `disallowedTools:`, expanded: SDK tools
  *  by name (write → Read Write Edit Glob Grep, less what is denied), platform
  *  groups by name, project tools as `[[name]]` so a built-in of the same name

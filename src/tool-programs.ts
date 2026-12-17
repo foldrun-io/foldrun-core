@@ -47,7 +47,7 @@ export function missingToolPrograms(tenant: string, workspace: string): MissingP
   // directory one level down — the same base the runtime and the tool tester
   // both use.
   const from = path.join(dir, "agents", "_probe");
-  const libScripts = libraryDir(tenant, "scripts");
+  const libTools = libraryDir(tenant, "tools");
 
   const out: MissingProgram[] = [];
   const scan = (defs: Record<string, ToolDef>, scope: "workspace" | "account") => {
@@ -57,8 +57,8 @@ export function missingToolPrograms(tenant: string, workspace: string): MissingP
       // A single-file tool carries its program in the body and has no path to
       // resolve. It is a shape we still accept, not a missing program.
       if (!run) continue;
-      const looked = resolveRunPath(from, run, libScripts);
-      if (!fs.existsSync(looked)) out.push({ name, scope, run, looked });
+      const looked = resolveRunPath(from, run, libTools);
+      if (!looked || !fs.existsSync(looked)) out.push({ name, scope, run, looked: looked ?? `tools/${name}/${path.basename(run)}` });
     }
   };
 
@@ -183,7 +183,7 @@ export interface UndeclaredImport {
 export function undeclaredImports(tenant: string, workspace: string): UndeclaredImport[] {
   const dir = workspaceDir(tenant, workspace);
   const from = path.join(dir, "agents", "_probe");
-  const libScripts = libraryDir(tenant, "scripts");
+  const libTools = libraryDir(tenant, "tools");
   const sharedPy = new Set<string>();
   const sharedNpm = new Set<string>();
   const addRuntime = (raw: unknown) => {
@@ -212,8 +212,8 @@ export function undeclaredImports(tenant: string, workspace: string): Undeclared
       if (def.kind !== "script") continue;
       const run = String((def.spec as { run?: unknown }).run ?? "");
       if (!run) continue;
-      const file = resolveRunPath(from, run, libScripts);
-      if (!fs.existsSync(file)) continue;
+      const file = resolveRunPath(from, run, libTools);
+      if (!file || !fs.existsSync(file)) continue;
       const own = parseRuntime((def.spec as { runtime?: unknown }).runtime);
       const ext = path.extname(file).toLowerCase();
       const source = fs.readFileSync(file, "utf8");

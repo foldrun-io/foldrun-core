@@ -15,4 +15,4 @@ approval that lets it through.
 
 ## Controls
 
-[migrations-append-only](../../scripts/controls/migrations-append-only.mjs)
+[migrations-append-only](../../skills/controls/scripts/migrations-append-only.mjs)

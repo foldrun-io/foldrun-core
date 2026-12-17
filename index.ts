@@ -13,6 +13,8 @@
 export * from "./src/layout.ts";
 export * from "./src/paths.ts";
 export * from "./src/store.ts";
+export { globMatcher } from "./src/engine-tools.ts";
+export { flowCommandPaths } from "./src/retired-tool-path.ts";
 export { isSkillAsset, attachmentSent } from "./src/deploy-file.ts";
 export * from "./src/model-credential.ts";
 export * from "./src/starter.ts";

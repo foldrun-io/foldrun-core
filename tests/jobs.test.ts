@@ -97,7 +97,7 @@ test("each kind offers a block only for the jobs it has fields for", () => {
 
 test("the editor offers a block's own fields inside it, and no step options in a flow's frontmatter", async () => {
   const { completionsAt } = await import("../src/completions.ts");
-  const vocab = { agents: [], flows: [], skills: [], tools: [], secrets: [], scripts: [], types: [], docs: [] } as never;
+  const vocab = { agents: [], flows: [], skills: [], tools: [], secrets: [], types: [], docs: [] } as never;
   const at = (path: string, text: string) => (completionsAt(path, text, text.length, vocab)?.items ?? []).map((c) => c.label.split(".")[0]);
   assert.deepEqual(at("AGENTS.md", "---\nname: desk\nobservability:\n  ").sort(), ["alerts", "capture", "notify", "telemetry"]);
   assert.deepEqual(at("agents/w/agent.md", "---\nguardrail:\n  li"), ["limits"]);

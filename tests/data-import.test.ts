@@ -145,7 +145,7 @@ test("a workspace in both projects/ and workspaces/ is imported from projects/, 
 
 test("verify reads the folder as it is now: a file added or an exec bit changed since the scan fails it", async () => {
   const h = await harness();
-  const src = tinySource({ "AGENTS.md": "---\nname: desk\n---\n", "scripts/run.sh": "#!/bin/sh\n" });
+  const src = tinySource({ "AGENTS.md": "---\nname: desk\n---\n", "tools/print/run.sh": "#!/bin/sh\n" });
   const dir = path.join(src, "acme/workspaces/desk");
   try {
     const scan = await scanSource({ source: src });
@@ -157,15 +157,15 @@ test("verify reads the folder as it is now: a file added or an exec bit changed 
     assert.equal(added.pass, false);
     assert.deepEqual(added.workspaces[0]!.missing, ["knowledge/new.md"]);
     fs.rmSync(path.join(dir, "knowledge/new.md"));
-    fs.chmodSync(path.join(dir, "scripts/run.sh"), 0o755);
+    fs.chmodSync(path.join(dir, "tools/print/run.sh"), 0o755);
     const moded = await verifyImport(scan, { deps: h.deps });
     assert.equal(moded.pass, false, "the exec bit is part of the file");
-    assert.deepEqual(moded.workspaces[0]!.mismatched, ["scripts/run.sh"]);
-    fs.chmodSync(path.join(dir, "scripts/run.sh"), 0o644);
-    fs.rmSync(path.join(dir, "scripts/run.sh"));
+    assert.deepEqual(moded.workspaces[0]!.mismatched, ["tools/print/run.sh"]);
+    fs.chmodSync(path.join(dir, "tools/print/run.sh"), 0o644);
+    fs.rmSync(path.join(dir, "tools/print/run.sh"));
     const gone = await verifyImport(scan, { deps: h.deps, allowExtra: true });
     assert.equal(gone.pass, false, "a file the import had and the folder no longer gives is a failure, extras allowed or not");
-    assert.deepEqual(gone.workspaces[0]!.mismatched, ["scripts/run.sh"]);
+    assert.deepEqual(gone.workspaces[0]!.mismatched, ["tools/print/run.sh"]);
   } finally {
     await h.cleanup();
     fs.rmSync(src, { recursive: true, force: true });

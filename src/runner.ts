@@ -30,7 +30,7 @@ import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
 import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
-import { runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
+import { retiredScriptPath, runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
 import { readResources, hasOverride, anyMemoryMi } from "./resources.ts";
 import { hostSafeEnv, platformApiUrl } from "./host-env.ts";
 import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvName, declaredEnv, OWN_KEYS_OFF } from "./model-credential.ts";
@@ -65,7 +65,7 @@ import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } fr
 import { ASK_TOOL, PEER_TOOLS, PaidWait, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { readMailFace } from "./mail.ts";
-import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
+import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import {
   type PlacementKind,
@@ -1633,8 +1633,15 @@ export function agentContext(
         sections.join("\n\n"),
     );
   }
-  // Scripts an agent can run with bash: its own scripts/, plus the
-  // workspace-level shared scripts/ exposed at shared/ in its working dir.
+  // State — data a run carries to the next one. It was a directory in the
+  // workspace list, preserved across deploys, and nothing else: never named to
+  // an agent, never loaded, never written. A promise with no implementation.
+  //
+  // Listed rather than inlined, for the same reason knowledge and memory are:
+  // an agent that needs a cursor opens it, and one that doesn't shouldn't pay
+  // for it. The difference is that state is small enough that inlining would
+  // usually be free — that is a threshold worth adding once there is a real
+  // file to size it against, not before.
   const listDir = (dir: string, prefix: string) => {
     if (!fs.existsSync(dir)) return [];
     const out: string[] = [];
@@ -1645,36 +1652,6 @@ export function agentContext(
     return out.sort();
   };
 
-  const own = listDir(path.join(agentDir, "scripts"), "scripts/");
-  const shared = listDir(path.join(agentDir, "..", "..", "scripts"), "workspace/scripts/");
-  // The library's path depends on where this run executes: isolated runs see
-  // it at /library, host runs at its real location. Printing the host path
-  // into a container's prompt handed the model files it could never open.
-  const libraryScriptsRoot = isolatedRun() ? "/library/scripts" : libraryDir(tenant, "scripts");
-  const global = listDir(libraryDir(tenant, "scripts"), `${libraryScriptsRoot}/`);
-
-  if (own.length || shared.length || global.length) {
-    const sections = [
-      own.length ? `Your own scripts:\n${own.join("\n")}` : null,
-      shared.length ? `Shared across this workspace:\n${shared.join("\n")}` : null,
-      global.length ? `From the account library (read-only):\n${global.join("\n")}` : null,
-    ].filter(Boolean);
-    parts.add("scripts",
-      `# Scripts\n\nTooling you can run with bash from your working directory:\n\n${sections.join("\n\n")}\n\n` +
-        `Read a script before running it if you are unsure what it does. Credentials your ` +
-        `scripts need are already in the environment as the secrets listed below.`,
-    );
-  }
-
-  // State — data a run carries to the next one. It was a directory in the
-  // workspace list, preserved across deploys, and nothing else: never named to
-  // an agent, never loaded, never written. A promise with no implementation.
-  //
-  // Listed rather than inlined, for the same reason knowledge and memory are:
-  // an agent that needs a cursor opens it, and one that doesn't shouldn't pay
-  // for it. The difference is that state is small enough that inlining would
-  // usually be free — that is a threshold worth adding once there is a real
-  // file to size it against, not before.
   const state = listDir(path.join(agentDir, "..", "..", "state"), "workspace/state/");
   if (state.length) {
     // Dynamic: runs add and remove state files.
@@ -1699,12 +1676,11 @@ export function agentContext(
   // where the step runs (runStep, run-container.ts), like ask's: they keep
   // handles under the run and the step, which only the step knows.
   const remotes = parseRemotes(front.remotes);
-  // Scripts declared inline on the agent, plus any script-type tool it
-  // granted — one list grants both kinds.
+  if (Object.hasOwn(front, "scripts")) throw new Error("tool/scripts-field: run foldrun extract to convert the agent’s scripts: grants into folder tools");
   // disallowedTools: read once for the whole step (tool-names.ts). An inline
   // script it names is a tool by that name like any other: never run.
   const denials = toolDenials(front.disallowedTools);
-  const scriptSpecs = parseScripts(keptScripts(front.scripts, denials));
+  const scriptSpecs: ScriptSpec[] = [];
   // Workspace tools shadow account tools of the same name (nearest wins).
   const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
   // Resolved in one place (tool-names.ts) so nothing downstream can disagree
@@ -2190,7 +2166,7 @@ export function agentContext(
       ...clockEnv,
       ...localEnv,
     }, identity.attempt),
-    libraryDir(tenant, "scripts"),
+    libraryDir(tenant, "tools"),
     runtime.interpreters,
     exec,
     keepIn.readable,
@@ -2204,7 +2180,7 @@ export function agentContext(
   );
   if (scriptTools.promptLines.length) {
     parts.add("script-tools",
-      `# Tools from scripts\n\nCall these directly — they run workspace scripts for you. Each is called by its full name, ` +
+      `# Folder tools\n\nCall these directly — they run their bundled programs. Each is called by its full name, ` +
         `\`mcp__foldrun_scripts__<name>\` (\`web\` is \`mcp__foldrun_scripts__web\`); a bare name is refused:\n\n${scriptTools.promptLines.join("\n")}`,
     );
   }
@@ -4058,14 +4034,6 @@ async function runStepBody(
     fs.mkdirSync(path.join(agentDir, "outputs"), { recursive: true });
     fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
 
-    // Expose the workspace's shared scripts/ as ./shared so every agent reaches
-    // them by the same path, without each one carrying a copy.
-    // No permanent symlinks into the agent directory — they would recurse
-    // into the workspace's own file listing. Shared paths are resolved by the
-    // script tool layer and described to the agent below; the one link there
-    // is, `workspace` → the root for the shell, lives only for the length of
-    // a step (executeStep, confine.ts#linkWorkspace).
-
     // The confinement boundary: agents in a workspace are one team, but the
     // workspace is where isolation is enforced.
     const workspaceRoot = path.resolve(agentDir, "..", "..");
@@ -4623,7 +4591,9 @@ async function runStepBody(
         return null;
       }
       const keep = stepSourceFilter(step.agent);
-      const manifest = resolveManifest(workspaceRoot, (step.inputs ?? []).filter((g) => !isPlatformPath(g)), stepSourceGlobs(step.agent), ["AGENTS.md"], fsManifestIo(globMatcher), (rel) => !isPlatformPath(rel) && keep(rel));
+      const manifest = resolveManifest(workspaceRoot, (step.inputs ?? []).filter((g) => !isPlatformPath(g)), stepSourceGlobs(step.agent), ["AGENTS.md"], fsManifestIo(globMatcher), (rel) => !isPlatformPath(rel) && !retiredScriptPath(rel) && keep(rel));
+      const retired = manifest.entries.find(e => retiredScriptPath(e.path));
+      if (retired) manifest.problem = `inputs: names a retired scripts directory (${retired.path})`;
       const inputsRefused = manifest.entries.filter((e) => isPlatformPath(e.path));
       if (inputsRefused.length) manifest.problem = `inputs: names the platform's own files (${inputsRefused[0]!.path})`;
       if (manifest.problem && !(reattached && step.pinnedRun)) {
@@ -4655,7 +4625,7 @@ async function runStepBody(
         checks: { verify: step.verify ?? null, output: step.output ?? null, schema: resolvedSchema },
       });
       const pin = { key, files: manifest.entries.map((e) => ({ path: e.path, bytes: manifest.contents.get(e.path)!, mtimeMs: e.mtimeMs })) };
-      if (manifest.problem) pin.files = pin.files.filter((f) => f.bytes !== undefined);
+      if (manifest.problem) pin.files = pin.files.filter((f) => f.bytes !== undefined && !isPlatformPath(f.path) && !retiredScriptPath(f.path));
       // Re-attaching to a pinned sandbox a previous driver started: it stays pinned (nothing applied back, a retry is
       // staged from the pin), but it works on files this lookup did not see then, so it is neither looked up nor
       // kept (Codex FOL-668 r2).
@@ -11003,20 +10973,12 @@ export function runResult(run: RunRecord): string | null {
 }
 
 /**
- * What a Docker-run script sees of the workspace and the account: their
- * scripts/ and their tools/, read-only. A folder tool's code lives in its
- * tools/<name>/ folder, not in scripts/ — without those two mounts every
- * folder tool (the hello template's wordcount among them) was handed a host
- * path the container did not have, and failed on every call. A gallery tool
- * nobody installed runs from the gallery's own shelf, so that is mounted too
- * when there is one. A folder that does not exist is skipped by the copy.
+ * Where Docker mounts folder tools from the project, account and gallery.
  */
 export function scriptMounts(agentDir: string, tenant: string): Record<string, string> {
   const workspaceRoot = path.resolve(agentDir, "..", "..");
   const mounts: Record<string, string> = {
-    [path.join(workspaceRoot, "scripts")]: "/workspace-scripts",
     [path.join(workspaceRoot, "tools")]: "/workspace-tools",
-    [libraryDir(tenant, "scripts")]: "/library-scripts",
     [libraryDir(tenant, "tools")]: "/library-tools",
   };
   const gallery = platform.galleryDir();

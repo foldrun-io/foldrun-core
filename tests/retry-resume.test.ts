@@ -826,10 +826,9 @@ test("web brings Read with it (disallowedTools still wins), and the prompt names
   await withFake(fake, false, async (ws) => {
     fs.mkdirSync(path.join(ws, "agents/looker"), { recursive: true });
     fs.writeFileSync(path.join(ws, "agents/looker/agent.md"), "---\nname: looker\ndescription: looks\ntools: [web, ping]\n---\n\nLook.\n");
-    fs.mkdirSync(path.join(ws, "tools"), { recursive: true });
-    fs.mkdirSync(path.join(ws, "scripts"), { recursive: true });
-    fs.writeFileSync(path.join(ws, "tools/ping.md"), "---\ntransport: script\nname: ping\ndescription: Answers pong.\nrun: workspace/scripts/ping.mjs\n---\n");
-    fs.writeFileSync(path.join(ws, "scripts/ping.mjs"), "console.log('pong')\n");
+    fs.mkdirSync(path.join(ws, "tools/ping"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "tools/ping/tool.md"), "---\ntransport: script\nname: ping\ndescription: Answers pong.\nrun: ping.mjs\n---\n");
+    fs.writeFileSync(path.join(ws, "tools/ping/ping.mjs"), "console.log('pong')\n");
     fs.mkdirSync(path.join(ws, "agents/blind"), { recursive: true });
     fs.writeFileSync(path.join(ws, "agents/blind/agent.md"), "---\nname: blind\ndescription: looks\ntools: [web]\ndisallowedTools: [Read]\n---\n\nLook.\n");
     const run = startFlowRun("acme", "desk", [step({ agent: "looker" }), step({ agent: "blind", group: 2 })], "f");

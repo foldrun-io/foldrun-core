@@ -50,6 +50,8 @@ export function kindPatterns(kind: Kind): RegExp[] {
 }
 
 const RULES: { re: RegExp; kind: "config" | "code" }[] = [
+  // Retired loose programs may still exist on a desk awaiting extraction.
+  { re: /^(?:agents\/[^/]+\/)?scripts\//, kind: "code" },
   ...WORKSPACE_CONFIG_FILES.map((f) => ({ re: new RegExp(`^${escape(f)}$`), kind: "config" as const })),
   // Single-file subagents another tool wrote: a deploy imports them as agents.
   ...[...new Set(SUBAGENT_IMPORT_DIRS.map((d) => d.split("/")[0]))].map((d) => ({ re: new RegExp(`^${escape(d)}/`), kind: "config" as const })),

@@ -29,6 +29,8 @@ export { nearestField } from "./nearest-field.ts";
 // reported, because "why is this allowed?" is the question a reviewer asks.
 
 import { spellingJoiners } from "./joiners.ts";
+import path from "node:path";
+import { retiredFlowPaths, retiredInlineMcpPaths, retiredToolPath } from "./retired-tool-path.ts";
 import crypto from "node:crypto";
 import matter, { frontmatterErrorLine, frontmatterErrorText, parseLenient, configMatter, opensFrontmatter } from "./matter.ts";
 import { refNames } from "./refs.ts";
@@ -436,12 +438,12 @@ export const SCAN_RULES: readonly ScanRule[] = [
   {
     id: "tool/scripts-field",
     category: "config",
-    level: "warn",
-    title: "A script granted through scripts:, or kept in library/scripts/",
+    level: "error",
+    title: "A retired agent scripts: field or loose scripts directory",
     help:
       "Scripts live inside their tool: `tools/<name>/tool.md` with `run: run.py` and the program beside it, granted in " +
-      "`tools: [<name>]`. An agent's `scripts:` field and the library's `scripts/` folder still work; the message names " +
-      "the folder tool to write. A skill's own `scripts/` stays.",
+      "`tools: [<name>]`. Run `foldrun extract` to convert agent grants. " +
+      "Keep a skill's own helpers in its `scripts/` directory.",
   },
   {
     id: "config/invalid-frontmatter",
@@ -1491,7 +1493,7 @@ function docKind(p: string): Kind {
 function scriptsFieldProblems(raw: unknown): { name: string; message: string }[] {
   const entries = Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : [raw];
   const out: { name: string; message: string }[] = [];
-  for (const e of entries) {
+  for (const e of entries.length ? entries : [null]) {
     const o = e && typeof e === "object" && !Array.isArray(e) ? (e as Record<string, unknown>) : null;
     const run = typeof e === "string" ? e.trim() : typeof o?.run === "string" ? o.run.trim() : "";
     const file = run.replace(/^.*\//, "");
@@ -1499,7 +1501,7 @@ function scriptsFieldProblems(raw: unknown): { name: string; message: string }[]
     const program = run ? `move ${run} beside it and write run: ${file}` : "put its code in a file beside it (run.py, run.mjs…) and write run: naming it";
     out.push({
       name,
-      message: `scripts: ${name} — scripts live inside their tool now: write tools/${name}/tool.md (its description and args:), ${program}, and list ${name} in tools:. It still works as it is`,
+      message: `scripts: ${name} — scripts live inside their tool now: write tools/${name}/tool.md (its description and args:), ${program}, and list ${name} in tools:. Run foldrun extract to convert it`,
     });
   }
   return out;
@@ -1933,7 +1935,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   const push: Push = (rule, file, line, text, message, level) => {
     if (!enabled(rule)) return;
     const ig = options.untrusted ? undefined : ignoresByFile.get(file);
-    if (ig && ignored(ig, rule, line)) return;
+    if (ig && rule !== "tool/scripts-field" && ignored(ig, rule, line)) return;
     const key = `${rule}\0${file}\0${line ?? ""}\0${message}`;
     if (seen.has(key)) return;
     const rf = `${rule}\0${file}`;
@@ -1968,7 +1970,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     const why = "agents/openai.yaml is not text the runtime can read (it holds NUL bytes: UTF-16 or binary), so it is not read: only SKILL.md's own settings decide who starts this skill";
     push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
   }
-  const textFile = (f: ScanFile) => (options.untrusted ? !f.content.includes("\u0000") : isText(f));
+  const textFile = (f: ScanFile) => /^(?:agents\/[^/]+\/agent|(?:library\/)?tools\/[^/]+\/tool)\.md$/.test(f.path) || (options.untrusted ? !f.content.includes("\u0000") : isText(f));
   for (const f of files.filter(textFile)) {
     const lines = f.content.split(/\r?\n/);
     if (options.allowIgnores?.(f.path) !== false) ignoresByFile.set(f.path, readIgnores(f, lines, push));
@@ -2002,6 +2004,11 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
         }, (at, problem) => {
           push(problem.rule, f.path, at, lines[at - 1], `retry: ${problem.message}`, "error");
         });
+        for (const step of parsedFlow.steps ?? []) {
+          for (const target of retiredFlowPaths(step)) {
+            push("tool/scripts-field", f.path, step.line, target, `The step references ${target}. Move the helper and update the command to its new path.`);
+          }
+        }
       } catch {
         // Check reports flows that cannot be parsed.
       }
@@ -2073,8 +2080,11 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const rel = f.path.replace(/^library\//, "");
       const name = /^agents\/([^/]+)\//.exec(rel)?.[1] ?? rel.replace(/^.*\/|\.md$/g, "");
       agents.push({ name, file: f.path, line: 1, data, lines });
-      for (const m of scriptsFieldProblems(data.scripts)) push("tool/scripts-field", f.path, keyLine(lines, "scripts"), `tool/scripts-field ${m.name}`, m.message);
+      for (const issue of retiredInlineMcpPaths(data.mcpServers)) push("tool/scripts-field", f.path, keyLine(lines, "mcpServers"), issue, issue);
+      if (Object.hasOwn(data, "scripts")) for (const m of scriptsFieldProblems(data.scripts)) push("tool/scripts-field", f.path, keyLine(lines, "scripts"), `tool/scripts-field ${m.name}`, m.message);
     } else if (kind === "tool") {
+      const retired = retiredToolPath(f.path, data, f.content);
+      if (retired) push("tool/scripts-field", f.path, keyLine(lines, typeof data.command === "string" ? "command" : "run"), "tool/scripts-field " + retired, retired);
       const name = typeof data.name === "string" ? data.name : f.path.replace(/^(?:library\/)?tools\//, "").replace(/(?:\/tool)?\.md$/, "");
       if (data.outward === true) outward.add(name);
       toolDefs.set(f.path, { data, lines });
@@ -2125,19 +2135,20 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       }
     }
   }
-  // The library's scripts/ (tool/scripts-field): one finding per program,
-  // naming the folder tool it becomes. A folder under it is one tool.
-  const libraryScripts = new Set<string>();
-  for (const f of files) {
-    const m = /^library\/scripts\/([^/]+)(\/.*)?$/.exec(f.path);
-    if (!m || libraryScripts.has(m[1]!)) continue;
-    libraryScripts.add(m[1]!);
-    const folder = Boolean(m[2]);
-    const tool = m[1]!.replace(/\.[^.]+$/, "");
-    push(
-      "tool/scripts-field", f.path, undefined, `tool/scripts-field library ${m[1]}`,
-      `library/scripts/${m[1]}${folder ? "/" : ""} — scripts live inside their tool now: make it library/tools/${tool}/tool.md with ${folder ? "run: naming its program" : `run: ${m[1]}`} and ${folder ? "these files" : "the program"} beside it. It still works where it is`,
-    );
+  for (const file of files) {
+    const old = /^(library\/|agents\/[^/]+\/)?scripts\/(.+)$/.exec(file.path);
+    if (!old) continue;
+    if (path.posix.basename(file.path) === ".gitkeep") {
+      push("tool/scripts-field", file.path, undefined, file.path, "Remove the empty directory placeholder from the retired scripts directory.");
+      continue;
+    }
+    const program = old[2].split("/").pop()!;
+    const name = program.replace(/\.[^.]+$/, "");
+    const scope = old[1] === "library/" ? "library/" : "";
+    push("tool/scripts-field", file.path, undefined, `tool/scripts-field ${file.path}`,
+      old[2].includes("/")
+        ? `Move the bundle containing ${file.path} together into a folder tool, keeping its relative paths. Set run: to its entry point.`
+        : `Move ${file.path} into ${scope}tools/${name}/ and write ${scope}tools/${name}/tool.md with run: ${program}.`);
   }
   // project.md is the older name the runtime still reads (Codex review, FOL-58).
   const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");

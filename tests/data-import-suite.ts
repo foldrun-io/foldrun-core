@@ -62,7 +62,7 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
     const desk = acme.workspaces.find((w) => w.workspace === "desk")!;
     assert.ok(desk.files.some((f) => f.path === "knowledge/logo.bin" && f.size === BINARY.length), "the binary file is counted");
     assert.ok(desk.files.some((f) => f.path === "knowledge/big.bin" && f.size === BIG.length && f.size > LARGE_FILE_BYTES), "the large file is counted");
-    assert.equal(desk.files.find((f) => f.path === "scripts/run.sh")!.mode, MODE_EXEC);
+    assert.equal(desk.files.find((f) => f.path === "tools/print/run.sh")!.mode, MODE_EXEC);
     const caseDisk = desk.files.some((f) => f.path === "memory/Notes.md");
     assert.equal(desk.conflicts.length, caseDisk ? 1 : 0, "a case-colliding name is a conflict copy (where the disk can hold the pair)");
     assert.ok(desk.unmapped.some((u) => u.path === "agents/evil" && /symbolic link/.test(u.reason)), "a symlink is refused, not followed");
@@ -102,7 +102,7 @@ export function dataImportSuite(label: string, make: () => Promise<ImportHarness
     const all = { ...m.authored.files, ...m.state.files };
     assert.equal(all["knowledge/logo.bin"].sha, sha256Hex(BINARY), "binary bytes are the same bytes");
     assert.equal(all["knowledge/big.bin"].sha, sha256Hex(BIG), "so are a large file's");
-    assert.equal(all["scripts/run.sh"].mode, MODE_EXEC);
+    assert.equal(all["tools/print/run.sh"].mode, MODE_EXEC);
     assert.ok(all["state/cursor.json"], "state/ is on its own head");
     assert.ok(heads.state, "state head exists");
     if (scan.tenants[0].workspaces[0].conflicts.length) assert.ok(Object.keys(all).some((p) => /^memory\/notes\.conflict-[0-9a-f]{12}\.md$/.test(p)), "both case variants are kept");

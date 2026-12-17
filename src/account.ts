@@ -12,6 +12,7 @@
 // and that asymmetry belongs next to the fetch calls, not in here.
 
 import fs from "node:fs";
+import { readPlain } from "./safe-open.ts";
 import path from "node:path";
 import { readTree } from "./deploy.ts";
 import { LIBRARY_KINDS, type LibraryKind } from "./library.ts";
@@ -34,6 +35,8 @@ export interface AccountTree {
   /** The account-scope AGENTS.md, or null when there is none. */
   agentsMd: string | null;
   library: LibraryFile[];
+  /** Diagnostics only. Never upload loose programs. */
+  retiredScripts: DeployFile[];
   workspaces: AccountWorkspace[];
 }
 
@@ -62,6 +65,49 @@ function walkFiles(root: string, kind: LibraryKind, rel = ""): DeployFile[] {
     }
   }
   return out;
+}
+
+/** Names alone suffice to diagnose this retired shelf, including binary files. */
+export function retiredLibraryScripts(accountRoot: string): DeployFile[] {
+  const dir = path.join(accountRoot, "library", "scripts");
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return [];
+  } catch { return []; }
+  const files: DeployFile[] = [];
+  const walk = (folder: string, prefix: string) => {
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || NOT_SOURCE.has(entry.name)) continue;
+      const rel = prefix + "/" + entry.name;
+      if (entry.isDirectory()) walk(path.join(folder, entry.name), rel);
+      else if (entry.isFile()) files.push({ path: rel, content: "" });
+    }
+  };
+  walk(dir, "library/scripts");
+  return files;
+}
+
+/** Only tool manifests and the names of loose scripts are needed for this check. */
+export function libraryScriptCheckFiles(accountRoot: string): DeployFile[] {
+  const files = retiredLibraryScripts(accountRoot);
+  const dir = path.join(accountRoot, "library", "tools");
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return files; }
+  let remaining = 64 * 1024 * 1024;
+  for (const entry of entries) {
+    const rel = entry.isDirectory() ? entry.name + "/tool.md" : entry.name;
+    if (entry.name.startsWith(".") || !rel.endsWith(".md")) continue;
+    try {
+      const bytes = readPlain(path.join(dir, rel), { root: accountRoot, noParentLinks: true, maxBytes: Math.min(remaining, 5 * 1024 * 1024) });
+      remaining -= bytes.length;
+      files.push({ path: "library/tools/" + rel, content: bytes.toString("utf8") });
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("larger than")) throw new Error("Shared tool check incomplete: library/tools/" + rel + " exceeds the scan budget.");
+      // A folder without a readable manifest is not a definition.
+    }
+  }
+  return files;
 }
 
 /** The shared library under an account root, flattened to one list. */
@@ -108,6 +154,7 @@ export function readAccountTree(accountRoot: string, only?: string): AccountTree
     root,
     agentsMd,
     library: readLibraryTree(root),
+    retiredScripts: retiredLibraryScripts(root),
     workspaces: names.map((name) => {
       const dir = path.join(base, name);
       return { name, dir, files: readTree(dir) };
@@ -139,6 +186,7 @@ export function accountTreeFrom(from: string, only?: string): { layout: Layout; 
         // to every other desk in the installation.
         agentsMd: null,
         library: readLibraryTree(layout.accountRoot),
+        retiredScripts: retiredLibraryScripts(layout.accountRoot),
         workspaces: [{ name, dir, files: readTree(dir) }],
       },
     };

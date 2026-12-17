@@ -84,15 +84,19 @@ const IN_WORKSPACE_DIR = new RegExp(`^(${WORKSPACE_DIRS.join("|")})/`);
  * every run artefact and bookkeeping file the platform keeps as a local
  * deletion, and every status was a wall of red.
  */
+function retiredPlaceholder(rel: string): boolean {
+  return /^(?:agents\/[^/]+\/)?scripts\/(?:.*\/)?\.gitkeep$/.test(rel);
+}
+
 export function isSourcePath(rel: string): boolean {
   const norm = rel.replaceAll("\\", "/");
   const parts = norm.split("/");
   // A path that climbs, is absolute or has an empty segment is never a
   // workspace file — and `foldrun pull` writes what this accepts to disk.
   if (norm.startsWith("/") || /^[a-zA-Z]:/.test(norm) || parts.some((p) => p === ".." || p === "." || p === "")) return false;
-  if (parts.some((p) => NOT_SOURCE.has(p))) return false;
+  if (retiredPlaceholder(norm) || parts.some((p) => NOT_SOURCE.has(p))) return false;
   if (NOT_SOURCE_FILE.has(parts[parts.length - 1])) return false;
-  return norm === "AGENTS.md" || norm === "project.md" || IN_WORKSPACE_DIR.test(norm);
+  return norm === "AGENTS.md" || norm === "project.md" || norm.startsWith("scripts/") || IN_WORKSPACE_DIR.test(norm);
 }
 
 export interface DeployIssue {
@@ -206,6 +210,7 @@ export function readTree(dir: string, opts: ReadTreeOptions = {}): DeployFile[] 
       if (NOT_SOURCE.has(entry) || NOT_SOURCE_FILE.has(entry)) continue;
       const full = path.join(abs, entry);
       const next = rel ? `${rel}/${entry}` : entry;
+      if (retiredPlaceholder(next)) continue;
       // Never follow a link out of the tree — the same rule the file listing
       // uses, for the same reason.
       let stat: fs.Stats;
@@ -217,7 +222,7 @@ export function readTree(dir: string, opts: ReadTreeOptions = {}): DeployFile[] 
       }
       if (stat.isDirectory()) {
         walk(full, next);
-      } else if (next === "AGENTS.md" || next === "project.md" || IN_WORKSPACE_DIR.test(next)) {
+      } else if (next === "AGENTS.md" || next === "project.md" || next.startsWith("scripts/") || IN_WORKSPACE_DIR.test(next)) {
         if (!admit(next, stat.size)) continue;
         out.push(SKILL_MEMBER.test(next) ? deployFile(next, fs.readFileSync(full)) : { path: next, content: fs.readFileSync(full, "utf8") });
       }
@@ -393,6 +398,13 @@ export function ownKeyBlockers(tenant: string, files: DeployFile[]): DeployIssue
     where: `${f.file}${f.line ? `:${f.line}` : ""}`,
     message: `${f.message} [${f.rule}]`,
   }));
+}
+
+export function retiredScriptBlockers(files: DeployFile[]): DeployIssue[] {
+  const candidates = files.filter(f => /^(?:flows\/[^/]+\.md$|(?:library\/|agents\/[^/]+\/)?scripts\/|(?:library\/)?tools\/(?:[^/]+\/tool|[^/]+)\.md$|agents\/[^/]+\/agent\.md$|\.(?:agents|claude)\/agents\/[^/]+\.md$)/.test(f.path));
+  return scanFiles(candidates, { only: ["tool/scripts-field"] })
+    .filter(f => f.rule === "tool/scripts-field")
+    .map(f => ({ where: f.file, message: f.message }));
 }
 
 /** The findings `mode` turns into refusals, as deploy issues. */
@@ -847,7 +859,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
   const shippedPaths = new Set(shipped.keys());
   // keepUntracked (a restore): what is not editable source stays, as
   // saveWorkspace keeps it — see its meta.keepUntracked.
-  const tracked = opts.keepUntracked ? new Set(listWorkspaceFiles(tenant, workspace, { skillAssets: opts.trackSkillAssets }).filter((rel) => {
+  const tracked = opts.keepUntracked ? new Set(listWorkspaceFiles(tenant, workspace, { skillAssets: opts.trackSkillAssets, retiredScripts: true }).filter((rel) => {
     if (shipped.has(rel) || keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets)) return false;
     try {
       return trackedOnRestore(deployFile(rel, readPlain(path.join(dir, rel))), opts.trackSkillAssets);
@@ -868,7 +880,7 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
     // deploy_block: (FOL-58) turns the scanner's findings into refusals —
     // scanned with what the Checks page passes too: the account's network:
     // and the library's outward tools (Codex review).
-    issues: [...(problem ? [problem] : []), ...deployIssues(files), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
+    issues: [...(problem ? [problem] : []), ...deployIssues(files), ...retiredScriptBlockers(Array.from(shipped, ([path, file]) => ({ ...file, path }))), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
     warnings: [...deployWarnings(files), ...socketPriceWarnings(files)],
     blockedBy: runsInFlight(tenant, workspace),
   };

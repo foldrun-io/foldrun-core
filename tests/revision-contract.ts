@@ -225,12 +225,12 @@ export function revisionContract(label: string, make: () => Promise<Harness>): v
 
   t("publish: the first publish creates the workspace's first revision, with modes", async (_h, deps) => {
     const ws = fresh();
-    const w = await edit(deps, ws, null, { "AGENTS.md": "# hi", "scripts/run.sh": { content: "#!/bin/sh\n", exec: true }, "state/notes.md": "n" });
+    const w = await edit(deps, ws, null, { "AGENTS.md": "# hi", "tools/print/run.sh": { content: "#!/bin/sh\n", exec: true }, "state/notes.md": "n" });
     const r = await publish(deps, w.input);
     assert.equal(r.status, "committed");
     const { authored, state } = await manifestsAt(deps, ws.tenant, await headsOf(deps, ws));
-    assert.deepEqual(Object.keys(authored.files).sort(), ["AGENTS.md", "scripts/run.sh"]);
-    assert.equal(authored.files["scripts/run.sh"].mode, MODE_EXEC);
+    assert.deepEqual(Object.keys(authored.files).sort(), ["AGENTS.md", "tools/print/run.sh"]);
+    assert.equal(authored.files["tools/print/run.sh"].mode, MODE_EXEC);
     assert.deepEqual(Object.keys(state.files), ["state/notes.md"]);
     // two heads: source on one, state/ on the other, each its own history
     const heads = await headsOf(deps, ws);
@@ -440,12 +440,12 @@ export function revisionContract(label: string, make: () => Promise<Harness>): v
 
   t("a mode-only change (chmod +x, same bytes) is published, not dropped as 'unchanged'", async (_h, deps) => {
     const ws = fresh();
-    const r1 = (await publish(deps, (await edit(deps, ws, null, { "scripts/run.sh": "#!/bin/sh\n" })).input)) as { revision: Revision };
-    const w = await edit(deps, ws, r1.revision, { "scripts/run.sh": { content: "#!/bin/sh\n", exec: true } });
+    const r1 = (await publish(deps, (await edit(deps, ws, null, { "tools/print/run.sh": "#!/bin/sh\n" })).input)) as { revision: Revision };
+    const w = await edit(deps, ws, r1.revision, { "tools/print/run.sh": { content: "#!/bin/sh\n", exec: true } });
     const r = await publish(deps, w.input);
     assert.equal(r.status, "committed");
     const { authored } = await manifestsOf(deps, ws.tenant, (r as { revision: Revision }).revision);
-    assert.equal(authored.files["scripts/run.sh"].mode, MODE_EXEC);
+    assert.equal(authored.files["tools/print/run.sh"].mode, MODE_EXEC);
   });
 
   t("an op id reused for a DIFFERENT request is refused, not answered with the first one's revision", async (_h, deps) => {

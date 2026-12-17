@@ -31,7 +31,6 @@ that way:
 | `tools/<name>/tool.md` | — | a tool; its fields say what it calls |
 | `knowledge/*.md` | `type:` | `Reference`, `Policy`, `Price List`, … (OKF, open) |
 | `memory/*.md` | `type:` | `Fact`, … (OKF, open) |
-| `scripts/<file>` | — | code, not a document |
 
 Implementations MUST NOT require a field naming the kind, and MUST NOT infer a
 kind from one if it is present. A file in `agents/` is an agent even if it
@@ -97,12 +96,12 @@ wins" is walking up the tree:
 ├── AGENTS.md                   context every agent in the account works under
 ├── secrets.json                account credentials
 ├── library/                    shared by every workspace
-│   └── {skills,memory,knowledge,tools,scripts}/
+│   └── {skills,memory,knowledge,tools}/
 └── workspaces/<workspace>/     a trust boundary
     ├── AGENTS.md               shared context for everyone here
     ├── agents/<agent>/         one role
-    │   └── {agent.md,skills,memory,knowledge,scripts}/
-    ├── {flows,evals,skills,memory,knowledge,tools,scripts,state}/
+    │   └── {agent.md,skills,memory,knowledge}/
+    ├── {flows,evals,skills,memory,knowledge,tools,state}/
     ├── storage/                bytes, not source — see below
     ├── secrets.json            workspace credentials
     └── runs/                   generated: the audit trail
@@ -383,7 +382,6 @@ agents/reporter/
 ├── knowledge/        # optional — given to it; it may read, never write
 ├── memory/           # optional — what it has learned; it writes here
 │   └── index.md      # generated — one line per concept
-└── scripts/          # optional — code it can call as a tool
 ```
 
 An agent is never a repository on its own. It lives in a workspace, which is
@@ -452,19 +450,19 @@ apis:
       developer-token: ${GOOGLE_ADS_DEV_TOKEN}
 ```
 
-**`scripts/`** — real code in any language, deployed alongside the markdown and made executable. Three scopes, one prefix each: an agent's own `scripts/`, the workspace's shared scripts as `workspace/scripts/`, and the account library's as `account/scripts/`. (`shared/` and `library/` are older spellings of the last two; implementations keep accepting them.) This is how existing tooling comes onto the platform unchanged.
-
-A script can be **declared as a tool**, which is preferred over granting `bash`: the agent calls it by name with typed arguments and never composes a shell command.
+**Folder tools.** Grant `tools: [ads_summary]` to let an agent call this program by name. The program and its manifest live together in `tools/ads_summary/`. In `tool.md`, write:
 
 ```yaml
-scripts:
-  - name: ads_summary
-    run: scripts/summary.py          # or workspace/scripts/fx.py for a shared one
-    description: Pull this week's campaign performance.
-    args:
-      customer_id: The Google Ads customer id
-    interpreter: python3             # optional; inferred from the extension
+---
+name: ads_summary
+description: Pull this week's campaign performance.
+run: summary.py
+args:
+  customer_id: The Google Ads customer id
+---
 ```
+
+A one-file folder tool can use `transport: script` and put the program in a fenced code block in `tool.md`. A skill can instead instruct the agent to run a helper under `skills/<name>/scripts/` with its shell.
 
 Declared arguments are passed as long flags (`--customer_id 123`), stdout and stderr are returned, and the script is confined to the project directory. Grant `bash` only when the agent needs to compose commands you can't predict.
 
@@ -563,7 +561,7 @@ then report the verdict in one sentence.
 - The frontmatter follows the [Agent Skills](https://agentskills.io) spec: `name` (max 64, lowercase letters/digits/single hyphens, matching the folder), `description` (non-empty, max 1024), and the optional `license`, `compatibility`, `metadata` and `allowed-tools`. `foldrun check` reports a name that breaks these rules or a folder that disagrees with its `name`, as warnings — a skill still loads, matching the standard's lenient-client guidance. A skill with no description is the one exception: it is skipped, because there is nothing to disclose it by.
 - **Discovery locations.** Skills are found in an agent's own `skills/`, the workspace `skills/`, the account library, **and the workspace `.agents/skills/`** — the cross-client convention that other skills-compatible tools (Claude Code, Cursor, Codex, Copilot, Gemini CLI…) read and write. A skill any of them installs under `.agents/skills/` is visible here, and one written here to the standard drops into them. The native `skills/` wins a name clash; both are discovered.
 - **Progressive disclosure:** only names and descriptions sit in context; the agent reads the full `SKILL.md` when a task matches. An agent can carry many skills for a few tokens each.
-- A skill that bundles `scripts/` needs `bash` (or those scripts declared as tools) for the agent to execute them.
+- A skill that bundles `scripts/` needs `bash` for the agent to execute them.
 
 ## memory/
 
@@ -852,14 +850,13 @@ A conforming container execution must run as a **non-root user**, drop all capab
 
 ## The library — sharing across projects
 
-Skills, scripts, memory and tool definitions exist at three scopes, and resolution is **nearest-wins**: an agent's own beats its project's, which beats the workspace's.
+Skills, memory and tool definitions exist at three scopes, and resolution is **nearest-wins**: an agent's own beats its project's, which beats the workspace's.
 
 ```
 agents/writer/skills/house-style.md     ← this agent only
-<project>/skills/ · scripts/            ← every agent in the project (workspace/scripts/)
+<project>/skills/ · tools/              ← every agent in the project
 <workspace>/library/                    ← every project in the workspace (mounted as library/)
 ├── skills/<name>/SKILL.md
-├── scripts/<file>
 ├── memory/*.md
 └── tools/<name>/tool.md
 ```
@@ -892,7 +889,7 @@ a format refuses is as much a part of it as what it accepts.
 
 **Code is allowed, but never as behaviour.** An agent's instructions, skills,
 knowledge and orchestration are markdown, and nothing may be expressed only in
-a programming language. Code lives in `scripts/`, declared as a tool with typed
+a programming language. Code lives in a tool folder, declared in `tool.md` with typed
 arguments, and is called *by* the markdown rather than wrapping it. That line
 is the whole design: a domain expert reads and edits what the agent does, an
 engineer writes the deterministic parts it calls, and both are reviewing the

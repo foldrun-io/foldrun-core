@@ -84,7 +84,7 @@ test("limits: {text: 20} counts extract_text, and is a key check knows", () => {
 });
 
 test("the editor offers text in tools:", () => {
-  const vocab = { agents: [], flows: [], skills: [], tools: [], secrets: [], scripts: [], types: [] };
+  const vocab = { agents: [], flows: [], skills: [], tools: [], secrets: [], types: [] };
   const text = "---\ntools: [read, te";
   const labels = (completionsAt("agents/dev/agent.md", text, text.length, vocab)?.items ?? []).map((c) => c.label);
   assert.ok(labels.includes("text"), labels.join(","));

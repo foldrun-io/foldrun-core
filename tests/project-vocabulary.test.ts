@@ -73,13 +73,12 @@ test("project discovery combines only the scopes supplied by the caller", (t) =>
     assert.deepEqual(labels("agents/writer/agent.md", form), ["edit"]);
     assert.deepEqual(labels("agents/other/agent.md", form), ["common"]);
   }
-  const shared = ["account/scripts/helper.py", "workspace/scripts/publish.py"];
-  assert.deepEqual(labels("agents/writer/agent.md", "  run: "), [...shared, "scripts/build.py"].sort());
-  assert.deepEqual(labels("agents/other/agent.md", "  run: "), shared);
-  assert.deepEqual(labels("tools/build/tool.md", "run: "), shared);
+  for (const file of ["agents/writer/agent.md", "agents/other/agent.md", "tools/build/tool.md"]) {
+    assert.ok(!labels(file, "run: ")?.some(label => label.includes("scripts/")));
+  }
   assert.deepEqual(v.skills, ["common"]);
   assert.deepEqual(v.hooks, [{ name: "log", on: "tool.after" }, { name: "open", on: "run.before" }]);
-  assert.deepEqual(v.scripts, ["account/scripts/helper.py", "workspace/scripts/publish.py"]);
+  assert.ok(!("scripts" in v));
   assert.deepEqual(v.types, ["Guide"]);
   assert.ok(v.docs?.some((d) => d.name === "house" && d.hint === "knowledge — Style"));
   assert.ok(v.docs?.some((d) => d.name === "storage/report.txt"));
@@ -119,7 +118,7 @@ test("discovery uses deploy's agent import roots, tool precedence and callable h
   });
   await t.test("imported manifests receive their own private resources", () => {
     for (const [name, dir] of [["editor", ".agents"], ["reviewer", ".claude"]]) {
-      for (const [line, label] of [["skills: [", name], ["  run: ", `scripts/${name}.py`]]) {
+      for (const [line, label] of [["skills: [", name]]) {
         const doc = "---\n" + line;
         const items = completionsAt(`${dir}/agents/${name}.md`, doc, doc.length, v)?.items;
         assert.deepEqual(items?.map((item) => item.label), [label]);

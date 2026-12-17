@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { openPlain, UnsafeFileError } from "./safe-open.ts";
 import type { FlowStep } from "./store.ts";
-import { TOOL_MAP, toolDenials, deniedRef, grantedOwnToolNames, keptScripts } from "./tool-names.ts";
+import { TOOL_MAP, toolDenials, deniedRef, grantedOwnToolNames } from "./tool-names.ts";
 import { refList } from "./refs.ts";
 
 /** Raised by hand whenever what goes into a key, or what a tool, parser or executor does with the same bytes,
@@ -86,7 +86,6 @@ export interface ReuseAgentFront {
   remotes?: unknown;
   agents?: unknown;
   subagents?: unknown;
-  scripts?: unknown;
   skills?: unknown;
 }
 
@@ -113,9 +112,8 @@ export function reuseAgentProblem(front: ReuseAgentFront, isStartHook: (name: st
   const stepHooks = Array.isArray(front.hooks) || typeof front.hooks === "string" ? hookNames(front.hooks).filter((h) => !isStartHook(h)) : front.hooks;
   if (has(stepHooks)) return "it has hooks:, which can change what the agent sees or answers";
   if (has(front.runtime)) return "it declares runtime:, whose install runs code before the first read";
-  for (const k of ["mcpServers", "apis", "remotes", "agents", "subagents", "scripts"] as const) {
-    // A denied inline script never runs (runner.ts), so only the kept ones count.
-    if (has(k === "scripts" ? keptScripts(front.scripts, den) : front[k])) return `it declares ${k}:, which reach past the pinned files`;
+  for (const k of ["mcpServers", "apis", "remotes", "agents", "subagents"] as const) {
+    if (has(front[k])) return `it declares ${k}:, which reach past the pinned files`;
   }
   return null;
 }

@@ -558,7 +558,7 @@ export function checkBash(command: string): ConfineVerdict {
 
 /**
  * `workspace/…` for a shell. The file tools expand the prefix themselves
- * (expandVirtual above), but Bash, a script an agent runs, a scripts: tool
+ * (expandVirtual above), but Bash, a script an agent runs, a folder tool
  * and a shell `verify:` see only the filesystem — and there `workspace/` was
  * a folder that did not exist, so the one spelling the docs teach worked in
  * Read and failed in `cat`. For the length of a step the agent's folder holds
@@ -645,7 +645,7 @@ export function linkWorkspace(agentDir: string, workspaceRoot: string): { releas
  * ran it passed on every input.
  *
  * The fix rides NODE_OPTIONS into every child a step starts (the model's
- * Bash, a shell `verify:`, a scripts: tool, the Test button): a preload that
+ * Bash, a shell `verify:`, a folder tool, the Test button): a preload that
  * rewrites argv[1] to its real path, and only when it goes through this
  * link. `--preserve-symlinks-main` was the obvious flag and the wrong one:
  * it applies to EVERY linked entry point, and a `node_modules/.bin` shim

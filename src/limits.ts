@@ -294,7 +294,7 @@ export class CallCounter {
  * Keys an agent's `limits:` names that it cannot use. `known` is every tool
  * name in reach (built-ins, the workspace's and library's tools, this
  * agent's APIs, scripts and MCP servers); `granted` is what this agent's
- * `tools:` (and `apis:`, `scripts:`, `mcpServers:`) gives it. A key that
+ * `tools:` (and `apis:`, `mcpServers:`) gives it. A key that
  * names nothing is an error; a real tool this agent does not hold is a
  * warning — the limit is harmless, and probably a leftover.
  */

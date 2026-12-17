@@ -3,18 +3,20 @@
 // A new workspace starts blank (blankWorkspaceFiles), and the agents worth
 // having in it are usually ones already written and tuned elsewhere — a
 // researcher from one desk, a reviewer from another. Copying them by hand
-// meant opening each file, and missing the skills and scripts that live in
+// meant opening each file, and missing the skill files that live in
 // the agent's own folder. This copies the folder: what the agent IS, never
 // what it has accumulated.
 //
 // Copied: agents/<name>/agent.md and everything authored beside it — its own
-// skills/, scripts/, knowledge/. Not copied: memory/ (what it learned in the
+// skills/, knowledge/. Not copied: memory/ (what it learned in the
 // other workspace's runs), outputs/, state/, the step's workspace link, and
 // the SDK's .claude session files. A fresh copy starts with no lessons that
 // were about somebody else's desk.
 
 import fs from "node:fs";
+import { entriesNoFollow } from "./paths.ts";
 import path from "node:path";
+import { scanFiles } from "./scan.ts";
 import { configMatter } from "./matter.ts";
 import {
   assertSafeName,
@@ -54,7 +56,7 @@ export class AgentImportError extends Error {
 }
 
 /** Accumulated or generated, not authored — never carried to another workspace. */
-const NOT_COPIED = /^agents\/[^/]+\/(memory|outputs|state|workspace|\.claude)(\/|$)|^agents\/[^/]+\/\.claude\.json$/;
+const NOT_COPIED = /^agents\/[^/]+\/(scripts|memory|outputs|state|workspace|\.claude)(\/|$)|^agents\/[^/]+\/\.claude\.json$/;
 
 /** The files `importAgent` would copy, without writing anything. */
 export function agentSourceFiles(tenant: string, from: string, agent: string): string[] {
@@ -95,12 +97,22 @@ export function importAgent(
     );
   }
 
+  const privateScripts = path.join(workspaceDir(tenant, from), "agents", agent, "scripts");
+  if (fs.lstatSync(privateScripts, { throwIfNoEntry: false })?.isDirectory() && entriesNoFollow(privateScripts).some(rel => path.basename(rel) !== ".gitkeep" && fs.lstatSync(path.join(privateScripts, rel)).isFile())) {
+    throw new AgentImportError(`agents/${agent}/scripts/ is retired. Move its helpers into folder tools or skills before importing this agent.`, 409);
+  }
+  const header = `agents/${agent}/agent.md`;
+  const source = readWorkspaceFile(tenant, from, header);
+  const retired = scanFiles([{ path: header, content: source }], { only: ["tool/scripts-field"] })
+    .filter(f => f.rule === "tool/scripts-field");
+  if (retired.length) throw new AgentImportError(retired.map(f => f.message).join("\n"), 409);
+
   const written: string[] = [];
   const message = `import agents/${agent} from ${from}${name !== agent ? ` as ${name}` : ""}`;
   let front: Record<string, unknown> = {};
   const root = workspaceDir(tenant, from);
   for (const src of files) {
-    let content = isSkillAsset(src) ? readPlain(path.join(root, src), { root }) : readWorkspaceFile(tenant, from, src);
+    let content = src === header ? source : isSkillAsset(src) ? readPlain(path.join(root, src), { root }) : readWorkspaceFile(tenant, from, src);
     const rel = src.slice(`agents/${agent}/`.length);
     if (rel === "agent.md" && typeof content === "string") {
       front = configMatter(content).data as Record<string, unknown>;
@@ -137,14 +149,6 @@ function missingFor(tenant: string, to: string, name: string, front: Record<stri
   }
   const noSkill = list(front.skills).filter((s) => !skills.has(s));
   if (noSkill.length) out.push(`skills not in ${to} or the account library: ${noSkill.join(", ")}`);
-
-  const scripts = list(front.scripts).filter(
-    (s) =>
-      !fs.existsSync(path.join(ws, "agents", name, "scripts", s)) &&
-      !fs.existsSync(path.join(ws, "scripts", s)) &&
-      !fs.existsSync(path.join(libraryDir(tenant), "scripts", s)),
-  );
-  if (scripts.length) out.push(`scripts not in ${to}: ${scripts.join(", ")} — copy them into scripts/`);
 
   let have: Set<string>;
   try {

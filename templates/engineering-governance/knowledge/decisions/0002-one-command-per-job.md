@@ -21,7 +21,7 @@ anything. Related options are easier to find as choices of one command.
 ## Decision
 
 The second. The list of top-level commands is one file the CLI and its tests
-read (`cli/commands.json` here; set yours in `scripts/controls/config.json`).
+read (`cli/commands.json` here; set yours in `skills/controls/scripts/config.json`).
 Adding to it asks the owner.
 
 ## Consequences
@@ -30,4 +30,4 @@ Whoever needs a new command writes why no existing command can hold it.
 
 ## Controls
 
-[top-level-commands](../../scripts/controls/top-level-commands.mjs)
+[top-level-commands](../../skills/controls/scripts/top-level-commands.mjs)

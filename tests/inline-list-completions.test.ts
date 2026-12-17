@@ -13,7 +13,6 @@ const VOCAB: Vocabulary = {
   skills: ["outreach"],
   tools: ["site_repo", "site_run", "cf_deploy"],
   secrets: ["CF_TOKEN"],
-  scripts: [],
   types: [],
 };
 

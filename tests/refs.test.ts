@@ -120,7 +120,6 @@ const VOCAB: Vocabulary = {
   skills: ["outreach", "house-style"],
   tools: ["site_repo", "search"],
   secrets: [],
-  scripts: [],
   types: [],
   docs: [{ name: "sources", hint: "knowledge" }],
 };

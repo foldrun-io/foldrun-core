@@ -117,7 +117,7 @@ test("the trigger and effort lists are the schema's — store re-exports them", 
   assert.deepEqual(FRONTMATTER.flow.find((f) => f.key === "trigger")!.values, FLOW_TRIGGERS);
 });
 
-const VOCAB: Vocabulary = { agents: [], flows: [], skills: [], tools: [], secrets: [], scripts: [], types: [] };
+const VOCAB: Vocabulary = { agents: [], flows: [], skills: [], tools: [], secrets: [], types: [] };
 /** Everything the editor would ever offer at the start of a frontmatter
  *  line: the list shows 16 at a time and narrows as you type, so ask with
  *  every letter and with each field's own name. */

@@ -14,16 +14,16 @@ const agent = path.join(ws, "agents/notetaker");
 test("a Docker-run script sees the workspace's and the account's tools/, not only scripts/", () => {
   const mounts = scriptMounts(agent, "default");
   assert.equal(mounts[path.join(ws, "tools")], "/workspace-tools");
-  assert.equal(mounts[path.join(ws, "scripts")], "/workspace-scripts");
+  assert.equal(mounts[path.join(ws, "scripts")], undefined);
   assert.ok(Object.values(mounts).includes("/library-tools"), "the account's tools/ is mounted");
-  assert.ok(Object.values(mounts).includes("/library-scripts"), "the account's scripts/ is mounted");
+  assert.ok(!Object.values(mounts).includes("/library-scripts"));
 });
 
 test("a folder tool's code maps into its mount; the agent's own files into /workspace", () => {
   const mounts = scriptMounts(agent, "default");
   assert.equal(containerPath(path.join(ws, "tools/wordcount/run.py"), agent, mounts), "/workspace-tools/wordcount/run.py");
   assert.equal(containerPath(path.join(agent, "scripts/x.py"), agent, mounts), "/workspace/scripts/x.py");
-  assert.equal(containerPath(path.join(ws, "scripts/y.py"), agent, mounts), "/workspace-scripts/y.py");
+  assert.equal(containerPath(path.join(ws, "scripts/y.py"), agent, mounts), path.join(ws, "scripts/y.py"));
 });
 
 test("a path is mapped by containment, not by a text prefix; text that is not a path is left alone", () => {
