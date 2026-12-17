@@ -41,6 +41,9 @@ import type { TestEffect } from "./test-mode.ts";
 import type { OperatorEvent } from "./operator.ts";
 import matter, { frontmatterErrorText, configMatter } from "./matter.ts";
 import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
+import { parseDuration, parseWait, wholeSeconds } from "./flow-option-values.ts";
+
+export { parseDuration, parseWait, whenRowsPath } from "./flow-option-values.ts";
 
 /**
  * The frontmatter of one markdown file, as the runtime reads it. Exported
@@ -1940,32 +1943,6 @@ export const PARALLEL_CAP = 20;
  *  calls included; a step that needs more than this is not one step. */
 export const MAX_TURNS_CAP = 500;
 
-/** "90s", "30m", "4h", "3d" — or a bare number of seconds. Clamped to 30
- *  days: a wait is a pause in a flow, not a second scheduler. */
-export function parseWait(value: string): number | undefined {
-  const secs = parseDuration(value);
-  return secs === undefined ? undefined : Math.min(secs, 30 * 86400);
-}
-
-/** The one duration grammar every key shares — `wait:`, `timeout:`, the
- *  flow's `throttle:`/`debounce:`/`sla:` — as whole seconds, at least 1
- *  (a positive duration under a second is one second).
- *  Undefined for anything that is not one: the caller says what the key
- *  was, because "not a duration" is only useful with the line it names. */
-export function parseDuration(value: string): number | undefined {
-  const m = value.trim().match(/^(\d+(?:\.\d+)?)\s*([smhd]?)$/i);
-  if (!m) return undefined;
-  const mult = { "": 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2].toLowerCase() as "" | "s" | "m" | "h" | "d"];
-  return wholeSeconds(Number(m[1]) * mult);
-}
-
-/** Seconds as the platform keeps them: whole, and a positive duration under
- *  a second is one second, never zero (FOL-729: `debounce: 0.1` was read as
- *  0 by the parser and as a debounce by check). */
-function wholeSeconds(secs: number): number | undefined {
-  return Number.isFinite(secs) && secs > 0 ? Math.max(1, Math.round(secs)) : undefined;
-}
-
 /** `timeout:` — the same units `wait:` takes, and no ceiling: the platform
  *  sets no clock of its own, so the author's number stands as written.
  *  `timeout: 15m` was `Math.max(1, Number("15m") || 0)` — one second — and
@@ -2042,17 +2019,6 @@ export function unquote(raw: string): string {
  * The marker must also END at a boundary, so BLOCKED does not match
  * BLOCKEDBY.
  */
-/**
- * The path of a `when: rows of <path>` condition, or null when the condition
- * is a marker. `rows of` is the phrase `each:` uses for the same file, so a
- * flow reads a CSV one way in both. The whole phrase is required: a bare
- * `when: ROWS` stays the marker it always was.
- */
-export function whenRowsPath(when: string): string | null {
-  const m = when.trim().match(/^rows\s+of\s+(\S.*)$/i);
-  return m ? m[1].trim() : null;
-}
-
 /** Strip markdown and punctuation from an approval line, e.g. `**APPROVED.**`. */
 export function normalizeUntilLine(line: string): string {
   return trimChars(trimChars(line.trim(), "#>-*_`"), ".!:,*_`").trim();
