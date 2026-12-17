@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } from "../src/run-container.ts";
 import { startFlowRun, waitForRun, commandExitedZero, actedThenFailedCheck, commandRetrySafe, commandAttemptFrom, commandEndUnknown, commandRescueSafe } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
-import type { FlowStep } from "../src/store.ts";
+import { parseFlow, type FlowStep } from "../src/store.ts";
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
 
@@ -80,6 +80,53 @@ test("in a sandbox: the command, its stdin and files go in; no model key or tran
     assert.deepEqual(a.input.apis, []);
     assert.equal(a.input.second, undefined);
     assert.equal(done?.status, "completed");
+  });
+});
+
+test("Existing case and when rules find the last result across a silent command", async () => {
+  const fake: Fake = async ({ input, emit }) => {
+    if (input.command === "true") {
+      emit("info", "run: true", { commandStarted: true });
+      emit("info", "run: the command exited 0", { exitCode: 0 });
+      return { ...ok(""), result: null };
+    }
+    return ok(input.prompt.startsWith("classify") ? "READY" : "branch ran");
+  };
+  await withWs("fake", fake, AGENT, async () => {
+    const raw = "1. [[builder]] — classify\n2. [[builder]]\n   run: true\n"
+      + "3. [[builder]]\n   case: READY\n3. [[builder]]\n   else:\n3. [[builder]]\n   when: READY\n";
+    const run = startFlowRun("acme", "desk", parseFlow("f.md", raw).steps, "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.equal(done.steps[0].result, "READY");
+    assert.ok(!done.steps[1].result, "the command ran silently");
+    assert.equal(done.steps[2].status, "completed");
+    assert.equal(done.steps[3].status, "skipped");
+    assert.equal(done.steps[4].status, "completed");
+  });
+});
+
+test("Command previous files keep full parallel results", async () => {
+  const long = "L".repeat(40_000) + " end of the first answer";
+  const short = "second answer";
+  let previous: string | undefined;
+  const fake: Fake = async ({ input, emit }) => {
+    if (input.prompt.startsWith("first answer")) return ok(long);
+    if (input.prompt.startsWith("second answer")) return ok(short);
+    previous = input.commandFiles?.previous;
+    emit("info", "run: npm test", { commandStarted: true });
+    emit("info", "run: the command exited 0", { exitCode: 0 });
+    return ok("tested");
+  };
+  await withWs("fake", fake, AGENT, async () => {
+    const run = startFlowRun("acme", "desk", [
+      step({ run: undefined, instruction: "first answer" }),
+      step({ run: undefined, instruction: "second answer" }),
+      step({ group: 2 }),
+    ], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed", JSON.stringify(done?.steps.map((s) => s.events.filter((e) => e.type === "error"))));
+    assert.equal(previous, `## Result from builder\n\n${long}\n\n## Result from builder\n\n${short}`);
   });
 });
 

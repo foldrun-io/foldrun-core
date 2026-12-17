@@ -87,6 +87,7 @@ import {
   type ToolDef,
   readFlow,
   markerPresent,
+  normalizeUntilLine,
   whenRowsPath,
   parseApis,
   resolveModel,
@@ -163,7 +164,6 @@ import { NEWER_ACTIONS, resolveActionApi } from "./web-actions.ts";
 import { resolveLanguage, languageName, type LanguageChoice } from "./language.ts";
 import { replyLanguageLine } from "./reply-language.ts";
 import { resolveRegion, deriveLocale, localeProse, regionName, type RegionChoice, type LocaleFacts } from "./locale.ts";
-import { trimChars } from "./paths.ts";
 import { historyOf, conversationSummariesSupported, CONVERSATION_SUMMARIES_NEED_DATABASE, conversationBlock, messagesBlock, type RunContext, type RunInput, type SessionMessage } from "./conversation.ts";
 import { reuseStepProblems, effectiveReuseProblem, resolveManifest, fsManifestIo, reuseKey, entryUsable, answerDigest, replyOnlyVerify, localReuseStore, stepSourceGlobs, stepSourceFilter, type ReuseEntry } from "./step-reuse.ts";
 import { globMatcher } from "./engine-tools.ts";
@@ -399,6 +399,20 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
 export const CONTEXT_CHARS = 30_000;
 /** tools: [desks] — how many other-workspace runs cross into a step, in all. */
 export const DESK_RUNS_CAP = 100;
+
+const LOOP_NOTES_CODE_POINTS = 8_000;
+
+function capLoopNotes(value: string): string {
+  const points: string[] = [];
+  for (const point of value) {
+    if (points.length === LOOP_NOTES_CODE_POINTS) {
+      const cut = "… (cut)";
+      return points.slice(0, LOOP_NOTES_CODE_POINTS - cut.length).join("") + cut;
+    }
+    points.push(point);
+  }
+  return value;
+}
 
 /**
  * What a group is handed from the groups before it: all of them, oldest
@@ -1190,15 +1204,7 @@ export function saysUntilMarker(result: string | null, until: string): boolean {
   if (!marker) return true;
   return (result ?? "")
     .split(/\r?\n/)
-    .some(
-      (line) =>
-        // Strip markdown emphasis and punctuation from BOTH ends: "**APPROVED.**"
-        // is a decision written by someone using bold, not a sentence.
-        // trimChars, not a `[…]+$` regex: that one is quadratic on a
-        // line of tabs, and this is a line an agent wrote.
-        trimChars(trimChars(line.trim(), "#>-*_`"), ".!:,*_`").trim()
-          .toLowerCase() === marker,
-    );
+    .some((line) => normalizeUntilLine(line).toLowerCase() === marker);
 }
 
 export function resolveDocLinks(text: string, workspaceRoot: string): string {
@@ -4090,8 +4096,11 @@ async function runStepBody(
       };
     };
     if (loopNotes) {
-      const { from, reply, round, of } = loopNotes;
-      prompt += `\n\nYour last result was sent back by [[${from}]] (round ${round} of ${of}). It said:\n\n${reply}\n\nFix exactly what it names, then reply again.`;
+      const { from, reply, round, of, draft, sourceRun } = loopNotes;
+      prompt += `\n\nYour last result was sent back by [[${from}]] (round ${round} of ${of}). It said:\n\n${reply}`;
+      if (draft) prompt += `\n\nYour draft from the last pass:\n${draft}`;
+      if (sourceRun) prompt += `\n\nReview from run ${sourceRun}.`;
+      prompt += "\n\nFix exactly what it names, then reply again.";
     }
     if (context) prompt += `\n\n<previous_step_results>\n${context.slice(0, CONTEXT_CHARS)}\n</previous_step_results>`;
     // FOL-668: the files the step's inputs: names (with context: inputs, all it is handed beside its instruction).
@@ -8311,9 +8320,8 @@ function driveRunInner(
       // against is what its steps hold here (FOL-808, savedFileCheck).
       if (!runSecrets.has(run.id)) runSecrets.set(run.id, new Map());
 
-      // Group steps by their group number, ascending. Rebuilt on demand
-      // because two patterns mutate the step list mid-run: fan-out expands a
-      // step into instances, and an evaluator loop winds groups back.
+      // Picks keep their chooser's authored number in the trace, but execute
+      // in a separate group. Reconstruct that group from the saved pickOf.
       const orderedGroups = () => {
         const groups = new Map<number, StepRecord[]>();
         for (const s of run.steps) {
@@ -8321,7 +8329,26 @@ function driveRunInner(
           list.push(s);
           groups.set(s.group, list);
         }
-        return [...groups.entries()].sort(([a], [b]) => a - b).map(([, g]) => g);
+        return [...groups.entries()].sort(([a], [b]) => a - b).flatMap(([, records]) => {
+          const authored: StepRecord[] = [];
+          const batches: StepRecord[][] = [];
+          let picks: StepRecord[] | undefined;
+          for (const s of records) {
+            if (s.pickOf) {
+              if (!picks) {
+                picks = [];
+                batches.unshift(picks); // newest chooser's dispatch ran first
+              }
+              picks.push(s);
+            } else if (picks && isSplicedRecord(s) && !s.subagentOf) {
+              picks.push(s);
+            } else {
+              authored.push(s);
+              if (!isSplicedRecord(s)) picks = undefined;
+            }
+          }
+          return authored.length ? [authored, ...batches] : batches;
+        });
       };
       let ordered = orderedGroups();
 
@@ -8329,6 +8356,7 @@ function driveRunInner(
       // winds back can hand the re-run the same upstream context the first
       // pass saw, instead of its own stale output.
       const groupResults: (string | null)[] = [];
+      const groupPromptResults: (string | null)[] = [];
       const groupConclusions: (string | null)[] = [];
       // Every earlier group, oldest first, so a group-3 reporter sees what
       // group 1 measured and not only what group 2 diagnosed. This used to
@@ -8337,14 +8365,8 @@ function driveRunInner(
       // already in the run. The cap (CONTEXT_CHARS, applied where the prompt
       // is assembled) keeps the newest: when the total is over it, the
       // oldest groups are dropped whole before anything is cut mid-text.
-      const contextBefore = (gi: number) => joinEarlierGroups(groupResults, gi);
-      // What `when:` and `case:` read: the PREVIOUS group's result alone —
-      // the nearest earlier group that produced one, so a routed-past group
-      // between is looked through rather than read as silence. The prompt
-      // gets every earlier group joined (contextBefore); routing must not,
-      // because a verdict two groups back would still open a gate a later
-      // group had overruled: a classifier's BUG line matched a `case: BUG`
-      // three groups on, after the debugger had already answered it.
+      // Routing reads the latest earlier group that produced a result.
+      // Skipped groups and groups that finish silently are transparent.
       const routingBefore = (gi: number): string | null => {
         for (let i = gi - 1; i >= 0; i--) if (groupResults[i]) return groupResults[i];
         return null;
@@ -8359,7 +8381,7 @@ function driveRunInner(
         return undefined;
       };
       // A rescue's result already stands on the step it took over, so the
-      // three handoffs below read the flow's steps only: counting the rescue
+      // handoffs below read the flow's steps only: counting the rescue
       // too handed the next group the same output twice, or a stale one
       // from an evaluator loop's earlier cycle.
       const flowStepsOf = (group: StepRecord[]) => group.filter((s) => !isSplicedRecord(s));
@@ -8383,6 +8405,46 @@ function driveRunInner(
           );
         return results.length ? results.join("\n\n") : null;
       };
+      // Keep route markers and fan-out sources on the original, unbudgeted result.
+      const promptResultsOf = (all: StepRecord[], ordinary: string | null): string | null => {
+        const group = flowStepsOf(all);
+        if (group.length === 1 && group[0].status === "completed" && group[0].pickedNone) {
+          const note = "No workers were selected.";
+          return ordinary ? `${ordinary.slice(0, CONTEXT_CHARS - note.length - 2)}\n\n${note}` : note;
+        }
+        if (!ordinary || group.length < 2 || group.some((s) => s.each || s.item || s.case || s.else)) return ordinary;
+        const results = group.flatMap((s, i) => {
+          if (s.status !== "completed" || !s.result) return [];
+          return [{ label: `## Candidate ${i + 1} (${s.agent})`, result: s.result, conclusion: s.conclusion }];
+        });
+        if (!results.length) return ordinary;
+        const full = results.map(({ label, result }) => `${label}\n\n${result}`).join("\n\n");
+        if (full.length <= CONTEXT_CHARS) return full;
+
+        // Reserve the labels and give short results their full space before
+        // splitting the remaining budget evenly among longer results.
+        const labelChars = results.reduce((n, { label }) => n + label.length + 2, 0);
+        const separatorChars = (results.length - 1) * 2;
+        let remaining = Math.max(0, CONTEXT_CHARS - labelChars - separatorChars);
+        const lengths = results.map(({ result }) => result.length).sort((a, b) => a - b);
+        let limit = 0;
+        for (const [i, length] of lengths.entries()) {
+          limit = Math.floor(remaining / (lengths.length - i));
+          if (length > limit) break;
+          remaining -= length;
+        }
+        const marker = "\n…[truncated]";
+        return results.map(({ label, result, conclusion }) => {
+          if (result.length <= limit) return `${label}\n\n${result}`;
+          const available = Math.max(0, limit - marker.length);
+          const answer = conclusion ? conclusion.slice(0, available) : "";
+          const room = available - answer.length;
+          const text = answer
+            ? answer + (room > 2 && conclusion !== result ? "\n\n" + result.slice(0, room - 2) : "")
+            : result.slice(0, available);
+          return `${label}\n\n${text}${marker.slice(0, limit)}`;
+        }).join("\n\n");
+      };
       // What each step concluded — its final turn — for the handoffs that
       // should read a conclusion rather than a transcript (`each: lines`).
       const conclusionsOf = (all: StepRecord[]): string | null => {
@@ -8393,11 +8455,12 @@ function driveRunInner(
       };
       // Groups already finished before this drive (a resume, or a run picked
       // up after a gate) still carry their results and data on the record.
-      // Rebuilding all three here is what lets the step after an approval
+      // Rebuilding them here is what lets the step after an approval
       // read what came before it, not only the gate's question.
       for (const [i, g] of ordered.entries()) {
         if (g.every((s) => s.status !== "pending" && s.status !== "running" && s.status !== "awaiting-approval")) {
           groupResults[i] = resultsOf(g);
+          groupPromptResults[i] = promptResultsOf(g, groupResults[i]);
           groupConclusions[i] = conclusionsOf(g);
           groupData[i] = dataOf(g);
         }
@@ -8678,12 +8741,9 @@ function driveRunInner(
         save();
       }
       let gi = 0;
-      let context: string | null = null;
-      let ctxData: unknown = undefined;
       while (gi < ordered.length) {
         const group = ordered[gi];
-        context = contextBefore(gi);
-        ctxData = dataBefore(gi);
+        const ctxData = dataBefore(gi);
 
         // A stop at a budget gate (FOL-669) is terminal, whoever drives the
         // run next: nothing more is launched or rescued, the run fails.
@@ -8859,7 +8919,10 @@ function driveRunInner(
           break;
         }
 
-        const ctx = context;
+        const ctx = joinEarlierGroups(groupPromptResults, gi);
+        const commandContext = freshGroup.some((s) => s.run !== undefined)
+          ? joinEarlierGroups(groupResults, gi)
+          : null;
         // The previous group's result — see routingBefore.
         const routing = routingBefore(gi);
 
@@ -9705,7 +9768,7 @@ function driveRunInner(
                   path.join(pDir, "agents", step.agent),
                   tenant,
                   step,
-                  ctx,
+                  step.run === undefined ? ctx : commandContext,
                   save,
                   modelOverride,
                   tags,
@@ -10115,6 +10178,7 @@ function driveRunInner(
           if (resumed) {
             step.events.push({ t: new Date().toISOString(), type: "info", text: `resuming the rescue by [[${step.onFail}]] that an earlier drive started` });
             resumed.rescueOf ??= step.agent;
+            resumed.loopNotes ??= step.loopNotes;
             await rescueExecution(resumed, true, () => {
               resumed.attempts = Math.max(1, resumed.attempts ?? 0);
               resumed.status = "running";
@@ -10177,6 +10241,7 @@ function driveRunInner(
             // FOL-668: what the step may be handed holds for whoever takes it over (Codex r1, A1).
             ...(step.context ? { context: step.context } : {}),
             ...(step.inputs ? { inputs: step.inputs } : {}),
+            ...(step.loopNotes ? { loopNotes: step.loopNotes } : {}),
             attempts: 0,
             status: "pending",
             events: [],
@@ -10347,9 +10412,15 @@ function driveRunInner(
           if (picks.length) {
             run.steps.splice(run.steps.indexOf(chooser) + 1, 0, ...picks);
             ordered.splice(gi + 1, 0, picks);
+            groupResults.splice(gi + 1, 0, null);
+            groupPromptResults.splice(gi + 1, 0, null);
+            groupConclusions.splice(gi + 1, 0, null);
+            groupData.splice(gi + 1, 0, undefined);
           }
           save();
         }
+
+        groupPromptResults[gi] = promptResultsOf(freshGroup, groupResults[gi]);
 
         // Evaluator loop: a completed step with `loop:` whose result lacks
         // its `until:` marker sends this group and the one before it around
@@ -10370,24 +10441,26 @@ function driveRunInner(
             });
             const previous = ordered[gi - 1];
             const round = looper.loop - looper.loopRemaining;
-            const reply = looper.conclusion || looper.result || "";
-            const points = Array.from(reply);
-            const cut = "… (cut)";
             const notes = {
               from: looper.agent,
-              reply: points.length > 8000 ? points.slice(0, 8000 - Array.from(cut).length).join("") + cut : reply,
+              reply: capLoopNotes(looper.conclusion || looper.result || ""),
               round,
               of: looper.loop,
+              criticGroup: looper.group,
             };
+            const recipients = new Set(previous);
             for (const s of [...previous, ...freshGroup]) {
               if (s.status === "skipped" && s.each) continue; // an expanded template stays expanded
               // A rescue answered its own failure and stays as it ended: reset
               // to pending it read as an interrupted rescue, and the next
               // cycle's failure was handed the old one's instructions.
               if (isSplicedRecord(s)) continue;
-              if (previous.includes(s)) {
+              if (recipients.has(s)) {
                 if (s.context === "inputs") delete s.loopNotes;
-                else s.loopNotes = notes;
+                else {
+                  const draft = s.status === "completed" ? s.conclusion || s.result : null;
+                  s.loopNotes = { ...notes, ...(draft ? { draft: capLoopNotes(draft) } : {}) };
+                }
                 s.events.push({
                   t: new Date().toISOString(),
                   type: "info",
@@ -10398,6 +10471,8 @@ function driveRunInner(
               }
               s.status = "pending";
               s.result = null;
+              s.conclusion = null;
+              delete s.data;
               // FOL-668: a loop asks again by design — a reuse: step it winds back runs, never replays.
               if (s.reuse) {
                 delete s.reusedFrom;
@@ -10409,6 +10484,10 @@ function driveRunInner(
             }
             groupResults[gi] = null;
             groupResults[gi - 1] = null;
+            groupPromptResults[gi] = null;
+            groupPromptResults[gi - 1] = null;
+            groupData[gi] = undefined;
+            groupData[gi - 1] = undefined;
             groupConclusions[gi] = null;
             groupConclusions[gi - 1] = null;
             save();

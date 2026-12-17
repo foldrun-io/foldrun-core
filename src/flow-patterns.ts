@@ -20,7 +20,7 @@
 //
 // Pure: string in, string out. The caller reads and writes the file.
 
-import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
+import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, unquote, whenRowsPath, normalizeUntilLine, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
 import { STEP_OPTIONS } from "./frontmatter-fields.ts";
 import { parseStepLimits } from "./limits.ts";
 import { joinGroup, splitToRail, type Groups } from "./arrange.ts";
@@ -57,6 +57,8 @@ export type PatternOptionKey = (typeof PATTERN_OPTION_KEYS)[number];
 export type RuleOptionKey = PatternOptionKey | "output" | "schema" | "parallel" | "max_turns" | "limits" | "timeout" | "preview" | "delegate" | "inputs" | "context" | "reuse";
 export type PatternOptions = Partial<Record<RuleOptionKey, string | null> & { model: null; effort: null }>;
 
+type AgentSlot = { target: string; instruction?: string };
+
 export type PatternEdit =
   /** Chain (at.rail: its own group there) or Parallel (at.column: join
    *  the group in that column). Rail 0 is before every group. */
@@ -68,15 +70,29 @@ export type PatternEdit =
       at: { rail: number } | { column: number };
       options?: PatternOptions;
     }
-  /** Router: a triage step, then one group of case:/else: branches. */
+  /** Router: case:/else: branches read a new decider or the preceding group. */
   | {
       op: "router";
-      router: string;
+      router?: string;
       instruction?: string;
       rail: number;
       cases: { value: string; target: string }[];
       else?: string;
     }
+  | { op: "review"; worker: string; workerInstruction?: string; critic: string; criticInstruction?: string; rail: number; until?: string; loop?: number }
+  | { op: "compare"; candidates: AgentSlot[]; judge: string; judgeInstruction: string; mode: "pick" | "combine"; rail: number }
+  | { op: "workers"; coordinator: string; instruction?: string; roster: string[]; summary?: AgentSlot; rail: number }
+  | { op: "parallel"; targets: AgentSlot[]; rail: number }
+  /** Gap edits configure an existing step or add a step with the behavior already set. Indices are zero-based. */
+  | ({ op: "gap"; rail: number } & (
+      | ({ step?: number; add?: AgentSlot } & (
+          | { action: "approval" }
+          | { action: "ask"; question: string }
+          | { action: "wait"; wait: string }
+        ))
+      | { action: "fallback"; step?: number; target: string }
+      | ({ action: "command"; command: string } & AgentSlot)
+    ))
   /** Fan-out, evaluator loop, ask, wait, rescue — and every other rule an
    *  agent line carries (RULE_OPTION_KEYS): options on one line. */
   | { op: "options"; step: number; set: PatternOptions }
@@ -249,7 +265,7 @@ function newProblems(before: string[], after: string[]): string[] {
  * (compared as a multiset, so a new problem cannot hide behind a fixed one).
  */
 function setStepOptionsLF(raw: string, index: number, set: PatternOptions): string {
-  const before = stepAt(raw, index).problems ?? [];
+  const before = stepAt(raw, index);
   const { lines, first, end } = stepSpan(raw, index);
   const block = lines.slice(first, end);
   const indent = block.slice(1).map((l) => l.match(OPTION_RE)?.[1]).find(Boolean) ?? "   ";
@@ -282,7 +298,14 @@ function setStepOptionsLF(raw: string, index: number, set: PatternOptions): stri
     }
   }
   const out = [...lines.slice(0, first), ...block, ...lines.slice(end)].join("\n");
-  const added = newProblems(before, stepAt(out, index).problems ?? []);
+  const after = stepAt(out, index);
+  if (after.ask && after.waitFor === "event" && !(before.ask && before.waitFor === "event")) {
+    throw new Error("ask: cannot be combined with wait: event");
+  }
+  if (after.approve && after.waitFor === "event" && !(before.approve && before.waitFor === "event")) {
+    throw new Error("approval cannot be combined with wait: event");
+  }
+  const added = newProblems(before.problems ?? [], after.problems ?? []);
   if (added.length) throw new Error(added[0]);
   return out;
 }
@@ -338,10 +361,12 @@ function setStepApproveLF(raw: string, index: number, on: boolean): string {
   if (!m) throw new Error(`line ${index} is not an agent line`);
   const marker = m[2] ?? "";
   if (on) {
-    if (stepAt(raw, index).approve) return raw;
+    const step = stepAt(raw, index);
+    if (step.waitFor === "event") throw new Error("approval cannot be combined with wait: event");
+    if (step.approve) return raw;
     if (marker === "?") return setStepOptionsLF(raw, index, { approve: "true" });
     lines[first] = lines[first].replace(MARKER_RE, "$1!$3");
-    return lines.join("\n");
+    return setStepOptionsLF(lines.join("\n"), index, { approve: null });
   }
   let out = raw;
   if (marker === "!") {
@@ -552,28 +577,179 @@ function pasteStepsLF(
   return { text: out, indices: pasted.map((i) => flat.indexOf(i)).sort((a, b) => a - b) };
 }
 
+/** Presets insert text-only steps. These can change the previous result,
+ *  while `each: items` still finds the nearest upstream JSON data. */
+function assertPatternRail(steps: FlowStep[], groups: Groups, rail: number, inserts: boolean) {
+  if (!Number.isInteger(rail) || rail < 0 || rail > groups.length) throw new Error(`no place ${rail} — 0 to ${groups.length}`);
+  if (!inserts) return;
+  for (let column = rail; column < groups.length; column++) {
+    const group = groups[column].map((i) => steps[i]);
+    if (group.some((step) => step.case || step.else || (step.when && whenRowsPath(step.when) === null)
+      || (column === rail && (step.loop || step.each === "lines")))) {
+      throw new Error("cannot insert between the upstream group and a dependent route or loop, result condition, or result fan-out");
+    }
+    // End the insertion check at a required JSON producer that runs
+    // unconditionally and supplies a result on success.
+    if (group.some((step) => step.output === "json" && !step.subflow && !step.when && !step.each && !step.optional)) break;
+  }
+}
+
+function checkPatternAgent(target: string) {
+  if (typeof target !== "string") throw new Error("an agent target is required");
+  assertSafeName(target, "agent name");
+}
+
+function insertPatternGroupLF(raw: string, rail: number, slots: (AgentSlot & { options?: PatternOptions })[]): string {
+  for (const { target } of slots) checkPatternAgent(target);
+  if (slots.length === 1) return insertFlowStepLF(raw, { ...slots[0], at: { rail } }).text;
+  // Build each slot through the same parser and option writer, then place
+  // the whole group together, even when the list of slots is long.
+  const lines = slots.map((slot) => insertFlowStepLF("", { ...slot, at: { rail: 0 } }).text);
+  return pasteStepsLF(raw, lines.join("\n"), { rail }).text;
+}
+
+function requiredLine(text: string, label: string): string {
+  const line = typeof text === "string" ? oneLine(text) : "";
+  if (!line) throw new Error(`${label} is required`);
+  return line;
+}
+
+function requiredOptionLine(text: string, label: string): string {
+  const line = requiredLine(text, label);
+  if (!unquote(line).trim()) throw new Error(`${label} is required`);
+  return line;
+}
+
+function editGapLF(raw: string, edit: Extract<PatternEdit, { op: "gap" }>, steps: FlowStep[], groups: Groups): string {
+  const inserts = edit.action === "command" || ("add" in edit && edit.add !== undefined);
+  assertPatternRail(steps, groups, edit.rail, inserts);
+  if (edit.action === "command") {
+    requiredLine(edit.command, "command");
+    return insertPatternGroupLF(raw, edit.rail, [{ target: edit.target, instruction: edit.instruction, options: { run: edit.command } }]);
+  }
+  if (edit.action === "fallback") {
+    const previous = groups[edit.rail - 1];
+    const step = edit.step ?? (previous?.length === 1 ? previous[0] : undefined);
+    if (step === undefined || !previous?.includes(step) || steps[step].subflow) {
+      throw new Error("choose an agent in the preceding group to protect");
+    }
+    checkPatternAgent(edit.target);
+    return setStepOptionsLF(raw, step, { "on-fail": edit.target });
+  }
+  const next = groups[edit.rail];
+  let options: PatternOptions;
+  switch (edit.action) {
+    case "approval":
+      options = {};
+      break;
+    case "ask":
+      options = { ask: requiredOptionLine(edit.question, "question") };
+      break;
+    case "wait":
+      options = { wait: requiredLine(edit.wait, "wait") };
+      break;
+    default:
+      throw new Error("unknown gap action");
+  }
+  if (edit.add) {
+    if (next || edit.step !== undefined) throw new Error("add a gated agent at the end of the flow");
+    checkPatternAgent(edit.add.target);
+    const inserted = insertFlowStepLF(raw, { target: edit.add.target, instruction: edit.add.instruction, at: { rail: edit.rail }, options });
+    return edit.action === "approval" ? setStepApproveLF(inserted.text, inserted.index, true) : inserted.text;
+  }
+  const step = edit.step ?? next?.[0];
+  if (step === undefined || !next?.includes(step) || steps[step].subflow) throw new Error("choose an agent in the next group");
+  if (edit.action !== "approval") return setStepOptionsLF(raw, step, options);
+  return setStepApproveLF(raw, step, true);
+}
+
+function applyRailPatternLF(
+  raw: string,
+  edit: Extract<PatternEdit, { rail: number }>,
+): string {
+  const steps = parseFlow("flow.md", raw).steps;
+  const groups = flowGroups(steps);
+  if (edit.op === "gap") return editGapLF(raw, edit, steps, groups);
+  assertPatternRail(steps, groups, edit.rail, true);
+  const rail = edit.rail;
+  switch (edit.op) {
+    case "review": {
+      const until = requiredOptionLine(edit.until ?? "APPROVED", "approval marker");
+      const marker = unquote(until).trim();
+      if (/\[\[([^\]\[\n]+)\]\]/.test(marker)) {
+        throw new Error("approval marker cannot contain a wiki link");
+      }
+      if (normalizeUntilLine(marker) !== marker) {
+        throw new Error("approval marker must stand alone without surrounding markdown or punctuation");
+      }
+      const worker = insertPatternGroupLF(raw, rail, [{ target: edit.worker, instruction: edit.workerInstruction }]);
+      const criterion = oneLine(edit.criticInstruction ?? "Review the preceding draft.");
+      return insertPatternGroupLF(worker, rail + 1, [{
+        target: edit.critic,
+        instruction: `${criterion} If it passes, write ${JSON.stringify(marker)} on a line of its own. Otherwise give specific feedback for revision.`,
+        options: { until, loop: String(edit.loop ?? 2) },
+      }]);
+    }
+    case "compare": {
+      if (edit.candidates.length < 2 || edit.candidates.length > 4) throw new Error("compare needs 2 to 4 candidates");
+      if (edit.mode !== "pick" && edit.mode !== "combine") throw new Error("compare mode is pick or combine");
+      const rubric = requiredLine(edit.judgeInstruction, "judging rubric");
+      const verdict = edit.mode === "pick" ? "Pick one candidate and return its answer, identifying the slot you chose."
+        : "Combine the best parts of the candidate answers into one answer.";
+      const candidates = insertPatternGroupLF(raw, rail, edit.candidates.map(({ target, instruction }) => ({ target, instruction })));
+      return insertPatternGroupLF(candidates, rail + 1, [{ target: edit.judge, instruction: `${rubric} ${verdict}` }]);
+    }
+    case "workers": {
+      if (edit.roster.length < 1 || edit.roster.length > 5) throw new Error("workers needs a roster of 1 to 5 agents");
+      for (const name of edit.roster) checkPatternAgent(name);
+      const coordinator = insertPatternGroupLF(raw, rail, [{
+        target: edit.coordinator, instruction: edit.instruction, options: { delegate: edit.roster.join(", ") },
+      }]);
+      return edit.summary ? insertPatternGroupLF(coordinator, rail + 1, [{
+        target: edit.summary.target,
+        instruction: edit.summary.instruction ?? "Summarize the chosen workers’ results, or explain what the coordinator decided if none ran.",
+      }]) : coordinator;
+    }
+    case "parallel":
+      if (edit.targets.length < 2) throw new Error("parallel needs at least two agents");
+      return insertPatternGroupLF(raw, rail, edit.targets.map(({ target, instruction }) => ({ target, instruction })));
+    case "router": {
+      const cases = (edit.cases ?? []).filter((c) => oneLine(c.value ?? "") && c.target);
+      if (!cases.length) throw new Error("a router needs at least one case: and its agent");
+      const branches: (AgentSlot & { options: PatternOptions })[] = [
+        ...cases.map((c) => ({ target: c.target, options: { case: requiredOptionLine(c.value, "case outcome") } })),
+        ...(edit.else ? [{ target: edit.else, options: { else: "true" } }] : []),
+      ];
+      if (edit.router !== undefined) {
+        const head = insertPatternGroupLF(raw, rail, [{ target: edit.router, instruction: edit.instruction }]);
+        return insertPatternGroupLF(head, rail + 1, branches);
+      }
+      const previous = groups[rail - 1]?.map((i) => steps[i]);
+      if (!previous || previous.some((s) => s.case || s.else || s.delegate?.length || s.subflow)) {
+        throw new Error("the preceding group is not eligible as the decision source");
+      }
+      if (previous.every((s) => s.when || s.each || s.optional || s.run !== undefined)) {
+        throw new Error("the preceding group can finish silently. Choose a required, unconditional agent that calls a model, or add a deciding agent.");
+      }
+      return insertPatternGroupLF(raw, rail, branches);
+    }
+  }
+}
+
 /** One pattern, applied to a flow file. */
 function applyPatternEditLF(raw: string, edit: PatternEdit): string {
   switch (edit.op) {
     case "insert":
       return insertFlowStepLF(raw, edit).text;
-    case "router": {
-      const cases = (edit.cases ?? []).filter((c) => oneLine(c.value ?? "") && c.target);
-      if (!cases.length) throw new Error("a router needs at least one case: and its agent");
-      const head = insertFlowStepLF(raw, { target: edit.router, instruction: edit.instruction, at: { rail: edit.rail } });
-      let text = head.text;
-      const branches: { target: string; options: PatternOptions }[] = [
-        ...cases.map((c) => ({ target: c.target, options: { case: oneLine(c.value) } })),
-        ...(edit.else ? [{ target: edit.else, options: { else: "true" } }] : []),
-      ];
-      branches.forEach((b, k) => {
-        text = insertFlowStepLF(text, {
-          target: b.target,
-          at: k === 0 ? { rail: head.column + 1 } : { column: head.column + 1 },
-          options: b.options,
-        }).text;
-      });
-      return text;
+    case "review":
+    case "compare":
+    case "workers":
+    case "parallel":
+    case "router":
+    case "gap": {
+      const out = applyRailPatternLF(raw, edit);
+      assertNoNewErrors(raw, out, edit.op);
+      return out;
     }
     case "options":
       return setStepOptionsLF(raw, edit.step, edit.set);

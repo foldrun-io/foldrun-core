@@ -82,7 +82,7 @@ import { websocketFromTool, type WebsocketSpec } from "./websocket-spec.ts";
 import { grpcFromTool, targetBase, type GrpcSpec } from "./grpc-tools.ts";
 import { providerPreset, looksOpenAiShaped, PROTECTED_PARAMS, type WireFormat, type AuthShape } from "./providers.ts";
 import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
-import { trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
+import { trimChars, trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
 import type { RunContext, RunInput, ConversationRecord, SessionMessage } from "./conversation.ts";
 import type { RunInputFile } from "./storage.ts";
 import { attachmentSent, deployFile, encodingProblem, fileBytes, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
@@ -2071,6 +2071,11 @@ export function unquote(raw: string): string {
 export function whenRowsPath(when: string): string | null {
   const m = when.trim().match(/^rows\s+of\s+(\S.*)$/i);
   return m ? m[1].trim() : null;
+}
+
+/** Strip markdown and punctuation from an approval line, e.g. `**APPROVED.**`. */
+export function normalizeUntilLine(line: string): string {
+  return trimChars(trimChars(line.trim(), "#>-*_`"), ".!:,*_`").trim();
 }
 
 export function markerPresent(text: string | null | undefined, marker: string): boolean {
@@ -4340,7 +4345,15 @@ export interface StepRecord {
   until?: string;
   loopRemaining?: number;
   /** The latest review that sent this step back, kept across worker restarts. */
-  loopNotes?: { from: string; reply: string; round: number; of: number };
+  loopNotes?: {
+    from: string;
+    reply: string;
+    round: number;
+    of: number;
+    draft?: string;
+    sourceRun?: string;
+    criticGroup?: number;
+  };
   /** Fan-out, carried from the flow — see FlowStep. */
   each?: "lines" | "rows" | "items";
   eachPath?: string;
