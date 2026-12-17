@@ -78,8 +78,8 @@ project have the same two sections:
   notifications* (a project's \`notify:\`), then *MCP servers*, *Remote
   agents* and *APIs & services*, what the agents call.
 
-What starts a flow on its own (a schedule, a watch) is under the project's
-*Triggers*, beside Flows: it is not an outside caller.
+What starts a flow on its own (a schedule, a watch) is not an outside
+caller: it is in the project's **Flows → Triggers** tab.
 
 ${summary}
 
