@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [69.0.0] — 2026-12-17
+
+### Breaking changes
+
+- callers of /v1/workspaces/... move to /v1/projects/...; scripts using --workspace use --project. (143e326)
+
+### api
+
+- project routes at /v1/projects, project:* scopes, --project (R1a) (#482) ([143e326](https://github.com/foldrun-io/foldrun-core/commit/143e326))
+
 ## [68.1.0] — 2026-12-17
 
 ### Widened in the public API
