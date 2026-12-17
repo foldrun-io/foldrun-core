@@ -479,7 +479,7 @@ Indented under an agent's line, any of:
 | \`verify: judge: <claim>\` | a model grades the claim against the output |
 | \`verify: contains:\` / \`not-contains:\` / \`matches:\` / \`file:\` | the cheap checks, no shell |
 | \`model:\` / \`effort:\` | override the flow's default for this agent; \`model: [haiku, sonnet]\` is one per attempt (cheap first, the bigger one only after a failed try) |
-| \`loop: 3\` / \`until: <condition>\` | repeat until it holds, at most 5 |
+| \`loop: 3\` / \`until: <condition>\` | repeat until it holds, at most 5 extra cycles. Steps sent back receive the reviewer’s last reply unless they use \`context: inputs\`. Commands read it from \`$FOLDRUN_LOOP_NOTES_FILE\` |
 | \`each: lines\` | run once per line of the previous result |
 | \`each: rows of <path>\` | run once per CSV row |
 | \`max: 10\` | cap how many iterations \`each:\` produces |

@@ -705,6 +705,9 @@ Rules:
   loop that exhausts its budget fails the step. This is the
   generate-critique-revise pattern with the determinism kept: the file
   decides the shape, the model decides only whether to say the word.
+  Steps sent back receive the reviewer’s last reply unless they use `context: inputs`.
+  Agent steps see it in their prompt. Command steps can read it from
+  `$FOLDRUN_LOOP_NOTES_FILE`. Shortened replies fit within 8,000 Unicode code points including the `… (cut)` marker.
 - **Fan-out** — a step may run once per item of the previous group's result:
 
   ```markdown

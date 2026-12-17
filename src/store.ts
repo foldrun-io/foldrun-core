@@ -4246,6 +4246,8 @@ export interface StepRecord {
   loop?: number;
   until?: string;
   loopRemaining?: number;
+  /** The latest review that sent this step back, kept across worker restarts. */
+  loopNotes?: { from: string; reply: string; round: number; of: number };
   /** Fan-out, carried from the flow — see FlowStep. */
   each?: "lines" | "rows" | "items";
   eachPath?: string;
