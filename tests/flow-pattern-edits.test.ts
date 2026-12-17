@@ -401,7 +401,7 @@ test("Rules: every option of an agent line is written and read back as set", () 
       delegate: "writer, [[editor]]",
       ask: "Which tone?",
       preview: "draft/*.md,  draft/img.png",
-      wait: "event",
+      wait: "90s",
       timeout: "15m",
       max_turns: "20",
       limits: "{web.search: 10}",
@@ -424,7 +424,7 @@ test("Rules: every option of an agent line is written and read back as set", () 
   assert.match(out, /delegate: \[\[writer\]\], \[\[editor\]\]/);
   assert.equal(s.ask, "Which tone?");
   assert.deepEqual(s.preview, ["draft/*.md", "draft/img.png"]);
-  assert.equal(s.waitFor, "event");
+  assert.equal(s.waitSecs, 90);
   assert.equal(s.timeout, 900);
   assert.equal(s.maxTurns, 20);
   assert.deepEqual(s.limits, { "web.search": 10 });
@@ -549,4 +549,200 @@ test("a rule written twice: the set lands on what runs, a clear drops both", () 
   assert.equal(set.match(/retry:/g)?.length, 1);
   const cleared = applyPatternEdit(raw, { op: "options", step: 0, set: { retry: null } });
   assert.doesNotMatch(cleared, /retry:/);
+});
+
+test("Review and repeat inserts a worker and bounded critic atomically", () => {
+  const out = applyPatternEdit(FLOW, {
+    op: "review", rail: 5, worker: "drafter", workerInstruction: "Draft it", critic: "verifier",
+    criticInstruction: "Check every source.",
+  });
+  const draft = onlyStep(out, "drafter");
+  const critic = onlyStep(out, "verifier");
+  assert.equal(draft.instruction, "Draft it");
+  assert.equal(critic.group, draft.group + 1);
+  assert.equal(critic.loop, 2);
+  assert.equal(critic.until, "APPROVED");
+  assert.match(critic.instruction!, /Check every source.*APPROVED.*line of its own/);
+  assert.deepEqual(frame(out), frame(FLOW));
+  assert.throws(() => applyPatternEdit(FLOW, { op: "review", rail: 5, worker: "a", critic: "b", until: " " }), /approval marker/);
+  assert.throws(() => applyPatternEdit(FLOW, { op: "review", rail: 5, worker: "a", critic: "b", loop: 6 }), /1 to 5/);
+});
+
+test("Compare keep repeated candidate slots and their individual instructions in order", () => {
+  const edit = {
+    op: "compare", rail: 0, candidates: [
+      { target: "writer", instruction: "Use prose" },
+      { target: "writer", instruction: "Use bullets" },
+    ], judge: "editor", judgeInstruction: "Prefer citations.", mode: "pick",
+  } as const;
+  const candidates = [...edit.candidates];
+  for (const mode of ["pick", "combine"] as const) {
+    const parsed = parse(applyPatternEdit("", { ...edit, candidates, mode })).steps;
+    assert.deepEqual(parsed.slice(0, 2).map((s) => [s.agent, s.group, s.instruction, s.optional]), [
+      ["writer", 1, "Use prose", false], ["writer", 1, "Use bullets", false],
+    ]);
+    assert.equal(parsed[2].group, 2);
+    assert.match(parsed[2].instruction!, mode === "pick" ? /Prefer citations.*Pick one/ : /Prefer citations.*Combine the best/);
+  }
+  assert.throws(() => applyPatternEdit("", { ...edit, candidates: candidates.slice(0, 1) }), /2 to 4/);
+  assert.throws(() => applyPatternEdit("", { ...edit, candidates, judgeInstruction: "" }), /rubric/);
+});
+
+test("Choose workers and Run together round-trip their groups and agent instructions", () => {
+  const workers = parse(applyPatternEdit("", {
+    op: "workers", rail: 0, coordinator: "lead", instruction: "Choose for each request",
+    roster: ["writer", "editor"], summary: { target: "publisher", instruction: "Summarize their work" },
+  })).steps;
+  assert.deepEqual(workers.map((s) => [s.agent, s.group, s.instruction, s.delegate]), [
+    ["lead", 1, "Choose for each request", ["writer", "editor"]],
+    ["publisher", 2, "Summarize their work", undefined],
+  ]);
+  const parallel = parse(applyPatternEdit("", {
+    op: "parallel", rail: 0, targets: [{ target: "writer", instruction: "Draft" }, { target: "editor" }, { target: "reviewer" }],
+  })).steps;
+  assert.deepEqual(parallel.map((s) => [s.agent, s.group]), [["writer", 1], ["editor", 1], ["reviewer", 1]]);
+  assert.equal(parallel[0].instruction, "Draft");
+  assert.throws(() => applyPatternEdit("", { op: "parallel", rail: 0, targets: [{ target: "a" }] }), /at least two/);
+  assert.throws(() => applyPatternEdit("", { op: "workers", rail: 0, coordinator: "lead", roster: [] }), /1 to 5/);
+});
+
+test("Router can read a preceding group with any number of cases", () => {
+  const cases = ["one", "two", "three", "four"].map((value) => ({ value, target: value }));
+  const edit = { op: "router", rail: 1, cases, else: "other" } as const;
+  const out = parse(applyPatternEdit("1. [[writer]]\n1. [[checker]]\n", edit)).steps;
+  assert.deepEqual(out.map((s) => s.group), [1, 1, 2, 2, 2, 2, 2]);
+  assert.deepEqual(out.slice(2, 6).map((s) => s.case), cases.map((c) => c.value));
+  assert.ok(out[6].else);
+  for (const raw of ["1. [[lead]]\n   delegate: [[writer]]\n", "1. [[flow:nested]]\n"]) {
+    assert.throws(() => applyPatternEdit(raw, edit), /not eligible/);
+  }
+  assert.throws(() => applyPatternEdit("", { ...edit, rail: 0 }), /not eligible/);
+});
+
+test("Gap helpers attach gates and fallback to the selected group, or insert a complete new step", () => {
+  const approval = applyPatternEdit(FLOW, { op: "gap", action: "approval", rail: 2 });
+  assert.equal(onlyStep(approval, "writer").approve, true);
+  const overridden = "1!. [[writer]]\n   approve: false\n";
+  assert.equal(parse(applyPatternEdit(overridden, { op: "gap", action: "approval", rail: 0 })).steps[0].approve, true);
+  const ask = applyPatternEdit("", { op: "gap", action: "ask", rail: 0, add: { target: "writer" }, question: "Which draft?" });
+  assert.equal(onlyStep(ask, "writer").ask, "Which draft?");
+  const wait = applyPatternEdit(FLOW, { op: "gap", action: "wait", rail: 6, add: { target: "writer-next" }, wait: "event" });
+  assert.equal(onlyStep(wait, "writer-next").waitFor, "event");
+  const fallback = { op: "gap", action: "fallback", rail: 2, target: "backup" } as const;
+  assert.throws(() => applyPatternEdit(FLOW, fallback), /preceding group/);
+  assert.equal(onlyStep(applyPatternEdit(FLOW, { ...fallback, step: 2 }), "docs").onFail, "backup");
+  assert.throws(() => applyPatternEdit(FLOW, { ...fallback, step: 4 }), /preceding group/);
+  const command = applyPatternEdit(FLOW, { op: "gap", action: "command", rail: 6, target: "checker", command: "node check.mjs" });
+  assert.equal(onlyStep(command, "checker").run, "node check.mjs");
+  assert.throws(() => applyPatternEdit(FLOW, { op: "gap", action: "command", rail: 6, target: "checker", command: "one\ntwo" }), /one line/);
+});
+
+test("Atomic presets refuse to insert into the groups a route or loop connects", () => {
+  for (const rail of [1, 3]) {
+    assert.throws(() => applyPatternEdit(FLOW, { op: "parallel", rail, targets: [{ target: "a" }, { target: "b" }] }), /route or loop/);
+    assert.throws(() => applyPatternEdit(FLOW, { op: "gap", action: "command", rail, target: "a", command: "pwd" }), /route or loop/);
+    assert.throws(() => applyPatternEdit(FLOW, { op: "router", rail, router: "a", cases: [{ value: "yes", target: "b" }] }), /route or loop/);
+  }
+});
+
+test("Pattern insertion preserves upstream results for conditions and fan-outs", () => {
+  const edit = { op: "parallel", rail: 1, targets: [{ target: "a" }, { target: "b" }] } as const;
+  const flow = (option: string) => `1. [[writer]]\n   output: json\n2. [[reader]]\n   ${option}\n`;
+  for (const option of ["when: APPROVED", "when: ROWS", "each: lines"]) {
+    assert.throws(() => applyPatternEdit(flow(option), edit), /result condition|result fan-out/);
+  }
+  for (const option of ["when: rows of storage/items.csv", "each: rows of storage/items.csv"]) {
+    assert.deepEqual(parse(applyPatternEdit(flow(option), edit)).steps.map((s) => s.agent), ["writer", "a", "b", "reader"]);
+  }
+});
+
+test("A first group cannot supply a route marker past a silent step", () => {
+  const flow = "1. [[writer]]\n   run: true\n2. [[reader]]\n   case: READY\n2. [[backup]]\n   else:\n";
+  const edit = { op: "gap", action: "command", rail: 0, target: "writer", command: "echo READY" } as const;
+  assert.throws(() => applyPatternEdit(flow, edit), /dependent route/);
+});
+
+test("The router preset refuses to bind to a group whose only required step is a command", () => {
+  const flow = "1. [[classifier]]\n2. [[command]]\n   run: true\n2?. [[optional]]\n";
+  const edit = { op: "router", rail: 2, cases: [{ value: "READY", target: "reader" }] } as const;
+  assert.throws(() => applyPatternEdit(flow, edit), /preceding group can finish silently/);
+  assert.equal(onlyStep(applyPatternEdit(flow, { ...edit, router: "decider" }), "reader").case, "READY");
+});
+
+test("Pattern insertion allows a text-only parallel group before a JSON fan-out", () => {
+  const flow = "1. [[producer]]\n   output: json\n2. [[worker]]\n   each: items\n";
+  const out = applyPatternEdit(flow, { op: "parallel", rail: 1, targets: [{ target: "a" }, { target: "b" }] });
+  assert.deepEqual(parse(out).steps.map((s) => [s.agent, s.group, s.output, s.each]), [
+    ["producer", 1, "json", undefined],
+    ["a", 2, undefined, undefined],
+    ["b", 2, undefined, undefined],
+    ["worker", 3, undefined, "items"],
+  ]);
+});
+
+test("Pattern insertion protects routing across groups that can be skipped", () => {
+  const edit = { op: "parallel", rail: 1, targets: [{ target: "a" }, { target: "b" }] } as const;
+  const prefix = "1. [[classifier]]\n2. [[reader]]\n   when: rows of storage/items.csv\n3. [[worker]]\n   each: rows of storage/items.csv\n";
+  for (const option of ["when: READY", "case: READY"]) {
+    assert.throws(() => applyPatternEdit(`${prefix}4. [[publisher]]\n   ${option}\n`, edit), /route or loop/);
+    const flow = `${prefix}3. [[fallback]]\n   output: json\n4. [[publisher]]\n   ${option}\n`;
+    assert.equal(onlyStep(applyPatternEdit(flow, edit), "publisher").group, 5);
+  }
+});
+
+test("Pattern insertion protects routing across silent command and model groups", () => {
+  const edit = { op: "parallel", rail: 1, targets: [{ target: "a" }, { target: "b" }] } as const;
+  for (const command of ["   run: true\n", ""]) {
+    for (const option of ["case: READY", "when: READY"]) {
+      const flow = `1. [[decider]]\n2. [[silent]]\n${command}3. [[publisher]]\n   ${option}\n`;
+      assert.throws(() => applyPatternEdit(flow, edit), /route or loop/);
+    }
+  }
+});
+
+test("Gate edits refuse approval and event waits together unless the gate is replaced", () => {
+  const approval = { op: "gap", action: "approval", rail: 0 } as const;
+  const wait = { op: "gap", action: "wait", rail: 0, wait: "EVENT" } as const;
+  const withEvent = "1. [[writer]]\n   wait: event\n";
+  for (const edit of [approval, { op: "approve", step: 0, on: true }, { op: "options", step: 0, set: { approve: "true" } }] as const) {
+    assert.throws(() => applyPatternEdit(withEvent, edit), /approval cannot be combined with wait: event/);
+  }
+  for (const withApproval of ["1!. [[writer]]\n", "1?. [[writer]]\n   approve: true\n"]) {
+    assert.throws(() => applyPatternEdit(withApproval, wait), /approval cannot be combined with wait: event/);
+    const delay = onlyStep(applyPatternEdit(withApproval, { ...wait, wait: "90s" }), "writer");
+    assert.equal(delay.approve, true);
+    assert.equal(delay.waitSecs, 90);
+    const event = applyPatternEdit(withApproval, { op: "options", step: 0, set: { approve: "false", wait: "event" } });
+    assert.equal(onlyStep(event, "writer").approve, false);
+    assert.equal(onlyStep(event, "writer").waitFor, "event");
+  }
+  const replaced = onlyStep(applyPatternEdit(withEvent, { op: "options", step: 0, set: { wait: null, approve: "true" } }), "writer");
+  assert.equal(replaced.approve, true);
+  assert.equal(replaced.waitFor, undefined);
+});
+
+test("Gate edits reject questions combined with event waits in either order", () => {
+  const ask = { op: "gap", action: "ask", rail: 0, question: "Which draft?" } as const;
+  const wait = { op: "gap", action: "wait", rail: 0, wait: "EVENT" } as const;
+  assert.throws(() => applyPatternEdit("1. [[writer]]\n   wait: event\n", ask), /ask: cannot be combined with wait: event/);
+  const withAsk = applyPatternEdit("1. [[writer]]\n", ask);
+  assert.throws(() => applyPatternEdit(withAsk, wait), /ask: cannot be combined with wait: event/);
+  const withDelay = onlyStep(applyPatternEdit(withAsk, { ...wait, wait: "90s" }), "writer");
+  assert.equal(withDelay.ask, "Which draft?");
+  assert.equal(withDelay.waitSecs, 90);
+});
+
+test("Review preset rejects approval markers the runner would strip", () => {
+  const edit = { op: "review", rail: 0, worker: "writer", critic: "editor" } as const;
+  for (const until of ["APPROVED!", "**APPROVED**", "'APPROVED.'"]) {
+    assert.throws(() => applyPatternEdit("", { ...edit, until }), /approval marker.*punctuation/);
+  }
+  const critic = onlyStep(applyPatternEdit("", { ...edit, until: '"READY: SHIP"' }), "editor");
+  assert.equal(critic.until, "READY: SHIP");
+  assert.match(critic.instruction!, /write "READY: SHIP" on a line of its own/);
+});
+
+test("Review preset rejects markers that could resolve to workspace paths", () => {
+  const edit = { op: "review", rail: 0, worker: "writer", critic: "editor" } as const;
+  assert.throws(() => applyPatternEdit("", { ...edit, until: "[[storage]]" }), /approval marker.*wiki link/);
 });

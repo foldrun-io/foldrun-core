@@ -6,16 +6,77 @@
 //
 //   node --test tests/flow-patterns.test.ts
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { platform, registerPlatform, type IsolatedStepRunner } from "../src/platform.ts";
-import type { ContainerStepInput } from "../src/run-container.ts";
-import { startFlowRun, waitForRun } from "../src/runner.ts";
-import { parseFlow, readRun, type FlowStep } from "../src/store.ts";
+import { CONTEXT_CHARS, createFlowRun, driveRun, startFlowRun, waitForRun } from "../src/runner.ts";
+import { parseFlow, readRun, runFilePath, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { gatherConsults, buildConsultTools } from "../src/agent-tools.ts";
+
+import { platform, registerPlatform, type IsolatedStepRunner } from "../src/platform.ts";
+import type { ContainerStepInput, ContainerStepOutcome, RunInContainerArgs } from "../src/run-container.ts";
+
+async function withExecutor(
+  executor: (args: RunInContainerArgs) => Promise<ContainerStepOutcome>,
+  body: () => Promise<void>,
+) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-patterns-"));
+  const previous = { FOLDRUN_DATA: process.env.FOLDRUN_DATA, FOLDRUN_RUN_ISOLATION: process.env.FOLDRUN_RUN_ISOLATION };
+  const isolation = platform.isolation;
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_RUN_ISOLATION = "pattern-test";
+  registerPlatform({ isolation: { "pattern-test": executor } });
+  try {
+    const ws = path.join(root, "acme/workspaces/desk");
+    for (const name of ["writer", "peer", "editor", "summary", "lead", "a", "b"]) {
+      const dir = path.join(ws, "agents", name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "agent.md"), `---\nname: ${name}\ndescription: test\n---\n`);
+    }
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+    await body();
+  } finally {
+    registerPlatform({ isolation });
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const answer = (result: string): ContainerStepOutcome => ({ status: "completed", result, costUsd: 0 });
+
+function startCheckpoint(steps: FlowStep[]): RunRecord {
+  const run = createFlowRun("acme", "desk", steps, "patterns", "running");
+  writeRun("acme", "desk", run);
+  return run;
+}
+
+async function driveCheckpoint(id: string): Promise<RunRecord> {
+  await driveRun("acme", "desk", readRun("acme", "desk", id)!);
+  return readRun("acme", "desk", id)!;
+}
+
+// Copy the exact on-disk checkpoint as it's committed. Replaying it after
+// the first drive simulates losing the driver at that boundary.
+function captureCheckpoint(t: TestContext, id: string, match: (run: RunRecord) => boolean) {
+  const file = runFilePath("acme", "desk", id);
+  const rename = fs.renameSync;
+  let saved: RunRecord | undefined;
+  t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    rename(...args);
+    if (args[1] !== file || saved) return;
+    const record = readRun("acme", "desk", id)!;
+    if (match(record)) saved = record;
+  });
+  return () => {
+    assert.ok(saved, "the boundary was committed");
+    return saved;
+  };
+}
 
 /** A workspace whose agents answer from stub.md scripts instead of a model. */
 async function withStubbedRun(
@@ -192,7 +253,7 @@ test("loop: winds back one group until the marker appears", () =>
       const [writer, editor] = run.steps;
       assert.equal(calls.writer.length, 2);
       assert.doesNotMatch(calls.writer[0].prompt, /sent back|needs work/);
-      assert.ok(calls.writer[1].prompt.includes("Your last result was sent back by [[editor]] (round 1 of 3). It said:\n\nneeds work\n\nFix exactly what it names, then reply again."));
+      assert.ok(calls.writer[1].prompt.includes("Your last result was sent back by [[editor]] (round 1 of 3). It said:\n\nneeds work\n\nYour draft from the last pass:\ndraft\n\nFix exactly what it names, then reply again."));
       assert.equal(editor.loopNotes, undefined);
       assert.ok(calls.editor.every((call) => !call.prompt.includes("sent back by")));
       assert.match(editor.result ?? "", /APPROVED/);
@@ -214,7 +275,7 @@ test("loop: only the latest review reaches each step sent back", () => {
     assert.ok(calls.writer[2].prompt.includes(reply));
     assert.deepEqual(calls.builder.map((input) => input.commandFiles?.loop_notes), [undefined, fullReview, reply]);
     for (const s of run.steps.filter((s) => s.group === 1)) {
-      assert.deepEqual(s.loopNotes, { from: "editor", reply, round: 2, of: 2 });
+      assert.deepEqual(s.loopNotes, { from: "editor", reply, round: 2, of: 2, criticGroup: 2, draft: "draft" });
     }
   });
 });
@@ -421,3 +482,291 @@ test("a group that was routed past entirely is looked through — the previous R
       assert.equal(by("fixer").status, "completed", "the nearest group that produced a result is the classifier");
     },
   ));
+
+
+test("review prompts receive only the latest critique after a checkpoint reload", async (t) => {
+  const calls: Record<string, string[]> = {};
+  const first = "unique first critique " + "🦊".repeat(8_000);
+  let reviews = 0;
+  await withExecutor(async ({ input }) => {
+    const label = /^do the (\w+) thing/.exec(input.prompt)?.[1] ?? "";
+    (calls[label] ??= []).push(input.prompt);
+    if (label === "editor") return answer([first, "unique second critique", "APPROVED"][reviews++]!);
+    return answer(label === "writer" ? '{"draft":true}' : "done");
+  }, async () => {
+    const run = startCheckpoint([
+      step("a", 1),
+      step("writer", 2, { context: "all", output: "json" }),
+      step("peer", 2),
+      step("editor", 3, { loop: 3, until: "APPROVED" }),
+      step("summary", 4),
+    ]);
+    const captured = captureCheckpoint(t, run.id, (r) =>
+      r.steps[1].status === "pending" && r.steps[3].loopRemaining === 2);
+    assert.equal((await driveCheckpoint(run.id)).status, "completed");
+    assert.doesNotMatch(calls.writer[0], /sent back by/);
+    assert.doesNotMatch(calls.peer[0], /sent back by/);
+    const checkpoint = captured();
+    assert.equal(checkpoint.steps[1].data, undefined);
+    const saved = checkpoint.steps[1].loopNotes!;
+    assert.equal(Array.from(saved.reply).length, 8_000);
+    assert.match(saved.reply, /… \(cut\)$/);
+    assert.equal(saved.draft, '{"draft":true}');
+    assert.ok(checkpoint.steps.slice(0, 1).concat(checkpoint.steps.slice(3)).every((s) => !s.loopNotes));
+    for (const labels of Object.values(calls)) labels.length = 0;
+    reviews = 1;
+    // Simulate a parallel peer's notes saved by #480 before the optional fields existed.
+    const { from, reply, round, of } = checkpoint.steps[2].loopNotes!;
+    checkpoint.steps[2].loopNotes = { from, reply, round, of };
+    writeRun("acme", "desk", checkpoint);
+    const done = await driveCheckpoint(run.id);
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[3].loopRemaining, 1, "APPROVED stops with a revision still available");
+    assert.equal(calls.writer.length, 2);
+    assert.match(calls.writer[0], /Your last result was sent back by \[\[editor\]\] \(round 1 of 3\)/);
+    assert.equal(calls.writer[0].match(/unique first critique/g)?.length, 1);
+    assert.match(calls.writer[0], /Your draft from the last pass:\n\{"draft":true\}\n\nFix exactly/);
+    assert.ok(calls.peer[0].includes(`Your last result was sent back by [[editor]] (round 1 of 3). It said:\n\n${reply}\n\nFix exactly what it names, then reply again.`));
+    assert.match(calls.writer[1], /round 2 of 3\)\. It said:\n\nunique second critique/);
+    assert.doesNotMatch(calls.writer[1], /unique first critique/);
+    for (const prompt of [...calls.editor, ...calls.summary]) assert.doesNotMatch(prompt, /sent back by/);
+  });
+});
+
+test("Inputs-only model steps stay inputs-only after a review rewind", async () => {
+  const writerPrompts: string[] = [];
+  let reviews = 0;
+  await withExecutor(async ({ input }) => {
+    if (input.prompt.startsWith("do the editor thing")) return answer(reviews++ === 0 ? "unique review notes" : "APPROVED");
+    if (input.prompt.startsWith("do the writer thing")) writerPrompts.push(input.prompt);
+    return answer("earlier reply");
+  }, async () => {
+    const run = startCheckpoint([
+      step("a", 1),
+      step("writer", 2, { context: "inputs", inputs: ["storage/draft.md"] }),
+      step("editor", 3, { loop: 1, until: "APPROVED" }),
+    ]);
+    const done = await driveCheckpoint(run.id);
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[1].loopNotes, undefined);
+    assert.equal(writerPrompts.length, 2);
+    for (const prompt of writerPrompts) {
+      assert.match(prompt, /workspace\/storage\/draft\.md/);
+      assert.doesNotMatch(prompt, /sent back by|previous_step_|unique review notes|earlier reply/);
+    }
+  });
+});
+
+test("Reply-only workers receive their own bounded final draft and the matching critique", async () => {
+  const draft = "draft one " + "🦊".repeat(8_000);
+  const writerPrompts: string[] = [];
+  let reviews = 0;
+  await withExecutor(async ({ input }) => {
+    if (input.prompt.startsWith("do the editor thing")) return answer(["fix the second citation", "fix the title", "APPROVED"][reviews++]!);
+    if (input.prompt.startsWith("do the peer thing")) return answer("peer draft");
+    writerPrompts.push(input.prompt);
+    if (writerPrompts.length === 1) return { ...answer(`Thinking out loud.\n${draft}`), conclusion: draft };
+    return answer(`draft ${writerPrompts.length}`);
+  }, async () => {
+    const run = startCheckpoint([step("writer", 1), step("peer", 1), step("editor", 2, { loop: 2, until: "APPROVED" })]);
+    const done = await driveCheckpoint(run.id);
+    assert.equal(done.status, "completed");
+    assert.equal(writerPrompts.length, 3);
+    const revision = writerPrompts[1];
+    assert.match(revision, /sent back by[^]*fix the second citation\n\nYour draft from the last pass:\ndraft one [^]*… \(cut\)\n\nFix exactly/);
+    const shownDraft = revision.split("Your draft from the last pass:\n")[1].split("\n\nFix exactly")[0];
+    assert.equal(Array.from(shownDraft).length, 8_000);
+    assert.doesNotMatch(revision, /Thinking out loud|peer draft/);
+    assert.match(writerPrompts[2], /fix the title\n\nYour draft from the last pass:\ndraft 2\n\nFix exactly/);
+    assert.doesNotMatch(writerPrompts[2], /draft one|fix the second citation/);
+    assert.equal(done.steps[0].loopNotes?.draft, "draft 2");
+    assert.equal(done.steps[1].loopNotes?.draft, "peer draft");
+  });
+});
+
+test("Revision feedback uses the critic's final turn after long narration", async () => {
+  const narration = "Narrating the review. ".repeat(300);
+  const conclusion = "Correct the source citation before submitting.";
+  const writerPrompts: string[] = [];
+  let reviews = 0;
+  await withExecutor(async ({ input }) => {
+    if (input.prompt.startsWith("do the editor thing")) {
+      return reviews++ === 0 ? { ...answer(`${narration}\n${conclusion}`), conclusion } : answer("APPROVED");
+    }
+    writerPrompts.push(input.prompt);
+    return answer("draft");
+  }, async () => {
+    const run = startCheckpoint([step("writer", 1), step("editor", 2, { loop: 2, until: "APPROVED" })]);
+    const done = await driveCheckpoint(run.id);
+    assert.equal(done.status, "completed");
+    assert.equal(writerPrompts.length, 2);
+    assert.match(writerPrompts[1], /Correct the source citation before submitting\./);
+    assert.doesNotMatch(writerPrompts[1], /Narrating the review/);
+    assert.equal(done.steps[0].loopNotes?.reply, conclusion);
+  });
+});
+
+test("A fallback taking over a failed revision receives the notes and previous draft", async () => {
+  let drafts = 0;
+  let reviews = 0;
+  const rescues: string[] = [];
+  await withExecutor(async ({ input }) => {
+    if (input.prompt.includes("<rescue>")) {
+      rescues.push(input.prompt);
+      return answer("corrected draft");
+    }
+    if (input.prompt.startsWith("do the editor thing")) {
+      return answer(reviews++ === 0 ? "Correct the source citation." : "APPROVED");
+    }
+    return drafts++ === 0 ? answer("draft with the old citation")
+      : { status: "failed", result: null, reason: "revision failed", costUsd: 0 };
+  }, async () => {
+    const run = startCheckpoint([
+      step("writer", 1, { onFail: "a" }),
+      step("editor", 2, { loop: 1, until: "APPROVED" }),
+    ]);
+    const done = await driveCheckpoint(run.id);
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[0].result, "corrected draft");
+    assert.equal(rescues.length, 1);
+    assert.match(rescues[0], /sent back by[^]*Correct the source citation\.\n\nYour draft from the last pass:\ndraft with the old citation\n\nFix exactly/);
+  });
+});
+
+test("Parallel handoff preserves full results that fit and shares unused context", async () => {
+  const short = "S".repeat(1_000);
+  for (const long of ["L".repeat(20_000), "L".repeat(40_000)]) {
+    let prompt = "";
+    await withExecutor(async ({ input }) => {
+      if (input.prompt.startsWith("do the a thing")) return answer(long);
+      if (input.prompt.startsWith("do the b thing")) return answer(short);
+      prompt = input.prompt;
+      return answer("judged");
+    }, async () => {
+      const run = startCheckpoint([step("a", 1), step("b", 1), step("editor", 2)]);
+      assert.equal((await driveCheckpoint(run.id)).status, "completed");
+    });
+    const context = /<previous_step_results>\n([\s\S]*?)\n<\/previous_step_results>/.exec(prompt)?.[1];
+    assert.ok(context);
+    const prefix = "## Candidate 1 (a)\n\n";
+    const suffix = `\n\n## Candidate 2 (b)\n\n${short}`;
+    const marker = "\n…[truncated]";
+    const expected = long.length < CONTEXT_CHARS
+      ? long
+      : long.slice(0, CONTEXT_CHARS - prefix.length - suffix.length - marker.length) + marker;
+    assert.equal(context, prefix + expected + suffix);
+  }
+});
+
+test("A silent parallel group preserves a full earlier result in the next prompt", async () => {
+  const earlier = "earlier result ".padEnd(CONTEXT_CHARS, "x");
+  let prompt = "";
+  await withExecutor(async ({ input }) => {
+    if (input.prompt.startsWith("do the writer thing")) return answer(earlier);
+    if (/^do the [ab] thing/.test(input.prompt)) return { status: "completed", result: null, costUsd: 0 };
+    prompt = input.prompt;
+    return answer("summarized");
+  }, async () => {
+    const run = startCheckpoint([step("writer", 1), step("a", 2), step("b", 2), step("summary", 3)]);
+    assert.equal((await driveCheckpoint(run.id)).status, "completed");
+  });
+  const context = /<previous_step_results>\n([\s\S]*?)\n<\/previous_step_results>/.exec(prompt)?.[1];
+  assert.equal(context, earlier);
+});
+
+test("A silent candidate keeps its slot without taking prompt space from earlier results", async () => {
+  const candidate = "## Candidate 2 (editor)\n\nsecond answer";
+  const earlier = "earlier result ".padEnd(CONTEXT_CHARS - candidate.length - 4, "x");
+  let prompt = "";
+  await withExecutor(async ({ input }) => {
+    if (input.prompt.startsWith("earlier")) return answer(earlier);
+    if (input.prompt.startsWith("silent slot")) return { status: "completed", result: null, costUsd: 0 };
+    if (input.prompt.startsWith("second slot")) return answer("second answer");
+    prompt = input.prompt;
+    return answer("summarized");
+  }, async () => {
+    const run = startCheckpoint([
+      step("writer", 1, { instruction: "earlier" }),
+      step("writer", 2, { instruction: "silent slot" }),
+      step("editor", 2, { instruction: "second slot" }),
+      step("summary", 3),
+    ]);
+    assert.equal((await driveCheckpoint(run.id)).status, "completed");
+  });
+  const context = /<previous_step_results>\n([\s\S]*?)\n<\/previous_step_results>/.exec(prompt)?.[1];
+  assert.equal(context?.length, earlier.length + candidate.length + 2, "the earlier result fits in full");
+  assert.equal(context, `${earlier}\n\n${candidate}`);
+});
+
+for (const failed of [false, true]) {
+  test(`compare: ${failed ? "a required failure stops judging" : "reverse completion preserves slot order and both answers"}`, async () => {
+    const seen: string[] = [];
+    let finishSecond!: () => void;
+    const secondFinished = new Promise<void>((resolve) => { finishSecond = resolve; });
+    await withExecutor(async ({ input, emit }) => {
+      if (input.prompt.startsWith("first slot")) {
+        emit("text", "First slot has started responding.");
+        await secondFinished;
+        seen.push("first");
+        const conclusion = "first final answer";
+        return { ...answer("X".repeat(40_000) + "\n" + conclusion), conclusion };
+      }
+      if (input.prompt.startsWith("second slot")) {
+        seen.push("second");
+        setImmediate(finishSecond);
+        return failed ? { status: "failed", result: null, costUsd: 0 } : answer("second answer");
+      }
+      seen.push(input.prompt);
+      return answer("judged");
+    }, async () => {
+      const run = startCheckpoint([
+        step("writer", 1, { instruction: "first slot" }),
+        step("writer", 1, { instruction: "second slot" }),
+        step("editor", 2),
+      ]);
+      const done = await driveCheckpoint(run.id);
+      assert.deepEqual(seen.slice(0, 2), ["second", "first"]);
+      assert.equal(done.status, failed ? "failed" : "completed");
+      if (failed) assert.equal(seen.length, 2);
+      else {
+        assert.match(seen[2], /Candidate 1 \(writer\)\n\nfirst final answer[\s\S]*…\[truncated\][\s\S]*Candidate 2 \(writer\)\n\nsecond answer/);
+        assert.match(done.steps[0].result!, /^X{40000}\nfirst final answer$/);
+      }
+    });
+  });
+}
+
+for (const mode of ["zero", "several", "resume"] as const) {
+  test(`choose workers: summary gets the outputs for ${mode} picks`, async (t) => {
+    const prompts: string[] = [];
+    await withExecutor(async ({ input }) => {
+      prompts.push(input.prompt);
+      if (input.prompt.startsWith("choose")) return answer(mode === "zero" ? "No workers needed." : "Planning note\na: do a\nb: do b");
+      if (input.prompt.startsWith("do a")) return answer("worker A output");
+      if (input.prompt.startsWith("do b")) return answer("worker B output");
+      return answer("summarized");
+    }, async () => {
+      const run = startCheckpoint([
+        step("lead", 1, { instruction: "choose", delegate: ["a", "b"] }),
+        step("summary", 2, { instruction: "summarize" }),
+      ]);
+      const captured = mode === "resume" ? captureCheckpoint(t, run.id, (r) =>
+        r.steps.filter((s) => s.pickOf && s.status === "pending").length === 2) : undefined;
+      assert.equal((await driveCheckpoint(run.id)).status, "completed");
+      if (captured) {
+        prompts.length = 0;
+        writeRun("acme", "desk", captured());
+        assert.equal((await driveCheckpoint(run.id)).status, "completed");
+        assert.equal(prompts.length, 3);
+      }
+      const synthesis = prompts.find((p) => p.startsWith("summarize"))!;
+      if (mode === "zero") {
+        assert.equal(prompts.length, 2);
+        assert.match(synthesis, /No workers needed[\s\S]*No workers were selected/);
+      } else {
+        assert.match(synthesis, /worker A output[\s\S]*worker B output/);
+        for (const p of prompts.filter((p) => /^do [ab]/.test(p))) assert.match(p, /Planning note/);
+      }
+    });
+  });
+}
