@@ -2165,6 +2165,14 @@ export function parseRetry(value: string): Pick<FlowStep, "retry" | "retryModels
   return result;
 }
 
+export function stepGateConflicts(step: Pick<FlowStep, "approve" | "ask" | "waitFor">): string[] {
+  const conflicts: string[] = [];
+  if (step.approve && step.waitFor === "event") conflicts.push("approval cannot be combined with wait: event");
+  if (step.ask && step.waitFor === "event") conflicts.push("ask: cannot be combined with wait: event");
+  if (step.approve && step.ask) conflicts.push("approval cannot be combined with ask:");
+  return conflicts;
+}
+
 export function parseFlow(file: string, raw: string, onRemovedOption?: (line: number, key: string, models?: string[]) => void, onRetryProblem?: (line: number, problem: RetryProblem) => void): FlowInfo {
   // A flow saved with CRLF (Windows, some editors) read as no steps at all:
   // every line kept its "\r", which STEP_RE's `.` will not match. Read it as

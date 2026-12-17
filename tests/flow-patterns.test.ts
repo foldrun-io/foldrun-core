@@ -14,6 +14,7 @@ import path from "node:path";
 import { CONTEXT_CHARS, createFlowRun, driveRun, startFlowRun, waitForRun } from "../src/runner.ts";
 import { parseFlow, readRun, runFilePath, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { gatherConsults, buildConsultTools } from "../src/agent-tools.ts";
+import { applyPatternEdit } from "../src/flow-patterns.ts";
 
 import { platform, registerPlatform, type IsolatedStepRunner } from "../src/platform.ts";
 import type { ContainerStepInput, ContainerStepOutcome, RunInContainerArgs } from "../src/run-container.ts";
@@ -631,6 +632,25 @@ test("A fallback taking over a failed revision receives the notes and previous d
     assert.equal(rescues.length, 1);
     assert.match(rescues[0], /sent back by[^]*Correct the source citation\.\n\nYour draft from the last pass:\ndraft with the old citation\n\nFix exactly/);
   });
+});
+
+test("The parallel preset labels distinct agents in slot order in the next prompt", async () => {
+  const raw = applyPatternEdit("1. [[summary]] — summarize\n", {
+    op: "parallel", rail: 0, targets: [{ target: "b", instruction: "second alphabetically" },
+      { target: "a", instruction: "first alphabetically" }],
+  });
+  let prompt = "";
+  await withExecutor(async ({ input }) => {
+    if (input.prompt.startsWith("second alphabetically")) return answer("B's result");
+    if (input.prompt.startsWith("first alphabetically")) return answer("A's result");
+    prompt = input.prompt;
+    return answer("summarized");
+  }, async () => {
+    const run = startCheckpoint(parseFlow("parallel.md", raw).steps);
+    assert.equal((await driveCheckpoint(run.id)).status, "completed");
+  });
+  const context = /<previous_step_results>\n([\s\S]*?)\n<\/previous_step_results>/.exec(prompt)?.[1];
+  assert.equal(context, "## Candidate 1 (b)\n\nB's result\n\n## Candidate 2 (a)\n\nA's result");
 });
 
 test("Parallel handoff preserves full results that fit and shares unused context", async () => {

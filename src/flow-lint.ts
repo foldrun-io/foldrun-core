@@ -12,7 +12,7 @@
 // blocked — flows still run, warnings are advisory.
 
 import type { FlowInfo, FlowStep } from "./store.ts";
-import { whenRowsPath } from "./store.ts";
+import { stepGateConflicts, whenRowsPath } from "./store.ts";
 import { timezoneProblem } from "./clock.ts";
 import { FILTERABLE_TRIGGERS } from "./trigger-filter.ts";
 import { contextStepWarnings } from "./step-reuse.ts";
@@ -269,6 +269,11 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
 
   flow.steps.forEach((step, i) => {
     const inFirstGroup = step.group === firstGroup;
+
+    for (const message of stepGateConflicts(step)) {
+      warnings.push({ step: i, line: step.line, level: "warn", kind: "gate-conflict", message,
+        detail: "Use one of approval, ask: or wait: event on a step." });
+    }
 
     // A value the parser refused. Not advisory: the run would go ahead on
     // a number the author never wrote — `timeout: 15m` ran as one second
