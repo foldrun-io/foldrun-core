@@ -13,6 +13,26 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [72.0.0] — 2026-12-17
+
+### Breaking changes
+
+- `deployIssues` from `@foldrun/core` — parameter 2 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `agentContext` from `@foldrun/core`
+- `checkFiles` from `@foldrun/core`
+- `ScanOptions` from `@foldrun/core/scan`
+
+### New in the public API
+
+- `libraryOutwardTools` from `@foldrun/core`
+
+- fix(runs): scratch a step makes never becomes project source; readers load definitions first (#491) ([7579f6a](https://github.com/foldrun-io/foldrun-core/commit/7579f6a))
+
 ## [71.0.0] — 2026-12-17
 
 ### Breaking changes
