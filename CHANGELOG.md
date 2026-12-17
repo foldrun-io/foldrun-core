@@ -13,6 +13,25 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [71.0.0] — 2026-12-17
+
+### Breaking changes
+
+- `PatternEdit` from `@foldrun/core` — its declaration changed
+- `PatternEdit` from `@foldrun/core/flow-patterns` — its declaration changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `normalizeUntilLine` from `@foldrun/core`
+
+- feat(flows): agent patterns as one edit each, and a critic loop that revises (FOL-818) (#488) ([5121f49](https://github.com/foldrun-io/foldrun-core/commit/5121f49))
+
 ## [70.0.0] — 2026-12-17
 
 ### Breaking changes
