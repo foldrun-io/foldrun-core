@@ -13,6 +13,38 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [75.0.0] — 2026-12-17
+
+### Breaking changes
+
+- `OwnerSource` from `@foldrun/core` — its declaration changed
+- `resolveOwner` from `@foldrun/core` — parameter 4 changed
+- `parseEval` from `@foldrun/core` — parameter 3 changed
+- `deployIssues` from `@foldrun/core` — parameter 2 changed
+- `planDeploy` from `@foldrun/core` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `AgentInfo` from `@foldrun/core`
+- `FlowInfo` from `@foldrun/core`
+- `WorkspaceSummary` from `@foldrun/core`
+- `EvalInfo` from `@foldrun/core`
+- `LibraryEntry` from `@foldrun/core`
+- `HookDef` from `@foldrun/core/hooks`
+- `ScanOptions` from `@foldrun/core/scan`
+
+### New in the public API
+
+- `parseProjectFlow` from `@foldrun/core`
+- `manifestRequiredProblems` from `@foldrun/core/scan`
+- `documentMetadata` from `@foldrun/core/skill-fields`
+
+### feat
+
+- one header for every file: name, description, owner, metadata (settings plan row 7) (#501) ([c7f4504](https://github.com/foldrun-io/foldrun-core/commit/c7f4504))
+
 ## [74.1.0] — 2026-12-17
 
 - refactor(flows): wait and condition parsers in a dependency-free module (FOL-818 follow-up) (#499) ([ad0bc0b](https://github.com/foldrun-io/foldrun-core/commit/ad0bc0b))
