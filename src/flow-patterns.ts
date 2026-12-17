@@ -20,7 +20,7 @@
 //
 // Pure: string in, string out. The caller reads and writes the file.
 
-import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, unquote, whenRowsPath, normalizeUntilLine, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
+import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, unquote, whenRowsPath, normalizeUntilLine, MARKDOWN_BLOCK_RE, stepGateConflicts, type FlowStep } from "./store.ts";
 import { STEP_OPTIONS } from "./frontmatter-fields.ts";
 import { parseStepLimits } from "./limits.ts";
 import { joinGroup, splitToRail, type Groups } from "./arrange.ts";
@@ -70,10 +70,11 @@ export type PatternEdit =
       at: { rail: number } | { column: number };
       options?: PatternOptions;
     }
-  /** Router: case:/else: branches read a new decider or the preceding group. */
+  /** Router: branches follow a new decider, the group of a selected zero-based step, or the preceding group. */
   | {
       op: "router";
       router?: string;
+      step?: number;
       instruction?: string;
       rail: number;
       cases: { value: string; target: string }[];
@@ -264,8 +265,7 @@ function newProblems(before: string[], after: string[]): string[] {
  * when the parser then has a problem on the step it did not have before
  * (compared as a multiset, so a new problem cannot hide behind a fixed one).
  */
-function setStepOptionsLF(raw: string, index: number, set: PatternOptions): string {
-  const before = stepAt(raw, index);
+function setStepOptionsLF(raw: string, index: number, set: PatternOptions, before = stepAt(raw, index)): string {
   const { lines, first, end } = stepSpan(raw, index);
   const block = lines.slice(first, end);
   const indent = block.slice(1).map((l) => l.match(OPTION_RE)?.[1]).find(Boolean) ?? "   ";
@@ -299,13 +299,10 @@ function setStepOptionsLF(raw: string, index: number, set: PatternOptions): stri
   }
   const out = [...lines.slice(0, first), ...block, ...lines.slice(end)].join("\n");
   const after = stepAt(out, index);
-  if (after.ask && after.waitFor === "event" && !(before.ask && before.waitFor === "event")) {
-    throw new Error("ask: cannot be combined with wait: event");
-  }
-  if (after.approve && after.waitFor === "event" && !(before.approve && before.waitFor === "event")) {
-    throw new Error("approval cannot be combined with wait: event");
-  }
-  const added = newProblems(before.problems ?? [], after.problems ?? []);
+  const added = newProblems(
+    [...stepGateConflicts(before), ...(before.problems ?? [])],
+    [...stepGateConflicts(after), ...(after.problems ?? [])],
+  );
   if (added.length) throw new Error(added[0]);
   return out;
 }
@@ -345,7 +342,7 @@ function setStepOptionalLF(raw: string, index: number, on: boolean): string {
     if (marker === "?") return raw;
     lines[first] = lines[first].replace(MARKER_RE, "$1?$3");
     const out = lines.join("\n");
-    return marker === "!" ? setStepOptionsLF(out, index, { approve: "true" }) : out;
+    return marker === "!" ? setStepOptionsLF(out, index, { approve: "true" }, stepAt(raw, index)) : out;
   }
   if (marker !== "?") return raw;
   lines[first] = lines[first].replace(MARKER_RE, "$1$3");
@@ -362,8 +359,9 @@ function setStepApproveLF(raw: string, index: number, on: boolean): string {
   const marker = m[2] ?? "";
   if (on) {
     const step = stepAt(raw, index);
-    if (step.waitFor === "event") throw new Error("approval cannot be combined with wait: event");
     if (step.approve) return raw;
+    const conflict = newProblems(stepGateConflicts(step), stepGateConflicts({ ...step, approve: true }))[0];
+    if (conflict) throw new Error(conflict);
     if (marker === "?") return setStepOptionsLF(raw, index, { approve: "true" });
     lines[first] = lines[first].replace(MARKER_RE, "$1!$3");
     return setStepOptionsLF(lines.join("\n"), index, { approve: null });
@@ -584,7 +582,8 @@ function assertPatternRail(steps: FlowStep[], groups: Groups, rail: number, inse
   if (!inserts) return;
   for (let column = rail; column < groups.length; column++) {
     const group = groups[column].map((i) => steps[i]);
-    if (group.some((step) => step.case || step.else || (step.when && whenRowsPath(step.when) === null)
+    // An else-only group has no case markers to read.
+    if (group.some((step) => step.case || (step.when && whenRowsPath(step.when) === null)
       || (column === rail && (step.loop || step.each === "lines")))) {
       throw new Error("cannot insert between the upstream group and a dependent route or loop, result condition, or result fan-out");
     }
@@ -670,8 +669,15 @@ function applyRailPatternLF(
   const steps = parseFlow("flow.md", raw).steps;
   const groups = flowGroups(steps);
   if (edit.op === "gap") return editGapLF(raw, edit, steps, groups);
-  assertPatternRail(steps, groups, edit.rail, true);
-  const rail = edit.rail;
+  let rail = edit.rail;
+  if (edit.op === "router" && edit.step !== undefined) {
+    if (edit.router !== undefined) throw new Error("choose an existing decision step or add a deciding agent");
+    const selected = edit.step;
+    const column = groups.findIndex((group) => group.includes(selected));
+    if (column < 0) throw new Error("choose an existing decision step");
+    rail = column + 1;
+  }
+  assertPatternRail(steps, groups, rail, true);
   switch (edit.op) {
     case "review": {
       const until = requiredOptionLine(edit.until ?? "APPROVED", "approval marker");

@@ -24,6 +24,7 @@ import {
   pasteSteps,
 } from "../src/flow-patterns.ts";
 import { lintFlow } from "../src/flow-lint.ts";
+import { checkFiles } from "../src/deploy.ts";
 
 const FLOW = `---
 name: desk
@@ -619,6 +620,19 @@ test("Router can read a preceding group with any number of cases", () => {
   assert.throws(() => applyPatternEdit("", { ...edit, rail: 0 }), /not eligible/);
 });
 
+test("Router inserts branches immediately after the selected decision step's group", () => {
+  const raw = "1. [[research]]\n2. [[decide]]\n2. [[peer]]\n3. [[summarize]]\n";
+  const edit = {
+    op: "router", rail: 3, step: 1, cases: [{ value: "READY", target: "publish" }],
+  } as const;
+  const out = parse(applyPatternEdit(raw, edit)).steps;
+  assert.deepEqual(out.map((s) => [s.agent, s.group]), [
+    ["research", 1], ["decide", 2], ["peer", 2], ["publish", 3], ["summarize", 4],
+  ]);
+  assert.throws(() => applyPatternEdit(raw, { ...edit, step: 9 }), /existing decision step/);
+  assert.throws(() => applyPatternEdit(raw, { ...edit, router: "new-decider" }), /existing decision step/);
+});
+
 test("Gap helpers attach gates and fallback to the selected group, or insert a complete new step", () => {
   const approval = applyPatternEdit(FLOW, { op: "gap", action: "approval", rail: 2 });
   assert.equal(onlyStep(approval, "writer").approve, true);
@@ -730,6 +744,33 @@ test("Gate edits reject questions combined with event waits in either order", ()
   const withDelay = onlyStep(applyPatternEdit(withAsk, { ...wait, wait: "90s" }), "writer");
   assert.equal(withDelay.ask, "Which draft?");
   assert.equal(withDelay.waitSecs, 90);
+});
+
+test("Hand-written conflicting gates warn in check and new approval plus ask edits are refused", () => {
+  const flows = [
+    ["1!. [[writer]]\n   wait: event\n", "approval cannot be combined with wait: event"],
+    ["1. [[writer]]\n   approve: true\n   wait: EVENT\n", "approval cannot be combined with wait: event"],
+    ["1. [[writer]]\n   ask: Which draft?\n   wait: event\n", "ask: cannot be combined with wait: event"],
+    ["1!. [[writer]]\n   ask: Which draft?\n", "approval cannot be combined with ask:"],
+  ] as const;
+  for (const [content, message] of flows) {
+    const findings = checkFiles([{ path: "flows/desk.md", content }]);
+    assert.equal(findings.find((f) => f.message === message)?.level, "warn", content);
+  }
+  const ask = "1. [[writer]]\n   ask: Which draft?\n";
+  assert.throws(() => setStepApprove(ask, 0, true), /approval cannot be combined with ask:/);
+  assert.throws(() => setStepOptions("1!. [[writer]]\n", 0, { ask: "Which draft?" }), /approval cannot be combined with ask:/);
+  assert.doesNotThrow(() => setStepOptions(ask, 0, { ask: null, approve: "true" }));
+});
+
+test("Making a step optional preserves its existing approval and question gates", () => {
+  const raw = "1!. [[writer]]\n   ask: Which draft?\n";
+  const out = applyPatternEdit(raw, { op: "optional", step: 0, on: true });
+  assert.equal(out, "1?. [[writer]]\n   ask: Which draft?\n   approve: true\n");
+  const step = onlyStep(out, "writer");
+  assert.equal(step.optional, true);
+  assert.equal(step.approve, true);
+  assert.equal(step.ask, "Which draft?");
 });
 
 test("Review preset rejects approval markers the runner would strip", () => {

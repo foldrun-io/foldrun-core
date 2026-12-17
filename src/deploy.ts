@@ -536,9 +536,8 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
     if (!/^flows\/[^/]+\.md$/.test(f.path)) continue;
     let flow;
     try { flow = parseFlow(path.basename(f.path), f.content); } catch { continue; }
-    if (!outwardAgents.length && !flow.steps.some((s) => s.reuse)) continue;
     for (const w of lintFlow(flow, { agents: agentNames, outwardAgents, reuseAgents })) {
-      if (w.kind === "outward") out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "outward" });
+      if (w.kind === "outward" || w.kind === "gate-conflict") out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: w.kind });
       else if (w.message.startsWith("reuse: —") && w.message.includes(" cannot reuse an answer: ")) out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "reuse" });
     }
   }
