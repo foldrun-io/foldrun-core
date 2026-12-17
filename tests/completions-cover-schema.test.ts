@@ -218,7 +218,8 @@ test("every offered field and step option value round-trips through YAML and its
           for (const item of ctx?.items ?? []) {
             const mapping = before.slice(prefix.length, ctx!.from) + (item.insert ?? item.label) + end;
             const parsed = matter("---\n" + mapping + "\n---").data;
-            assert.deepEqual(validateSchema(parsed, schema), [], kind + ": " + mapping);
+            const complete = schema.required?.includes("description") ? { description: "Use this on request", ...parsed } : parsed;
+            assert.deepEqual(validateSchema(complete, schema), [], kind + ": " + mapping);
           }
         }
       }

@@ -549,8 +549,13 @@ hooks, disallowedTools, permissionMode, secrets, sandbox, resources), and in AGE
 (judge). A block reads exactly as the same keys at the top; a key written
 both ways is refused (\`config/conflict\`). \`foldrun docs four-jobs\`.
 
-Only \`name\` and the prose are required. Every other field widens or narrows
-what the agent can reach, and the default is narrow.
+Agents, flows, skills, tools, hooks, evals and team or project AGENTS.md share
+four header fields. \`name\` defaults to the file or folder name (the team or
+project name for AGENTS.md). Check warns if it differs. \`description\` says
+what the file is for and when to use it, and is required on skills and tools.
+\`owner\` defaults to the project's owner, then the team's. \`metadata\` is
+a map of your own keys for display and API readers. The runner ignores it.
+\`license\` and \`compatibility\` are skill fields.
 
 \`timezone:\` is nearest-wins all the way down: the agent's own, else its
 flow's, else the project's AGENTS.md, else the account's, else UTC. It sets

@@ -18,7 +18,11 @@ import { parseFlow, STEP_OPTION_KEYS } from "../src/store.ts";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { cronProblem, parseCron } from "../src/cron.ts";
 import { nearestField } from "../src/scan.ts";
+import { documentName, metadataOf, resolveOwner } from "../src/document-header.ts";
+import { manifestRequiredProblems, scanFiles } from "../src/scan.ts";
+import { frontmatterJsonSchema } from "../src/frontmatter-json-schema.ts";
 import { configMatter } from "../src/matter.ts";
+import { checkFiles, deployIssues } from "../src/deploy.ts";
 
 const src = (f: string) => fs.readFileSync(path.join(import.meta.dirname, "..", "src", f), "utf8");
 const keys = (kind: SchemaKind) => new Set(FRONTMATTER[kind].map((f) => f.key));
@@ -68,7 +72,7 @@ test("every agent and AGENTS.md field any core file reads is in its own schema, 
   const store = src("store.ts");
   // listWorkspaces reads each project's AGENTS.md as `….data`.
   const projects = store.slice(store.indexOf("export function listWorkspaces"));
-  for (const m of projects.slice(0, projects.indexOf("\nexport function")).matchAll(/\.data\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) workspace.add(m[1]!);
+  for (const m of projects.slice(0, projects.indexOf("\n// ---------- file management")).matchAll(/\.data\??\.([A-Za-z_][A-Za-z0-9_]*)/g)) workspace.add(m[1]!);
   // A key list walked as front[k] (step-reuse): every literal in a `for … of [ … ]` beside one.
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
     for (const m of fs.readFileSync(path.join(dir, f), "utf8").matchAll(/for \(const (\w+) of \[([^\]]*)\][^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*\bfront\[\1\]/g)) {
@@ -202,7 +206,7 @@ test("values: what does nothing is reported, every alias and well-formed value i
   ]);
   assert.deepEqual(p("flow", { language: "en" }), ["config/unknown-field language"]);
   assert.match(frontmatterProblems("flow", { language: "en" }, nearestField)[0]!.message, /read in an agent or AGENTS\.md, not in a flow/);
-  assert.deepEqual(p("tool", { transport: "HTTP", methods: "GET,POST", rate: "10/m" }), []);
+  assert.deepEqual(p("tool", { description: "Look up a record", transport: "HTTP", methods: "GET,POST", rate: "10/m" }), []);
   assert.deepEqual(p("agents-md", { budget: "50/month", priority: "high", concurrency: 2, model: "max" }), ["config/unknown-field model"]);
   assert.deepEqual(p("agents-md", { compute: { vcpu: 4, memory: "8Gi" } }), []);
   assert.deepEqual(p("agents-md", configMatter("---\ngovernance:\n  compute: { vcpu: 2 }\n---\n").data), [], "a governance field");
@@ -254,8 +258,75 @@ test("a value built to break a check is a finding; a skill with no frontmatter i
   assert.deepEqual(found.map((f) => f.rule), ["config/missing-field"]);
 });
 
+test("headerless Markdown needs a description only in a manifest", () => {
+  const files = [
+    "skills/skill.md", "skills/SKILL.md", "knowledge/skills/example/skill.md",
+    "knowledge/skills/example/SKILL.md", "skills/real/SKILL.md", "agents/writer/skills/real/SKILL.md",
+    "library/skills/real/SKILL.md", "tools/real/tool.md",
+  ].map((path) => ({ path, content: "# Just Markdown\n" }));
+  const missing = scanFiles(files, { only: ["config/missing-field"] }).map((f) => f.file);
+  assert.deepEqual(missing.sort(), files.slice(4).map((f) => f.path).sort());
+});
+
+test("flat skills with frontmatter warn about missing or blank descriptions", () => {
+  const files = [
+    { path: "skills/report.md", content: "---\nname: report\n---\n" },
+    { path: "library/skills/blank.md", content: '---\ndescription: "  "\n---\n' },
+    { path: "skills/ignored.md", content: "---\nname: ignored\n---\n<!-- foldrun-ignore-file config/missing-field: example -->\n" },
+    { path: "skills/valid.md", content: "---\ndescription: Make a report.\n---\n" },
+  ];
+  assert.deepEqual(scanFiles(files, { only: ["config/missing-field"] }).map((f) => [f.file, f.level]), [
+    ["library/skills/blank.md", "warn"], ["skills/report.md", "warn"],
+  ]);
+  assert.ok(deployIssues(files).every((f) => !f.message.includes("[config/missing-field]")));
+});
+
+test("manifest classification keeps slash paths under Windows normalization", (t) => {
+  t.mock.method(path, "normalize", path.win32.normalize);
+  const sep = path.sep;
+  t.after(() => { path.sep = sep; });
+  path.sep = path.win32.sep;
+  for (const path of ["./skills/report/SKILL.md", "tools/lookup/tool.md"]) {
+    assert.deepEqual(manifestRequiredProblems({ path, content: "# Missing description\n" }).map((p) => p.rule), ["config/missing-field"]);
+  }
+});
+
+test("deploy checks the last copy of each normalized manifest path", () => {
+  const path = "tools/report/tool.md";
+  const missing = { path: `./${path}`, content: "---\nname: report\n---\n" };
+  const valid = { path, content: "---\ndescription: Make a report.\n---\n" };
+  assert.deepEqual(deployIssues([missing, valid]).filter((f) => f.message.includes("[config/missing-field]")), []);
+  assert.deepEqual(deployIssues([valid, missing]).filter((f) => f.message.includes("[config/missing-field]")).map((f) => f.where), [missing.path]);
+});
+
+test("checked saves and deploys agree on required descriptions", () => {
+  const manifests = new Set(["tools/report/tool.md", "./tools/report/tool.md", "skills/report/SKILL.md", "skills/build/SKILL.md"]);
+  for (const path of [...manifests, "tools/report.md", "skills/report.md", "knowledge/skills/example/SKILL.md"]) {
+    for (const header of ["name: report", 'description: "   "', "description: Write a report on request."]) {
+      const files = [{ path, content: `---\n${header}\n---\n\nInstructions.\n<!-- foldrun-ignore-file config/missing-field: example waiver -->\n` }];
+      const checked = checkFiles(files).filter((f) => f.rule === "config/missing-field");
+      const deployed = deployIssues(files).filter((f) => f.message.includes("[config/missing-field]"));
+      const count = manifests.has(path) && !header.startsWith("description: Write") ? 1 : 0;
+      assert.equal(checked.length, count, path + header);
+      assert.ok(checked.every((f) => f.level === "error"));
+      assert.deepEqual(deployed, checked.map((f) => ({ where: f.file, message: `${f.message} [${f.rule}]` })));
+    }
+  }
+  const files = ["tools/report/tool.md", "skills/report/SKILL.md"].map((path) => ({ path, content: "# Report\n" }));
+  assert.equal(deployIssues(files).filter((f) => f.message.includes("[config/missing-field]")).length, 2);
+});
+
+test("unreadable skill YAML blocks deploy while a recoverable description passes", () => {
+  const files = [
+    { path: "skills/broken/SKILL.md", content: "---\nname: [broken\n---\n\nInstructions.\n" },
+    { path: "skills/recovered/SKILL.md", content: "---\ndescription: Reports: use for weekly summaries.\n---\n\nInstructions.\n" },
+  ];
+  assert.deepEqual(checkFiles(files).filter((f) => f.level === "error" && f.rule === "config/missing-field").map((f) => f.file), [files[0].path]);
+  assert.deepEqual(deployIssues(files).filter((f) => f.message.includes("[config/missing-field]")).map((f) => f.where), [files[0].path]);
+});
+
 test("rate: the runtime's grammar; a step option on an agent holding a map is a finding, not a crash", () => {
-  const p = (data: Record<string, unknown>, kind: SchemaKind = "tool") => frontmatterProblems(kind, data, nearestField).map((x) => `${x.rule} ${x.key}`);
+  const p = (data: Record<string, unknown>, kind: SchemaKind = "tool") => frontmatterProblems(kind, kind === "tool" ? { description: "Look up a record", ...data } : data, nearestField).map((x) => `${x.rule} ${x.key}`);
   for (const ok of ["1.5/s", "100/minute", "10/m", 2]) assert.deepEqual(p({ rate: ok }), [], String(ok));
   for (const bad of ["0/s", "fast", "10/fortnight"]) assert.deepEqual(p({ rate: bad }), ["config/invalid-value rate"], bad);
   assert.deepEqual(p({ timeout: { toString: "nope" } }, "agent"), ["config/unknown-field timeout"]);
@@ -293,4 +364,44 @@ test("the removed reply limit is absent from the schema and ignored even with an
   assert.equal(s.wrapped, undefined);
   assert.equal(s.problems, undefined);
   assert.equal(s.retry, 2);
+});
+
+const headerFiles = [
+  ["agent", "agents/report/agent.md", "report"],
+  ["flow", "flows/report.md", "report"],
+  ["skill", "agents/writer/skills/report/SKILL.md", "report"],
+  ["tool", "library/tools/report/tool.md", "report"],
+  ["hook", "hooks/report/hook.md", "report"],
+  ["eval", "evals/report.md", "report"],
+  ["agents-md", "AGENTS.md", "project"],
+  ["agents-md", "AGENTS.md", "team"],
+] as const;
+
+for (const [kind, file, name] of headerFiles) {
+  test(`shared header for ${kind} (${name})`, () => {
+    const options = { scopeName: name, only: ["config/missing-field", "config/invalid-value"] };
+    const findings = (header: string) => scanFiles([{ path: file, content: `---\n${header}\n---\n\nInstructions.\n` }], options);
+    assert.equal(documentName(file, name), name);
+    const metadata = "metadata: { model: [never-a-model], owner: ignored, on: [run.before] }";
+    const valid = `description: Write a report on request.\n${metadata}`;
+    assert.deepEqual(findings(valid), []);
+    assert.deepEqual(findings(`name: other\n${valid}`).map(({ rule, level }) => [rule, level]), [["config/invalid-value", "warn"]]);
+    assert.deepEqual(findings(metadata).map(({ rule, level }) => [rule, level]),
+      kind === "skill" || kind === "tool" ? [["config/missing-field", "error"]] : []);
+    assert.deepEqual(frontmatterJsonSchema(kind).required, kind === "skill" || kind === "tool" ? ["description"] : undefined);
+    const data = configMatter(`---\n${valid}\n---\n`).data;
+    assert.deepEqual(metadataOf(data.metadata), { model: ["never-a-model"], owner: "ignored", on: ["run.before"] });
+    assert.equal(data.model, undefined);
+    assert.equal(data.on, undefined);
+    const project = name === "team" ? undefined : "Project owner";
+    assert.equal(resolveOwner(data.owner, project, "Team owner").owner, project ?? "Team owner");
+    assert.equal(resolveOwner(" File owner ", project, "Team owner").owner, "File owner");
+    assert.equal(resolveOwner(" ", undefined, "Team owner").owner, "Team owner");
+  });
+}
+
+test("metadata with cyclic YAML aliases yields a finding without breaking serialization", () => {
+  const { data } = configMatter("---\nmetadata: &map {self: *map}\n---\n");
+  assert.equal(metadataOf(data.metadata), undefined);
+  assert.equal(frontmatterProblems("flow", data).find((p) => p.key === "metadata")?.level, "warn");
 });

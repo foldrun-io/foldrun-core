@@ -27,8 +27,8 @@ test("a tool's network: is a list of sites, normalised; anything else is a findi
 
 test("check reads a tool's network: through the schema", () => {
   const near = () => null;
-  assert.deepEqual(frontmatterProblems("tool", { name: "docs", run: "run.mjs", network: ["context7.com"] }, near), []);
-  const bad = frontmatterProblems("tool", { name: "docs", run: "run.mjs", network: ["https://context7.com"] }, near);
+  assert.deepEqual(frontmatterProblems("tool", { description: "Look up a record", name: "docs", run: "run.mjs", network: ["context7.com"] }, near), []);
+  const bad = frontmatterProblems("tool", { description: "Look up a record", name: "docs", run: "run.mjs", network: ["https://context7.com"] }, near);
   assert.equal(bad[0]?.rule, "config/invalid-value");
 });
 

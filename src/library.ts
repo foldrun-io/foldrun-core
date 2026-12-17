@@ -15,7 +15,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { assertCurrentToolPath } from "./retired-tool-path.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, MAX_EDITABLE_FILE } from "./paths.ts";
-import matter from "./matter.ts";
+import matter, { parseLenient } from "./matter.ts";
+import { documentMetadata, resolveOwner } from "./document-header.ts";
+import { readAgentsMdKeys } from "./agents-md.ts";
 import { isGraphqlFileRef, isGraphqlTool } from "./graphql-tools.ts";
 import { isGrpcTool, isProtoFileRef } from "./grpc-tools.ts";
 import { toolSort, type ToolSort } from "./tool-sort.ts";
@@ -33,6 +35,7 @@ import {
   listWorkspaces,
   listAgents,
   workspaceDir,
+  accountDir,
   assertLandsInside,
   landsInside,
   deleteWorkspacePath,
@@ -83,6 +86,8 @@ export interface LibraryEntry {
   path: string;
   name: string;
   description: string;
+  owner?: string | null;
+  metadata?: Record<string, unknown>;
   /** For skills: true when the folder bundles scripts/. */
   hasScripts?: boolean;
   /**
@@ -135,13 +140,18 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
   const dir = libraryDir(tenant, kind);
   if (!fs.existsSync(dir)) return [];
   const out: LibraryEntry[] = [];
+  const teamOwner = readAgentsMdKeys(accountDir(tenant)).owner;
 
   const describe = (file: string, fallback: string) => {
     try {
       // a link out of the shelf is not read for its description
       if (!landsInside(dir, file)) return { name: fallback, description: "" };
-      const { data } = matter(fs.readFileSync(file, "utf8"));
-      return { name: data.name ?? fallback, description: data.description ?? "" };
+      const raw = fs.readFileSync(file, "utf8");
+      const { data } = kind === "skills" ? parseLenient(raw) : matter(raw);
+      const header = kind === "tools" || kind === "skills" || kind === "hooks"
+        ? { owner: resolveOwner(data.owner, undefined, teamOwner).owner, ...documentMetadata(data.metadata) }
+        : {};
+      return { name: data.name ?? fallback, description: data.description ?? "", ...header };
     } catch {
       return { name: fallback, description: "" };
     }

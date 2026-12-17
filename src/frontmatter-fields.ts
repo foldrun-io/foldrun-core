@@ -40,6 +40,8 @@ export interface FieldSpec {
   /** Another function validates this field in full and is the one place
    *  that does; the schema only says the field exists. */
   validated?: boolean;
+  /** A non-blank value must be present. */
+  required?: boolean;
   /** An older name still read, or kept so the right message (not
    *  "unknown") reaches whoever wrote it. Not offered as a completion. */
   legacy?: boolean;
@@ -113,10 +115,20 @@ const EFFORT = { values: EFFORT_LEVELS, aliases: EFFORT_ALIASES, normalize: "tri
 
 const LOCALE = { validated: true } as const;
 
+const HEADER: readonly FieldSpec[] = [
+  { key: "name", type: "string", help: "matches the file or folder name (the project or team for AGENTS.md); defaults to that name" },
+  { key: "description", type: "string", help: "what it does and when to use it" },
+  { key: "owner", type: "string", help: "who is accountable; defaults to the project's owner, then the team's" },
+  { key: "metadata", type: "object", help: "a map of your own keys for display and API readers" },
+];
+
+function header(kind: SchemaKind): FieldSpec[] {
+  return HEADER.map((field) => field.key === "description" && (kind === "skill" || kind === "tool")
+    ? { ...field, required: true, help: `Required — ${field.help}` }
+    : field);
+}
+
 const AGENT: FieldSpec[] = [
-  { key: "name", type: "string", help: "kebab-case; the folder is the identity" },
-  { key: "description", type: "string", help: "what it does and when — other agents and people read it" },
-  { key: "owner", type: "string", help: "the person accountable for it — an email or a name; else the project's, else the account's" },
   { key: "model", type: "string", help: "fable | opus | sonnet | haiku (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" },
   { key: "effort", type: "string", ...EFFORT, help: "how long it thinks" },
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "the sandbox it rents; anything else becomes large" },
@@ -156,9 +168,6 @@ const AGENT: FieldSpec[] = [
 const AGENTS_MD: FieldSpec[] = [
   { key: "foldrun_version", type: ["string", "number"], help: "the format version this account targets" },
   { key: "mdagent_version", type: ["string", "number"], legacy: true, help: "older spelling of foldrun_version" },
-  { key: "name", type: "string", help: "the project's name" },
-  { key: "description", type: "string", help: "shown in the project list" },
-  { key: "owner", type: "string", help: "the person accountable for every agent and flow here that names none" },
   { key: "provider", type: "object", help: "the model endpoint every agent here uses unless it names its own" },
   { key: "runtime", type: "object", help: "packages for agents that declare none" },
   { key: "web", type: "object", validated: true, help: "web.browse defaults" },
@@ -186,9 +195,6 @@ const AGENTS_MD: FieldSpec[] = [
 ];
 
 const FLOW: FieldSpec[] = [
-  { key: "name", type: "string", help: "the flow's name" },
-  { key: "description", type: "string", help: "what it is for" },
-  { key: "owner", type: "string", help: "the person accountable for it — an email or a name; else the project's, else the account's" },
   { key: "trigger", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
   { key: "schedule", type: "string", help: "cron, when trigger: schedule" },
   { key: "timezone", type: "string", validated: true, help: "the zone its schedule reads in" },
@@ -229,8 +235,6 @@ const FLOW: FieldSpec[] = [
 ];
 
 const TOOL: FieldSpec[] = [
-  { key: "name", type: "string", help: "defaults to the file or folder name" },
-  { key: "description", type: "string", help: "what it does — the model chooses by it" },
   // Deprecated (owner, 13 Dec 2026): what a tool is follows from its fields
   // (tool-sort.ts). Still read where the fields cannot tell, so kept here —
   // check names it tool/transport-field, not unknown — and never offered.
@@ -272,13 +276,10 @@ const TOOL: FieldSpec[] = [
 ];
 
 const SKILL: FieldSpec[] = [
-  { key: "name", type: "string", help: "defaults to the folder" },
-  { key: "description", type: "string", help: "required — the model chooses a skill by it" },
   { key: "when", type: ["list", "string"], help: "run tags it loads on" },
   // The Agent Skills format's own optional fields: not read, not wrong.
   { key: "license", type: "string", help: "Agent Skills format" },
   { key: "compatibility", type: "string", help: "Agent Skills format" },
-  { key: "metadata", type: "object", help: "Agent Skills format" },
   { key: "allowed-tools", type: ["string", "list"], help: "Agent Skills format: pre-approved tools — never acted on here: a skill does not pre-approve a tool" },
   // Claude Code's own skill fields (code.claude.com/docs/en/skills, read
   // 14 Dec 2026, FOL-799). Two decide who starts the skill and are read
@@ -302,7 +303,6 @@ const SKILL: FieldSpec[] = [
 ];
 
 const EVAL: FieldSpec[] = [
-  { key: "name", type: "string", help: "the eval's name" },
   { key: "agent", type: "string", help: "the agent it tests" },
   { key: "flow", type: "string", help: "or the flow" },
   { key: "model", type: "string", help: "the judge's model" },
@@ -339,10 +339,8 @@ const HOOK: FieldSpec[] = [
   { key: "on", type: "string", validated: true, values: HOOK_EVENTS, help: "tool.before | tool.after | agent.before | agent.after | model.before | model.after (each model call, and its reply) | subagent.before | subagent.after (work handed to a sub-agent, and back) | memory.before (a lesson saved to memory/) | compaction.before (a long conversation about to be shortened) | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door) | run.after (a run ended) | failure.before (an agent failed, before a retry or rescue) | approval.before | approval.after (a person decides a gate) | secret.before (a secret is filled into a request) | network.before (the sandbox reaches a new site) | notify.before (an alert or notify: message is about to leave) | deploy.before | deploy.after (a project is deployed)" },
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
   { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a webhook.before hook, and every hook foldrun runs outside a sandbox — run.*, failure.before, approval.*, secret.before, network.before, notify.before, deploy.*: 1 to 3, default 1)" },
-  { key: "description", type: "string", help: "what it guards" },
   { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a tool or agent hook: among the agent's own, in its environment; a webhook.before hook: from the vault, as req.secrets (never one bound to sites); a run.*, failure.before, approval.*, secret.before, network.before, notify.before or deploy.* hook: none" },
   { key: "can", type: ["list", "string"], values: HOOK_CAN, validated: true, help: "what it may do beyond allow and deny — ask: a tool.before hook may hand the call to a person to approve" },
-  { key: "name", type: "string", help: "the folder is the name" },
 ];
 
 /** `kind:` and `type:` were how a document once said what it was; the path
@@ -398,13 +396,13 @@ function withJobs(kind: SchemaKind, fields: FieldSpec[]): FieldSpec[] {
 }
 
 export const FRONTMATTER: Readonly<Record<SchemaKind, readonly FieldSpec[]>> = {
-  agent: withJobs("agent", [...AGENT, ...SAID_WHAT_IT_IS]),
-  "agents-md": withJobs("agents-md", AGENTS_MD),
-  flow: withJobs("flow", [...FLOW, ...SAID_WHAT_IT_IS]),
-  tool: [...TOOL, ...SAID_WHAT_IT_IS.filter((f) => f.key !== "type")],
-  skill: [...SKILL, ...SAID_WHAT_IT_IS],
-  eval: [...EVAL, ...SAID_WHAT_IT_IS],
-  hook: HOOK,
+  agent: withJobs("agent", [...header("agent"), ...AGENT, ...SAID_WHAT_IT_IS]),
+  "agents-md": withJobs("agents-md", [...header("agents-md"), ...AGENTS_MD]),
+  flow: withJobs("flow", [...header("flow"), ...FLOW, ...SAID_WHAT_IT_IS]),
+  tool: [...header("tool"), ...TOOL, ...SAID_WHAT_IT_IS.filter((f) => f.key !== "type")],
+  skill: [...header("skill"), ...SKILL, ...SAID_WHAT_IT_IS],
+  eval: [...header("eval"), ...EVAL, ...SAID_WHAT_IT_IS],
+  hook: [...header("hook"), ...HOOK],
 };
 
 /** Members of the one-line retry mapping. */
@@ -467,7 +465,7 @@ export function schemaKindOf(p: string): SchemaKind | null {
   // Both layouts discoverSkills loads: <name>/SKILL.md and the flat <name>.md,
   // the flat one only in the roots it reads (skills/, .agents/skills/, an
   // agent's own skills/): a hook or a note in a folder named skills is not one.
-  if (/(?:^|\/)skills\/[^/]+\/SKILL\.md$/.test(rel) || /^(?:agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\.md$/.test(rel) /* rel has library/ taken off */) return "skill";
+  if (/(?:^|\/)skills\/[^/]+\/(?:SKILL|skill)\.md$/.test(rel) || /^(?:agents\/[^/]+\/|\.agents\/)?skills\/[^/]+\.md$/.test(rel) /* rel has library/ taken off */) return "skill";
   if (/^evals\/[^/]+\.md$/.test(rel)) return "eval";
   if (/^hooks\/[^/]+\/hook\.md$/.test(rel)) return "hook";
   return null;
