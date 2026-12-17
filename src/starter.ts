@@ -402,11 +402,11 @@ All of it, \`/v1/projects/<project>\` unless noted:
 | \`/assistant\` | POST | ask the assistant, or have it write agents, flows, tools and skills — from the docs only; proposals come back, nothing is written |
 
 Account-level, outside \`/projects\`: \`/v1/secrets\`, \`/v1/keys\`, \`/v1/schedule\`,
-\`/v1/approvals\`, \`/v1/issues\` (what went wrong, open until resolved), \`/v1/account/usage\`, \`/v1/library/<kind>\`, \`/v1/team\`, \`/v1/billing\`,
+\`/v1/approvals\`, \`/v1/issues\` (what went wrong, open until resolved), \`/v1/team/usage\`, \`/v1/library/<kind>\`, \`/v1/team\` (members), \`/v1/team/defaults\`, \`/v1/billing\`,
 \`/v1/me/notifications\` (what mail you get; a key acts for whoever minted it),
 \`/v1/me/inbox\` (what waits on you: gates, questions, issues, proposed fixes, your failed runs),
 \`/v1/mcp\` (this account as MCP tools for an AI app such as Claude Desktop or Cursor — an API key; \`foldrun mcp\` serves the same over stdio, \`foldrun docs mcp\`),
-\`/v1/account/backups\` (snapshots, restore requests), \`/v1/me/onboarding\` (getting started),
+\`/v1/team/backups\` (snapshots, restore requests), \`/v1/me/onboarding\` (getting started),
 \`/v1/healthz\` and \`/v1/version\` (open), \`/v1/changelog\` (release notes)
 and \`/v1/metrics\` (Prometheus).
 
