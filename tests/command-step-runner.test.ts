@@ -124,11 +124,11 @@ test("an executor that says completed without an exit code from the command has 
   });
 });
 
-test("an empty run: or a model option beside it is refused at run time too, never a model turn", async () => {
+test("an empty run: or a turn limit beside it is refused at run time too, never a model turn", async () => {
   let called = 0;
   const fake: Fake = async () => (called++, ok("x"));
   await withWs("fake", fake, AGENT, async () => {
-    for (const extra of [{ run: "" }, { model: "max" }]) {
+    for (const extra of [{ run: "" }, { maxTurns: 3 }]) {
       const run = startFlowRun("acme", "desk", [step(extra)], "f");
       const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
       assert.equal(done?.status, "failed", JSON.stringify(extra));
@@ -390,4 +390,90 @@ test("a gated command step with ask: is refused, and never handed to on-fail: wi
       assert.ok(done!.steps[0]!.events.some((e) => /needs an approval, answer or event it never got/.test(e.text)), JSON.stringify(done!.steps[0]!.events.map((e) => e.text)));
     }
   });
+});
+
+test("commands check funding on every launch without model fields and refuse retry settings", async () => {
+  let launches = 0;
+  let checks = 0;
+  let refuseAt = Infinity;
+  const previous = platform.stepAdmit;
+  const previousBackoff = process.env.FOLDRUN_RETRY_BASE_MS;
+  process.env.FOLDRUN_RETRY_BASE_MS = "10";
+  registerPlatform({
+    stepAdmit: async ({ modelChange, model, wireModel, supply, firstGo }) => {
+      assert.equal(model, undefined);
+      assert.equal(wireModel, undefined);
+      assert.ok(!modelChange);
+      if (!supply) return null;
+      assert.equal(firstGo, true);
+      return ++checks === refuseAt ? "no compute credit" : null;
+    },
+  });
+  try {
+    await withWs("fake", async (args) => {
+      const exitCode = launches++ % 2 === 0 ? 1 : 0;
+      args.emit("info", "run: npm test", { commandStarted: true });
+      args.emit("info", `run: the command exited ${exitCode}`, { exitCode });
+      return exitCode ? { ...ok("failed"), status: "failed" } : ok("passed");
+    }, AGENT, async () => {
+      const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f", "haiku");
+      const completed = (await waitForRun("acme", "desk", run.id, 20_000)).run;
+      assert.equal(completed?.status, "completed", JSON.stringify(completed?.steps[0].events));
+      assert.equal(launches, 2, "the count permits a command retry");
+      assert.equal(checks, 2);
+
+      const invalid = startFlowRun("acme", "desk", [step({ retry: 1, retryModels: ["opus"], retryEffort: "high" })], "f", "haiku");
+      const { run: done } = await waitForRun("acme", "desk", invalid.id, 20_000);
+      assert.equal(done?.status, "failed");
+      assert.ok(done.steps[0].events.some(e => e.text.includes("a run: line calls no model; retry: takes a count only")));
+      assert.equal(launches, 2, "the invalid command never started");
+      assert.equal(checks, 2);
+
+      for (const fundedLaunches of [0, 1]) {
+        refuseAt = checks + fundedLaunches + 1;
+        const launchedBefore = launches;
+        const refused = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+        const { run: failed } = await waitForRun("acme", "desk", refused.id, 20_000);
+        assert.equal(failed?.status, "failed");
+        assert.equal(failed.billingRefused, "no compute credit");
+        assert.equal(launches - launchedBefore, fundedLaunches);
+      }
+    });
+  } finally {
+    registerPlatform({ stepAdmit: previous });
+    if (previousBackoff === undefined) delete process.env.FOLDRUN_RETRY_BASE_MS;
+    else process.env.FOLDRUN_RETRY_BASE_MS = previousBackoff;
+  }
+});
+
+test("a command runs even when the gateway's default model cannot use tools", async () => {
+  const env = { ANTHROPIC_BASE_URL: "https://command-gateway.example", ANTHROPIC_DEFAULT_SONNET_MODEL: "prose-only" };
+  const before = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
+  let calls = 0;
+  try {
+    Object.assign(process.env, env);
+    await withWs("fake", async (args) => {
+      calls++;
+      assert.equal(args.input.command, "npm test");
+      args.emit("info", "run: npm test", { commandStarted: true });
+      args.emit("info", "run: the command exited 0", { exitCode: 0 });
+      return ok("tested");
+    }, AGENT, async () => {
+      const dir = path.join(process.env.FOLDRUN_DATA!, "catalog");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "command-gateway.example.json"), JSON.stringify({
+        baseUrl: env.ANTHROPIC_BASE_URL, fetchedAt: new Date().toISOString(),
+        models: [{ id: "prose-only", tools: false }],
+      }));
+      const run = startFlowRun("acme", "desk", [step()], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.status, "completed", JSON.stringify(done?.steps[0].events));
+      assert.equal(calls, 1);
+    });
+  } finally {
+    for (const [key, value] of before) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

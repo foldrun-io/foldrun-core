@@ -9,6 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { checkFiles, deployWarnings } from "../src/deploy.ts";
 import {
   SCAN_RULES,
   applyBaseline,
@@ -31,6 +32,19 @@ const STRIPE = ["sk", "live", rand(28)].join("_");
 
 const agent = (front: string, body = "You do the work.") => `---\n${front}\n---\n\n${body}\n`;
 const rules = (fs: ReturnType<typeof scanFiles>) => fs.map((f) => f.rule);
+
+test("wrong-type flow settings are reported even when the agent sets both", () => {
+  const files = [
+    { path: "agents/a/agent.md", content: agent("name: a\nmodel: opus\neffort: high") },
+    { path: "flows/f.md", content: agent("trigger: manual\nmodel: 42\neffort: false", "1. [[a]] — work") },
+  ];
+  for (const findings of [scanFiles(files), checkFiles(files)]) {
+    const types = findings.filter((f) => f.file === "flows/f.md" && f.rule === "config/wrong-type");
+    assert.deepEqual(types.map((f) => f.line), [3, 4]);
+    assert.ok(!findings.some((f) => f.rule === "config/agent-setting-wins"));
+  }
+  assert.ok(!deployWarnings(files).some((f) => f.message.includes("[config/agent-setting-wins]")));
+});
 
 test("a hard-coded key is found wherever it is pasted, and shown redacted", () => {
   const found = scanFiles([
@@ -317,7 +331,7 @@ test("config/effort-fitted: an effort the account's model lacks is warned with w
     { path: "agents/deep/agent.md", content: "---\nname: deep\nmodel: max\neffort: max\n---\nThink hard.\n" },
     { path: "agents/fine/agent.md", content: "---\nname: fine\neffort: high\n---\nOk.\n" },
     { path: "agents/own/agent.md", content: "---\nname: own\neffort: max\nprovider: { name: openai, token: \"${OPENAI_API_KEY}\" }\n---\nMine.\n" },
-    { path: "flows/f.md", content: "---\ntrigger: manual\neffort: xhigh\n---\n1. [[fine]] — go\n   effort: max\n2. [[own]] — mine\n   effort: max\n3. [[fine]] — inherits the flow's xhigh\n" },
+    { path: "flows/f.md", content: "---\ntrigger: manual\neffort: xhigh\n---\n1. [[fine]] — go\n   retry: {times: 1, effort: max}\n2. [[own]] — mine\n   effort: max\n3. [[unset]] — inherits the flow's xhigh\n" },
   ];
   const found = scanFiles(files, { effortRunsAs: gemini }).filter((f) => f.rule === "config/effort-fitted");
   assert.deepEqual(found.map((f) => `${f.file}:${f.line}`).sort(), ["agents/deep/agent.md:4", "flows/f.md:3", "flows/f.md:6"], "step 3 inherits the flow's xhigh");
@@ -329,17 +343,16 @@ test("config/effort-fitted: an effort the account's model lacks is warned with w
   const more = [
     { path: "agents/plain/agent.md", content: "---\nname: plain\nmodel: fast\neffort: MAX\n---\nGo.\n" },
     { path: "agents/calm/agent.md", content: "---\nname: calm\neffort: high\n---\nGo.\n" },
-    { path: "flows/g.md", content: "---\ntrigger: manual\n---\n1. [[calm]] — a\n   effort: max\n2. [[calm]] — b\n   model: fast\n   effort: max\n3. [[plain]] — c\n" },
+    { path: "flows/g.md", content: "---\ntrigger: manual\n---\n1. [[calm]] — a\n   retry: {times: 1, effort: max}\n2. [[calm]] — b\n   verify: contains: OK\n   retry: {times: 1, model: gemini-3.5-flash-lite, effort: max}\n3. [[plain]] — c\n" },
   ];
   const g = scanFiles(more, { effortRunsAs: gemini }).filter((f) => f.rule === "config/effort-fitted");
   const at = g.map((f) => `${f.file}:${f.line}`).sort();
   assert.ok(at.includes("agents/plain/agent.md:4"), "MAX is max, as the runner reads it");
   assert.ok(at.includes("flows/g.md:5") && at.includes("flows/g.md:8"), `each step's own line: ${at.join(", ")}`);
   assert.match(g.find((f) => f.line === 8)!.message, /gemini-3.5-flash-lite/, "step 2 on the model it chose");
-  // A step whose effort names no level runs at the model's default, as the
-  // runner does: the flow's level is not it.
+  // An ignored line does not suppress the flow default.
   const bad = scanFiles([{ path: "agents/calm/agent.md", content: "---\nname: calm\n---\nGo.\n" }, { path: "flows/h.md", content: "---\ntrigger: manual\neffort: max\n---\n1. [[calm]] — a\n   effort: loudly\n" }], { effortRunsAs: gemini });
-  assert.equal(bad.filter((f) => f.rule === "config/effort-fitted").length, 0);
+  assert.equal(bad.filter((f) => f.rule === "config/effort-fitted").length, 1);
   // Kimi: medium runs as high; Claude and GPT-6: as written.
   assert.equal(effortRunsAs("moonshot", "kimi-k3.1-pro", "medium"), "high");
   assert.equal(effortRunsAs("deepseek", "deepseek-flash", "xhigh"), "high");
@@ -490,4 +503,101 @@ test("config/removed-field never points at prose below the frontmatter (Codex re
   const found = scanFiles([{ path: "agents/a/agent.md", content: "---\n{name: a, max_output_tokens: 1000}\n---\n\nmax_output_tokens: is how I used to cap replies.\n" }]);
   const w = found.filter((f) => f.rule === "config/removed-field");
   assert.ok(w.every((f) => f.line === undefined || f.line <= 3), JSON.stringify(w));
+});
+
+test("settings migration warns once per flow and agent, and names each removed option", () => {
+  const files = [
+    { path: "flows/f.md", content: "---\nmodel: sonnet\neffort: low\n---\n1. [[a]]\n   model: [haiku, opus]\n   effort: high\n2. [[a]]\n   retry: {times: 1, model: 2}\n3. [[b]]\n   retry: {times: 6}\n" },
+    { path: "agents/a/agent.md", content: "---\nmodel: opus\neffort: high\n---\nGo." },
+  ];
+  const found = checkFiles(files);
+  const warnings = deployWarnings(files);
+  assert.equal(warnings.filter(w => w.message.includes("[config/agent-setting-wins]")).length, 1);
+  assert.equal(warnings.filter(w => w.message.includes("[config/removed-field]")).length, 2);
+  const winners = found.filter(x => x.rule === "config/agent-setting-wins");
+  assert.equal(winners.length, 1);
+  assert.equal(winners[0].level, "warn");
+  assert.match(winners[0].message, /own model: opus now wins over the flow's model: sonnet.*own effort: high/);
+  const removed = found.filter(x => x.rule === "config/removed-field");
+  assert.deepEqual(removed.map(x => x.line), [6, 7]);
+  assert.match(removed[0].message, /retry: \{times: <existing retry count>, model: opus\}/);
+  assert.ok(removed.every(f => f.message.includes("If the step never retried, leave retries off.")));
+  assert.ok(found.some(x => x.line === 9 && x.rule === "config/wrong-type"));
+  assert.ok(found.some(x => x.line === 11 && x.rule === "config/invalid-value"));
+});
+
+test("settings migration uses the workspace agent when a library copy shares its name", () => {
+  const flow = { path: "flows/f.md", content: agent("model: sonnet", "1. [[a]] — work") };
+  const runnable = { path: "agents/a/agent.md", content: agent("name: a\nmodel: opus") };
+  const library = { path: "library/agents/a/agent.md", content: agent("name: a") };
+  const warnings = (files: typeof flow[]) => deployWarnings([flow, ...files]).filter((f) => f.message.includes("[config/agent-setting-wins]"));
+
+  for (const files of [[runnable, library], [library, runnable]]) {
+    const found = warnings(files);
+    assert.equal(found.length, 1);
+    assert.match(found[0].message, /own model: opus now wins over the flow's model: sonnet/);
+  }
+  const libraryWithModel = { ...library, content: runnable.content };
+  assert.deepEqual(warnings([{ ...runnable, content: library.content }, libraryWithModel]), []);
+  assert.deepEqual(warnings([libraryWithModel]), []);
+});
+
+test("check reports fitted retry effort on a flow without frontmatter", () => {
+  const found = scanFiles([
+    { path: "agents/a/agent.md", content: "---\nname: a\n---\nGo.\n" },
+    { path: "flows/f.md", content: "1. [[a]]\n   retry: {times: 1, effort: max}\n" },
+  ], { effortRunsAs: (model, effort) => effort === "max" ? { effort: "high", model, on: "Gemini" } : null });
+  const warning = found.find(f => f.rule === "config/effort-fitted");
+  assert.deepEqual([warning?.file, warning?.line, warning?.level], ["flows/f.md", 2, "warn"]);
+  assert.match(warning!.message, /effort: max \(retry of a\) runs as high/);
+});
+
+test("check points fitted retry effort at the retry option even when a schema has a retry property", () => {
+  const content = [
+    "---",
+    "model: haiku",
+    "---",
+    "1. [[a]]",
+    "   retry: {times: 1, effort: max}",
+    "   output: json",
+    "   schema:",
+    "     type: object",
+    "     properties:",
+    "       retry: {type: number}",
+    "",
+  ].join("\r\n");
+  const found = scanFiles([{ path: "flows/f.md", content }], {
+    effortRunsAs: (model, effort) => effort === "max" ? { effort: "high", model, on: "Haiku" } : null,
+  });
+  const warnings = found.filter((f) => f.rule === "config/effort-fitted");
+  assert.deepEqual(warnings.map((f) => f.line), [5]);
+});
+
+test("check reports command retry settings on the retry line in either option order", () => {
+  for (const [options, line] of [
+    ["   retry: {times: 2, model: opus}\n   run: make test\n", 2],
+    ["   run: make test\n   retry: {times: 2, effort: high}\n", 3],
+  ] as const) {
+    const content = "1. [[builder]]\n" + options;
+    const problem = checkFiles([{ path: "flows/build.md", content }]).find(f => f.rule === "config/invalid-value");
+    assert.equal(problem?.line, line);
+    assert.equal(problem?.level, "error");
+    assert.match(problem.message, /a run: line calls no model; retry: takes a count only/);
+  }
+  const valid = "1. [[builder]]\n   run: make test\n   retry: 2\n";
+  assert.equal(checkFiles([{ path: "flows/build.md", content: valid }]).some(f => f.rule === "config/invalid-value"), false);
+});
+
+test("legacy model migration keeps each retry model in order", () => {
+  const [warning] = scanFiles([{ path: "flows/f.md", content: "1. [[a]]\n   model: [haiku, sonnet, opus]\n   retry: 2\n" }], { only: ["config/removed-field"] });
+  assert.match(warning.message, /model: \[sonnet, opus\]/);
+});
+
+test("blank agent settings inherit the flow's model and effort in scan diagnostics", () => {
+  const found = scanFiles([
+    { path: "agents/a/agent.md", content: "---\nmodel: ' '\neffort: ''\n---\nGo." },
+    { path: "flows/f.md", content: "---\nmodel: opus\neffort: max\n---\n1. [[a]] — go\n" },
+  ], { effortRunsAs: (model, effort) => model === "opus" && effort === "max" ? { effort: "high", model, on: "Gemini" } : null });
+  assert.ok(!found.some(f => f.rule === "config/agent-setting-wins"));
+  assert.match(found.find(f => f.rule === "config/effort-fitted")!.message, /effort: max \(the flow's, on a\) runs as high/);
 });

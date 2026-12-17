@@ -435,7 +435,7 @@ export function catalogCompletions(catalog: Catalog | null): { id: string; hint:
  *  it declares any tools at all. */
 export interface AgentModelInfo {
   name: string;
-  model: string;
+  model?: unknown;
   usesTools: boolean;
 }
 
@@ -465,12 +465,14 @@ export function lintFlowModels(
   };
 
   flow.steps.forEach((step, i) => {
-    if (step.subflow) return; // the subflow's own lint covers its steps
+    if (step.subflow || step.run !== undefined) return; // the subflow's own lint covers its steps
     const agent = byName.get(step.agent);
     if (!agent?.usesTools) return;
-    // Every model the step may run on: a list (FOL-661) names one per attempt.
-    // Only the entries an attempt can reach: retry: n gives n + 1 attempts.
-    const reach = step.models?.length ? step.models.slice(0, (step.retry ?? 0) + 1) : [step.model ?? flow.model ?? agent.model];
+    const legacy = step.retryModels ? undefined : step.models;
+    const retries = step.retry ?? 0;
+    const agentModel = typeof agent.model === "string" ? agent.model.trim() : undefined;
+    const initial = legacy?.[0] ?? (step.model || agentModel || step.flowModel || flow.model || resolveModel());
+    const reach = [initial, ...(step.retryModels?.slice(0, retries) ?? legacy?.slice(1, retries + 1) ?? [])];
     for (const model of new Set(reach.map(wire))) {
       const verdict = checkModel(catalog, model, { tools: true });
       if (!verdict.ok) {

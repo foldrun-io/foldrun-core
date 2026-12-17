@@ -10,6 +10,7 @@ import { reuseAgentProblem, effectiveReuseProblem, replyOnlyVerify } from "../sr
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
+import { matchesRunFilter } from "../src/runs-filter.ts";
 
 const flow = (steps: string) => parseFlow("f.md", `---\ntrigger: manual\n---\n\n${steps}\n`);
 
@@ -429,6 +430,27 @@ test("B3: a hit records no attempt row and is not metered; B14: it has a finish 
     const { runMeter } = await import("../src/store.ts");
     const m = runMeter(two!) as { steps: number };
     assert.equal(m.steps, 0, "a kept answer standing in is not a step that ran");
+  });
+});
+
+test("a reused answer keeps its requested settings and provenance without reporting a model execution", async () => {
+  await withPinWs(async () => ok("PASS"), PAGES, async () => {
+    const steps = [{ ...checkSteps()[0]!, model: "opus", effort: "high" }];
+    const first = startFlowRun("acme", "desk", steps, "check-site");
+    const { run: source } = await waitForRun("acme", "desk", first.id, 20_000);
+    assert.ok(source);
+    assert.equal(matchesRunFilter(source, { model: "opus" }), true);
+
+    const second = startFlowRun("acme", "desk", steps, "check-site");
+    const { run: reused } = await waitForRun("acme", "desk", second.id, 20_000);
+    assert.ok(reused);
+    const [hit] = reused.steps;
+    assert.equal(hit.reusedFrom?.run, first.id);
+    assert.equal(hit.requestModel, "opus");
+    assert.equal(hit.requestEffort, "high");
+    assert.deepEqual(hit.tries, []);
+    assert.deepEqual([hit.model, hit.modelSource, hit.effort, hit.effortSource, hit.requestedEffort], Array(5).fill(undefined));
+    assert.equal(matchesRunFilter(reused, { model: "opus" }), false);
   });
 });
 

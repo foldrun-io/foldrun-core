@@ -24,7 +24,7 @@ import { opsError } from "./ops-log.ts";
 import { readCompute } from "./resources.ts";
 import { expandPlatformVars } from "./host-env.ts";
 import { nearestField } from "./nearest-field.ts";
-import { FRONTMATTER, FLOW_TRIGGERS, STEP_OPTIONS } from "./frontmatter-fields.ts";
+import { FRONTMATTER, FLOW_TRIGGERS, REMOVED_SETTINGS, RETRY_FIELDS, STEP_OPTIONS } from "./frontmatter-fields.ts";
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -1408,14 +1408,19 @@ export interface FlowStep {
   /** `inputs:` (FOL-668) — the project files the step reads, as globs relative to the workspace (written
    *  `workspace/…`, kept here without that prefix). `inputs: none` is []. */
   inputs?: string[];
-  /** Overrides the agent's own model for this step only. */
+  /** Explicit programmatic requests (e.g. eval comparisons), never parsed from line options. */
   model?: string;
-  /** `model: [haiku, sonnet, opus]` (FOL-661): one model per attempt — attempt n runs on entry n, the last entry
-   *  repeats. `model` holds the first. Start a step cheap and move up only after a failed try, or make try 3 cheaper. */
   models?: string[];
-  /** Overrides the agent's own effort for this step only — the expensive
-   *  step in an otherwise cheap flow is exactly what this is for. */
   effort?: string;
+  /** retry.model starts at the first retry, never the initial attempt. */
+  retryModels?: string[];
+  retryEffort?: string;
+  /** Source line of the retry option, including the flow's frontmatter. */
+  retryLine?: number;
+  /** Flow defaults carried by expanded subflows and queued evals. */
+  flowModel?: string;
+  flowEffort?: string;
+  [REMOVED_SETTINGS]?: RemovedSettings;
   /** Pause for a human before running this step. */
   approve?: boolean;
   /** Run only if the previous group's result has a line beginning with
@@ -1521,8 +1526,7 @@ export interface FlowInfo {
   trigger: string;
   schedule: string | null;
   timezone: string | null;
-  /** The model every step in this flow runs on, unless the step names its
-   *  own. Nearest wins: step, then flow, then the agent's own frontmatter. */
+  /** Default for agents that leave their model unset. */
   model: string | null;
   /** Same, for effort. */
   effort: string | null;
@@ -2089,13 +2093,14 @@ export function markerPresent(text: string | null | undefined, marker: string): 
 
 /** What a `run:` step may not also say (FOL-667): each of these asks for a model, or for a model's tool calls,
  *  which a command step never makes. Read on the options as written, before any default is copied on. */
+const COMMAND_RETRY_PROBLEM = "a run: line calls no model; retry: takes a count only";
+
 export function runStepProblems(step: FlowStep): string[] {
   if (step.run === undefined) return [];
   const out: string[] = [];
   const no = (what: string, why: string) => out.push(`run: — ${what} cannot go with run: (${why})`);
   if (step.subflow) no(`[[flow:${step.subflow}]]`, "a run: line runs in an agent's sandbox; name the agent whose environment it uses");
-  if (step.model !== undefined) no("model:", "a run: line calls no model");
-  if (step.effort !== undefined) no("effort:", "a run: line calls no model");
+  if (step.retryModels || step.retryEffort) out.push(`retry: — ${COMMAND_RETRY_PROBLEM}`);
   if (step.maxTurns !== undefined) no("max_turns:", "a run: line has no turns");
   if (step.delegate?.length) no("delegate:", "a run: line hands nothing to an agent");
   if (step.ask !== undefined) no("ask:", "the answer would go to a model");
@@ -2104,7 +2109,58 @@ export function runStepProblems(step: FlowStep): string[] {
   return out;
 }
 
-export function parseFlow(file: string, raw: string, onRemovedOption?: (line: number) => void): FlowInfo {
+export { REMOVED_SETTINGS };
+type RemovedSettings = {
+  model?: { value?: string; list?: string[]; problems?: string[] };
+  effort?: string;
+};
+export const removedStepOption = (key: string) => [REMOVED_OUTPUT_FIELD, "model", "effort"].includes(key);
+
+type RetryProblem = { rule: "config/wrong-type" | "config/invalid-value"; message: string; legacyNumeric?: boolean };
+export function parseRetry(value: string): Pick<FlowStep, "retry" | "retryModels" | "retryEffort"> & { problem?: RetryProblem } {
+  const bad = (message: string, type = false) => ({ problem: { rule: type ? "config/wrong-type" as const : "config/invalid-value" as const, message } });
+  if (/[\r\n]/.test(value)) return bad("write retry on one line");
+  if (!value.startsWith("{")) {
+    const retry = parseCount(value, 0, 5);
+    if (retry !== undefined) return { retry };
+    const count = Number(value);
+    const { problem } = bad("a whole number of extra attempts, at most 5, or {times: 1, model: opus, effort: high}", !Number.isFinite(count));
+    // Stored numeric options still run with the historical cap and rounding.
+    return {
+      retry: Math.min(5, Math.max(0, Math.floor(count) || 0)),
+      problem: { ...problem, legacyNumeric: value.trim() !== "" && Number.isFinite(count) },
+    };
+  }
+  let map: Record<string, unknown>;
+  try {
+    map = matter(`---\nretry: ${value}\n---\n`).data.retry;
+  } catch {
+    return bad("write a mapping on one line, e.g. {times: 1, model: opus}");
+  }
+  const extra = Object.keys(map).find(k => !RETRY_FIELDS.some(f => f.key === k));
+  if (extra !== undefined) return bad(`unknown retry field '${extra}' — use times, model or effort`);
+  if (!Object.hasOwn(map, "times")) return bad("times is required (1 to 5)");
+  if (typeof map.times !== "number") return bad("times must be a number", true);
+  if (!Number.isInteger(map.times) || map.times < 1 || map.times > 5) return bad("times must be a whole number from 1 to 5");
+  const result: Pick<FlowStep, "retry" | "retryModels" | "retryEffort"> = { retry: map.times };
+  if ("model" in map) {
+    const names = Array.isArray(map.model) ? map.model : [map.model];
+    if (names.some(m => typeof m !== "string")) return bad("model must be a name or a list of names", true);
+    if (!names.length || names.some(m => !m || /[\s[\]"',{}]/.test(m.replace(/\[1m\]$/i, "")))) return bad("model needs a name or a non-empty list of names");
+    const retired = names.find(m => retiredModelWord(m));
+    if (retired) return bad(retiredModelMessage(retired));
+    result.retryModels = names;
+  }
+  if ("effort" in map) {
+    if (typeof map.effort !== "string") return bad("effort must be a level", true);
+    const effort = resolveEffort(map.effort);
+    if (!effort) return bad("effort is low, medium, high, xhigh or max");
+    result.retryEffort = effort;
+  }
+  return result;
+}
+
+export function parseFlow(file: string, raw: string, onRemovedOption?: (line: number, key: string, models?: string[]) => void, onRetryProblem?: (line: number, problem: RetryProblem) => void): FlowInfo {
   // A flow saved with CRLF (Windows, some editors) read as no steps at all:
   // every line kept its "\r", which STEP_RE's `.` will not match. Read it as
   // LF; the line count, and so every step's `line`, is the same.
@@ -2212,8 +2268,32 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
     // document, not a sentence somebody wrapped, and the indentation is a
     // list's own margin.
     const opt = line.match(OPTION_RE);
-    if (opt?.[2] === REMOVED_OUTPUT_FIELD) {
-      if (steps.length) onRemovedOption?.(lineNo + offset);
+    if (opt && removedStepOption(opt[2])) {
+      const step = steps.at(-1);
+      if (step) {
+        const field = opt[2];
+        const value = unquote(opt[3]);
+        const inner = field === "model" ? /^\[(.*)\]$/.exec(value)?.[1] : undefined;
+        const models = inner?.split(",").map(m => unquote(m.trim()));
+        if (field !== REMOVED_OUTPUT_FIELD) {
+          const old = step[REMOVED_SETTINGS] ??= {};
+          if (field === "effort") old.effort = value;
+          else {
+            const model = old.model ??= {};
+            const problem = (message: string) => (model.problems ??= []).push(`model: ${value} — ${message}`);
+            // Older API pins still use the old model parser's values and diagnostics.
+            if (value.startsWith("[") && (!models || models.some(m => !m || /[\s[\]"']/.test(m)))) {
+              problem("one model, or a list of them, one per attempt: [haiku, sonnet, opus]");
+            } else {
+              const retired = (models ?? [value]).find(m => retiredModelWord(m));
+              if (retired !== undefined) problem(retiredModelMessage(retired));
+              model.value = models?.[0] ?? value;
+              model.list = models && models.length > 1 ? models : undefined;
+            }
+          }
+        }
+        onRemovedOption?.(lineNo + offset, field, models);
+      }
       open = null;
       continue;
     }
@@ -2247,10 +2327,17 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
       else if (key === "case") step.case = value;
       else if (key === "else") step.else = value !== "false";
       else if (key === "retry") {
-        const n = parseCount(value, 0, 5);
-        if (n === undefined) problem("a whole number of extra attempts, at most 5");
-        // Over the cap still runs, capped: the check fails, the run does not.
-        step.retry = n ?? Math.min(5, Math.max(0, Math.floor(Number(value)) || 0));
+        const read = parseRetry(value);
+        step.retryLine = lineNo + offset;
+        if (read.problem) {
+          problem(read.problem.message);
+          onRetryProblem?.(step.retryLine, read.problem);
+        }
+        step.retry = read.retry;
+        if (read.retryModels) step.retryModels = read.retryModels;
+        else delete step.retryModels;
+        if (read.retryEffort) step.retryEffort = read.retryEffort;
+        else delete step.retryEffort;
       }
       else if (key === "timeout") {
         const secs = parseTimeout(value);
@@ -2288,27 +2375,6 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
         if (/^json$/i.test(value)) step.output = "json";
         else problem("the only shape is json");
       }
-      else if (key === "model") {
-        // A list (FOL-661): one model per attempt. Never sent on as a model id when it does not read.
-        if (/^\[/.test(value)) {
-          const inner = /^\[(.*)\]$/.exec(value)?.[1];
-          const list = inner === undefined ? [] : inner.split(",").map((m) => unquote(m.trim()));
-          if (inner === undefined || !list.length || list.some((m) => !m || /[\s[\]"']/.test(m))) problem("one model, or a list of them, one per attempt: [haiku, sonnet, opus]");
-          else {
-            const retired = list.find((m) => retiredModelWord(m));
-            if (retired) problem(retiredModelMessage(retired));
-            step.model = list[0];
-            // A later model: line replaces an earlier one, list and all (Codex r2).
-            if (list.length > 1) step.models = list;
-            else delete step.models;
-          }
-        } else {
-          if (retiredModelWord(value)) problem(retiredModelMessage(value));
-          step.model = value;
-          delete step.models;
-        }
-      }
-      else if (key === "effort") step.effort = value;
       else if (key === "loop") {
         const n = parseCount(value, 1, 5);
         if (n === undefined) problem("a whole number of extra cycles, 1 to 5");
@@ -2372,7 +2438,12 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
     }
   }
   endBlock();
-  for (const step of steps) for (const p of runStepProblems(step)) (step.problems ??= []).push(p);
+  for (const step of steps) {
+    for (const p of runStepProblems(step)) (step.problems ??= []).push(p);
+    if (step.run !== undefined && (step.retryModels || step.retryEffort)) {
+      onRetryProblem?.(step.retryLine!, { rule: "config/invalid-value", message: COMMAND_RETRY_PROBLEM });
+    }
+  }
   for (const step of steps) for (const p of reuseStepProblems(step)) (step.problems ??= []).push(p);
   for (const step of steps) for (const p of contextStepProblems(step)) (step.problems ??= []).push(p);
   // A frontmatter enum written with a typo — `overlap: que` — read as null
@@ -2698,7 +2769,8 @@ function updateFlowStepInstructionLF(raw: string, index: number, instruction: st
 function updateFlowStepLF(
   raw: string,
   index: number,
-  options: Partial<Record<"model" | "effort" | "retry" | "timeout" | "verify" | "when" | "case" | "else" | "loop" | "until" | "each" | "max" | "limits", string | number | null>>,
+  options: Partial<Record<"retry" | "timeout" | "verify" | "when" | "case" | "else" | "loop" | "until" | "each" | "max" | "limits", string | number | null>>,
+  legacyRetryCount: boolean,
 ): string {
   const { head, preamble, blocks } = splitFlowBlocks(raw);
   if (!Number.isInteger(index) || index < 0 || index >= blocks.length) {
@@ -2706,14 +2778,17 @@ function updateFlowStepLF(
   }
 
   const clamp: Record<string, (v: string) => string | null> = {
-    model: (v) => v || null,
-    effort: (v) => resolveEffort(v) ?? null,
     verify: (v) => v || null,
     when: (v) => v || null,
     case: (v) => v || null,
     else: (v) => (v === "true" || v === "1" ? "true" : null),
     until: (v) => v || null,
-    retry: (v) => String(Math.min(5, Math.max(0, Number(v) || 0))),
+    retry: (v) => {
+      if (legacyRetryCount) return String(Math.min(5, Math.max(0, Number(v) || 0)));
+      const { problem } = parseRetry(v);
+      if (problem) throw new Error(`retry: ${problem.message}`);
+      return v;
+    },
     timeout: (v) => (Number(v) > 0 ? String(Math.max(1, Math.floor(Number(v)))) : null),
     loop: (v) => (Number(v) > 0 ? String(Math.min(5, Math.max(1, Math.floor(Number(v))))) : null),
     max: (v) => (Number(v) > 0 ? String(Math.min(20, Math.max(1, Math.floor(Number(v))))) : null),
@@ -2730,7 +2805,7 @@ function updateFlowStepLF(
   };
 
   const block = blocks[index];
-  const managed = new Set(Object.keys(options));
+  const managed = new Set(Object.keys(options).filter(key => Object.hasOwn(clamp, key)));
   const kept = block.lines.slice(1).filter((line) => {
     const key = line.match(OPTION_RE)?.[2];
     return !(key && managed.has(key));
@@ -2743,6 +2818,11 @@ function updateFlowStepLF(
     added.push(`   ${key}: ${cleaned}`);
   }
   block.lines = [block.lines[0], ...added, ...kept];
+  if (!legacyRetryCount && added.some(line => line.startsWith("   retry:"))) {
+    parseFlow("flow.md", block.lines.join("\n"), undefined, (_line, problem) => {
+      throw new Error(`retry: ${problem.message}`);
+    });
+  }
 
   // Reassemble the original grouping: consecutive blocks sharing a group.
   const groups: FlowBlock[][] = [];
@@ -2804,8 +2884,8 @@ export const setFlowTrigger = (raw: string, opts: Parameters<typeof setFlowTrigg
   asRaw(raw, setFlowTriggerLF(toLF(raw), opts));
 export const updateFlowStepInstruction = (raw: string, index: number, instruction: string): string =>
   asRaw(raw, updateFlowStepInstructionLF(toLF(raw), index, instruction));
-export const updateFlowStep = (raw: string, index: number, options: Parameters<typeof updateFlowStepLF>[2]): string =>
-  asRaw(raw, updateFlowStepLF(toLF(raw), index, options));
+export const updateFlowStep = (raw: string, index: number, options: Parameters<typeof updateFlowStepLF>[2], { legacyRetryCount = false } = {}): string =>
+  asRaw(raw, updateFlowStepLF(toLF(raw), index, options, legacyRetryCount));
 export const reorderFlowSteps = (raw: string, groups: number[][]): string =>
   asRaw(raw, reorderFlowStepsLF(toLF(raw), groups));
 export const addFlowStep = (raw: string, step: Parameters<typeof addFlowStepLF>[1]): string =>
@@ -3890,6 +3970,11 @@ export interface StepMessage {
 export interface StepAttempt {
   /** The provider this attempt's calls went to (FOL-661: a retry on another model may use another). */
   provider?: string;
+  modelSource?: StepRecord["modelSource"];
+  effortSource?: StepRecord["effortSource"];
+  /** The level sent to the model after fitting, and the setting that asked for it. */
+  effort?: string;
+  requestedEffort?: string;
   /** The model this attempt ran on (FOL-661); absent on one refused before it ran, and on rows from before. */
   model?: string;
   /** Which try, 1-based, in the order they ran: a retry is the next try,
@@ -4092,8 +4177,9 @@ export interface StepRecord {
   /** The pending row is a rescue's or a delegated job's: written without
    *  re-totalling the step. */
   attemptPendingSolo?: boolean;
-  /** The agent-file model this execution was funded for: runStep runs it. */
+  /** The model this execution was funded for, pinned until the next admission. */
   executionAgentModel?: string;
+  executionModelSource?: StepRecord["modelSource"];
   /** The model an admission asked for, saved with its intent (a replay on
    *  another model is a model change). */
   executionIntentModel?: string;
@@ -4119,14 +4205,21 @@ export interface StepRecord {
   messages?: StepMessage[];
   group: number;
   optional: boolean;
-  /** Carried from the flow — see FlowStep. Both are resolved at run
-   *  time rather than stored resolved, so a record stays readable as
-   *  what its author wrote. */
+  /** Programmatic settings that survive retries and loop cycles. */
+  requestModel?: string;
+  requestEffort?: string;
+  /** What actually ran. The first entry in models is the normal model, then one per retry. */
   model?: string;
-  /** `model: [a, b, …]` (FOL-661): the model for each attempt, the last repeating. `model` is set to the one the
-   *  current attempt runs on, so everything that reads it (routing, the judge, reuse, a rescue) follows it. */
   models?: string[];
   effort?: string;
+  requestedEffort?: string;
+  modelSource?: "agent" | "flow" | "default" | "retry" | "request";
+  effortSource?: StepRecord["modelSource"];
+  retryModels?: string[];
+  retryEffort?: string;
+  flowModel?: string;
+  flowEffort?: string;
+  ignoredSettings?: string[];
   approve?: boolean;
   when?: string;
   case?: string;
@@ -4706,11 +4799,10 @@ export interface RunRecord {
    *  first id, kept across rotations) that asked. A correlation only — the
    *  protocol's own state lives in the platform's a2a_tasks. */
   a2a?: { task: string; key: string };
-  /** FOL-729: the flow's `model:` (or a caller's override) the run was
-   *  started with, kept so a job lined up again without one (boot recovery,
-   *  a stranded start, a resume after a gate) drives it the same way. Set
-   *  when the run is made, never after. */
-  modelOverride?: string;
+  /** Flow defaults carried through recovery or resume (FOL-729). The agent
+   *  can set either independently. Older queued jobs fill these on first drive. */
+  modelOverride?: string | null;
+  effortOverride?: string | null;
   /** FOL-482: the id the caller gave this start before sending it (a cloud
    *  turn or cloud job): one start per id in a project, so a retry after a
    *  lost answer gets this run back. Set when the run is made, never after. */
@@ -4749,7 +4841,7 @@ export interface RunRecord {
   allowedHosts?: string[];
   /** FOL-703: the run features a worker must know to drive this run
    *  (runner.ts RUN_FEATURES), set when the record is built from what the
-   *  run carries ("run-hosts" for allowedHosts). A worker that finds one it
+   *  run carries (such as "run-hosts" or "model-settings"). A worker that finds one it
    *  does not know fails the run before any step starts, never runs it as if
    *  the field were not there. A worker from before this field reads nothing
    *  here: a feature that needs one more release keeps its console switch. */
@@ -4764,6 +4856,24 @@ export interface RunRecord {
    *  decide anything yet. */
   payer?: string;
   steps: StepRecord[];
+}
+
+/** Keep the requirements of a rerun's source and include those of its current settings. */
+export function runNeedsOf(fields: Pick<RunRecord, "allowedHosts" | "needs" | "modelOverride" | "effortOverride"> & Partial<Pick<RunRecord, "steps">>): string[] {
+  const needs = new Set(Array.isArray(fields.needs) ? fields.needs : []);
+  if (fields.allowedHosts !== undefined) needs.add("run-hosts");
+  // Run-level defaults use the new precedence too, even on a run with plain steps.
+  if (fields.modelOverride || fields.effortOverride || fields.steps?.some(
+    s => s.requestModel || s.requestEffort || s.retryModels !== undefined || s.retryEffort || s.flowModel || s.flowEffort,
+  )) needs.add("model-settings");
+  return [...needs].sort();
+}
+
+export function stampRunNeeds(run: RunRecord): void {
+  // Leave an unreadable requirement in place for the worker's refusal check.
+  if (run.needs !== undefined && (!Array.isArray(run.needs) || run.needs.some(need => typeof need !== "string"))) return;
+  const needs = runNeedsOf(run);
+  if (needs.length) run.needs = needs;
 }
 
 // ---------------------------------------------------------------- captured calls
@@ -5044,6 +5154,8 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
   dropEndedPlacementWaits(run);
   const port = records(tenant, workspace);
   if (port?.async?.runPut) {
+    // A caller can build and queue a rerun directly with changed settings.
+    if (run.status === "queued") stampRunNeeds(run);
     runFilePath(tenant, workspace, run.id); // the same name checks as writeRun
     await port.async.runPut(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status));
     return;
@@ -5053,6 +5165,7 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
 
 export function writeRun(tenant: string, workspace: string, run: RunRecord) {
   dropEndedPlacementWaits(run);
+  if (run.status === "queued") stampRunNeeds(run);
   const p = runFilePath(tenant, workspace, run.id);
   const port = records(tenant, workspace);
   if (port) {

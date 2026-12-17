@@ -193,8 +193,8 @@ const FLOW: FieldSpec[] = [
   { key: "trigger", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
   { key: "schedule", type: "string", help: "cron, when trigger: schedule" },
   { key: "timezone", type: "string", validated: true, help: "the zone its schedule reads in" },
-  { key: "model", type: "string", help: "every agent's model in this flow, unless its line says" },
-  { key: "effort", type: "string", ...EFFORT, help: "every agent's effort in this flow, unless its line says" },
+  { key: "model", type: "string", help: "default model for agents that set none" },
+  { key: "effort", type: "string", ...EFFORT, help: "default effort for agents that set none" },
   { key: "overlap", type: "string", values: ["skip", "queue"], validated: true, help: "skip | queue" },
   { key: "issues", type: "string", values: ["stay-open", "auto-close"], help: "what a good run does to this flow's open issues: stay-open (the default — a person resolves them) or auto-close" },
   { key: "priority", type: "string", values: PRIORITIES, validated: true, help: "high | normal | low" },
@@ -408,6 +408,17 @@ export const FRONTMATTER: Readonly<Record<SchemaKind, readonly FieldSpec[]>> = {
   hook: HOOK,
 };
 
+/** Members of the one-line retry mapping. */
+export const RETRY_FIELDS: readonly FieldSpec[] = [
+  { key: "times", type: "number", help: "required number of retries, 1 to 5" },
+  { key: "model", type: ["string", "list"], help: "one model or a model for each retry, repeating the last" },
+  { key: "effort", type: "string", ...EFFORT, help: "effort on retries only" },
+];
+
+/** Legacy values survive step spreads for compatibility and diagnostics. A
+ *  symbol keeps them out of JSON and stored runs. */
+export const REMOVED_SETTINGS = Symbol.for("foldrun.removedFlowSettings");
+
 /**
  * The options a flow step takes: the lines indented under a numbered step
  * (`retry: 2`, `verify: …`). Not frontmatter, but the same rule: one list.
@@ -423,7 +434,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "when", type: "string", validated: true, help: "run only if a line of the previous result begins with this (or `rows of <csv>`)" },
   { key: "case", type: "string", validated: true, help: "a branch: runs when a line of the previous group's result begins with this marker; the first case that matches wins" },
   { key: "else", type: "boolean", validated: true, help: "the branch that runs when no `case:` matched" },
-  { key: "retry", type: "number", validated: true, help: "run again on failure, up to 5 times" },
+  { key: "retry", type: ["number", "object"], validated: true, help: "extra attempts (0–5) or {times: 2, model: [sonnet, opus], effort: high}. times is required (1–5). Only retries use these settings, the last model repeats" },
   { key: "timeout", type: ["number", "string"], validated: true, help: "how long before the agent is cut off: seconds, or a duration (90s, 15m, 2h)" },
   { key: "verify", type: "string", validated: true, help: "the agent fails unless this passes: a shell command, or contains:/not-contains:/matches:/file:/judge:" },
   { key: "run", type: "string", validated: true, help: "run this shell command in the agent's sandbox instead of the model; exit 0 passes" },
@@ -434,8 +445,6 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "parallel", type: "number", validated: true, help: "how many `each:` runs go at once (default all)" },
   { key: "loop", type: "number", validated: true, help: "while the `until:` marker line is missing, the previous group and this one run again: at most this many extra cycles (5 at most)" },
   { key: "until", type: "string", validated: true, help: "with loop: the marker that ends it, alone on a line of this agent's result" },
-  { key: "model", type: ["string", "list"], validated: true, help: "the model for this agent in this flow; a list is one per attempt (cheap first)" },
-  { key: "effort", type: "string", ...EFFORT, validated: true, help: "how hard to think, this agent in this flow only" },
   { key: "max_turns", type: "number", validated: true, help: "the most model turns before the agent is stopped" },
   { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, over the agent's own, key by key (`{web.search: 10}`)" },
   { key: "on-fail", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },

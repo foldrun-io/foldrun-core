@@ -78,7 +78,7 @@ test("an instruction followed straight by indented options keeps just itself", (
   const [step] = flow("1. [[a]] — do the thing\n   model: opus\n   retry: 2\n").steps;
   assert.equal(step.instruction, "do the thing");
   assert.equal(step.wrapped, undefined);
-  assert.equal(step.model, "opus");
+  assert.equal(step.model, undefined);
   assert.equal(step.retry, 2);
 });
 
@@ -178,21 +178,16 @@ test("the step line still parses every shape it did", () => {
   assert.equal(f.steps[3].retry, 2);
 });
 
-test("FOL-661: model: takes one model, or a list of them, one per attempt; a list that does not read is a problem, never a model id", () => {
-  const one = flow("1. [[a]] — go\n   model: opus\n").steps[0]!;
-  assert.equal(one.model, "opus");
-  assert.equal(one.models, undefined);
-  const list = flow("1. [[a]] — go\n   retry: 2\n   model: [haiku, sonnet, \"openai/gpt-5.5\"]\n").steps[0]!;
-  assert.equal(list.model, "haiku", "the first attempt's");
-  assert.deepEqual(list.models, ["haiku", "sonnet", "openai/gpt-5.5"]);
-  assert.equal(list.problems, undefined);
-  const single = flow("1. [[a]] — go\n   model: [sonnet]\n").steps[0]!;
-  assert.equal(single.model, "sonnet");
-  assert.equal(single.models, undefined, "a list of one is that model");
-  for (const bad of ["[fast, default", "[]", "[fast, ]", "[fast default]", "[fast, \"default]"]) {
-    const s = flow(`1. [[a]] — go\n   model: ${bad}\n`).steps[0]!;
-    assert.ok(s.problems?.some((p) => /one per attempt/.test(p)), `${bad}: ${JSON.stringify(s.problems)}`);
-    assert.equal(s.model, undefined, `${bad} is not sent on as a model`);
+test("retry accepts a single model or a list and requires a count in a mapping", () => {
+  const read = (value: string) => flow(`1. [[a]] — go\n   retry: ${value}\n`).steps[0]!;
+  const list = read('{times: 3, model: [sonnet, "openai/gpt-5.5"], effort: high}');
+  assert.equal(list.retry, 3);
+  assert.deepEqual(list.retryModels, ["sonnet", "openai/gpt-5.5"]);
+  assert.equal(list.retryEffort, "high");
+  assert.equal(list.model, undefined);
+  assert.deepEqual(read("{times: 1, model: opus}").retryModels, ["opus"]);
+  for (const bad of ["{}", "{times: 0}", "{times: 6}", "{times: 1.5}", "{times: 2, effort: extreme}", "{times: 1, model: []}", "{times: 1, model: [opus, 1]}", "{times: 1, models: opus}", "{times: 1, model: fast}"]) {
+    assert.ok(read(bad).problems?.length, bad);
   }
 });
 
@@ -200,17 +195,17 @@ test("FOL-661: the model lint checks every model a list names, not only the firs
   const { lintFlowModels } = await import("../src/catalog.ts");
   const m = (id: string, tools: boolean) => ({ id, name: id, contextLength: null, promptPrice: 0, completionPrice: 0, tools, reasoning: null, efforts: null });
   const catalog = { baseUrl: "https://x", fetchedAt: new Date().toISOString(), models: [m("tooly/a", true), m("plain/b", false)] };
-  const f = flow("1. [[a]] — go\n   retry: 1\n   model: [tooly/a, plain/b]\n");
+  const f = flow("1. [[a]] — go\n   retry: {times: 1, model: plain/b}\n");
   assert.equal(lintFlowModels(flow("1. [[a]] — go\n   model: [tooly/a, plain/b]\n"), [{ name: "a", model: "tooly/a", usesTools: true }], catalog).length, 0, "no retry: the second entry is never reached");
   const warnings = lintFlowModels(f, [{ name: "a", model: "tooly/a", usesTools: true }], catalog);
   assert.equal(warnings.length, 1, JSON.stringify(warnings));
   assert.match(warnings[0]!.message, /plain\/b, which cannot call tools/);
 });
 
-test("FOL-661: a later model: line replaces an earlier list", () => {
-  const s = flow("1. [[a]] — go\n   model: [opus, sonnet]\n   model: haiku\n").steps[0]!;
-  assert.equal(s.model, "haiku");
-  assert.equal(s.models, undefined);
+test("FOL-661: a later retry count replaces an earlier mapping", () => {
+  const s = flow("1. [[a]] — go\n   retry: {times: 2, model: [opus, sonnet]}\n   retry: 1\n").steps[0]!;
+  assert.equal(s.retry, 1);
+  assert.equal(s.retryModels, undefined);
 });
 
 test("FOL-661: a run filter by model finds a step by any model its attempts ran on", async () => {

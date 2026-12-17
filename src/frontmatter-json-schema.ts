@@ -1,6 +1,6 @@
 // An editor validates the parsed YAML mapping. Markdown's fences and the
 // numbered lines around a flow step belong to the Markdown editor.
-import { FRONTMATTER, STEP_OPTIONS, type FieldSpec, type SchemaKind } from "./frontmatter-fields.ts";
+import { FRONTMATTER, RETRY_FIELDS, STEP_OPTIONS, type FieldSpec, type SchemaKind } from "./frontmatter-fields.ts";
 
 export const schemaKinds = [...Object.keys(FRONTMATTER), "step"] as readonly string[];
 
@@ -9,7 +9,11 @@ interface Property {
   type: string | string[];
   minItems?: number;
   maxItems?: number;
-  items?: { type: "array"; minItems: number; maxItems: number; items: { type: string[] } };
+  required?: string[];
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  items?: { type: "string"; minLength: number } | { type: "array"; minItems: number; maxItems: number; items: { type: string[] } };
   deprecated?: boolean;
   examples?: readonly string[];
   enum?: readonly string[];
@@ -27,6 +31,16 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
       property.type = ["string", "array"];
       property.minItems = property.maxItems = 1;
       property.items = { type: "array", minItems: 1, maxItems: 1, items: { type: ["string", "number", "boolean", "null"] } };
+    }
+    if (fields === STEP_OPTIONS && f.key === "retry") {
+      property.type = ["integer", "object"];
+      property.minimum = 0;
+      property.maximum = 5;
+      property.properties = properties(RETRY_FIELDS, false);
+      property.required = ["times"];
+      property.additionalProperties = false;
+      Object.assign(property.properties.times, { type: "integer", minimum: 1, maximum: 5 });
+      Object.assign(property.properties.model, { minLength: 1, minItems: 1, items: { type: "string", minLength: 1 } });
     }
     if (f.legacy) property.deprecated = true;
     if (f.examples) property.examples = f.examples;

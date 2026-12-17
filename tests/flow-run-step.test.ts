@@ -44,8 +44,6 @@ test("run: refuses every option that asks for a model or its tool calls", () => 
   ).steps[0]!;
   const said = (s.problems ?? []).filter((p) => p.startsWith("run: —")).map((p) => p.split(" cannot")[0]);
   assert.deepEqual(said, [
-    "run: — model:",
-    "run: — effort:",
     "run: — max_turns:",
     "run: — delegate:",
     "run: — ask:",
@@ -78,12 +76,12 @@ test("a step without run: is untouched by the run: rules", () => {
   assert.equal(s.problems, undefined);
 });
 
-test("the command pattern writes run: on the step, and refuses it beside a model option", async () => {
+test("the command pattern writes run: on the step, even beside an ignored model option", async () => {
   const { applyPatternEdit } = await import("../src/flow-patterns.ts");
   const raw = "---\ntrigger: manual\n---\n\n1. [[builder]] — Build.\n2. [[writer]] — Write.\n   model: opus\n";
   const out = applyPatternEdit(raw, { op: "options", step: 0, set: { run: "npm ci && npm test" } });
   assert.match(out, /1\. \[\[builder\]\] — Build\.\n   run: npm ci && npm test\n2\./);
   assert.equal(applyPatternEdit(out, { op: "options", step: 0, set: { run: null } }), raw);
-  assert.throws(() => applyPatternEdit(raw, { op: "options", step: 1, set: { run: "npm test" } }), /model: cannot go with run:/);
+  assert.match(applyPatternEdit(raw, { op: "options", step: 1, set: { run: "npm test" } }), /run: npm test/);
   assert.throws(() => applyPatternEdit(raw, { op: "options", step: 0, set: { run: "npm ci\nnpm test" } }), /one line/);
 });

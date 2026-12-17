@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  checkFiles,
   readTree,
   deployIssues,
   deployWarnings,
@@ -21,7 +22,7 @@ import {
   deployedCommit,
   runsInFlight,
 } from "../src/deploy.ts";
-import { keptOnDeploy, saveWorkspace, type DeployFile } from "../src/store.ts";
+import { keptOnDeploy, parseFlow, saveWorkspace, type DeployFile } from "../src/store.ts";
 
 function withData(body: (root: string) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-deploy-"));
@@ -202,6 +203,28 @@ test("a deploy applies, and records the commit it came from", () => {
     assert.deepEqual(out.issues, []);
     assert.ok(fs.existsSync(path.join(root, "acme/workspaces/desk/agents/writer/agent.md")));
     assert.equal(deployedCommit("acme", "desk")?.commit, "abc1234");
+  });
+});
+
+test("legacy numeric retries deploy capped and still produce a check error", () => {
+  withData((root) => {
+    const file = "flows/publish.md";
+    const files = workspace({ [file]: FLOW + "   retry: 9\n" });
+    const findings = checkFiles(files).filter((f) => f.file === file && f.rule === "config/invalid-value");
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].line, 7);
+    assert.equal(findings[0].level, "error");
+    assert.match(findings[0].message, /at most 5/);
+
+    const deployed = deployWorkspace("acme", "desk", files);
+    assert.deepEqual(deployed.issues, []);
+    assert.equal(deployed.applied, true);
+    const saved = fs.readFileSync(path.join(root, "acme/workspaces/desk", file), "utf8");
+    assert.equal(parseFlow("publish.md", saved).steps[0].retry, 5);
+
+    const malformed = deployWorkspace("acme", "desk", workspace({ [file]: FLOW + "   retry: {times: 9}\n" }));
+    assert.equal(malformed.applied, false);
+    assert.ok(malformed.issues.some((i) => i.where === `${file}:7` && /times must be a whole number from 1 to 5/.test(i.message)));
   });
 });
 

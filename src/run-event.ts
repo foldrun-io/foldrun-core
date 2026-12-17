@@ -154,7 +154,7 @@ function originOf(step: StepRecord): { ms: number; exact: boolean } | null {
 
 /** The step's own model: its first call's, else what the step asked for. */
 function modelOf(step: StepRecord): string | null {
-  // The last attempt's first call: its timings are the ones on the step, and with `model: [a, b]` (FOL-661) an
+  // The last attempt's first call: its timings are the ones on the step, and with `retry.model` (FOL-661) an
   // earlier attempt may have run on another model. A call from the first attempt carries no attempt number.
   const last = step.attempts ?? 1;
   // At or after this attempt started: a loop cycle starts its attempts at 1 again, and an earlier cycle's

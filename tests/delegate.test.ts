@@ -19,6 +19,7 @@ import type { DelegationResult, OperatorChannel } from "../src/operator.ts";
 import { buildDelegateTools, localDelegateChannel, replyText, readCopyBack, copyBackFiles, COPY_BACK_MAX_BYTES } from "../src/delegate-tools.ts";
 import { applyContainerChanges } from "../src/run-container.ts";
 import { scanFiles } from "../src/scan.ts";
+import { matchesRunFilter } from "../src/runs-filter.ts";
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
 type Serve = (job: DelegationJob) => Promise<DelegationResult>;
@@ -427,6 +428,43 @@ test("a job is not started when its agent's budget is spent or held by a job in 
     assert.deepEqual(replies.map((r) => r.status), ["completed", "failed", "failed"]);
     assert.match(replies[1].result, /over budget/);
     assert.match(replies[2].result, /over budget/);
+  }, agents);
+});
+
+test("a billed delegated job whose provider refuses it does not contribute a model", async () => {
+  let serve: Serve | null = null;
+  const agents = {
+    ...AGENTS,
+    reader: AGENTS.reader.replace("sandbox: own", "sandbox: own\nmodel: opus\nprovider: { base_url: 'https://example.invalid' }"),
+  };
+  const launched: (string | undefined)[] = [];
+  const fake: Fake = async (args) => {
+    launched.push(agentOf(args));
+    if (agentOf(args) === "writer") await serve!({ id: "a", agent: "reader", job: "read" });
+    return { status: "completed", result: "done", costUsd: 0 };
+  };
+  await withDesk(fake, { lease: async () => lease(), delegations: (_a, run) => ((serve = run), { close: async () => {} }) }, async () => {
+    const before = { ownModelKeys: platform.ownModelKeys, stepAdmit: platform.stepAdmit };
+    const admitted: string[] = [];
+    registerPlatform({ ownModelKeys: () => false, stepAdmit: async ({ agent }) => {
+      admitted.push(agent);
+      return null;
+    } });
+    try {
+      const run = createFlowRun("acme", "desk", [step("writer")], "f", "running");
+      writeRun("acme", "desk", run);
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const done = readRun("acme", "desk", run.id)!;
+      const child = done.steps.find((s) => s.subagentOf === "writer")!;
+      assert.ok(admitted.includes("reader"));
+      assert.deepEqual(launched, ["writer"]);
+      assert.equal(child.status, "failed");
+      assert.equal(child.model, undefined);
+      assert.deepEqual(child.tries?.map((t) => t.model), [undefined]);
+      assert.equal(matchesRunFilter(done, { model: "opus" }), false);
+    } finally {
+      registerPlatform(before);
+    }
   }, agents);
 });
 

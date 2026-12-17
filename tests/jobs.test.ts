@@ -267,8 +267,8 @@ test("a retired model word is a check error and the deploy refuses it, in an age
     assert.ok(scanFiles([f]).some((x) => x.rule === "config/invalid-value" && x.level === "error"), f.path);
     assert.ok(deployIssues([f]).some((i) => i.message.includes("no longer a model name")), f.path);
   }
-  // A step's own model, alone or in a list, is refused at the deploy too.
-  const stepList = { path: "flows/g.md", content: "---\ntrigger: manual\n---\n\n1. [[w]] — go\n   retry: 1\n   model: [haiku, fast]\n" };
+  // A retry's model, alone or in a list, is refused at the deploy too.
+  const stepList = { path: "flows/g.md", content: "---\ntrigger: manual\n---\n\n1. [[w]] — go\n   retry: {times: 2, model: [haiku, fast]}\n" };
   assert.ok(deployIssues([agent, stepList]).some((i) => i.where.startsWith("flows/g.md") && i.message.includes("no longer a model name")));
   // A grader on a retired word keeps grading with the judge's default; check and the deploy say so.
   const { parseEval } = await import("../src/evals.ts");

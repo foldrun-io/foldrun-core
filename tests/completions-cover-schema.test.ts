@@ -121,10 +121,10 @@ test("enum lists require a list field in the current mapping", () => {
   }
 });
 
-test("step model lists complete only on the option line", () => {
+test("removed model options do not complete", () => {
   const start = "1. [[writer]]\n   model:";
   assert.equal(offered(PATH.flow, start + "\n     - ").size, 0);
-  assert.ok(offered(PATH.flow, start + " [").has("catalogue-id"));
+  assert.equal(offered(PATH.flow, start + " [").size, 0);
 });
 
 test("after completes exactly one predecessor, plain or linked", () => {
@@ -168,7 +168,7 @@ test("all list completion paths keep their owner across CRLF as well as LF", () 
 
 test("a retry can choose the same model again and leaves the list open", () => {
   for (const suffix of ["", "]"]) {
-    const text = "1. [[writer]]\n   model: [catalogue-id, ";
+    const text = "1. [[writer]]\n   retry: {times: 2, model: [catalogue-id, ";
     const ctx = completionsAt(PATH.flow, text + suffix, text.length, vocab);
     assert.deepEqual(ctx?.items.map((i) => i.insert), ["catalogue-id"]);
   }
@@ -327,7 +327,16 @@ test("completing a model consumes its qualifier or context suffix", () => {
     assert.equal(doc, "---\nmodel: catalogue-id # keep\n---");
   }
   for (const old of ["|llama:free", '| "llama:free"', '"c|atalogue:0"']) {
-    const doc = accept(PATH.flow, "1. [[writer]]\n   model: [" + old + ", fallback]", "catalogue-id");
-    assert.deepEqual(parseFlow("f.md", doc).steps[0].models, ["catalogue-id", "fallback"], doc);
+    const doc = accept(PATH.flow, "1. [[writer]]\n   retry: {times: 2, model: [" + old + ", fallback]}", "catalogue-id");
+    assert.deepEqual(parseFlow("f.md", doc).steps[0].retryModels, ["catalogue-id", "fallback"], doc);
+  }
+});
+
+test("retry model completion stays open after quoted YAML list items", () => {
+  for (const first of ['"claude-sonnet[1m]"', "'claude-sonnet[1m]'", String.raw`"claude-sonnet\u005b1m\u005d"`]) {
+    const prefix = `1. [[writer]]\n   retry: {times: 2, model: [${first}, `;
+    const doc = accept(PATH.flow, prefix + "cat|]}", "catalogue-id");
+    assert.equal(doc, prefix + "catalogue-id]}");
+    assert.equal(parseFlow("f.md", doc).steps[0].retryModels?.[1], "catalogue-id");
   }
 });

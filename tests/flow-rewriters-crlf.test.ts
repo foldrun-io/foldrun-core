@@ -26,7 +26,7 @@ Prose above.
 1. [[researcher]] — find the news
    retry: 2
 2. [[writer]] — draft the brief
-   model: fast
+   timeout: 30
 3. [[publisher]] — send it
 `;
 const CRLF = LF.replace(/\n/g, "\r\n");
@@ -48,11 +48,13 @@ test("reorderFlowSteps on CRLF: every step, swapped once, still CRLF", () => {
 });
 
 test("updateFlowStep on CRLF: an existing option is replaced, not duplicated", () => {
-  const out = updateFlowStep(CRLF, 1, { model: "max", retry: 3 });
-  assert.equal(count(out, "model:"), 1);
-  assert.equal(steps(out)[1].model, steps(updateFlowStep(LF, 1, { model: "max" }))[1].model);
+  const options = { timeout: 90, retry: "{times: 3, model: opus}" };
+  const out = updateFlowStep(CRLF, 1, options);
+  assert.equal(count(out, "timeout:"), 1);
+  assert.equal(steps(out)[1].timeout, 90);
+  assert.deepEqual(steps(out)[1].retryModels, ["opus"]);
   assert.equal(steps(out)[1].retry, 3);
-  assert.equal(out, updateFlowStep(LF, 1, { model: "max", retry: 3 }).replace(/\n/g, "\r\n"));
+  assert.equal(out, updateFlowStep(LF, 1, options).replace(/\n/g, "\r\n"));
   staysCRLF(out);
 });
 

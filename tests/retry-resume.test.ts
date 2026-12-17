@@ -4,10 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
-import { readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
+import { parseFlow, readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 import { putFile, storageBaseline, readFileBytes } from "../src/storage.ts";
+import { matchesRunFilter } from "../src/runs-filter.ts";
 
 // The retry policy and the resume, exercised through a fake executor
 // registered under FOLDRUN_RUN_ISOLATION=fake. The fake sees exactly what
@@ -156,6 +157,61 @@ test("the same orphan is run again from the start when the executor cannot resum
     assert.equal(done.status, "completed");
     assert.equal(calls[0].resume ?? null, null, "no resume for an executor that cannot");
     assert.ok(done.steps[0].events.some((e) => /interrupted mid-run/.test(e.text)));
+  });
+});
+
+test("reattaching without billing hooks keeps the sandbox's launch model and source after an agent edit", async () => {
+  const calls: RunInContainerArgs[] = [];
+  await withFake(async (args) => {
+    calls.push(args);
+    return { status: "completed", result: "carried on", costUsd: 0 };
+  }, true, async (ws) => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    run.modelOverride = "haiku";
+    Object.assign(run.steps[0], {
+      status: "running",
+      attempts: 1,
+      model: "haiku",
+      modelSource: "flow",
+      sandbox: { kind: "fake", ref: "pod-abc", consumed: 2, since: new Date().toISOString() },
+    });
+    writeRun("acme", "desk", run);
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ndescription: works\nmodel: opus\n---\n\nWork.\n");
+
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const done = readRun("acme", "desk", run.id)!;
+    assert.equal(done.status, "completed");
+    assert.deepEqual(calls.map(({ resume, input }) => [resume?.ref, input.model]), [["pod-abc", "haiku"]]);
+    assert.deepEqual([done.steps[0].model, done.steps[0].modelSource], ["haiku", "flow"]);
+    assert.deepEqual(done.steps[0].tries?.map(({ model, modelSource }) => [model, modelSource]), [["haiku", "flow"]]);
+    assert.equal(matchesRunFilter(done, { model: "haiku" }), true);
+    assert.equal(matchesRunFilter(done, { model: "opus" }), false);
+  });
+});
+
+test("a legacy live sandbox keeps the flow settings that overrode its agent at launch", async () => {
+  const calls: RunInContainerArgs[] = [];
+  await withFake(async (args) => {
+    calls.push(args);
+    return { status: "completed", result: "carried on", costUsd: 0 };
+  }, true, async (ws) => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ndescription: works\nmodel: opus\neffort: high\n---\n\nWork.\n");
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    run.modelOverride = "haiku";
+    run.effortOverride = "low";
+    Object.assign(run.steps[0], {
+      status: "running",
+      attempts: 1,
+      sandbox: { kind: "fake", ref: "pod-legacy", consumed: 2, since: new Date().toISOString() },
+    });
+    writeRun("acme", "desk", run);
+
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const done = readRun("acme", "desk", run.id)!;
+    assert.equal(done.status, "completed");
+    assert.deepEqual(calls.map(({ resume, input }) => [resume?.ref, input.model, input.effort]), [["pod-legacy", "haiku", "low"]]);
+    assert.deepEqual(done.steps[0].tries?.map(({ model, modelSource, requestedEffort, effortSource }) =>
+      [model, modelSource, requestedEffort, effortSource]), [["haiku", "flow", "low", "flow"]]);
   });
 });
 
@@ -886,18 +942,52 @@ test("a restart fails the sub-agent step with its calls' tokens and cost on the 
   });
 });
 
-test("FOL-661: model: [a, b] runs each attempt on its own model, the last repeating; the wait says which comes next", async () => {
+test("an explicit null flow effort stays null from creation through the first drive", async () => {
+  await withFake(async () => ({ status: "completed", result: "done", costUsd: 0 }), false, async (ws) => {
+    fs.mkdirSync(path.join(ws, "flows"));
+    fs.writeFileSync(path.join(ws, "flows/f.md"), "---\neffort: high\n---\n1. [[worker]] — go\n");
+    const run = startFlowRun("acme", "desk", [step()], "f", undefined, [], null);
+    assert.equal(readRun("acme", "desk", run.id)?.effortOverride, null);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.equal(done.effortOverride, null);
+    assert.deepEqual([done.steps[0].effort, done.steps[0].effortSource], [undefined, "default"]);
+  });
+});
+
+test("model and effort fall back independently, including an effort-only retry", async () => {
+  const seen: unknown[] = [];
+  await withFake(async ({ input }) => {
+    seen.push([input.model, input.effort]);
+    return seen.length === 1 ? { status: "failed", result: null, costUsd: 0.1, reason: "try again" }
+      : { status: "completed", result: "done", costUsd: 0.2 };
+  }, false, async (ws) => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\neffort: low\n---\nWork.");
+    const flow = parseFlow("f.md", "---\nmodel: sonnet\neffort: max\n---\n1. [[worker]] — go\n   retry: {times: 1, effort: high}\n");
+    const run = startFlowRun("acme", "desk", flow.steps, "f", flow.model, [], flow.effort);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.deepEqual(seen, [["sonnet", "low"], ["sonnet", "high"]]);
+    assert.deepEqual(done!.steps[0].tries?.map(t => [t.modelSource, t.effortSource]), [["flow", "agent"], ["flow", "retry"]]);
+    assert.equal(done!.steps[0].costUsd?.toFixed(2), "0.30");
+  });
+});
+
+test("retry.model runs each attempt on its own model, the last repeating; the wait says which comes next", async () => {
   const seen: string[] = [];
   const fake: Fake = async (args) => {
     seen.push(args.input.model);
     return seen.length < 3 ? { status: "failed", result: null, costUsd: null, reason: "tests failed" } : { status: "completed", result: "done", costUsd: 0 };
   };
-  await withFake(fake, false, async () => {
-    const run = startFlowRun("acme", "desk", [step({ retry: 2, model: "claude-haiku-5-5", models: ["claude-haiku-5-5", "claude-sonnet-5-5"] })], "f");
+  await withFake(fake, false, async (ws) => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nmodel: claude-haiku-5-5\neffort: low\n---\nWork.");
+    const flow = parseFlow("f.md", "1. [[worker]] — go\n   model: opus\n   effort: max\n   retry: {times: 2, model: claude-sonnet-5-5, effort: high}\n");
+    const run = startFlowRun("acme", "desk", flow.steps, "f", "opus", [], "max");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "completed");
     assert.deepEqual(seen, ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"], "attempt 1 cheap, then the next model, the last repeating");
     const waits = done!.steps[0].events.filter((e) => /retrying in \d+s/.test(e.text)).map((e) => e.text);
+    assert.deepEqual(done!.steps[0].tries?.map(t => [t.modelSource, t.effortSource, t.effort]), [["agent", "agent", "low"], ["retry", "retry", "high"], ["retry", "retry", "high"]]);
+    assert.equal(done!.steps[0].events.filter(e => /ignored removed flow line/.test(e.text)).length, 1);
     assert.match(waits[0], /on model: claude-sonnet-5-5/);
     assert.doesNotMatch(waits[1], /on model:/, "no note when the model does not change");
     assert.equal(done!.steps[0].model, "claude-sonnet-5-5", "the record names the model the last attempt ran on");
@@ -950,5 +1040,24 @@ test("FOL-661: two attempts that cost the same are both counted", async () => {
     const s = done!.steps[0];
     assert.deepEqual(s.tries?.map((t) => t.costUsd), [1.25, 1.25]);
     assert.equal(s.costUsd, 2.5);
+  });
+});
+
+test("a first attempt refused at launch keeps the request out of actual settings and model filters", async () => {
+  await withFake(async () => assert.fail("the executor must not run"), false, async () => {
+    const allowed = platform.platformKeyAllowed;
+    registerPlatform({ platformKeyAllowed: () => false });
+    try {
+      const run = startFlowRun("acme", "desk", [step({ model: "claude-haiku-5-5", effort: "high" })], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.status, "failed");
+      const s = done!.steps[0];
+      assert.deepEqual([s.requestModel, s.requestEffort], ["claude-haiku-5-5", "high"]);
+      assert.deepEqual([s.model, s.modelSource, s.effort, s.effortSource], [undefined, undefined, undefined, undefined]);
+      assert.deepEqual(s.tries?.map((tr) => [tr.model, tr.effort]), [[undefined, undefined]]);
+      assert.equal(matchesRunFilter(done!, { model: "haiku" }), false);
+    } finally {
+      registerPlatform({ platformKeyAllowed: allowed });
+    }
   });
 });

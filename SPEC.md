@@ -723,22 +723,19 @@ Rules:
   step per item, in parallel, each labeled by its item in the next group's
   context. The declared shape stays one line in the file; the width comes
   from the data.
-- **Model and effort per step or per flow** — a step's option lines may name
-  `model:` and `effort:`, and the flow's frontmatter may too. Resolution is
-  nearest-wins: step, then flow, then the agent's own frontmatter — and the
-  run trace names which level won, so "why did this run on haiku" is
-  answerable from the run, not by opening three files:
+- **Model and effort** resolve independently. The agent's own frontmatter wins,
+  then the flow's frontmatter, then the runtime default. The trace names the
+  source for each attempt. A numbered line can change them only on retries.
 
   ```markdown
   ---
-  name: digest
-  model: fast              # every step, unless the step says otherwise
+  model: haiku
+  effort: low
   ---
 
   1. [[scout]] — list the URLs
-  2. [[analyst]] — the one hard step
-     model: max
-     effort: xhigh
+  2. [[analyst]] — check every source
+     retry: {times: 2, model: [sonnet, opus], effort: high}
   ```
 - A gate holds its whole group: on approval every step with that number starts together, so a gated step never runs *after* a sibling. `check` warns when a gate shares its number with an ungated step, and when the step numbers skip one — both are how a renumbering that missed a step shows up.
 - A step may target **another flow** instead of an agent — `1. [[flow:weekly]] — …` — which is how flows compose. The nested flow's steps run in place, keeping their own parallelism; cycles and nesting deeper than three levels are errors. Only the step's `?` and its instruction carry into the nested steps: an option written under a `[[flow:…]]` line — `when:`, `!`, `retry:`, `verify:` and the rest — is not applied, and `check` warns naming each one.
@@ -770,7 +767,7 @@ The idiom hosts and authors should follow: **link what you read, spell out what 
 Step options continued — failure, time, people and delegation:
 
 - `verify: <command>` — a shell command run after the step; a non-zero exit fails it. This is where a flow puts anything that must be decided by arithmetic rather than judgement: the step options are matched as text, deliberately, so a threshold or a total belongs in a command that can be tested, not in a comparison in frontmatter. The command sees what the step's scripts saw: its secrets, `FOLDRUN_RUN_ID`, `FOLDRUN_AGENT`, `FOLDRUN_DATE` and `TZ` — so a proof a step leaves on disk can be checked to name *this* run, which matters because a run's copy-back never propagates a deletion and a marker from an earlier run rides into every later sandbox. `FOLDRUN_STEP_ATTEMPT_ID` does the same inside a run: it is new each time a step's work starts over (a retry, a rescue, a loop cycle, a re-run in a fresh sandbox) and different for every step, so proof stamped with it cannot be an earlier attempt's or another step's; the step's record carries the last as `attemptId`. A shell check that finds what no further attempt can mend ends the whole run: it writes one line, the reason, to the file named in `FOLDRUN_FAIL_RUN_FILE` (made for each check) and exits non-zero; the run then fails with no retry, no `on-fail:` rescue and no later step, an optional step included, and the reason is on the step's record as `failRun`. A check that exits 0 ends nothing. It also gets `FOLDRUN_REPLY_FILE`, a file holding the step's final turn — the text `matches:` reads — so one command can check the reply and the artefact together (`grep -q '^READY' "$FOLDRUN_REPLY_FILE" && test -s out.json`); a step has one `verify:`, and a shell that could not see the reply made an author choose. `verify:` also accepts the eval file's assertion vocabulary — `verify: contains: $34`, `not-contains: leverage`, `matches: RG-\d+`, `file: outputs/report.md`, `judge: quotes the real price` — so a flow and an eval say "the output must mention the price" in one sentence, and the commonest checks need no shell. `judge:` is a toolless fast-tier grading call on the step's own credential; the other four cost nothing.
-- `retry: <n>` — attempts after the first, clamped to 5. Consumed before `on-fail:` hands the step to another agent.
+- `retry: <n>` — attempts after the first, clamped to 5. A mapping requires `times` (1–5). Its optional `model` (one name or a list, last repeating) and `effort` change only retries. Consumed before `on-fail:` hands the step to another agent.
 - `timeout: 900` — abandon the step after this long: seconds, or the units `wait:` takes (`90s`, `15m`, `4h`, `3d`). A value that is not a duration (`timeout: abc`) is a check error, never a guess. **Without it, a step runs until it finishes.** The platform sets no clock of its own anywhere — not on a step, a script tool, an HTTP tool, a verify command, a consult, or a wait for a person's approval; every limit that exists is one written in a markdown file (`timeout:` on a step, on a script tool, on an HTTP tool). The run's events say which it is (`timeout: 3000s` or `no timeout`) at every step start. A step that has hit its limit is stopped with the files it wrote so far kept.
 - `approve: true` — park the step until a person releases it. `ask:` is the same gate carrying a question; a step with `ask:` does not also need `approve:`.
 - `preview: <globs>` — what a gated step's approval box shows: comma-separated paths under `storage/`, globs allowed (`draft/*.mdx, draft/images/*.webp`), resolved when the run parks. Without it the box shows the previous group's replies and whatever files under `storage/` they name.
@@ -834,7 +831,7 @@ Long-lived per-agent containers are **not** recommended: state leaks between run
 
 ### Reservation classes — `size`
 
-A step declares how much sandbox it needs with `size:` in the agent's frontmatter (or a flow step's options, nearest-wins like `model:`). The host maps each class to a memory ceiling and a compute rate:
+A step declares how much sandbox it needs with `size:` in the agent's frontmatter (or a flow step's options, nearest wins). The host maps each class to a memory ceiling and a compute rate:
 
 | `size` | Reference memory | CPU | For |
 |---|---|---|---|

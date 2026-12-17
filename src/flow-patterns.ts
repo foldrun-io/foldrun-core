@@ -20,9 +20,8 @@
 //
 // Pure: string in, string out. The caller reads and writes the file.
 
-import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, REMOVED_OUTPUT_FIELD, STEP_RE, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
+import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, MARKDOWN_BLOCK_RE, type FlowStep } from "./store.ts";
 import { STEP_OPTIONS } from "./frontmatter-fields.ts";
-import { resolveEffort } from "./model-names.ts";
 import { parseStepLimits } from "./limits.ts";
 import { joinGroup, splitToRail, type Groups } from "./arrange.ts";
 import { lintFlow } from "./flow-lint.ts";
@@ -55,8 +54,8 @@ export const PATTERN_OPTION_KEYS = [
  *  not options: `optional` and `approve` edits set them. */
 export const RULE_OPTION_KEYS: readonly string[] = STEP_OPTIONS.filter((o) => !o.legacy).map((o) => o.key);
 export type PatternOptionKey = (typeof PATTERN_OPTION_KEYS)[number];
-export type RuleOptionKey = PatternOptionKey | "output" | "schema" | "parallel" | "model" | "effort" | "max_turns" | "limits" | "timeout" | "preview" | "delegate" | "inputs" | "context" | "reuse";
-export type PatternOptions = Partial<Record<RuleOptionKey, string | null>>;
+export type RuleOptionKey = PatternOptionKey | "output" | "schema" | "parallel" | "max_turns" | "limits" | "timeout" | "preview" | "delegate" | "inputs" | "context" | "reuse";
+export type PatternOptions = Partial<Record<RuleOptionKey, string | null> & { model: null; effort: null }>;
 
 export type PatternEdit =
   /** Chain (at.rail: its own group there) or Parallel (at.column: join
@@ -122,9 +121,6 @@ const oneLine = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
 function checkOption(key: RuleOptionKey, value: string) {
   const n = Number(value);
   switch (key) {
-    case "effort":
-      if (!resolveEffort(value)) throw new Error("effort: is low, medium, high, xhigh or max");
-      break;
     case "output":
       if (value !== "json") throw new Error("output: is json");
       break;
@@ -153,9 +149,11 @@ function checkOption(key: RuleOptionKey, value: string) {
     case "max":
       if (!Number.isInteger(n) || n < 1 || n > 20) throw new Error("max: is a whole number of items, 1 to 20");
       break;
-    case "retry":
-      if (!Number.isInteger(n) || n < 0 || n > 5) throw new Error("retry: is a whole number of extra attempts, at most 5");
+    case "retry": {
+      const { problem } = parseRetry(value);
+      if (problem) throw new Error(`retry: ${problem.message}`);
       break;
+    }
     case "wait":
       if (!/^event$/i.test(value) && parseWait(value) === undefined) throw new Error("wait: is event, or a duration: 90s, 30m, 4h, 3d");
       break;
@@ -173,7 +171,7 @@ function checkOption(key: RuleOptionKey, value: string) {
 }
 
 /** A value as the file writes it: names as [[links]], lists comma-joined,
- *  efforts and limits in the parser's own spelling. */
+ *  limits in the parser's own spelling. */
 function canonical(key: RuleOptionKey, value: string): string {
   const bare = (v: string) => v.trim().replace(/^\[\[|\]\]$/g, "").trim();
   switch (key) {
@@ -186,8 +184,6 @@ function canonical(key: RuleOptionKey, value: string): string {
     case "inputs":
       // Split as the runner splits: a comma inside a glob's {a,b} is the glob's own.
       return splitInputs(value).join(", ");
-    case "effort":
-      return resolveEffort(value) ?? value;
     case "else":
     case "approve":
     case "reuse":
@@ -257,8 +253,9 @@ function setStepOptionsLF(raw: string, index: number, set: PatternOptions): stri
   const { lines, first, end } = stepSpan(raw, index);
   const block = lines.slice(first, end);
   const indent = block.slice(1).map((l) => l.match(OPTION_RE)?.[1]).find(Boolean) ?? "   ";
-  for (const [key, given] of Object.entries(set) as [RuleOptionKey, string | null | undefined][]) {
-    if (!RULE_OPTION_KEYS.includes(key)) throw new Error(`${key}: is not an option of an agent line`);
+  for (const [key, given] of Object.entries(set)) {
+    const clearingLegacy = (key === "model" || key === "effort") && given === null;
+    if (!clearingLegacy && !RULE_OPTION_KEYS.includes(key)) throw new Error(`${key}: is not an option of an agent line`);
     // Written twice, the later one is what runs (the parser's rule): a set
     // rewrites that one and drops the earlier, a clear drops them all.
     const dropEarlier = () => {
@@ -269,13 +266,13 @@ function setStepOptionsLF(raw: string, index: number, set: PatternOptions): stri
     // A command is one line as written: folding two lines into one would change what the shell runs (Codex r1).
     if (key === "run" && given && /[\r\n]/.test(given.trim())) throw new Error("run: is one line — join the commands with && or put them in a script");
     const text = given === null || given === undefined ? "" : oneLine(given);
-    const value = text === "" ? "" : canonical(key, text);
+    const value = text === "" ? "" : canonical(key as RuleOptionKey, text);
     const entry = dropEarlier();
     if (value === "") {
       if (entry) block.splice(entry.start, entry.end - entry.start);
       continue;
     }
-    checkOption(key, value);
+    checkOption(key as RuleOptionKey, value);
     const line = `${indent}${key}: ${value}`;
     if (entry) block.splice(entry.start, entry.end - entry.start, line);
     else {
@@ -304,7 +301,7 @@ function setStepInstructionLF(raw: string, index: number, text: string): string 
   let cont = first + 1;
   while (cont < end && /^\s+\S/.test(lines[cont])) {
     const opt = lines[cont].match(OPTION_RE);
-    if ((opt && (STEP_OPTION_KEYS.has(opt[2]) || opt[2] === REMOVED_OUTPUT_FIELD)) || MARKDOWN_BLOCK_RE.test(lines[cont].trim())) break;
+    if ((opt && (STEP_OPTION_KEYS.has(opt[2]) || removedStepOption(opt[2]))) || MARKDOWN_BLOCK_RE.test(lines[cont].trim())) break;
     cont++;
   }
   lines.splice(first, cont - first, `${prefix}${next}`.trimEnd());

@@ -392,7 +392,7 @@ test("Rules: every option of an agent line is written and read back as set", () 
     step: 1,
     set: {
       verify: "contains: Sources",
-      retry: "2",
+      retry: "{times: 2, model: sonnet, effort: high}",
       "on-fail": "writer",
       when: "READY",
       each: "rows of workspace/storage/a.csv",
@@ -405,8 +405,6 @@ test("Rules: every option of an agent line is written and read back as set", () 
       timeout: "15m",
       max_turns: "20",
       limits: "{web.search: 10}",
-      model: "sonnet",
-      effort: "high",
       output: "json",
       schema: '{"type":"array"}',
       inputs: "workspace/storage/a.csv, workspace/knowledge/*.md",
@@ -430,8 +428,8 @@ test("Rules: every option of an agent line is written and read back as set", () 
   assert.equal(s.timeout, 900);
   assert.equal(s.maxTurns, 20);
   assert.deepEqual(s.limits, { "web.search": 10 });
-  assert.equal(s.model, "sonnet");
-  assert.equal(s.effort, "high");
+  assert.deepEqual(s.retryModels, ["sonnet"]);
+  assert.equal(s.retryEffort, "high");
   assert.equal(s.output, "json");
   assert.deepEqual(s.schema, { type: "array" });
   assert.deepEqual(s.inputs, ["storage/a.csv", "knowledge/*.md"]);
@@ -446,11 +444,17 @@ test("editing an instruction leaves a removed option alone, and the editor canno
   assert.throws(() => applyPatternEdit(raw, { op: "options", step: 0, set: { max_output_tokens: "100" } as never }), /not an option/);
 });
 
+test("clearing legacy model and effort preserves same-named schema properties", () => {
+  const raw = "1. [[writer]]\n   model: haiku\n   model: sonnet\n   effort: high\n   schema:\n     properties:\n       model: {type: string}\n       effort: {type: string}\n";
+  const cleared = applyPatternEdit(raw, { op: "options", step: 0, set: { model: null, effort: null } });
+  assert.equal(cleared, "1. [[writer]]\n   schema:\n     properties:\n       model: {type: string}\n       effort: {type: string}\n");
+});
+
 test("Rules: run:, reuse: and a cleared option; reuse on a writer is refused by the parser", () => {
   const cmd = applyPatternEdit("1. [[tester]] — test\n", { op: "options", step: 0, set: { run: "npm test" } });
   assert.equal(parseFlow("f.md", cmd).steps[0].run, "npm test");
   assert.equal(applyPatternEdit(cmd, { op: "options", step: 0, set: { run: null } }), "1. [[tester]] — test\n");
-  assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { effort: "lots" } }), /effort/);
+  assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { effort: "lots" } as never }), /not an option/);
   assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { context: "some" } }), /all or inputs/);
   assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { nope: "1" } as never }), /not an option/);
   assert.throws(() => applyPatternEdit("1. [[a]]\n", { op: "options", step: 0, set: { timeout: "soon" } }), /timeout/);
@@ -539,10 +543,10 @@ test("approve: false and else: false are written as given", () => {
 });
 
 test("a rule written twice: the set lands on what runs, a clear drops both", () => {
-  const raw = `---\nname: f\n---\n\n1. [[a]] — x\n   model: haiku\n   model: opus\n`;
-  const set = applyPatternEdit(raw, { op: "options", step: 0, set: { model: "sonnet" } });
-  assert.equal(parseFlow("f.md", set).steps[0].model, "sonnet");
-  assert.equal(set.match(/model:/g)?.length, 1);
-  const cleared = applyPatternEdit(raw, { op: "options", step: 0, set: { model: null } });
-  assert.doesNotMatch(cleared, /model:/);
+  const raw = `---\nname: f\n---\n\n1. [[a]] — x\n   retry: 1\n   retry: 2\n`;
+  const set = applyPatternEdit(raw, { op: "options", step: 0, set: { retry: "3" } });
+  assert.equal(parseFlow("f.md", set).steps[0].retry, 3);
+  assert.equal(set.match(/retry:/g)?.length, 1);
+  const cleared = applyPatternEdit(raw, { op: "options", step: 0, set: { retry: null } });
+  assert.doesNotMatch(cleared, /retry:/);
 });

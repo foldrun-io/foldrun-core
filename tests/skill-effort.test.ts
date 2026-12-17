@@ -49,6 +49,7 @@ async function checkRunnerEffort(host: string, expected: string | null) {
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(calls.length, 1, JSON.stringify(done?.steps[0]?.events));
     assert.equal(calls[0].input.effort, expected);
+    assert.deepEqual(done?.steps[0].tries?.map((tr) => [tr.effort, tr.requestedEffort]), [[expected ?? undefined, "max"]]);
     assert.ok(calls[0].input.prompt.includes(`Ship at ${expected ?? "${CLAUDE_EFFORT}"}.`), calls[0].input.prompt);
   } finally {
     registerPlatform({ isolation });
@@ -96,6 +97,7 @@ test("a fallback resolves skill effort against its own model and catalogue", asy
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(calls.length, 2, JSON.stringify(done?.steps[0]?.events));
     assert.deepEqual(calls.map((c) => c.input.effort), ["low", "high"]);
+    assert.deepEqual(done?.steps[0].tries?.map((tr) => [tr.effort, tr.requestedEffort]), [["high", "max"]]);
     assert.match(calls[0].input.prompt, /Ship at low\./);
     assert.match(calls[1].input.prompt, /Ship at high\./);
   } finally {
