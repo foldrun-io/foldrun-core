@@ -34,7 +34,6 @@ const VOCAB: Vocabulary = {
   skills: [],
   tools: [],
   secrets: [],
-  scripts: [],
   types: [],
   docs: [{ name: "house-style", hint: "knowledge" }],
 };

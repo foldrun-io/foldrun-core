@@ -31,5 +31,5 @@ says so, so it is judged rather than assumed to be enforced.
 
 ## Controls
 
-[governance-files](../../scripts/controls/governance-files.mjs): a change to
+[governance-files](../../skills/controls/scripts/governance-files.mjs): a change to
 the repo's own decision records goes to an approver.

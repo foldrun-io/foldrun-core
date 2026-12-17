@@ -43,7 +43,7 @@ function desk() {
     { path: "flows/publish.md", content: "---\ntrigger: manual\n---\n\n1. [[writer]] — Draft it.\n2. [[editor]] — Tighten it.\n   on-fail: [[rescuer]]\n3. [[flow:announce]] — Tell people.\n" },
     { path: "flows/announce.md", content: "---\ntrigger: manual\n---\n\n1. [[herald]] — Announce.\n" },
     { path: "flows/other.md", content: "---\ntrigger: manual\n---\n\n1. [[loner]] — Alone.\n" },
-    { path: "agents/writer/agent.md", content: agent("writer", "tools: [read, cms]\nskills: [house-style]\nscripts: [count.py]\nsubagents: [researcher]\nsecrets: [CMS_TOKEN]\n") },
+    { path: "agents/writer/agent.md", content: agent("writer", "tools: [read, cms]\nskills: [house-style]\nsubagents: [researcher]\nsecrets: [CMS_TOKEN]\n") },
     { path: "agents/writer/memory/lesson.md", content: "---\ntype: Fact\n---\n\nLearned here.\n" },
     { path: "agents/researcher/agent.md", content: agent("researcher") },
     { path: "agents/editor/agent.md", content: agent("editor", "tools: [apply]\n") },
@@ -53,11 +53,11 @@ function desk() {
     { path: "tools/cms.md", content: "---\nname: cms\nbase: https://cms.example\nheaders:\n  Authorization: Bearer ${CMS_KEY}\n---\n\nThe CMS.\n" },
     { path: "tools/poster/tool.md", content: "---\nname: poster\nrun: run.mjs\nsecrets: [POSTER_TOKEN]\n---\n\nPosts.\n" },
     { path: "tools/poster/run.mjs", content: "console.log('posted')\n" },
-    { path: "tools/apply.md", content: "---\nname: apply\nrun: workspace/scripts/apply.mjs\n---\n\nApplies.\n" },
-    { path: "scripts/apply.mjs", content: "console.log('applied')\n" },
+    { path: "tools/apply.md", content: "---\nname: apply\nrun: workspace/tools/programs/apply.mjs\n---\n\nApplies.\n" },
+    { path: "tools/programs/apply.mjs", content: "console.log('applied')\n" },
     { path: "tools/unused.md", content: "---\nname: unused\nbase: https://x.example\n---\n" },
     { path: "skills/house-style/SKILL.md", content: "---\nname: house-style\ndescription: How we write.\n---\n\nShort.\n" },
-    { path: "scripts/count.py", content: "print(1)\n" },
+    { path: "skills/house-style/scripts/count.py", content: "print(1)\n" },
     { path: "knowledge/voice.md", content: "---\ntype: Concept\n---\n\nPlain.\n" },
     { path: "memory/desk.md", content: "---\ntype: Fact\n---\n\nRun-made.\n" },
     { path: "state/cursor.json", content: "{\"at\": 3}\n" },
@@ -114,13 +114,13 @@ test("a flow exports itself, its subflows, every agent they need and the tools t
       "agents/writer/agent.md",
       "flows/announce.md",
       "flows/publish.md",
-      "scripts/apply.mjs",
-      "scripts/count.py",
       "skills/house-style/SKILL.md",
+      "skills/house-style/scripts/count.py",
       "tools/apply.md",
       "tools/cms.md",
       "tools/poster/run.mjs",
       "tools/poster/tool.md",
+      "tools/programs/apply.mjs",
     ]);
     assert.equal(packageFilename(pkg.manifest), "blog-flow-publish.zip");
     assert.throws(() => packageOf("acme", "blog", "flow", "nosuch"), (e: unknown) => e instanceof PackageError && e.status === 404);
@@ -131,7 +131,7 @@ test("an agent exports its folder and what it grants, not its colleagues", () =>
   withData(() => {
     desk();
     const pkg = packageOf("acme", "blog", "agent", "writer");
-    assert.deepEqual(pkg.files.map((f) => f.path), ["agents/writer/agent.md", "scripts/count.py", "skills/house-style/SKILL.md", "tools/cms.md"]);
+    assert.deepEqual(pkg.files.map((f) => f.path), ["agents/writer/agent.md", "skills/house-style/SKILL.md", "skills/house-style/scripts/count.py", "tools/cms.md"]);
     assert.throws(() => packageOf("acme", "blog", "agent", "nosuch"), (e: unknown) => e instanceof PackageError && e.status === 404);
   });
 });
@@ -206,10 +206,10 @@ test("a single-file tool carries the script its run: names; without it, import n
     desk();
     const pkg = packageOf("acme", "blog", "agent", "editor");
     // editor has no skills: line, so it carries every workspace skill too.
-    assert.deepEqual(pkg.files.map((f) => f.path), ["agents/editor/agent.md", "scripts/apply.mjs", "skills/house-style/SKILL.md", "tools/apply.md"]);
+    assert.deepEqual(pkg.files.map((f) => f.path), ["agents/editor/agent.md", "skills/house-style/SKILL.md", "skills/house-style/scripts/count.py", "tools/apply.md", "tools/programs/apply.mjs"]);
     saveWorkspace("acme", "bare", blankTemplateFiles("bare"));
-    const without = { ...pkg, files: pkg.files.filter((f) => f.path !== "scripts/apply.mjs") };
-    assert.deepEqual(planImport("acme", "bare", without).needs.scripts, ["scripts/apply.mjs"]);
+    const without = { ...pkg, files: pkg.files.filter((f) => f.path !== "tools/programs/apply.mjs") };
+    assert.deepEqual(planImport("acme", "bare", without).needs.scripts, ["tools/programs/apply.mjs"]);
     assert.deepEqual(planImport("acme", "bare", pkg).needs.scripts, []);
   });
 });
@@ -218,8 +218,8 @@ test("identical text is identical: no final newline and CRLF are not 'would repl
   withData(() => {
     saveWorkspace("acme", "data", [
       { path: "AGENTS.md", content: "---\nname: data\n---\n" },
-      { path: "scripts/roles.json", content: "{\n  \"a\": 1\n}" },
-      { path: "scripts/rows.csv", content: "a,b\r\n1,2\r\n" },
+      { path: "tools/apply/roles.json", content: "{\n  \"a\": 1\n}" },
+      { path: "tools/apply/rows.csv", content: "a,b\r\n1,2\r\n" },
     ]);
     const pkg = readPackage(packageZip(packageOf("acme", "data", "workspace")));
     const plan = planImport("acme", "data", pkg);
@@ -280,8 +280,9 @@ test("audit: an import that cannot be written is refused before anything is writ
     assert.throws(() => applyImport("acme", "w", pkg), (e: unknown) => e instanceof PackageError && e.status === 409 && /is a file/.test(e.message));
     assert.equal(fs.existsSync(path.join(workspaceDir("acme", "w"), "knowledge/a.md")), false, "nothing written");
     // A symlink on the way is refused too.
-    fs.symlinkSync("/tmp", path.join(workspaceDir("acme", "w"), "scripts"));
-    const viaLink = readPackage(zip([{ path: "scripts/x.sh", data: Buffer.from("echo\n") }]));
+    fs.mkdirSync(path.join(workspaceDir("acme", "w"), "tools"), { recursive: true });
+    fs.symlinkSync("/tmp", path.join(workspaceDir("acme", "w"), "tools/job"));
+    const viaLink = readPackage(zip([{ path: "tools/job/x.sh", data: Buffer.from("echo\n") }]));
     assert.throws(() => applyImport("acme", "w", viaLink), /is a link/);
   });
 });

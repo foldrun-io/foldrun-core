@@ -8,5 +8,5 @@ To catch drift without anyone asking, change the trigger to
 `schedule` with `schedule: "0 6 * * 1"`.
 
 1. [[checker]] — Replay the fixtures.
-   run: node workspace/scripts/controls/test.mjs
+   run: node workspace/skills/controls/scripts/test.mjs
    timeout: 300

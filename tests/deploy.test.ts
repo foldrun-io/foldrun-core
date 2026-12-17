@@ -842,3 +842,22 @@ test("authored tools and skills named vault are scanned in each scope", async t 
   }
   assert.deepEqual(checkTree(dir).files.map(f => f.path).sort(), authored.sort());
 });
+
+test("deploy refuses retired script grants and loose files while skill helpers remain valid", () => {
+  withData(() => {
+    const files = [
+      { path: "agents/a/agent.md", content: "---\nname: a\nscripts: []\n---\nAct.\n" },
+      { path: "./scripts/total.py", content: "# foldrun-ignore-file tool/scripts-field: kept locally\nprint(1)" },
+      { path: "skills/math/scripts/add.py", content: "print(2)" },
+      { path: "tools/report.md", content: "---\nrun: account/scripts/report.py\n---\n" },
+    ];
+    const issues = planDeploy("acme", "legacy", files).issues;
+    assert.ok(issues.some(i => i.where === "agents/a/agent.md" && i.message.includes("tools/tool/tool.md")));
+    assert.ok(issues.some(i => i.where === "scripts/total.py" && i.message.includes("tools/total/tool.md")));
+    assert.ok(!issues.some(i => i.where.includes("skills/math/scripts")));
+    assert.ok(issues.some(i => i.where === "tools/report.md" && i.message.includes("beside tool.md")));
+    const result = deployWorkspace("acme", "legacy", files);
+    assert.equal(result.applied, false);
+    assert.deepEqual(result.issues, issues);
+  });
+});

@@ -4,13 +4,13 @@
 //   data/<account>/                        the company: one bill, one identity
 //   ├── secrets.json                       account credentials
 //   ├── library/                           shared by every workspace
-//   │   └── {skills,memory,knowledge,tools,scripts}/
+//   │   └── {skills,memory,knowledge,tools}/
 //   ├── .runtimes/                         generated: container images, venvs
 //   └── workspaces/<workspace>/            a trust boundary
 //       ├── AGENTS.md                      shared context for this workspace
 //       ├── agents/<agent>/                one role
-//       │   └── {agent.md,skills,memory,knowledge,scripts,outputs}/
-//       ├── {flows,evals,skills,memory,knowledge,tools,scripts,state}/
+//       │   └── {agent.md,skills,memory,knowledge,outputs}/
+//       ├── {flows,evals,skills,memory,knowledge,tools,state}/
 //       ├── secrets.json                   workspace credentials
 //       └── runs/                          generated: the audit trail
 //
@@ -28,6 +28,7 @@ import { FRONTMATTER, FLOW_TRIGGERS, REMOVED_SETTINGS, RETRY_FIELDS, STEP_OPTION
 import type { BrowserPodOutcome } from "./browser-pod.ts";
 import fs from "node:fs";
 import path from "node:path";
+import { assertCurrentToolPath, retiredFlowPaths, retiredInlineMcpPaths } from "./retired-tool-path.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { moveLocalHistory, recordRevision, revisionFile, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
@@ -53,8 +54,7 @@ import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
 export function readFrontmatter(file: string): Record<string, unknown> {
   return configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
 }
-import { parseScripts } from "./script-tools.ts";
-import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef, keptScripts } from "./tool-names.ts";
+import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef } from "./tool-names.ts";
 import { MAX_DELEGATES, refNames, STEP_RE } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
@@ -110,7 +110,6 @@ export const WORKSPACE_DIRS = [
   "memory",
   "knowledge",
   "tools",
-  "scripts",
   "hooks",
   "state",
 ] as const;
@@ -458,6 +457,7 @@ export function replacementProblem(shipped: ReadonlySet<string>, preserved: Iter
 /** A legacy snapshot knew only editable text. It cannot establish that an
  * attachment was absent. Other binary data is never part of source restore. */
 export function trackedOnRestore(file: DeployFile, trackSkillAssets = false): boolean {
+  if (/^(?:agents\/[^/]+\/)?scripts\//.test(file.path) && !SCRIPT_EXT.test(file.path)) return false;
   return isSkillAsset(file.path) ? trackSkillAssets : !file.encoding;
 }
 
@@ -499,14 +499,15 @@ export function saveWorkspace(
     }
   }
 
-  // Executable: an agent's own scripts/, or the workspace-level shared scripts/.
+  for (const [rel, file] of new Map(files.map(f => [path.normalize(f.path), f]))) {
+    if (/^(?:agents\/[^/]+\/)?scripts\//.test(rel)) throw new Error(`${rel}: tool/scripts-field — move the program into a folder tool or skill`);
+    assertCurrentDefinition(rel, file.content);
+  }
+
+  // Deployed shell helpers and folder-tool programs may be invoked directly.
   const isScript = (rel: string) => {
     const norm = path.normalize(rel);
-    return (
-      /^agents\/[^/]+\/scripts\//.test(norm) || // an agent's own scripts
-      /^agents\/[^/]+\/skills\/[^/]+\/scripts\//.test(norm) || // scripts bundled in a skill
-      /^scripts\//.test(norm) // workspace-wide shared scripts
-    );
+    return /(?:^|\/)scripts\//.test(norm) || (/^tools\/[^/]+\//.test(norm) && !norm.endsWith(".md"));
   };
 
   const dir = workspaceDir(tenant, workspace);
@@ -536,7 +537,7 @@ export function saveWorkspace(
   // before this save replaces the tree.
   const before = new Map<string, DeployFile>();
   if (fs.existsSync(dir)) {
-    for (const rel of listWorkspaceFiles(tenant, workspace, { skillAssets: true })) {
+    for (const rel of listWorkspaceFiles(tenant, workspace, { skillAssets: true, retiredScripts: "readable" })) {
       try {
         before.set(rel, deployFile(rel, readPlain(path.join(dir, rel))));
       } catch {
@@ -604,7 +605,7 @@ export function saveWorkspace(
     const target = path.join(dir, path.normalize(f.path));
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, fileBytes(f));
-    // Anything under an agent's scripts/ is meant to be run.
+    // A skill may invoke these helpers directly.
     if (isScript(f.path)) fs.chmodSync(target, 0o755);
   }
 
@@ -709,8 +710,7 @@ export function workspaceKnowledgeIndex(tenant: string, workspace: string): stri
 // One noun for capability. A tools/<name>.md file declares either an HTTP
 // endpoint or a script — `type:` says which, and it's inferred when omitted
 // (a `base:` means http, a `run:` means script). Both are granted the same
-// way, with `tools: [name]`, so "what can this agent do?" has one answer in one
-// place instead of three (`tools:`, `scripts:`, `apis:`).
+// way, with `tools: [name]`.
 // An MCP server an agent can connect to. MCP is the cross-vendor standard for
 // tools (Anthropic, OpenAI, Google), so accepting a server here is what lets
 // someone reuse the ecosystem instead of re-describing an integration we
@@ -1126,19 +1126,6 @@ export function workspaceTools(tenant: string, workspace: string): Record<string
 
 export { readToolDir };
 
-// Files under agents/<name>/scripts/ — the agent's own tooling, runnable
-// with the bash tool.
-export function agentScripts(tenant: string, workspace: string, agent: string): string[] {
-  const dir = path.join(workspaceDir(tenant, workspace), "agents", agent, "scripts");
-  if (!fs.existsSync(dir)) return [];
-  const out: string[] = [];
-  for (const entry of fs.readdirSync(dir, { recursive: true })) {
-    const rel = String(entry);
-    if (fs.statSync(path.join(dir, rel)).isFile()) out.push(rel);
-  }
-  return out.sort();
-}
-
 // An API an agent may call. The platform turns each one into a single tool
 // scoped to `base`, resolving ${SECRET} placeholders server-side so the
 // agent never sees credentials.
@@ -1284,7 +1271,7 @@ export interface AgentInfo {
     search: { web: boolean; actions: string[] | null; provided: SearchingAction[] };
   };
   /** Tools this agent declares inline rather than in `tools:` — `apis:`,
-   *  `scripts:` and `mcpServers:` names — which a limit may also name. */
+   *  and `mcpServers:` names — which a limit may also name. */
   inlineTools: string[];
   /** agent.md's frontmatter does not parse (bad YAML): the agent is listed
    *  with defaults and this says why, rather than the listing throwing —
@@ -1761,18 +1748,11 @@ function runBudget(raw: unknown): number | null {
   return b && b.period === "run" ? b.usd : null;
 }
 
-/** The names an agent's inline tool fields grant: `apis:`, `scripts:` (an
- *  object's name, or a file's base name) and `mcpServers:`. */
+/** The names an agent's inline tool fields grant: `apis:` and `mcpServers:`. */
 function inlineToolNames(data: Record<string, unknown>): string[] {
   const out: string[] = [];
   if (Array.isArray(data.apis)) {
     for (const a of data.apis) if (a && typeof a === "object" && typeof (a as { name?: unknown }).name === "string") out.push((a as { name: string }).name);
-  }
-  if (Array.isArray(data.scripts)) {
-    for (const sc of data.scripts) {
-      if (typeof sc === "string") out.push(path.basename(sc).replace(/\.[^.]+$/, ""));
-      else if (sc && typeof sc === "object" && typeof (sc as { name?: unknown }).name === "string") out.push((sc as { name: string }).name);
-    }
   }
   if (data.mcpServers && typeof data.mcpServers === "object") out.push(...Object.keys(data.mcpServers));
   // remotes: grants the a2a tools, counted under `limits: {a2a: N}`.
@@ -1840,7 +1820,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
       // web counts only when granted after disallowedTools: (runner.ts).
       // The folder tool or a runnable inline script named web, unless
       // disallowedTools takes web away (both go: runner.ts).
-      const webGranted = (tools.includes("web") || parseScripts(keptScripts(data.scripts, toolDenials(data.disallowedTools))).some((sc) => sc.name === "web")) && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools));
+      const webGranted = tools.includes("web") && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools));
       const actions = webConfig(data, { ...accountFront, ...workspaceFront }).actions;
       const readsWeb = webGranted && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
       const network = {
@@ -3076,8 +3056,12 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
  * listing asks the writer, so a path that can be saved is a path that shows.
  */
 export function isEditablePath(rel: string): boolean {
+  return isAllowedSourcePath(rel, false);
+}
+
+function isAllowedSourcePath(rel: string, existing: boolean): boolean {
   try {
-    assertEditablePath(rel);
+    validateSourcePath(rel, existing);
     return true;
   } catch {
     return false;
@@ -3090,6 +3074,14 @@ function assertNameLengths(norm: string, rel: string) {
 }
 
 export function assertEditablePath(rel: string) {
+  return validateSourcePath(rel, false);
+}
+
+export function assertReadableSourcePath(rel: string) {
+  return validateSourcePath(rel, true);
+}
+
+function validateSourcePath(rel: string, existing: boolean) {
   // A NUL or other control character passed every check below and only failed
   // deep in the filesystem calls (a 500 from PUT /source, with the real cause in the log).
   if (/[\u0000-\u001f\u007f]/.test(rel)) throw new Error(`illegal path: ${rel.replace(/[\u0000-\u001f\u007f]/g, "?")}`);
@@ -3106,7 +3098,9 @@ export function assertEditablePath(rel: string) {
   // writer refuses too: knowledge/runs/x.md could be saved, was never shown,
   // and an agent still read it.
   if (/(^|\/)(runs|\.results)\//.test(norm.replaceAll("\\", "/"))) throw new Error(`not an editable path: ${rel}`);
-  if (/scripts\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
+  if (existing && /^(?:agents\/[^/]+\/)?scripts\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
+  if (/^agents\/[^/]+\/scripts\//.test(norm)) throw new Error(`retired scripts path: ${rel}`);
+  if (/^agents\/[^/]+\/.+\/scripts\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
   if (/^agents\/[^/]+\/skills\/[^/]+\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
   // hooks/<name>/hook.md and run.mjs (FOL-739 follow-up): the dashboard's New hook and its editor write here, as a deploy does.
   if (/^(skills|memory|knowledge|tools|state|hooks)\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
@@ -3212,14 +3206,14 @@ export function readAccountFile(tenant: string, rel: string): { content: string 
   if (norm.includes("..")) return { sealed: "path escapes the account directory." };
   const file = path.join(accountDir(tenant), norm);
   try {
-    if (fs.statSync(file).size > 512 * 1024) return { sealed: "too large to show here — download it instead." };
-    return { content: fs.readFileSync(file, "utf8") };
-  } catch {
+    return { content: readPlain(file, { root: accountDir(tenant), noParentLinks: true, maxBytes: 512 * 1024 }).toString("utf8") };
+  } catch (err) {
+    if (err instanceof UnsafeFileError && err.message.endsWith("larger than 524288 bytes")) return { sealed: "too large to show here — download it instead." };
     return { sealed: "could not be read." };
   }
 }
 
-export function listWorkspaceFiles(tenant: string, workspace: string, opts: { skillAssets?: boolean } = {}): string[] {
+export function listWorkspaceFiles(tenant: string, workspace: string, opts: { skillAssets?: boolean; retiredScripts?: boolean | "readable" } = {}): string[] {
   const dir = workspaceDir(tenant, workspace);
   if (!fs.existsSync(dir)) return [];
   const out: string[] = [];
@@ -3245,7 +3239,7 @@ export function listWorkspaceFiles(tenant: string, workspace: string, opts: { sk
     // One rule, asked of the writer — see isEditablePath. The four separate
     // predicates that used to live here disagreed with it twice, and both
     // times the symptom was a file you could save and could not see.
-    if (isEditablePath(rel) || (opts.skillAssets && isSkillAsset(rel))) out.push(rel);
+    if (isAllowedSourcePath(rel, opts.retiredScripts === "readable") || (opts.skillAssets && isSkillAsset(rel)) || (opts.retiredScripts === true && /^(?:agents\/[^/]+\/)?scripts\//.test(rel))) out.push(rel);
   }
   return out.sort();
 }
@@ -3296,7 +3290,7 @@ export function assertLandsInside(dir: string, full: string, rel: string, follow
 }
 
 export function readWorkspaceFile(tenant: string, workspace: string, rel: string): string {
-  return readWorkspaceBytes(tenant, workspace, rel, assertEditablePath(rel)).toString("utf8");
+  return readWorkspaceBytes(tenant, workspace, rel, assertReadableSourcePath(rel)).toString("utf8");
 }
 
 export function readWorkspaceFileSent(tenant: string, workspace: string, rel: string): SentFile {
@@ -3390,6 +3384,19 @@ export function writeSourceFiles(
   if (scope !== "@library") workspaceChanged(tenant, scope, "write");
 }
 
+function assertCurrentDefinition(rel: string, content: string) {
+  if (/^agents\/[^/]+\/agent\.md$/.test(rel)) {
+    const data = configMatter(content).data;
+    const issue = Object.hasOwn(data, "scripts") ? "run foldrun extract to convert scripts: into folder tools" : retiredInlineMcpPaths(data.mcpServers)[0];
+    if (issue) throw Object.assign(new Error(`${rel}: tool/scripts-field — ${issue}`), { status: 400 });
+  } else if (/^tools\/(?:[^/]+\/tool|[^/]+)\.md$/.test(rel)) {
+    assertCurrentToolPath(rel, matter(content).data, content);
+  } else if (/^flows\/[^/]+\.md$/.test(rel) && content.includes("scripts")) {
+    const target = parseFlow(rel, content).steps.flatMap(retiredFlowPaths)[0];
+    if (target) throw Object.assign(new Error(`${rel}: tool/scripts-field — update the retired path ${target}`), { status: 400 });
+  }
+}
+
 export function writeWorkspaceFile(
   tenant: string,
   workspace: string,
@@ -3401,7 +3408,8 @@ export function writeWorkspaceFile(
   // past 256 KB. Still a file a person edits, not a store for data.
   if (typeof content === "string") {
     if (content.length > MAX_EDITABLE_FILE) throw new Error("file too large");
-    matter(content); // reject files whose frontmatter doesn't parse
+    matter(content); // Reject unreadable frontmatter before saving an edit.
+    assertCurrentDefinition(path.normalize(rel), content);
   } else if (!isSkillAsset(rel)) throw new Error(`${rel} must be text`);
   const dir = workspaceDir(tenant, workspace);
   // A write goes INTO a workspace; it never makes one. The mkdir below is
@@ -3507,7 +3515,7 @@ export function renameWorkspaceFile(tenant: string, workspace: string, from: str
   const dir = workspaceDir(tenant, workspace);
   const asset = isSkillAsset(from);
   if (asset !== isSkillAsset(to)) throw new Error("a skill attachment can only be renamed to another attachment path");
-  const src = path.join(dir, asset ? from : assertEditablePath(from));
+  const src = path.join(dir, asset ? from : assertReadableSourcePath(from));
   const dst = path.join(dir, asset ? to : assertEditablePath(to));
   if (!fs.existsSync(src)) throw new Error(`${from} does not exist`);
   if (fs.existsSync(dst)) throw new Error(`${to} already exists`);
@@ -3600,7 +3608,7 @@ export function assertDeletable(tenant: string, workspace: string, rel: string):
     assertLandsInside(dir, path.join(dir, norm), norm, false);
     return { norm, folder: true };
   }
-  const p = path.join(dir, isSkillAsset(rel) ? rel : assertEditablePath(norm));
+  const p = path.join(dir, isSkillAsset(rel) ? rel : assertReadableSourcePath(norm));
   assertLandsInside(dir, p, norm, false);
   if (isSkillAsset(rel) && fs.existsSync(p) && !fs.lstatSync(p).isFile()) throw new Error("a skill attachment must be a file");
   return { norm, folder: false };
@@ -6744,7 +6752,7 @@ function isAnthropicOrigin(baseUrl: string): boolean {
 registerTreeReader((tenant, scope) => {
   if (scope === "@library" || !fs.existsSync(workspaceDir(tenant, scope))) return null;
   const dir = workspaceDir(tenant, scope);
-  return listWorkspaceFiles(tenant, scope, { skillAssets: true }).flatMap((rel) => {
+  return listWorkspaceFiles(tenant, scope, { skillAssets: true, retiredScripts: "readable" }).flatMap((rel) => {
     try {
       return [revisionFile(rel, undefined, readPlain(path.join(dir, rel)))];
     } catch {

@@ -365,13 +365,13 @@ export async function testTool(
 
     // A materialised file was just written into cwd, so it resolves from
     // there. A declared `run:` keeps resolving exactly as it always has.
-    const file = resolveRunPath(inline ? cwd : path.join(dir, "agents", "_probe"), run, libraryDir(tenant, "scripts"));
+    const file = resolveRunPath(inline ? cwd : path.join(dir, "agents", "_probe"), run, libraryDir(tenant, "tools"));
 
-    if (!fs.existsSync(file)) {
+    if (!file || !fs.existsSync(file)) {
       return done({
         ok: false, transport: "script", missingSecrets: [],
         summary: `no such script: ${run}`,
-        detail: `looked for ${file}\n\nThis is the commonest way to get a tool that silently never loads.`,
+        detail: file ? `looked for ${file}` : "Move the program beside tool.md and name that file in run:.",
       });
     }
 

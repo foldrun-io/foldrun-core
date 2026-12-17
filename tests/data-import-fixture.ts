@@ -47,7 +47,7 @@ export function buildSource(): string {
   put(w("acme", "desk", "flows", "publish.md"), "---\nname: publish\ntrigger: manual\nsteps:\n  - agent: writer\n---\n");
   put(w("acme", "desk", "memory", "notes.md"), "lower\n");
   if (caseSensitiveDisk(root)) put(w("acme", "desk", "memory", "Notes.md"), "UPPER\n");
-  put(w("acme", "desk", "scripts", "run.sh"), "#!/bin/sh\necho hi\n", 0o755);
+  put(w("acme", "desk", "tools", "print", "run.sh"), "#!/bin/sh\necho hi\n", 0o755);
   put(w("acme", "desk", "knowledge", "logo.bin"), BINARY);
   put(w("acme", "desk", "knowledge", "big.bin"), BIG);
   put(w("acme", "desk", "state", "cursor.json"), '{"n":1}\n');

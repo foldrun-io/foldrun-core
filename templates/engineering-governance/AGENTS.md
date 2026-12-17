@@ -32,7 +32,7 @@ time it runs, and a principle is what decides a case no rule covers.
 | Architecture | `knowledge/architecture.md` | the owner, by review |
 | Decisions | `knowledge/decisions/` — one file each, `type: Decision` | proposed by `flows/decide.md`, accepted by the owner |
 | Rules | `knowledge/policies/` — one file each, `type: Policy`, with a `## Controls` section | the owner |
-| Checks for the rules | `scripts/controls/` — one file per control, with fixtures | by review, like code |
+| Checks for the rules | `skills/controls/scripts/` — one file per control, with fixtures | by review, like code |
 | How to judge a change | `agents/reviewer/agent.md` | the owner |
 
 `knowledge/` is read-only to the agents: they read the rules, they never

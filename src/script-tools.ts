@@ -1,19 +1,4 @@
-// Scripts declared as tools. An agent that writes
-//
-//   scripts:
-//     - name: ads_summary
-//       run: scripts/summary.py
-//       description: Pull campaign performance for the account.
-//       args:
-//         customer_id: The Google Ads customer id
-//
-// gets a real tool called `ads_summary(customer_id)` — no bash needed. The
-// platform spawns the script with the declared args as CLI flags, injects the
-// agent's secrets as environment variables, and returns stdout.
-//
-// This is safer than granting `bash`: the agent can only run the scripts you
-// declared, with the arguments you declared, and never composes a shell line.
-
+// Execute the programs declared by folder tools. Arguments become --name value pairs.
 import path from "node:path";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -164,7 +149,7 @@ export function runScript(
   spec: ScriptSpec,
   values: Record<string, string>,
   env: Record<string, string>,
-  libraryScripts: string,
+  libraryTools: string,
   interpreters: Record<string, string>,
   exec: ExecutionContext | null,
   /** A stop for the call (the MCP request's): the script ends with it. */
@@ -183,19 +168,10 @@ export function runScript(
   }
 
   return new Promise((resolve) => {
-    // Confine to the agent's own directory plus the workspace it belongs to.
-    // The workspace root is allowed because `shared/` resolves to
-    // <workspace>/scripts — a virtual prefix expanded at resolve time, not a
-    // symlink on disk. (Symlinking it was tried and reverted: the link
-    // recursed into the workspace's own file listing.)
-    const abs = resolveRunPath(cwd, spec.run, libraryScripts);
+    const abs = resolveRunPath(cwd, spec.run, libraryTools);
+    if (abs === null) return resolve({ code: null, out: `retired scripts directory: put ${path.basename(spec.run)} beside tool.md` });
     const workspaceRoot = path.resolve(cwd, "..", "..");
-    // The library's tools/ as well as its scripts/: a folder tool installed at
-    // the account keeps its code beside its definition, which is one directory
-    // over from where shared scripts live. Without it the containment check
-    // refuses an account tool the resolver just found.
-    const libraryTools = libraryScripts ? path.resolve(libraryScripts, "..", "tools") : "";
-    const allowedRoots = [path.resolve(cwd), workspaceRoot, libraryScripts, libraryTools]
+    const allowedRoots = [path.resolve(cwd), workspaceRoot, libraryTools]
       .filter(Boolean)
       .map((p) => {
       try {
@@ -209,6 +185,9 @@ export function runScript(
       real = fs.realpathSync(abs);
     } catch {
       return resolve({ code: null, out: `script not found: ${spec.run}` });
+    }
+    if (retiredProgramTarget(real, allowedRoots[1]!, allowedRoots[2] ?? "")) {
+      return resolve({ code: null, out: `retired scripts directory: put ${path.basename(spec.run)} beside tool.md` });
     }
     // Containment, not a string prefix. `startsWith` called
     // `<workspace>-attacker/steal.py` a path inside `<workspace>`, because it
@@ -355,7 +334,7 @@ export interface ExecutionContext {
    *  directly inside the isolation the step already has. */
   executor: "docker" | "sandbox";
   image: string;
-  /** Extra read-only mounts for shared/library scripts. */
+  /** Extra read-only mounts for workspace and account folder tools. */
   mounts: Record<string, string>;
   /** Whether scripts may reach the network. */
   network: boolean;
@@ -369,27 +348,33 @@ export interface ScriptToolResult {
 }
 
 // `run:` accepts:
-//   scripts/x.py              this agent's own script
 //   workspace/tools/<t>/x.py  a folder tool's own code, in this workspace
 //   account/tools/<t>/x.py    a folder tool's own code, in the library
-//   shared/x.py               the workspace's scripts/
-//   library/x.py              the workspace library's scripts/
 //
 // The tools/ forms are written by readToolDir rather than by hand: a folder
 // tool's definition says `run: run.mjs` and never names its own scope, which
 // is what lets the same folder be copied into a workspace or installed at the
 // account without an edit.
-export function resolveRunPath(agentDir: string, run: string, libraryScripts: string): string {
-  const workspaceRoot = path.resolve(agentDir, "..", "..");
-  // The library's tools/ sits beside its scripts/ — one mount, two shelves.
-  const libraryRoot = path.resolve(libraryScripts, "..");
+function retiredProgramTarget(file: string, workspaceRoot: string, libraryTools: string) {
+  return /^(?:agents\/[^/]+\/|library\/)?scripts(?:\/|$)/.test(path.relative(workspaceRoot, file)) ||
+    (libraryTools && /^scripts(?:\/|$)/.test(path.relative(path.dirname(libraryTools), file)));
+}
 
+export function resolveRunPath(agentDir: string, run: string, libraryTools: string): string | null {
+  const workspaceRoot = path.resolve(agentDir, "..", "..");
+
+  if (/^(?:workspace|account)\/scripts\//.test(run)) {
+    const normalized = path.posix.normalize(run);
+    return /^(?:workspace|account)\/tools\//.test(normalized) ? resolveRunPath(agentDir, normalized, libraryTools) : null;
+  }
   if (run.startsWith("workspace/tools/")) {
-    return path.resolve(workspaceRoot, "tools", run.slice("workspace/tools/".length));
+    const file = path.resolve(workspaceRoot, "tools", run.slice("workspace/tools/".length));
+    return retiredProgramTarget(file, workspaceRoot, libraryTools) ? null : file;
   }
   if (run.startsWith("account/tools/")) {
     const rel = run.slice("account/tools/".length);
-    const own = path.resolve(libraryRoot, "tools", rel);
+    const own = path.resolve(libraryTools, rel);
+    if (retiredProgramTarget(own, workspaceRoot, libraryTools)) return null;
     // A gallery tool nobody installed has no copy in the library. In a
     // sandbox the gallery is laid down under the library, so the path above
     // is it; a run on the host has no such merge, so it looks on the shelf.
@@ -400,16 +385,11 @@ export function resolveRunPath(agentDir: string, run: string, libraryScripts: st
     }
     return own;
   }
-  // Canonical prefixes, then the legacy spellings they replaced.
-  for (const p of ["workspace/scripts/", "shared/"]) {
-    if (run.startsWith(p)) {
-      return path.resolve(workspaceRoot, "scripts", run.slice(p.length));
-    }
-  }
-  for (const p of ["account/scripts/", "library/"]) {
-    if (run.startsWith(p)) return path.resolve(libraryScripts, run.slice(p.length));
-  }
-  return path.resolve(agentDir, run);
+  const file = path.resolve(agentDir, run);
+
+  if (/^(?:shared|library)\//.test(run) ||
+      retiredProgramTarget(file, workspaceRoot, libraryTools)) return null;
+  return file;
 }
 
 /**
@@ -433,7 +413,7 @@ export function buildScriptTools(
   agentDir: string,
   scripts: ScriptSpec[],
   env: Record<string, string>,
-  libraryScripts = "",
+  libraryTools = "",
   interpreters: Record<string, string> = {},
   exec: ExecutionContext | null = null,
   /** Whether the agent can read files back (Read or Grep): only then is a
@@ -458,7 +438,7 @@ export function buildScriptTools(
         const values = Object.fromEntries(
           Object.entries(args ?? {}).map(([k, v]) => [k, v === undefined ? "" : String(v)]),
         );
-        const { code, out } = await runScript(agentDir, spec, values, env, libraryScripts, interpreters, exec, (extra as { signal?: AbortSignal } | undefined)?.signal);
+        const { code, out } = await runScript(agentDir, spec, values, env, libraryTools, interpreters, exec, (extra as { signal?: AbortSignal } | undefined)?.signal);
         // The arguments, on the record. Without them a run says a script was
         // called and not what it was asked to do — and for a script that
         // writes to someone else's system, "it ran" is not an account of what

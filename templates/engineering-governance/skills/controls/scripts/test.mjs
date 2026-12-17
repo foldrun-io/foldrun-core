@@ -50,7 +50,7 @@ for (const [id, kinds] of seen) {
 }
 
 // Every rule names its controls; every named control must exist.
-const project = path.resolve(HERE, "..", "..");
+const project = path.resolve(HERE, "..", "..", "..");
 const knowledge = path.join(project, "knowledge");
 const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
 for (const doc of fs.existsSync(knowledge) ? walk(knowledge).filter((p) => p.endsWith(".md")) : []) {

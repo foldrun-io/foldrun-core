@@ -155,22 +155,16 @@ test("round 5: a lifted denial on an ask-mode tool widens; the Tools page counts
   mk("inline-web-on", script);
   mk("inline-web-off", `${script}disallowedTools: [web]\n`);
   const level = (n: string) => (listAgents("acme", "desk").find((a) => a.name === n)! as unknown as { network: { level: string } }).network.level;
-  assert.equal(level("inline-web-on"), "open", "a runnable inline web script reads the web");
+  assert.notEqual(level("inline-web-on"), "open", "a retired scripts: grant cannot open the network");
   assert.notEqual(level("inline-web-off"), "open", "denied, it does not");
   const { agentContext } = await import("../src/runner.ts");
-  const off = agentContext(path.join(ws, "agents", "inline-web-off"), "acme", [], {}, null, true) as unknown as { allowed: string[] };
-  assert.ok(!off.allowed.some((t) => /web/.test(t)), off.allowed.join(" "));
+  assert.throws(() => agentContext(path.join(ws, "agents", "inline-web-off"), "acme", [], {}, null, true), /tool\/scripts-field/);
   const { reuseAgentProblem } = await import("../src/step-reuse.ts");
   assert.match(reuseAgentProblem({ tools: ["read", { mailer: "ask" }], disallowedTools: ["install"] }) ?? "", /own tools/, "a bare ask-mode own tool counts");
   assert.equal(reuseAgentProblem({ tools: ["read", { mailer: "ask" }], disallowedTools: ["install", "mailer"] }), null);
 });
 
 test("round 7: a script denied as written; [[read]] is own; a guardrail denial plans no runtime", async () => {
-  const { keptScripts: kept } = await import("../src/tool-names.ts");
-  const scripts = [{ name: "send-mail", run: "s.mjs" }, { name: "other", run: "o.mjs" }];
-  assert.deepEqual(kept(scripts, toolDenials(["send-mail"])), [scripts[1]]);
-  assert.deepEqual(kept(scripts, toolDenials(["send_mail"])), [scripts[1]], "or as the runner names it");
-  assert.deepEqual(Object.keys(agentReach({ scripts, disallowedTools: ["send-mail"] }).scripts), ["other"]);
   const { reuseAgentProblem } = await import("../src/step-reuse.ts");
   assert.match(reuseAgentProblem({ tools: ["read", "[[read]]"], disallowedTools: ["install"] }) ?? "", /own tools \(read\)/);
   assert.equal(reuseAgentProblem({ tools: ["read"], scripts: [{ name: "x", run: "x.mjs" }], disallowedTools: ["install", "x"] }), null, "a denied inline script is no capability");
@@ -207,11 +201,7 @@ test("round 10: a label is not a denial; [[search]] added is said once", () => {
   assert.deepEqual(w.filter((x) => x.startsWith("tools")), ["tools [[search]]"], w.join(" | "));
 });
 
-test("round 11: an inline web script's actions are reach; WebSearch denied leaves [[WebSearch]]", () => {
-  const scripts = [{ name: "web", run: "w.mjs" }];
-  const a = agentReach({ scripts, web: { actions: ["search"] } });
-  const b = agentReach({ scripts, web: { actions: ["search", "fetch"] } });
-  assert.ok(reachWidening(a, b).some((w) => /network/.test(w)), reachWidening(a, b).join(" | "));
+test("WebSearch denied leaves [[WebSearch]]", () => {
   const d = toolDenials(["WebSearch"]);
   assert.ok(d.sdk.has("WebSearch") && !d.own.has("WebSearch"));
   assert.equal(deniedRef({ name: "WebSearch", linked: true }, d), false);

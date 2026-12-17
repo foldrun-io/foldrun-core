@@ -1150,7 +1150,7 @@ try {
     agentDir,
     input.scripts,
     toolEnv,
-    "/library/scripts",
+    "/library/tools",
     runtime.interpreters,
     null,
     keepIn.readable,
@@ -2335,6 +2335,16 @@ export function heldCores(cpus: string, isolation: string | undefined, available
   return Number.isFinite(given) && given > 0 ? given : asked;
 }
 
+/** Old project and agent scripts directories are excluded when staging a step.
+ * Helpers nested in skills/ and programs inside tools/ are ordinary files. */
+export function retiredScriptPath(rel: string): boolean {
+  return /^(?:agents\/[^/]+\/|library\/)?scripts(?:\/|$)/.test(rel);
+}
+
+export function stageLibrary(source: string, destination: string): void {
+  fs.cpSync(source, destination, { recursive: true, filter: file => !retiredScriptPath(path.relative(source, file)) });
+}
+
 /** FOL-668: lay out exactly the pinned files, with their recorded times, and nothing else. */
 export function stagePinned(files: { path: string; bytes: Buffer; mtimeMs: number }[], wsIn: string, libIn: string): void {
   fs.mkdirSync(wsIn, { recursive: true });
@@ -2343,6 +2353,7 @@ export function stagePinned(files: { path: string; bytes: Buffer; mtimeMs: numbe
     // Every pinned path is the workspace's (the manifest reads only the project); /library is left empty.
     const base = wsIn;
     const rel = f.path;
+    if (retiredScriptPath(rel)) throw new Error(`retired scripts path in pinned inputs: ${rel}`);
     const abs = path.resolve(base, rel);
     if (!rel || path.isAbsolute(rel) || !abs.startsWith(base + path.sep)) throw new Error(`a pinned path leaves its folder: ${f.path}`);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -2595,7 +2606,10 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       // is asking about the step, and a copy stamped "now" answers yes for a
       // file untouched since last week (see mtimeManifest).
       preserveTimestamps: true,
-      filter: (src) => !isPlatformPath(path.relative(args.workspaceRoot, src)),
+      filter: (src) => {
+        const rel = path.relative(args.workspaceRoot, src);
+        return !isPlatformPath(rel) && !retiredScriptPath(rel);
+      },
     });
     // A test run: what its earlier steps wrote, over the real files (the
     // copy is the baseline too, so only this step's own writes come back).
@@ -2626,8 +2640,8 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       }
     }
     if (!args.pinned) {
-      if (args.galleryRoot && fs.existsSync(args.galleryRoot)) fs.cpSync(args.galleryRoot, libIn, { recursive: true });
-      if (fs.existsSync(args.libraryRoot)) fs.cpSync(args.libraryRoot, libIn, { recursive: true });
+      if (args.galleryRoot && fs.existsSync(args.galleryRoot)) stageLibrary(args.galleryRoot, libIn);
+      if (fs.existsSync(args.libraryRoot)) stageLibrary(args.libraryRoot, libIn);
       else fs.mkdirSync(libIn, { recursive: true });
     }
 

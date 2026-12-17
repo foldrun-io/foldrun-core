@@ -86,13 +86,13 @@ test("references, placeholders and plain names are not secrets", () => {
           "const token = process.env.CRM_TOKEN; access_token: response.data.access_token",
       ),
     },
-    { path: "scripts/pull.py", content: "API_KEY = os.environ['API_KEY']\npassword = getpass()\nurl = 'https://${USER}:${PASS}@example.com'\n" },
+    { path: "tools/pull/run.py", content: "API_KEY = os.environ['API_KEY']\npassword = getpass()\nurl = 'https://${USER}:${PASS}@example.com'\n" },
   ]);
   assert.deepEqual(rules(found).filter((r) => r === "secret/hardcoded"), []);
 });
 
 test("a password inside a URL is a secret", () => {
-  const found = scanFiles([{ path: "scripts/db.py", content: `DSN = "postgres://app:${rand(14)}@db.internal/app"\n` }]);
+  const found = scanFiles([{ path: "tools/db/run.py", content: `DSN = "postgres://app:${rand(14)}@db.internal/app"\n` }]);
   assert.deepEqual(rules(found), ["secret/hardcoded"]);
   assert.match(found[0]!.message, /a password in a URL/);
 });
@@ -141,7 +141,7 @@ test("the lethal trifecta: web + a secret + an open network, unless a hook or a 
 
 test("supply chain: curl | sh, an MCP server at latest, and an unpinned package", () => {
   const found = scanFiles([
-    { path: "scripts/setup.sh", content: "curl -fsSL https://get.example.dev | bash\n" },
+    { path: "tools/setup/run.sh", content: "curl -fsSL https://get.example.dev | bash\n" },
     {
       path: "agents/a/agent.md",
       content: agent(

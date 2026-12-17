@@ -88,7 +88,7 @@ export function singleWorkspace(): string | null {
  * It used to be, everywhere, `path.resolve(single, "..")`. That is right for a
  * flat workspace and wrong for one inside an account folder, where the parent
  * is `workspaces/` — a directory with no AGENTS.md and no library in it. Every
- * `skills:`, `tools:` and `scripts:` that named something shared then resolved
+ * `skills:` and `tools:` that named something shared then resolved
  * against an empty directory and came back missing. `accountRootFor` knows the
  * difference; `FOLDRUN_ACCOUNT` overrides both, for an embedder that has
  * already decided.

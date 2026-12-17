@@ -15,9 +15,9 @@
 //   workspace  the whole authored tree
 //   flow       the flow, every flow it runs as a step, every agent those
 //              steps and their colleagues name, and the workspace tools,
-//              skills and scripts those agents grant
+//              skills those agents grant
 //   agent      the agent's folder (what agent import copies), and the
-//              workspace tools, skills and scripts it grants
+//              workspace tools and skills it grants
 //
 // What a package needs and does not carry — secrets, the account library,
 // an agent it consults — is worked out at IMPORT, from the files and the
@@ -43,6 +43,7 @@ import {
   type DeployFile,
 } from "./store.ts";
 import { deployFile, fileBytes, isSkillAsset, SKILL_MEMBER } from "./deploy-file.ts";
+import { retiredScriptBlockers } from "./deploy.ts";
 import { readPlain } from "./safe-open.ts";
 import { recordRevision, revisionFile, type RevisionFile } from "./history.ts";
 import { libraryDir, libraryTools } from "./library.ts";
@@ -91,13 +92,13 @@ const MAX_FILES = 500;
  *  path anywhere else is never written by an import — isEditablePath alone
  *  accepts a scripts/ folder at any depth, which let a zip write
  *  runs/scripts/… and storage/scripts/… into a desk (audit, 7 Oct). */
-const AUTHORED_TOP = new Set(["agents", "flows", "evals", "skills", "knowledge", "tools", "scripts"]);
+const AUTHORED_TOP = new Set(["agents", "flows", "evals", "skills", "knowledge", "tools"]);
 
 /** Inside those, what runs or the engine made, and .env files — never in a
  *  package. A package carries secret NAMES; a value in a tool's .env would
  *  leave with it. */
 const NOT_PACKAGED =
-  /^agents\/[^/]+\/(memory|outputs|state|workspace|\.claude)(\/|$)|^agents\/[^/]+\/\.claude[^/]*$|(^|\/)\.claude(\/|$)|(^|\/)(\.env(\.[^/]*)?|[^/]+\.env)$/;
+  /^agents\/[^/]+\/(scripts|memory|outputs|state|workspace|\.claude)(\/|$)|^agents\/[^/]+\/\.claude[^/]*$|(^|\/)\.claude(\/|$)|(^|\/)(\.env(\.[^/]*)?|[^/]+\.env)$/;
 
 export function isPackagedPath(rel: string): boolean {
   if (rel === "AGENTS.md" || rel === "project.md") return true;
@@ -116,7 +117,8 @@ export function packageOf(tenant: string, workspace: string, kind: PackageKind, 
   if (!listWorkspaces(tenant).some((w) => w.name === workspace)) {
     throw new PackageError(`no project called "${workspace}" in this account`, 404);
   }
-  const all = listWorkspaceFiles(tenant, workspace, { skillAssets: true }).filter(isPackagedPath);
+  const inventory = listWorkspaceFiles(tenant, workspace, { skillAssets: true, retiredScripts: true });
+  const all = inventory.filter(isPackagedPath);
   const read = (p: string) => readWorkspaceFile(tenant, workspace, p);
 
   let paths: string[];
@@ -134,6 +136,12 @@ export function packageOf(tenant: string, workspace: string, kind: PackageKind, 
   const files = paths.sort().map((p) => isSkillAsset(p)
     ? deployFile(p, readPlain(path.join(root, p), { root }))
     : { path: p, content: read(p) });
+  const agentRoots = new Set(paths.filter(p => /^agents\/[^/]+\/agent\.md$/.test(p)).map(p => p.split("/")[1]));
+  const retired = inventory.filter(p => {
+    const match = /^(?:agents\/([^/]+)\/)?scripts\//.exec(p);
+    return match && path.basename(p) !== ".gitkeep" && (kind === "workspace" || agentRoots.has(match[1]));
+  });
+  assertCurrentPackage([...files, ...retired.map(path => ({ path, content: "" }))]);
   return {
     manifest: {
       format: "foldrun-package",
@@ -188,7 +196,7 @@ function flowClosure(tenant: string, workspace: string, flow: string, all: strin
   return [...new Set([...flowFiles, ...agentClosure([...agents], all, read, true)])];
 }
 
-/** The agents' own folders and the workspace-level tools, skills and scripts
+/** The agents' own folders and the workspace-level tools and skills
  *  they grant. With `colleagues`, every agent they consult or delegate to as
  *  well — a flow does not run without them; a single agent's export names
  *  them instead, and import says which are missing. */
@@ -213,7 +221,7 @@ function agentClosure(names: string[], all: string[], read: (p: string) => strin
       for (const p of tools.get(t) ?? []) {
         out.add(p);
         // A single-file tool's program lives elsewhere in the workspace
-        // (`run: workspace/scripts/x.mjs`); without it the tool has nothing
+        // (`run: workspace/tools/programs/x.mjs`); without it the tool has nothing
         // to run. onpage-desk's apply-onpage was exported without its script.
         const prog = /^tools\/[^/]+\.md$/.test(p) ? toolProgram(read(p)) : null;
         if (prog && all.includes(prog)) out.add(prog);
@@ -222,7 +230,6 @@ function agentClosure(names: string[], all: string[], read: (p: string) => strin
     // No `skills:` line: the runtime gives the agent every skill in scope, so
     // the package carries every workspace skill.
     for (const s of front.skills ?? [...skills.keys()]) for (const p of skills.get(s) ?? []) out.add(p);
-    for (const s of front.scripts) if (all.includes(`scripts/${s}`)) out.add(`scripts/${s}`);
     if (colleagues) queue.push(...front.agents);
   }
   return [...out];
@@ -242,7 +249,7 @@ export function readPackage(buf: Buffer): Package {
   // top directory. Look through it when that is all there is.
   const tops = new Set(entries.map((e) => e.path.split("/")[0]!));
   const top1 = [...tops][0]!;
-  if (tops.size === 1 && entries.every((e) => e.path.includes("/")) && !AUTHORED_TOP.has(top1) && !["memory", "state"].includes(top1)) {
+  if (tops.size === 1 && entries.every((e) => e.path.includes("/")) && !AUTHORED_TOP.has(top1) && !["memory", "state", "scripts"].includes(top1)) {
     const top = `${[...tops][0]}/`;
     entries = entries.map((e) => ({ ...e, path: e.path.slice(top.length) }));
   }
@@ -281,7 +288,7 @@ export function readPackage(buf: Buffer): Package {
   }
   if (files.length === 0) {
     throw new PackageError(
-      `the package has no files to import${skipped.length ? ` — only what an import never writes (${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? " …" : ""})` : ""}. A package carries AGENTS.md, agents, flows, evals, knowledge, skills, tools and scripts`,
+      `the package has no files to import${skipped.length ? ` — only what an import never writes (${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? " …" : ""})` : ""}. A package carries AGENTS.md, agents, flows, evals, knowledge, skills, and tools`,
       400,
     );
   }
@@ -347,8 +354,14 @@ export interface ImportResult extends ImportPlan {
   revision: string | null;
 }
 
+function assertCurrentPackage(files: DeployFile[]) {
+  const issues = retiredScriptBlockers(files);
+  if (issues.length) throw new PackageError(issues.map(issue => `${issue.where}: ${issue.message}`).join("\n"), 400);
+}
+
 export function planImport(tenant: string, workspace: string, pkg: Package): ImportPlan {
   assertSafeName(workspace, "workspace");
+  assertCurrentPackage([...pkg.files, ...(pkg.skipped ?? []).filter(p => !/^(?:agents\/[^/]+\/)?scripts\/(?:.*\/)?\.gitkeep$/.test(p)).map(path => ({ path, content: "" }))]);
   const exists = listWorkspaces(tenant).some((w) => w.name === workspace);
   if (!exists && pkg.manifest.kind !== "workspace") {
     throw new PackageError(`no project called "${workspace}" — a ${pkg.manifest.kind} imports into one that exists`, 404);
@@ -528,9 +541,6 @@ function needsOf(tenant: string, workspace: string, exists: boolean, files: Depl
       const front = frontOf(f.content);
       for (const t of front.tools) if (!isRuntimeTool(t) && !tools.has(t) && !front.inline.has(t)) need.tools.add(t);
       for (const s of front.skills ?? []) if (!skills.has(s) && !agentSkill(paths, read, agent, s)) need.skills.add(s);
-      for (const s of front.scripts) {
-        if (![`agents/${agent}/scripts/${s}`, `scripts/${s}`].some((p) => paths.includes(p)) && !fs.existsSync(path.join(libraryDir(tenant), "scripts", s))) need.scripts.add(s);
-      }
       for (const a of front.agents) if (!agents.has(a)) need.agents.add(a);
       front.secrets.forEach((s) => need.secrets.add(s));
     }
@@ -597,11 +607,10 @@ interface AgentFront {
   tools: string[];
   /** null when the agent has no `skills:` line — it gets every skill in scope. */
   skills: string[] | null;
-  scripts: string[];
   secrets: string[];
   /** Colleagues: `agents:` and `subagents:` together. */
   agents: string[];
-  /** Tool names the agent defines itself (`apis:`, `mcpServers:`, `scripts:`). */
+  /** Tool names the agent defines itself (`apis:`, `mcpServers:`). */
   inline: Set<string>;
 }
 
@@ -615,19 +624,17 @@ function frontOf(content: string): AgentFront {
   }
   const apis = Array.isArray(d.apis) ? d.apis.map((a) => (a && typeof a === "object" ? String((a as { name?: unknown }).name ?? "") : "")) : [];
   const mcp = d.mcpServers && typeof d.mcpServers === "object" ? Object.keys(d.mcpServers) : [];
-  const scripts = list(d.scripts);
   return {
     tools: list(d.tools),
     skills: d.skills === undefined || d.skills === null ? null : list(d.skills),
-    scripts,
     secrets: list(d.secrets),
     agents: [...list(d.agents), ...list(d.subagents)],
-    inline: new Set([...apis, ...mcp, ...scripts, ...scripts.map((s) => s.replace(/\.[^.]+$/, ""))].filter(Boolean)),
+    inline: new Set([...apis, ...mcp].filter(Boolean)),
   };
 }
 
 /** The workspace file a single-file tool's `run:` names, as a workspace
- *  path (`scripts/x.mjs`), or null when it names none or a place outside
+ *  path (`tools/programs/x.mjs`), or null when it names none or a place outside
  *  the workspace (the account library, the gallery). */
 function toolProgram(content: string): string | null {
   const run = safeFront(content).run;

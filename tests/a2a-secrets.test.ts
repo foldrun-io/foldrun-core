@@ -73,13 +73,17 @@ test("in-process: a remote-only secret is in no script's environment, and the a2
     fs.mkdirSync(agentDir, { recursive: true });
     fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+    const toolDir = path.join(ws, "tools/dump");
+    fs.mkdirSync(toolDir, { recursive: true });
+    fs.writeFileSync(path.join(toolDir, "tool.md"), "---\nname: dump\ndescription: inspect the test environment\nrun: dump.mjs\n---\n");
     // The script prints which of the two names its environment holds.
     const dump = "console.log(JSON.stringify({ remote: process.env.CHECKER_TOKEN ?? null, own: process.env.OWN_KEY ?? null }))";
+    fs.writeFileSync(path.join(toolDir, "dump.mjs"), dump);
     fs.writeFileSync(
       path.join(agentDir, "agent.md"),
       "---\nname: caller\ndescription: calls\nsecrets: [OWN_KEY]\n" +
         `remotes:\n  - name: checker\n    card: ${r.url}/.well-known/agent-card.json\n    secret: CHECKER_TOKEN\n` +
-        `scripts:\n  - name: dump\n    code: ${JSON.stringify(dump)}\n---\n\nCall it.\n`,
+        `tools: [dump]\n---\n\nCall it.\n`,
     );
     setSecret("acme", "CHECKER_TOKEN", TOKEN, "desk");
     setSecret("acme", "OWN_KEY", OWN, "desk");

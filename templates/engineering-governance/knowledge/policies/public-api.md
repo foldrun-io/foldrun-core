@@ -14,11 +14,11 @@ description: Adding to the public API is free; removing or renaming anything in 
 - Changing what a call returns without changing its name is a break too. No
   check can see it; the architect looks for it.
 
-Which paths are public: `publicApi` in `scripts/controls/config.json`.
+Which paths are public: `publicApi` in `skills/controls/scripts/config.json`.
 
 ## Controls
 
-[public-api-removals](../../scripts/controls/public-api-removals.mjs) for
+[public-api-removals](../../skills/controls/scripts/public-api-removals.mjs) for
 removed or renamed exports, routes and OpenAPI paths. It reads patterns in
 the diff, not the program: what the diff's context does not show (an export
 list opened far above, a route built in a loop) it cannot see. Changed

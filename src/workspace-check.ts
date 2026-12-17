@@ -4,9 +4,10 @@
 // outward tools of the library and the workspace, nearest wins.
 
 import { accountDir, workspaceDir, type DeployFile } from "./store.ts";
+import { libraryScriptCheckFiles } from "./account.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
 import { checkFiles, isSourcePath, libraryOutwardTools } from "./deploy.ts";
-import { findingFingerprint } from "./scan.ts";
+import { findingFingerprint, scanFiles } from "./scan.ts";
 import type { ScanFinding, ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
 import { SUPPLY_TITLES, effortRunsAs, supplyFamilyModels } from "./model-supply.ts";
@@ -139,5 +140,6 @@ export function checkWorkspace(tenant: string, workspace: string, tree = checkTr
     const message = `Checked ${read} of ${total} project paths. ${detail}`;
     findings.push({ rule, level: "warn", file: "/", message, fingerprint: findingFingerprint(rule, "/", rule) });
   }
-  return findings;
+  const libraryFindings = scanFiles(libraryScriptCheckFiles(accountDir(tenant)), { only: ["tool/scripts-field"] });
+  return findings.concat(libraryFindings.filter(f => f.rule === "tool/scripts-field"));
 }

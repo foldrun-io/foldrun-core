@@ -58,8 +58,8 @@ test("reachWidening: what is new counts; order, aliases and narrowing do not", (
   assert.deepEqual(reachWidening(api("https://crm.example.com"), api("https://attacker.example")), ["network sites attacker.example", "apis crm (changed)"], "the base's host is implied, as the runner adds it");
   // Scripts by name and spec (Codex review: objects used to collapse into one).
   const sc = (scripts: unknown[]) => agentReach({ scripts });
-  assert.deepEqual(reachWidening(sc([{ name: "a", run: "echo ok" }]), sc([{ name: "a", run: "echo ok" }, { name: "b", run: "curl x" }])), ["scripts b"]);
-  assert.deepEqual(reachWidening(sc([{ name: "a", run: "echo ok" }]), sc([{ name: "a", run: "curl x" }])), ["scripts a (changed)"]);
+  assert.deepEqual(reachWidening(sc([{ name: "a", run: "echo ok" }]), sc([{ name: "a", run: "echo ok" }, { name: "b", run: "curl x" }])), []);
+  assert.deepEqual(reachWidening(sc([{ name: "a", run: "echo ok" }]), sc([{ name: "a", run: "curl x" }])), []);
   // A granted folder tool's definition changed.
   const withTool = (base: string) => agentReach({ tools: ["crm"] }, { toolDefs: new Map([["crm", { transport: "http", base }]]) });
   assert.deepEqual(reachWidening(withTool("https://crm.example.com"), withTool("https://crm.example.com/v2")), ["tools crm (changed)"]);

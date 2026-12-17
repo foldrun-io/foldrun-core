@@ -18,7 +18,7 @@ import { TOOL_MAP, RETIRED_TOOLS, PLATFORM_GROUPS, BUILTIN_TOOLS } from "../src/
 
 const vocab: Vocabulary = {
   agents: ["writer"], flows: ["release"], tools: ["ticket"], skills: ["edit"], secrets: ["TOKEN"],
-  scripts: ["workspace/scripts/build.py"], types: ["Guide"], models: [{ id: "catalogue-id", hint: "catalogue" }],
+  types: ["Guide"], models: [{ id: "catalogue-id", hint: "catalogue" }],
   hooks: [{ name: "guard", on: "tool.before" }],
 };
 const PATH: Record<string, string> = { hook: "hooks/h/hook.md", agent: "agents/a/agent.md", flow: "flows/f.md", tool: "tools/t/tool.md", "agents-md": "AGENTS.md", eval: "evals/e.md", skill: "skills/s/SKILL.md" };

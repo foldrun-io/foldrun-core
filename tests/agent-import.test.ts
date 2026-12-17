@@ -80,3 +80,13 @@ test("an unknown agent or workspace is a 404", () => {
     assert.throws(() => importAgent("acme", "nowhere", "reviewer", "fresh"), (e: unknown) => e instanceof AgentImportError && e.status === 404);
   });
 });
+
+test("import refuses a retired grant before writing any destination files", () => {
+  withData(() => {
+    desks();
+    const header = path.join(workspaceDir("acme", "blog"), "agents/reviewer/agent.md");
+    fs.writeFileSync(header, AGENT.replace("skills:", "scripts: [total.py]\nskills:"));
+    assert.throws(() => importAgent("acme", "blog", "reviewer", "fresh"), /tools\/total\/tool\.md/);
+    assert.equal(fs.existsSync(path.join(workspaceDir("acme", "fresh"), "agents/reviewer")), false);
+  });
+});

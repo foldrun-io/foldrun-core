@@ -635,8 +635,11 @@ test("a compaction turn's step holds no tools whatever its agent grants: no buil
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, "agent.md"),
-    "---\nname: greedy\ntools: [write, code, search, history, ask, peers, text, symbols]\nmcpServers:\n  fs:\n    command: node\n    args: [x.js]\nscripts:\n  - name: hi\n    run: echo hi\nagents: [helper]\nsubagents: [helper]\n---\nGo.\n",
+    "---\nname: greedy\ntools: [write, code, search, history, ask, peers, text, symbols, hi]\nmcpServers:\n  fs:\n    command: node\n    args: [x.js]\nagents: [helper]\nsubagents: [helper]\n---\nGo.\n",
   );
+  fs.mkdirSync(path.join(ws, "tools", "hi"), { recursive: true });
+  fs.writeFileSync(path.join(ws, "tools", "hi", "tool.md"), "---\nname: hi\nrun: hi.sh\n---\n");
+  fs.writeFileSync(path.join(ws, "tools", "hi", "hi.sh"), "echo hi\n");
   type Ctx = { allowed: string[]; mcpNames: string[]; scriptSpecs: unknown[]; apiSpecs: unknown[]; ask: unknown; peers: boolean; textTool: boolean; symbolsTool: boolean; second: unknown; remotes: unknown[]; front: Record<string, unknown> };
   const normal = agentContext(dir, "acme", [], {}, null, true) as unknown as Ctx;
   assert.ok(normal.allowed.includes("Bash") && normal.mcpNames.includes("fs") && normal.scriptSpecs.length > 0, "the fixture does grant them");

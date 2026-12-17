@@ -81,13 +81,13 @@ test("manifest v1's roots are frozen: if WORKSPACE_DIRS changes, this fails and 
   // Decided 13 Nov 2026 (FOL-126): "library" is a root too — the account
   // shelf's scope ("@library") keeps the account's library/ beside its
   // AGENTS.md. No workspace has a library/ folder.
-  assert.deepEqual([...AUTHORED_DIRS, ...STATE_DIRS].sort(), [...WORKSPACE_DIRS, "library"].sort());
+  assert.deepEqual([...AUTHORED_DIRS, ...STATE_DIRS].sort(), [...WORKSPACE_DIRS, "scripts", "library"].sort());
 });
 
 test("a mode-only change is a change: the identity is sha AND mode", () => {
-  const from: Manifest = { v: 1, files: { "scripts/run.sh": e("x", 1, MODE_FILE) } };
-  const to: Manifest = { v: 1, files: { "scripts/run.sh": e("x", 1, MODE_EXEC) } };
-  assert.notEqual(entryId(from.files["scripts/run.sh"]), entryId(to.files["scripts/run.sh"]));
+  const from: Manifest = { v: 1, files: { "tools/job/run.sh": e("x", 1, MODE_FILE) } };
+  const to: Manifest = { v: 1, files: { "tools/job/run.sh": e("x", 1, MODE_EXEC) } };
+  assert.notEqual(entryId(from.files["tools/job/run.sh"]), entryId(to.files["tools/job/run.sh"]));
   assert.equal(Object.keys(diffManifests(from, to)).length, 1);
   assert.notEqual(manifestId(from), manifestId(to));
 });

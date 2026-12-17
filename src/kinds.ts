@@ -48,11 +48,10 @@ export type Kind =
   | "hooks"
   | "skills"
   | "memory"
-  | "knowledge"
-  | "scripts";
+  | "knowledge";
 // The order that matters is the KINDS table's key order below, not this
 // union's: ALL_KINDS reads the object, and every noun list in the product
-// follows ALL_KINDS. It runs build → do → know → scripts, which is the
+// follows ALL_KINDS. It runs build → do → know, which is the
 // question each answers rather than the alphabet, and a consistency test
 // holds the sidebar and the asset pages to it.
 
@@ -251,10 +250,6 @@ it reads the event as JSON on stdin and prints one JSON answer —
 {} to let the call through. A hook that fails refuses the call.
 `,
   },
-  // Last, and not navigable: a folder tool holds its own code, so scripts
-  // is material a tool carries rather than a shelf anyone picks from. The
-  // directory still exists and library/x.py still resolves — it just isn't
-  // a decision, so the sidebar has no door for it.
   knowledge: {
     kind: "knowledge",
     copyBack: "data",
@@ -326,30 +321,7 @@ description: What this skill does, and when an agent should use it.
 Instructions, in order. Bundle code in this folder's scripts/ if it needs any.
 `,
   },
-
-  scripts: {
-    kind: "scripts",
-    copyBack: "code",
-    one: "script",
-    // Code, not a document — no frontmatter to carry either field. A tool
-    // file points at it.
-    docType: null,
-    docKey: null,
-    scopes: ["account", "workspace", "agent"],
-    placeholder: "slugify",
-    hint: "Code an agent runs through a tool. Deterministic work belongs here.",
-    file: (name) => `scripts/${name}.py`,
-    template: (name) => `#!/usr/bin/env python3
-"""${name}"""
-import argparse
-
-p = argparse.ArgumentParser()
-p.add_argument("--input")
-args = p.parse_args()
-
-print(args.input)
-`,
-  },};
+};
 
 /**
  * What a script tool can be written in.

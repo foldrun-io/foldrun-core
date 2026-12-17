@@ -60,9 +60,9 @@ test("a distribution's import name, including the ones that differ", () => {
 test("a customer desk's case: a tool importing openpyxl with nothing declared is named", () => {
   withWorkspace(
     {
-      "tools/build-xlsx.md": tool("build_xlsx", "workspace/scripts/build_xlsx.py"),
-      "scripts/build_xlsx.py": "import os\nimport strata_lib\nfrom openpyxl import Workbook\n",
-      "scripts/strata_lib.py": "import json\n",
+      "tools/build_xlsx/tool.md": tool("build_xlsx", "build_xlsx.py"),
+      "tools/build_xlsx/build_xlsx.py": "import os\nimport strata_lib\nfrom openpyxl import Workbook\n",
+      "tools/build_xlsx/strata_lib.py": "import json\n",
     },
     () => {
       const found = undeclaredImports("acme", "desk");

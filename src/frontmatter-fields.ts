@@ -129,7 +129,6 @@ const AGENT: FieldSpec[] = [
   { key: "disallowedTools", type: ["list", "string"], help: "subtract from what it would otherwise have" },
   { key: "skills", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },
   { key: "hooks", type: ["list", "string", "object"], help: "hook names — tool and agent hooks (tool.before, tool.after, agent.before, agent.after), and run.before hooks (on: run.before) asked before each direct run of this agent; failure.before, approval.*, secret.before and network.before hooks asked about this agent; a Claude Code hooks: object is read as none" },
-  { key: "scripts", type: "list", help: "programs in scripts/, each a tool — going: write each as a folder tool (tools/<name>/tool.md, run:) and list it in tools:" },
   { key: "apis", type: "list", help: "an HTTP API as a tool" },
   { key: "mcpServers", type: "object", help: "MCP servers, name → {command | url, args, env, headers}" },
   { key: "remotes", type: "list", help: "outside A2A agents it may call — [{name, card: the https URL of its agent card, secret?: a vault NAME sent as a bearer token, description?}]" },

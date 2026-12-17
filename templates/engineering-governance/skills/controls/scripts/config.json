@@ -11,7 +11,7 @@
     "knowledge/decisions/",
     "knowledge/policies/",
     "knowledge/architecture.md",
-    "scripts/controls/",
+    "skills/controls/scripts/",
     "flows/review.md",
     "flows/decide.md",
     "agents/reviewer/",

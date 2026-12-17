@@ -26,7 +26,6 @@ my-desk/
 ├── knowledge/         what you gave them
 ├── memory/            what they learned
 ├── tools/             what they can call
-├── scripts/           code
 └── evals/             is it any good
 ```
 
