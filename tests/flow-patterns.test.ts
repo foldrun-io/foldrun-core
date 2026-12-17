@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { platform, registerPlatform, type IsolatedStepRunner } from "../src/platform.ts";
+import type { ContainerStepInput } from "../src/run-container.ts";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
 import { parseFlow, readRun, type FlowStep } from "../src/store.ts";
 import { gatherConsults, buildConsultTools } from "../src/agent-tools.ts";
@@ -20,12 +22,20 @@ async function withStubbedRun(
   agents: Record<string, string>, // name → stub.md content ("\n---\n"-separated answers)
   steps: FlowStep[],
   body: (finished: NonNullable<ReturnType<typeof readRun>>) => void,
+  sandbox?: IsolatedStepRunner,
 ) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-patterns-"));
   const prevData = process.env.FOLDRUN_DATA;
   const prevStub = process.env.FOLDRUN_STUB_STEP;
   process.env.FOLDRUN_DATA = root;
-  process.env.FOLDRUN_STUB_STEP = "1";
+  const prevIsolation = process.env.FOLDRUN_RUN_ISOLATION;
+  const prevRunners = platform.isolation;
+  const prevCommands = platform.runsCommands;
+  if (sandbox) {
+    delete process.env.FOLDRUN_STUB_STEP;
+    process.env.FOLDRUN_RUN_ISOLATION = "fake";
+    registerPlatform({ isolation: { fake: sandbox }, runsCommands: (kind) => kind === "fake" });
+  } else process.env.FOLDRUN_STUB_STEP = "1";
   try {
     const ws = path.join(root, "acme/workspaces/desk");
     fs.writeFileSync(path.join(root, "acme"), "", { flag: "wx" });
@@ -33,7 +43,7 @@ async function withStubbedRun(
     for (const [name, stub] of Object.entries(agents)) {
       const dir = path.join(ws, "agents", name);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "agent.md"), `---\nname: ${name}\ndescription: stub\n---\n\nStub.\n`);
+      fs.writeFileSync(path.join(dir, "agent.md"), `---\nname: ${name}\ndescription: stub\ntools: [code]\n---\n\nStub.\n`);
       fs.writeFileSync(path.join(dir, "stub.md"), stub);
     }
     fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
@@ -43,6 +53,12 @@ async function withStubbedRun(
     assert.ok(finished, "the run record survived");
     body(finished);
   } finally {
+    if (sandbox) {
+      platform.isolation = prevRunners;
+      platform.runsCommands = prevCommands;
+      if (prevIsolation === undefined) delete process.env.FOLDRUN_RUN_ISOLATION;
+      else process.env.FOLDRUN_RUN_ISOLATION = prevIsolation;
+    }
     if (prevData === undefined) delete process.env.FOLDRUN_DATA;
     else process.env.FOLDRUN_DATA = prevData;
     if (prevStub === undefined) delete process.env.FOLDRUN_STUB_STEP;
@@ -144,26 +160,83 @@ test("each: with nothing to fan over, the step skips and the flow continues", ()
 
 // ---------------------------------------------------------------- loops
 
+// Capture the inputs at the sandbox boundary, after the real prompt has been built.
+async function withReview(reviews: string[], steps: FlowStep[], check: (
+  run: NonNullable<ReturnType<typeof readRun>>, calls: Record<string, ContainerStepInput[]>,
+) => void) {
+  const agents = Object.fromEntries(steps.map((s) => [s.agent, ""]));
+  const calls: Record<string, ContainerStepInput[]> = {};
+  await withStubbedRun(agents, steps, (run) => {
+    assert.equal(run.status, "completed", JSON.stringify(run.steps.map((s) => s.events)));
+    check(run, calls);
+  }, async ({ input, emit }) => {
+    const agent = path.basename(input.agentRel);
+    const attempts = calls[agent] ??= [];
+    attempts.push(input);
+    if (input.command) {
+      emit("info", "run: command started", { commandStarted: true });
+      emit("info", "run: the command exited 0", { exitCode: 0 });
+    }
+    const result = agent === "editor" ? reviews[attempts.length - 1] : "draft";
+    return {
+      status: "completed", result, conclusion: result.split("\n===\n")[1],
+      costUsd: 0, timing: { sandboxMs: 1, firstOutputMs: null, totalMs: 1 },
+    };
+  });
+}
+
 test("loop: winds back one group until the marker appears", () =>
-  withStubbedRun(
-    {
-      writer: "draft v1\n---\ndraft v2",
-      // The marker stands alone on its line; notes may follow it. Written
-              // inline ("APPROVED — ship v2") this is a conditional-shaped
-              // reply and no longer ends the loop — see tests/until-marker.
-              editor: "needs work\n---\nAPPROVED\nship draft v2",
-    },
+  withReview(["needs work", "APPROVED\nship draft v2"],
     [step("writer", 1), step("editor", 2, { loop: 3, until: "APPROVED" })],
-    (run) => {
-      assert.equal(run.status, "completed");
-      const writer = run.steps.find((s) => s.agent === "writer")!;
-      const editor = run.steps.find((s) => s.agent === "editor")!;
-      assert.equal(writer.events.filter((e) => e.text.startsWith("stub call")).length, 2, "the writer went again");
+    (run, calls) => {
+      const [writer, editor] = run.steps;
+      assert.equal(calls.writer.length, 2);
+      assert.doesNotMatch(calls.writer[0].prompt, /sent back|needs work/);
+      assert.ok(calls.writer[1].prompt.includes("Your last result was sent back by [[editor]] (round 1 of 3). It said:\n\nneeds work\n\nFix exactly what it names, then reply again."));
+      assert.equal(editor.loopNotes, undefined);
+      assert.ok(calls.editor.every((call) => !call.prompt.includes("sent back by")));
       assert.match(editor.result ?? "", /APPROVED/);
-      assert.equal(editor.loopRemaining, 2, "one cycle spent of three");
+      assert.equal(editor.loopRemaining, 2);
       assert.ok(editor.events.some((e) => /winding back/.test(e.text)));
+      assert.ok(writer.events.some((e) => e.type === "info" && e.text === "loop: sent back with [[editor]]'s notes (round 1 of 3)"));
     },
   ));
+
+test("loop: only the latest review reaches each step sent back", () => {
+  const fullReview = "😀".repeat(8000);
+  const longReview = "🚀".repeat(8001);
+  return withReview([fullReview, "earlier turn\n===\n" + longReview, "APPROVED"], [
+    step("writer", 1), step("builder", 1, { run: "build" }), step("editor", 2, { loop: 2, until: "APPROVED" }),
+  ], (run, calls) => {
+    const reply = "🚀".repeat(7993) + "… (cut)";
+    assert.ok(calls.writer[1].prompt.includes(fullReview));
+    assert.doesNotMatch(calls.writer[2].prompt, /😀|earlier turn/);
+    assert.ok(calls.writer[2].prompt.includes(reply));
+    assert.deepEqual(calls.builder.map((input) => input.commandFiles?.loop_notes), [undefined, fullReview, reply]);
+    for (const s of run.steps.filter((s) => s.group === 1)) {
+      assert.deepEqual(s.loopNotes, { from: "editor", reply, round: 2, of: 2 });
+    }
+  });
+});
+
+test("loop: context: inputs excludes review notes on agent and command retries", () =>
+  withReview(["revise the opening", "APPROVED"], [
+    step("writer", 1, { context: "inputs" }),
+    step("builder", 1, { context: "inputs", run: "build" }),
+    step("editor", 2, { loop: 1, until: "APPROVED" }),
+  ], (run, calls) => {
+    for (const s of run.steps.filter((s) => s.context === "inputs")) {
+      assert.equal(s.loopNotes, undefined);
+      const events = s.events.filter((e) => e.text.startsWith("loop: sent back"));
+      assert.deepEqual(events.map((e) => e.text), ["loop: sent back (context: inputs — the reviewer's notes are not passed)"]);
+    }
+    for (const attempts of [calls.writer, calls.builder]) {
+      assert.equal(attempts.length, 2);
+      assert.doesNotMatch(attempts[1].prompt, /sent back by|revise the opening/);
+    }
+    assert.ok(calls.builder[1].commandFiles);
+    assert.equal(Object.hasOwn(calls.builder[1].commandFiles, "loop_notes"), false);
+  }));
 
 test("loop: exhausting the budget without the marker fails the step, with the reason", () =>
   withStubbedRun(

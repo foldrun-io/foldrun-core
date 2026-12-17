@@ -3187,7 +3187,9 @@ async function runStepBody(
 ) {
   // FOL-668: `context: inputs` — one meaning on every path (the model's prompt, a command step's files and stdin):
   // the earlier steps' results and data are not handed on.
+  let loopNotes = step.loopNotes;
   if (step.context === "inputs") {
+    loopNotes = undefined;
     context = null;
     priorData = undefined;
     // Earlier turns of a conversation are earlier answers too (Codex r1, A5).
@@ -4008,6 +4010,10 @@ async function runStepBody(
         prompt: filled === instruction ? prompt : prompt.slice(0, instructionStart) + filled + prompt.slice(instructionStart + instruction.length),
       };
     };
+    if (loopNotes) {
+      const { from, reply, round, of } = loopNotes;
+      prompt += `\n\nYour last result was sent back by [[${from}]] (round ${round} of ${of}). It said:\n\n${reply}\n\nFix exactly what it names, then reply again.`;
+    }
     if (context) prompt += `\n\n<previous_step_results>\n${context.slice(0, CONTEXT_CHARS)}\n</previous_step_results>`;
     // FOL-668: the files the step's inputs: names (with context: inputs, all it is handed beside its instruction).
     if (step.inputs?.length) {
@@ -5372,6 +5378,7 @@ async function runStepBody(
                 ...(priorData !== undefined ? { commandStdin: JSON.stringify(priorData) } : {}),
                 commandFiles: {
                   ...(context ? { previous: context } : {}),
+                  ...(loopNotes ? { loop_notes: loopNotes.reply } : {}),
                   // Present even when empty or falsy text: an empty item or body is still what arrived (Codex r1).
                   ...(step.item !== undefined && step.item !== null ? { item: step.item } : {}),
                   // each: items — the element as JSON, so a string "42" and the number 42 stay apart (FOL-708).
@@ -10217,7 +10224,7 @@ function driveRunInner(
         // answered, and the question has not changed.
         const looper = freshGroup.find((s) => s.loop && s.until && s.status === "completed");
         if (
-          looper?.until &&
+          looper?.loop && looper.until &&
           !saysUntilMarker(looper.result ?? null, looper.until)
         ) {
           if ((looper.loopRemaining ?? 0) > 0 && gi > 0) {
@@ -10227,12 +10234,34 @@ function driveRunInner(
               type: "info",
               text: `loop: result does not say "${looper.until}" on a line of its own — winding back one group (${looper.loopRemaining} cycle${looper.loopRemaining === 1 ? "" : "s"} left)`,
             });
-            for (const s of [...ordered[gi - 1], ...freshGroup]) {
+            const previous = ordered[gi - 1];
+            const round = looper.loop - looper.loopRemaining;
+            const reply = looper.conclusion || looper.result || "";
+            const points = Array.from(reply);
+            const cut = "… (cut)";
+            const notes = {
+              from: looper.agent,
+              reply: points.length > 8000 ? points.slice(0, 8000 - Array.from(cut).length).join("") + cut : reply,
+              round,
+              of: looper.loop,
+            };
+            for (const s of [...previous, ...freshGroup]) {
               if (s.status === "skipped" && s.each) continue; // an expanded template stays expanded
               // A rescue answered its own failure and stays as it ended: reset
               // to pending it read as an interrupted rescue, and the next
               // cycle's failure was handed the old one's instructions.
               if (isSplicedRecord(s)) continue;
+              if (previous.includes(s)) {
+                if (s.context === "inputs") delete s.loopNotes;
+                else s.loopNotes = notes;
+                s.events.push({
+                  t: new Date().toISOString(),
+                  type: "info",
+                  text: s.context === "inputs"
+                    ? "loop: sent back (context: inputs — the reviewer's notes are not passed)"
+                    : `loop: sent back with [[${notes.from}]]'s notes (round ${round} of ${notes.of})`,
+                });
+              }
               s.status = "pending";
               s.result = null;
               // FOL-668: a loop asks again by design — a reuse: step it winds back runs, never replays.
