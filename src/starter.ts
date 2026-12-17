@@ -402,7 +402,7 @@ All of it, \`/v1/projects/<project>\` unless noted:
 | \`/assistant\` | POST | ask the assistant, or have it write agents, flows, tools and skills — from the docs only; proposals come back, nothing is written |
 
 Account-level, outside \`/projects\`: \`/v1/secrets\`, \`/v1/keys\`, \`/v1/schedule\`,
-\`/v1/approvals\`, \`/v1/issues\` (what went wrong, open until resolved), \`/v1/team/usage\`, \`/v1/library/<kind>\`, \`/v1/team\` (members), \`/v1/team/defaults\`, \`/v1/billing\`,
+\`/v1/approvals\`, \`/v1/issues\` (what went wrong, open until resolved), \`/v1/team/usage\`, \`/v1/knowledge\`, \`/v1/tools\`, \`/v1/hooks\`, \`/v1/memory\`, \`/v1/team/skills\` (raw files), \`/v1/skills?scope=team\`, \`/v1/team\` (members), \`/v1/team/defaults\`, \`/v1/billing\`,
 \`/v1/me/notifications\` (what mail you get; a key acts for whoever minted it),
 \`/v1/me/inbox\` (what waits on you: gates, questions, issues, proposed fixes, your failed runs),
 \`/v1/mcp\` (this account as MCP tools for an AI app such as Claude Desktop or Cursor — an API key; \`foldrun mcp\` serves the same over stdio, \`foldrun docs mcp\`),
