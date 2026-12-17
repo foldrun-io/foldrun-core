@@ -103,6 +103,31 @@ test("a bare directory is empty, not a workspace", () => {
   assert.equal(isWorkspaceDir(root), false);
 });
 
+test("a linked Git worktree does not inherit an enclosing workspace", (t) => {
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const outer = flat(root);
+  const checkout = path.join(outer, "checkout");
+  write(path.join(checkout, ".git"), "gitdir: ../repo/.git/worktrees/checkout\n");
+  const nested = path.join(checkout, "src");
+  fs.mkdirSync(nested);
+  assert.equal(detectLayout(nested).kind, "empty");
+
+  fs.mkdirSync(path.join(checkout, "flows"));
+  assert.equal(detectLayout(nested).workspaceDir, checkout);
+
+  const acct = account(path.join(root, "team"), ["blog"]);
+  const blog = path.join(acct, "workspaces", "blog");
+  write(path.join(blog, ".git"), "gitdir: ../repo/.git/worktrees/blog\n");
+  assert.equal(detectLayout(path.join(blog, "agents")).accountRoot, acct);
+  const toolsOnly = path.join(acct, "workspaces", "tools-only");
+  write(path.join(toolsOnly, ".git"), "gitdir: ../repo/.git/worktrees/tools-only\n");
+  write(path.join(toolsOnly, "tools", "lookup.md"));
+  assert.equal(detectLayout(toolsOnly).accountRoot, acct);
+  fs.mkdirSync(path.join(acct, "workspaces", ".git"));
+  assert.equal(detectLayout(blog).kind, "flat");
+});
+
 test("the legacy projects/ directory still reads as an account", () => {
   const root = tmp();
   write(path.join(root, "AGENTS.md"));
