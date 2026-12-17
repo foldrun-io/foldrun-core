@@ -103,6 +103,7 @@ test("resources: reaches the sandbox and the bill, and an OOM retry never holds 
       assert.deepEqual(seen[1], { cpus: "4", memory: "8Gi", disk: null });
       assert.deepEqual(s.reserved, { cpus: 4, memGiB: 8, diskGiB: 20 }, "the bill reads what was held — disk too (27 Oct 2026)");
       assert.deepEqual(s.resources, { cpu: 1, memory: "3072Mi", disk: "12Gi" }, "what was asked is on the record");
+      assert.deepEqual(readRun("acme", "desk", run.id)!.steps[0].resources, s.resources, "the original request survives persistence");
       assert.ok(s.events.some((e) => /resources: `gpu` is not one of cpu, memory, disk/.test(e.text)), "a dropped key is said");
       assert.deepEqual(heldDuring.slice(0, 2), [null, { cpus: 1, memGiB: 3, diskGiB: 12 }], "nothing held until the sandbox exists");
       assert.equal(s.holding, null, "nothing held once the attempt ended");
@@ -815,6 +816,61 @@ test("the text-call rule: only a call left at the end of the reply", () => {
   assert.ok(wroteToolCallAsText("I'll call it now.\n<function_calls>\n<invoke name=\"x\">"), "an unclosed call");
   assert.ok(!wroteToolCallAsText("GOOD — all done, nothing to call."));
   assert.ok(!wroteToolCallAsText('The model once wrote <invoke name="x"></invoke> as text; ' + "and then the reply carries on for a good while. ".repeat(10)), "quoted mid-reply, then a real reply");
+});
+
+test("standalone model restarts share the launch allowance and stop when it is spent", async () => {
+  const ceilings: (number | null | undefined)[] = [];
+  const fake: Fake = async (args) => {
+    ceilings.push(args.input.budgetUsd);
+    if (ceilings.length === 1) {
+      args.emit("error", "Claude Code returned an error result: API Error: Connection dropped (ECONNRESET)");
+      return { status: "failed", result: null, costUsd: 0.75 };
+    }
+    if (ceilings.length === 2) {
+      return { status: "completed", result: '<invoke name="recall_desk_runs"></invoke>', costUsd: 0.25 };
+    }
+    return { status: "completed", result: "unexpected restart", costUsd: 0 };
+  };
+  await withFake(fake, false, async () => {
+    const run = startFlowRun("acme", "desk", [step()], "adhoc:worker", null, [], null, null, {}, 1);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.deepEqual(ceilings, [1, 0.25]);
+    assert.equal(done?.status, "failed");
+    assert.equal(done.steps[0].costUsd, 1);
+    assert.ok(done.steps[0].events.some((e) => /over budget.*before restarting/.test(e.text)));
+  });
+});
+
+test("reattaching to a standalone restart keeps the spend from before that sandbox", async () => {
+  const calls: [string | undefined, number | null | undefined][] = [];
+  const fake: Fake = async (args) => {
+    calls.push([args.resume?.ref, args.input.budgetUsd]);
+    if (args.resume) {
+      args.emit("error", "Claude Code returned an error result: API Error: Connection dropped (ECONNRESET)");
+      return { status: "failed", result: null, costUsd: 0.25 };
+    }
+    args.checkpoint?.("pod-next", 0);
+    assert.deepEqual(readRun("acme", "desk", args.runId!)!.steps[0].launchBudgetEarlierSpend, { modelUsd: 0.75, sideUsd: 0.125 });
+    return { status: "completed", result: "done", costUsd: 0.125 };
+  };
+  await withFake(fake, true, async () => {
+    const run = createFlowRun("acme", "desk", [step()], "adhoc:worker", "running", [], null, {},
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 1);
+    Object.assign(run.steps[0], {
+      status: "running",
+      attempts: 1,
+      sandbox: { kind: "fake", ref: "pod-retry", consumed: 0, since: new Date().toISOString() },
+      launchBudgetReservationUsd: 1,
+      launchBudgetEarlierSpend: { modelUsd: 0.5, sideUsd: 0.125 },
+    });
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const done = readRun("acme", "desk", run.id)!;
+    assert.deepEqual(calls, [["pod-retry", 0.375], [undefined, 0.125]]);
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[0].costUsd, 0.875);
+    assert.equal(done.steps[0].sideCostUsd, 0.125);
+  });
 });
 
 test("web brings Read with it (disallowedTools still wins), and the prompt names the read-first rule and exact tool names", async () => {

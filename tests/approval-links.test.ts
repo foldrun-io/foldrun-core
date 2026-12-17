@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { approvalLinks } from "../src/notify.ts";
 import { approveToken } from "../src/webhook.ts";
 import {
   APPROVE_LINK_DEFAULT_TTL_MS,
@@ -222,4 +223,21 @@ test("a link never releases a wait: event step", () =>
     writeRun(T.tenant, T.ws, run);
     const check = checkApproveLink(T.tenant, T.ws, readRun(T.tenant, T.ws, "run-ev")!, approveLinkToken(T.tenant, T.ws, "run-ev", { step: 0, expiresAt: soon() }));
     assert.ok(check.ok && check.steps.length === 0);
+  }));
+
+test("an eval's approval link uses the target flow's recipient and expiry", () =>
+  withFlow("approvers: [ops@example.com]\napprove_within: 5m", () => {
+    const run = parked("run-eval-link", { flow: "eval:quality", policyFlow: "publish" });
+    writeRun(T.tenant, T.ws, run);
+    const before = Date.now();
+    const anonymous = approvalLinks(T.tenant, T.ws, run, null, "https://example.test")!;
+    const named = approvalLinks(T.tenant, T.ws, run, "ops@example.com", "https://example.test")!;
+    const token = (url: string) => new URL(url).searchParams.get("token")!;
+    const untrusted = checkApproveLink(T.tenant, T.ws, run, token(anonymous.approveUrl));
+    assert.equal(untrusted.ok, false);
+    const trusted = checkApproveLink(T.tenant, T.ws, run, token(named.approveUrl));
+    assert.ok(trusted.ok && trusted.link.kind === "step");
+    assert.equal(trusted.approver, "ops@example.com");
+    const expiresAt = Date.parse(trusted.link.expiresAt);
+    assert.ok(expiresAt >= before + 300_000 && expiresAt <= Date.now() + 300_000);
   }));

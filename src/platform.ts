@@ -102,7 +102,7 @@ export interface PlatformHooks {
      *  `start` (FOL-796): an automatic start whose run.before hooks are asked
      *  as it is admitted; not allowed, it throws (403 start_refused, 503
      *  start_hooks_busy) and nothing is made. */
-    opts?: { test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start?: AutoStart },
+    opts?: { test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start?: AutoStart; budget?: number; policyFlow?: string; caps?: unknown },
   ): Promise<RunRecord>;
   /** FOL-796: this platform's enqueueFlowRun asks an `opts.start`'s run.before
    *  hooks itself, inside its admission. Unset on a queue that does not:
@@ -493,7 +493,7 @@ const local: PlatformHooks = {
     // run.before hooks here too, before anything is made.
     const { start, ...rest } = opts;
     if (start) await (await import("./start-hooks.ts")).checkStartHere(tenant, workspace, start, rest.test === true);
-    return startFlowRun(tenant, workspace, steps, flowName, modelOverride, tags, rest.effortOverride, startedBy, rest);
+    return startFlowRun(tenant, workspace, steps, flowName, modelOverride, tags, rest.effortOverride, startedBy, rest, rest.budget);
   },
   async enqueueResume() {},
   // The flow's own `filter:` holds here too: a laptop has no fleet, but a
@@ -612,7 +612,7 @@ export async function enqueueAutoStart(
   modelOverride: string | null | undefined,
   tags: string[],
   startedBy: string | null,
-  opts: { test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start: AutoStart },
+  opts: { test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start: AutoStart; budget?: number; policyFlow?: string; caps?: unknown },
 ): Promise<RunRecord> {
   if (platformQueues() && !platform.asksStartHooks) {
     const { start, ...rest } = opts;

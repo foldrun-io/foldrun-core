@@ -1,3 +1,6 @@
+import type { FlowInfo } from "./store.ts";
+import { capRefusal, resolveCaps } from "./caps.ts";
+import { configCapLayer, SIZES, sizeCap } from "./config-caps.ts";
 // Flow orchestration. Steps sharing a group number run in parallel; the next
 // group receives every prior result, labeled per agent. Optional steps ("2?")
 // fail without failing the flow. A direct agent run is a one-step ad-hoc
@@ -24,14 +27,14 @@ import matter, { parseLenient, configMatter } from "./matter.ts";
 import { skillInvoke, skillChooseText, readCodexSkillDir, modelMayStart, type SkillInvoke } from "./skill-fields.ts";
 import {
   knownPrice, executeStep, extractJson, stepCeilingFor, type EventExtra, type ExecOutcome } from "./step-exec.ts";
-import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
-import { cascadeLimits, toolOwners, DEFAULT_STEP_LIMITS } from "./limits.ts";
+import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, runBudgetOverride, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
+import { toolOwners, DEFAULT_STEP_LIMITS, readLimits } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
 import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
 import { retiredScriptPath, runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
-import { readResources, hasOverride, anyMemoryMi } from "./resources.ts";
+import { readResources, readCompute, hasOverride, anyMemoryMi } from "./resources.ts";
 import { hostSafeEnv, platformApiUrl } from "./host-env.ts";
 import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvName, declaredEnv, OWN_KEYS_OFF } from "./model-credential.ts";
 import { isProxyEnvName } from "./env-names.ts";
@@ -105,7 +108,7 @@ import {
   checkFormatVersion,
   readRun,
   writeRun,
-  stampRunNeeds,
+  stampRunNeeds, orderedRunGroups, rewindReachableSteps,
   isSplicedRecord,
   runSummary,
   verdictOf,
@@ -135,7 +138,7 @@ import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
 import { loadCatalog, checkModel, clampEffort, catalogCost, costOf, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
 import { resolveSecrets, getSecret, materializeSecrets, isRecipeValue, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
-import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV, normalRunHosts, runHostAllows, RUN_HOSTS_UNHELD } from "./network.ts";
+import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV, normalRunHosts, runHostsProblem, readNetwork, networkAllows, runHostAllows, RUN_HOSTS_UNHELD } from "./network.ts";
 import { BROWSER_CONFINED_ENV, VENDOR_DOOR_ENV, VENDOR_DOOR_HOSTS, browseNetworkLine, browseVerdict, vendorDoorFor } from "./browse-egress.ts";
 import { SEARCH_DOOR_ENV, searchDoorWanted, searchProvided } from "./search-egress.ts";
 import { materializeFileSecrets, cleanupFileSecrets } from "./secret-files.ts";
@@ -349,6 +352,10 @@ export function liveMcpServers(servers: Record<string, McpServerConfig>, live: R
           : server;
   }
   return out;
+}
+
+function scriptSecretNames(listed: unknown): string[] {
+  return Array.isArray(listed) ? listed.map(String).filter(n => /^[A-Z][A-Z0-9_]*$/.test(n)) : [];
 }
 
 /** The secrets a remote MCP server names in its URL and headers. */
@@ -718,9 +725,13 @@ export function readAgentsMd(dir: string): { data: Record<string, unknown>; body
  *  (OOMKilled, Evicted)? Read from its last error, as the retry policy does. */
 const endedForRoom = (step: Pick<StepRecord, "events">): boolean =>
   /OOMKilled|Evicted|ephemeral-storage|out of memory/i.test([...step.events].reverse().find((e) => e.type === "error")?.text ?? "");
-/** The size class above the one a step ran at; null at the largest. */
-const sizeAbove = (step: Pick<StepRecord, "size" | "sizeUp">): "large" | "heavy" | null =>
-  step.sizeUp === "large" || (!step.sizeUp && step.size === "large") ? "heavy" : step.sizeUp === "heavy" || step.size === "heavy" ? null : "large";
+/** Move up one class when an explicit ceiling allows it. */
+const sizeAbove = (step: Pick<StepRecord, "size" | "sizeUp" | "sizeCeiling">): "large" | "heavy" | null => {
+  const current = step.size ?? step.sizeUp ?? "large";
+  const rank = sizeCap(current)!;
+  const ceiling = sizeCap(step.sizeCeiling) ?? SIZES.length;
+  return rank < ceiling ? SIZES[rank] as "large" | "heavy" : null;
+};
 /** What a step's scripts, shell and `verify:` read to know WHICH attempt of
  *  which step they belong to (FOL-449). A run's copy-back never carries a
  *  deletion, so a file an earlier attempt or step left is still on disk when
@@ -1416,6 +1427,55 @@ export function askingStepHooks(tenant: string, workspace: string, agent: string
   return hooks.filter(hookMayAsk).map((h) => ({ name: h.name, bash: matchesTool(h.tool, "Bash") }));
 }
 
+function stepWebProviders(front: Record<string, unknown>, webWorkspace: Record<string, unknown>) {
+  const webDenied = deniedRef({ name: "web" }, toolDenials(front.disallowedTools));
+  // Its action limits stay: an inline script named web still runs, and its
+  // network follows web.actions (runStep readsWeb), so dropping them would widen it.
+  const actionsOnly = (f: Record<string, unknown>) => {
+    const w = f.web;
+    return w && typeof w === "object" && !Array.isArray(w) && "actions" in w ? { web: { actions: (w as { actions: unknown }).actions } } : {};
+  };
+  const web = webDenied ? webConfig(actionsOnly(front), actionsOnly(webWorkspace)) : webConfig(front, webWorkspace);
+  const searchRead = readSearchSettings(web.raw.search);
+  const searchChoice = resolveSearch(searchRead.rest, "search");
+  if (searchRead.error) searchChoice.error = searchChoice.error ?? searchRead.error;
+  const fetchChoice = resolveSearch(web.raw.fetch, "fetch");
+  // A remote browser's key is materialised, not proxied: CDP is a websocket
+  // and the wrapper opens the session itself, the way it seeds a cookie.
+  // `web.browse` carries two things in one key: how the browser presents
+  // itself (engine, user agent, device, locale, timezone) and, optionally,
+  // which remote vendor renders the page. Settings are read off first so the
+  // vendor resolver sees only the vendor part, and a block of settings alone
+  // means the account's own browser with those defaults. Nearest wins: the
+  // agent's block, else the workspace's, else the account's — the shape
+  // `provider:` already uses.
+  const browseRead = readBrowseSettings(web.raw.browse);
+  const browseSettings = browseRead.settings;
+  const browseChoice = resolveSearch(browseRead.rest, "browse");
+  if (browseRead.error) browseChoice.error = browseChoice.error ?? browseRead.error;
+  // What the vendor's own session is asked for, checked against what that
+  // vendor offers; a problem is on the record and the session is not sent.
+  const sessionProblems = browseChoice.error ? [] : browseSessionProblems(browseSettings, browseChoice.provider);
+  const browseSession = browseChoice.shape === "direct" && browseChoice.provider && !sessionProblems.length ? browseSettings.vendor_session : undefined;
+  // crawl, map, extract, answer, monitor: a provider each, or foldrun's own.
+  // Same three consequences as a search API — the secret the step holds, the
+  // env the web tool reads, the one host the key may reach.
+  const actionChoices = NEWER_ACTIONS.map((action) => ({ action, ...resolveActionApi(action, web.raw[action]) }));
+  return { web, searchRead, searchChoice, fetchChoice, browseSettings, browseChoice, sessionProblems, browseSession, actionChoices };
+}
+
+function webSecretNames(tenant: string, workspace: string, choices: ReturnType<typeof stepWebProviders>): string[] {
+  const { actionChoices, browseChoice, browseSession, fetchChoice, searchChoice } = choices;
+  return [
+    ...actionChoices.flatMap(c => c.provider ? [c.secret] : []),
+    ...(browseSession && typeof browseSession.proxy === "object" && browseSession.proxy.own ? [browseSession.proxy.own] : []),
+    ...[searchChoice, fetchChoice, browseChoice].flatMap(c => {
+      if (c.shape !== "direct" || !c.secret) return [];
+      return c.secretOptional && !getSecret(tenant, c.secret, workspace) ? [] : [c.secret];
+    }),
+  ];
+}
+
 export function agentContext(
   agentDir: string,
   tenant: string,
@@ -1723,8 +1783,7 @@ export function agentContext(
     if (def.kind === "http") apis.push(def.spec);
     else if (def.kind === "script") {
       scriptSpecs.push(...parseScripts([def.spec]));
-      const listed = (def.spec as { secrets?: unknown }).secrets;
-      if (Array.isArray(listed)) toolSecrets.push(...listed.map(String).filter((n) => /^[A-Z][A-Z0-9_]*$/.test(n)));
+      toolSecrets.push(...scriptSecretNames(def.spec.secrets));
       const rt = toolRuntime(def);
       if (rt) toolRuntimes.push(rt);
     }
@@ -1796,41 +1855,8 @@ export function agentContext(
   // A bare step names no search, fetch or browse provider: none of their keys is resolved.
   // web denied: none of its providers, keys or leases (a key declared in
   // secrets: for another purpose is still declared there).
-  const webDenied = deniedRef({ name: "web" }, denials);
-  // Its action limits stay: an inline script named web still runs, and its
-  // network follows web.actions (runStep readsWeb), so dropping them would widen it.
-  const actionsOnly = (f: Record<string, unknown>) => {
-    const w = f.web;
-    return w && typeof w === "object" && !Array.isArray(w) && "actions" in w ? { web: { actions: (w as { actions: unknown }).actions } } : {};
-  };
-  const webFront = front as Record<string, unknown>;
-  const webWorkspace = bare ? {} : workspaceFrontmatter(agentDir, tenant);
-  const web = webDenied ? webConfig(actionsOnly(webFront), actionsOnly(webWorkspace)) : webConfig(webFront, webWorkspace);
-  const searchRead = readSearchSettings(web.raw.search);
-  const searchChoice = resolveSearch(searchRead.rest, "search");
-  if (searchRead.error) searchChoice.error = searchChoice.error ?? searchRead.error;
-  const fetchChoice = resolveSearch(web.raw.fetch, "fetch");
-  // A remote browser's key is materialised, not proxied: CDP is a websocket
-  // and the wrapper opens the session itself, the way it seeds a cookie.
-  // `web.browse` carries two things in one key: how the browser presents
-  // itself (engine, user agent, device, locale, timezone) and, optionally,
-  // which remote vendor renders the page. Settings are read off first so the
-  // vendor resolver sees only the vendor part, and a block of settings alone
-  // means the account's own browser with those defaults. Nearest wins: the
-  // agent's block, else the workspace's, else the account's — the shape
-  // `provider:` already uses.
-  const browseRead = readBrowseSettings(web.raw.browse);
-  const browseSettings = browseRead.settings;
-  const browseChoice = resolveSearch(browseRead.rest, "browse");
-  if (browseRead.error) browseChoice.error = browseChoice.error ?? browseRead.error;
-  // What the vendor's own session is asked for, checked against what that
-  // vendor offers; a problem is on the record and the session is not sent.
-  const sessionProblems = browseChoice.error ? [] : browseSessionProblems(browseSettings, browseChoice.provider);
-  const browseSession = browseChoice.shape === "direct" && browseChoice.provider && !sessionProblems.length ? browseSettings.vendor_session : undefined;
-  // crawl, map, extract, answer, monitor: a provider each, or foldrun's own.
-  // Same three consequences as a search API — the secret the step holds, the
-  // env the web tool reads, the one host the key may reach.
-  const actionChoices = NEWER_ACTIONS.map((action) => ({ action, ...resolveActionApi(action, web.raw[action]) }));
+  const webProviders = stepWebProviders(front, bare ? {} : workspaceFrontmatter(agentDir, tenant));
+  const { web, searchRead, searchChoice, fetchChoice, browseSettings, browseChoice, sessionProblems, browseSession, actionChoices } = webProviders;
   const builtins = [
     ...(searchChoice.provider && searchChoice.shape !== "direct" && !searchChoice.error ? ["search=WebSearch"] : []),
     ...(fetchChoice.provider && fetchChoice.shape !== "direct" && !fetchChoice.error ? ["fetch=WebFetch"] : []),
@@ -1845,17 +1871,7 @@ export function agentContext(
   const declared: string[] = bare || sharedTurn ? [] : [
     ...(Array.isArray(front.secrets) ? front.secrets.map(String) : []),
     ...toolSecrets,
-    ...actionChoices.flatMap((c) => (c.provider ? [c.secret] : [])),
-    // Your own proxy for a vendor's session: its URL is a secret, declared by
-    // naming it, like a provider's key.
-    ...(browseSession && typeof browseSession.proxy === "object" && browseSession.proxy.own ? [browseSession.proxy.own] : []),
-    ...[searchChoice, fetchChoice, browseChoice].flatMap((c) => {
-      if (c.shape !== "direct" || !c.secret) return [];
-      // Jina's reader answers without a key. Declaring an absent optional
-      // key would fail the step for a credential it never needed.
-      if (c.secretOptional && !getSecret(tenant, c.secret, workspace)) return [];
-      return [c.secret];
-    }),
+    ...webSecretNames(tenant, workspace, webProviders),
   ];
   // One name once, however many places asked for it.
   declared.splice(0, declared.length, ...new Set(declared));
@@ -3186,9 +3202,7 @@ async function runStepBody(
   /** What the previous group returned as DATA (an `output: json` step's
    *  value), beside the prose in `context`. Undefined when nothing did. */
   priorData?: unknown,
-  /** The most this step may spend before it is stopped mid-turn: the run's
-   *  remaining `budget:`, shared across the steps launched with it. Null
-   *  means the flow set no budget. */
+  /** The allowance for this outer attempt, or null when uncapped. */
   stepBudgetUsd: number | null = null,
   /** Which line set that ceiling, for the error that names it. */
   stepBudgetNote?: string,
@@ -3226,6 +3240,31 @@ async function runStepBody(
    *  never resolved for [[links]] (it is other runs' words). */
   conversation?: string,
 ) {
+  const workspaceRootForCaps = workspaceRootOf(agentDir);
+  const workspaceNameForCaps = path.basename(workspaceRootForCaps);
+  const runRecord = runId ? readRun(tenant, workspaceNameForCaps, runId) : null;
+  const flowCaps = runRecord && (runRecord.flowCaps ?? readFlow(tenant, workspaceNameForCaps, runRecord.policyFlow ?? runRecord.flow)?.caps);
+  const inheritedFlowCaps = runRecord?.inheritedFlowCaps ?? [];
+  const teamCaps = readAgentsMd(accountDir(tenant))?.data;
+  const projectCaps = readAgentsMd(workspaceRootForCaps)?.data;
+  let agentCaps: Record<string, unknown> | undefined;
+  try { agentCaps = readFrontmatter(path.join(agentDir, "agent.md")); } catch { /* Reported when loading the agent. */ }
+  const outerCaps = [
+    configCapLayer("team", teamCaps, "month"),
+    configCapLayer("project", projectCaps, "month"),
+    ...inheritedFlowCaps.map(front => configCapLayer("source flow", front)),
+    configCapLayer("flow", flowCaps ?? undefined),
+    ...(step.nestedCaps ?? []).map((front) => configCapLayer("subflow", front)),
+    configCapLayer("run", runRecord?.runCaps),
+  ];
+  const { values: caps } = resolveCaps([
+    ...outerCaps,
+    configCapLayer("agent", agentCaps),
+    configCapLayer("step", { limits: step.limits, max_turns: step.maxTurns, timeout: step.timeout }),
+  ], DEFAULT_CALL_CAPS);
+  const timeout = caps.timeout;
+  const maxTurns = caps.max_turns;
+  step.sizeCeiling = caps.size === undefined ? undefined : SIZES[caps.size - 1];
   // FOL-668: `context: inputs` — one meaning on every path (the model's prompt, a command step's files and stdin):
   // the earlier steps' results and data are not handed on.
   let loopNotes = step.loopNotes;
@@ -3561,7 +3600,7 @@ async function runStepBody(
     // here reaches out (the openapi: fetch below, a remote's card check), so
     // none of it goes past the list; and refused at once where this install
     // cannot hold a step to it — never run wider than asked.
-    const runHosts = runId ? readRun(tenant, path.basename(workspaceRootOf(agentDir)), runId)?.allowedHosts : undefined;
+    const runHosts = runRecord?.allowedHosts;
     if (runHosts) {
       const iso = process.env.FOLDRUN_RUN_ISOLATION;
       if (!isolatedRun() || !iso || platform.holdsRunHosts?.(iso) !== true) {
@@ -3630,16 +3669,15 @@ async function runStepBody(
     // And each layer's size and hash, so a later reader can say which part
     // of the prompt changed between this step and the agent's last.
     step.promptLayers = promptLayers;
-    // A retry that moved the step up a class (an evicted or OOM-killed
-    // attempt) wins over the agent's own `size:` for the attempts after.
-    const size = step.sizeUp ?? agentSize;
-    // `resources:` over the class's figures, key by key. A value check would
-    // refuse is dropped here too (the class's figure holds) and said so, so
-    // `foldrun check` and the sandbox never disagree. After a retry moved up
-    // a class, an override never holds the step below the new class.
+    const requestedSize = step.sizeUp ?? agentSize;
+    const size = SIZES[Math.min(sizeCap(requestedSize)!, caps.size ?? SIZES.length) - 1];
     const asked = readResources(front.resources);
     for (const p of asked.problems) push("error", `resources: ${p}`);
-    const limits = resolveResources(size, asked.value, { atLeastClass: !!step.sizeUp });
+    const outerSize = resolveCaps(outerCaps).values.size;
+    const limits = resolveResources(size, asked.value, {
+      atLeastClass: !!step.sizeUp && size === step.sizeUp,
+      ceiling: outerSize === undefined ? undefined : SIZES[outerSize - 1],
+    });
     // What the sandbox holds while it exists — `step.holding`, what the
     // account's compute in use sums (Settings, `foldrun usage compute`).
     const held = { cpus: heldCores(limits.cpus, process.env.FOLDRUN_RUN_ISOLATION), memGiB: memoryGiB(limits.memory), diskGiB: memoryGiB(limits.disk ?? classDisk(size)) };
@@ -3961,7 +3999,7 @@ async function runStepBody(
         `${!commandStep && effort ? `, effort: ${effort} — ${effortSource}` : ""}` +
         // Say it every time, so a limit is never a surprise and its absence
         // is a choice on the record, not an accident.
-        `${step.timeout ? `, timeout: ${step.timeout}s` : ", no timeout"})`,
+        `${timeout ? `, timeout: ${timeout}s` : ", no timeout"})`,
     );
 
     // The run-start gate, when a gateway is in play. "Any model they want"
@@ -4381,6 +4419,42 @@ async function runStepBody(
       const id = row.priceWire ?? wireModel;
       return { baseUrl: "", fetchedAt: "", models: [{ id, name: id, contextLength: null, ...row.rate, tools: null, reasoning: null, efforts: null }] };
     };
+    // The outer attempt holds one reservation even when the model starts over.
+    // Keep earlier spend with the live sandbox so reattaching keeps its allowance.
+    const launchCeiling = step.launchBudgetReservationUsd;
+    let earlierSpend = (step.sandbox ? step.launchBudgetEarlierSpend : undefined) ?? { modelUsd: 0, sideUsd: 0 };
+    let goSpend = { modelUsd: 0, sideUsd: 0 };
+    let restartOverBudget = false;
+    const launchSpent = () => earlierSpend.modelUsd + earlierSpend.sideUsd + goSpend.modelUsd + goSpend.sideUsd;
+    const canRestart = () => {
+      if (launchCeiling === undefined || !budgetReached(launchSpent(), launchCeiling)) return true;
+      if (!restartOverBudget) push("error", `over budget — nothing left to spend before restarting this agent (${stepBudgetNote})`);
+      restartOverBudget = true;
+      return false;
+    };
+    const modelGoBudget = () => {
+      if (launchCeiling === undefined) return stepBudgetUsd;
+      const remaining = launchCeiling - launchSpent();
+      earlierSpend = { modelUsd: earlierSpend.modelUsd + goSpend.modelUsd, sideUsd: earlierSpend.sideUsd + goSpend.sideUsd };
+      step.launchBudgetEarlierSpend = earlierSpend;
+      goSpend = { modelUsd: 0, sideUsd: 0 };
+      return remaining;
+    };
+    const meterGo = (
+      out: { costUsd: number | null; usage?: Parameters<typeof tokensOf>[0] | null; turnsCostUsd?: number | null; sideCostUsd?: number },
+      row: GoRow | undefined,
+      onFallback: boolean,
+      consultUsd = 0,
+    ) => {
+      if (launchCeiling === undefined) return;
+      const wire = row?.priceWire ?? (onFallback ? fallbackWire : wireModel);
+      const modelUsd = row ? row.costUsd : repriced(catalogNow(onFallback), wire, out.usage ?? null, out.costUsd, () => {}, out.turnsCostUsd);
+      goSpend = { modelUsd: (modelUsd ?? 0) + consultUsd, sideUsd: out.sideCostUsd ?? 0 };
+    };
+    const addEarlierModelSpend = (cost: number | null, recordedSeparately = 0) => {
+      const extra = earlierSpend.modelUsd - recordedSeparately;
+      return launchCeiling !== undefined && extra > 0 ? (cost ?? 0) + extra : cost;
+    };
     /** The go the step's outcome is now (the last that returned; a gate's
      *  "not run" keeps the one before) — never a go removed as never begun. */
     let outcomeGo: GoRow | null = null;
@@ -4486,18 +4560,9 @@ async function runStepBody(
     if (step.schemaPath && resolvedSchema === null) {
       throw new Error(`schema: ${step.schemaPath} — not a readable JSON or YAML schema under the workspace`);
     }
-    if (step.maxTurns) push("info", `max_turns: ${step.maxTurns}`);
-    // `limits:` — the platform's defaults (limits.ts DEFAULT_STEP_LIMITS),
-    // then account, workspace, agent, then this step's option; nearest wins
-    // per key. Enforced in the model loop's hook, on either
-    // path (step-exec.ts), so it is resolved here as plain values.
-    const stepLimits = cascadeLimits([
-      DEFAULT_STEP_LIMITS,
-      readAgentsMd(accountDir(tenant))?.data?.limits,
-      readAgentsMd(workspaceRootOf(agentDir))?.data?.limits,
-      front.limits,
-      step.limits,
-    ]);
+    if (maxTurns) push("info", `max_turns: ${maxTurns}`);
+    const stepLimits = Object.fromEntries(Object.entries(caps).filter(([key]) => key.startsWith("limits."))
+      .map(([key, value]) => [key.slice("limits.".length), value]));
     const limitOwners = toolOwners(apiTools.owners, scriptSpecs);
     const limitOpts = Object.keys(stepLimits).length ? { limits: stepLimits, toolOwners: limitOwners } : {};
     if (limitOpts.limits) push("info", `limits: ${Object.entries(stepLimits).map(([k, n]) => `${k} ${n}`).join(", ")} — each time an agent runs (a retry or fan-out instance counts afresh); a call past one is refused`);
@@ -4520,7 +4585,6 @@ async function runStepBody(
     // run was made. Only an executor that says it can hold one may run it —
     // in-process, the step would work in the real workspace folder, and no
     // copy-back stands between what it writes and the workspace (Codex).
-    const runRecord = runId ? readRun(tenant, path.basename(workspaceRootOf(agentDir)), runId) : null;
     const snapshotId = runRecord?.snapshot?.id;
     // The run's inputs (FOL-163), for the step its task reaches. Staged only
     // by an executor that can hold them: in-process the step would share the
@@ -4615,9 +4679,9 @@ async function runStepBody(
           effort: input.effort,
           // The reply allowance it ran under: a changed ceiling is a different run (Codex review).
           outputCeiling: outCeiling ?? null,
-          maxTurns: step.maxTurns ?? null,
+          maxTurns: maxTurns ?? null,
           limits: stepLimits,
-          timeoutSec: step.timeout ?? null,
+          timeoutSec: timeout ?? null,
           budgetUsd: stepBudgetUsd,
         },
         manifest: manifest.entries,
@@ -4820,9 +4884,14 @@ async function runStepBody(
         grant.vendorDoor = vendorDoor;
       }
       const network = resolveNetwork({
-        account: readAgentsMd(accountDir(tenant))?.data?.network,
-        workspace: readAgentsMd(workspaceRootOf(agentDir))?.data?.network,
-        agent: front.network,
+        layers: [
+          { source: "account", network: teamCaps?.network },
+          { source: "workspace", network: projectCaps?.network },
+          ...inheritedFlowCaps.map(front => ({ source: "source flow", network: front.network })),
+          { source: "flow", network: flowCaps?.network },
+          ...(step.nestedCaps ?? []).map(front => ({ source: "subflow", network: front.network })),
+          { source: "agent", network: front.network },
+        ],
         readsWeb,
         // A command step gets none of the agent's tools, so none of their hosts: no HTTP tool's base, MCP server,
         // remote card or script site (FOL-708). Its own secrets' sites stay: the command uses those.
@@ -5400,7 +5469,7 @@ async function runStepBody(
           ...(secondGrant ? { second: { tools: secondGrant.tools, model: secondGrant.model } } : {}),
           ...(subagents.length ? { subagents } : {}),
           ...(delegates.length ? { delegates } : {}),
-          timeoutSec: step.timeout,
+          timeoutSec: timeout,
           budgetUsd: stepBudgetUsd,
           budgetNote: stepBudgetNote,
           price: tokenPrice,
@@ -5410,7 +5479,7 @@ async function runStepBody(
           ...(judgeEffort ? { judgeEffort } : {}),
           output: step.output,
           schema: resolvedSchema ?? undefined,
-          maxTurns: step.maxTurns,
+          maxTurns,
           capture,
           ...limitOpts,
           apiOwners: apiTools.owners,
@@ -5696,8 +5765,9 @@ async function runStepBody(
         }
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
-        if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
-        if (a.input.hookAsk) a = { ...a, input: { ...a.input, hookAsk: { ...a.input.hookAsk, waitLeftSec: paidWaitLeftSec(step, step.timeout) } } };
+        if (launchCeiling !== undefined) a = { ...a, input: { ...a.input, budgetUsd: modelGoBudget() } };
+        if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
+        if (a.input.hookAsk) a = { ...a, input: { ...a.input, hookAsk: { ...a.input.hookAsk, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
         // Last in the environment: no declared secret stands in for it.
         const goId = a.resume ? undefined : newAttemptId();
         if (goId) a = { ...a, env: { ...a.env, [ATTEMPT_ID_ENV]: goId } };
@@ -5756,6 +5826,7 @@ async function runStepBody(
             const now = trafficNow(step);
             closeGo(goRow, out, { rx: Math.max(0, now.rxBytes - bytesBefore!.rxBytes), tx: Math.max(0, now.txBytes - bytesBefore!.txBytes) });
           }
+          meterGo(out, outcomeGo ?? undefined, !!(a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK]);
           // The check's word that the run must end, on the record before any
           // clean-up can fail or the worker can die (no go follows one) —
           // its save carries the bytes too: one save, never one without the
@@ -5836,7 +5907,7 @@ async function runStepBody(
         lastRefusal = "";
         return true;
       };
-      if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid()) {
+      if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid() && canRestart()) {
         push("info", `the model credential was refused mid-run — waiting for the refreshed one`);
         const rotated = await awaitRotatedCredential(credentialUsed);
         // Each retry below is decided after its last wait: a sibling's
@@ -5848,7 +5919,7 @@ async function runStepBody(
           credentialUsed = rotated;
           lastRefusal = "";
           const previous = outcome.timing;
-        const previousSide = outcome.sideCostUsd;
+          const previousSide = outcome.sideCostUsd;
           // Build first: isolatedArgs is what re-grants the model key, and
           // commit() is what publishes the grant to Redis, where the proxy
           // reads it. Committing first sent the revoked token again — every
@@ -5860,7 +5931,7 @@ async function runStepBody(
           push("info", "the credential did not change — this is the key itself, not a rotation");
         }
       }
-      for (let n = 1; n <= OVERLOAD_RETRIES && outcome.status === "failed" && !outcome.failRun && isTransientOverload(lastRefusal) && !runRefused(runId) && !stopForPaid(); n++) {
+      for (let n = 1; n <= OVERLOAD_RETRIES && outcome.status === "failed" && !outcome.failRun && isTransientOverload(lastRefusal) && !runRefused(runId) && !stopForPaid() && canRestart(); n++) {
         const wait = backoffMs(n, lastRefusal);
         push("info", `provider busy (${lastRefusal.slice(0, 60)}) — waiting ${(wait / 1000).toFixed(1)}s, attempt ${n} of ${OVERLOAD_RETRIES}`);
         await sleep(wait);
@@ -5889,6 +5960,7 @@ async function runStepBody(
           push("info", `the model connection dropped after this agent's tools ran — not retried: they can act outside the workspace, and another attempt could repeat what they did`);
           break;
         }
+        if (!canRestart()) break;
         const wait = Math.round(retryBaseMs() * 2 * n);
         push("info", `the model connection dropped (${lastDrop.slice(0, 80)}) — the platform's side, not the agent's; running the agent again in ${Math.round(wait / 1000)}s (${n} of ${DROP_RETRIES})`);
         await sleep(wait);
@@ -5916,6 +5988,7 @@ async function runStepBody(
           push("info", "the model wrote a tool call as text instead of making it — not run again: this agent's tools can act outside the workspace and already ran");
           break;
         }
+        if (!canRestart()) break;
         push("info", `the model wrote a tool call as text instead of making it, so nothing ran — running the agent again with a note (${n} of ${TEXT_CALL_RETRIES})`);
         attemptFrom = step.events.length;
         lastRefusal = "";
@@ -5934,7 +6007,7 @@ async function runStepBody(
       // whole contract is that re-driving is safe. A declared fallback
       // replaces the provider block's env wholesale, so the spread order in
       // isolatedArgs (providerEnv last) has to be overridden here.
-      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && (await fallbackFunded())) {
+      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && canRestart() && (await fallbackFunded())) {
         push(
           "info",
           `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this agent on the fallback provider`,
@@ -6001,7 +6074,7 @@ async function runStepBody(
       if (!commandStep && outcome.status === "failed" && !outcome.failRun && outcome.browserPod?.lost) {
         const decision = podLossDecision(outcome.browserPod);
         if (decision.rerun && runRefused(runId)) push("info", "not run again on the full image — the run's funding was refused");
-        else if (decision.rerun) {
+        else if (decision.rerun && canRestart()) {
           push("info", decision.note);
           const first = outcome;
           // The slim go is a try of its own on the record — image slim,
@@ -6078,11 +6151,12 @@ async function runStepBody(
             outcome = first;
           }
           step.image = outcome.image ?? step.image;
-        } else {
+        } else if (!decision.rerun) {
           push("error", decision.message);
           step.browserPod = { ...outcome.browserPod, failure: decision.message };
         }
       }
+      if (restartOverBudget) outcome = { ...outcome, status: "failed", stopReason: "budget" };
       // The executor's verdict on a sandbox ended for want of memory or disk,
       // kept with the class it ran at as soon as the last outcome is known
       // and saved before the cleanup below: a drain or release that throws,
@@ -6156,7 +6230,7 @@ async function runStepBody(
       const finalGo = lastGo();
       step.costUsd = repriced(rowCatalog(finalGo), finalGo?.priceWire ?? wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
-      const sideUsd = Math.max(outcome.sideCostUsd ?? 0, doorSideUsd);
+      const sideUsd = Math.max(launchCeiling === undefined ? outcome.sideCostUsd ?? 0 : earlierSpend.sideUsd + goSpend.sideUsd, doorSideUsd);
       if (sideUsd > 0) step.sideCostUsd = (step.sideCostUsd ?? 0) + sideUsd;
       step.tokens = tokensOf(outcome.usage);
       step.turns = typeof outcome.turns === "number" ? outcome.turns : null;
@@ -6209,6 +6283,10 @@ async function runStepBody(
         finalGo.costUsd = step.costUsd;
         finalGo.tokens = step.tokens;
         if (typeof step.turns === "number") finalGo.turns = step.turns;
+      }
+      if (!finalGo) {
+        const lostCost = step.subagentOf || step.rescueOf ? 0 : step.podLostTry?.costUsd ?? 0;
+        step.costUsd = addEarlierModelSpend(step.costUsd, lostCost);
       }
       // The size the step's figures stand on is its last go's own.
       if (finalGo?.reserved) step.reserved = { ...finalGo.reserved };
@@ -6263,7 +6341,7 @@ async function runStepBody(
       // A wait at the terminal for the person's answer stops the step's timeout: clock (FOL-654).
       const personWaits = new PersonWaits();
       // One paid allowance for the try's waits: ask_person and hooks' asks (FOL-167).
-      const allowance = new PaidWait(paidWaitLeftSec(step, step.timeout));
+      const allowance = new PaidWait(paidWaitLeftSec(step, timeout));
       const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits, allowance }) : null;
       // A hook's ask, here: the terminal. A flow that names its approvers
       // asks for people foldrun can identify; a terminal carries no one.
@@ -6308,7 +6386,7 @@ async function runStepBody(
       // sandbox: own sub-agents, here: no proxy between the step and this
       // process, so the job is handed to the drive loop directly.
       const delegateTools = delegates.length && delegateJob
-        ? buildDelegateTools({ specs: delegates, channel: localDelegateChannel(delegateJob), emit: push, timeoutSec: step.timeout })
+        ? buildDelegateTools({ specs: delegates, channel: localDelegateChannel(delegateJob), emit: push, timeoutSec: timeout })
         : null;
       // Said, not hidden: on this machine no step has a sandbox, so a job is
       // its own context, tools and secrets — but the same files and network.
@@ -6345,7 +6423,7 @@ async function runStepBody(
             emit: (type, text) => push(type, text),
           })
         : null;
-      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>) => executeStep({
+      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>, budgetUsd: number | null) => executeStep({
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,
@@ -6389,10 +6467,10 @@ async function runStepBody(
         // The model process keeps the same reserved names as in a sandbox
         // (FOL-338): a declared CLAUDE_CODE_USE_VERTEX does not steer it here either.
         env: { ...hostSafeEnv(), ...clockEnv, ...(testRun ? testModeEnv() : {}), ...declaredEnv(mat.env), ...installEnv, ...modelEnv, ...outputEnv, ...sdkEnv, ...(attempt.id ? { [ATTEMPT_ID_ENV]: attempt.id } : {}) },
-        timeoutSec: step.timeout,
+        timeoutSec: timeout,
         personWaits,
         ...(approve && hookAsk ? { approve, approvalWaitSec: hookAsk.timeoutSec } : {}),
-        budgetUsd: stepBudgetUsd,
+        budgetUsd,
         budgetNote: stepBudgetNote,
         ...(secondTools ? { sideSpend } : {}),
         price: tokenPrice,
@@ -6402,7 +6480,7 @@ async function runStepBody(
         ...(judgeEffort ? { judgeEffort } : {}),
         output: step.output,
         schema: resolvedSchema ?? undefined,
-        maxTurns: step.maxTurns,
+        maxTurns,
         capture,
         ...limitOpts,
         apiOwners: apiTools.owners,
@@ -6435,6 +6513,8 @@ async function runStepBody(
       // under the run and the originals come back.
       // The last go that ran, and the one gate every further go passes (FOL-713 B3b, as runTracked).
       let lastLocal: Awaited<ReturnType<typeof attemptInProcess>> | undefined;
+      let consultSpent = 0;
+      let goConsultCost = 0;
       const attemptThrough = async (modelEnv: Record<string, string | undefined>, spec: TranslatorSpec | null): Promise<Awaited<ReturnType<typeof attemptInProcess>>> => {
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         const before = testRun ? snapshotDivertedDirs(workspaceRoot) : null;
@@ -6470,7 +6550,9 @@ async function runStepBody(
           attemptRan.add(step); // reached the model (FOL-661)
           let out: Awaited<ReturnType<typeof attemptInProcess>>;
           try {
-            out = await attemptInProcess(env, !!t, input);
+            const budgetUsd = modelGoBudget();
+            if (launchCeiling !== undefined) sideSpend.usd = 0;
+            out = await attemptInProcess(env, !!t, input, budgetUsd);
           } catch (err) {
             if (localGo?.open) delete localGo.open;
             throw err;
@@ -6478,6 +6560,13 @@ async function runStepBody(
           // Its own figures on its row (FOL-713 B3b-4), saved before any
           // clean-up below can wait (Codex on B3b-4a, r1).
           closeGo(localGo, out, null);
+          if (launchCeiling !== undefined) {
+            const consultCost = consultTools.drainCost();
+            goConsultCost = consultCost - consultSpent;
+            consultSpent = consultCost;
+            meterGo(out, localGo, fallback, goConsultCost);
+            if (localGo && goConsultCost > 0) localGo.costUsd = goSpend.modelUsd;
+          }
           if (localGo) {
             outcomeGo = localGo;
             save();
@@ -6513,7 +6602,7 @@ async function runStepBody(
         lastRefusal = "";
         return true;
       };
-      if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid()) {
+      if (outcome.status === "failed" && !outcome.failRun && isAuthRefusal(lastRefusal) && !runRefused(runId) && !stopForPaid() && canRestart()) {
         push("info", `the model credential was refused mid-run — waiting for the refreshed one`);
         const rotated = await awaitRotatedCredential(credentialUsed);
         // Each retry below is decided after its last wait: a sibling's
@@ -6531,7 +6620,7 @@ async function runStepBody(
       }
       // Same rule as the isolated path: a busy provider is waited out on
       // the supply it refused from, before any fallback is considered.
-      for (let n = 1; n <= OVERLOAD_RETRIES && outcome.status === "failed" && !outcome.failRun && isTransientOverload(lastRefusal) && !runRefused(runId) && !stopForPaid(); n++) {
+      for (let n = 1; n <= OVERLOAD_RETRIES && outcome.status === "failed" && !outcome.failRun && isTransientOverload(lastRefusal) && !runRefused(runId) && !stopForPaid() && canRestart(); n++) {
         const wait = backoffMs(n, lastRefusal);
         push("info", `provider busy (${lastRefusal.slice(0, 60)}) — waiting ${(wait / 1000).toFixed(1)}s, attempt ${n} of ${OVERLOAD_RETRIES}`);
         await sleep(wait);
@@ -6544,7 +6633,7 @@ async function runStepBody(
       }
       // Same rule as the isolated path: one retry, on a refusal, on the
       // declared or platform second supply.
-      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && (await fallbackFunded())) {
+      if (outcome.status === "failed" && !outcome.failRun && lastRefusal && secondSupply && !runRefused(runId) && !stopForPaid() && canRestart() && (await fallbackFunded())) {
         push(
           "info",
           `primary model supply refused (${lastRefusal.slice(0, 80)}) — retrying this agent on the fallback provider`,
@@ -6559,6 +6648,7 @@ async function runStepBody(
           unfundFallback();
         }
       }
+      if (restartOverBudget) outcome = { ...outcome, status: "failed", stopReason: "budget" };
       keepFailRun(outcome);
       sayWhy(outcome.status);
       step.status = outcome.status;
@@ -6566,7 +6656,7 @@ async function runStepBody(
       step.conclusion = redactText(outcome.conclusion);
       if (outcome.data !== undefined) step.data = redactData(outcome.data);
       // A consult's spend belongs to the step that asked.
-      const consultCost = consultTools.drainCost();
+      const consultCost = launchCeiling === undefined ? consultTools.drainCost() : goConsultCost;
       // A billed execution's last go at the wire it started with (B3b-4).
       const finalLocal = lastGo();
       const stepCost = repriced(rowCatalog(finalLocal), finalLocal?.priceWire ?? wireModel, outcome.usage, outcome.costUsd, push, outcome.turnsCostUsd);
@@ -6578,9 +6668,9 @@ async function runStepBody(
         finalLocal.costUsd = step.costUsd;
         finalLocal.tokens = tokensOf(outcome.usage);
         if (typeof outcome.turns === "number") finalLocal.turns = outcome.turns;
-      }
+      } else step.costUsd = addEarlierModelSpend(step.costUsd);
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
-      const sideUsd = outcome.sideCostUsd ?? 0; // in-process: no door, the tools count it themselves
+      const sideUsd = launchCeiling === undefined ? outcome.sideCostUsd ?? 0 : earlierSpend.sideUsd + goSpend.sideUsd;
       if (sideUsd > 0) step.sideCostUsd = (step.sideCostUsd ?? 0) + sideUsd;
       step.tokens = tokensOf(outcome.usage);
       step.turns = typeof outcome.turns === "number" ? outcome.turns : null;
@@ -7240,7 +7330,7 @@ export function readSchemaFile(workspaceRoot: string, rel: string): Record<strin
  *  A feature that changes what a run may do, and that an older worker would
  *  ignore and run wider, puts its name on the record when the record is
  *  built (buildFlowRun) and its name here in the same release. */
-export const RUN_FEATURES: ReadonlySet<string> = new Set(["run-hosts", "model-settings"]);
+export const RUN_FEATURES: ReadonlySet<string> = new Set(["run-hosts", "model-settings", "tightened-caps"]);
 
 /** The features a run needs that this runner does not know — [] when none. */
 export function unknownRunNeeds(run: Pick<RunRecord, "needs">, known: ReadonlySet<string> = RUN_FEATURES): string[] {
@@ -7258,6 +7348,171 @@ export function newRunId(): string {
   return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+const DEFAULT_CALL_CAPS = Object.fromEntries(
+  Object.entries(DEFAULT_STEP_LIMITS).map(([key, value]) => [`limits.${key}`, value]),
+);
+
+type CapTargets = Pick<FlowStep, "agent" | "onFail" | "delegate" | "run">;
+
+function ownDelegatesFor(root: string, step: Pick<FlowStep, "agent" | "run">): string[] {
+  if (step.run !== undefined || !isOneSegment(step.agent)) return [];
+  try {
+    const front = readFrontmatter(path.join(root, "agents", step.agent, "agent.md"));
+    return buildDelegateSpecs({ names: front.subagents, self: step.agent, workspaceRoot: root, canRun: true, push: () => {} }).map(child => child.name);
+  } catch {
+    return []; // The agent is checked separately.
+  }
+}
+
+function capTargets(root: string, step: CapTargets): string[] {
+  return [...new Set([step.agent, ...(step.onFail ? [step.onFail] : []), ...(step.delegate ?? []), ...ownDelegatesFor(root, step)])];
+}
+
+type FlowCapPolicy = Pick<FlowInfo, "caps" | "compute"> & Pick<RunRecord, "inheritedFlowCaps">;
+
+/** Normalize the caller's host list without consulting current policy. */
+export function requestedRunHosts(raw: unknown): string[] | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const bad = runHostsProblem(raw);
+  if (bad) throw Object.assign(new Error(bad), { status: 400, code: "cap_override" });
+  return normalRunHosts(raw as string[]);
+}
+
+/** A held run can name only hosts inside its declared network policy. */
+export function launchAllowedHosts(
+  tenant: string, workspace: string,
+  steps: readonly (CapTargets & Pick<FlowStep, "nestedCaps">)[], flow: Pick<FlowCapPolicy, "caps" | "inheritedFlowCaps"> | null, raw: unknown,
+): string[] | undefined {
+  const requested = requestedRunHosts(raw);
+  if (requested === undefined || requested?.length === 0) return requested;
+  const root = workspaceDir(tenant, workspace);
+  const teamNetworkFront = readAgentsMd(accountDir(tenant))?.data;
+  const projectNetworkFront = readAgentsMd(root)?.data;
+  const agents = new Map(listAgents(tenant, workspace).map(agent => [agent.name, agent.network]));
+  const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
+  for (const step of steps) for (const agent of capTargets(root, step)) {
+    let front: Record<string, unknown> = {};
+    try { if (isOneSegment(agent)) front = readFrontmatter(path.join(root, "agents", agent, "agent.md")); } catch { /* The agent is checked separately. */ }
+    const layers = [
+      { source: "team", network: teamNetworkFront?.network },
+      { source: "project", network: projectNetworkFront?.network },
+      ...(flow?.inheritedFlowCaps ?? []).map(front => ({ source: "source flow", network: front.network })),
+      { source: "flow", network: flow?.caps?.network },
+      ...(step.nestedCaps ?? []).map(front => ({ source: "subflow", network: front.network })),
+      { source: "agent", network: front.network },
+    ];
+    if (!layers.some(layer => readNetwork(layer.network).setting)) continue;
+    const configured = agents.get(agent);
+    const command = step.run !== undefined && agent === step.agent;
+    const toolSecrets = grantedOwnToolNames(front).flatMap(name => {
+      const tool = available[name];
+      if (tool?.kind === "http") return secretsUsedByApi(tool.spec);
+      if (tool?.kind === "mcp") return mcpSecretNames(tool.spec);
+      return tool?.kind === "script" ? scriptSecretNames(tool.spec.secrets) : [];
+    });
+    const inlineMcpSecrets = Object.entries(front.mcpServers ?? {}).flatMap(([name, spec]) => {
+      const tool = parseMcpDef(spec, name);
+      return tool?.kind === "mcp" ? mcpSecretNames(tool.spec) : [];
+    });
+    const providers = stepWebProviders(front, { ...teamNetworkFront, ...projectNetworkFront });
+    const names = [...(Array.isArray(front.secrets) ? front.secrets.map(String) : []),
+      ...parseApis(front.apis).flatMap(secretsUsedByApi), ...toolSecrets, ...inlineMcpSecrets,
+      ...webSecretNames(tenant, workspace, providers)];
+    const bound = names.length ? secretSites(tenant, [...new Set(names)], workspace) : {};
+    const providerHosts: string[] = [];
+    if (!command) {
+      const grants = [
+        ...[providers.searchChoice, providers.fetchChoice].filter(choice => choice.shape === "direct"),
+        ...providers.actionChoices.flatMap(choice => choice.provider ? [{ secret: choice.secret, host: choice.host }] : []),
+      ];
+      for (const { secret, host } of grants) {
+        if (!secret || !host || !getSecret(tenant, secret, workspace)) continue;
+        if (!bound[secret]?.length || bound[secret].some(site => siteCovers(site, host))) providerHosts.push(host);
+      }
+      const browse = providers.browseChoice;
+      const door = browse.shape === "direct" && configured?.browses
+        ? vendorDoorFor(browse.provider ?? undefined) : null;
+      if (door && browse.secret && getSecret(tenant, browse.secret, workspace)) {
+        const sites = vendorKeySites(bound[browse.secret] ?? [], VENDOR_DOOR_HOSTS[door.vendor]!);
+        if (sites) providerHosts.push(...sites);
+      }
+    }
+    const policy = resolveNetwork({
+      layers, readsWeb: !command && (configured?.readsWeb ?? false),
+      implied: [...(command ? [] : configured?.implied ?? []), ...Object.values(bound).flat(), ...providerHosts],
+    });
+    if (policy.level !== "open" && (requested === null || requested.some(host => !networkAllows(policy, host)))) {
+      const ceiling = policy.hosts.length <= 8 ? policy.hosts.join(", ") || "no hosts" : `${policy.level} network declared for ${agent}`;
+      throw capRefusal("allowedHosts", ceiling);
+    }
+  }
+  if (requested === null) throw capRefusal("allowedHosts", "the target's network policy");
+  return requested;
+}
+
+/** Normalize and check optional run-wide caps against every step they affect.
+ *  A run with an empty override inherits the files as usual. */
+export function launchCaps(
+  tenant: string, workspace: string, steps: readonly (CapTargets & Pick<FlowStep, "limits" | "maxTurns" | "timeout" | "nestedCaps">)[],
+  flow: FlowCapPolicy | null, raw: unknown, inherited?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (raw === undefined) return inherited;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw capRefusal("caps", "the target's configured caps");
+  const input = raw as Record<string, unknown>;
+  const team = configCapLayer("team", readAgentsMd(accountDir(tenant))?.data, "month");
+  const root = workspaceDir(tenant, workspace);
+  const project = configCapLayer("project", readAgentsMd(root)?.data, "month");
+  const outer = [team, project, ...(flow?.inheritedFlowCaps ?? []).map(front => configCapLayer("source flow", front)), configCapLayer("flow", flow?.caps)];
+  // FlowInfo.compute already uses the normalized pool dimension names.
+  outer.push({ source: "flow compute", values: Object.fromEntries(Object.entries(flow?.compute ?? {}).map(([k, v]) => [`compute.${k}`, v])) });
+  if (inherited) outer.push(configCapLayer("source run", inherited));
+  const chains = steps.flatMap(step => capTargets(root, step).flatMap(agent => {
+    if (!agent || !isOneSegment(agent)) return [];
+    let front: Record<string, unknown> | undefined;
+    try { front = readFrontmatter(path.join(root, "agents", agent, "agent.md")); } catch { /* The run checks the agent separately. */ }
+    return [[
+      ...outer, ...(step.nestedCaps ?? []).map(nested => configCapLayer("subflow", nested)),
+      configCapLayer(agent, front),
+      configCapLayer("flow line", { limits: step.limits, max_turns: step.maxTurns, timeout: step.timeout }),
+    ]];
+  }));
+  const configuredCaps = (chains.length ? chains : [outer]).map(chain => resolveCaps(chain, DEFAULT_CALL_CAPS).values);
+
+  for (const [key, value] of Object.entries(input)) {
+    if (!["limits", "max_turns", "timeout", "size", "compute"].includes(key)) throw capRefusal(key, "a supported run cap");
+    const limits = key === "limits" ? readLimits(value) : null;
+    const compute = key === "compute" ? readCompute(value) : null;
+    const parsed = configCapLayer("$request", { [key]: value });
+    const entries = Object.entries(parsed.values).filter(([, n]) => n !== undefined);
+    if (value === null || limits?.problems.length || compute?.problems.length || (compute && Object.values(value as object).includes(null)) || entries.length === 0) {
+      const all = configuredCaps.flatMap(configured => Object.entries(configured))
+        .filter(([name]) => name === key || name.startsWith(`${key}.`));
+      const lowest = resolveCaps(all.map(([name, n]) => ({ source: "configuration", values: { [name]: n } }))).values;
+      const shown = Object.entries(lowest).map(([name, n]) => `${name}=${name === "size" ? SIZES[n - 1] : n}`).join(", ");
+      throw capRefusal(key, shown || undefined);
+    }
+    for (const configured of configuredCaps) {
+      const violation = resolveCaps([{ source: "configuration", values: configured }, parsed]).raised[0];
+      if (violation) throw capRefusal(violation.key, violation.key === "size" ? SIZES[violation.ceiling - 1] : violation.ceiling);
+    }
+  }
+  if (!Object.keys(input).length) return inherited;
+  if (!inherited) return input;
+  return {
+    ...inherited, ...input,
+    ...(input.limits !== undefined ? { limits: { ...readLimits(inherited?.limits).limits, ...readLimits(input.limits).limits } } : {}),
+    ...(input.compute !== undefined ? { compute: { ...(inherited?.compute as object | undefined), ...(input.compute as object) } } : {}),
+  };
+}
+
+/** The budget configured for a flow, or for a standalone agent start. */
+export function launchBudgetCeiling(tenant: string, workspace: string, flowName: string, agent?: string): number | null {
+  const flow = readFlow(tenant, workspace, flowName);
+  if (flow) return flow.budget;
+  return agent ? listAgents(tenant, workspace).find(a => a.name === agent)?.budget ?? null : null;
+}
+
 /**
  * The record createFlowRun writes, built and not written (FOL-690): for a caller
  * that writes it itself, in one transaction with the rest of its start (the
@@ -7272,7 +7527,7 @@ export function buildFlowRun(
   status: "queued" | "running",
   tags: string[] = [],
   startedBy: string | null = null,
-  opts: { test?: boolean; fresh?: boolean; effortOverride?: string | null } = {},
+  opts: { test?: boolean; fresh?: boolean; effortOverride?: string | null; policyFlow?: string; caps?: unknown; computeAdmission?: boolean; fromGroup?: number } = {},
   /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
    *  own trailing argument, so the signature only widened. */
   a2a?: { task: string; key: string },
@@ -7305,8 +7560,7 @@ export function buildFlowRun(
   payer?: string,
   /** FOL-695: RunRecord.allowedHosts. */
   allowedHosts?: string[],
-  /** FOL-669: this start's own ceiling, USD, over the flow's `budget:`;
-   *  null: none for this run. Absent: the flow's, read when first driven. */
+  /** A budget in USD at or below the configured ceiling. Omit to inherit it. */
   budget?: number | null,
   /** FOL-729: RunRecord.modelOverride. Its own trailing argument. */
   modelOverride?: string | null,
@@ -7314,22 +7568,33 @@ export function buildFlowRun(
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
   let effortOverride = opts.effortOverride;
-  if (modelOverride === undefined || effortOverride === undefined) {
-    try {
-      // Pin inherited defaults at creation so the first write can declare
-      // the worker feature and a later flow edit can't change that decision.
-      const flow = readFlow(tenant, workspace, flowName);
-      if (flow) {
-        if (modelOverride === undefined) modelOverride = flow.model;
-        if (effortOverride === undefined) effortOverride = flow.effort;
-      }
-    } catch {
-      // An unreadable flow is reported where it is parsed for real.
-    }
+  const flow = readFlow(tenant, workspace, opts.policyFlow ?? flowName);
+  if (flow) {
+    if (modelOverride === undefined) modelOverride = flow.model;
+    if (effortOverride === undefined) effortOverride = flow.effort;
   }
+  const standalone = !flow && /^(adhoc|cli|eval):/.test(flowName) && steps.length === 1;
+  const budgetCeiling = flow?.budget ?? (budget !== undefined && standalone
+    ? launchBudgetCeiling(tenant, workspace, flowName, steps[0].agent) : null);
+  const launchBudget = runBudgetOverride(budget, budgetCeiling);
+  const runnable = opts.fromGroup === undefined ? steps : rewindReachableSteps(steps, step => step.group >= opts.fromGroup!);
+  const runCaps = launchCaps(tenant, workspace, runnable, flow, opts.caps);
+  if (runCaps?.compute !== undefined && !opts.computeAdmission) {
+    throw capRefusal("compute", "an executor that enforces a run compute pool");
+  }
+  const heldHosts = launchAllowedHosts(tenant, workspace, runnable, flow, allowedHosts);
+  const pools = resolveCaps([
+    { source: "flow", values: { ...flow?.compute } },
+    { source: "run", values: { ...readCompute(runCaps?.compute).value } },
+  ]).values;
+
   const run: RunRecord = {
     id: id ?? newRunId(),
     flow: flowName,
+    ...(opts.policyFlow ? { policyFlow: opts.policyFlow } : {}),
+    ...(flow?.caps ? { flowCaps: flow.caps } : {}),
+    ...(runCaps ? { runCaps } : {}),
+    ...(Object.keys(pools).length ? { compute: pools } : {}),
     tags,
     status,
     ...(startedBy ? { startedBy: startedBy.trim().toLowerCase() } : {}),
@@ -7340,10 +7605,11 @@ export function buildFlowRun(
     ...(snapshot ? { snapshot: { id: snapshot } } : {}),
     ...(request ? { request } : {}),
     // FOL-695: [] is a list (no host), kept as one; absent is none.
-    ...(allowedHosts !== undefined ? { allowedHosts: normalRunHosts(allowedHosts) } : {}),
-    // FOL-669: on the record from its first write, so the first drive does
-    // not stamp the flow's over it.
-    ...(budget !== undefined ? { budgetUsd: budget, budgetFrom: "run" as const, budgetAsked: budget } : {}),
+    ...(heldHosts !== undefined ? { allowedHosts: heldHosts } : {}),
+    // Keep the launch ceiling separately from any later budget gate answer.
+    launchBudgetUsd: launchBudget ?? budgetCeiling,
+    ...(launchBudget !== undefined ? { budgetUsd: launchBudget, budgetFrom: "run" as const, budgetAsked: launchBudget }
+      : budgetCeiling !== null ? { budgetUsd: budgetCeiling, budgetFrom: "flow" as const } : { budgetUsd: null }),
     ...(modelOverride !== undefined ? { modelOverride } : {}),
     ...(effortOverride !== undefined ? { effortOverride } : {}),
     startedAt: new Date().toISOString(),
@@ -7390,15 +7656,18 @@ export function buildFlowRun(
       parallel: s.parallel,
       maxTurns: s.maxTurns,
       limits: s.limits,
+      nestedCaps: s.nestedCaps,
       attempts: 0,
-      status: "pending",
+      ...(opts.fromGroup !== undefined && s.group < opts.fromGroup
+        ? { status: "skipped" as const, skipReason: `started from step ${opts.fromGroup}` }
+        : { status: "pending" as const }),
       events: [],
       result: null,
       costUsd: null,
     })),
   };
   // FOL-703: include the requirements on the first write, before pickup.
-  stampRunNeeds(run);
+  stampRunNeeds(run, tenant, workspace);
   if (conversation?.context) {
     run.context = conversation.context;
     if (conversation.input) run.input = conversation.input;
@@ -7425,7 +7694,7 @@ export function createFlowRun(
   status: "queued" | "running",
   tags: string[] = [],
   startedBy: string | null = null,
-  opts: { test?: boolean; fresh?: boolean; effortOverride?: string | null } = {},
+  opts: { test?: boolean; fresh?: boolean; effortOverride?: string | null; policyFlow?: string; caps?: unknown; computeAdmission?: boolean; fromGroup?: number } = {},
   /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
    *  own trailing argument, so the signature only widened. */
   a2a?: { task: string; key: string },
@@ -7510,9 +7779,8 @@ export function startFlowRun(
   tags: string[] = [],
   effortOverride?: string | null,
   startedBy: string | null = null,
-  opts: { test?: boolean; fresh?: boolean } = {},
-  /** FOL-669: this run's own budget, over the flow's (RunRecord.budgetUsd);
-   *  null: none. Its own trailing argument. */
+  opts: { test?: boolean; fresh?: boolean; policyFlow?: string; caps?: unknown } = {},
+  /** A budget in USD at or below the configured ceiling. Omit to inherit it. */
   budget?: number | null,
 ): RunRecord {
   const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, { ...opts, effortOverride }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget, modelOverride);
@@ -8299,36 +8567,7 @@ function driveRunInner(
       // against is what its steps hold here (FOL-808, savedFileCheck).
       if (!runSecrets.has(run.id)) runSecrets.set(run.id, new Map());
 
-      // Picks keep their chooser's authored number in the trace, but execute
-      // in a separate group. Reconstruct that group from the saved pickOf.
-      const orderedGroups = () => {
-        const groups = new Map<number, StepRecord[]>();
-        for (const s of run.steps) {
-          const list = groups.get(s.group) ?? [];
-          list.push(s);
-          groups.set(s.group, list);
-        }
-        return [...groups.entries()].sort(([a], [b]) => a - b).flatMap(([, records]) => {
-          const authored: StepRecord[] = [];
-          const batches: StepRecord[][] = [];
-          let picks: StepRecord[] | undefined;
-          for (const s of records) {
-            if (s.pickOf) {
-              if (!picks) {
-                picks = [];
-                batches.unshift(picks); // newest chooser's dispatch ran first
-              }
-              picks.push(s);
-            } else if (picks && isSplicedRecord(s) && !s.subagentOf) {
-              picks.push(s);
-            } else {
-              authored.push(s);
-              if (!isSplicedRecord(s)) picks = undefined;
-            }
-          }
-          return authored.length ? [authored, ...batches] : batches;
-        });
-      };
+      const orderedGroups = () => orderedRunGroups(run.steps);
       let ordered = orderedGroups();
 
       // What each finished group produced, by position — so a loop that
@@ -8463,7 +8702,7 @@ function driveRunInner(
       // compute: — the flow's run pool, stamped the same way: the cap a run
       // is held to is on its record (27 Oct 2026).
       if (run.compute === undefined) {
-        run.compute = readFlow(tenant, workspace, run.flow)?.compute ?? null;
+        run.compute = readFlow(tenant, workspace, run.policyFlow ?? run.flow)?.compute ?? null;
         save();
       }
 
@@ -9053,7 +9292,7 @@ function driveRunInner(
           // two days from being asked however long the work before it took.
           // Only a gate that asks a PERSON gets one: an external event has
           // no one to chase.
-          const within = readFlow(tenant, workspace, run.flow)?.approveWithin ?? null;
+          const within = readFlow(tenant, workspace, run.policyFlow ?? run.flow)?.approveWithin ?? null;
           // Always assigned, never only set: a run with two gates would
           // otherwise carry the FIRST gate's deadline into the second, and
           // a deadline already in the past expires a gate the moment it
@@ -9163,11 +9402,6 @@ function driveRunInner(
           }
         }
 
-        // The hard cap: what is left of the flow's budget, shared evenly
-        // across the steps this group launches together. Each step stops
-        // itself mid-turn at its share, so a fan-out of twenty cannot end
-        // twenty steps over — the shares sum to what was left. Between
-        // groups the check above still refuses to start the next one.
         // A rescue record is the on-fail of a step in this group, not a step
         // of the flow: one left pending by a drive that died is picked up by
         // rescueStep below, never launched alongside the group (21 Oct 2026:
@@ -9233,6 +9467,9 @@ function driveRunInner(
             optional: true,
             flowModel: parent.flowModel, flowEffort: parent.flowEffort,
             timeout: parent.timeout,
+            maxTurns: parent.maxTurns,
+            limits: parent.limits,
+            nestedCaps: parent.nestedCaps,
             attempts: 1,
             status: "running",
             events: [],
@@ -9249,24 +9486,7 @@ function driveRunInner(
           const entry: StepDelegation = existing ?? { id, agent, status: "running" };
           if (!existing) (parent.delegations ??= []).push(entry);
           const started = Date.now();
-          // The same budget rules as a step of the flow: nothing left means
-          // not started (a zero ceiling would read as no cap at all), and
-          // what it may spend is reserved while it runs, so two jobs at once
-          // do not each get the agent's whole remaining budget.
-          // The flow's budget: what is left after what has been spent AND
-          // what every step and job running now holds — the parent's own
-          // ceiling included. ceilingFor's equal share would hand the job a
-          // second copy of an allowance its parent already holds.
-          // The run's budget gives a delegated job no share either (FOL-669).
-          const ceiling = stepCeilingFor(
-            null,
-            agentBudgets.get(agent),
-            run.steps
-              .filter((s) => s.agent === agent)
-              .reduce((sum, s) => sum + (s.costUsd ?? 0) + (s.sideCostUsd ?? 0) + (s !== child && s.status === "running" ? (reserved.get(s) ?? 0) : 0), 0),
-            agent,
-            1,
-          );
+          const ceiling = ceilingFor(child, 1);
           if (ceiling.ceilingUsd === 0) {
             child.status = "failed";
             child.events.push({ t: new Date().toISOString(), type: "error", text: `over budget — nothing left to spend before this job (${ceiling.note}); it was not started` });
@@ -9275,7 +9495,7 @@ function driveRunInner(
             save();
             return { status: "failed", result: `${agent} was not started: over budget (${ceiling.note})`, wrote: [] };
           }
-          if (ceiling.ceilingUsd !== null) reserved.set(child, ceiling.ceilingUsd);
+          reserveBudget(child, ceiling.ceilingUsd);
           save();
           // A running sandbox does not hear a stop flag: when the parent stops
           // waiting (its tool timed out, or its step ended), destroy the job's
@@ -9444,33 +9664,42 @@ function driveRunInner(
             filesOmitted: back.omitted,
           };
         };
-        // An agent's own `budget:` — the most it may spend in one run — is
-        // read at launch, so a cap raised mid-run applies to the next step.
-        const agentBudgets = new Map(listAgents(tenant, workspace).map((a) => [a.name, a.budget]));
-        // The ceiling each attempt now running was given. A step records its
-        // cost only when it ends, so while it runs its ceiling stands in for
-        // what it may yet spend — otherwise every fan-out copy of one agent
-        // saw none of its siblings' spend and got the agent's whole budget.
+        // Flow budgets gate groups. A standalone launch budget instead
+        // meters all of the run's agents, including jobs in their own sandbox.
+        const runBudget = effectiveBudget(run);
+        const standaloneBudget = run.budgetFrom === "run" && !run.policyFlow && /^(adhoc|cli|eval):/.test(run.flow)
+          ? runBudget : null;
+        const agentBudgets = new Map(listAgents(tenant, workspace).map(a => [a.name, a.budget]));
         const reserved = new Map<StepRecord, number>();
-        // The ceiling for one attempt of one step, read NOW: what is left of
-        // the run's budget shared across the group, or the agent's own cap
-        // less what its steps have cost or hold in flight, shared with its
-        // steps in this group still waiting to start. Computed before every
-        // attempt, not once before the loop — a retry's share is what is left
-        // after the failed attempt spent, and the step's own figure already
-        // carries that spend (it is the sum of its tries).
-        // The run's budget gives no step a share (FOL-669): it is a
-        // checkpoint between groups, never a ceiling a step stops at.
-        const ceilingFor = (step: StepRecord) =>
-          stepCeilingFor(
-            null,
-            agentBudgets.get(step.agent),
-            run.steps
-              .filter((s) => s.agent === step.agent)
-              .reduce((sum, s) => sum + (s.costUsd ?? 0) + (s.sideCostUsd ?? 0) + (s !== step && s.status === "running" ? (reserved.get(s) ?? 0) : 0), 0),
-            step.agent,
-            1 + launching.filter((s) => s !== step && s.agent === step.agent && s.status === "pending" && !reserved.has(s)).length,
-          );
+        const reserveBudget = (step: StepRecord, amount: number | null) => {
+          if (amount !== null) reserved.set(step, amount);
+          if (standaloneBudget !== null) {
+            step.launchBudgetReservationUsd = amount ?? undefined;
+            if (!step.sandbox) delete step.launchBudgetEarlierSpend;
+          }
+        };
+        const spentOrHeld = (step: StepRecord, siblings: StepRecord[]) => siblings.reduce((sum, s) => {
+          if (s.carriedFrom) return sum;
+          const inFlight = s.status === "running" || (s.status === "pending" && s.sandbox);
+          const hold = s !== step && inFlight
+            ? reserved.get(s) ?? (s.sandbox ? s.launchBudgetReservationUsd : undefined) ?? 0 : 0;
+          return sum + (s.costUsd ?? 0) + (s.sideCostUsd ?? 0) + hold;
+        }, 0);
+        const ceilingFor = (step: StepRecord, sharing?: number) => {
+          if (standaloneBudget !== null && step.sandbox && step.launchBudgetReservationUsd !== undefined) {
+            return { ceilingUsd: step.launchBudgetReservationUsd, note: "the run's launch budget" };
+          }
+          const own = run.steps.filter(s => s.agent === step.agent);
+          const peers = launching.filter(s => s !== step && s.status === "pending" && !reserved.has(s));
+          // An own-sandbox job starts while its parent is still holding its
+          // allowance. Leave half of the parent's share available to its jobs.
+          const canDelegate = standaloneBudget !== null && !step.subagentOf && !step.rescueOf && !run.snapshot && ownDelegatesFor(pDir, step).length > 0;
+          const runShare = standaloneBudget === null ? null
+            : Math.max(0, standaloneBudget - spentOrHeld(step, run.steps)) / ((sharing ?? 1 + peers.length) * (canDelegate ? 2 : 1));
+          const cap = stepCeilingFor(runShare, agentBudgets.get(step.agent), spentOrHeld(step, own), step.agent,
+            sharing ?? 1 + peers.filter(s => s.agent === step.agent).length);
+          return runShare !== null && cap.ceilingUsd === runShare ? { ...cap, note: "the run's launch budget" } : cap;
+        };
         // parallel: — the instances of one fan-out template share a pool.
         // Keyed by what the instances share (agent + instruction), since
         // the template itself is behind them in the record as "expanded".
@@ -9725,7 +9954,7 @@ function driveRunInner(
                 step.attempts = attempt;
                 step.resumeAttempt = null;
                 step.status = "running";
-                if (ceiling.ceilingUsd !== null) reserved.set(step, ceiling.ceilingUsd);
+                reserveBudget(step, ceiling.ceilingUsd);
                 // Billed: this attempt's row is owed until it is written, so a
                 // driver that dies between the end and the row writes it on
                 // resume (FOL-713 B3b; Codex on B3b-1).
@@ -10162,7 +10391,7 @@ function driveRunInner(
               resumed.attempts = Math.max(1, resumed.attempts ?? 0);
               resumed.status = "running";
               save();
-            }, () => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed)));
+            }, ceiling => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed)));
             await closeAttemptQuestions(resumed, tenant, run.id, run.steps.indexOf(resumed));
             settleRescue(step, resumed);
             return;
@@ -10205,6 +10434,9 @@ function driveRunInner(
             requestModel: step.requestModel,
             requestEffort: step.requestEffort,
             timeout: step.timeout,
+            maxTurns: step.maxTurns,
+            limits: step.limits,
+            nestedCaps: step.nestedCaps,
             // The rescuer inherits the contract, not just the job: a step
             // that promised data still owes data when someone else does it,
             // and a step that had to pass a check still has to pass it — a
@@ -10233,23 +10465,32 @@ function driveRunInner(
             rescue.attempts = 1;
             rescue.status = "running";
             save();
-          }, () => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, null, undefined, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue)));
+          }, ceiling => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue)));
           await closeAttemptQuestions(rescue, tenant, run.id, run.steps.indexOf(rescue));
           settleRescue(step, rescue);
         };
         // A rescue is its own execution (FOL-713 B3b): funded before it
         // runs, its attempt on the record as a try row, closed after.
         // Admitted before it is marked running: a refused rescue never ran.
-        async function rescueExecution(rec: StepRecord, reattach: boolean, start: () => void, go: () => Promise<unknown>): Promise<void> {
+        async function rescueExecution(rec: StepRecord, reattach: boolean, start: () => void, go: (ceiling: ReturnType<typeof stepCeilingFor>) => Promise<unknown>): Promise<void> {
           underWay.add(rec);
           try {
             await rescueExecutionBody(rec, reattach, start, go);
           } finally {
+            reserved.delete(rec);
             underWay.delete(rec);
           }
         }
-        async function rescueExecutionBody(rec: StepRecord, reattach: boolean, start: () => void, go: () => Promise<unknown>): Promise<void> {
+        async function rescueExecutionBody(rec: StepRecord, reattach: boolean, start: () => void, go: (ceiling: ReturnType<typeof stepCeilingFor>) => Promise<unknown>): Promise<void> {
+          const ceiling = standaloneBudget === null ? stepCeilingFor(null, null, 0, rec.agent) : ceilingFor(rec, 1);
+          if (ceiling.ceilingUsd === 0) {
+            rec.status = "failed";
+            rec.events.push({ t: new Date().toISOString(), type: "error", text: `over budget — no allowance left for this rescue (${ceiling.note})` });
+            save();
+            return;
+          }
           if (await admitExecution(rec)) return;
+          reserveBudget(rec, ceiling.ceilingUsd);
           start();
           const startedAt = reattach && rec.tryStartedAt ? rec.tryStartedAt : new Date().toISOString();
           const eventsBefore = reattach && typeof rec.tryEventsFrom === "number" && rec.tryEventsFrom <= rec.events.length ? rec.tryEventsFrom : rec.events.length;
@@ -10264,7 +10505,7 @@ function driveRunInner(
           }
           let threw = false;
           try {
-            await go();
+            await go(ceiling);
           } catch (err) {
             // Thrown on, as before: the driver decides. Its row is still owed.
             threw = true;
@@ -10361,6 +10602,7 @@ function driveRunInner(
               optional: false,
               flowModel: chooser.flowModel,
               flowEffort: chooser.flowEffort,
+              nestedCaps: chooser.nestedCaps,
               // FOL-668: a chooser held to its inputs hands its picks no more than it saw (Codex r1, A3).
               ...(chooser.context ? { context: chooser.context } : {}),
               ...(chooser.inputs ? { inputs: chooser.inputs } : {}),
@@ -10698,6 +10940,7 @@ function expandSubflows(
         ...ns,
         flowModel: ns.flowModel ?? nested.model ?? undefined,
         flowEffort: ns.flowEffort ?? nested.effort ?? undefined,
+        ...(nested.caps ? { nestedCaps: [nested.caps, ...(ns.nestedCaps ?? [])] } : {}),
         group: g,
         optional: ns.optional || step.optional,
         instruction: ns.instruction || step.instruction,

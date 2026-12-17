@@ -1,3 +1,4 @@
+import { runBudgetOverride } from "./run-budget.ts";
 // Evals — tests for agents.
 //
 // An agent's output varies between runs, so an eval can't assert equality.
@@ -61,7 +62,7 @@ import {
   assertSafeName,
   type Effort,
 } from "./store.ts";
-import { startFlowRun, loadFlow } from "./runner.ts";
+import { startFlowRun, loadFlow, launchBudgetCeiling, launchCaps } from "./runner.ts";
 import { enqueueAutoStart, platform, platformQueues } from "./platform.ts";
 import { agentHooks, checkStartHere, flowStartHooks, type AutoStart } from "./start-hooks.ts";
 import { whileStartBusy } from "./triggers.ts";
@@ -538,6 +539,9 @@ export interface CaseResult {
 /** How a model comparison (eval-compare.ts) runs one eval: every step it
  *  forces onto a model, always as a test run, and whether to go on. */
 export interface EvalRunOptions {
+  /** Budget per underlying case run. */
+  budget?: unknown;
+  caps?: unknown;
   /** Forced onto the subject's steps — every step of a flow eval, or only
    *  `agent`'s when it is set — as a step-level setting, so it wins over
    *  the agent's own `model:` and the flow's defaults. `effort` likewise
@@ -597,16 +601,19 @@ async function beginEvalRun(
   /** FOL-796: the case is a new run, so its run.before hooks are asked
    *  (door eval) with the flow or agent it runs and this `test`. */
   start?: AutoStart,
+  budget?: number,
+  caps?: unknown,
 ) {
+  const policyFlow = start?.target.kind === "flow" ? start.target.name : undefined;
   if (!runsViaQueue()) {
     // Busy hooks are asked again a few times, as a chained or storage start is (Codex).
     if (start) await whileStartBusy(() => checkStartHere(tenant, workspace, start, test));
-    return startFlowRun(tenant, workspace, steps, flowName, model, [], effort, null, { test });
+    return startFlowRun(tenant, workspace, steps, flowName, model, [], effort, null, { test, policyFlow, caps }, budget);
   }
   // eval:<name> cannot re-read the target flow on the worker.
   const withDefaults = steps.map(s => ({ ...s, flowEffort: s.flowEffort ?? effort ?? undefined }));
-  if (start) return whileStartBusy(() => enqueueAutoStart(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, start }));
-  return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test });
+  if (start) return whileStartBusy(() => enqueueAutoStart(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, start, budget, policyFlow, caps }));
+  return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, policyFlow, budget, caps });
 }
 
 // Waits for as long as the run runs. There was a cap here (5 minutes, then
@@ -802,6 +809,16 @@ export async function checkAssertion(
   }
 }
 
+export function evalBudgetOverride(tenant: string, workspace: string, info: EvalInfo, budget: unknown) {
+  return budget === undefined ? undefined : runBudgetOverride(budget,
+    launchBudgetCeiling(tenant, workspace, info.flow ?? `eval:${info.name}`, info.flow ? undefined : info.agent ?? undefined));
+}
+
+export function evalCapTarget(tenant: string, workspace: string, info: EvalInfo) {
+  const flow = info.flow ? loadFlow(tenant, workspace, info.flow) : null;
+  return { flow, steps: flow?.steps ?? (info.agent ? [{ agent: info.agent }] : []) };
+}
+
 export async function runEval(
   tenant: string,
   workspace: string,
@@ -810,6 +827,11 @@ export async function runEval(
 ): Promise<EvalResult> {
   if (info.trigger === "runs") {
     throw refuse(`${info.name} grades real runs (trigger: runs) — it has no cases to run; grade a run with POST …/evals/${info.name}/grade { run }`, 400);
+  }
+  const budget = evalBudgetOverride(tenant, workspace, info, opts.budget);
+  if (opts.caps !== undefined) {
+    const { flow, steps } = evalCapTarget(tenant, workspace, info);
+    launchCaps(tenant, workspace, steps, flow, opts.caps);
   }
   const startedAt = new Date().toISOString();
   const results: CaseResult[] = [];
@@ -854,7 +876,7 @@ export async function runEval(
           target: { kind: "flow", name: info.flow },
           targetHooks: flowStartHooks(flow),
           task: testCase.task,
-        });
+        }, budget, opts.caps);
       } else {
         if (!target) throw new Error("this eval names neither an agent nor a flow");
         run = await beginEvalRun(
@@ -866,6 +888,8 @@ export async function runEval(
           undefined,
           opts.forceTest ? true : !info.live,
           { door: "eval", target: { kind: "agent", name: target }, targetHooks: agentHooks(tenant, workspace, target), task: testCase.task },
+          budget,
+          opts.caps,
         );
       }
       runId = run.id;

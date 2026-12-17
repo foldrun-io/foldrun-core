@@ -225,7 +225,7 @@ export function checkApproveLink(
   // A flow that names its approvers is asking for a person; a link is a
   // possession. Only a link minted for one of the named approvers carries
   // enough of an identity to be checked against the list.
-  const flow = readFlow(tenant, workspace, run.flow);
+  const flow = readFlow(tenant, workspace, run.policyFlow ?? run.flow);
   if (flow?.approvers?.length && !approver) {
     return {
       ok: false,
@@ -634,7 +634,7 @@ function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: A
       403,
     );
   }
-  const flow = readFlow(tenant, workspace, run.flow);
+  const flow = readFlow(tenant, workspace, run.policyFlow ?? run.flow);
   if (!mayApprove(flow, d.actor)) {
     throw new ApprovalError(
       `this flow's approvers: list does not include you (${flow?.approvers?.join(", ")})`,

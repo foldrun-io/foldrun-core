@@ -1,3 +1,7 @@
+import { readResources } from "./resources.ts";
+import { resolveResources } from "./step-limits.ts";
+import { resolveCaps } from "./caps.ts";
+import { configCapLayer, SIZES } from "./config-caps.ts";
 import { nearestField } from "./nearest-field.ts";
 export { nearestField } from "./nearest-field.ts";
 // The scanner: rules about what a workspace's files could leak or let in.
@@ -106,6 +110,8 @@ export interface ScanOptions {
   /** The account AGENTS.md's `network:` — the level above the workspace's,
    *  which the files of one workspace do not carry. */
   accountNetwork?: unknown;
+  accountCaps?: Record<string, unknown>;
+  accountCapsFile?: string;
   /** What an effort level runs at on the model this account's steps run on
    *  (a `model:` word or id, an effort word), and where — or null when that
    *  is not known here (the CLI, offline: it knows no account's choice). */
@@ -327,6 +333,13 @@ export const SCAN_RULES: readonly ScanRule[] = [
     level: "warn",
     title: "An agent sets a model or effort also set by the flow",
     help: "The agent's own value wins. Remove it from the agent to inherit the flow's default.",
+  },
+  {
+    id: "config/cap-raised",
+    category: "config",
+    level: "warn",
+    title: "A closer file tries to raise a cap",
+    help: "The tightest ceiling applies. Lower this value or omit it to inherit the ceiling.",
   },
   {
     id: "config/wrong-type",
@@ -2193,6 +2206,70 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   }
   // project.md is the older name the runtime still reads (Codex review, FOL-58).
   const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");
+  if (enabled("config/cap-raised")) {
+    const team = { source: options.accountCapsFile ?? "team AGENTS.md", front: options.accountCaps, period: "month" as const };
+    const project = { source: workspaceMd?.path ?? "AGENTS.md", front: workspaceMd ? frontOf(workspaceMd.content, workspaceMd.path) ?? undefined : undefined, period: "month" as const };
+    const outer = [team, project];
+    const byAgent = new Map(agents.map(a => [a.name, { source: a.file, front: a.data }]));
+    type CapFile = { source: string; front?: Record<string, unknown>; period?: "month"; line?: number };
+    const warn = (layers: CapFile[]) => {
+      const bySource = new Map(layers.map(l => [l.source, l]));
+      const declared = layers.map(l => configCapLayer(l.source, l.front, l.period));
+      const report = (key: string, source: string, asked: string, ceilingSource: string, ceiling: string) => {
+        const line = bySource.get(source)?.line;
+        const file = source.replace(/#step-\d+$/, "");
+        const ceilingFile = ceilingSource.replace(/#step-\d+$/, "");
+        push("config/cap-raised", file, line, `${key} ${asked} ${ceilingSource} ${ceiling}`,
+          `${file} sets ${key} to ${asked}; ${ceilingFile} sets the ceiling to ${ceiling}`);
+      };
+      for (const cap of resolveCaps(declared).raised) {
+        const show = (n: number | null) => n === null ? "none" : cap.key === "size" ? SIZES[n - 1] : cap.key === "network_enforce" ? String(n === 0) : String(n);
+        report(cap.key, cap.source, show(cap.requested), cap.ceilingSource, show(cap.ceiling));
+      }
+      const agentIndex = layers.findIndex(layer => layer.source.startsWith("agents/"));
+      if (agentIndex >= 0 && layers[agentIndex].front?.resources !== undefined) {
+        const agent = layers[agentIndex];
+        const ceiling = resolveCaps(declared.slice(0, agentIndex)).ceilings.get("size");
+        if (ceiling) {
+          const size = SIZES[Math.min(declared[agentIndex].values.size ?? 2, ceiling.value) - 1];
+          resolveResources(size, readResources(agent.front?.resources).value, {
+            ceiling: SIZES[ceiling.value - 1],
+            onRaise: (figure, asked, limit) => {
+              const unit = figure === "cpu" ? "" : " MiB";
+              report(`resources.${figure}`, agent.source, `${asked}${unit}`, ceiling.source, `${limit}${unit}`);
+            },
+          });
+        }
+      }
+      const agentFront = layers[agentIndex]?.front;
+      const readsWeb = refNames(agentFront?.tools).includes("web") && !refNames(agentFront?.disallowedTools).includes("web");
+      if (layers.some(layer => layer.front?.network !== undefined)) resolveNetwork({
+        readsWeb,
+        layers: layers.map(l => ({ source: l.source, network: l.front?.network })),
+        onRaise: (source, asked, ceilingSource, ceiling) => report("network", source, asked, ceilingSource, ceiling),
+      });
+    };
+    warn(outer);
+    for (const agent of byAgent.values()) warn([...outer, agent]);
+    const byFlow = new Map(flows.map(flow => [flow.info.name, flow]));
+    const walk = (flow: FlowFacts, parents: CapFile[], seen: string[]) => {
+      const chain = [...parents, { source: flow.file, front: frontOf(flow.content, flow.file) ?? undefined }];
+      warn(chain);
+      for (const step of flow.info.steps) {
+        if (step.subflow) {
+          const nested = byFlow.get(step.subflow);
+          if (nested && seen.length <= 3 && !seen.includes(step.subflow)) walk(nested, chain, [...seen, step.subflow]);
+          continue;
+        }
+        const line = { source: `${flow.file}#step-${step.line}`, line: step.line, front: { limits: step.limits, max_turns: step.maxTurns, timeout: step.timeout } };
+        for (const name of stepAgents(step)) {
+          const agent = byAgent.get(name);
+          if (agent) warn([...chain, agent, line]);
+        }
+      }
+    };
+    for (const flow of flows) walk(flow, outer, [flow.info.name]);
+  }
   // Hooks this scan can read that are start hooks: named on an agent, they do not gate its tools.
   // The project's hook of a name wins over the library's, as resolveHooks has it (Codex S3 r2).
   const hookOn = new Map<string, { project: boolean; on: unknown }>();

@@ -11,6 +11,7 @@
 // Pure helpers the runner, the approval decision and the routes share.
 
 import type { BudgetGate, RunRecord, StepRecord } from "./store.ts";
+import { capRefusal, resolveCaps } from "./caps.ts";
 import { platform } from "./platform.ts";
 import { creditsRateOf, formatMoney } from "./credits.ts";
 
@@ -31,6 +32,25 @@ export function budgetAmountProblem(v: unknown, what: "budget" | "raise", allowN
   return null;
 }
 
+/** Validate a budget at launch. Approval of a later budget gate is a distinct decision. */
+export function runBudgetOverride(raw: unknown, ceiling: number | null): number | undefined {
+  if (raw === undefined) return undefined;
+  const budget = raw === null || typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+  const { raised } = resolveCaps([
+    { source: "configuration", values: { budget: ceiling } },
+    { source: "run", values: { budget } },
+  ]);
+  const maximum = ceiling === null ? undefined : `$${ceiling.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 6, useGrouping: false })}`;
+  if (budget === null || raised.length) throw capRefusal("budget", maximum);
+  const problem = budgetAmountProblem(raw, "budget");
+  if (problem || budget === undefined || budget < 0.01) {
+    throw Object.assign(new Error(problem ?? "budget is at least $0.01"), { status: 400, code: "cap_override", cap: "budget", ceiling: maximum });
+  }
+  // Currency metering uses cents. Preserve a fractional request when rounding
+  // it to cents would move the launch cap above the amount the caller set.
+  return Math.min(toCents(budget), budget);
+}
+
 /** The steps' own spend: tokens at the list price whoever paid, and the
  *  second model's — whatever each step's status is now (a loop that winds
  *  a step back does not make spend fall). A carried step spent in another run. */
@@ -48,6 +68,16 @@ export function budgetReached(spentUsd: number, budgetUsd: number): boolean {
 /** What the run has spent, as its budget reads it (platform.budgetSpend). */
 export function runBudgetSpent(run: RunRecord): number {
   return platform.budgetSpend ? platform.budgetSpend(run) : budgetTokenSpend(run);
+}
+
+/** Recover the launch ceiling from records written before launchBudgetUsd.
+ * A gate records what the ceiling was before a run-specific approval. */
+export function launchBudgetOf(run: Pick<RunRecord, "launchBudgetUsd" | "budgetAsked" | "budgetFrom" | "budgetUsd" | "steps">): number | null {
+  if (run.launchBudgetUsd !== undefined) return run.launchBudgetUsd;
+  if (run.budgetAsked !== undefined) return run.budgetAsked;
+  if (run.budgetFrom !== "flow") return null;
+  const gates = run.steps.flatMap(step => !step.carriedFrom && step.budgetGate ? [step.budgetGate.ceilingUsd] : []);
+  return gates.length ? Math.min(...gates) : run.budgetUsd ?? null;
 }
 
 /** The budget now: the record's, or a later raise a save from memory has

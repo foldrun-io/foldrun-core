@@ -8,6 +8,8 @@ import { nearestField } from "./nearest-field.ts";
 import { jobFold } from "./matter.ts";
 import { skillInvoke, skillPortability, skillFlagProblem, type CodexSkillMeta } from "./skill-fields.ts";
 import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, REMOVED_OUTPUT_FIELD, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
+import { MAX_TURNS_CAP, turnCap } from "./config-caps.ts";
+import { readLimits } from "./limits.ts";
 import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
 import { SECRET_NAME } from "./secrets.ts";
@@ -15,7 +17,7 @@ import { modelSecretCollision } from "./model-credential.ts";
 import { resourcesProblem, computeProblem } from "./resources.ts";
 import { remotesProblem } from "./a2a-remotes.ts";
 import { a2aPublishProblem } from "./a2a-publish.ts";
-import { toolSiteProblems } from "./network.ts";
+import { networkProblems, toolSiteProblems } from "./network.ts";
 import { toolSort } from "./tool-sort.ts";
 
 export { FRONTMATTER, schemaKindOf, type FieldSpec, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
@@ -43,12 +45,18 @@ function modelProblem(v: unknown): string | null {
 
 /** Why a value is wrong, or null — per kind, per field: the rules a list of
  *  values cannot say (aliases, durations, cron, budgets). */
+const stepCaps = {
+  timeout: DURATION(1, Infinity),
+  max_turns: (v: unknown) => turnCap(v) === undefined ? `expected a whole number from 1 to ${MAX_TURNS_CAP}` : null,
+};
+
 const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => string | null>>> = {
   "skill": {
     "disable-model-invocation": skillFlagProblem,
     "user-invocable": skillFlagProblem,
   },
   "agent": {
+    ...stepCaps,
     model: modelProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the agent runs at the model's default`),
     apis: apisProblem,
@@ -59,11 +67,15 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     secrets: modelSecretCollision,
   },
   "agents-md": {
+    ...stepCaps,
     budget: (v) => budgetProblem(v, ["day", "week", "month"]),
     concurrency: (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? null : `${String(v)} is not a whole number of runs, 1 or more`),
     compute: computeProblem,
   },
   "flow": {
+    ...stepCaps,
+    limits: (v) => readLimits(v).problems[0] ?? null,
+    network: (v) => networkProblems(v)[0] ?? null,
     model: modelProblem,
     schedule: cronProblem,
     effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max`),

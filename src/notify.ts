@@ -541,7 +541,7 @@ export function approvalLinks(
     }
     return null;
   }
-  const flow = readFlow(tenant, workspace, run.flow);
+  const flow = readFlow(tenant, workspace, run.policyFlow ?? run.flow);
   const to = (recipient ?? "").trim().toLowerCase();
   const approver = to && flow?.approvers?.includes(to) ? to : null;
   const expiresAt = Date.now() + approveLinkTtlMs(flow);

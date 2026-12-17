@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createFlowRun, driveRun, buildSubagentSpecs, buildDelegateSpecs, runResult } from "../src/runner.ts";
+import { createFlowRun, driveRun, launchAllowedHosts, buildSubagentSpecs, buildDelegateSpecs, runResult } from "../src/runner.ts";
 import { readRun, writeRun, isSplicedRecord, workspaceDir, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -841,4 +841,150 @@ test("a conflict copy never lands on an existing file, and the manifest never th
     fs.rmSync(pod, { recursive: true, force: true });
     fs.rmSync(elsewhere, { recursive: true, force: true });
   }
+});
+
+test("standalone launch budget accounts for the parent reservation and all delegated spend", async () => {
+  let serve: Serve;
+  const budgets: [string, number | null | undefined][] = [];
+  await withDesk(async args => {
+    const agent = agentOf(args)!;
+    budgets.push([agent, args.input.budgetUsd]);
+    if (agent === "reader") return { status: "completed", result: "read", costUsd: args.input.budgetUsd ?? null };
+    const [first, second] = await Promise.all([
+      serve({ id: "j1", agent: "reader", job: "read first" }),
+      serve({ id: "j2", agent: "reader", job: "read concurrently" }),
+    ]);
+    assert.equal(first.status, "completed");
+    assert.match(second.result, /over budget/);
+    const third = await serve({ id: "j3", agent: "reader", job: "read again" });
+    assert.match(third.result, /over budget/);
+    return { status: "completed", result: "done", costUsd: 0.5 };
+  }, {
+    lease: async () => lease(),
+    delegations: (_args, run) => { serve = run; return { close: async () => {} }; },
+  }, async () => {
+    const run = createFlowRun("acme", "desk", [step("writer")], "adhoc:writer", "running", [], null, {},
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 1);
+    await driveRun("acme", "desk", run);
+    assert.equal(run.status, "completed");
+    assert.deepEqual(budgets, [["writer", 0.5], ["reader", 0.5]]);
+  });
+});
+
+test("rescue and own-sandbox delegate attempts resolve their own max_turns", async () => {
+  let serve: Serve;
+  const turns: [string, number | undefined][] = [];
+  await withDesk(async args => {
+    const agent = agentOf(args)!;
+    turns.push([agent, args.input.maxTurns]);
+    if (agent === "writer") {
+      await serve({ id: "j1", agent: "reader", job: "read" });
+      return { status: "failed", result: null, costUsd: 0, reason: "failed" };
+    }
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, {
+    lease: async () => lease(),
+    delegations: (_args, run) => { serve = run; return { close: async () => {} }; },
+  }, async () => {
+    const run = createFlowRun("acme", "desk", [{ ...step("writer"), onFail: "rescuer" }], "f", "running");
+    await driveRun("acme", "desk", run);
+    assert.deepEqual(turns, [["writer", 3], ["reader", 8], ["rescuer", 9]]);
+    assert.ok(run.steps.every(s => s.maxTurns === undefined));
+  }, {
+    writer: AGENTS.writer.replace("subagents:", "max_turns: 3\nsubagents:"),
+    reader: AGENTS.reader.replace("sandbox:", "max_turns: 8\nsandbox:"),
+    rescuer: "---\nname: rescuer\ndescription: takes over\nmax_turns: 9\n---\nWork.\n",
+  });
+});
+
+test("held host admission includes rescue, flow picks, and own-sandbox delegates", async () => {
+  await withDesk(async () => { throw new Error("no step should run"); }, null, async () => {
+    for (const target of [{ ...step("writer"), onFail: "reader" }, { ...step("writer"), delegate: ["reader"] }, step("writer")]) {
+      assert.throws(() => launchAllowedHosts("acme", "desk", [target], null, ["outside.example.test"]), { code: "cap_override" });
+      assert.deepEqual(launchAllowedHosts("acme", "desk", [target], null, ["inside.example.test"]), ["inside.example.test"]);
+    }
+  }, { ...AGENTS, reader: AGENTS.reader.replace("sandbox:", "network: {level: none, allow: [inside.example.test]}\nsandbox:") });
+});
+
+test("held host admission includes inline and granted URL-based MCP servers", async () => {
+  await withDesk(async () => { throw new Error("no step should run"); }, null, async ws => {
+    fs.mkdirSync(path.join(ws, "tools"));
+    fs.writeFileSync(path.join(ws, "tools/service.md"), "---\ntransport: mcp\nurl: https://tool-mcp.example.test/rpc\n---\n");
+    const hosts = ["inline-mcp.example.test", "tool-mcp.example.test"];
+    assert.deepEqual(launchAllowedHosts("acme", "desk", [step("reader")], null, hosts), hosts);
+  }, { ...AGENTS, reader: AGENTS.reader.replace("tools: [code]", `tools: [service]
+network: none
+mcpServers:
+  inline:
+    type: http
+    url: https://inline-mcp.example.test/rpc`) });
+});
+
+test("a standalone rescue has only what remains after the primary attempt", async () => {
+  const budgets: [string, number | null | undefined][] = [];
+  await withDesk(async args => {
+    const agent = agentOf(args)!;
+    budgets.push([agent, args.input.budgetUsd]);
+    return agent === "writer" ? { status: "failed", result: null, reason: "failed", costUsd: 0.75 }
+      : { status: "completed", result: "rescued", costUsd: 0.25 };
+  }, null, async () => {
+    const run = createFlowRun("acme", "desk", [{ ...step("writer"), onFail: "reader" }], "adhoc:writer", "running", [], null, {},
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 1);
+    await driveRun("acme", "desk", run);
+    assert.deepEqual(budgets, [["writer", 1], ["reader", 0.25]]);
+  }, { ...AGENTS, writer: AGENTS.writer.replace("subagents: [reader]\n", "") });
+});
+
+
+test("a chooser inside a subflow passes the subflow caps to its picks", async () => {
+  const turns: [string, number | undefined][] = [];
+  await withDesk(async args => {
+    const agent = agentOf(args)!;
+    turns.push([agent, args.input.maxTurns]);
+    return { status: "completed", result: agent === "writer" ? "reader: Check it." : "checked", costUsd: 0 };
+  }, null, async ws => {
+    const { loadFlow } = await import("../src/runner.ts");
+    fs.mkdirSync(path.join(ws, "flows"));
+    fs.writeFileSync(path.join(ws, "flows/root.md"), "1. [[flow:child]]\n");
+    fs.writeFileSync(path.join(ws, "flows/child.md"), "---\nmax_turns: 3\n---\n1. [[writer]] Choose.\n   delegate: [[reader]]\n");
+    const flow = loadFlow("acme", "desk", "root")!;
+    const run = createFlowRun("acme", "desk", flow.steps, flow.name, "running");
+    await driveRun("acme", "desk", run);
+    assert.deepEqual(turns, [["writer", 3], ["reader", 3]]);
+    assert.equal(run.steps.find(s => s.pickOf)?.nestedCaps?.[0].max_turns, 3);
+  });
+});
+
+test("a flow budget gates the next group while the working agent keeps its own spending cap", async () => {
+  const budgets: (number | null | undefined)[] = [];
+  await withDesk(async args => {
+    budgets.push(args.input.budgetUsd);
+    return { status: "completed", result: "done", costUsd: 1.2 };
+  }, null, async ws => {
+    const { loadFlow } = await import("../src/runner.ts");
+    fs.mkdirSync(path.join(ws, "flows"));
+    fs.writeFileSync(path.join(ws, "flows/f.md"), "---\nbudget: 1\n---\n1. [[writer]] First.\n2. [[reader]] Second.\n");
+    const flow = loadFlow("acme", "desk", "f")!;
+    const run = createFlowRun("acme", "desk", flow.steps, flow.name, "running");
+    await driveRun("acme", "desk", run, undefined, [], { parkOnApproval: true });
+    assert.deepEqual(budgets, [5]);
+    assert.equal(run.steps[0].status, "completed");
+    assert.equal(run.steps[1].budgetGate?.spentUsd, 1.2);
+  }, { ...AGENTS, writer: AGENTS.writer.replace("subagents:", "budget: 5\nsubagents:") });
+});
+
+test("held host admission counts the sites bound to the agent's declared secret", async () => {
+  const { setSecret, setSecretSites } = await import("../src/secrets.ts");
+  await withDesk(async () => ({ status: "completed", result: "done", costUsd: 0 }), null, async () => {
+    setSecret("acme", "APP_TOKEN", "fixture", "desk");
+    setSecretSites("acme", "APP_TOKEN", ["bound.example.test"], "desk");
+    assert.deepEqual(launchAllowedHosts("acme", "desk", [step("writer")], null, ["bound.example.test"]), ["bound.example.test"]);
+    assert.deepEqual(launchAllowedHosts("acme", "desk", [{ ...step("writer"), run: "true" }], null, ["bound.example.test"]), ["bound.example.test"]);
+    assert.throws(() => launchAllowedHosts("acme", "desk", [step("writer")], null, ["other.example.test"]), { code: "cap_override" });
+    assert.throws(() => launchAllowedHosts("acme", "desk", [step("writer")], null, ["api.search.brave.com"]), { code: "cap_override" });
+    setSecret("acme", "BRAVE_SEARCH_API_KEY", "fixture", "desk");
+    assert.deepEqual(launchAllowedHosts("acme", "desk", [step("writer")], null, ["api.search.brave.com"]), ["api.search.brave.com"]);
+    setSecretSites("acme", "BRAVE_SEARCH_API_KEY", ["another.example.test"], "desk");
+    assert.throws(() => launchAllowedHosts("acme", "desk", [step("writer")], null, ["api.search.brave.com"]), { code: "cap_override" });
+  }, { ...AGENTS, writer: AGENTS.writer.replace("subagents: [reader]", "network: none\nsecrets: [APP_TOKEN]\nweb: {search: brave}") });
 });

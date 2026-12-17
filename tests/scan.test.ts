@@ -123,7 +123,7 @@ test("the lethal trifecta: web + a secret + an open network, unless a hook or a 
   const trifecta = (front: string) =>
     scanFiles([{ path: "agents/r/agent.md", content: agent(front) }]).filter((f) => f.rule === "security/lethal-trifecta");
   assert.equal(trifecta("name: r\ntools: [web]\nsecrets: [CRM_TOKEN]").length, 1, "reads the web, so open by default");
-  assert.equal(trifecta("name: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: [api.crm.com]").length, 1, "a bare list adds sites; a web reader stays open");
+  assert.equal(trifecta("name: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: [api.crm.com]").length, 0, "a bare list restricts even a web reader to trusted hosts");
   assert.equal(trifecta("name: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: {level: open}").length, 1, "open, said outright");
   assert.equal(trifecta("name: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: {level: trusted, allow: [api.crm.com]}").length, 0, "off the open network");
   assert.equal(trifecta("name: r\ntools: [web]\nsecrets: [CRM_TOKEN]\nnetwork: trusted").length, 0, "trusted");

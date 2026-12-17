@@ -2,6 +2,7 @@
 // over them. Kept apart from run-container.ts so foldrun code reads what an agent asks without loading the
 // container machinery (FOL-240: its module ceiling); run-container re-exports all of it.
 
+import { resolveCaps } from "./caps.ts";
 import { platform } from "./platform.ts";
 import { anyMemoryMi, quantityMi, type ResourceOverride } from "./resources.ts";
 
@@ -50,7 +51,7 @@ export interface StepLimits {
 export function resolveResources(
   size?: "small" | "large" | "heavy",
   override?: ResourceOverride | null,
-  opts: { atLeastClass?: boolean } = {},
+  opts: { atLeastClass?: boolean; ceiling?: "small" | "large" | "heavy"; onRaise?: (figure: string, requested: number, ceiling: number) => void } = {},
 ): StepLimits {
   const base = sizeLimits(size);
   const bigger = (mine: number, theirs: number) => (opts.atLeastClass ? Math.max(mine, theirs) : mine);
@@ -71,6 +72,25 @@ export function resolveResources(
   if (disk && opts.atLeastClass) {
     const classMi = anyMemoryMi(classDisk(size));
     if (Number.isFinite(classMi) && classMi > quantityMi(disk)) disk = null;
+  }
+  if (opts.ceiling) {
+    const ceiling = sizeLimits(opts.ceiling);
+    const diskCeiling = classDisk(opts.ceiling);
+    const figures = (cpu: string, mem: string, storage: string | null) => ({
+      cpu: Number.isFinite(Number(cpu)) ? Number(cpu) : undefined,
+      memory: anyMemoryMi(mem),
+      disk: storage === null ? undefined : anyMemoryMi(storage),
+    });
+    const { raised } = resolveCaps([
+      { source: "size", values: figures(ceiling.cpus, ceiling.memory, diskCeiling) },
+      { source: "resources", values: figures(cpus, memory, disk ?? classDisk(size)) },
+    ]);
+    for (const cap of raised) {
+      if (cap.requested !== null) opts.onRaise?.(cap.key, cap.requested, cap.ceiling);
+      if (cap.key === "cpu") cpus = ceiling.cpus;
+      else if (cap.key === "memory") memory = ceiling.memory;
+      else disk = diskCeiling;
+    }
   }
   return { cpus, memory, disk };
 }

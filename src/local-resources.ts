@@ -1,3 +1,4 @@
+import { resolveCaps } from "./caps.ts";
 // CPU and memory on a person's own computer (FOL-240, slice 1): the same fields as the cloud — an agent's `size:` and
 // `resources:` — read with the cloud's own functions (resolveResources, readResources), set against what this computer
 // allows. The computer's budget is the person's answer, kept on the computer and never in a project's files; the limit
@@ -70,23 +71,27 @@ export function parseBudget(raw: string, c: Computer): { budget: Budget } | { pr
 
 /** What an agent asks for, from its own fields: null when it writes neither `size:` nor `resources:`. The cloud's
  *  resolver (step-limits.ts, the same one run-container uses) is loaded only here, so a session stays light. */
-export async function agentAsks(front: Record<string, unknown>): Promise<{ ask: Budget | null; problems: string[] }> {
+export async function agentAsks(front: Record<string, unknown>, outer: readonly Record<string, unknown>[] = []): Promise<{ ask: Budget | null; problems: string[] }> {
+  const classes = ["small", "large", "heavy"] as const;
+  const layers = outer.map((entry, index) => ({ source: String(index), values: { size: classes.findIndex(size => size === entry.size) + 1 || undefined } }));
+  const ceiling = resolveCaps(layers).values.size;
   const size = front.size;
   const raw = front.resources;
-  if (size === undefined && raw === undefined) return { ask: null, problems: [] };
+  if (size === undefined && raw === undefined && ceiling === undefined) return { ask: null, problems: [] };
   const problems: string[] = [];
   const cls = size === "small" || size === "large" || size === "heavy" ? size : undefined;
   if (size !== undefined && !cls) problems.push(`size: ${String(size)} — small, large or heavy`);
   const read = raw === undefined ? { value: {}, problems: [] } : readResources(raw);
   problems.push(...read.problems);
   const { resolveResources } = await import("./step-limits.ts");
-  const r = resolveResources(cls, read.value);
+  const wanted = classes.findIndex(size => size === cls) + 1 || 2;
+  const r = resolveResources(classes[Math.min(wanted, ceiling ?? classes.length) - 1], read.value, {
+    ceiling: ceiling === undefined ? undefined : classes[ceiling - 1],
+  });
   const cpu = Number(r.cpus);
   const mi = anyMemoryMi(r.memory);
   return { ask: { cpu: Number.isFinite(cpu) ? cpu : null, memoryMi: Number.isFinite(mi) ? mi : null }, problems };
 }
-
-const lower = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
 
 /** One resource's row: what is asked, what this computer and session allow, what is in force, how it is held. */
 export interface ResourceRow {
@@ -102,13 +107,15 @@ export interface ResourceRow {
 
 /** The limit in force: the lowest of the computer's budget, the session's own ceiling and what the agent asks. */
 export function resolveLocal(o: { budget: Budget; session?: Budget | null; ask: Budget | null; held?: { cpu: ResourceRow["held"]; memory: ResourceRow["held"] } }): ResourceRow[] {
-  const allowed = { cpu: lower(o.budget.cpu, o.session?.cpu ?? null), memoryMi: lower(o.budget.memoryMi, o.session?.memoryMi ?? null) };
+  const outer = [{ source: "computer", values: { ...o.budget } }, { source: "session", values: { ...o.session } }];
+  const { values: allowed } = resolveCaps(outer);
+  const { values: effective } = resolveCaps([...outer, { source: "agent", values: { ...o.ask } }]);
   const row = (resource: "cpu" | "memory", asked: number | null, allow: number | null): ResourceRow => {
-    const inForce = asked === null ? allow : lower(asked, allow);
+    const inForce = (resource === "cpu" ? effective.cpu : effective.memoryMi) ?? null;
     const held = inForce === null ? "no limit" : (o.held?.[resource] ?? "not yet held");
     return { resource, asked, allowed: allow, inForce, over: asked !== null && allow !== null && asked > allow, held };
   };
-  return [row("cpu", o.ask?.cpu ?? null, allowed.cpu), row("memory", o.ask?.memoryMi ?? null, allowed.memoryMi)];
+  return [row("cpu", o.ask?.cpu ?? null, allowed.cpu ?? null), row("memory", o.ask?.memoryMi ?? null, allowed.memoryMi ?? null)];
 }
 
 export function formatMi(mi: number): string {
