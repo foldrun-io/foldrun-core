@@ -106,8 +106,13 @@ function* upward(from: string): Generator<string> {
   let dir = path.resolve(from);
   for (;;) {
     yield dir;
-    if (isDir(path.join(dir, ".git"))) return;
     const up = path.dirname(dir);
+    const git = path.join(dir, ".git");
+    if (fs.existsSync(git)) {
+      // Keep resolving a linked workspace in the explicit account layout
+      // through its container, which can have its own Git boundary.
+      if (isDir(git) || accountRootFor(dir) === up) return;
+    }
     if (up === dir) return;
     dir = up;
   }
