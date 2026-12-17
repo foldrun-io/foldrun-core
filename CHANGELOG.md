@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [68.1.0] — 2026-12-17
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+
+- feat(flows): a loop hands the reviewer's last reply to the step it sends back (#480) ([41f9397](https://github.com/foldrun-io/foldrun-core/commit/41f9397))
+
 ## [68.0.0] — 2026-12-17
 
 ### Breaking changes
