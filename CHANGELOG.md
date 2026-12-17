@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [74.0.0] — 2026-12-17
+
+### Breaking changes
+
+- callers of /v1/account/... move to /v1/team/... (defaults: /v1/team/defaults). (c6f8a65)
+
+### api
+
+- team routes at /v1/team, team defaults at /v1/team/defaults (R1b) (#497) ([c6f8a65](https://github.com/foldrun-io/foldrun-core/commit/c6f8a65))
+
 ## [73.0.0] — 2026-12-17
 
 ### Breaking changes
