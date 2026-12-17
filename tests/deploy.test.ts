@@ -461,7 +461,7 @@ test("readTree leaves out an agent's .cache: never source, never shipped, never 
   }
 });
 
-test("the checks' reader bounds data (state/, memory/, an agent's own) and refuses oversized source whole; a deploy's reader is unbounded", async () => {
+test("the checks' reader bounds data (state/, memory/, an agent's own) and keeps definitions when other content exceeds its budget; a deploy's reader is unbounded", async () => {
   const { checkTree, CHECK_LIMITS } = await import("../src/workspace-check.ts");
   const { readTree: read, TreeTooLarge } = await import("../src/deploy.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-big-tree-"));
@@ -471,10 +471,29 @@ test("the checks' reader bounds data (state/, memory/, an agent's own) and refus
     fs.writeFileSync(path.join(dir, "state/index.jsonl"), Buffer.alloc(CHECK_LIMITS.maxDataFileBytes + 1, "x"));
     fs.writeFileSync(path.join(dir, "agents/a/state/big.json"), Buffer.alloc(CHECK_LIMITS.maxDataFileBytes + 1, "x"));
     fs.writeFileSync(path.join(dir, "state/seen.json"), "{}");
-    const skipped: string[] = [];
-    assert.deepEqual(checkTree(dir, (p) => skipped.push(p)).map((f) => f.path), ["agents/a/agent.md", "state/seen.json"]);
+    const checked = checkTree(dir);
+    const skipped = checked.coverage.skipped.map(f => f.path);
+    assert.deepEqual(checked.files.map((f) => f.path), ["agents/a/agent.md", "state/seen.json"]);
     assert.deepEqual(skipped, ["agents/a/state/big.json", "state/index.jsonl"], "an agent's own state/ is data too");
     assert.ok(readTree(dir).some((f) => f.path === "state/index.jsonl"), "no bounds unless asked for");
+
+    const junk = path.join(dir, "agents/a/capture.raw");
+    fs.writeFileSync(junk, "");
+    fs.truncateSync(junk, 100 * 1048576);
+    const definitions = ["flows/check.md", "skills/review/SKILL.md", "hooks/report/hook.md", "tools/note/tool.md", "project.md", "AGENTS.md"];
+    for (const rel of definitions) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), "definition");
+    }
+    const large = checkTree(dir);
+    assert.ok(large.paths.has("agents/a/capture.raw"));
+    assert.ok(large.files.some(f => f.path === "agents/a/agent.md"));
+    assert.ok(large.coverage.skipped.some(f => f.path === "agents/a/capture.raw" && f.bytes === 100 * 1048576));
+    for (const rel of definitions) {
+      assert.equal(large.files.find(f => f.path === rel)?.content, "definition");
+      fs.unlinkSync(path.join(dir, rel));
+    }
+    fs.unlinkSync(junk);
 
     // Many files each under the per-file cap stop at the total.
     const left: string[] = [];
@@ -692,3 +711,134 @@ test("a preserved attachment cannot collide with a shipped file or directory dur
     }
     assert.ok(deployWorkspace("acme", "desk", workspace({ "skills/print/images.md": "new" })).applied);
   }));
+
+test("a partial workspace check bounds definitions and reports one coverage warning", async (t) => {
+  const { checkTree, checkWorkspace, CHECK_LIMITS } = await import("../src/workspace-check.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-definitions-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const saved = { ...CHECK_LIMITS };
+  Object.assign(CHECK_LIMITS, { maxDefinitionFileBytes: 10, maxDefinitionBytes: 15 });
+  t.after(() => Object.assign(CHECK_LIMITS, saved));
+  fs.mkdirSync(path.join(dir, "flows"));
+  fs.writeFileSync(path.join(dir, "AGENTS.md"), "x".repeat(11));
+  for (const name of ["a", "b"]) fs.writeFileSync(path.join(dir, "flows", name + ".md"), "x".repeat(10));
+  const tree = checkTree(dir);
+  assert.deepEqual(tree.coverage.skipped.map(f => f.path), ["AGENTS.md", "flows/b.md"]);
+  const warnings = checkWorkspace("acme", "budget", tree).filter(f => f.rule === "check/coverage");
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].level, "warn");
+  assert.match(warnings[0].message, /1 of 3/);
+});
+
+test("workspace inventory stops descending at either limit and counts the remaining paths", async t => {
+  const { checkTree, checkWorkspace, CHECK_LIMITS } = await import("../src/workspace-check.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-inventory-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const saved = { ...CHECK_LIMITS };
+  t.after(() => Object.assign(CHECK_LIMITS, saved));
+  for (const folder of ["a", "b", "c", "d"]) {
+    fs.mkdirSync(path.join(dir, folder));
+    for (const name of ["x", "y"]) fs.writeFileSync(path.join(dir, folder, name), ["sk", "ant", "api03", "abc123".repeat(8)].join("-"));
+  }
+  for (const [maxInventoryFiles, maxInventoryBytes] of [[1, 100], [100, 3]]) {
+    Object.assign(CHECK_LIMITS, { maxInventoryFiles, maxInventoryBytes });
+    const tree = checkTree(dir);
+    assert.equal(tree.paths.size, 1);
+    // One sibling file and three unopened directories.
+    assert.deepEqual(tree.coverage, { total: 5, read: 1, skipped: [], skippedCount: 4 });
+    const findings = checkWorkspace("acme", "budget", tree);
+    assert.ok(findings.some(f => f.file === tree.files[0].path && f.rule === "secret/hardcoded"));
+    assert.match(findings.find(f => f.rule === "check/coverage")!.message, /1 of 5/);
+  }
+});
+
+test("generated reports stay in the inventory without using deploy file slots", async (t) => {
+  const { checkTree, checkWorkspace } = await import("../src/workspace-check.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-reports-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const reports = path.join(dir, "agents/a/outputs");
+  fs.mkdirSync(reports, { recursive: true });
+  fs.writeFileSync(path.join(dir, "agents/a/agent.md"), "---\nname: a\n---\nWork.");
+  for (let i = 0; i < 500; i++) fs.writeFileSync(path.join(reports, i + ".txt"), "report");
+  const tree = checkTree(dir);
+  assert.equal(tree.coverage.read, 501);
+  assert.ok(tree.paths.has("agents/a/outputs/0.txt"));
+  assert.ok(!checkWorkspace("acme", "reports", tree).some(f => f.message.includes("capped at 500")));
+});
+
+test("security checks inspect hidden source and resolve references to unread definitions", async t => {
+  const { checkTree, checkWorkspace, CHECK_LIMITS } = await import("../src/workspace-check.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-partial-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const file of ["agents/a/agent.md", ".agents/agents/imported.md", "flows/internal.md"]) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), "");
+    fs.truncateSync(path.join(dir, file), CHECK_LIMITS.maxDefinitionFileBytes + 1);
+  }
+  fs.writeFileSync(path.join(dir, "flows/internal.md"), "---\nname: large\n---\n1. [[a]]\n", { flag: "r+" });
+  fs.writeFileSync(path.join(dir, "flows/main.md"), "1. [[a]]\n2. [[imported]]\n3. [[flow:large]]\n4. [[ghost]]\n5. [[flow:missing]]");
+  fs.writeFileSync(path.join(dir, "agents/a/.env"), ["sk", "ant", "api03", "abc123".repeat(8)].join("-"));
+  const findings = checkWorkspace("acme", "partial", checkTree(dir));
+  assert.ok(!findings.some(f => f.message.includes("no agents yet")));
+  assert.ok(findings.some(f => f.file === "agents/a/.env" && f.rule === "secret/hardcoded"));
+  assert.deepEqual(findings.filter(f => f.message.includes("does not exist")).map(f => f.message),
+    ["[[ghost]] does not exist in this deploy"]);
+  fs.writeFileSync(path.join(dir, "flows/internal.md"), "---\nname: large\n---\n1. [[a]]");
+  const complete = checkWorkspace("acme", "partial", checkTree(dir));
+  assert.deepEqual(complete.filter(f => f.message.includes("does not exist")).map(f => f.message),
+    ["[[ghost]] does not exist in this deploy", "[[flow:missing]] does not exist in this deploy"]);
+});
+
+test("a shadowed import leaves the definition budget for the native agent named vault", async t => {
+  const { checkTree, CHECK_LIMITS } = await import("../src/workspace-check.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-import-budget-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const limit = CHECK_LIMITS.maxDefinitionBytes;
+  Object.assign(CHECK_LIMITS, { maxDefinitionBytes: 6 });
+  t.after(() => Object.assign(CHECK_LIMITS, { maxDefinitionBytes: limit }));
+  for (const [file, body] of [[".claude/agents/vault.md", "shadow"], ["agents/vault/agent.md", "native"]]) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), body);
+  }
+  const tree = checkTree(dir);
+  assert.ok(tree.physicalPaths.has("agents/vault/agent.md"));
+  assert.deepEqual(tree.files, [{ path: "agents/vault/agent.md", content: "native" }]);
+  assert.deepEqual(tree.coverage, { total: 1, read: 1, skipped: [] });
+});
+
+test("generated reports cannot silence findings with ignore directives", async () => {
+  const { checkProjectFiles } = await import("../src/workspace-check.ts");
+  const paths = ["agents/a/outputs/report.md", "state/report.txt", "report.md", "knowledge/authored.md"];
+  const content = "# foldrun-ignore-file secret/hardcoded: fixture\n" + ["sk", "ant", "api03", "abc123".repeat(8)].join("-");
+  const findings = checkProjectFiles("acme", "reports", paths.map(path => ({ path, content })), new Set(paths));
+  assert.deepEqual(findings.filter(f => f.rule === "secret/hardcoded").map(f => f.file).sort(), paths.slice(0, 3).sort());
+});
+
+test("unread source counts toward the deploy limit and a nonempty tree", async t => {
+  const { checkTree, checkWorkspace, CHECK_LIMITS } = await import("../src/workspace-check.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-count-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const saved = CHECK_LIMITS.maxDefinitionBytes;
+  Object.assign(CHECK_LIMITS, { maxDefinitionBytes: 0 });
+  t.after(() => Object.assign(CHECK_LIMITS, { maxDefinitionBytes: saved }));
+  fs.mkdirSync(path.join(dir, "flows"));
+  for (let i = 0; i < 501; i++) fs.writeFileSync(path.join(dir, "flows", i + ".md"), "flow");
+  const tree = checkTree(dir);
+  assert.equal(tree.files.length, 0);
+  const findings = checkWorkspace("acme", "desk", tree);
+  assert.ok(findings.some(f => f.message.startsWith("501 files")));
+  assert.ok(!findings.some(f => f.message.includes("nothing to deploy")));
+});
+
+test("authored tools and skills named vault are scanned in each scope", async t => {
+  const { checkTree } = await import("../src/workspace-check.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-vault-name-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const authored = ["tools/vault/tool.md", "skills/vault/SKILL.md", "agents/a/tools/vault/tool.md",
+    "agents/a/skills/vault/SKILL.md", ".agents/skills/vault/SKILL.md"];
+  for (const rel of [...authored, "vault/private", "state/vault/private", "tools/vault/secrets.json"]) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), "fixture");
+  }
+  assert.deepEqual(checkTree(dir).files.map(f => f.path).sort(), authored.sort());
+});

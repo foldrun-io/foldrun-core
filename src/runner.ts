@@ -1435,6 +1435,7 @@ export function agentContext(
    *  consults, no ask or approval — whatever the agent's frontmatter grants.
    *  The model, door, payer and budget are the agent's as usual. */
   bare = false,
+  localEnv: Record<string, string> = {},
 ) {
   // agentDir is <data>/<tenant>/projects/<workspace>/agents/<agent>, so the
   // workspace a secret should resolve against is two levels up.
@@ -2187,6 +2188,7 @@ export function agentContext(
       // (/workspace/agents/<agent>) do not carry the name.
       FOLDRUN_WORKSPACE: workspace,
       ...clockEnv,
+      ...localEnv,
     }, identity.attempt),
     libraryDir(tenant, "scripts"),
     runtime.interpreters,
@@ -2227,7 +2229,7 @@ export function agentContext(
 
   parts.add("rules",
     "Write deliverables for people to workspace/storage/ (kept and downloadable); write working text for later agents to outputs/; " +
-      "what the next run needs goes to workspace/state/. Paths are relative to your agent directory, or start with workspace/ " +
+      "what the next run needs in workspace/state/. Paths are relative to your agent directory, or start with workspace/ " +
       "for the workspace root (workspace/storage/ and the older ../../storage/ are the same place). There is no /tmp for you: a " +
       "directory a tool made outside the workspace, such as a checkout, is reached only through that tool. " +
       // 45 refusals in 34 runs (6–7 Oct 2026), nearly all an agent rewriting
@@ -3276,7 +3278,8 @@ async function runStepBody(
   let redactions: [string, string][] = [];
   let publishRedactions: [string, string][] = [];
   let fileDir: string | null = null;
-  let installDir: string | null = null;
+  let localHome: string | undefined;
+  let localEnv: Record<string, string> = {};
   /** tools: [symbols] in process: its servers' folder goes with the step (finally). */
   let disposeSymbols: (() => void) | null = null;
   /** A WebSocket tool's socket ends with the step, however it ended (FOL-681). */
@@ -3594,6 +3597,10 @@ async function runStepBody(
       }
       push("info", `network: this run was started with its own hosts — ${runHosts.length ? runHosts.join(", ") : "none"}; every connection this agent opens is held to them, whatever else allows it`);
     }
+    if (!isolatedRun()) {
+      localHome = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-step-"));
+      localEnv = { HOME: localHome, TMPDIR: localHome, TEMP: localHome, TMP: localHome };
+    }
     // A held run fetches no openapi: URL from here (Codex r1: a redirect
     // could lead off the list); a copy fetched earlier is used as it is.
     const openApiAll = openApiSources(agentDir, tenant);
@@ -3617,7 +3624,7 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep);
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv);
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this agent holds no tools — it only writes the summary");
@@ -5398,7 +5405,6 @@ async function runStepBody(
           agentRel: path.relative(workspaceRoot, agentDir).replaceAll("\\", "/"),
           // Its file tools inside the sandbox get the same allowance (FOL-96).
           configWrites: step.approve === true && Boolean(step.approvedAt),
-          ...(reusePin ? { privateHome: true } : {}),
           // A snapshot step is told where its folder is, and what comes back.
           prompt: `${userPrompt}${snapshotId ? `\n\n${SNAPSHOT_NOTE}` : ""}${stepInputs ? `\n\n${inputsNote(stepInputs, { ...(platform.extractText ? { textBeside: textCandidates(stepInputs).map((f) => f.path) } : {}), ...(front.media === "as-is" ? { media: "as-is" as const } : {}) })}` : ""}`,
           model,
@@ -6275,9 +6281,11 @@ async function runStepBody(
       // own provider when it names one. The host allowlist drops it, so
       // without this every in-process step ran on the machine's login.
       const localModelEnv: Record<string, string> = Object.keys(providerEnv).length ? providerEnv : resolveModelCredential().env;
+      // Keep the local SDK's existing login when tools get a disposable HOME.
+      const sdkEnv = { ...localEnv, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude") };
       const consultTools = buildConsultTools(
         consults,
-        { ...hostSafeEnv(), ...declaredEnv(stepSecrets), ...localModelEnv },
+        { ...hostSafeEnv(), ...declaredEnv(stepSecrets), ...localModelEnv, ...sdkEnv },
         (type, text) => push(type, text),
       );
       // On this machine nobody can write in and there is no proxy: the
@@ -6355,7 +6363,7 @@ async function runStepBody(
       fileDir = mat.dir;
       // install: pip and npm land in a directory of this step's own, gone in
       // the finally; apt has no helper on a bare host and says so.
-      installDir = allowed.includes(INSTALL_TOOL) ? fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-step-")) : null;
+      const installDir = allowed.includes(INSTALL_TOOL) ? localHome : undefined;
       const installEnv = installDir ? stepInstallEnv(installDir, { ...process.env, ...mat.env }) : {};
       const installTools = installDir
         ? buildInstallTool({
@@ -6363,7 +6371,7 @@ async function runStepBody(
             socket: null,
             cacheRoot: path.join(dataRoot(), tenant, ".runtimes"),
             python: mat.env.VIRTUAL_ENV ? path.join(mat.env.VIRTUAL_ENV, "bin", "python") : "python3",
-            env: { ...hostSafeEnv(), ...mat.env, ...installEnv },
+            env: { ...hostSafeEnv(), ...mat.env, ...installEnv, ...localEnv },
             emit: (type, text) => push(type, text),
           })
         : null;
@@ -6410,7 +6418,7 @@ async function runStepBody(
         // every tenant's root key and the datastore credentials.
         // The model process keeps the same reserved names as in a sandbox
         // (FOL-338): a declared CLAUDE_CODE_USE_VERTEX does not steer it here either.
-        env: { ...hostSafeEnv(), ...clockEnv, ...(testRun ? testModeEnv() : {}), ...declaredEnv(mat.env), ...installEnv, ...modelEnv, ...outputEnv, ...(attempt.id ? { [ATTEMPT_ID_ENV]: attempt.id } : {}) },
+        env: { ...hostSafeEnv(), ...clockEnv, ...(testRun ? testModeEnv() : {}), ...declaredEnv(mat.env), ...installEnv, ...modelEnv, ...outputEnv, ...sdkEnv, ...(attempt.id ? { [ATTEMPT_ID_ENV]: attempt.id } : {}) },
         timeoutSec: step.timeout,
         personWaits,
         ...(approve && hookAsk ? { approve, approvalWaitSec: hookAsk.timeoutSec } : {}),
@@ -6444,6 +6452,7 @@ async function runStepBody(
           FOLDRUN_WORKSPACE: path.basename(path.resolve(agentDir, "..", "..")),
           ...(testRun ? testModeEnv() : {}),
           ...stepSecrets,
+          ...localEnv,
           ...(attempt.id ? { [ATTEMPT_ID_ENV]: attempt.id } : {}),
         },
         emit: pushWatching,
@@ -6581,7 +6590,6 @@ async function runStepBody(
         }
       }
       keepFailRun(outcome);
-      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, runRedactions(runId, publishRedactions));
       sayWhy(outcome.status);
       step.status = outcome.status;
       step.result = redactText(outcome.result);
@@ -6607,6 +6615,7 @@ async function runStepBody(
       step.tokens = tokensOf(outcome.usage);
       step.turns = typeof outcome.turns === "number" ? outcome.turns : null;
       step.stopReason = outcome.stopReason ?? null;
+      if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, runRedactions(runId, publishRedactions));
       for (const line of apiTools.drainLog()) push("info", `api: ${line}`);
       for (const line of scriptTools.drainLog()) push("info", `script: ${line}`);
       for (const line of a2aTools?.drainLog() ?? []) push("info", `a2a: ${line}`);
@@ -6628,7 +6637,7 @@ async function runStepBody(
     closeApiTools?.();
     try {
       cleanupFileSecrets(fileDir);
-      if (installDir) fs.rmSync(installDir, { recursive: true, force: true });
+      if (localHome) fs.rmSync(localHome, { recursive: true, force: true });
     } catch {
       // best-effort — a leftover scratch file is swept with the run's outputs
     }

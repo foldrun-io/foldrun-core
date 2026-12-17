@@ -357,6 +357,10 @@ function blockersFor(tenant: string, given: DeployFile[]): DeployIssue[] {
   const account = readAgentsMdKeys(accountDir(tenant));
   const mode = deployBlockMode(files, account);
   if (mode === "none") return [];
+  return deployBlockers(files, mode, { accountNetwork: account.network, outwardTools: libraryOutwardTools(tenant, files) });
+}
+
+export function libraryOutwardTools(tenant: string, files: DeployFile[]): string[] {
   // Nearest wins: a workspace tool of the same name replaces the library's,
   // and the scanner adds the workspace's own outward tools itself. Named as
   // the runtime names them — the definition's name:, else the file's.
@@ -375,10 +379,9 @@ function blockersFor(tenant: string, given: DeployFile[]): DeployIssue[] {
     const def = parseToolDef(data, m[1], f.content);
     if (def) ownTools.add(def.name ?? m[1]);
   }
-  const outwardTools = Object.entries(libraryTools(tenant))
+  return Object.entries(libraryTools(tenant))
     .filter(([n, d]) => (d as { outward?: boolean }).outward === true && !ownTools.has(n))
     .map(([n]) => n);
-  return deployBlockers(files, mode, { accountNetwork: account.network, outwardTools });
 }
 
 /** Own keys off on this platform (models.byok, 22 Nov 2026): every
@@ -433,24 +436,24 @@ export function socketPriceWarnings(files: DeployFile[]): DeployIssue[] {
  * check` asks more (it resolves every library and the platform's), so treat
  * this as the server's view of the same rules, not a second set.
  */
-export function checkFiles(files: DeployFile[], options: ScanOptions = {}): ScanFinding[] {
+export function checkFiles(files: DeployFile[], options: ScanOptions = {}, deployFiles = files): ScanFinding[] {
   const finding = (i: DeployIssue, level: "error" | "warn", kind?: string): ScanFinding => {
-    const m = /^(.*?)(?::(\d+))?(?: .*)?$/.exec(i.where);
+    const m = /^(.*):(\d+)$/.exec(i.where);
     const file = m?.[1] || i.where;
     const rule = ruleForWhere(i.where, kind);
     return { rule, level, file, ...(m?.[2] ? { line: Number(m[2]) } : {}), message: i.message, fingerprint: findingFingerprint(rule, file, i.message) };
   };
   const own = [
     // scanFiles supplies retry errors with their specific config rule and line.
-    ...deployIssues(files, { scanRetry: false }).map((i) => finding(i, "error")),
-    ...structuralWarnings(files, options.outwardTools).map((i) => finding(i, "warn", i.kind)),
+    ...deployIssues(deployFiles, { scanRetry: false, inventory: options.inventory }).map((i) => finding(i, "error")),
+    ...structuralWarnings(deployFiles, options.outwardTools, options.inventory).map((i) => finding(i, "warn", i.kind)),
   ];
-  return [...filterIgnored(own, files), ...scanFiles(files, options)].sort(
+  return [...filterIgnored(own, deployFiles), ...scanFiles(files, options)].sort(
     (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule),
   );
 }
 
-function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> = []): (DeployIssue & { kind?: string })[] {
+function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> = [], inventory?: ReadonlySet<string>): (DeployIssue & { kind?: string })[] {
   const front = (content: string): Record<string, unknown> => {
     try { return matter(content).data as Record<string, unknown>; } catch { return {}; }
   };
@@ -473,7 +476,8 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
   const agentNames: string[] = [];
   const reuseAgents: Record<string, string | null> = {};
   const out: (DeployIssue & { kind?: string })[] = [];
-  if (!files.some((f) => /^agents\/[^/]+\/agent\.md$/.test(f.path)) && !files.some((f) => /^\.(claude|agents)\/agents\/[^/]+\.md$/.test(f.path))) {
+  const hasAgent = (p: string) => /^agents\/[^/]+\/agent\.md$|^\.(claude|agents)\/agents\/[^/]+\.md$/.test(p);
+  if (!files.some(f => hasAgent(f.path)) && !(inventory && [...inventory].some(hasAgent))) {
     out.push({ where: "agents/", message: "no agents yet — add one (agents/<name>/agent.md), or import one from another project" });
   }
   // The web: warnings check prints — the old session: key, and a pinned
@@ -573,12 +577,16 @@ export function deployPathProblems(files: { path: string }[]): { issues: DeployI
   return { issues, unwritable };
 }
 
-export function deployIssues(files: DeployFile[], { scanRetry = true } = {}): DeployIssue[] {
+export function deployIssues(
+  files: DeployFile[],
+  { scanRetry = true, inventory }: { scanRetry?: boolean; inventory?: ReadonlySet<string> } = {},
+): DeployIssue[] {
   const issues: DeployIssue[] = [];
   const at = (where: string, message: string) => issues.push({ where, message });
 
-  if (files.length === 0) at("/", "nothing to deploy — no workspace files in this tree");
-  if (files.length > 500) at("/", `${files.length} files — a workspace is capped at 500`);
+  const fileCount = inventory ? [...inventory].filter(isSourcePath).length : files.length;
+  if (fileCount === 0) at("/", "nothing to deploy — no workspace files in this tree");
+  if (fileCount > 500) at("/", `${fileCount} files — a workspace is capped at 500`);
 
   // Path safety, as questions rather than exceptions: a push should report
   // everything wrong with it at once, not fail on the first bad path.
@@ -701,6 +709,9 @@ export function deployIssues(files: DeployFile[], { scanRetry = true } = {}): De
   // deploy breaks a schedule, and it is free to catch here.
   const flows = files.filter((f) => /^flows\/[^/]+\.md$/.test(f.path));
   const flowNames = new Set<string>();
+  const readFlows = new Set(flows.map(f => f.path));
+  // An unread flow can declare any name in its frontmatter.
+  const unreadFlow = inventory && [...inventory].some(p => /^flows\/[^/]+\.md$/.test(p) && !readFlows.has(p));
   for (const f of flows) {
     try {
       flowNames.add(parseFlow(path.basename(f.path), f.content).name);
@@ -722,7 +733,8 @@ export function deployIssues(files: DeployFile[], { scanRetry = true } = {}): De
     for (const fp of parsed.frontProblems) at(f.path, fp);
     for (const s of parsed.steps) {
       const target = s.subflow ?? s.agent;
-      const known = s.subflow ? flowNames.has(target) : agents.has(target);
+      const known = s.subflow ? flowNames.has(target) || unreadFlow
+        : agents.has(target) || inventory?.has(`agents/${target}/agent.md`);
       if (!known) {
         at(
           `${f.path}${s.line ? `:${s.line}` : ""}`,

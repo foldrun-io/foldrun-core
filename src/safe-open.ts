@@ -48,6 +48,8 @@ export interface PlainOpts {
   ino?: number | bigint;
   /** A real (symlink-free) directory the file must really be inside. */
   root?: string;
+  /** Also refuse a parent link that redirects to a different file inside root. */
+  noParentLinks?: boolean;
 }
 
 /** Open a regular file for reading without following a link at its last step
@@ -77,6 +79,7 @@ export function openPlain(file: string, opts: PlainOpts = {}): { fd: number; st:
       const real = fs.realpathSync(file);
       const root = fs.realpathSync(opts.root);
       if (!(real === root || real.startsWith(root + path.sep))) throw new UnsafeFileError(file, "leads out of its folder through a symbolic link");
+      if (opts.noParentLinks && real !== path.join(root, path.relative(opts.root, file))) throw new UnsafeFileError(file, "a parent folder is a symbolic link");
       const there = fs.lstatSync(real);
       if (there.ino !== st.ino || there.dev !== st.dev) throw new UnsafeFileError(file, "changed while it was being read (another file took its place)");
     }

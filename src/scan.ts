@@ -89,6 +89,9 @@ export interface ScanFinding {
 }
 
 export interface ScanOptions {
+  /** Which project files may carry authored ignore directives. */
+  allowIgnores?: (path: string) => boolean;
+  inventory?: ReadonlySet<string>;
   /** Tool names whose definition says `outward: true` — the CLI and the
    *  deploy resolve these across the library; the scanner also finds the
    *  workspace's own among the files it is given. */
@@ -712,6 +715,13 @@ export const SCAN_RULES: readonly ScanRule[] = [
 const OWN_RULES = "checks-own-rules";
 
 export const CHECK_RULES: readonly (Omit<ScanRule, "level"> & { level?: ScanLevel })[] = [
+  {
+    id: "check/coverage",
+    category: "config",
+    level: "warn",
+    title: "Incomplete workspace check",
+    help: "Some project content could not be inspected. See the skipped paths and their reasons in the check coverage.",
+  },
   { id: "agent/config", anchor: OWN_RULES, category: "config", title: "An agent's frontmatter or references are wrong", help: "A field foldrun cannot read, or a tool, skill, colleague or hook it names that does not exist. The message says which and what to write." },
   { id: "flow/config", anchor: OWN_RULES, category: "config", title: "A flow's agent lines or options are wrong", help: "An agent line naming no agent, an option value the parser cannot read, a verify: written as prose, or an arrangement that cannot have what its instruction asks for." },
   { id: "flow/outward-ungated", category: "security", title: "An agent in a flow that acts outside the project with no check and no approval", help: "Give the agent a verify: that reads what it did, or an approval (`!`), so a wrong post or send is caught before it repeats.", owasp: ["ASI02", "ASI09"] },
@@ -1728,10 +1738,10 @@ interface Ignores {
   lines: Map<number, Set<string>>;
 }
 
-/** Memory is written by the agents themselves, so an ignore there could be
+/** Runtime data is written by the agents themselves, so an ignore there could be
  *  written by whatever an agent read — an injection that silences its own
  *  finding. Only people's files may carry one. */
-const AGENT_WRITTEN = /^(?:library\/)?(?:agents\/[^/]+\/)?memory\//;
+const AGENT_WRITTEN = /^(?:library\/)?(?:agents\/[^/]+\/)?(?:memory|state|outputs)\//;
 
 function readIgnores(file: ScanFile, lines: string[], push: Push): Ignores {
   const out: Ignores = { file: new Set(), lines: new Map() };
@@ -1961,7 +1971,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   const textFile = (f: ScanFile) => (options.untrusted ? !f.content.includes("\u0000") : isText(f));
   for (const f of files.filter(textFile)) {
     const lines = f.content.split(/\r?\n/);
-    ignoresByFile.set(f.path, readIgnores(f, lines, push));
+    if (options.allowIgnores?.(f.path) !== false) ignoresByFile.set(f.path, readIgnores(f, lines, push));
     scanSecrets(f, lines, push, options.untrusted);
     if (RUNTIME_WRITTEN.test(f.path) && !options.untrusted) continue;
     // A Codex sidecar whose policy cannot be read leaves its skill open to
@@ -2101,14 +2111,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       }
       if (isGraphqlTool(data)) {
         const at = keyLine(lines, "operations") ?? keyLine(lines, "transport");
-        for (const p of graphqlToolProblems(data, graphqlListReader(files, f.path))) {
+        for (const p of graphqlToolProblems(data, graphqlListReader(files, f.path, options.inventory))) {
           push("config/graphql-operations", f.path, /needs url:/.test(p) ? keyLine(lines, "transport") : at, `config/graphql-operations ${p}`, p);
         }
       }
       // A gRPC tool's .proto files, parsed as the runtime will (FOL-680).
       if (isGrpcTool(data)) {
         const keyOf = (p: string) => (/^(transport|target): |needs target:|not a host:port/.test(p) ? "target" : /^max_messages/.test(p) ? "max_messages" : /^(services|methods): /.test(p) ? (p.startsWith("services") ? "services" : "methods") : /list leaves no method/.test(p) ? (keyLine(lines, "methods") ? "methods" : "services") : "proto");
-        for (const p of grpcToolProblems(data, graphqlListReader(files, f.path))) {
+        for (const p of grpcToolProblems(data, graphqlListReader(files, f.path, options.inventory))) {
           const at = keyLine(lines, keyOf(p)) ?? keyLine(lines, "transport");
           push("config/grpc-proto", f.path, at, `config/grpc-proto ${p}`, p);
         }

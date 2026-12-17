@@ -75,7 +75,7 @@ test("configuration and code are refused, wherever the registry says they live",
   for (const [rel, kind] of cases) assert.equal(refusedBack(rel), kind, rel);
 });
 
-test("lookalike paths are data and still come back", () => {
+test("lookalike paths are outside the authored kinds", () => {
   for (const rel of [
     "agents/w/notes.md",
     "agents/w/outputs/flows.md",
@@ -347,5 +347,31 @@ test("a laptop step a person approved may write configuration and code with its 
   const roots = { agentDir: `${WS}/agents/retro`, workspaceRoot: WS, libraryRoot: "/data/acme/library", configWrites: true };
   for (const p of [`${WS}/agents/writer/agent.md`, `${WS}/skills/x/SKILL.md`, `${WS}/evals/case.md`]) {
     assert.equal(checkPaths("Write", { file_path: p }, roots).ok, true, p);
+  }
+});
+
+test("only approved source and declared data survive beside new scratch", (ctx) => {
+  const existing = "agents/a/reference.txt";
+  for (const baseline of [true, false]) {
+    const t = trees({
+      host: { [existing]: "before" }, handed: { [existing]: "before" },
+      out: { [existing]: "edit", "agents/new/agent.md": "new agent", "agents/a/frame.png": "scratch", "state/log": "next" },
+    });
+    try {
+      const open = fs.openSync;
+      const guard = ctx.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+        assert.notEqual(args[0], path.join(t.out, "agents/a/frame.png"), "scratch bytes must never be opened");
+        return open(...args);
+      });
+      const notes: string[] = [];
+      applyContainerChanges(t.host, t.out, baseline ? t.handed : undefined, undefined, undefined, { allowConfig: true, onScratch: s => notes.push(s) });
+      assert.equal(read(t.host, existing), baseline ? "edit" : "before");
+      assert.equal(read(t.host, "agents/new/agent.md"), "new agent");
+      assert.equal(read(t.host, "state/log"), "next");
+      assert.equal(read(t.host, "agents/a/frame.png"), null);
+      guard.mock.restore();
+      assert.equal(notes.length, 1);
+      assert.match(notes[0]!, /frame.png/);
+    } finally { t.done(); }
   }
 });
