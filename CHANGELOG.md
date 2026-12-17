@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [76.0.0] — 2026-12-17
+
+### Breaking changes
+
+- Clients using /v1/library must switch to the new shelf URLs. (8b619d1)
+
+### api
+
+- team shelves at /v1/<kind> (R1c) (#503) ([8b619d1](https://github.com/foldrun-io/foldrun-core/commit/8b619d1))
+
 ## [75.0.0] — 2026-12-17
 
 ### Breaking changes
