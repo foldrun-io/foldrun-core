@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { warmGate, untilFirstReply, markResponding, startFlowRun, waitForRun } from "../src/runner.ts";
+import { warmGate, untilFirstReply, markResponding, loadFlow, startFlowRun, waitForRun } from "../src/runner.ts";
 import { parseDriverLine } from "../src/run-container.ts";
 import { executeStep, type QueryFn } from "../src/step-exec.ts";
 import { parseFlow, type FlowStep, type StepRecord } from "../src/store.ts";
@@ -78,9 +78,23 @@ test("a step says once that its response began, and the signal crosses from the 
   assert.ok(plain && plain.e === "event" && !("responding" in plain), "only a literal true crosses");
 });
 
+test("warmGate: different requested models of the same agent have separate gates", async () => {
+  const a = { ...step("a"), requestModel: "opus" };
+  const b = { ...step("a"), requestModel: "sonnet" };
+  const sibling = { ...a };
+  const gate = warmGate([a, b, sibling], (s) => s.requestModel, 5);
+  assert.equal(gate.claim(a), null);
+  assert.equal(gate.claim(b), null);
+  const waiting = gate.claim(sibling);
+  assert.ok(waiting);
+  a.model = "claude-opus-4-5";
+  await gate.run(a, async () => {});
+  await waiting;
+});
+
 test("warmGate: siblings of one agent wait for the lead's first reply; other agents and lone steps do not", async () => {
   const [a1, a2, a3, b1, c1] = [step("a"), step("a"), step("a"), step("b"), step("a", "max")];
-  const gate = warmGate([a1, a2, a3, b1, c1], 5);
+  const gate = warmGate([a1, a2, a3, b1, c1], (s) => s.model, 5);
   // Claims are synchronous and in launch order: the first of an agent
   // leads, the rest get its gate — before anyone has awaited anything.
   assert.equal(gate.claim(a1), null, "the first of its agent leads");
@@ -114,7 +128,7 @@ test("warmGate: siblings of one agent wait for the lead's first reply; other age
 
 test("warmGate: a lead that fails before replying still opens the gate, and its failure is the caller's", async () => {
   const [a1, a2] = [step("a"), step("a")];
-  const gate = warmGate([a1, a2], 5);
+  const gate = warmGate([a1, a2], (s) => s.model, 5);
   assert.equal(gate.claim(a1), null);
   const a2Gate = gate.claim(a2)!;
   await assert.rejects(gate.run(a1, () => Promise.reject(new Error("pod never came up"))), /pod never came up/);
@@ -125,7 +139,7 @@ test("warmGate: a lead that fails before replying still opens the gate, and its 
 
 test("warmGate: a lead that is skipped instead of run still opens its gate", async () => {
   const [a1, a2] = [step("a"), step("a")];
-  const gate = warmGate([a1, a2], 5);
+  const gate = warmGate([a1, a2], (s) => s.model, 5);
   assert.equal(gate.claim(a1), null);
   const a2Gate = gate.claim(a2)!;
   let through = false;
@@ -175,4 +189,38 @@ test("in a stub run, the copies of a fan-out after the first say they waited", a
     else process.env.FOLDRUN_STUB_STEP = prevStub;
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("parallel subflows warm separate caches for the same agent on different inherited models", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-warm-"));
+  const prevData = process.env.FOLDRUN_DATA;
+  const prevStub = process.env.FOLDRUN_STUB_STEP;
+  t.after(() => {
+    if (prevData === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prevData;
+    if (prevStub === undefined) delete process.env.FOLDRUN_STUB_STEP;
+    else process.env.FOLDRUN_STUB_STEP = prevStub;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_STUB_STEP = "1";
+  const ws = path.join(root, "acme/workspaces/desk");
+  const agentDir = path.join(ws, "agents/a");
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(path.join(agentDir, "agent.md"), "---\nname: a\n---\nStub.\n");
+  fs.writeFileSync(path.join(agentDir, "stub.md"), "handled");
+  fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+  const flows = path.join(ws, "flows");
+  fs.mkdirSync(flows);
+  fs.writeFileSync(path.join(flows, "parent.md"), "1. [[flow:quick]]\n1. [[flow:deep]]\n1. [[flow:quick]]\n");
+  fs.writeFileSync(path.join(flows, "quick.md"), "---\nmodel: haiku\n---\n1. [[a]]\n");
+  fs.writeFileSync(path.join(flows, "deep.md"), "---\nmodel: opus\n---\n1. [[a]]\n");
+
+  const flow = loadFlow("acme", "desk", "parent");
+  assert.ok(flow);
+  const run = startFlowRun("acme", "desk", flow.steps, flow.name);
+  const { run: finished } = await waitForRun("acme", "desk", run.id, 30_000);
+  assert.equal(finished?.status, "completed");
+  assert.deepEqual(finished.steps.map((s) => [s.model, s.modelSource]), [["haiku", "flow"], ["opus", "flow"], ["haiku", "flow"]]);
+  assert.deepEqual(finished.steps.map((s) => s.events.some((e) => e.text.startsWith("prompt cache: waiting"))), [false, false, true]);
 });

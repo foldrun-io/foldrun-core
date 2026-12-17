@@ -58,14 +58,14 @@ name: digest
 `;
 
 test("editing one step touches only that step's managed options", () => {
-  const out = updateFlowStep(FLOW, 1, { model: "fast", loop: 2, until: "SHIP IT", retry: null });
+  const out = updateFlowStep(FLOW, 1, { timeout: 300, loop: 2, until: "SHIP IT", retry: null });
   const flow = parseFlow("digest.md", out);
-  assert.equal(flow.steps[1].model, "fast");
+  assert.equal(flow.steps[1].timeout, 300);
   assert.equal(flow.steps[1].loop, 2);
   assert.equal(flow.steps[1].until, "SHIP IT");
   assert.equal(flow.steps[1].retry, undefined, "null cleared it");
   assert.equal(flow.steps[1].verify, "test -s outputs/post.md", "unmanaged option survives");
-  assert.equal(flow.steps[0].model, undefined, "the other step is untouched");
+  assert.equal(flow.steps[0].timeout, undefined, "the other step is untouched");
   assert.match(out, /# a comment that must survive/);
 });
 
@@ -92,7 +92,7 @@ test("limits: written on one line, read back the same, cleared with null; a bad 
 });
 
 test("an index off the end refuses rather than writing garbage", () => {
-  assert.throws(() => updateFlowStep(FLOW, 9, { model: "fast" }), /no agent line 9/);
+  assert.throws(() => updateFlowStep(FLOW, 9, { retry: 1 }), /no agent line 9/);
 });
 
 
@@ -193,4 +193,27 @@ test("wait: understands units, clamps at 30 days, refuses nonsense", () => {
 test("a delegate list strips wikilink brackets and caps at five", () => {
   const raw = "---\nname: d\n---\n\n1. [[boss]] — choose\n   delegate: [[a]], b, [[c]], d, e, f, g\n";
   assert.deepEqual(parseFlow("d.md", raw).steps[0].delegate, ["a", "b", "c", "d", "e"]);
+});
+
+test("updateFlowStep refuses a multiline retry mapping", () => {
+  for (const newline of ["\n", "\r\n"]) {
+    assert.throws(
+      () => updateFlowStep(FLOW, 1, { retry: `{times: 2,${newline} model: opus}` }),
+      /retry: write retry on one line/,
+    );
+  }
+  const out = updateFlowStep(FLOW, 1, { retry: "{times: 2, model: opus}" });
+  assert.deepEqual(parseFlow("f.md", out).steps[1].retryModels, ["opus"]);
+});
+
+test("updateFlowStep refuses command retry settings and writes retry counts", () => {
+  const command = "1. [[writer]]\n   run: make test\n";
+  for (const retry of ["{times: 2, model: opus}", "{times: 2, effort: high}"]) {
+    assert.throws(() => updateFlowStep(command, 0, { retry }), /a run: line calls no model; retry: takes a count only/);
+  }
+  for (const retry of [2, "{times: 2}"]) {
+    const flow = parseFlow("f.md", updateFlowStep(command, 0, { retry }));
+    assert.equal(flow.steps[0].retry, 2);
+    assert.equal(flow.steps[0].problems, undefined);
+  }
 });

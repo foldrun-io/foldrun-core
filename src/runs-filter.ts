@@ -61,7 +61,7 @@ export const isEmptyFilter = (f: RunFilter) => Object.keys(f).length === 0;
 type FilterableStep = {
   agent: string;
   model?: string;
-  /** The models its attempts ran on (FOL-661 `model: [a, b]`): the index's list, a whole record's rows. Never
+  /** The models its attempts ran on (FOL-661 `retry.model`): the index's list, a whole record's rows. Never
    *  the step's configured list (`models`), which names models no attempt may have reached. */
   ranModels?: string[];
   tries?: { model?: string }[] | null;

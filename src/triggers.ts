@@ -135,7 +135,7 @@ export async function fireChainedFlows(tenant: string, workspace: string, finish
         // FOL-796: a new run, so its run.before hooks are asked (door flow).
         const run = await whileStartBusy(() => enqueueAutoStart(tenant, workspace, withTask(flow.steps, "previous_run", body), flow.name, flow.model, [
           `after:${finished.flow}`,
-        ], null, { ...(finished.test ? { test: true } : {}), ...(payer ? { payer } : {}), start: autoStart("flow", flow, body) }));
+        ], null, { ...(finished.test ? { test: true } : {}), ...(payer ? { payer } : {}), effortOverride: flow.effort ?? null, start: autoStart("flow", flow, body) }));
         started.push(run.id);
         opsLog("info", "trigger.flow_started", { tenant, workspace, flow: flow.name, runId: run.id, kind: "previous_run", outcome: finished.status });
       } catch (err) {
@@ -204,7 +204,7 @@ export async function fireStorageTriggers(
         // FOL-796: a new run, so its run.before hooks are asked (door storage).
         const run = await whileStartBusy(() => enqueueAutoStart(tenant, workspace, withTask(flow.steps, "storage_event", body), flow.name, flow.model, [
           "storage",
-        ], null, { ...(payer ? { payer } : {}), start: autoStart("storage", flow, body) }));
+        ], null, { ...(payer ? { payer } : {}), effortOverride: flow.effort ?? null, start: autoStart("storage", flow, body) }));
         started.push(run.id);
       } catch (err) {
         await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err), ...(gate.window ? { window: gate.window } : {}) });

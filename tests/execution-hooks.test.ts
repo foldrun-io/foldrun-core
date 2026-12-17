@@ -15,6 +15,7 @@ import { createFlowRun, driveRun, recordAttempt, startFlowRun, waitForRun } from
 import { loadCatalog } from "../src/catalog.ts";
 import { executionMeter, executionTries, meteredSteps, readRun, runExecutions, runFailure, runListMeter, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { resolveModel } from "../src/model-names.ts";
+import { matchesRunFilter } from "../src/runs-filter.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
 
@@ -145,6 +146,52 @@ test("an on-fail rescue is its own execution with its own try row; a refusal als
   });
 });
 
+test("an on-fail rescue keeps comparison settings after the failed step used retry settings", async () => {
+  const settings: unknown[][] = [];
+  await withHooks(async ({ input }) => {
+    settings.push([input.model, input.effort]);
+    return settings.length < 3 ? bad() : ok();
+  }, () => null, async () => {
+    const run = startFlowRun("acme", "desk", [
+      step({ model: "sonnet", effort: "medium", retry: 1, retryModels: ["haiku"], retryEffort: "low", onFail: "pricey" }),
+    ], "eval:compare", "opus", [], "high");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.deepEqual(settings, [
+      [resolveModel("sonnet"), "medium"], [resolveModel("haiku"), "low"], [resolveModel("sonnet"), "medium"],
+    ]);
+    const rescue = done.steps.find((s) => s.rescueOf === "worker")!;
+    assert.deepEqual(rescue.tries?.map((t) => [t.modelSource, t.effortSource]), [["request", "request"]]);
+  });
+});
+
+test("a billed rescue whose provider refuses it does not contribute a model", async () => {
+  let launches = 0;
+  await withHooks(async () => {
+    launches++;
+    return bad();
+  }, () => null, async (calls) => {
+    const prev = platform.ownModelKeys;
+    registerPlatform({ ownModelKeys: () => false });
+    try {
+      const file = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/pricey/agent.md");
+      fs.writeFileSync(file, "---\nname: pricey\nmodel: opus\nprovider: { base_url: 'https://example.invalid' }\n---\nWork.\n");
+      const run = startFlowRun("acme", "desk", [step({ onFail: "pricey" })], "f", "sonnet");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.status, "failed");
+      assert.equal(launches, 1);
+      assert.ok(calls.admit.some((call) => call.agent === "pricey"));
+      const rescue = done.steps.find((s) => s.rescueOf === "worker")!;
+      assert.equal(rescue.status, "failed");
+      assert.equal(rescue.model, undefined);
+      assert.deepEqual(rescue.tries?.map((t) => t.model), [undefined]);
+      assert.equal(matchesRunFilter(done, { model: "opus" }), false);
+    } finally {
+      registerPlatform({ ownModelKeys: prev });
+    }
+  });
+});
+
 test("an execution's meter bills each try at the size it ran at, and its own bytes", () => {
   const run = {
     steps: [
@@ -181,18 +228,59 @@ test("without billing hooks a rescue's record is exactly as before: no try row o
   }, false);
 });
 
-test("admission is asked for the model the step will run on: the agent's own when the step names none", async () => {
+test("admission is asked for the model the step will run on: the agent's own before the flow default", async () => {
   await withHooks(async () => ok(), () => null, async (calls) => {
-    const run = startFlowRun("acme", "desk", [step({ agent: "pricey" })], "f");
+    const run = startFlowRun("acme", "desk", [step({ agent: "pricey" })], "f", "haiku");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "completed");
     assert.equal(calls.admit[0].model, resolveModel("opus"));
   });
 });
 
+test("admission reads only the target agent's model, and skips that read for an explicit model", async (t) => {
+  const readFileSync = fs.readFileSync;
+  const reads: string[] = [];
+  let atAdmission: string[] = [];
+  await withHooks(async () => ok(), () => {
+    atAdmission = [...reads];
+    return "stop at admission";
+  }, async (calls) => {
+    const read = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+      const [file] = args;
+      if (typeof file === "string" && file.endsWith("/agent.md")) reads.push(path.basename(path.dirname(file)));
+      return readFileSync(...args);
+    });
+    try {
+      for (const model of [undefined, "haiku"]) {
+        const run = createFlowRun("acme", "desk", [step({ agent: "pricey", model })], "f");
+        reads.length = 0;
+        await driveRun("acme", "desk", run);
+        assert.equal(calls.admit.at(-1)?.model, resolveModel(model ?? "opus"));
+        // The driver reads the whole team once for budgets before admission.
+        const teamReads = ["fixer", "pricey", "worker"];
+        assert.deepEqual(atAdmission, model ? teamReads : [...teamReads, "pricey"]);
+      }
+    } finally {
+      read.mock.restore();
+    }
+  });
+});
+
+test("retry names the same funded model and overrides effort without changing payer", async () => {
+  let n = 0;
+  await withHooks(async () => (++n === 1 ? bad() : ok()), () => null, async (calls) => {
+    const run = startFlowRun("acme", "desk", [step({ agent: "pricey", retry: 1, retryModels: ["opus"], retryEffort: "high" })], "f", "haiku");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.equal(calls.admit.some(c => c.modelChange), false);
+    assert.deepEqual(done.steps[0].tries?.map(t => [t.modelSource, t.effortSource]), [["agent", "default"], ["retry", "retry"]]);
+    assert.equal(done.steps[0].effort, "high");
+  });
+});
+
 test("a retry on another model is admitted again; refused, the run ends refused, said as the reason", async () => {
   await withHooks(async () => bad(), (_s, admits, model) => (admits === 2 && model === resolveModel("opus") ? "Max models are paid from bought credit only" : null), async (calls) => {
-    const run = startFlowRun("acme", "desk", [step({ retry: 1, models: ["haiku", "opus"] }), step({ group: 2 })], "f");
+    const run = startFlowRun("acme", "desk", [step({ retry: 1, retryModels: ["opus"] }), step({ group: 2 })], "f", "haiku");
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "failed");
     const change = calls.admit.find((c) => c.modelChange);
@@ -423,6 +511,33 @@ test("a retry whose agent's model changed since the last try is admitted again, 
     assert.ok(calls.admit.some((c) => c.modelChange && c.model === "opus"));
     assert.equal(n, 1, "the opus try never ran");
     assert.equal(done?.status, "failed");
+  });
+});
+
+test("a launch-refused retry without a model list keeps the last model that ran", async () => {
+  const model = "haiku";
+  let launches = 0;
+  await withHooks(async () => {
+    launches++;
+    const file = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md");
+    fs.writeFileSync(file, "---\nname: worker\nmodel: opus\n---\nWork.\n");
+    return bad();
+  }, () => null, async () => {
+    const file = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents/worker/agent.md");
+    fs.writeFileSync(file, `---\nname: worker\nmodel: ${model}\n---\nWork.\n`);
+    const stepAdmit = platform.stepAdmit;
+    registerPlatform({ stepAdmit: async (ask) => ask.supply && ask.model === "opus" ? "no credit at launch" : null });
+    try {
+      const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(done?.billingRefused, "no credit at launch");
+      assert.equal(launches, 1);
+      assert.equal(done.steps[0].models, undefined);
+      assert.deepEqual([done.steps[0].model, done.steps[0].modelSource], [model, "agent"]);
+      assert.deepEqual(done.steps[0].tries?.map(attempt => attempt.model), [model, undefined]);
+    } finally {
+      registerPlatform({ stepAdmit });
+    }
   });
 });
 
@@ -809,12 +924,12 @@ test("a lost slim go's bytes and size are its own; the full go's row counts what
 // repriced.
 
 /** A gateway catalogue on disk for `base`, fresh: two models at prices far apart. */
-function catalogAt(base: string, models: Record<string, number>): void {
+function catalogAt(base: string, models: Record<string, number>, efforts: Record<string, string[]> = {}): void {
   const u = new URL(base);
   const own = u.port || (u.pathname && u.pathname !== "/") ? `-${crypto.createHash("sha256").update(base.replace(/\/+$/, "")).digest("hex").slice(0, 12)}` : "";
   const file = path.join(process.env.FOLDRUN_DATA!, "catalog", `${u.hostname}${own}.json`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const rows = Object.entries(models).map(([id, per]) => ({ id, name: id, contextLength: null, promptPrice: per, completionPrice: per, tools: true, reasoning: null, efforts: null }));
+  const rows = Object.entries(models).map(([id, per]) => ({ id, name: id, contextLength: null, promptPrice: per, completionPrice: per, tools: true, reasoning: null, efforts: efforts[id] ?? null }));
   fs.writeFileSync(file, JSON.stringify({ baseUrl: base, fetchedAt: new Date().toISOString(), models: rows }));
 }
 
@@ -862,7 +977,7 @@ test("a busy provider's retry inside one attempt: each go is its own row, billed
 });
 
 // 17, 17d: fails before B3b-4 (the primary's go dropped; the fallback priced at the primary's wire).
-test("a fallback go and the primary go it replaced are two rows, each priced at its own wire on its own key", async () => {
+test("a primary go and its fallback each record their own wire, price and fitted effort", async () => {
   const restore = withEnv({
     ANTHROPIC_BASE_URL: "http://cat.invalid",
     ANTHROPIC_DEFAULT_SONNET_MODEL: "prim-model",
@@ -871,21 +986,25 @@ test("a fallback go and the primary go it replaced are two rows, each priced at 
     FOLDRUN_FALLBACK_SONNET_MODEL: "fb-model",
   });
   try {
+    const sentEfforts: unknown[] = [];
     const fake: Fake = async (a) => {
+      sentEfforts.push(a.input.effort);
       if (a.env.ANTHROPIC_DEFAULT_SONNET_MODEL === "fb-model") return { ...ok(0), usage: usage(1000) };
       a.emit("error", "API Error: 402 credit balance is too low");
       return { ...bad(0), usage: usage(100) };
     };
     await withHooks(fake, () => null, async () => {
       // The primary's list names fb-model too, at another price: the fallback's own gateway decides (Codex r1).
-      catalogAt("http://cat.invalid", { "prim-model": 0.000001, "fb-model": 0.5 });
-      catalogAt("http://fallback.invalid", { "fb-model": 0.001 });
-      const run = startFlowRun("acme", "desk", [step()], "f");
+      catalogAt("http://cat.invalid", { "prim-model": 0.000001, "fb-model": 0.5 }, { "prim-model": ["low"] });
+      catalogAt("http://fallback.invalid", { "fb-model": 0.001 }, { "fb-model": ["high"] });
+      const run = startFlowRun("acme", "desk", [step({ effort: "max" })], "f");
       const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
       const s = done!.steps[0];
       assert.equal(done!.status, "completed");
       assert.equal(s.tries?.length, 2, "the primary's go is a row of its own");
       const [prim, fb] = s.tries!;
+      assert.deepEqual(sentEfforts, ["low", "high"]);
+      assert.deepEqual(s.tries!.map((t) => [t.effort, t.requestedEffort]), [["low", "max"], ["high", "max"]]);
       assert.equal(prim.wire, "prim-model");
       assert.equal(fb.wire, "fb-model");
       assert.equal(prim.supply, "operator");
@@ -899,8 +1018,76 @@ test("a fallback go and the primary go it replaced are two rows, each priced at 
   }
 });
 
+test("live sandbox admission uses the funded model and wire ID after an agent edit", async () => {
+  const attached: string[] = [];
+  await withHooks(async ({ resume, input }) => {
+    assert.equal(input.model, "haiku");
+    if (resume) attached.push(resume.ref);
+    return ok();
+  }, () => null, async (calls) => {
+    const before = platform.sandboxResumable;
+    registerPlatform({ sandboxResumable: (kind) => kind === "fake" });
+    try {
+      const run = createFlowRun("acme", "desk", [step({ agent: "pricey", flowModel: "haiku" })], "f", "running");
+      const id = "x-00000000000000aa";
+      Object.assign(run.steps[0], {
+        status: "running",
+        attempts: 1,
+        sandbox: { kind: "fake", ref: "pod-haiku", consumed: 1, since: new Date().toISOString() },
+        model: "haiku",
+        modelSource: "flow",
+        executionId: id,
+        executionRun: run.id,
+        executionAdmitted: id,
+        executionAgentModel: "haiku",
+        executionModelSource: "flow",
+        executionModel: "haiku|launch-haiku",
+      });
+      writeRun("acme", "desk", run);
+
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      assert.equal(readRun("acme", "desk", run.id)?.status, "completed");
+      assert.deepEqual(attached, ["pod-haiku"]);
+      assert.deepEqual(calls.admit, [{ step: 0, id, resume: true, model: "haiku", wireModel: "launch-haiku", modelChange: undefined, agent: "pricey" }]);
+    } finally {
+      registerPlatform({ sandboxResumable: before });
+    }
+  });
+});
+
+test("a recovered terminal attempt records its model only with evidence that a go ran", async () => {
+  await withHooks(async () => assert.fail("a terminal attempt must not run again"), () => null, async () => {
+    for (const launch of ["refused", "waiting", "launched"]) {
+      const run = createFlowRun("acme", "desk", [step({ agent: "pricey" })], "f", "running");
+      const s = run.steps[0];
+      const at = new Date().toISOString();
+      const execution = "x-00000000000000ab";
+      Object.assign(s, {
+        status: "failed", attempts: 1, tryStartedAt: at, tryEventsFrom: 0, finishedAt: at,
+        executionId: execution, executionRun: run.id, executionAdmitted: execution, executionModel: "opus|opus",
+        attemptPending: 1, model: "opus", modelSource: "agent", requestedEffort: "high", effortSource: "agent",
+      });
+      if (launch !== "refused") s.goes = [{
+        go: "att_00000000000000000a", open: true, status: "failed", execution,
+        startedAt: at, finishedAt: at, costUsd: null, tokens: null, computeSecs: null,
+        ...(launch === "launched" ? { rentFrom: at } : {}),
+      }];
+      writeRun("acme", "desk", run);
+
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const done = readRun("acme", "desk", run.id)!;
+      const recovered = done.steps[0];
+      const model = launch === "launched" ? "opus" : undefined;
+      assert.equal(recovered.attemptPending, undefined);
+      assert.equal(recovered.model, model, launch);
+      assert.deepEqual(recovered.tries?.map((row) => row.model), [model], launch);
+      assert.equal(matchesRunFilter(done, { model: "opus" }), launch === "launched", launch);
+    }
+  });
+});
+
 // 17c: fails before B3b-4 (a re-attached go priced at the new map and sized at the new settings).
-test("a go re-attached after the tier map and size settings changed is priced and sized as it started", async () => {
+test("a re-attached go keeps its launch price, size and effective effort", async () => {
   const restore = withEnv({ ANTHROPIC_BASE_URL: "http://cat.invalid", ANTHROPIC_DEFAULT_SONNET_MODEL: "new-model", FOLDRUN_RUNNER_CPUS: "4", FOLDRUN_RUNNER_MEMORY: "8Gi" });
   try {
     let resumed = false;
@@ -925,6 +1112,9 @@ test("a go re-attached after the tier map and size settings changed is priced an
           executionRun: run.id,
           executionAdmitted: "x-00000000000000aa",
           executionModel: "sonnet|old-model",
+          effort: "low",
+          requestedEffort: "max",
+          effortSource: "agent",
           executionSupply: "operator",
           supply: "operator",
           attemptPending: 1,
@@ -942,6 +1132,7 @@ test("a go re-attached after the tier map and size settings changed is priced an
         const [row] = s.tries!;
         assert.equal(row.go, "att_00000000000000000a");
         assert.equal(row.wire, "old-model");
+        assert.deepEqual([row.effort, row.requestedEffort, row.effortSource], ["low", "max", "agent"]);
         assert.deepEqual(row.reserved, { cpus: 1, memGiB: 2, diskGiB: 10 }, "the size it held, not today's settings");
         assert.ok(Math.abs((row.costUsd ?? 0) - 2000 * 0.001) < 1e-9, `priced at the wire it started on (${row.costUsd})`);
         assert.equal(executionMeter(done, s.executionId!).compute.coreSecs, 10, "10 s × 1 core");
@@ -1245,4 +1436,52 @@ test("a step skipped on a later loop cycle keeps the work its earlier cycle did 
   const run = { id: "r1", steps: [{ agent: "a", instruction: "", group: 1, optional: false, status: "skipped", events: [], result: null, costUsd: 2, computeSecs: 10, attempts: 1, tries: [row] }] } as unknown as RunRecord;
   const m = runListMeter(run);
   assert.deepEqual([m.tokenCostUsd, m.compute.coreSecs], [2, 20]);
+});
+
+test("retry models are used with metering hooks alone", async () => {
+  const models: string[] = [];
+  await withHooks(async ({ input }) => {
+    models.push(input.model);
+    return models.length === 1 ? bad() : ok();
+  }, () => null, async (calls) => {
+    registerPlatform({ stepAdmit: undefined });
+    const run = startFlowRun("acme", "desk", [step({ retry: 1, retryModels: ["opus"] })], "f", "haiku");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.deepEqual(models, [resolveModel("haiku"), resolveModel("opus")]);
+    assert.deepEqual(done.steps[0].tries?.map(t => t.modelSource), ["flow", "retry"]);
+    assert.equal(calls.attempted.length, 2);
+    assert.equal(calls.closed.length, 1);
+  });
+});
+
+test("explicit model and effort return on attempt one after a retry and loop", async () => {
+  let workerCalls = 0;
+  let fixerCalls = 0;
+  const settings: unknown[][] = [];
+  await withHooks(async ({ input }) => {
+    if (input.model === resolveModel("haiku")) {
+      return { ...ok(), result: ++fixerCalls === 1 ? "again" : "DONE" };
+    }
+    const n = ++workerCalls;
+    return n % 2 === 1 ? bad() : ok();
+  }, () => null, async () => {
+    registerPlatform({
+      stepAttempted: async ({ run, step: i }) => {
+        const s = run.steps[i];
+        if (s.agent === "worker") settings.push([s.model, s.effort, s.modelSource, s.effortSource]);
+      },
+    });
+    const steps = [
+      step({ model: "sonnet", effort: "low", retry: 1, retryModels: ["opus"], retryEffort: "high" }),
+      step({ agent: "fixer", group: 2, loop: 1, until: "DONE" }),
+    ];
+    const run = startFlowRun("acme", "desk", steps, "f", "haiku");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed");
+    assert.deepEqual(settings, [
+      ["sonnet", "low", "request", "request"], ["opus", "high", "retry", "retry"],
+      ["sonnet", "low", "request", "request"], ["opus", "high", "retry", "retry"],
+    ]);
+  });
 });

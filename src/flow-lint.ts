@@ -21,8 +21,8 @@ import { contextStepWarnings } from "./step-reuse.ts";
  *  ones expandSubflows does not carry into the nested steps. */
 const SUBFLOW_DROPPED: [keyof FlowStep, string][] = [
   ["approve", "an approval (!)"], ["when", "when:"], ["case", "case:"], ["else", "else:"],
-  ["retry", "retry:"], ["timeout", "timeout:"], ["verify", "verify:"], ["model", "model:"],
-  ["effort", "effort:"], ["onFail", "on-fail:"], ["waitSecs", "wait:"], ["waitFor", "wait:"],
+  ["retry", "retry:"], ["timeout", "timeout:"], ["verify", "verify:"],
+  ["onFail", "on-fail:"], ["waitSecs", "wait:"], ["waitFor", "wait:"],
   ["ask", "ask:"], ["preview", "preview:"], ["delegate", "delegate:"], ["loop", "loop:"],
   ["until", "until:"], ["each", "each:"], ["max", "max:"], ["output", "output:"],
   ["schema", "schema:"], ["parallel", "parallel:"], ["maxTurns", "max_turns:"], ["limits", "limits:"],

@@ -176,7 +176,8 @@ test("the catalogue reads OpenRouter's cache prices", () => {
 
 // ---------------------------------------------------------------- lint
 
-import { parseFlow } from "./src/store.ts";
+import { listAgents, parseFlow } from "./src/store.ts";
+import { loadFlow } from "./src/runner.ts";
 
 const AGENTS = [
   { name: "writer", model: "acme/prose-only", usesTools: true },
@@ -197,13 +198,14 @@ test("a toolless agent on a toolless model is fine — nothing to warn about", (
   assert.deepEqual(lintFlowModels(flow, AGENTS, readCatalog(BASE)), []);
 });
 
-test("a step override rescues the agent's bad default", () => {
+test("the agent's own model wins over the flow, which fills in an unset model", () => {
   seed([TOOLLESS, TOOLED]);
   const flow = parseFlow(
     "f.md",
-    `---\nname: f\n---\n\n1. [[writer]] — draft it\n   model: acme/agentic\n`,
+    `---\nname: f\nmodel: acme/agentic\n---\n\n1. [[writer]] — draft it\n   model: acme/agentic\n`,
   );
-  assert.deepEqual(lintFlowModels(flow, AGENTS, readCatalog(BASE)), []);
+  assert.equal(lintFlowModels(flow, AGENTS, readCatalog(BASE)).length, 1);
+  assert.deepEqual(lintFlowModels(flow, [{ name: "writer", usesTools: true }], readCatalog(BASE)), []);
 });
 
 test("a family remapped by the provider block is checked as the wire id", () => {
@@ -218,6 +220,42 @@ test("a family remapped by the provider block is checked as the wire id", () => 
   assert.deepEqual(good, []);
   // Unmapped, "haiku" is unknown to this catalogue: no opinion, no warning.
   assert.deepEqual(lintFlowModels(flow, agents, readCatalog(BASE)), []);
+});
+
+test("model lint follows the expanded step's flow, agent and explicit request precedence", () => {
+  seed([TOOLLESS, TOOLED]);
+  const flows = path.join(dir, "acme/workspaces/desk/flows");
+  fs.mkdirSync(flows, { recursive: true });
+  fs.writeFileSync(path.join(flows, "outer.md"), "---\nname: outer\nmodel: acme/agentic\n---\n\n1. [[flow:child]]\n");
+  fs.writeFileSync(path.join(flows, "child.md"), "---\nname: child\nmodel: acme/prose-only\n---\n\n1. [[writer]]\n");
+  const flow = loadFlow("acme", "desk", "outer")!;
+  const catalog = readCatalog(BASE);
+  const writer = { name: "writer", usesTools: true };
+  const warnings = lintFlowModels(flow, [writer], catalog);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /writer.*acme\/prose-only.*cannot call tools/);
+  const capable = { ...writer, model: "acme/agentic" };
+  assert.deepEqual(lintFlowModels(flow, [capable], catalog), []);
+  flow.steps[0].model = "acme/prose-only";
+  assert.equal(lintFlowModels(flow, [capable], catalog).length, 1);
+  flow.steps[0].model = "acme/agentic";
+  assert.deepEqual(lintFlowModels(flow, [writer], catalog), []);
+});
+
+test("model lint checks reachable entries of a legacy list only when retryModels is absent", () => {
+  seed([TOOLLESS, TOOLED]);
+  const flow = parseFlow("f.md", "1. [[writer]]\n");
+  const [step] = flow.steps;
+  step.models = ["acme/agentic", "acme/prose-only", "acme/unlisted"];
+  const catalog = readCatalog(BASE);
+  const agents = [{ name: "writer", model: "acme/agentic", usesTools: true }];
+  assert.deepEqual(lintFlowModels(flow, agents, catalog), []);
+  step.retry = 1;
+  const warnings = lintFlowModels(flow, agents, catalog);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /acme\/prose-only.*cannot call tools/);
+  step.retryModels = ["acme/agentic"];
+  assert.deepEqual(lintFlowModels(flow, agents, catalog), []);
 });
 
 test("no catalogue, no lint — the editor works offline", () => {
@@ -261,4 +299,25 @@ test("a request below the floor climbs to the lowest supported level", () => {
   const fit = clampEffort(readCatalog(BASE), "acme/deep-only", "low");
   assert.equal(fit.effort, "high");
   assert.match(fit.note!, /effort: low runs as high/);
+});
+
+test("catalogue lint checks the flow model when the agent's model is blank", () => {
+  seed([TOOLLESS, TOOLED]);
+  const flow = parseFlow("f.md", "---\nmodel: acme/prose-only\n---\n1. [[writer]] — go\n");
+  for (const model of ["", "  "]) {
+    const [warning] = lintFlowModels(flow, [{ name: "writer", model, usesTools: true }], readCatalog(BASE));
+    assert.match(warning.message, /acme\/prose-only.*cannot call tools/);
+  }
+});
+
+test("catalogue lint continues past a non-string model from agent frontmatter", () => {
+  seed([TOOLLESS, TOOLED]);
+  const agentDir = path.join(dir, "acme/workspaces/desk/agents/writer");
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(path.join(agentDir, "agent.md"), "---\nname: writer\nmodel: 42\n---\n");
+  const agents = listAgents("acme", "desk").map(({ name, model }) => ({ name, model, usesTools: true }));
+  assert.equal(agents[0]?.model, 42);
+  const flow = parseFlow("f.md", "---\nmodel: acme/prose-only\n---\n1. [[writer]]\n2. [[editor]]\n");
+  const warnings = lintFlowModels(flow, [...agents, { name: "editor", model: TOOLLESS.id, usesTools: true }], readCatalog(BASE));
+  assert.deepEqual(warnings.map((w) => w.step), [0, 1]);
 });

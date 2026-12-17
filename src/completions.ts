@@ -261,8 +261,8 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "trigger", insert: "trigger: manual" },
     { label: "schedule", insert: "schedule: \"0 6 * * MON\"" },
     { label: "timezone", insert: "timezone: Australia/Sydney" },
-    { label: "model", insert: "model: ", hint: "every agent in the flow, unless its line says" },
-    { label: "effort", insert: "effort: high", hint: "every agent in the flow, unless its line says" },
+    { label: "model", insert: "model: ", hint: "for agents that leave this unset" },
+    { label: "effort", insert: "effort: high", hint: "for agents that leave this unset" },
   ],
   evalFile: [
     { label: "name", insert: "name: " },
@@ -382,14 +382,12 @@ const ASSERTIONS: Completion[] = [
 /** Insert templates for the common step options; the schema adds the rest (STEP_OPTIONS below). */
 const STEP_OPTION_TEMPLATES: Completion[] = [
   { label: "when", insert: "when: ", hint: "skip unless prior results mention it" },
-  { label: "retry", insert: "retry: 1" },
+  { label: "retry", insert: "retry: 1", hint: "or retry: {times: 2, model: [sonnet, opus], effort: high}" },
   { label: "timeout", insert: "timeout: 300", hint: "seconds" },
   { label: "verify", insert: "verify: ", hint: "shell command, or contains:/matches:/file:/judge:" },
   { label: "run", insert: "run: ", hint: "run this shell command in the agent's sandbox, no model" },
   { label: "output", insert: "output: json", hint: "the agent returns a JSON value" },
   { label: "each", insert: "each: items", hint: "fan out: lines | items | rows of <csv>" },
-  { label: "model", insert: "model: " },
-  { label: "effort", insert: "effort: high", hint: "this agent in this flow only" },
   { label: "approve", insert: "approve: true", hint: "pause for a human" },
 ];
 
@@ -493,6 +491,13 @@ function scalarLength(rest: string, delimiter?: RegExp): number {
   return rest.length - value.length + scalar.length;
 }
 
+// Consume quoted YAML scalars whole so their commas and brackets stay in the value.
+const quotedYamlScalar = String.raw`"(?:\\.|[^"\\])*"|'(?:''|[^'])*'`;
+const retryMappingPrefix = String.raw`^\s+retry:\s*\{(?:${quotedYamlScalar}|[^"'{}])*?\b(model|effort):\s*`;
+const retryListPrefix = String.raw`(?:\[(?:(?:\s*(?:${quotedYamlScalar})\s*|[^"',{}\[\]]*),)*\s*)?`;
+const retryPartialScalar = String.raw`("(?:\\.|[^"\\])*"?|'(?:''|[^'])*'?|[^"',{}\[\]]*)$`;
+const RETRY_VALUE = new RegExp(retryMappingPrefix + retryListPrefix + retryPartialScalar);
+
 /**
  * What can go at the cursor?
  * @returns null when nothing sensible can be suggested.
@@ -557,7 +562,6 @@ export function completionsAt(
       case "skills": return skillItems;
       case "secrets": return vocab.secrets.map((label) => ({ label, hint: "secret" }));
       case "agents": case "delegate": case "subagents": return agents;
-      case "model": return step ? models : undefined;
       case "after": return spec && schemaKind === "flow" ? flows : undefined;
       case "when": return [{ label: "schema" }, { label: "urgent" }];
       case "expect": return ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` }));
@@ -704,6 +708,17 @@ export function completionsAt(
     };
   }
 
+  // Retry models are positional. A later retry can repeat an earlier model.
+  const retryValue = step && RETRY_VALUE.exec(line);
+  if (retryValue) {
+    const [, key, typed] = retryValue;
+    const query = typed.trimStart().replace(/^["']/, "");
+    const from = cursor - typed.trimStart().length;
+    const to = from + scalarLength(text.slice(from).split(/[\r\n]/, 1)[0], /[,\]}]/);
+    const items = filter(key === "model" ? models : EFFORTS, query).map(m => ({ ...m, insert: yamlScalar(m.label, true) }));
+    return items.length && to >= cursor ? { from, to, query, title: `retry.${key}`, items } : null;
+  }
+
   // 3. Inside an unclosed inline list — `methods: [GET, ` — offer what hasn't
   //    been chosen yet, one at a time. Fixed combinations were the wrong
   //    model: nobody wants a menu of every permutation, they want to add the
@@ -725,13 +740,12 @@ export function completionsAt(
         .map((s) => listIdentity(key, s.trim()))
         .filter(Boolean);
       if (key === "after" && chosen.length) return null;
-      const positional = step && key === "model";
-      const remaining = positional ? all : all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
+      const remaining = all.filter((m) => !chosen.includes(listIdentity(key, m.label)));
       const from = cursor - typed.length;
       const value = text.slice(from).split(/[\r\n]/, 1)[0];
       const to = from + scalarLength(value, /[,\]]/);
       if (to < cursor) return null;
-      const closeList = !positional && (key === "after" || remaining.length === 1) && !/^\s*[,\]]/.test(text.slice(to));
+      const closeList = (key === "after" || remaining.length === 1) && !/^\s*[,\]]/.test(text.slice(to));
       const items = filter(remaining, partial).map((m) => ({
         ...m,
         // Close the list when it's the last one left, so the common case is

@@ -146,7 +146,17 @@ test("discovery uses deploy's agent import roots, tool precedence and callable h
 });
 
 test("effort aliases and their normalized spellings validate while completions stay canonical", () => {
-  for (const kind of ["agent", "flow", "eval", "step"]) {
+  const step = frontmatterJsonSchema("step");
+  assert.ok(validateSchema({ effort: "high" }, step).length);
+  assert.ok(validateSchema({ model: "opus" }, step).length);
+  assert.deepEqual(validateSchema({ retry: { times: 1, model: "opus", effort: "high" } }, step), []);
+  for (const retry of [2, { times: 2, model: ["sonnet", "opus"] }, { times: 1, effort: "quick" }]) {
+    assert.deepEqual(validateSchema({ retry }, step), []);
+  }
+  for (const retry of [6, 1.5, {}, { times: 0 }, { times: 1, model: [] }, { times: 1, effort: "bad" }, { times: 2, other: 1 }]) {
+    assert.ok(validateSchema({ retry }, step).length, JSON.stringify(retry));
+  }
+  for (const kind of ["agent", "flow", "eval"]) {
     const schema = frontmatterJsonSchema(kind);
     for (const effort of ["quick", "highest", "  QuIcK  ", "high"]) {
       assert.deepEqual(validateSchema({ effort }, schema), [], kind + "/" + effort);

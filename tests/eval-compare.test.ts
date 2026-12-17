@@ -121,9 +121,9 @@ test("runEval forces the model onto a flow eval's steps, all of them or one agen
     } finally {
       resetPlatform();
     }
-    assert.deepEqual(seen[0], [{ model: "haiku", agent: "writer" }, { model: "haiku", agent: "editor" }], "every step, over the step's own model:");
-    assert.deepEqual(seen[1], [{ model: "opus", agent: "writer" }, { model: "haiku", agent: "editor" }], "only the named agent's steps");
-    assert.equal(efforts[0][0], "high", "a model-only setting keeps the step's own effort");
+    assert.deepEqual(seen[0], [{ model: "haiku", agent: "writer" }, { model: "haiku", agent: "editor" }], "every step, ignoring removed model options");
+    assert.deepEqual(seen[1], [{ model: undefined, agent: "writer" }, { model: "haiku", agent: "editor" }], "only the named agent's steps");
+    assert.equal(efforts[0][0], null, "a removed effort option is ignored");
   } finally {
     if (prev === undefined) delete process.env.FOLDRUN_DATA;
     else process.env.FOLDRUN_DATA = prev;

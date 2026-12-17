@@ -104,9 +104,11 @@ import {
   checkFormatVersion,
   readRun,
   writeRun,
+  stampRunNeeds,
   isSplicedRecord,
   runSummary,
   verdictOf,
+  REMOVED_SETTINGS,
   type FlowStep,
   type McpSpec,
   type RunRecord,
@@ -119,6 +121,7 @@ import {
   STORAGE_DIR,
   adoptLegacyVersionKey,
   listAgents,
+  readFrontmatter,
   isOneSegment,
   isAgentName,
   stoppedByText,
@@ -488,10 +491,17 @@ export function untilFirstReply(step: StepRecord, done: Promise<unknown>, pollMs
  * before there was anything to read. Keyed by agent and model, since a
  * cache is per model.
  */
-export function warmGate(launching: StepRecord[], pollMs = 250) {
-  const key = (s: StepRecord) => `${s.agent}\u0000${s.model ?? ""}`;
+export function warmGate(launching: StepRecord[], launchModel: (step: StepRecord) => string | undefined, pollMs = 250) {
+  const agentCounts = new Map<string, number>();
+  for (const step of launching) agentCounts.set(step.agent, (agentCounts.get(step.agent) ?? 0) + 1);
+  const keys = new Map<StepRecord, string>();
   const counts = new Map<string, number>();
-  for (const s of launching) counts.set(key(s), (counts.get(key(s)) ?? 0) + 1);
+  for (const step of launching) {
+    if (agentCounts.get(step.agent) === 1) continue;
+    const key = `${step.agent}\u0000${launchModel(step) ?? ""}`;
+    keys.set(step, key);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   const leads = new Map<string, { opened: Promise<void>; open: () => void }>();
   const isLead = new WeakSet<StepRecord>();
   return {
@@ -501,8 +511,8 @@ export function warmGate(launching: StepRecord[], pollMs = 250) {
      *  The first of its agent leads and gets null; a later one gets the
      *  lead's gate to await before it starts; a lone step gets null too. */
     claim(step: StepRecord): Promise<void> | null {
-      const k = key(step);
-      if ((counts.get(k) ?? 0) < 2) return null;
+      const k = keys.get(step);
+      if (k === undefined || (counts.get(k) ?? 0) < 2) return null;
       const lead = leads.get(k);
       if (lead) return lead.opened;
       let open!: () => void;
@@ -515,13 +525,13 @@ export function warmGate(launching: StepRecord[], pollMs = 250) {
      *  waited for a pool slot) still opens its gate — or its siblings,
      *  which also wake to the stop, would wait on it forever. */
     release(step: StepRecord): void {
-      if (isLead.has(step)) leads.get(key(step))!.open();
+      if (isLead.has(step)) leads.get(keys.get(step)!)!.open();
     },
     /** Run the step; a lead opens its agent's gate on its first reply (or
      *  its end), whatever else happens to it. */
     async run(step: StepRecord, launch: () => Promise<void>): Promise<void> {
       if (!isLead.has(step)) return launch();
-      const { open } = leads.get(key(step))!;
+      const { open } = leads.get(keys.get(step)!)!;
       const done = launch();
       try {
         await untilFirstReply(step, done, pollMs);
@@ -956,6 +966,7 @@ export function buildSubagentSpecs(o: {
   /** The parent step's attempt: an in-process sub-agent works inside it. */
   attempt?: AttemptRef;
   flowTimezone?: string | null;
+  flowModel?: string | null;
   parentAllowed: string[];
   /** The step's own second_model: when it was granted debate or review; a sub-agent shares them only for the same one. */
   parentSecondModel?: string | null;
@@ -1001,6 +1012,8 @@ export function buildSubagentSpecs(o: {
         o.push("error", `subagents: "${sub.name}" holds none of its tools inside this agent — it can only answer from its prompt (use agents: for that)`);
       }
       const body = withoutAgentRules(matter(fs.readFileSync(path.join(sub.dir, "agent.md"), "utf8")).content);
+      const declaredModel = own.front.model;
+      const model = typeof declaredModel === "string" ? declaredModel.trim() || o.flowModel : declaredModel ?? o.flowModel;
       out.push({
         name: sub.name,
         description,
@@ -1015,7 +1028,7 @@ export function buildSubagentSpecs(o: {
         // SDK names only: a [[link]] denies the agent's own tool, never an SDK one.
         disallowedTools: [...toolDenials(own.front.disallowedTools).sdk],
         ...(own.front.tool_search === false ? { toolSearch: false } : {}),
-        model: subagentModel(own.front.model, sub.name, o.parentProvider ?? null, o.push),
+        model: subagentModel(model, sub.name, o.parentProvider ?? null, o.push),
       });
     } catch (err) {
       o.push("error", `subagents: "${sub.name}" could not be read — ${err instanceof Error ? err.message : String(err)}`);
@@ -1409,9 +1422,8 @@ export function agentContext(
   /** Only what the agent is granted — no runtime prepared. For a sub-agent,
    *  whose tools are cut to its parent's and run in the parent's runtime. */
   grantsOnly = false,
-  /** The step's or flow's `model:` over the agent's own, when one is set:
-   *  a model that names another provider of foldrun's models runs on it. */
-  stepModel?: string | null,
+  /** Select from the same agent file used to prepare the provider and tools. */
+  stepModel?: string | null | ((front: Record<string, unknown>) => string | undefined),
   /** A compaction turn's step (conversation.ts): it holds NO tools — no
    *  built-ins, no MCP servers, no scripts or API tools, no sub-agents or
    *  consults, no ask or approval — whatever the agent's frontmatter grants.
@@ -1936,7 +1948,8 @@ export function agentContext(
   // named model's output ceiling), and when the account's own provider is
   // refused now (another may still be had) — never past a provider: block
   // the account wrote (Codex review).
-  const named = supply.kind === "foldrun" || (supply.kind === "refused" && !writtenBlock) ? namedSupplyModel(stepModel ?? front.model) : null;
+  const selected = typeof stepModel === "function" ? stepModel(front) : stepModel;
+  const named = supply.kind === "foldrun" || (supply.kind === "refused" && !writtenBlock) ? namedSupplyModel(selected ?? front.model) : null;
   if (named && platform.modelSupply) {
     supply = platform.modelSupply(tenant, { provider: named.provider, model: named.model });
   } else if (named && supply.kind === "foldrun" && named.provider !== supply.provider) {
@@ -2698,10 +2711,27 @@ const attemptUsageWritten = new WeakSet<StepRecord>();
  *  step goes on naming the model that last ran (FOL-661). */
 const attemptRan = new WeakSet<StepRecord>();
 
-/** A listed step's model when its current attempt did not run (refused, or parked for room): the one the last
- *  attempt that ran was on, else the list's first, which is what the step names before anything has run. */
-const lastRanModel = (step: StepRecord): string | undefined =>
-  step.models?.length ? (step.tries?.findLast((t) => t.model)?.model ?? step.models[0]) : step.model;
+/** Restore the settings of the last modeled attempt when the current attempt did not run. */
+function restoreLastSettings(step: StepRecord): void {
+  const last = step.tries?.findLast((t) => t.model);
+  step.model = last?.model;
+  step.modelSource = last?.modelSource;
+  step.effort = last?.effort;
+  step.effortSource = last?.effortSource;
+  step.requestedEffort = last?.requestedEffort;
+}
+
+function soloModelThatRan(step: StepRecord, launched: boolean): string | undefined {
+  if (launched || attemptRan.has(step)) return step.model;
+  restoreLastSettings(step);
+  return undefined;
+}
+
+/** A go can be saved before it launches. A start time for rent or a returned
+ *  go is the evidence used when turning it into an attempt row. */
+function goRan(go: GoRow): boolean {
+  return !go.open || !!go.rentFrom;
+}
 
 export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) => TokenPrice | null): void {
   const attempt = step.attempts ?? 1;
@@ -2742,19 +2772,43 @@ const refusedRuns = new Set<string>();
 const ON_FALLBACK = Symbol("foldrun.onFallback");
 /** A billed run's funding of a further go inside a step on another supply
  *  or model (a fallback), by run id: the driver's admission (FOL-713 B3b). */
-const fundGoes = new Map<string, (step: StepRecord, model: { resolved: string; wire: string; supply: StepSupply; firstGo?: boolean }) => Promise<string | null>>();
+const fundGoes = new Map<string, (step: StepRecord, go: { resolved?: string; wire?: string; supply: StepSupply; firstGo?: boolean }) => Promise<string | null>>();
 /** The step's bytes so far, as addStepTraffic counts them (an older record
  *  kept them on `actual` only). */
 const trafficNow = (s: StepRecord) =>
   s.traffic ? { rxBytes: s.traffic.rxBytes, txBytes: s.traffic.txBytes } : s.carriedFrom ? { rxBytes: 0, txBytes: 0 } : { rxBytes: s.actual?.rxBytes ?? 0, txBytes: s.actual?.txBytes ?? 0 };
 const runRefused = (runId: string | undefined) => !!runId && refusedRuns.has(runId);
 
-/** The agent-file model a billed execution was funded for (FOL-713 B3b):
- *  the step runs that one, so an edit to the agent file between admission
- *  and the run never runs a model nobody funded. */
-function fundedAgentModel(step: StepRecord, runId: string | undefined): string | undefined {
+/** The last model used is an output, never a setting for the next loop or
+ * resume. Explicit requests come from callers such as eval comparisons. */
+function attemptChoice(step: StepRecord, n: number, agentModel: () => unknown, flow?: string | null): { value: string; source: NonNullable<StepRecord["modelSource"]> } {
+  if (n > 1 && step.retryModels?.length) return { value: step.retryModels[Math.min(n - 2, step.retryModels.length - 1)], source: "retry" };
+  if (!step.retryModels && step.models?.length) return { value: step.models[Math.min(n, step.models.length) - 1], source: n > 1 ? "retry" : "request" };
+  const request = step.requestModel ?? ((!step.modelSource || step.modelSource === "request") ? step.model : undefined);
+  if (request) return { value: request, source: "request" };
+  const own = agentModel();
+  if (typeof own === "string" && own.trim()) return { value: own, source: "agent" };
+  const fallback = step.flowModel ?? flow;
+  return fallback ? { value: fallback, source: "flow" } : { value: DEFAULT_MODEL, source: "default" };
+}
+
+/** Pin the actual choice, including an inherited default, across an edit
+ * between funding and launch. */
+function fundedAgentModel(step: StepRecord, runId?: string) {
   if (!step.executionId || step.executionRun !== runId || !(platform.stepAdmit || platform.stepAttempted || platform.stepClosed)) return undefined;
-  return step.executionAgentModel;
+  return step.executionAgentModel ? { value: step.executionAgentModel, source: step.executionModelSource ?? "agent" as const } : undefined;
+}
+
+/** Settings recoverable from a live sandbox's record before reading the agent. */
+function sandboxModelChoice(step: StepRecord, runId?: string, legacyFlow?: string | null): { value: string; source: NonNullable<StepRecord["modelSource"]> } | undefined {
+  if (step.model) return { value: step.model, source: step.modelSource ?? ((step.attempts ?? 1) > 1 && step.models?.length ? "retry" : "request") };
+  const ownExecution = step.executionRun === runId && !!step.executionId;
+  if (ownExecution && step.executionAgentModel && step.executionModelSource) return { value: step.executionAgentModel, source: step.executionModelSource };
+  // Legacy workers used the run's override ahead of the agent and did not
+  // always write the selected model onto the step.
+  if (legacyFlow) return { value: legacyFlow, source: "flow" };
+  const value = ownExecution ? step.executionAgentModel ?? step.executionModel?.split("|", 1)[0] : undefined;
+  return value ? { value, source: step.executionModelSource ?? "agent" } : undefined;
 }
 
 /** The attempt a launch of this step starts on: a re-attach stays on the
@@ -2820,7 +2874,7 @@ export function recordAttempt(
   };
   // A slim go the browser pod was lost under, before this attempt re-ran
   // on the full image: its own row, first (runStep set it aside).
-  // Which provider this attempt's calls went to: a later attempt may change it (`model: [a, b]`, FOL-661).
+  // Which provider this attempt's calls went to: a later attempt may change it (`retry.model`, FOL-661).
   // A provider's name, never a URL's scheme (an unnamed block's credential line is its base_url).
   const provider = step.supplyProvider ?? /^provider:\s*([a-z0-9_.-]+)(?![a-z0-9_.-]|:)/i.exec(step.credential ?? "")?.[1]?.toLowerCase();
   // The execution and the size each row ran at, and this try's bytes (the
@@ -2832,7 +2886,8 @@ export function recordAttempt(
   // actually sent, never by the tier word (FOL-713 B3b).
   const fundedWire = step.executionModel?.split("|")[1];
   const billed = billedOn ? { execution: step.executionId, ...(step.reserved ? { reserved: { ...step.reserved } } : {}), ...(fundedWire ? { wire: fundedWire } : {}) } : {};
-  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...billed, ...step.podLostTry }] : [];
+  const settings = model ? { model, modelSource: step.modelSource, effort: step.effort, effortSource: step.effortSource, requestedEffort: step.requestedEffort } : {};
+  const lost: StepAttempt[] = step.podLostTry ? [{ ...numbered(), startedAt, ...(step.supply ? { supply: step.supply } : {}), ...(provider ? { provider } : {}), ...settings, ...billed, ...step.podLostTry }] : [];
   // From the step's figure when this attempt began (its mark), so bytes an
   // older row never counted (one from before the field) stay off it.
   const mark = step.trafficMark;
@@ -2850,7 +2905,7 @@ export function recordAttempt(
     computeSecs: step.computeSecs ?? null,
     ...(step.supply ? { supply: step.supply } : {}),
     ...(provider ? { provider } : {}),
-    ...(model ? { model } : {}),
+    ...settings,
     ...(step.meteredAtDoor ? { meteredAtDoor: true } : {}),
     startedAt: step.podLostTry?.finishedAt ?? startedAt,
     finishedAt: step.finishedAt ?? new Date().toISOString(),
@@ -2867,7 +2922,7 @@ export function recordAttempt(
   // before it counted). A go already a row (a re-attach's) is not twice.
   // A go only asked for (no sandbox began: a worker died waiting for room,
   // an executor refused before it made one) is no row (Codex on B3b-4a, r2).
-  const goes = billedOn ? (step.goes ?? []).filter((g) => !g.open || !!g.rentFrom) : [];
+  const goes = billedOn ? (step.goes ?? []).filter(goRan) : [];
   if (billedOn && !goes.length) delete step.goes;
   if (goes.length) {
     delete step.goes;
@@ -2880,10 +2935,12 @@ export function recordAttempt(
       const { open: _open, priceWire: _price, priceAt: _at, rentFrom: _rent, rate: _rate, error: goError, image: goImage, browserPod: goPod, ...r } = g;
       const last = i === goes.length - 1;
       return {
+        ...settings,
         ...r,
         ...numbered(),
         ...(provider ? { provider } : {}),
-        ...(model ? { model } : {}),
+        // A go with its own effort source may have sent no effort at all.
+        ...(g.effortSource ? { effort: g.effort } : {}),
         execution: g.execution ?? step.executionId,
         ...(last
           ? {
@@ -3359,6 +3416,32 @@ async function runStepBody(
     return;
   }
 
+  if (step.ignoredSettings?.length && !step.events.some(e => e.text.startsWith("ignored removed flow line"))) {
+    push("info", `ignored removed flow line settings: ${step.ignoredSettings.join(", ")} — set them on the agent or in the flow's top (16 Dec 2026)`);
+  }
+  const selectSettings = (front: Record<string, unknown>) => {
+    if (step.run !== undefined) return undefined;
+    const n = step.attempts || 1;
+    // Older records stored the request in the same field as the attempt's result.
+    if (!step.modelSource || step.modelSource === "request") step.requestModel ??= step.model;
+    if (!step.effortSource || step.effortSource === "request") step.requestEffort ??= step.effort;
+    const pinned = step.sandbox ? sandboxModelChoice(step, runId, modelOverride) : fundedAgentModel(step, runId);
+    const choice = pinned ?? attemptChoice(step, n, () => front.model, modelOverride);
+    step.model = choice.value;
+    step.modelSource = choice.source;
+    if (!step.sandbox && step.retryModels && n === 1) step.models = [choice.value, ...step.retryModels];
+    if (step.sandbox && step.effortSource) return step.model;
+    const retry = n > 1 && step.retryEffort;
+    const request = step.requestEffort;
+    // Without an effort source, a live legacy sandbox used flow before agent.
+    const legacyFlow = step.sandbox ? effortOverride : undefined;
+    const flow = step.flowEffort ?? effortOverride;
+    const own = typeof front.effort === "string" && front.effort.trim() ? front.effort : undefined;
+    step.requestedEffort = retry || request || legacyFlow || own || flow || undefined;
+    step.effortSource = retry ? "retry" : request ? "request" : legacyFlow ? "flow" : own ? "agent" : flow ? "flow" : "default";
+    return step.model;
+  };
+
   // The test seam: FOLDRUN_STUB_STEP=1 completes the step from a canned
   // script instead of a model, so the orchestration around steps — loops,
   // fan-out, gates — is testable at zero cost. An agent's `stub.md` holds
@@ -3379,6 +3462,8 @@ async function runStepBody(
     if (modelOverride) push("info", `stub model override: ${modelOverride}`);
     {
       const front = configMatter(fs.readFileSync(path.join(agentDir, "agent.md"), "utf8")).data as Record<string, unknown>;
+      selectSettings(front);
+      step.effort = step.requestedEffort;
       const line = replyLineFor(step, agentLanguage(agentDir, tenant, front));
       if (line) push("info", `stub ${line}`);
     }
@@ -3526,7 +3611,7 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? null, bareStep);
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep);
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this agent holds no tools — it only writes the summary");
@@ -3731,7 +3816,7 @@ async function runStepBody(
       // The parser's own rules, read again here: a flow started straight from parsed steps (the CLI's local run)
       // never went through check.
       const written = !step.run?.trim() ? "the command is empty" : null;
-      const writtenRule = written ?? runStepProblems(step as unknown as FlowStep)[0]?.replace(/^run: — /, "");
+      const writtenRule = written ?? runStepProblems(step as unknown as FlowStep)[0]?.replace(/^(?:run|retry): — /, "");
       const why = writtenRule
         ? writtenRule
         : !allowed.includes("Bash")
@@ -3761,10 +3846,8 @@ async function runStepBody(
     // FOL-753) still stored in a project runs on the family it always ran on
     // (resolveModel maps it), said once in the trail; check and the deploy
     // refuse it, so no new file says it (M1c: stored projects keep running).
-    // The value that wins, as below (step, then flow, then what admission
-    // funded, then the agent's file).
     // Only this attempt's model is said (a list's later entry is for a later try).
-    const attemptModel = commandStep ? undefined : step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model;
+    const attemptModel = commandStep ? undefined : step.model;
     const retiredWord = typeof attemptModel === "string" && retiredModelWord(attemptModel) ? attemptModel : undefined;
     if (retiredWord) push("info", `${retiredModelMessage(retiredWord)} — it runs on ${retiredModelWord(retiredWord)}`);
     // Chosen, but not to be had now: failed with why, before a sandbox —
@@ -3868,16 +3951,12 @@ async function runStepBody(
     for (const line of runtime.log) push("info", line);
     push("info", `script executor: ${runtime.executor}`);
     if (runtime.error) push("error", `runtime: ${runtime.error}`);
-    // Nearest wins, for both halves of model selection: the step names one,
-    // else the flow does, else the agent's own frontmatter. Which level won
-    // goes in the trace — "why did this run on haiku" should be answerable
-    // from the run, not by opening three files.
-    const modelSource = step.model ? "flow line" : modelOverride ? "flow" : "agent";
+    const modelSource = step.modelSource;
     // A model named outright goes to foldrun's door by its door name (one
     // door, 23 Nov 2026: the door routes `provider/model`).
-    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model ?? modelOverride ?? fundedAgentModel(step, runId) ?? front.model);
-    const rawEffort = step.effort ?? effortOverride ?? front.effort;
-    const effortSource = step.effort ? "flow line" : effortOverride ? "flow" : "agent";
+    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model);
+    const rawEffort = step.requestedEffort ?? (reattaching ? step.effort : undefined);
+    const effortSource = step.effortSource;
     const requestedEffort = resolveEffort(rawEffort);
     let effort = requestedEffort;
     if (isEffortWord(rawEffort)) {
@@ -3889,8 +3968,8 @@ async function runStepBody(
     }
     push(
       "info",
-      `started ${step.agent} (model: ${model} — ${modelSource}` +
-        `${effort ? `, effort: ${effort} — ${effortSource}` : ""}` +
+      `started ${step.agent} (${commandStep ? "command" : `model: ${model} — ${modelSource}`}` +
+        `${!commandStep && effort ? `, effort: ${effort} — ${effortSource}` : ""}` +
         // Say it every time, so a limit is never a surprise and its absence
         // is a choice on the record, not an accident.
         `${step.timeout ? `, timeout: ${step.timeout}s` : ", no timeout"})`,
@@ -3922,7 +4001,7 @@ async function runStepBody(
     const wireModel = wireModelOf(model, rideEnv);
     // foldrun's door is answered by the egress proxy alone, never from here:
     // no catalogue to fetch — the name's own price below.
-    if (rideEnv.ANTHROPIC_BASE_URL && !translator && !isSupplyDoor(rideEnv.ANTHROPIC_BASE_URL)) {
+    if (!commandStep && rideEnv.ANTHROPIC_BASE_URL && !translator && !isSupplyDoor(rideEnv.ANTHROPIC_BASE_URL)) {
       catalog = await loadCatalog(rideEnv.ANTHROPIC_BASE_URL);
       const needsTools = allowed.length > 0 || mcpNames.length > 0;
       const verdict = checkModel(catalog, wireModel, { tools: needsTools });
@@ -4066,7 +4145,7 @@ async function runStepBody(
     }
 
     // tools: [debate, review] — another provider than the one this step's model is actually on (a tier, a
-    // step's model:, the account's), or none: decided here, where that model is known (Codex). The door holds
+    // retry's model, the account's), or none: decided here, where that model is known (Codex). The door holds
     // the lease's figure too, and refuses when it is not known.
     let secondGrant: { tools: ("debate" | "review")[]; model: string; firstProvider: string } | null = null;
     if (second) {
@@ -4138,7 +4217,7 @@ async function runStepBody(
       push("info", `subagents: not offered — ${step.agent} is running a job for ${step.subagentOf}, and a sub-agent does not delegate again`);
     }
     const subagents = buildSubagentSpecs({
-      names: step.subagentOf ? [] : front.subagents, self: step.agent, workspaceRoot, tenant, tags, runId, attempt, flowTimezone,
+      names: step.subagentOf ? [] : front.subagents, self: step.agent, workspaceRoot, tenant, tags, runId, attempt, flowTimezone, flowModel: step.flowModel ?? modelOverride,
       parentAllowed: [...allowed, ...consultNames.map((n) => `mcp__${n}`)], parentSecondModel: secondGrant?.model ?? null, push,
       parentProvider: supply.kind === "foldrun" ? supply.provider : null,
     });
@@ -4240,7 +4319,12 @@ async function runStepBody(
     // change, asked before the go starts (FOL-713 B3b). Null: may start.
     const goRefused = async (env: Record<string, string | undefined>, supplyOfGo: StepSupply, attemptFirst = false): Promise<string | null> => {
       const fund = runId ? fundGoes.get(runId) : undefined;
-      if (!fund || !step.executionModel) return null;
+      if (!fund) return null;
+      if (commandStep) {
+        // Commands still need compute and network funding for every launch.
+        return fund(step, { supply: supplyOfGo, firstGo: true });
+      }
+      if (!step.executionModel) return null;
       const wire = wireModelOf(model, env);
       const key = `${model}|${wire}`;
       // Who pays is part of it. Admission is asked before the supply is
@@ -4323,7 +4407,7 @@ async function runStepBody(
     /** The go `id`'s row in waiting: the one already written (a re-attach
      *  keeps what its go started with), else a new one, saved before the
      *  go starts. Undefined for a step no billing hook sees. */
-    const openGo = (id: string | undefined, start: { onFallback: boolean; reserved: { cpus: number; memGiB: number; diskGiB?: number } | null; door: boolean; rentNow: boolean }): GoRow | undefined => {
+    const openGo = (id: string | undefined, start: { onFallback: boolean; reserved: { cpus: number; memGiB: number; diskGiB?: number } | null; door: boolean; rentNow: boolean; effort?: string | null }): GoRow | undefined => {
       if (!billedGoes() || !id) return undefined;
       const goes = (step.goes ??= []);
       const had = goes.find((g) => g.go === id);
@@ -4345,6 +4429,7 @@ async function runStepBody(
         startedAt: at,
         finishedAt: at,
         execution: step.executionId,
+        ...(commandStep ? {} : { effort: start.effort ?? undefined, effortSource: step.effortSource, requestedEffort: step.requestedEffort }),
         ...(step.supply ? { supply: step.supply } : {}),
         ...(fundedWire ? { wire: fundedWire } : {}),
         priceWire,
@@ -4626,6 +4711,7 @@ async function runStepBody(
       step.finishedAt = new Date().toISOString();
       // A hit is no attempt: no row, nothing summed or metered (B3).
       step.tries = [];
+      restoreLastSettings(step);
       step.costUsd = 0;
       step.tokens = null;
       step.turns = 0;
@@ -5636,6 +5722,7 @@ async function runStepBody(
         // finds the one its go started with.
         const goRow = openGo(goId ?? step.attemptId ?? undefined, {
           onFallback: !!(a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK],
+          effort: a.resume ? step.effort : a.input.effort,
           reserved: held,
           door: a.resume ? !!step.meteredAtDoor : !!(a as { [METERED_AT_DOOR]?: boolean })[METERED_AT_DOOR],
           // An executor that cannot report its sandbox holds from the call.
@@ -5657,6 +5744,7 @@ async function runStepBody(
         }
         let out: Awaited<ReturnType<typeof runIsolated>> | undefined;
         try {
+          if (!commandStep && !a.resume) step.effort = a.input.effort ?? undefined;
           attemptRan.add(step); // reached the executor (FOL-661)
           // A go that does not re-attach starts a sandbox of its own: an inherited wait is not its (Codex r6).
           if (!a.resume && step.placementWait) {
@@ -5946,6 +6034,7 @@ async function runStepBody(
             slimGo.browserPod = browserPodLine(first.browserPod!);
           } else step.podLostTry = {
             status: "lost",
+            effort: step.effort,
             costUsd: repriced(catalog, wireModel, first.usage ?? null, first.costUsd, push, first.turnsCostUsd),
             tokens: tokensOf(first.usage),
             ...(typeof first.turns === "number" ? { turns: first.turns } : {}),
@@ -6269,7 +6358,7 @@ async function runStepBody(
             emit: (type, text) => push(type, text),
           })
         : null;
-      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, fallback: boolean) => executeStep({
+      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>) => executeStep({
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,
@@ -6281,7 +6370,7 @@ async function runStepBody(
         // The colleagues' inbox, read after every tool call — the same hook
         // a pod uses for a person's messages.
         ...(localInbox ? { inbox: localInbox } : {}),
-        ...attemptInput(modelEnv, (!fallback && onSupply) || translated, fallback ? fallbackEffort : effort),
+        ...input,
         model,
         systemPrompt,
         allowed,
@@ -6382,13 +6471,18 @@ async function runStepBody(
           // Each go of the work is its own attempt to whatever checks its
           // evidence: the options below are built after the id is taken.
           if (billedGoes()) await catalogFor(modelEnv === secondSupply);
-          const localGo = openGo(nextAttemptId(), { onFallback: modelEnv === secondSupply, reserved: null, door: false, rentNow: true });
+          const id = nextAttemptId();
           // Its own count of questions, like its own clock (FOL-654).
           askTools?.newTry();
+          const env = t ? { ...modelEnv, ...t.env } : modelEnv;
+          const fallback = modelEnv === secondSupply;
+          const input = attemptInput(env, (!fallback && onSupply) || !!t, fallback ? fallbackEffort : effort);
+          const localGo = openGo(id, { onFallback: fallback, reserved: null, door: false, rentNow: true, effort: input.effort });
+          step.effort = input.effort ?? undefined;
           attemptRan.add(step); // reached the model (FOL-661)
           let out: Awaited<ReturnType<typeof attemptInProcess>>;
           try {
-            out = await attemptInProcess(t ? { ...modelEnv, ...t.env } : modelEnv, !!t, modelEnv === secondSupply);
+            out = await attemptInProcess(env, !!t, input);
           } catch (err) {
             if (localGo?.open) delete localGo.open;
             throw err;
@@ -7158,7 +7252,7 @@ export function readSchemaFile(workspaceRoot: string, rel: string): Record<strin
  *  A feature that changes what a run may do, and that an older worker would
  *  ignore and run wider, puts its name on the record when the record is
  *  built (buildFlowRun) and its name here in the same release. */
-export const RUN_FEATURES: ReadonlySet<string> = new Set(["run-hosts"]);
+export const RUN_FEATURES: ReadonlySet<string> = new Set(["run-hosts", "model-settings"]);
 
 /** The features a run needs that this runner does not know — [] when none. */
 export function unknownRunNeeds(run: Pick<RunRecord, "needs">, known: ReadonlySet<string> = RUN_FEATURES): string[] {
@@ -7169,12 +7263,7 @@ export function unknownRunNeeds(run: Pick<RunRecord, "needs">, known: ReadonlySe
   return needs.filter((n) => typeof n !== "string" || !known.has(n)).map((n) => (typeof n === "string" ? n.slice(0, 64) : "(unreadable)"));
 }
 
-/** What a record carrying these fields needs of the worker that drives it,
- *  with what an earlier record of it already needed (a rerun's source). */
-export function runNeedsOf(fields: { allowedHosts?: string[]; needs?: string[] }): string[] {
-  const own = fields.allowedHosts !== undefined ? ["run-hosts"] : [];
-  return [...new Set([...(Array.isArray(fields.needs) ? fields.needs : []), ...own])].sort();
-}
+export { runNeedsOf } from "./store.ts";
 
 /** A fresh run id, in the form every run has. */
 export function newRunId(): string {
@@ -7195,7 +7284,7 @@ export function buildFlowRun(
   status: "queued" | "running",
   tags: string[] = [],
   startedBy: string | null = null,
-  opts: { test?: boolean; fresh?: boolean } = {},
+  opts: { test?: boolean; fresh?: boolean; effortOverride?: string | null } = {},
   /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
    *  own trailing argument, so the signature only widened. */
   a2a?: { task: string; key: string },
@@ -7236,6 +7325,20 @@ export function buildFlowRun(
 ): RunRecord {
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
+  let effortOverride = opts.effortOverride;
+  if (modelOverride === undefined || effortOverride === undefined) {
+    try {
+      // Pin inherited defaults at creation so the first write can declare
+      // the worker feature and a later flow edit can't change that decision.
+      const flow = readFlow(tenant, workspace, flowName);
+      if (flow) {
+        if (modelOverride === undefined) modelOverride = flow.model;
+        if (effortOverride === undefined) effortOverride = flow.effort;
+      }
+    } catch {
+      // An unreadable flow is reported where it is parsed for real.
+    }
+  }
   const run: RunRecord = {
     id: id ?? newRunId(),
     flow: flowName,
@@ -7250,12 +7353,11 @@ export function buildFlowRun(
     ...(request ? { request } : {}),
     // FOL-695: [] is a list (no host), kept as one; absent is none.
     ...(allowedHosts !== undefined ? { allowedHosts: normalRunHosts(allowedHosts) } : {}),
-    // FOL-703: what a worker must know to drive it, from the fields above.
-    ...(runNeedsOf({ allowedHosts }).length ? { needs: runNeedsOf({ allowedHosts }) } : {}),
     // FOL-669: on the record from its first write, so the first drive does
     // not stamp the flow's over it.
     ...(budget !== undefined ? { budgetUsd: budget, budgetFrom: "run" as const, budgetAsked: budget } : {}),
-    ...(modelOverride ? { modelOverride } : {}),
+    ...(modelOverride !== undefined ? { modelOverride } : {}),
+    ...(effortOverride !== undefined ? { effortOverride } : {}),
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: steps.map((s) => ({
@@ -7263,9 +7365,14 @@ export function buildFlowRun(
       instruction: s.instruction,
       group: s.group ?? 1,
       optional: s.optional ?? false,
-      model: s.model,
+      ...(s.model ? { requestModel: s.model } : {}),
       ...(s.models ? { models: s.models } : {}),
-      effort: s.effort,
+      ...(s.effort ? { requestEffort: s.effort } : {}),
+      ...(s.flowModel ? { flowModel: s.flowModel } : {}),
+      ...(s.flowEffort ? { flowEffort: s.flowEffort } : {}),
+      ...(s.retryModels ? { retryModels: s.retryModels } : {}),
+      ...(s.retryEffort ? { retryEffort: s.retryEffort } : {}),
+      ...(s[REMOVED_SETTINGS] ? { ignoredSettings: Object.keys(s[REMOVED_SETTINGS]) } : {}),
       approve: s.approve,
       when: s.when,
       case: s.case,
@@ -7302,6 +7409,8 @@ export function buildFlowRun(
       costUsd: null,
     })),
   };
+  // FOL-703: include the requirements on the first write, before pickup.
+  stampRunNeeds(run);
   if (conversation?.context) {
     run.context = conversation.context;
     if (conversation.input) run.input = conversation.input;
@@ -7328,7 +7437,7 @@ export function createFlowRun(
   status: "queued" | "running",
   tags: string[] = [],
   startedBy: string | null = null,
-  opts: { test?: boolean; fresh?: boolean } = {},
+  opts: { test?: boolean; fresh?: boolean; effortOverride?: string | null } = {},
   /** An A2A task's correlation (foldrun-platform flow-admission.ts) — its
    *  own trailing argument, so the signature only widened. */
   a2a?: { task: string; key: string },
@@ -7418,7 +7527,7 @@ export function startFlowRun(
    *  null: none. Its own trailing argument. */
   budget?: number | null,
 ): RunRecord {
-  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, opts, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget, modelOverride);
+  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, { ...opts, effortOverride }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget, modelOverride);
   void driveRun(tenant, workspace, run, modelOverride, tags, { effortOverride });
   return run;
 }
@@ -7672,7 +7781,7 @@ function driveRunInner(
   tags: string[],
   opts: { parkOnApproval?: boolean; effortOverride?: string | null },
 ): Promise<void> {
-  const effortOverride = opts.effortOverride ?? null;
+  let effortOverride = opts.effortOverride === undefined ? run.effortOverride : opts.effortOverride;
   // The flow's own calendar. Read from the flow file rather than passed in,
   // so every door into a run — the queue, an eval, the CLI, a rerun, a
   // reconcile that picks an abandoned run back up — gets the same clock
@@ -7681,7 +7790,15 @@ function driveRunInner(
   // agent to the workspace, which is what it should do.
   let flowTimezone: string | null = null;
   try {
-    flowTimezone = readFlow(tenant, workspace, run.flow)?.timezone ?? null;
+    const current = readFlow(tenant, workspace, run.flow);
+    flowTimezone = current?.timezone ?? null;
+    // A missing model is also a choice. Once driven, don't pick up a new
+    // flow default just because this run was waiting at a gate.
+    if (run.modelOverride === undefined) modelOverride ??= current?.model ?? null;
+    if (effortOverride === undefined) effortOverride = current?.effort ?? null;
+    run.modelOverride = modelOverride;
+    run.effortOverride = effortOverride;
+    stampRunNeeds(run);
   } catch {
     // an unreadable flow file is reported where it is parsed for real
   }
@@ -8039,6 +8156,7 @@ function driveRunInner(
         // Its sandbox may still be executing — outward work included — while
         // the parent hands the job over again: destroy it before letting go
         // of the only reference to it.
+        if (step.sandbox) attemptRan.add(step);
         if (step.sandbox?.ref) {
           try {
             platform.killSandbox?.(step.sandbox);
@@ -8056,7 +8174,8 @@ function driveRunInner(
         // for it (FOL-713 B3b, Codex on B3b-2 round 12). One already owed by
         // a lost driver is written by the resume sweep below instead.
         if (step.executionId && step.attemptPending === undefined && (platform.stepAdmit || platform.stepAttempted || platform.stepClosed) && !(step.tries ?? []).some((t) => t.execution === step.executionId)) {
-          recordAttempt(step, 1, "failed", step.tryStartedAt ?? new Date().toISOString(), typeof step.tryEventsFrom === "number" && step.tryEventsFrom <= step.events.length ? step.tryEventsFrom : step.events.length, false, step.model, false);
+          const ranOn = soloModelThatRan(step, !!step.goes?.some(goRan));
+          recordAttempt(step, 1, "failed", step.tryStartedAt ?? new Date().toISOString(), typeof step.tryEventsFrom === "number" && step.tryEventsFrom <= step.events.length ? step.tryEventsFrom : step.events.length, false, ranOn, false);
         }
         void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         const entry = asker?.delegations?.find((d) => d.id === step.delegation);
@@ -8322,23 +8441,32 @@ function driveRunInner(
         s.events.push({ t: new Date().toISOString(), type: "error", text: `not started — ${why}` });
         save();
       }
-      // The model a launch will run on, as runStep resolves it (step, then
-      // flow, then the agent's own), for the platform to fund it right.
-      // As sent on the wire: a tier the platform's gateway maps (opus to
-      // its own id) is asked for under that id, as runStep sends it.
-      // Both: what the runner resolved (a family or an id), which a
-      // platform supply's own tier table maps (the platform's to apply), and
-      // the host's own mapping of it, sent when no supply or block is on it.
-      const modelFor = (s: StepRecord, listed?: string): { resolved: string; wire: string; own?: string } | undefined => {
-        // The agent's file as it is now: runStep reads it at the start, and an
-        // edit between groups must not admit one model and run another.
-        // (A file that names none is the default: pinned as that too.)
-        const own = listed ?? s.model ?? modelOverride ? undefined : (listAgents(tenant, workspace).find((a) => a.name === s.agent)?.model ?? DEFAULT_MODEL);
-        const m = resolveModel(listed ?? s.model ?? modelOverride ?? own ?? "");
-        if (!m) return undefined;
-        const wire = wireModelOf(m, process.env);
-        return { resolved: m, wire, ...(own ? { own } : {}) };
+      // Ask for exactly the choice runStep makes, including on a resumed retry.
+      const modelFor = (s: StepRecord, n = 1) => {
+        const choice = attemptChoice(s, n, () => {
+          if (!isOneSegment(s.agent)) return undefined;
+          try {
+            return readFrontmatter(path.join(pDir, "agents", s.agent, "agent.md")).model;
+          } catch {
+            // runStep reports an agent file it cannot read.
+            return undefined;
+          }
+        }, modelOverride);
+        const resolved = resolveModel(choice.value);
+        return { resolved, wire: wireModelOf(resolved, process.env), own: choice.value, source: choice.source };
       };
+      const modelForSandbox = (s: StepRecord) => {
+        const choice = sandboxModelChoice(s, run.id, modelOverride);
+        const key = s.executionRun === run.id ? s.executionModel : undefined;
+        const split = key?.indexOf("|") ?? -1;
+        if (key && split > 0) return { resolved: key.slice(0, split), wire: key.slice(split + 1), own: choice?.value, source: choice?.source };
+        if (!choice) return undefined;
+        const resolved = resolveModel(choice.value);
+        return { resolved, wire: wireModelOf(resolved, process.env), own: choice.value, source: choice.source };
+      };
+      const modelForLaunch = (s: StepRecord) => s.run !== undefined ? undefined : liveSandbox(s)
+        ? modelForSandbox(s)
+        : modelFor(s, startAttemptOf(s));
       const modelKey = (m: { resolved: string; wire: string; own?: string } | undefined) => (m ? `${m.resolved}|${m.wire}` : undefined);
       // The launches this driver has under way: their executions are theirs
       // to close, never another admission's.
@@ -8354,14 +8482,14 @@ function driveRunInner(
       if (run.billingRefused) refusedRuns.add(run.id);
       // A fallback inside a step is a model change, funded like one.
       if (billingHooks())
-        fundGoes.set(run.id, async (s, m) => {
+        fundGoes.set(run.id, async (s, go) => {
           if (!platform.stepAdmit || !s.executionId) return null;
           // A delegated job rides its parent's execution: asked against it.
           const owner = s.subagentOf ? run.steps.find((p) => !p.subagentOf && p.executionId === s.executionId) : s;
           if (!owner || owner.executionRun !== run.id) return null;
           let no: string | null;
           try {
-            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, model: m.resolved, wireModel: m.wire, resume: true, ...(m.firstGo ? { firstGo: true } : { modelChange: true }), supply: m.supply, ...(s.subagentOf && s.delegation ? { delegation: s.delegation } : {}) });
+            no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(owner), executionId: s.executionId, agent: s.agent, ...(go.resolved === undefined ? {} : { model: go.resolved, wireModel: go.wire }), resume: true, ...(go.firstGo ? { firstGo: true } : { modelChange: true }), supply: go.supply, ...(s.subagentOf && s.delegation ? { delegation: s.delegation } : {}) });
           } catch (err) {
             no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
           }
@@ -8372,7 +8500,7 @@ function driveRunInner(
           }
           return no;
         });
-      async function admitExecution(step: StepRecord, listed?: string): Promise<string | null> {
+      async function admitExecution(step: StepRecord): Promise<string | null> {
         // No platform bills by executions: none is made, the record is as before.
         if (!billingHooks()) return null;
         // Closes that could not be made before (FOL-713 B3b): made now,
@@ -8410,8 +8538,7 @@ function driveRunInner(
           delete step.billingRefusedHere;
         }
         const id = step.executionId!;
-        const listedModel = listed ?? (step.models?.length ? step.models[Math.min(startAttemptOf(step), step.models.length) - 1] : undefined);
-        const model = modelFor(step, listedModel);
+        const model = modelForLaunch(step);
         // A replay of an admission a lost driver asked for (same id, never
         // recorded as admitted): the platform may already have funded it, for
         // the model asked then. Another model now is a model change.
@@ -8422,9 +8549,9 @@ function driveRunInner(
         if (!step.executionIntentModel || replayChanged) step.executionIntentModel = modelKey(model);
         save();
         // Resumed onto another model than it was admitted for (a driver lost
-        // in the backoff before a `model: [a, b]` retry): that is a model
+        // in the backoff before a `retry.model` retry): that is a model
         // change, refusable like the live one.
-        const modelChange = (resume && !liveSandbox(step) && modelKey(model) !== step.executionModel) || replayChanged;
+        const modelChange = step.run === undefined && ((resume && !liveSandbox(step) && modelKey(model) !== step.executionModel) || replayChanged);
         let no: string | null = null;
         if (platform.stepAdmit) {
           try {
@@ -8454,8 +8581,8 @@ function driveRunInner(
           step.executionModel = modelKey(model);
           // Approved without a payer: the next go says whose key it rides.
           delete step.executionSupply;
-          if (model?.own) step.executionAgentModel = model.own;
-          else delete step.executionAgentModel;
+          step.executionAgentModel = model?.own;
+          step.executionModelSource = model?.source;
         }
         save();
         // Decided while the admission was out: a stop, or a sibling's
@@ -8546,7 +8673,8 @@ function driveRunInner(
           s.turns = same ? tail!.turns : (none ?? undefined);
         }
         const ended: string = s.status;
-        recordAttempt(s, s.attemptPending, ended === "completed" ? "completed" : "failed", s.tryStartedAt ?? new Date().toISOString(), typeof s.tryEventsFrom === "number" && s.tryEventsFrom <= s.events.length ? s.tryEventsFrom : s.events.length, same, s.model, !s.attemptPendingSolo);
+        const ranOn = (same ? tail.model : undefined) ?? soloModelThatRan(s, !!s.sandbox || !!s.goes?.some(goRan));
+        recordAttempt(s, s.attemptPending, ended === "completed" ? "completed" : "failed", s.tryStartedAt ?? new Date().toISOString(), typeof s.tryEventsFrom === "number" && s.tryEventsFrom <= s.events.length ? s.tryEventsFrom : s.events.length, same, ranOn, !s.attemptPendingSolo);
         save();
       }
       let gi = 0;
@@ -9061,6 +9189,7 @@ function driveRunInner(
             group: parent.group,
             ...(up ? { sizeUp: up } : {}),
             optional: true,
+            flowModel: parent.flowModel, flowEffort: parent.flowEffort,
             timeout: parent.timeout,
             attempts: 1,
             status: "running",
@@ -9175,8 +9304,8 @@ function driveRunInner(
               child.executionRun = run.id;
               child.executionModel = modelKey(asked);
               delete child.executionSupply;
-              if (asked?.own) child.executionAgentModel = asked.own;
-              else delete child.executionAgentModel;
+              child.executionAgentModel = asked.own;
+              child.executionModelSource = asked.source;
             }
           }
           const childReattach = !!child.sandbox && !!child.tryStartedAt;
@@ -9209,9 +9338,10 @@ function driveRunInner(
             clearInterval(watch);
             reserved.delete(child);
           }
+          const ranOn = soloModelThatRan(child, childReattach);
           if (billedChild) {
             const childOutcome: string = child.status;
-            recordAttempt(child, 1, childOutcome === "completed" ? "completed" : "failed", childStartedAt, childEventsFrom, childReattach, child.model, false);
+            recordAttempt(child, 1, childOutcome === "completed" ? "completed" : "failed", childStartedAt, childEventsFrom, childReattach, ranOn, false);
             save();
             await attemptedExecution(parent);
           }
@@ -9310,7 +9440,7 @@ function driveRunInner(
           if (!pool) pools.set(key, (pool = slotPool(step.parallel)));
           return pool;
         };
-        // One instance of each agent goes first so its siblings read the
+        // One instance of each agent and model goes first so its siblings read the
         // prompt cache it wrote — see warmGate. The claim is the callback's
         // first statement, before any await; the wait comes before the
         // pool, so nothing holds a slot while it waits.
@@ -9386,7 +9516,7 @@ function driveRunInner(
           }
         }
         const starting = launching.filter((s) => !roomStill.has(s));
-        const gate = warmGate(starting);
+        const gate = warmGate(starting, (step) => modelKey(modelForLaunch(step)));
         await Promise.all(
           starting
             .map(async (step) => {
@@ -9488,22 +9618,18 @@ function driveRunInner(
                   save();
                   return;
                 }
-                // `model: [a, b, …]` (FOL-661): this attempt's model, the last entry repeating — set once the attempt
-                // is going ahead (a refused one leaves the record and a rescue on the model that last ran), before
-                // anything reads it, so routing, the judge, reuse and a rescue all follow this attempt.
-                if (platform.stepAdmit && step.executionId) {
-                  // The attempt's model: its listed one, else what the step, flow
-                  // or agent file says now (an edit between tries is a change too).
-                  const next = step.models?.length ? step.models[Math.min(attempt, step.models.length) - 1] : undefined;
+                // Fund the next attempt before changing the recorded model.
+                // A refused retry leaves the step naming the model that last ran.
+                if (step.run === undefined && step.executionId && (platform.stepAdmit || attempt > from)) {
                   // Read once: what is asked for is what is recorded and run
                   // (the funded agent model is pinned for runStep). A live
                   // sandbox re-attached runs on what it started with.
-                  const asked = liveSandbox(step) ? undefined : modelFor(step, next);
+                  const asked = liveSandbox(step) ? undefined : modelFor(step, attempt);
                   if (asked && modelKey(asked) !== step.executionModel) {
                     // Another model may be paid another way (FOL-713 B3b): asked before it runs.
                     let no: string | null = null;
                     try {
-                      no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId, agent: step.agent, model: asked.resolved, wireModel: asked.wire, resume: true, modelChange: true });
+                      if (platform.stepAdmit) no = await platform.stepAdmit({ tenant, workspace, run, step: run.steps.indexOf(step), executionId: step.executionId, agent: step.agent, model: asked.resolved, wireModel: asked.wire, resume: true, modelChange: true });
                     } catch (err) {
                       no = `its funding could not be checked just now (${err instanceof Error ? err.message : String(err)})`;
                     }
@@ -9512,15 +9638,15 @@ function driveRunInner(
                       step.status = "failed";
                       step.billingRefusedHere = true;
                       refuseRun(no, step);
-                      step.events.push({ t: new Date().toISOString(), type: "error", text: `not run on model: ${next ?? asked.resolved} — ${no}` });
+                      step.events.push({ t: new Date().toISOString(), type: "error", text: `not run on model: ${asked.own} — ${no}` });
                       save();
                       return;
                     }
                     step.executionModel = modelKey(asked);
                     // Approved without a payer: the next go says whose key it rides.
                     delete step.executionSupply;
-                    if (asked.own) step.executionAgentModel = asked.own;
-                    else delete step.executionAgentModel;
+                    step.executionAgentModel = asked.own;
+                    step.executionModelSource = asked.source;
                     save();
                     // Decided while it was out: a refusal, a stop, or a sibling's check that ended the run.
                     const ended = run.billingRefused ?? (run.stopRequested ? `run stopped by ${stoppedByText(run)}` : runEndedByCheck(run.steps));
@@ -9530,9 +9656,12 @@ function driveRunInner(
                       save();
                       return;
                     }
+                  } else if (asked) {
+                    // The payer can stay the same while the setting changes source.
+                    step.executionAgentModel = asked.own;
+                    step.executionModelSource = asked.source;
                   }
                 }
-                if (step.models?.length) step.model = step.models[Math.min(attempt, step.models.length) - 1];
                 // Re-attaching to a sandbox is the same attempt, so its row
                 // is replaced; anything else is a new row, a loop cycle's
                 // re-run included.
@@ -9606,7 +9735,7 @@ function driveRunInner(
                   delete step.attemptPending;
                   step.resumeAttempt = attempt;
                   // Parked before it ran: name the model that last ran until it does (the loop sets this attempt's again).
-                  step.model = lastRanModel(step);
+                  restoreLastSettings(step);
                   save();
                   return;
                 }
@@ -9662,7 +9791,7 @@ function driveRunInner(
                 const ranOn = reattach
                   ? (tailRow && (tailRow.attempt ?? tailRow.n) === attempt ? tailRow.model : undefined) ?? step.model
                   : attemptRan.has(step) ? step.model : undefined;
-                if (!ranOn) step.model = lastRanModel(step);
+                if (!ranOn) restoreLastSettings(step);
                 recordAttempt(step, attempt, outcome === "completed" ? "completed" : "failed", attemptStartedAt, eventsBefore, reattach, ranOn);
                 save();
                 await attemptedExecution(step);
@@ -10028,8 +10157,10 @@ function driveRunInner(
             ...(step.approvalNote ? { approvalNote: step.approvalNote } : {}),
             group: step.group,
             optional: false,
-            model: step.model,
-            effort: step.effort,
+            flowModel: step.flowModel,
+            flowEffort: step.flowEffort,
+            requestModel: step.requestModel,
+            requestEffort: step.requestEffort,
             timeout: step.timeout,
             // The rescuer inherits the contract, not just the job: a step
             // that promised data still owes data when someone else does it,
@@ -10095,15 +10226,16 @@ function driveRunInner(
             threw = true;
             throw err;
           } finally {
+            const ranOn = soloModelThatRan(rec, reattach);
             // A try row only where a platform bills by them: without the
             // hooks the record is exactly as before (Codex on B3b-1).
             if (billingHooks() && rec.executionId) {
               const outcome: string = rec.status;
-              recordAttempt(rec, Math.max(1, rec.attempts ?? 1), !threw && outcome === "completed" ? "completed" : "failed", startedAt, eventsBefore, reattach, rec.model, false);
+              recordAttempt(rec, Math.max(1, rec.attempts ?? 1), !threw && outcome === "completed" ? "completed" : "failed", startedAt, eventsBefore, reattach, ranOn, false);
               save();
               await attemptedExecution(rec);
               await closeExecution(rec, true);
-            }
+            } else save();
           }
         }
         // What a rescue's end means for the step it took over.
@@ -10183,6 +10315,8 @@ function driveRunInner(
               instruction: m[2].trim(),
               group: chooser.group,
               optional: false,
+              flowModel: chooser.flowModel,
+              flowEffort: chooser.flowEffort,
               // FOL-668: a chooser held to its inputs hands its picks no more than it saw (Codex r1, A3).
               ...(chooser.context ? { context: chooser.context } : {}),
               ...(chooser.inputs ? { inputs: chooser.inputs } : {}),
@@ -10504,6 +10638,8 @@ function expandSubflows(
       maxGroup = Math.max(maxGroup, g);
       out.push({
         ...ns,
+        flowModel: ns.flowModel ?? nested.model ?? undefined,
+        flowEffort: ns.flowEffort ?? nested.effort ?? undefined,
         group: g,
         optional: ns.optional || step.optional,
         instruction: ns.instruction || step.instruction,

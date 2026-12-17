@@ -311,7 +311,14 @@ export const SCAN_RULES: readonly ScanRule[] = [
     category: "config",
     level: "warn",
     title: "A field foldrun no longer reads",
-    help: "Remove `max_output_tokens:` from the agent, flow or step. Foldrun uses the model's own maximum reply length.",
+    help: "Delete `max_output_tokens:`. Move a flow line's model or effort to the agent, the flow's top or the retry mapping.",
+  },
+  {
+    id: "config/agent-setting-wins",
+    category: "config",
+    level: "warn",
+    title: "An agent sets a model or effort also set by the flow",
+    help: "The agent's own value wins. Remove it from the agent to inherit the flow's default.",
   },
   {
     id: "config/wrong-type",
@@ -1627,6 +1634,7 @@ function scanAgents(agents: AgentFacts[], outward: Set<string>, toolDefs: Map<st
 // ── flows published over A2A ───────────────────────────────────────────────
 
 interface FlowFacts {
+  info: ReturnType<typeof parseFlow>;
   file: string;
   content: string;
   lines: string[];
@@ -1646,12 +1654,7 @@ function stepAgents(s: FlowStep): string[] {
  */
 function scanPublishedFlows(flows: FlowFacts[], legs: Map<string, AgentLegs>, tree: A2aTree, push: Push) {
   for (const fl of flows) {
-    let info: ReturnType<typeof parseFlow>;
-    try {
-      info = parseFlow(fl.file.replace(/^.*\//, ""), fl.content); // named as the platform names it: leads, not flows/leads
-    } catch {
-      continue; // a flow that does not parse is check's finding
-    }
+    const { info } = fl;
     if (!isA2aPublished(info.a2a)) continue;
     const at = keyLine(fl.lines, "a2a");
     // Each agent at the first step line that runs it; a sub-agent or a
@@ -1827,12 +1830,7 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
     );
   const used = new Set<string>();
   for (const fl of flows) {
-    let steps: FlowStep[];
-    try {
-      steps = parseFlow(fl.file, fl.content).steps ?? [];
-    } catch {
-      continue;
-    }
+    const { steps } = fl.info;
     for (const st of steps) {
       if (st.subflow) continue;
       // A rescuer takes the step over with its question, answer and timeout (runner: rescue); a delegate pick is a
@@ -1860,7 +1858,7 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
  * An `effort:` the model a step will run on does not have: warned, not
  * refused — the step runs at the nearest level, and a file stays valid when
  * the account changes provider. Agents' own effort, a flow's default and a
- * step's override, each on the model it would run with.
+ * retry's overrides, each on the model it would run with.
  */
 function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullable<ScanOptions["effortRunsAs"]>, push: Push): void {
   const say = (file: string, line: number | undefined, effort: string, model: string, whence: string) => {
@@ -1876,54 +1874,35 @@ function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullab
   };
   // Each agent: its own effort on its own model, as the runner reads them
   // (resolveEffort: MAX, maximum, extra-high … are levels too).
-  const byName = new Map<string, { model: string; raw: unknown }>();
+  const byName = new Map<string, { model?: string; raw: unknown }>();
   const ownProvider = new Set<string>();
   for (const a of agents) {
-    const model = typeof a.data.model === "string" && a.data.model.trim() ? a.data.model.trim() : DEFAULT_MODEL;
-    const effort = resolveEffort(a.data.effort);
-    byName.set(a.name, { model, raw: a.data.effort });
+    const model = typeof a.data.model === "string" ? a.data.model.trim() || undefined : undefined;
+    const raw = typeof a.data.effort === "string" && a.data.effort.trim() ? a.data.effort : undefined;
+    const effort = resolveEffort(raw);
+    byName.set(a.name, { model, raw });
     // An agent with its own provider: runs there, not on the account's choice.
     if (a.data.provider) {
       ownProvider.add(a.name);
       continue;
     }
-    if (effort) say(a.file, keyLine(a.lines, "effort"), effort, model, "");
+    if (effort) say(a.file, keyLine(a.lines, "effort"), effort, model ?? DEFAULT_MODEL, "");
   }
-  // Each flow step: effort and model resolved step → flow → agent, the way
-  // runStep does, and said where the effort was written (Codex review).
   for (const fl of flows) {
-    let info: ReturnType<typeof parseFlow>;
-    try {
-      info = parseFlow(fl.file, fl.content);
-    } catch {
-      continue;
-    }
-    const steps = [...(info.steps ?? [])].sort((x, y) => (x.line ?? 0) - (y.line ?? 0));
+    const { info } = fl;
+    const steps = [...info.steps].sort((x, y) => (x.line ?? 0) - (y.line ?? 0));
     const flowEffortLine = keyLine(fl.lines, "effort");
-    steps.forEach((st, i) => {
-      if (st.subflow || ownProvider.has(st.agent)) return;
+    for (const st of steps) {
+      if (st.subflow || st.run !== undefined || ownProvider.has(st.agent)) continue;
       const agent = byName.get(st.agent);
-      // The written value that wins, then read — runStep's order: a step's
-      // effort (even one that names no level) is the step's (Codex review).
-      const from = st.effort != null ? "step" : info.effort != null ? "flow" : "agent";
-      const effort = resolveEffort(from === "step" ? st.effort : from === "flow" ? info.effort : agent?.raw);
-      if (!effort) return;
-      // Every model an attempt can reach: `model: [a, b]` (FOL-661) names one per attempt, retry: n gives n + 1.
-      const models = st.models?.length ? st.models.slice(0, (st.retry ?? 0) + 1) : [st.model ?? info.model ?? agent?.model ?? DEFAULT_MODEL];
-      if (from === "step") {
-        // The step's own `effort:` line, within this step's lines.
-        const from = st.line ?? 1;
-        const to = steps[i + 1]?.line ?? fl.lines.length + 1;
-        let at: number | undefined;
-        for (let n = from; n < to; n++) if (/^\s+effort\s*:/.test(fl.lines[n - 1] ?? "")) at = n;
-        for (const model of models) say(fl.file, at ?? st.line, effort, model, ` (${st.agent}'s line in the flow)`);
-      } else if (from === "flow") {
-        for (const model of models) say(fl.file, flowEffortLine, effort, model, ` (the flow's, on ${st.agent})`);
-      } else if (st.model || info.model) {
-        // The agent's own effort, on a model this flow chose for it.
-        for (const model of models) say(fl.file, st.line, effort, model, ` (${st.agent}'s own, on the model this flow gives it)`);
-      }
-    });
+      const model = agent?.model ?? info.model ?? DEFAULT_MODEL;
+      const effort = resolveEffort(agent?.raw ?? info.effort);
+      if (effort && agent?.raw == null) say(fl.file, flowEffortLine, effort, model, ` (the flow's, on ${st.agent})`);
+      else if (effort && !agent?.model && info.model) say(fl.file, st.line, effort, model, ` (${st.agent}'s own, on the model this flow gives it)`);
+      const retryEffort = resolveEffort(st.retryEffort ?? effort);
+      if (!retryEffort || !(st.retryModels || st.retryEffort)) continue;
+      for (const m of new Set(st.retryModels?.slice(0, st.retry) ?? [model])) say(fl.file, st.retryLine, retryEffort, m, ` (retry of ${st.agent})`);
+    }
   }
 }
 
@@ -1999,14 +1978,24 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     const schema = schemaKindOf(f.path);
     // A flow can have steps without frontmatter. Let the parser tell an
     // option from a property of the same name inside a schema block.
-    if (schema === "flow" && f.content.includes(REMOVED_OUTPUT_FIELD)) {
+    let parsedFlow: ReturnType<typeof parseFlow> | undefined;
+    if (schema === "flow") {
       try {
-        parseFlow(f.path, f.content, (at) => {
-          push("config/removed-field", f.path, at, `config/removed-field ${lines[at - 1]}`, REMOVED_OUTPUT_WARNING);
+        parsedFlow = parseFlow(f.path.replace(/^.*\//, ""), f.content, (at, key, models) => {
+          const retryModels = models?.slice(1) ?? [];
+          const retryModel = retryModels.length > 1 ? `[${retryModels.join(", ")}]` : retryModels[0] || "…";
+          const retry = key === "model" ? `model: ${retryModel}` : "effort: …";
+          const migration = `For a step that already retries, use \`retry: {times: <existing retry count>, ${retry}}\` to change retries. If the step never retried, leave retries off.`;
+          const message = key === REMOVED_OUTPUT_FIELD ? REMOVED_OUTPUT_WARNING
+            : `${key}: on a flow line was removed (16 Dec 2026): set it on the agent, or in the flow's top for agents that set none. Delete this line. ${migration}`;
+          push("config/removed-field", f.path, at, `config/removed-field ${lines[at - 1]}`, message);
+        }, (at, problem) => {
+          push(problem.rule, f.path, at, lines[at - 1], `retry: ${problem.message}`, "error");
         });
       } catch {
         // Check reports flows that cannot be parsed.
       }
+      if (parsedFlow && !f.path.startsWith("library/")) flows.push({ info: parsedFlow, file: f.path, content: f.content, lines });
     }
     // Frontmatter YAML cannot read. Until 2026-10-21 nothing reported it for
     // a skill or a library file: frontOf below reads it as "no frontmatter"
@@ -2075,8 +2064,6 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const name = /^agents\/([^/]+)\//.exec(rel)?.[1] ?? rel.replace(/^.*\/|\.md$/g, "");
       agents.push({ name, file: f.path, line: 1, data, lines });
       for (const m of scriptsFieldProblems(data.scripts)) push("tool/scripts-field", f.path, keyLine(lines, "scripts"), `tool/scripts-field ${m.name}`, m.message);
-    } else if (kind === "flow") {
-      if (!f.path.startsWith("library/")) flows.push({ file: f.path, content: f.content, lines });
     } else if (kind === "tool") {
       const name = typeof data.name === "string" ? data.name : f.path.replace(/^(?:library\/)?tools\//, "").replace(/(?:\/tool)?\.md$/, "");
       if (data.outward === true) outward.add(name);
@@ -2181,6 +2168,25 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     }
   }
   scanAskWaits(agents, flows, push);
+  const settings = new Map(agents.map(a => [a.file, a.data]));
+  for (const fl of flows) {
+    const { info } = fl;
+    const warned = new Set<string>();
+    for (const step of info.steps) {
+      if (step.subflow) continue;
+      for (const name of [step.run === undefined ? step.agent : undefined, step.onFail, ...(step.delegate ?? [])]) {
+        if (!name || warned.has(name)) continue;
+        const agent = settings.get(`agents/${name}/agent.md`);
+        if (!agent) continue;
+        const both = (["model", "effort"] as const).filter(k =>
+          typeof agent[k] === "string" && agent[k].trim() && typeof info[k] === "string" && info[k].trim());
+        if (!both.length) continue;
+        warned.add(name);
+        const why = both.map(k => `this agent's own ${k}: ${agent[k]} now wins over the flow's ${k}: ${info[k]}`).join("; ");
+        push("config/agent-setting-wins", fl.file, step.line, `agent-setting-wins ${name} ${why}`, `[[${name}]] — ${why} (16 Dec 2026: agent before flow)`);
+      }
+    }
+  }
   if (options.effortRunsAs && !ownWorkspaceProvider) scanEfforts(agents, flows, options.effortRunsAs, push);
   for (const m of more.values()) {
     findings.push({ rule: m.rule, level: m.level ?? scanRule(m.rule)?.level ?? "warn", file: m.file, message: `and ${m.n} more like this in this file, not listed`, fingerprint: m.hash.digest("hex").slice(0, 16), truncated: true });

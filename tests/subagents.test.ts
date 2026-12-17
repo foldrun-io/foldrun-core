@@ -327,6 +327,27 @@ test("buildSubagentSpecs: a child naming a model of foldrun's models runs on the
   }
 });
 
+test("shared-sandbox subagents with blank models inherit the flow default", (t) => {
+  const ws = workspaceDir("default", `sub-flow-model-${process.pid}`);
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  for (const [name, model] of [["blank", "''"], ["spaces", "'   '"], ["explicit", "haiku"]]) {
+    const dir = path.join(ws, "agents", name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "agent.md"), `---\nname: ${name}\ndescription: Reads sources\ntools: [read]\nmodel: ${model}\n---\n\nRead.\n`);
+  }
+  const lines: string[] = [];
+  const specs = buildSubagentSpecs({
+    names: ["blank", "spaces", "explicit"],
+    self: "lead",
+    workspaceRoot: ws,
+    tenant: "default",
+    flowModel: "opus",
+    parentAllowed: ["Read"],
+    push: (_type, text) => lines.push(text),
+  });
+  assert.deepEqual(specs.map(({ name, model }) => [name, model]), [["blank", "opus"], ["spaces", "opus"], ["explicit", "haiku"]], lines.join("\n"));
+});
+
 test("gatherSubagents reports names that are not agents", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-gather-"));
   fs.mkdirSync(path.join(root, "agents", "a"), { recursive: true });

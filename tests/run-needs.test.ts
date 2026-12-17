@@ -106,6 +106,46 @@ test("a run started with allowedHosts says it needs run-hosts; [] too; none with
   }
 });
 
+test("each new model setting requires worker support on the first write", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-model-needs-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    const step: FlowStep = { agent: "a", instruction: "go", group: 1, optional: false };
+    const check = (run: ReturnType<typeof createFlowRun>) => {
+      const stored = readRun("acme", "desk", run.id)!;
+      assert.deepEqual(stored.needs, ["model-settings"]);
+      assert.deepEqual(unknownRunNeeds(stored, new Set(["run-hosts"])), ["model-settings"]);
+      assert.deepEqual(unknownRunNeeds(stored), []);
+      assert.deepEqual(runNeedsOf({ ...stored, needs: undefined, allowedHosts: [] }), ["model-settings", "run-hosts"]);
+    };
+    for (const settings of [
+      { model: "haiku" }, { effort: "low" }, { retryModels: ["opus"] },
+      { retryEffort: "high" }, { flowModel: "haiku" }, { flowEffort: "low" },
+    ]) {
+      check(createFlowRun("acme", "desk", [step, { ...step, ...settings }], "f", "queued"));
+    }
+    check(createFlowRun("acme", "desk", [step], "f", "queued", [], null, {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "haiku"));
+    check(createFlowRun("acme", "desk", [step], "f", "queued", [], null, { effortOverride: "low" }));
+
+    const flows = path.join(root, "acme/workspaces/desk/flows");
+    fs.mkdirSync(flows, { recursive: true });
+    for (const setting of ["model: haiku", "effort: low"]) {
+      fs.writeFileSync(path.join(flows, "f.md"), `---\n${setting}\n---\n1. [[a]] — go\n`);
+      check(createFlowRun("acme", "desk", [step], "f", "queued"));
+    }
+
+    // A rerun can carry new settings from the current flow.
+    const rerun = createFlowRun("acme", "desk", [step], "ad-hoc", "queued");
+    writeRun("acme", "desk", { ...rerun, id: `${rerun.id}-rerun`, modelOverride: "haiku", needs: ["run-hosts"] });
+    assert.deepEqual(readRun("acme", "desk", `${rerun.id}-rerun`)?.needs, ["model-settings", "run-hosts"]);
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a run that needs a feature this worker does not know fails before any step starts", async () => {
   const r = await drive({ needs: ["hosts-v2"] });
   assert.equal(r.done.status, "failed");

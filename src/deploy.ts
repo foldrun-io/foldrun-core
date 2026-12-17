@@ -55,7 +55,6 @@ import { webProblems, webWarnings, runnerEngines } from "./providers.ts";
 import { readLimits } from "./limits.ts";
 import { parseAlerts } from "./alerts.ts";
 import { parseTelemetry } from "./otel-config.ts";
-import { retiredModelWord, retiredModelMessage } from "./model-names.ts";
 import { parseJudge } from "./judge-verdict.ts";
 import { networkProblems } from "./network.ts";
 import { actionProblems } from "./web-actions.ts";
@@ -409,7 +408,7 @@ export function deployBlockers(files: DeployFile[], mode: DeployBlockMode, optio
 }
 
 export function deployWarnings(files: DeployFile[]): DeployIssue[] {
-  const scanned = scanFiles(files, { only: ["secret", "content"] })
+  const scanned = scanFiles(files, { only: ["secret", "content", "config/removed-field", "config/agent-setting-wins"] })
     .filter((f) => f.level !== "info")
     .map((f) => ({ where: `${f.file}${f.line ? `:${f.line}` : ""}`, message: `${f.message} [${f.rule}]` }));
   return [...structuralWarnings(files), ...scanned];
@@ -442,7 +441,8 @@ export function checkFiles(files: DeployFile[], options: ScanOptions = {}): Scan
     return { rule, level, file, ...(m?.[2] ? { line: Number(m[2]) } : {}), message: i.message, fingerprint: findingFingerprint(rule, file, i.message) };
   };
   const own = [
-    ...deployIssues(files).map((i) => finding(i, "error")),
+    // scanFiles supplies retry errors with their specific config rule and line.
+    ...deployIssues(files, { scanRetry: false }).map((i) => finding(i, "error")),
     ...structuralWarnings(files, options.outwardTools).map((i) => finding(i, "warn", i.kind)),
   ];
   return [...filterIgnored(own, files), ...scanFiles(files, options)].sort(
@@ -573,7 +573,7 @@ export function deployPathProblems(files: { path: string }[]): { issues: DeployI
   return { issues, unwritable };
 }
 
-export function deployIssues(files: DeployFile[]): DeployIssue[] {
+export function deployIssues(files: DeployFile[], { scanRetry = true } = {}): DeployIssue[] {
   const issues: DeployIssue[] = [];
   const at = (where: string, message: string) => issues.push({ where, message });
 
@@ -711,7 +711,9 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
   for (const f of flows) {
     let parsed;
     try {
-      parsed = parseFlow(path.basename(f.path), f.content);
+      parsed = parseFlow(path.basename(f.path), f.content, undefined, (line, problem) => {
+        if (scanRetry && !problem.legacyNumeric) at(`${f.path}:${line}`, `retry: ${problem.message} [${problem.rule}]`);
+      });
     } catch (err) {
       at(f.path, err instanceof Error ? err.message : String(err));
       continue;
@@ -719,10 +721,6 @@ export function deployIssues(files: DeployFile[]): DeployIssue[] {
     if (parsed.steps.length === 0) at(f.path, "no agents — a flow names at least one, as 1. [[agent]] — …");
     for (const fp of parsed.frontProblems) at(f.path, fp);
     for (const s of parsed.steps) {
-      // A step's own `model:` (or list) on a retired tier word: the runner
-      // refuses the step, so the deploy refuses the file (FOL-753).
-      const retired = [...(s.models ?? []), s.model].find((m) => typeof m === "string" && retiredModelWord(m));
-      if (retired) at(`${f.path}${s.line ? `:${s.line}` : ""}`, retiredModelMessage(retired));
       const target = s.subflow ?? s.agent;
       const known = s.subflow ? flowNames.has(target) : agents.has(target);
       if (!known) {

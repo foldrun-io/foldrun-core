@@ -275,7 +275,7 @@ test("the old tier words are retired: each names the family it ran on, none is a
   assert.equal(resolveModel("max"), "opus");
 });
 
-test("a step's own model and effort are parsed, and beat the flow's", () => {
+test("removed line settings leave the flow defaults intact", () => {
   const flow = parseFlow(
     "f.md",
     `---\nname: f\nmodel: fast\neffort: low\n---\n\n1. [[a]] — cheap\n2. [[b]] — the hard one\n   model: max\n   effort: xhigh\n`,
@@ -284,8 +284,8 @@ test("a step's own model and effort are parsed, and beat the flow's", () => {
   assert.equal(flow.effort, "low");
   assert.equal(flow.steps[0].model, undefined);
   assert.equal(flow.steps[0].effort, undefined);
-  assert.equal(flow.steps[1].model, "max");
-  assert.equal(flow.steps[1].effort, "xhigh");
+  assert.equal(flow.steps[1].model, undefined);
+  assert.equal(flow.steps[1].effort, undefined);
 });
 
 // ---------------------------------------------------------------- effort

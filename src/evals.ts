@@ -594,14 +594,8 @@ async function beginEvalRun(
     if (start) await whileStartBusy(() => checkStartHere(tenant, workspace, start, test));
     return startFlowRun(tenant, workspace, steps, flowName, model, [], effort, null, { test });
   }
-  // The job carries a model override but no effort one, and driveRun cannot
-  // re-read a flow called `eval:<name>`. Put the flow's defaults onto the
-  // steps that have none — which is what nearest-wins resolves to anyway.
-  const withDefaults = steps.map((s) => ({
-    ...s,
-    ...(s.model || !model ? {} : { model }),
-    ...(s.effort || !effort ? {} : { effort }),
-  }));
+  // eval:<name> cannot re-read the target flow on the worker.
+  const withDefaults = steps.map(s => ({ ...s, flowEffort: s.flowEffort ?? effort ?? undefined }));
   if (start) return whileStartBusy(() => enqueueAutoStart(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test, start }));
   return platform.enqueueFlowRun(tenant, workspace, withDefaults, flowName, model ?? null, [], null, { test });
 }
@@ -829,7 +823,7 @@ export async function runEval(
     // A step forced onto the comparison's model: step-level, so it wins.
     const force = <S extends FlowStep>(st: S): S =>
       opts.model && (!opts.agent || st.agent === opts.agent)
-        ? { ...st, model: opts.model, models: undefined, ...(opts.effort ? { effort: opts.effort } : {}) }
+        ? { ...st, model: opts.model, models: undefined, retryModels: undefined, ...(opts.effort ? { effort: opts.effort, retryEffort: undefined } : {}) }
         : st;
 
     try {
