@@ -13,6 +13,41 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [73.0.0] — 2026-12-17
+
+### Breaking changes
+
+- Replace agent scripts: grants and project or library scripts/ programs with folder tools. Skill-local helper scripts remain supported. (417e54b)
+- `agentScripts` from `@foldrun/core` is gone (it was never deprecated)
+- `listWorkspaceFiles` from `@foldrun/core` — parameter 3 changed
+- `PatternEdit` from `@foldrun/core` — its declaration changed
+- `Vocabulary` from `@foldrun/core` — agentLocal changed
+- `LibraryKind` from `@foldrun/core` — its declaration changed
+- `keptScripts` from `@foldrun/core` is gone (it was never deprecated)
+- `AccountTree` from `@foldrun/core` — retiredScripts is new and required
+- `AgentReach` from `@foldrun/core/a2a-reach` — scripts is gone
+- `PatternEdit` from `@foldrun/core/flow-patterns` — its declaration changed
+- `Kind` from `@foldrun/core/kinds` — its declaration changed
+- `keptScripts` from `@foldrun/core/tool-names` is gone (it was never deprecated)
+
+### New in the public API
+
+- `stepGateConflicts` from `@foldrun/core`
+- `assertReadableSourcePath` from `@foldrun/core`
+- `globMatcher` from `@foldrun/core`
+- `flowCommandPaths` from `@foldrun/core`
+- `retiredScriptBlockers` from `@foldrun/core`
+- `retiredLibraryScripts` from `@foldrun/core`
+- `libraryScriptCheckFiles` from `@foldrun/core`
+- `readAuthoredFrontmatter` from `@foldrun/core/frontmatter-read`
+
+- fix(flows): pattern edits bind the router to the chosen step; conflicting gates warn in check (FOL-818 follow-up) (#496) ([0106c2c](https://github.com/foldrun-io/foldrun-core/commit/0106c2c))
+- docs(doors): what starts a flow on its own is the Flows → Triggers tab (#493) ([6f466bd](https://github.com/foldrun-io/foldrun-core/commit/6f466bd))
+
+### feat
+
+- drop agent scripts: and the project/library scripts/ kind (#495) ([417e54b](https://github.com/foldrun-io/foldrun-core/commit/417e54b))
+
 ## [72.0.0] — 2026-12-17
 
 ### Breaking changes
