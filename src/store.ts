@@ -3313,9 +3313,9 @@ export function writeWorkspaceFile(
   const dir = workspaceDir(tenant, workspace);
   // A write goes INTO a workspace; it never makes one. The mkdir below is
   // recursive, so until 30 Oct 2026 a write to a name that did not exist
-  // created that workspace — with workspace:write alone, past the
-  // workspace:manage role and the plan's workspace count that POST
-  // /v1/workspaces, deploy and import apply. Those create through
+  // created that workspace — with project:write alone, past the
+  // project:manage role and the plan's workspace count that POST
+  // /v1/projects, deploy and import apply. Those create through
   // saveWorkspace / applyImport, not through here.
   if (!fs.existsSync(dir)) throw Object.assign(new Error(`project ${workspace} not found`), { status: 404 });
   const p = path.join(dir, typeof content === "string" ? assertEditablePath(rel) : rel);

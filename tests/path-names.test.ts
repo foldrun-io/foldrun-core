@@ -7,7 +7,7 @@
 //   - resolveHooks joined a hook name unchecked, so the hook test route
 //     answered which folders exist anywhere on the server;
 //   - writeWorkspaceFile mkdir'd recursively, so a write to a name that did
-//     not exist made that workspace, past workspace:manage and the plan cap;
+//     not exist made that workspace, past project:manage and the plan cap;
 //   - setWorkspaceDescription spliced its text into the frontmatter raw;
 //   - a deploy's commit was checked after the files were replaced, and a
 //     commit equal to a revision id overwrote that revision.

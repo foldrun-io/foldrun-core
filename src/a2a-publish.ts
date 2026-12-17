@@ -11,7 +11,7 @@
 //     accept_risk: [researcher]       # agents an admin accepted holding a secret while running code
 //
 // Publishing is the owner's decision, so it is written in the flow and nowhere
-// else, and changing it needs workspace:manage (foldrun-web
+// else, and changing it needs project:manage (foldrun-web
 // server/workspace-policy.ts). A caller still needs an A2A key that names the
 // flow: a published flow is callable, never open.
 //
