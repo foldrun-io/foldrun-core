@@ -360,13 +360,13 @@ session, and refuses without one.
 export FOLDRUN_TOKEN=...   FOLDRUN_URL=https://your-api-server   WS=my-workspace
 api() { p=$1; shift; curl -sS -H "authorization: Bearer $FOLDRUN_TOKEN" "$FOLDRUN_URL/v1/$p" "$@"; }
 
-api workspaces/$WS/runs                       # recent runs, newest first
-api workspaces/$WS/runs/<id>                  # the full trail of one
-api workspaces/$WS/runs/<id>/stream           # follow a live one (SSE)
-api workspaces/$WS/flows/<flow>/run -X POST   # start one
+api projects/$WS/runs                       # recent runs, newest first
+api projects/$WS/runs/<id>                  # the full trail of one
+api projects/$WS/runs/<id>/stream           # follow a live one (SSE)
+api projects/$WS/flows/<flow>/run -X POST   # start one
 \`\`\`
 
-All of it, \`/v1/workspaces/<workspace>\` unless noted:
+All of it, \`/v1/projects/<project>\` unless noted:
 
 | Route | Methods | For |
 |---|---|---|
@@ -402,7 +402,7 @@ All of it, \`/v1/workspaces/<workspace>\` unless noted:
 | \`/check\` | GET | what \`foldrun check\` says about the deployed copy, as findings with rule ids (\`?security=1\`) |
 | \`/assistant\` | POST | ask the assistant, or have it write agents, flows, tools and skills — from the docs only; proposals come back, nothing is written |
 
-Account-level, outside \`/workspaces\`: \`/v1/secrets\`, \`/v1/keys\`, \`/v1/schedule\`,
+Account-level, outside \`/projects\`: \`/v1/secrets\`, \`/v1/keys\`, \`/v1/schedule\`,
 \`/v1/approvals\`, \`/v1/issues\` (what went wrong, open until resolved), \`/v1/account/usage\`, \`/v1/library/<kind>\`, \`/v1/team\`, \`/v1/billing\`,
 \`/v1/me/notifications\` (what mail you get; a key acts for whoever minted it),
 \`/v1/me/inbox\` (what waits on you: gates, questions, issues, proposed fixes, your failed runs),

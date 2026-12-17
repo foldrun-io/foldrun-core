@@ -51,12 +51,12 @@ const platform = (file: string, test: string): DoorProof => ({ repo: "foldrun-pl
 const web = (file: string, test: string): DoorProof => ({ repo: "foldrun-web", file, test });
 
 export const DOORS: Door[] = [
-  { id: "rest", title: "REST API", where: "`/v1/workspaces/<ws>/…`, an API key or an OAuth app's token", spec: "HTTP, OpenAPI 3.1 (`/v1/openapi.json`)", note: "The whole platform; every other door is a view on these routes." },
+  { id: "rest", title: "REST API", where: "`/v1/projects/<ws>/…`, an API key or an OAuth app's token", spec: "HTTP, OpenAPI 3.1 (`/v1/openapi.json`)", note: "The whole platform; every other door is a view on these routes." },
   { id: "mcp", title: "MCP", where: "`POST /v1/mcp` (Streamable HTTP), or `foldrun mcp` over stdio; an API key or an AI app's OAuth sign-in", spec: "Model Context Protocol 2025-11-25", note: "For AI apps: Claude Desktop, Claude Code, Cursor, Codex." },
   { id: "a2a", title: "A2A", where: "`/v1/inbound/<id>`, an A2A key", spec: "A2A 1.0 (JSON-RPC binding)", note: "For other agents. Serves flows published with `a2a:`." },
   { id: "webhook", title: "Webhook", where: "`POST /v1/inbound/<id>`, the flow's hook token", spec: "Standard Webhooks (signatures), HTTP", note: "For a system that sends events: GitHub, Stripe, a form. A flow with `trigger: webhook`." },
   { id: "email", title: "Email", where: "`POST /v1/inbound/<id>` from a mail provider's inbound parse, the flow's token", spec: "JSON or inbound-parse form", note: "A flow with `trigger: email`." },
-  { id: "socket", title: "Run socket", where: "`/v1/workspaces/<ws>/socket` (subprotocol `foldrun.runs.v1`), an API key or an OAuth app's token", spec: "WebSocket (RFC 6455)", note: "For a program that keeps one connection open: start, follow, answer, approve and stop runs over it; each frame is the REST route it names, with that route's checks." },
+  { id: "socket", title: "Run socket", where: "`/v1/projects/<ws>/socket` (subprotocol `foldrun.runs.v1`), an API key or an OAuth app's token", spec: "WebSocket (RFC 6455)", note: "For a program that keeps one connection open: start, follow, answer, approve and stop runs over it; each frame is the REST route it names, with that route's checks." },
   { id: "messages", title: "`/v1/messages`", where: "`POST /v1/messages`, an API key", spec: "Anthropic Messages API", note: "A model door, not an agent door (owner, 2 Dec 2026): an agent run is long, may wait on a person and runs tools in a sandbox, which one model reply cannot say honestly. Call agents through REST, MCP or A2A." },
 ];
 

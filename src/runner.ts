@@ -2112,7 +2112,7 @@ export function agentContext(
     // the clock so it reaches scripts, the sandbox and verify alike.
     ...(process.env.FOLDRUN_SEARCH_URL ? { FOLDRUN_SEARCH_URL: process.env.FOLDRUN_SEARCH_URL } : {}),
     // Where this install's own API answers (host-env.ts platformApiUrl), so a
-    // script calls `$FOLDRUN_API_URL/workspaces/…` instead of naming a host.
+    // script calls `$FOLDRUN_API_URL/projects/…` instead of naming a host.
     ...(platformApiUrl() ? { FOLDRUN_API_URL: platformApiUrl()! } : {}),
     // Whose index our web search asks when the agent named a search API.
     // Unset means the account's own engine. The name, never the key.

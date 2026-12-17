@@ -167,7 +167,7 @@ secrets, run journals and whatever your agents learned.
 ```bash
 foldrun init my-desk --from templates/hello
 foldrun check my-desk
-foldrun run note --workspace my-desk
+foldrun run note --project my-desk
 ```
 
 `templates/hello` is the smaller of the two and exercises the whole format: an
