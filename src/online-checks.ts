@@ -83,7 +83,7 @@ const lineOf = (content: string, needle: string): number | undefined => {
 };
 
 /** Files whose frontmatter can carry a runtime: or mcpServers: block. */
-const CONFIG_FILE = /^(?:library\/)?(?:AGENTS\.md|project\.md|agents\/[^/]+\/agent\.md|tools\/[^/]+(?:\/tool)?\.md|\.(?:claude|agents)\/agents\/[^/]+\.md)$/;
+export const ONLINE_CONFIG_FILE = /^(?:library\/)?(?:AGENTS\.md|project\.md|agents\/[^/]+\/agent\.md|tools\/[^/]+(?:\/tool)?\.md|\.(?:claude|agents)\/agents\/[^/]+\.md)$/;
 
 // ── known vulnerabilities ──────────────────────────────────────────────────
 
@@ -102,7 +102,7 @@ export function parsePin(spec: string): Omit<Pin, "file" | "line" | "spec"> | nu
 export function exactPins(files: ScanFile[]): Pin[] {
   const out: Pin[] = [];
   for (const f of files) {
-    if (!CONFIG_FILE.test(f.path)) continue;
+    if (!ONLINE_CONFIG_FILE.test(f.path)) continue;
     const runtime = front(f.content)?.runtime;
     if (!runtime || typeof runtime !== "object") continue;
     const r = runtime as Record<string, unknown>;
@@ -213,7 +213,7 @@ export function remoteMcpServers(files: ScanFile[]): RemoteMcp[] {
     out.push({ name, url: s.url, needsCredential: credentialUrl || hasHeaders, file, line: lineOf(content, s.url) });
   };
   for (const f of files) {
-    if (!CONFIG_FILE.test(f.path)) continue;
+    if (!ONLINE_CONFIG_FILE.test(f.path)) continue;
     const data = front(f.content);
     if (!data) continue;
     if (data.mcpServers && typeof data.mcpServers === "object") {

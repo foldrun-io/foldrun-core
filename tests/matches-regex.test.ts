@@ -40,13 +40,13 @@ test("an eval's matches: that cannot compile is a check finding with its line", 
     { path: "AGENTS.md", content: "---\nname: lab\n---\n" },
     { path: "agents/validator/agent.md", content: "---\nname: validator\n---\nValidate.\n" },
     {
-      path: "evals/validator-evidence.md",
+      path: "evals/validator evidence.md",
       content:
         "---\nname: validator-evidence\nagent: validator\n---\n\n## skips\ntask: \"Decide.\"\nexpect:\n" +
         "  - matches: (?m)^[#*_>\\s]*SKIP\\b\n  - matches: (^|\\n)SKIP\\b\n",
     },
   ];
-  const found = checkFiles(files as never).filter((f) => f.file === "evals/validator-evidence.md" && /matches:/.test(f.message));
+  const found = checkFiles(files as never).filter((f) => f.file === "evals/validator evidence.md" && /matches:/.test(f.message));
   assert.equal(found.length, 1, JSON.stringify(found));
   assert.equal(found[0].line, 9);
   assert.equal(found[0].rule, "eval/config");

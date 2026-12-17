@@ -67,7 +67,16 @@ export function refusedBack(rel: string): "config" | "code" | null {
   return null;
 }
 
-/** The trail's line for a step's refused writes. */
+/** Data has a declared home. An unclassified file needs proof the step was handed it. */
+export function copyBackKind(rel: string, existed: boolean): "data" | "config" | "code" | "scratch" {
+  if (/^(?:(?:agents\/[^/]+\/)?(?:memory|state|outputs)|storage)\//.test(rel)) return "data";
+  // The refusal rule protects entire vendor folders. Only an actual import
+  // is an authored addition there.
+  if (rel.startsWith(".") && !existed && !SUBAGENT_IMPORT_DIRS.some(d =>
+    rel.startsWith(d + "/") && /^[^/]+\.md$/.test(rel.slice(d.length + 1)))) return "scratch";
+  return refusedBack(rel) ?? (existed ? "config" : "scratch");
+}
+
 /** The trail's line for config and code a person-approved step changed and
  *  that were kept (an approval gate before the step: the person read what
  *  it would do — the desks' retro applies approved fixes this way). */

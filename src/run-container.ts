@@ -33,7 +33,7 @@ import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { CAPTURE_CAP, isPlatformPath, type ApiSpec, type Effort, type ModelCall } from "./store.ts";
 import { divertedSummary, isDivertedPath, overlayTestWrites } from "./test-mode.ts";
 import { recordStepOutputs, pinRunBase, type RunBase, type StepWrite } from "./workspace-revisions.ts";
-import { refusedBack, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
+import { copyBackKind, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
 import type { CallIo, EventExtra, ExecUsage } from "./step-exec.ts";
 import type { TokenPrice } from "./catalog.ts";
 import { isFileValue, fileContent, installKeyMaterial } from "./secrets.ts";
@@ -54,7 +54,7 @@ import { putStepState, getStepState, dropStepState } from "./step-state.ts";
 import { stageRunInputs, type RunInputFile } from "./storage.ts";
 import { INPUTS_DIR, stagedLine } from "./run-inputs.ts";
 import { textBesideInputs } from "./input-text.ts";
-import { readPlain, readPlainText, UnsafeFileError } from "./safe-open.ts";
+import { openPlain, readPlain, readPlainText, UnsafeFileError } from "./safe-open.ts";
 
 /** What crosses the boundary. Everything in here is values — pre-resolved
  *  secrets in headers, assembled prompt, serializable MCP configs. */
@@ -69,9 +69,6 @@ export interface ContainerStepInput {
   /** A person approved this step before it ran: its file tools may write
    *  configuration and code inside the sandbox too (FOL-96). */
   configWrites?: boolean;
-  /** FOL-668: a reuse: step's SDK home lives outside /workspace, so nothing the session writes for itself can be
-   *  read by the step as if it were one of its pinned files. */
-  privateHome?: boolean;
   prompt: string;
   model: string;
   effort?: Effort | null;
@@ -388,9 +385,11 @@ export function allowedBack(rel: string): boolean {
  * step changed without the staging copy the first driver held in /tmp.
  */
 export function hashTree(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
+  const chunk = Buffer.allocUnsafe(64 * 1024);
   const walk = (d: string) => {
     for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      if (path.sep !== "\\" && entry.name.includes("\\")) continue;
       const abs = path.join(d, entry.name);
       const rel = path.relative(dir, abs).replaceAll("\\", "/");
       if (entry.isSymbolicLink()) continue;
@@ -399,11 +398,26 @@ export function hashTree(dir: string): Record<string, string> {
         continue;
       }
       if (!allowedBack(rel)) continue;
-      out[rel] = crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
+      const { fd } = openPlain(abs, { root: dir });
+      try {
+        out[rel] = hashFd(fd, chunk);
+      } finally { fs.closeSync(fd); }
     }
   };
   if (fs.existsSync(dir)) walk(dir);
   return out;
+}
+
+function hashFd(fd: number, chunk: Buffer, end = fs.fstatSync(fd).size): string {
+  const hash = crypto.createHash("sha256");
+  let pos = 0;
+  while (pos < end) {
+    const n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, end - pos), pos);
+    if (!n) break;
+    hash.update(chunk.subarray(0, n));
+    pos += n;
+  }
+  return hash.digest("hex");
 }
 
 /**
@@ -588,6 +602,7 @@ export interface ApplyOptions {
   /** A person approved the step before it ran: configuration and code it
    *  changed come back, each told to onKept instead of refused. */
   allowConfig?: boolean;
+  onScratch?: (message: string) => void;
   onKept?: (kept: RefusedPath) => void;
   /** Where the writes are recorded as a revision (FOL-126 phase 4): the
    *  account and the run/step the copy-back belongs to. The workspace is the
@@ -605,6 +620,8 @@ export function applyContainerChanges(
   opts: ApplyOptions = {},
 ): string[] {
   const applied: string[] = [];
+  let scratch = 0;
+  const examples: string[] = [];
   const written: StepWrite[] = [];
   // Files a sandbox: own job's reply copied into this sandbox mid-step
   // (delegate-tools.ts copyBackFiles), path → sha256 of what was written: for
@@ -615,7 +632,7 @@ export function applyContainerChanges(
   // file instead), but the step can write that note too, so an entry counts
   // only where the host handed exactly those bytes back (FOL-96).
   const handedBack = opts.handedBack ?? {};
-  let imported: Record<string, string> = {};
+  const imported: Record<string, string> = Object.create(null);
   try {
     // Read here, on the host: a link the step planted is never followed,
     // the same rule as every file below.
@@ -636,7 +653,8 @@ export function applyContainerChanges(
   } catch {
     /* none copied back */
   }
-  const walk = (dir: string) => {
+  const hashChunk = Buffer.allocUnsafe(64 * 1024);
+  const walk = (dir: string, baselineDir?: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const abs = path.join(dir, entry.name);
       const rel = path.relative(containerWs, abs);
@@ -647,17 +665,31 @@ export function applyContainerChanges(
       // A link to a directory threw EISDIR and aborted the whole copy-out.
       // (kubectl cp already skips symlinks; this makes the two tiers agree.)
       if (entry.isSymbolicLink()) continue;
-      const posix = rel.replaceAll("\\", "/");
+      if (path.sep !== "\\" && entry.name.includes("\\")) continue;
+      const posix = rel.split(path.sep).join("/");
       if (entry.isDirectory()) {
         const d = posix + "/";
         if (opts.drop && d.startsWith(opts.drop)) continue;
         if (opts.keepOnly && !(d.startsWith(opts.keepOnly) || opts.keepOnly.startsWith(d))) continue;
-        if (allowedBack(rel + "/")) walk(abs);
+        if (!allowedBack(rel + "/")) continue;
+        const hostDir = fs.lstatSync(path.join(hostWs, rel), { throwIfNoEntry: false });
+        if (hostDir && !hostDir.isDirectory()) continue;
+        const originalDir = baselineDir && path.join(baselineDir, entry.name);
+        walk(abs, originalDir && fs.lstatSync(originalDir, { throwIfNoEntry: false })?.isDirectory() ? originalDir : undefined);
         continue;
       }
       if (opts.drop && (posix.startsWith(opts.drop) || `${posix}/` === opts.drop)) continue;
       if (opts.keepOnly && !posix.startsWith(opts.keepOnly)) continue;
       if (!allowedBack(rel)) continue;
+      const original = baselineDir && path.join(baselineDir, entry.name);
+      const existed = original ? fs.lstatSync(original, { throwIfNoEntry: false })?.isFile() === true
+        : typeof baseline === "object" && Object.hasOwn(baseline, posix);
+      const kind = copyBackKind(posix, existed);
+      if (kind === "scratch") {
+        scratch++;
+        if (examples.length < 4) examples.push(posix);
+        continue;
+      }
       // Read from a descriptor opened without following a link, inside the
       // sandbox's folder: the walk's readdir said "regular file" a moment ago,
       // and the step may have swapped it for a link to the host's
@@ -665,7 +697,12 @@ export function applyContainerChanges(
       // (SYMRACE). Such a path is skipped and said, like any other refusal.
       let next: Buffer;
       try {
-        next = readPlain(abs, { root: containerWs });
+        const { fd, st } = openPlain(abs, { root: containerWs });
+        try {
+          if (typeof baseline === "object" && existed && st.size > hashChunk.length &&
+              hashFd(fd, hashChunk) === (imported[posix] ?? baseline[posix])) continue;
+          next = fs.readFileSync(fd);
+        } finally { fs.closeSync(fd); }
       } catch (err) {
         if (!(err instanceof UnsafeFileError)) throw err;
         note?.(`${posix} was not copied back: ${err.message}`);
@@ -676,9 +713,9 @@ export function applyContainerChanges(
       let was: Buffer | string | null | undefined;
       if (typeof baseline === "string") {
         const p = path.join(baseline, rel);
-        was = fs.existsSync(p) ? fs.readFileSync(p) : null;
+        was = existed ? fs.readFileSync(p) : null;
       } else if (baseline) {
-        was = baseline[rel.replaceAll("\\", "/")] ?? null;
+        was = existed ? baseline[posix] : null;
       }
       const importedSha = imported[rel.replaceAll("\\", "/")];
       if (typeof importedSha === "string") was = importedSha;
@@ -688,13 +725,15 @@ export function applyContainerChanges(
       // than what we handed in, including a change made while it ran.
       if (same(next)) continue;
       const target = path.join(hostWs, rel);
-      const hostNow = fs.existsSync(target) ? fs.readFileSync(target) : null;
+      const hostStat = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (hostStat && !hostStat.isFile()) continue;
+      const hostNow = hostStat ? readPlain(target, { root: hostWs, dev: hostStat.dev, ino: hostStat.ino, noParentLinks: true }) : null;
       if (hostNow && hostNow.equals(next)) continue;
       // Configuration and code are a person's (copy-back.ts): refused here,
       // after "did the step change it" and before any merge, conflict copy
       // or test divert — so none of those can carry it to the workspace,
       // and the next step is staged from the workspace's own copy.
-      const refused = refusedBack(rel);
+      const refused = kind === "data" ? null : kind;
       if (refused && opts.allowConfig) {
         opts.onKept?.({ path: rel.replaceAll("\\", "/"), kind: refused });
       } else if (refused) {
@@ -752,7 +791,8 @@ export function applyContainerChanges(
       written.push({ path: rel.replaceAll("\\", "/"), base: hostNow ? sha(hostNow) : null, after: next, handed: foldedIn ? undefined : handed });
     }
   };
-  walk(containerWs);
+  walk(containerWs, typeof baseline === "string" ? baseline : undefined);
+  if (scratch) opts.onScratch?.(`files: ${scratch} scratch file${scratch === 1 ? " was" : "s were"} left behind and not kept (${examples.join(", ")}) — put what the next run needs in workspace/state/`);
   // The step's outputs as one revision (all its paths, or none). Never allowed
   // to fail the copy-back: the folder is written already.
   if (opts.revision && written.length) {
@@ -1033,18 +1073,9 @@ try {
   mark("imports");
 
   const agentDir = "/workspace/" + input.agentRel;
-  // HOME is where a bare relative path lands when anything resolves one
-  // outside cwd — and root's /root is outside the workspace, so such a read
-  // was refused by confinement with a path the agent never typed. Its own
-  // directory is both the truthful answer and the safe one.
-  // @file secrets crossed as content; materialise them to 0600 paths inside
-  // the container (a host path from the other side would not exist here).
-  const env = materializeFileSecrets(agentDir, { ...process.env, HOME: input.privateHome ? "/home/agent" : agentDir }).env;
-  if (input.privateHome) env.CLAUDE_CONFIG_DIR = "/home/agent/.claude";
-  // Caches go to the sandbox user's own home, not to HOME: the Claude CLI's
-  // logs, fontconfig, Mesa and gstreamer all follow XDG_CACHE_HOME, and under
-  // agents/<name>/.cache they were copied back after every step — 3,855 files
-  // across 179 agent folders on the box by 17 Oct 2026, read by nothing.
+  const temp = fs.mkdtempSync("/tmp/foldrun-step-");
+  const env = materializeFileSecrets(agentDir, { ...process.env, HOME: "/home/agent", TMPDIR: temp }).env;
+  env.CLAUDE_CONFIG_DIR = "/home/agent/.claude";
   env.XDG_CACHE_HOME = "/home/agent/.cache";
 
   // The declared runtime, built in here — pip and npm have the network, which
@@ -2805,6 +2836,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       if (pinnedChanged) args.emit("info", "reuse: the agent changed its files or they could not be read back — nothing was applied, and its answer is not kept");
     } else if (back.status === 0) {
       applied = applyContainerChanges(args.workspaceRoot, wsOut, wsIn, (m) => args.emit("error", m), args.divert, {
+        onScratch: (m) => args.emit("info", m),
         handedBack: args.handedBack?.(),
         onRefused: (r) => refused.push(r),
         allowConfig: args.configWrites === true,

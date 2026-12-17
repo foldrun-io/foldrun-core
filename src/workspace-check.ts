@@ -3,37 +3,86 @@
 // what the files alone do not carry — the account's network: and the
 // outward tools of the library and the workspace, nearest wins.
 
-import { accountDir, workspaceDir, workspaceTools, type OutwardMark } from "./store.ts";
+import { accountDir, workspaceDir, type DeployFile } from "./store.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
-import { libraryTools } from "./library.ts";
-import { checkFiles, readTree } from "./deploy.ts";
-import type { DeployFile } from "./store.ts";
+import { checkFiles, isSourcePath, libraryOutwardTools } from "./deploy.ts";
+import { findingFingerprint } from "./scan.ts";
 import type { ScanFinding, ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
 import { SUPPLY_TITLES, effortRunsAs, supplyFamilyModels } from "./model-supply.ts";
 import { claudeFamily, isLatestFamily, parseProvider, resolveModel } from "./store.ts";
 
-/** What the checks read of a workspace, at most. Data (state/ and memory/,
- *  what agents write) past these is left out and named; the rest past its
- *  budget is not read at all (TreeTooLarge). On 20 Oct 2026 the daily
- *  rescan read 1.2 GB of one desk's state/ into a 2 GB heap and crash-looped
- *  the worker. The rest is 64 MiB because a deploy is 10 MiB a push. */
+import path from "node:path";
+import { projectInventory } from "./project-inventory.ts";
+import { readPlain } from "./safe-open.ts";
+import { deployFile, SKILL_MEMBER } from "./deploy-file.ts";
+import { schemaKindOf } from "./frontmatter-fields.ts";
+import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
+
 export const CHECK_LIMITS = {
+  maxInventoryFiles: 10_000,
+  maxInventoryBytes: 4 * 1024 * 1024,
   maxDataFileBytes: 5 * 1024 * 1024,
   maxDataBytes: 32 * 1024 * 1024,
   maxDataFiles: 5000,
+  maxDefinitionFileBytes: 5 * 1024 * 1024,
+  maxDefinitionBytes: 64 * 1024 * 1024,
   maxSourceBytes: 64 * 1024 * 1024,
 } as const;
 
-/** A workspace as the checks read it: the deploy's tree within CHECK_LIMITS.
- *  Read once and hand it to everything that checks. */
-export function checkTree(dir: string, onSkip?: (path: string, bytes: number) => void): DeployFile[] {
-  return readTree(dir, { ...CHECK_LIMITS, onSkip });
+/** Imported agent findings and references use the runtime path. Coverage names the file on disk. */
+export function checkPath(rel: string): string {
+  return SUBAGENT_IMPORT_DIRS.some(d => path.posix.dirname(rel) === d) && rel.endsWith(".md")
+    ? `agents/${path.posix.basename(rel, ".md")}/agent.md` : rel;
 }
 
-export function checkOptions(tenant: string, workspace: string): ScanOptions {
-  const tools = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
-  const outwardTools = Object.entries(tools).filter(([, d]) => (d as OutwardMark).outward === true).map(([n]) => n);
+/** Definitions have a separate budget so other content cannot crowd them out. */
+export function checkTree(dir: string) {
+  const files: DeployFile[] = [];
+  const skipped: { path: string; bytes: number; reason: string }[] = [];
+  const { files: inventory, skippedCount } = projectInventory(dir, CHECK_LIMITS, p => skipped.push({ path: p, bytes: 0, reason: "could not inspect this path" }), isSourcePath);
+  let total = inventory.length + skipped.length + skippedCount;
+  const physicalPaths = new Set(inventory.map(f => f.path));
+  const paths = new Set(physicalPaths);
+  let dataBytes = 0;
+  let dataFiles = 0;
+  let sourceBytes = 0;
+  let definitionBytes = 0;
+  for (const entry of inventory) {
+    const rel = entry.path;
+    const logical = checkPath(rel);
+    if (logical !== rel && paths.has(logical)) {
+      total--; // Shadowed imports are outside the effective project.
+      continue;
+    }
+    paths.add(logical);
+    const data = /^(?:agents\/[^/]+\/)?(?:state|memory)\//.test(rel);
+    const kind = schemaKindOf(logical);
+    const definition = kind && (kind !== "skill" || /^(?:(?:agents\/[^/]+|\.agents)\/)?skills\//.test(rel));
+    const over = definition ? entry.size > CHECK_LIMITS.maxDefinitionFileBytes || definitionBytes + entry.size > CHECK_LIMITS.maxDefinitionBytes
+      : data ? entry.size > CHECK_LIMITS.maxDataFileBytes || dataFiles >= CHECK_LIMITS.maxDataFiles || dataBytes + entry.size > CHECK_LIMITS.maxDataBytes
+      : sourceBytes + entry.size > CHECK_LIMITS.maxSourceBytes;
+    if (over) {
+      skipped.push({ path: rel, bytes: entry.size, reason: "over the checks' reading limit" });
+      continue;
+    }
+    if (definition) definitionBytes += entry.size;
+    else if (data) { dataBytes += entry.size; dataFiles++; }
+    else sourceBytes += entry.size;
+    try {
+      const bytes = readPlain(path.join(dir, rel), { root: dir, noParentLinks: true, dev: entry.dev, ino: entry.ino, maxBytes: entry.size });
+      const file = SKILL_MEMBER.test(rel) ? deployFile(rel, bytes) : { path: rel, content: bytes.toString("utf8") };
+      file.path = logical;
+      files.push(file);
+    } catch {
+      skipped.push({ path: rel, bytes: entry.size, reason: "could not read the file" });
+    }
+  }
+  return { files, paths, physicalPaths, coverage: { total, read: files.length, skipped, ...(skippedCount ? { skippedCount } : {}) } };
+}
+
+export function checkOptions(tenant: string, workspace: string, files = checkTree(workspaceDir(tenant, workspace)).files): ScanOptions {
+  const outwardTools = libraryOutwardTools(tenant, files);
   // AGENTS.md, or the older project.md, as the runner reads it (Codex review).
   const accountKeys = readAgentsMdKeys(accountDir(tenant));
   const accountNetwork = accountKeys.network;
@@ -75,6 +124,20 @@ function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions
   };
 }
 
-export function checkWorkspace(tenant: string, workspace: string, tree: DeployFile[] = checkTree(workspaceDir(tenant, workspace))): ScanFinding[] {
-  return checkFiles(tree, checkOptions(tenant, workspace));
+/** The scanner sees generated reports too. Deploy constraints apply to source. */
+export function checkProjectFiles(tenant: string, workspace: string, files: DeployFile[], inventory: ReadonlySet<string>) {
+  return checkFiles(files, { ...checkOptions(tenant, workspace, files), inventory, allowIgnores: isSourcePath }, files.filter(f => isSourcePath(f.path)));
+}
+
+export function checkWorkspace(tenant: string, workspace: string, tree = checkTree(workspaceDir(tenant, workspace))): ScanFinding[] {
+  const findings = checkProjectFiles(tenant, workspace, tree.files, tree.paths);
+  const { read, total, skippedCount } = tree.coverage;
+  if (read < total) {
+    const rule = "check/coverage";
+    const detail = skippedCount ? `Partial coverage: skipped ${skippedCount} at the inventory limit, counting each unopened directory once.`
+      : "Some content could not be inspected.";
+    const message = `Checked ${read} of ${total} project paths. ${detail}`;
+    findings.push({ rule, level: "warn", file: "/", message, fingerprint: findingFingerprint(rule, "/", rule) });
+  }
+  return findings;
 }

@@ -129,16 +129,16 @@ test("copy-back: a file the step swapped for a symlink after the walk is not cop
   const host = path.join(root, "host");
   const box = path.join(root, "box");
   fs.mkdirSync(host);
-  fs.mkdirSync(box);
+  fs.mkdirSync(path.join(box, "state"), { recursive: true });
   fs.writeFileSync(path.join(root, "secret.txt"), SECRET);
-  fs.writeFileSync(path.join(box, "notes.md"), "a\n");
-  fs.writeFileSync(path.join(box, "good.md"), "b\n");
+  fs.writeFileSync(path.join(box, "state/notes.md"), "a\n");
+  fs.writeFileSync(path.join(box, "state/good.md"), "b\n");
   // the walk has listed the folder (readdir) when the step swaps it
-  afterCall(t, "readdirSync", box, toLink(path.join(box, "notes.md"), path.join(root, "secret.txt")));
+  afterCall(t, "readdirSync", path.join(box, "state"), toLink(path.join(box, "state/notes.md"), path.join(root, "secret.txt")));
   const applied = applyContainerChanges(host, box, {});
-  assert.equal(fs.existsSync(path.join(host, "notes.md")), false, "the link's target was copied back");
-  assert.ok(applied.includes("good.md"));
-  assert.equal(fs.readFileSync(path.join(host, "good.md"), "utf8"), "b\n");
+  assert.equal(fs.existsSync(path.join(host, "state/notes.md")), false, "the link's target was copied back");
+  assert.ok(applied.includes("state/good.md"));
+  assert.equal(fs.readFileSync(path.join(host, "state/good.md"), "utf8"), "b\n");
 });
 
 test("copy-back: a FIFO in the step's folder is skipped and does not block", { skip: !posix, timeout: 20_000 }, (t) => {
@@ -146,11 +146,11 @@ test("copy-back: a FIFO in the step's folder is skipped and does not block", { s
   const host = path.join(root, "host");
   const box = path.join(root, "box");
   fs.mkdirSync(host);
-  fs.mkdirSync(box);
-  fifo(path.join(box, "pipe.md"));
-  fs.writeFileSync(path.join(box, "good.md"), "b\n");
+  fs.mkdirSync(path.join(box, "state"), { recursive: true });
+  fifo(path.join(box, "state/pipe.md"));
+  fs.writeFileSync(path.join(box, "state/good.md"), "b\n");
   const applied = applyContainerChanges(host, box, {});
-  assert.deepEqual(applied, ["good.md"]);
+  assert.deepEqual(applied, ["state/good.md"]);
 });
 
 // ---- reads served to a person ----

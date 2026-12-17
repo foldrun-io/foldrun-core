@@ -133,6 +133,7 @@ export function graphqlFileReader(dir: string): (rel: string) => { text: string 
 export function graphqlListReader(
   files: readonly { path: string; content: string }[],
   toolPath: string,
+  inventory?: ReadonlySet<string>,
 ): (rel: string) => { text: string } | { error: string } {
   const dir = path.posix.dirname(toolPath);
   return (rel) => {
@@ -142,6 +143,7 @@ export function graphqlListReader(
     }
     const want = path.posix.normalize(`${dir}/${name.replace(/\\/g, "/")}`);
     const file = files.find((f) => f.path === want);
+    if (!file && inventory?.has(want)) return { error: `${name} exists but its contents were not checked` };
     if (!file) return { error: `${name}: no such file beside the tool` };
     if (Buffer.byteLength(file.content) > MAX_GRAPHQL_FILE_BYTES) return { error: `${name} is larger than ${MAX_GRAPHQL_FILE_BYTES / 1024 / 1024} MiB` };
     return { text: file.content };

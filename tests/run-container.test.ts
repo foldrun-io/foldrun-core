@@ -791,6 +791,8 @@ test("a run's caches never come back: agents/<a>/.cache and .npm are refused, an
   assert.ok(allowedBack("agents/poster/outputs/report.md"), "an agent's real output still comes back");
   assert.ok(allowedBack("agents/poster/memory/learned.md"));
   const src = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "run-container.ts"), "utf8");
+  assert.ok(src.includes('HOME: "/home/agent", TMPDIR: temp'));
+  assert.ok(src.includes('fs.mkdtempSync("/tmp/foldrun-step-")'));
   assert.match(src, /env\.XDG_CACHE_HOME = "\/home\/agent\/\.cache";/);
 });
 
