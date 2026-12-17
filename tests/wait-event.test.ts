@@ -1,3 +1,4 @@
+import { openInboundId } from "../src/inbound.ts";
 // `wait: event` — a step that holds until the outside world POSTs the run's
 // event URL. Same park as an approval, a machine holds the key, and the body
 // it sends reaches the step. Proven with the stub executor.
@@ -68,7 +69,7 @@ test("wait: event parses beside wait: durations", () => {
 test("tokens: the event family is distinct from the approval family, and the URL carries it", () => {
   assert.notEqual(eventToken("acme", "desk", "r1"), approveToken("acme", "desk", "r1"));
   assert.notEqual(eventToken("acme", "desk", "r1"), eventToken("acme", "desk", "r2"));
-  assert.match(eventUrl("acme", "desk", "r1"), /\/v1\/events\/acme\/desk\/r1\?token=[0-9a-f]{32}$/);
+  assert.match(eventUrl("acme", "desk", "r1"), /\/v1\/inbound\/event_[\w-]+$/);
 });
 
 test("a step parks on the event, and what is POSTed reaches it", async () => {
@@ -79,7 +80,7 @@ test("a step parks on the event, and what is POSTed reaches it", async () => {
     const parked = readRun("acme", "desk", run.id)!;
     const chaser = parked.steps.find((s) => s.agent === "chaser")!;
     assert.equal(chaser.status, "awaiting-approval");
-    assert.ok(chaser.events.some((e) => /external event/.test(e.text) && /\/v1\/events\//.test(e.text)));
+    assert.ok(chaser.events.some((e) => /external event/.test(e.text) && /\/v1\/inbound\//.test(e.text)));
 
     const { steps } = await deliverEvent("acme", "desk", run.id, "Customer replied: yes, go ahead");
     assert.deepEqual(steps, [1]);
@@ -141,8 +142,8 @@ test("an event URL opens its own step's park only; the old per-run form only a s
     const parked = readRun("acme", "desk", run.id)!;
     const line = parked.steps[1].events.find((e) => /external event/.test(e.text))!;
     const url = /POST (\S+)/.exec(line.text)![1];
-    assert.match(url, /\?token=[0-9a-f]{32}&step=1$/, "the printed URL names its step");
-    const token = new URL(url, "http://x").searchParams.get("token")!;
+    assert.match(url, /\/event_[\w-]+\?step=1$/, "the printed URL names its step");
+    const token = openInboundId(new URL(url, "http://x").pathname.split("/").pop()!)!.token;
     assert.equal(token, eventToken("acme", "desk", run.id, { step: 1, at: line.t }));
     assert.notEqual(token, eventToken("acme", "desk", run.id), "not the per-run token");
 

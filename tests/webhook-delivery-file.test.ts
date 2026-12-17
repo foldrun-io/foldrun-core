@@ -36,7 +36,7 @@ function file(over: Partial<Parameters<typeof webhookDeliveryFile>[0]> = {}) {
   return JSON.parse(
     webhookDeliveryFile({
       method: "POST",
-      url: `http://web:3000/v1/hooks/acme/sales/inbound?token=${TOKEN}`,
+      url: `http://web:3000/v1/inbound/webhook_example?token=${TOKEN}`,
       headers: [
         ["Host", "web:3000"],
         ["X-Forwarded-Host", "api.foldrun.dev"],
@@ -59,7 +59,7 @@ function file(over: Partial<Parameters<typeof webhookDeliveryFile>[0]> = {}) {
 test("the file: the public URL as the sender called it, the sender's headers, the exact body; foldrun's own left out", () => {
   const f = file();
   assert.equal(f.method, "POST");
-  assert.equal(f.url, `https://api.foldrun.dev/v1/hooks/acme/sales/inbound?token=${TOKEN}`);
+  assert.equal(f.url, `https://api.foldrun.dev/v1/inbound/webhook_example?token=${TOKEN}`);
   assert.equal(f.body, twilioBody);
   assert.equal(f.body_base64, undefined);
   assert.equal(f.headers["x-twilio-signature"], "abc=");
@@ -72,7 +72,7 @@ test("a sender's own Authorization is kept; bytes that are not UTF-8 come exactl
   const f = file({ headers: [["Authorization", "Basic dXNlcjpwYXNz"]], body: raw });
   assert.equal(f.headers.authorization, "Basic dXNlcjpwYXNz");
   assert.equal(Buffer.from(f.body_base64, "base64").equals(raw), true);
-  assert.equal(f.url, `http://web:3000/v1/hooks/acme/sales/inbound?token=${TOKEN}`, "no forwarded headers: the URL as asked");
+  assert.equal(f.url, `http://web:3000/v1/inbound/webhook_example?token=${TOKEN}`, "no forwarded headers: the URL as asked");
 });
 
 test("a Twilio signature can be checked from the file alone (the customer's own code)", () => {
