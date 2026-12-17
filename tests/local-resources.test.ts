@@ -57,3 +57,9 @@ test("holds: each session's record, a gone session's dropped", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("koder uses the inherited size ceiling for an agent's resource request", async () => {
+  const cap = await agentAsks({ size: "heavy", resources: { memory: "8Gi", cpu: 4 } }, [{ size: "small" }, { size: "large" }]);
+  const small = await agentAsks({ size: "small" });
+  assert.deepEqual(cap.ask, small.ask);
+});

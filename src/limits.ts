@@ -18,10 +18,10 @@
 // nothing. A retry of the step starts from zero; so does each fan-out
 // instance, which is its own step.
 //
-// Nearest wins per key: the account's AGENTS.md, then the workspace's, then
-// the agent's own `limits:`, then a flow step's `limits:` option.
+// The lowest declared count wins per key across all applicable files.
 
 import crypto from "node:crypto";
+import { resolveCaps, type CapLayer } from "./caps.ts";
 import { WEB_ACTIONS } from "./providers.ts";
 import { DELEGATE_TOOLS } from "./subagents.ts";
 import { A2A_SERVER, A2A_LIMIT_KEY, A2A_LIMIT_ACTIONS } from "./a2a-remotes.ts";
@@ -137,25 +137,18 @@ export function readLimits(raw: unknown, where = "limits"): { limits: Limits; pr
   return { limits, problems };
 }
 
-/**
- * The limits a step runs under, nearest last: account, workspace, agent,
- * step. A key set nearer replaces the same key further out; the others
- * stand. Unreadable values are dropped here — `check` and the deploy gate
- * say so where they were written.
- */
-export function cascadeLimits(levels: unknown[]): Limits {
-  const out: Limits = {};
-  const at = new Map<string, string>(); // normalised → the key as last written
-  for (const level of levels) {
-    for (const [k, n] of Object.entries(readLimits(level).limits)) {
-      const nk = normKey(k);
-      const prev = at.get(nk);
-      if (prev !== undefined) delete out[prev];
-      out[k] = n;
-      at.set(nk, k);
-    }
+/** Normalize aliases before comparing, including duplicate spellings in a block. */
+export function callCapLayer(source: string, raw: unknown, prefix = ""): CapLayer {
+  const values = new Map<string, number>();
+  for (const [key, value] of Object.entries(readLimits(raw).limits)) {
+    const name = prefix + normKey(key);
+    values.set(name, Math.min(value, values.get(name) ?? value));
   }
-  return out;
+  return { source, values: Object.fromEntries(values) };
+}
+
+export function cascadeLimits(levels: unknown[], defaults: Limits = {}): Limits {
+  return resolveCaps(levels.map((level, i) => callCapLayer(String(i), level)), defaults).values;
 }
 
 /** SDK tool name → the foldrun name it is granted as, for the tools whose

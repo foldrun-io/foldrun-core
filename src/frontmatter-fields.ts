@@ -128,7 +128,13 @@ function header(kind: SchemaKind): FieldSpec[] {
     : field);
 }
 
+const STEP_CAPS: FieldSpec[] = [
+  { key: "timeout", type: ["number", "string"], help: "maximum time per agent attempt, in seconds or as a duration (90s, 15m, 2h)" },
+  { key: "max_turns", type: ["number", "string"], help: "maximum model turns per agent attempt" },
+];
+
 const AGENT: FieldSpec[] = [
+  ...STEP_CAPS,
   { key: "model", type: "string", help: "fable | opus | sonnet | haiku (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" },
   { key: "effort", type: "string", ...EFFORT, help: "how long it thinks" },
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "the sandbox it rents; anything else becomes large" },
@@ -166,13 +172,15 @@ const AGENT: FieldSpec[] = [
 ];
 
 const AGENTS_MD: FieldSpec[] = [
+  ...STEP_CAPS,
+  { key: "size", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
   { key: "foldrun_version", type: ["string", "number"], help: "the format version this account targets" },
   { key: "mdagent_version", type: ["string", "number"], legacy: true, help: "older spelling of foldrun_version" },
   { key: "provider", type: "object", help: "the model endpoint every agent here uses unless it names its own" },
   { key: "runtime", type: "object", help: "packages for agents that declare none" },
   { key: "web", type: "object", validated: true, help: "web.browse defaults" },
   { key: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "every agent's default network" },
-  { key: "limits", type: "object", validated: true, help: "default call limits" },
+  { key: "limits", type: "object", validated: true, help: "per-agent call ceilings" },
   { key: "hooks", type: ["list", "string"], help: "hooks every agent here runs, and the runner's and platform's hooks asked for everything here: run.before, run.after, failure.before, approval.*, secret.before, network.before, notify.before, deploy.before and deploy.after (a deploy reads the copy already live)" },
   { key: "timezone", type: "string", ...LOCALE, help: "default timezone" },
   { key: "language", type: "string", ...LOCALE, help: "default language" },
@@ -195,6 +203,10 @@ const AGENTS_MD: FieldSpec[] = [
 ];
 
 const FLOW: FieldSpec[] = [
+  ...STEP_CAPS,
+  { key: "size", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
+  { key: "limits", type: "object", validated: true, help: "per-agent tool call ceilings, applied with project, team and agent limits" },
+  { key: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "network ceiling for agents in this flow" },
   { key: "trigger", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
   { key: "schedule", type: "string", help: "cron, when trigger: schedule" },
   { key: "timezone", type: "string", validated: true, help: "the zone its schedule reads in" },
@@ -443,7 +455,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "loop", type: "number", validated: true, help: "while the `until:` marker line is missing, the previous group and this one run again: at most this many extra cycles (5 at most)" },
   { key: "until", type: "string", validated: true, help: "with loop: the marker that ends it, alone on a line of this agent's result" },
   { key: "max_turns", type: "number", validated: true, help: "the most model turns before the agent is stopped" },
-  { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, over the agent's own, key by key (`{web.search: 10}`)" },
+  { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, combined with inherited ceilings, key by key (`{web.search: 10}`)" },
   { key: "on-fail", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
   { key: "onfail", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
   { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },

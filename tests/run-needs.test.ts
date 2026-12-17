@@ -203,3 +203,33 @@ test("a run that needs only what the worker knows runs; one with no needs runs a
   const known = await drive({ needs: [] });
   assert.equal(known.done.status, "completed", known.events.join("\n"));
 });
+
+test("a file-only cap is required on the first queued record", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-file-cap-"));
+  const previous = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const ws = path.join(root, "acme/workspaces/desk");
+  const agentDir = path.join(ws, "agents/a");
+  fs.mkdirSync(agentDir, { recursive: true });
+  const step = { agent: "a", instruction: "go", group: 1, optional: false };
+  for (const file of ["acme/AGENTS.md", "acme/workspaces/desk/project.md", "acme/workspaces/desk/agents/a/agent.md"]) {
+    const capFile = path.join(root, file);
+    fs.writeFileSync(capFile, "---\ntimeout: 20s\n---\n");
+    const run = createFlowRun("acme", "desk", [step], "adhoc:a", "queued");
+    const stored = readRun("acme", "desk", run.id)!;
+    assert.equal(stored.runCaps, undefined);
+    assert.deepEqual(unknownRunNeeds(stored, new Set(["run-hosts"])), ["tightened-caps"], file);
+    fs.unlinkSync(capFile);
+  }
+});
+
+test("the local runner rejects a compute override before making a record", () => {
+  const step = { agent: "a", instruction: "go", group: 1, optional: false };
+  assert.throws(() => createFlowRun("acme", "desk", [step], "adhoc:a", "running",
+    [], null, { caps: { compute: { vcpu: 2 } } }), { code: "cap_override", cap: "compute" });
+});

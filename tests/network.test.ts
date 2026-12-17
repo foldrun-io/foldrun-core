@@ -70,23 +70,21 @@ test("unset: an agent that reads the web is open, every other trusted", () => {
   assert.equal(plain.hosts.length, new Set(plain.hosts).size);
 });
 
-test("the level is nearest-wins; allow adds up across all three levels", () => {
+test("closer levels and host lists only tighten the network", () => {
+  const raised: string[] = [];
   const p = resolveNetwork({
-    account: ["acct.example.com"],
+    account: { level: "trusted", allow: ["*.example.com"], defaults: false },
     workspace: { level: "open" },
-    agent: { level: "trusted", allow: ["agent.example.com"] },
+    agent: { allow: ["agent.example.com", "outside.test"], defaults: true },
     readsWeb: true,
+    onRaise: (source) => raised.push(source),
   });
   assert.equal(p.level, "trusted");
-  assert.equal(p.from, "agent");
-  assert.ok(networkAllows(p, "acct.example.com"));
-  assert.ok(networkAllows(p, "agent.example.com"));
-  assert.deepEqual(p.added, ["agent.example.com", "acct.example.com"]);
-
-  // A workspace that opens every agent, and an agent that says nothing.
-  const open = resolveNetwork({ workspace: "open", readsWeb: false });
-  assert.equal(open.level, "open");
-  assert.equal(open.from, "workspace");
+  assert.equal(p.from, "account");
+  assert.deepEqual(p.hosts, ["agent.example.com"]);
+  assert.deepEqual(raised, ["workspace", "agent"]);
+  assert.equal(resolveNetwork({ account: "trusted", workspace: "none", readsWeb: true }).level, "none");
+  assert.equal(resolveNetwork({ workspace: "open", readsWeb: false }).level, "open");
 });
 
 test("defaults: false drops the trusted list; none keeps only what the step declares", () => {
@@ -230,4 +228,22 @@ test("hostsInTrail: the sites a step's egress lines name, once each, no ports", 
     ]),
     ["api.example.com", "pypi.org"],
   );
+});
+
+test("a flow host list restricts a web agent even without an outer declaration", () => {
+  const network = resolveNetwork({ readsWeb: true, flow: ["api.example.test"] });
+  assert.equal(network.level, "trusted");
+  assert.ok(networkAllows(network, "api.example.test"));
+  assert.ok(!networkAllows(network, "outside.example.test"));
+});
+
+test("a narrowed wildcard survives a later level-only declaration", () => {
+  const network = resolveNetwork({
+    readsWeb: false,
+    account: { level: "none", allow: ["api.example.test"] },
+    workspace: ["*.example.test"],
+    flow: "none",
+  });
+  assert.deepEqual(network.added, ["api.example.test"]);
+  assert.deepEqual(network.hosts, ["api.example.test"]);
 });

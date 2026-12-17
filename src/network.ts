@@ -30,6 +30,7 @@
 /** How wide a step's network is. */
 import { keySpan, dropEmptyBlock } from "./frontmatter-text.ts";
 
+import { resolveCaps } from "./caps.ts";
 import { nearestField } from "./nearest-field.ts";
 import { NETWORK_LEVELS as LEVELS } from "./frontmatter-fields.ts";
 export type NetworkLevel = (typeof LEVELS)[number];
@@ -319,27 +320,74 @@ export function networkProblems(raw: unknown): string[] {
  * with fetch or browse). It decides the default level only; a `network:`
  * written anywhere beats it.
  */
+/** A wildcard in a request must fit entirely inside the ceiling. */
+function coversSite(ceiling: string, site: string): boolean {
+  return site.startsWith("*.")
+    ? ceiling.startsWith("*.") && siteCovers(ceiling, site.slice(2))
+    : siteCovers(ceiling, site);
+}
+
 export function resolveNetwork(args: {
   account?: unknown;
   workspace?: unknown;
+  flow?: unknown;
   agent?: unknown;
   readsWeb: boolean;
   implied?: Iterable<string>;
+  layers?: readonly { source: string; network: unknown }[];
+  onRaise?: (source: string, value: string, ceilingSource: string, ceiling: string) => void;
 }): NetworkPolicy {
-  const levels: [string, NetworkSetting | null][] = [
-    ["agent", readNetwork(args.agent).setting],
-    ["workspace", readNetwork(args.workspace).setting],
-    ["account", readNetwork(args.account).setting],
+  const layers = args.layers ?? [
+    { source: "account", network: args.account },
+    { source: "workspace", network: args.workspace },
+    { source: "flow", network: args.flow },
+    { source: "agent", network: args.agent },
   ];
-  const levelHit = levels.find(([, s]) => s?.level);
-  const level: NetworkLevel = levelHit ? levelHit[1]!.level! : args.readsWeb ? "open" : "trusted";
-  const from = levelHit ? levelHit[0] : args.readsWeb ? "default — the agent reads the web" : "default";
-  const defaultsHit = levels.find(([, s]) => s?.defaults !== undefined);
-  const defaults = level === "trusted" && (defaultsHit ? defaultsHit[1]!.defaults! : true);
-  const added = [...new Set(levels.flatMap(([, s]) => s?.allow ?? []))];
   const implied = [...new Set([...(args.implied ?? [])].map(normalHost).filter((h) => h && SITE.test(h)))];
-  const hosts = level === "open" ? [] : [...new Set([...(defaults ? TRUSTED_SITES : []), ...added, ...implied])];
-  return { level, hosts, from, defaults, added, implied };
+  let policy: NetworkPolicy | undefined;
+  let ceilingSource = "";
+  for (const { source, network } of layers) {
+    const setting = readNetwork(network).setting;
+    if (!setting) continue;
+    const previous: NetworkPolicy | undefined = policy;
+    const explicitList = Array.isArray(network) ||
+      (network && typeof network === "object" && Object.hasOwn(network, "allow")) ||
+      (typeof network === "string" && setting.level === undefined);
+    const defaultLevel = args.readsWeb && !explicitList && setting.defaults !== false ? "open" : "trusted";
+    const inheritedLevel = previous?.level === "open" && explicitList ? "trusted" : previous?.level;
+    const ask = setting.level ?? inheritedLevel ?? defaultLevel;
+    const { values } = resolveCaps([
+      { source: ceilingSource, values: { network: previous ? 2 - LEVELS.indexOf(previous.level) : null, defaults: previous?.level === "trusted" ? Number(previous.defaults) : null } },
+      { source, values: { network: 2 - LEVELS.indexOf(ask), defaults: setting.defaults === undefined ? undefined : Number(setting.defaults) } },
+    ]);
+    // Network levels are ordered from widest to narrowest in the schema.
+    const level = LEVELS[2 - values.network];
+    const defaults: boolean = level === "trusted" && (values.defaults === undefined || values.defaults === 1);
+    let added = explicitList ? setting.allow : previous?.added ?? [];
+    let hosts = level === "open" ? [] : [...new Set([...(defaults ? TRUSTED_SITES : []), ...added, ...implied])];
+    if (previous && previous.level !== "open") {
+      const extras = setting.allow.filter((host) => !previous.hosts.some((site) => coversSite(site, host)));
+      if (LEVELS.indexOf(ask) < LEVELS.indexOf(previous.level) || (setting.defaults === true && !previous.defaults) || extras.length) {
+        const from = LEVELS.indexOf(ask) < LEVELS.indexOf(previous.level) ? previous.from : ceilingSource;
+        args.onRaise?.(source, [ask, ...setting.allow].join(", "), from, [previous.level, ...previous.added].join(", "));
+      }
+      // Intersect domains. An exact host on either side can narrow a wildcard.
+      const wanted = level === "open" ? previous.hosts : hosts;
+      hosts = [...new Set(wanted.flatMap((host) => previous.hosts.flatMap((site) =>
+        coversSite(site, host) ? [host] : coversSite(host, site) ? [site] : [])))];
+      added = [...new Set(added.flatMap((host) => hosts.filter((site) => coversSite(host, site))))];
+    }
+    if (!previous || level !== previous.level || defaults !== previous.defaults || hosts.length !== previous.hosts.length ||
+      hosts.some((host) => !previous.hosts.includes(host))) ceilingSource = source;
+    const defaultSource = args.readsWeb ? "default — the agent reads the web" : "default";
+    const from = previous ? (level === previous.level ? previous.from : source)
+      : setting.level || (explicitList && args.readsWeb) || setting.defaults === false ? source : defaultSource;
+    policy = { level, hosts, from, defaults, added, implied };
+  }
+  if (policy) return policy;
+  return args.readsWeb
+    ? { level: "open", hosts: [], from: "default — the agent reads the web", defaults: false, added: [], implied }
+    : { level: "trusted", hosts: [...new Set([...TRUSTED_SITES, ...implied])], from: "default", defaults: true, added: [], implied };
 }
 
 /** One line for the run's trace. */
@@ -364,7 +412,8 @@ export function hostsInTrail(events: { type?: string; text?: string }[]): string
  *  Either level switches it on; neither can switch off what the other, or the
  *  install (FOLDRUN_NETWORK_ENFORCE=1), switched on. */
 export function networkEnforceWanted(account: unknown, workspace: unknown): boolean {
-  return account === true || workspace === true;
+  const values = (v: unknown) => ({ network_enforce: typeof v === "boolean" ? Number(!v) : undefined });
+  return resolveCaps([{ source: "account", values: values(account) }, { source: "workspace", values: values(workspace) }]).values.network_enforce === 0;
 }
 
 export function networkLine(policy: NetworkPolicy, enforced: boolean | null): string {

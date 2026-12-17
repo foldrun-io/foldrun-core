@@ -83,7 +83,7 @@ test("readLimits takes counts, web.<action> and a nested web block; refuses the 
   assert.match(readLimits([1, 2]).problems[0], /is a block/);
 });
 
-test("nearest wins per key: account, workspace, agent, step", () => {
+test("tightest wins per key: account, workspace, agent, step", () => {
   assert.deepEqual(
     cascadeLimits([{ calls: 500, "web.search": 100 }, { calls: 300 }, { "web.search": 40, crm: 20 }, { "web.search": 10 }]),
     { calls: 300, "web.search": 10, crm: 20 },
@@ -257,7 +257,7 @@ test("repeat: the same tool with the same input is refused past the cap; another
 
 test("every step has default limits, and any level may raise them (13 Nov 2026)", () => {
   assert.deepEqual(cascadeLimits([DEFAULT_STEP_LIMITS]), { calls: 1000, repeat: 25 });
-  assert.deepEqual(cascadeLimits([DEFAULT_STEP_LIMITS, undefined, { calls: 5000 }, undefined, { repeat: 100 }]), { calls: 5000, repeat: 100 });
+  assert.deepEqual(cascadeLimits([undefined, { calls: 5000 }, undefined, { repeat: 100 }], DEFAULT_STEP_LIMITS), { calls: 5000, repeat: 100 });
 });
 
 test("a model that keeps calling past its limits is stopped, and the step fails saying why (prod, 13 Nov 2026)", () =>

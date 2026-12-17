@@ -325,11 +325,11 @@ test("unreadable skill YAML blocks deploy while a recoverable description passes
   assert.deepEqual(deployIssues(files).filter((f) => f.message.includes("[config/missing-field]")).map((f) => f.where), [files[0].path]);
 });
 
-test("rate: the runtime's grammar; a step option on an agent holding a map is a finding, not a crash", () => {
+test("rate: the runtime's grammar; a duration on an agent holding a map is a finding, not a crash", () => {
   const p = (data: Record<string, unknown>, kind: SchemaKind = "tool") => frontmatterProblems(kind, kind === "tool" ? { description: "Look up a record", ...data } : data, nearestField).map((x) => `${x.rule} ${x.key}`);
   for (const ok of ["1.5/s", "100/minute", "10/m", 2]) assert.deepEqual(p({ rate: ok }), [], String(ok));
   for (const bad of ["0/s", "fast", "10/fortnight"]) assert.deepEqual(p({ rate: bad }), ["config/invalid-value rate"], bad);
-  assert.deepEqual(p({ timeout: { toString: "nope" } }, "agent"), ["config/unknown-field timeout"]);
+  assert.deepEqual(p({ timeout: { toString: "nope" } }, "agent"), ["config/wrong-type timeout"]);
 });
 
 test("FOL-19: secrets: naming a model variable is flagged on an agent and a tool", () => {

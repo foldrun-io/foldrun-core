@@ -94,7 +94,7 @@ export function checkOptions(tenant: string, workspace: string, files = checkTre
   // A held connection not priced here (FOL-686): each trigger: websocket
   // flow says so before anyone waits for a message that never starts a run.
   const socketTriggerPriced = platform.socketTriggerPriced?.() ?? true;
-  return { scopeName: workspace, outwardTools, accountNetwork, ...effortCheck(tenant, accountKeys.provider), ...(ownModelKeys ? {} : { ownModelKeys: false }), ...(socketTriggerPriced ? {} : { socketTriggerPriced: false }) };
+  return { scopeName: workspace, outwardTools, accountNetwork, accountCaps: accountKeys, ...effortCheck(tenant, accountKeys.provider), ...(ownModelKeys ? {} : { ownModelKeys: false }), ...(socketTriggerPriced ? {} : { socketTriggerPriced: false }) };
 }
 
 /**

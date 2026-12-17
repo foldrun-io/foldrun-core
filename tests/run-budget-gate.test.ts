@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parseEval, runEval } from "../src/evals.ts";
 import { startFlowRun, adoptBudgetAnswers } from "../src/runner.ts";
 import { decideApproval } from "../src/approvals.ts";
 import { parseFlow, readRun, readRunStamped, writeRun, writeRunIfUnchanged, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
@@ -198,7 +199,7 @@ test("the run's budget gives no step a share: no step runs under a ceiling from 
     },
   ));
 
-test("a start's own budget overrides the flow's: an amount, or null for none", () =>
+test("a start can add a budget to a flow with no budget", () =>
   withDesk(COSTS, THREE.replace("budget: 1\n", ""), async (start) => {
     const capped = start({ budget: 0.5 });
     const r = await until(parked, capped.id);
@@ -209,13 +210,17 @@ test("a start's own budget overrides the flow's: an amount, or null for none", (
     await until(done, capped.id);
   }));
 
-test("a start's null budget runs with none even when the flow has one", () =>
+test("a start cannot remove or raise a flow budget", () =>
   withDesk(COSTS, THREE, async (start) => {
-    const run = start({ budget: null });
-    const end = await until(done, run.id);
-    assert.equal(end.status, "completed");
-    assert.equal(end.budgetUsd, null);
-    assert.equal(end.budgetAsked, null);
+    for (const budget of [null, 1.01]) {
+      assert.throws(() => start({ budget }), (err: Error & { status?: number }) =>
+        err.status === 400 && /budget.*\$1\.00/.test(err.message));
+    }
+    const run = start({ budget: 0.5 });
+    const held = await until(parked, run.id);
+    assert.equal(held.budgetUsd, 0.5);
+    await decideApproval(T, W, run.id, { decision: "reject", gate: held.steps[1].budgetGate!.id, by: "by a human" });
+    await until(done, run.id);
   }));
 
 test("a last group that crosses the budget finishes, and the run says it ended over", () =>
@@ -481,4 +486,35 @@ test("files: a lock its holder left behind is taken over; a fresh one is not", (
     assert.deepEqual(readRun(T, W, "run-r8")!.tags, ["after-crash"]);
     assert.equal(fs.existsSync(lock), false);
     assert.deepEqual(fs.readdirSync(path.dirname(lock)).filter((f) => f.includes(".stale")), [], "nothing moved aside is left");
+  }));
+
+
+test("an eval case inherits its target flow's caps and can tighten them", () =>
+  withDesk({ a: "first" }, "---\nname: capped\nbudget: 2\nmax_turns: 8\n---\n1. [[a]] — answer\n", async () => {
+    const info = parseEval("quality.md", "---\nflow: capped\n---\n\n## one\ntask: say first\nexpect:\n  - contains: first\n");
+    await assert.rejects(runEval(T, W, info, { budget: 3 }), /budget.*\$2\.00/);
+    await assert.rejects(runEval(T, W, info, { caps: { max_turns: null } }), /max_turns.*8/);
+    const result = await runEval(T, W, info, { budget: 1, caps: { max_turns: 4 } });
+    assert.equal(result.passed, 1, result.cases[0]?.error ?? "case failed");
+    const run = readRun(T, W, result.cases[0].runId!)!;
+    assert.equal(run.policyFlow, "capped");
+    assert.equal(run.budgetUsd, 1);
+    assert.deepEqual(run.runCaps, { max_turns: 4 });
+    assert.equal(run.steps[0].maxTurns, undefined, "the attempt cap does not overwrite flow-line options");
+  }));
+
+
+test("a flow eval's budget gate uses the target flow's approvers and deadline", () =>
+  withDesk(COSTS, THREE.replace("budget: 1", "budget: 1\napprovers: [ana@example.com]\napprove_within: 10m"), async () => {
+    const info = parseEval("quality.md", "---\nflow: capped\n---\n\n## one\ntask: write\nexpect:\n  - contains: third\n");
+    const result = await runEval(T, W, info);
+    const run = readRun(T, W, result.cases[0].runId!)!;
+    const gate = run.steps[2].budgetGate!;
+    assert.equal(run.policyFlow, "capped");
+    const delay = Date.parse(run.approveBy!) - Date.parse(gate.at);
+    assert.ok(delay >= 600_000 && delay < 601_000, String(delay));
+    const decision = { decision: "reject" as const, gate: gate.id, by: "a reviewer" };
+    await assert.rejects(decideApproval(T, W, run.id, { ...decision, actor: { email: "other@example.com", role: "admin" } }), { status: 403 });
+    await decideApproval(T, W, run.id, { ...decision, actor: { email: "ana@example.com", role: "editor" } });
+    await until(done, run.id);
   }));

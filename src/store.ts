@@ -1,3 +1,4 @@
+import { configCapLayer, MAX_TURNS_CAP } from "./config-caps.ts";
 // Filesystem storage. Three real directories, one per scope — the nesting IS
 // the scope model, so "nearest wins" is literally walking up the tree:
 //
@@ -69,7 +70,7 @@ import { parseBudget, budgetProblem } from "./budget.ts";
 import { explainFailure, failureFactsOf, lastTryError, lastTryScope, personStopped, stepFailure, type FailureExplained, type FailureFacts } from "./failure.ts";
 import { timezoneProblem } from "./clock.ts";
 import { parseStepLimits, readLimits } from "./limits.ts";
-import { networkEnforceWanted, networkProblems, resolveNetwork, toolSites, type NetworkPolicy } from "./network.ts";
+import { networkEnforceWanted, networkProblems, readNetwork, resolveNetwork, toolSites, type NetworkPolicy } from "./network.ts";
 import { browseVendorOf } from "./browse-egress.ts";
 import { searchProvided, type SearchingAction } from "./search-egress.ts";
 import { webProblems, webWarnings, runnerEngines, webConfig } from "./providers.ts";
@@ -1374,6 +1375,8 @@ export function parseApis(raw: unknown): ApiSpec[] {
 }
 
 export interface FlowStep {
+  /** Frontmatter caps from expanded subflows, outside first. */
+  nestedCaps?: Record<string, unknown>[];
   agent: string;
   instruction: string;
   /** The instruction was written over more than one line and the parser
@@ -1537,14 +1540,15 @@ export interface FlowInfo {
    *  at once, so a high lane never starves the rest outright. Unset is
    *  normal — first come, fair across accounts. */
   priority: "high" | "normal" | "low" | null;
+  /** Launch-time ceilings shared by the agents in this flow. */
+  caps?: Record<string, unknown>;
   /** The most one run of this flow may spend, in USD. A literal, never an
    *  expression — the cap is readable off the file, which is the property
    *  the whole grammar exists to keep. Checked between groups (FOL-669):
    *  when the run has spent it, the next group's steps wait at a budget
    *  gate for a person to continue (once, or with more) or stop. Never a
-   *  share per step and never a stop mid-turn. A start may set its own
-   *  (`budget` on POST …/flows/<f>/run). Null: no cap of its own (the
-   *  workspace's monthly `budget:` still applies). */
+   *  share per step and never a stop mid-turn. A start may lower it.
+   *  Null leaves the project's and team's budgets in force. */
   budget: number | null;
   /** What is wrong with the `budget:` line, or null. */
   budgetProblem: string | null;
@@ -1796,18 +1800,17 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
   // The sites each tool's own definition names (`network:` in its tool.md),
   // nearest copy wins — the gallery's, the account library's, the
   // workspace's — read once for every agent below, as the runner reads them.
-  let toolSiteMap: Record<string, string[]> | null = null;
-  const sitesOfTools = (names: string[]): string[] => {
-    if (!toolSiteMap) {
+  let toolDefs: Record<string, ToolDef> | undefined;
+  const toolsOf = (names: string[]): ToolDef[] => {
+    if (!toolDefs) {
       const gallery = platform.galleryDir();
-      const defs = {
+      toolDefs = {
         ...(gallery ? readToolDir(path.join(gallery, "tools"), "account") : {}),
         ...readToolDir(path.join(dataRoot(), tenant, "library", "tools"), "account"),
         ...workspaceTools(tenant, workspace),
       };
-      toolSiteMap = Object.fromEntries(Object.entries(defs).map(([n, d]) => [n, d.kind === "script" ? toolSites((d.spec as { network?: unknown }).network) : []]));
     }
-    return names.flatMap((n) => toolSiteMap![n] ?? []);
+    return names.flatMap(n => toolDefs![n] ? [toolDefs![n]] : []);
   };
   return projectAgentNames(workspaceDir(tenant, workspace))
     .map((name) => {
@@ -1829,6 +1832,13 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
       const webGranted = tools.includes("web") && !deniedRef({ name: "web" }, toolDenials(data.disallowedTools));
       const actions = webConfig(data, { ...accountFront, ...workspaceFront }).actions;
       const readsWeb = webGranted && (!actions || actions.some((a) => a === "fetch" || a === "browse"));
+      const ownTools = toolsOf(grantedOwnToolNames(data));
+      const mcpSpecs = new Map(ownTools.flatMap(def => def.kind === "mcp" ? [[def.name, def.spec] as const] : []));
+      for (const [name, raw] of Object.entries(data.mcpServers ?? {})) {
+        const def = parseMcpDef(raw, name);
+        if (def?.kind === "mcp") mcpSpecs.set(name, def.spec);
+      }
+      const urlHost = (url: string) => { try { return new URL(url).host; } catch { return ""; } };
       const network = {
         ...resolveNetwork({
           account: accountFront.network,
@@ -1836,11 +1846,13 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
           agent: data.network,
           readsWeb,
           implied: [
-            ...parseApis(data.apis).map((a) => { try { return new URL(a.base).host; } catch { return ""; } }),
+            ...parseApis(data.apis).map(a => urlHost(a.base)),
+            ...ownTools.flatMap(def => def.kind === "http" ? [urlHost(def.spec.base)] : []),
+            ...[...mcpSpecs.values()].flatMap(spec => "url" in spec && spec.url ? [urlHost(spec.url)] : []),
             // remotes: — each card's own host, and nothing its card says.
             ...remoteNetworkHosts(parseRemotes(data.remotes)),
             // Each granted script tool's own network: list.
-            ...sitesOfTools(grantedOwnToolNames(data)),
+            ...ownTools.flatMap(def => def.kind === "script" ? toolSites(def.spec.network) : []),
           ],
         }),
         readsWeb,
@@ -1945,7 +1957,7 @@ export const PARALLEL_CAP = 20;
 
 /** The most turns `max_turns:` may allow. A turn is one model reply, tool
  *  calls included; a step that needs more than this is not one step. */
-export const MAX_TURNS_CAP = 500;
+export { MAX_TURNS_CAP };
 
 /** `timeout:` — the same units `wait:` takes, and no ceiling: the platform
  *  sets no clock of its own, so the author's number stands as written.
@@ -2440,6 +2452,11 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
     ...(data.issues === "auto-close" || data.issues === "stay-open" ? { issues: data.issues } : {}),
     live: data.live === true,
     priority: data.priority === "high" || data.priority === "low" || data.priority === "normal" ? data.priority : null,
+    ...(() => {
+      const caps = Object.fromEntries(Object.entries(data).filter(([key]) =>
+        ["limits", "network", "timeout", "max_turns", "size"].includes(key)));
+      return Object.keys(caps).length ? { caps } : {};
+    })(),
     budget: runBudget(data.budget),
     budgetProblem: budgetProblem(data.budget, ["run"]),
     compute: (() => {
@@ -4192,6 +4209,8 @@ export interface StepRecord {
   executionRun?: string;
   /** This step's own admission was refused (FOL-713 B3b). */
   billingRefusedHere?: boolean;
+  /** Frontmatter caps from expanded subflows, outside first. */
+  nestedCaps?: Record<string, unknown>[];
   agent: string;
   instruction: string;
   /** Questions the agent asked a person mid-step (tools: [ask]), newest
@@ -4252,6 +4271,10 @@ export interface StepRecord {
    * appends here too, so its earlier cycles are not lost from the bill.
    */
   tries?: StepAttempt[];
+  /** The standalone launch budget assigned to the live attempt. A reattach keeps that reservation. */
+  launchBudgetReservationUsd?: number;
+  /** Spend before the current model execution, kept when its sandbox is reattached. */
+  launchBudgetEarlierSpend?: { modelUsd: number; sideUsd: number };
   /** The sandbox this step is executing in, while it is: which executor,
    *  its handle (a pod name), and how many of its output lines the driver
    *  has already applied to this record. What a driver that inherits the
@@ -4516,6 +4539,8 @@ export interface StepRecord {
    *  from what the config says when the bill is computed. Absent on steps
    *  from before sizes existed — billing falls back to the flat rate. */
   size?: "small" | "large" | "heavy";
+  /** The largest class the next attempt can use. */
+  sizeCeiling?: "small" | "large" | "heavy";
   reserved?: { cpus: number; memGiB: number; diskGiB?: number } | null;
   /** Only on a record rebuilt from the runs index (runFromSummary), for a
    *  failed step: the figures and refused sites its failure message names,
@@ -4723,17 +4748,25 @@ export interface RunRecord {
    * not lead with a verdict, and the run reads exactly as it always did.
    */
   verdict?: Verdict | null;
-  /** The flow's per-run `budget:` at the time this run started, so the cap
-   *  a run was held to is on its record rather than read from a file that
-   *  may since have changed. Null: none. */
+  /** The launch ceiling, kept separately from later budget gate answers. */
+  launchBudgetUsd?: number | null;
+  /** The flow an eval case runs under despite its separate run label. */
+  policyFlow?: string;
+  /** The per-attempt ceilings read with the flow at launch. */
+  flowCaps?: Record<string, unknown>;
+  /** Earlier flow ceilings still held by a rerun. */
+  inheritedFlowCaps?: Record<string, unknown>[];
+  /** Launch overrides checked against every targeted step. */
+  runCaps?: Record<string, unknown>;
+  /** The budget now, after any approval at a budget gate. Null means none. */
   budgetUsd?: number | null;
   /** FOL-669: where `budgetUsd` came from — the flow's `budget:` ("flow"),
    *  or the start's own `budget` ("run", POST …/flows/<f>/run, `--budget`).
    *  A raise at a budget gate moves `budgetUsd` and keeps this. */
   budgetFrom?: "flow" | "run";
   /** FOL-669: what the start asked for (`budget` on POST …/flows/<f>/run):
-   *  an amount, or null for none. Never moved by a raise — an idempotent
-   *  retry is compared against it. Absent: the start said nothing. */
+   *  the amount applied at launch. Null persists on older runs that asked
+   *  to remove a budget. Gate approvals never change this value. */
   budgetAsked?: number | null;
   /** FOL-669: a person (or `approve_within:`) stopped the run at a budget
    *  gate. Terminal: the runner launches and rescues nothing after it. */
@@ -4863,9 +4896,11 @@ export interface RunRecord {
 }
 
 /** Keep the requirements of a rerun's source and include those of its current settings. */
-export function runNeedsOf(fields: Pick<RunRecord, "allowedHosts" | "needs" | "modelOverride" | "effortOverride"> & Partial<Pick<RunRecord, "steps">>): string[] {
+export function runNeedsOf(fields: Pick<RunRecord, "allowedHosts" | "needs" | "modelOverride" | "effortOverride"> & Partial<Pick<RunRecord, "steps" | "runCaps" | "flowCaps" | "inheritedFlowCaps" | "policyFlow" | "budgetFrom" | "flow">>): string[] {
   const needs = new Set(Array.isArray(fields.needs) ? fields.needs : []);
   if (fields.allowedHosts !== undefined) needs.add("run-hosts");
+  if (fields.runCaps || fields.flowCaps || fields.inheritedFlowCaps?.length || fields.policyFlow || fields.steps?.some(step => step.nestedCaps) ||
+      (fields.budgetFrom === "run" && fields.flow && /^(adhoc|cli|eval):/.test(fields.flow))) needs.add("tightened-caps");
   // Run-level defaults use the new precedence too, even on a run with plain steps.
   if (fields.modelOverride || fields.effortOverride || fields.steps?.some(
     s => s.requestModel || s.requestEffort || s.retryModels !== undefined || s.retryEffort || s.flowModel || s.flowEffort,
@@ -4873,10 +4908,84 @@ export function runNeedsOf(fields: Pick<RunRecord, "allowedHosts" | "needs" | "m
   return [...needs].sort();
 }
 
-export function stampRunNeeds(run: RunRecord): void {
+type OrderedStep = Pick<FlowStep, "group" | "instruction"> & Pick<StepRecord, "pickOf" | "rescueOf" | "subagentOf">;
+
+/** Picks keep their chooser's authored number, but execute in separate groups. */
+export function orderedRunGroups<T extends OrderedStep>(steps: readonly T[]): T[][] {
+  const groups = new Map<number, T[]>();
+  for (const step of steps) {
+    const group = groups.get(step.group);
+    if (group) group.push(step);
+    else groups.set(step.group, [step]);
+  }
+  return [...groups.entries()].sort(([a], [b]) => a - b).flatMap(([, records]) => {
+    const authored: T[] = [];
+    const batches: T[][] = [];
+    let picks: T[] | undefined;
+    for (const step of records) {
+      if (step.pickOf) {
+        if (!picks) {
+          picks = [];
+          batches.unshift(picks);
+        }
+        picks.push(step);
+      } else if (picks && isSplicedRecord(step) && !step.subagentOf) {
+        picks.push(step);
+      } else {
+        authored.push(step);
+        if (!isSplicedRecord(step)) picks = undefined;
+      }
+    }
+    return authored.length ? [authored, ...batches] : batches;
+  });
+}
+
+export function rewindReachableSteps<T extends OrderedStep & Pick<FlowStep, "loop" | "until">>(
+  steps: readonly T[], starts: (step: T) => boolean,
+): T[] {
+  const reachable: T[] = [];
+  let rewind = false;
+  for (const group of orderedRunGroups(steps).reverse()) {
+    const eligible = group.filter(step => !isSplicedRecord(step));
+    const active: T[] = rewind ? eligible : eligible.filter(starts);
+    reachable.unshift(...active);
+    rewind = active.some(step => step.loop && step.until);
+  }
+  return reachable;
+}
+
+function hasFileCaps(tenant: string, workspace: string, run: RunRecord): boolean {
+  const root = workspaceDir(tenant, workspace);
+  const declares = (front: Record<string, unknown> | undefined, period: "run" | "month") => front &&
+    (readNetwork(front.network).setting || Object.values(configCapLayer("", front, period).values).some(value => value !== undefined));
+  if ([accountDir(tenant), root].some(dir => declares(readAgentsMdKeys(dir), "month"))) return true;
+
+  const fronts = new Map<string, Record<string, unknown> | undefined>();
+  const frontOf = (name: string) => {
+    if (!isOneSegment(name)) return undefined;
+    if (!fronts.has(name)) {
+      let front: Record<string, unknown> | undefined;
+      try { front = readFrontmatter(path.join(root, "agents", name, "agent.md")); } catch { /* Checked by the runner. */ }
+      fronts.set(name, front);
+    }
+    return fronts.get(name);
+  };
+  return rewindReachableSteps(run.steps, step => !step.carriedFrom && step.status !== "skipped").some(step =>
+    [step.agent, step.onFail, ...(step.delegate ?? [])].some(name => {
+      if (!name) return false;
+      const front = frontOf(name);
+      return declares(front, "run") || refNames(front?.subagents).some(child => declares(frontOf(child), "run"));
+    }));
+}
+
+export function stampRunNeeds(run: RunRecord, tenant?: string, workspace?: string): void {
   // Leave an unreadable requirement in place for the worker's refusal check.
   if (run.needs !== undefined && (!Array.isArray(run.needs) || run.needs.some(need => typeof need !== "string"))) return;
   const needs = runNeedsOf(run);
+  if (tenant !== undefined && workspace !== undefined && !needs.includes("tightened-caps") && hasFileCaps(tenant, workspace, run)) {
+    needs.push("tightened-caps");
+    needs.sort();
+  }
   if (needs.length) run.needs = needs;
 }
 
@@ -5159,7 +5268,7 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
   const port = records(tenant, workspace);
   if (port?.async?.runPut) {
     // A caller can build and queue a rerun directly with changed settings.
-    if (run.status === "queued") stampRunNeeds(run);
+    if (run.status === "queued") stampRunNeeds(run, tenant, workspace);
     runFilePath(tenant, workspace, run.id); // the same name checks as writeRun
     await port.async.runPut(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status));
     return;
@@ -5169,7 +5278,7 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
 
 export function writeRun(tenant: string, workspace: string, run: RunRecord) {
   dropEndedPlacementWaits(run);
-  if (run.status === "queued") stampRunNeeds(run);
+  if (run.status === "queued") stampRunNeeds(run, tenant, workspace);
   const p = runFilePath(tenant, workspace, run.id);
   const port = records(tenant, workspace);
   if (port) {
