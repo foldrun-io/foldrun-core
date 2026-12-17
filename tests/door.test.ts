@@ -13,7 +13,7 @@ import { readHookDef, runHook, type HookDef } from "../src/hooks.ts";
 
 const def = (code: string, timeoutSec = 1) => ({ name: "door", code, timeoutSec });
 const req = (over: Partial<Parameters<typeof doorRequest>[0]> = {}, secrets: Record<string, string> = {}) =>
-  doorRequest({ method: "POST", url: "https://api.foldrun.dev/v1/hooks/a/b/c?token=t&x=1", headers: { "content-type": "application/x-www-form-urlencoded" }, body: Buffer.from("B=2&A=1&A=3"), ...over }, secrets);
+  doorRequest({ method: "POST", url: "https://api.foldrun.dev/v1/inbound/webhook_example?token=t&x=1", headers: { "content-type": "application/x-www-form-urlencoded" }, body: Buffer.from("B=2&A=1&A=3"), ...over }, secrets);
 
 test("the request a hook reads: query, form in order and by first name, JSON, exact bytes — built inside the engine", async () => {
   const r = req();

@@ -393,7 +393,7 @@ All of it, \`/v1/workspaces/<workspace>\` unless noted:
 | \`/tools/<t>/test\` | POST | exercise one tool alone |
 | \`/storage\` · \`/storage/download\` · \`/storage/upload-url\` · \`/storage/preview\` | GET POST PUT DELETE · GET · POST · GET | project files, any type; \`preview\` returns one parsed for reading |
 | \`/assets\` | POST | upload an asset |
-| \`/hooks/<f>/rotate\` | POST | new webhook token for a flow |
+| \`/hooks/<f>\` · \`/hooks/<f>/rotate\` | GET · POST | read or rotate the flow’s inbound webhook or email URL |
 | \`/notify/deliveries\` · \`/notify/deliveries/<id>/redeliver\` | GET · POST | every notify: webhook sent and each attempt; send one again |
 | \`/export\` · \`/import\` | GET · POST | the project, a flow (\`?kind=flow&name=\`) or an agent as a .zip; take one in (\`?dryRun=1\` first, \`?overwrite=1\` to replace) |
 | \`/restore\` | POST | the project's source back to a point in its history — \`dryRun\` first, then \`confirm\` |
@@ -409,8 +409,13 @@ Account-level, outside \`/workspaces\`: \`/v1/secrets\`, \`/v1/keys\`, \`/v1/sch
 \`/v1/mcp\` (this account as MCP tools for an AI app such as Claude Desktop or Cursor — an API key; \`foldrun mcp\` serves the same over stdio, \`foldrun docs mcp\`),
 \`/v1/account/backups\` (snapshots, restore requests), \`/v1/me/onboarding\` (getting started),
 \`/v1/healthz\` and \`/v1/version\` (open), \`/v1/changelog\` (release notes)
-and \`/v1/metrics\` (Prometheus). Outside \`/v1\`: \`/a2a/<account>/<ws>/flows/<flow>\`
-(a published flow's agent card and A2A 1.0 JSON-RPC endpoint — an A2A key only, \`foldrun docs a2a\`).
+and \`/v1/metrics\` (Prometheus).
+
+| Outside-facing route (absolute path) | Method | For |
+|---|---|---|
+| \`/v1/inbound/<id>\` | POST | flow webhook, inbound email, parked run’s event, or keyed A2A RPC |
+| \`/v1/inbound/<id>\` | GET | webhook URL verification by a delivery hook |
+| \`/a2a\` · \`/a2a/<id>\` | GET | discover flows with an A2A key, or read a published flow’s card |
 
 Every call answers — and the CLI sends — \`Foldrun-Version: YYYY-MM-DD\` (dated API
 versions; an account pin in API keys → API), \`X-RateLimit-*\` headers (a \`429\`

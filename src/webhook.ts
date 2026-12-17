@@ -2,6 +2,7 @@
 // identity under the install's secret key. Stable across restarts, unique
 // per flow, and rotating FOLDRUN_SECRET_KEY invalidates every hook at once.
 
+import { inboundId } from "./inbound.ts";
 import { opsLog } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -30,7 +31,7 @@ export function installKey(): string {
 // counter, and the token is derived from identity + generation. Rotating a
 // hook that leaked is one increment; the old token dies instantly; nothing
 // secret ever sits in the file. Generation 0 keeps the original formula, so
-// every hook URL handed out before rotation existed still works.
+// a sender can keep its flow token when its delivery URL changes.
 
 interface HookState {
   gen: number;
@@ -66,7 +67,7 @@ const HOOK_KIND = "hook";
 const DELIVERY_KIND = "hook-delivery";
 
 /** Invalidate a hook's URL and mint the next one. Returns the new path. */
-export function rotateWebhook(tenant: string, workspace: string, flow: string): string {
+export function rotateWebhook(tenant: string, workspace: string, flow: string, kind: "webhook" | "email" = "webhook"): string {
   const hooks = readHooks(tenant, workspace);
   const file = hooksFile(tenant, workspace);
   // Into a workspace that exists, never making one (30 Oct 2026): the mkdir
@@ -78,22 +79,27 @@ export function rotateWebhook(tenant: string, workspace: string, flow: string): 
   if (store) {
     // One statement moves the row past both its own value and the file's.
     store.raise(tenant, workspace, HOOK_KIND, flow, "gen", (hooks[flow]?.gen ?? 0) + 1, { rotatedAt });
-    return webhookPath(tenant, workspace, flow);
+    return webhookPath(tenant, workspace, flow, kind);
   }
   // On the file: still past whatever a row holds (hookGeneration reads both).
   hooks[flow] = { gen: hookGeneration(tenant, workspace, flow) + 1, rotatedAt };
   fs.writeFileSync(file, JSON.stringify(hooks, null, 2));
-  return webhookPath(tenant, workspace, flow);
+  return webhookPath(tenant, workspace, flow, kind);
 }
 
-export function webhookToken(tenant: string, workspace: string, flow: string): string {
-  const gen = hookGeneration(tenant, workspace, flow);
+export function webhookToken(tenant: string, workspace: string, flow: string, gen = hookGeneration(tenant, workspace, flow)): string {
   const identity = gen === 0 ? `${tenant}/${workspace}/${flow}` : `${tenant}/${workspace}/${flow}#${gen}`;
   return crypto.createHmac("sha256", installKey()).update(identity).digest("hex").slice(0, 32);
 }
 
-export function webhookPath(tenant: string, workspace: string, flow: string): string {
-  return `/v1/hooks/${tenant}/${workspace}/${flow}?token=${webhookToken(tenant, workspace, flow)}`;
+export function webhookPath(tenant: string, workspace: string, flow: string, kind: "webhook" | "email" = "webhook", token = webhookToken(tenant, workspace, flow)): string {
+  return `/v1/inbound/${inboundId(kind, tenant, workspace, flow, token)}`;
+}
+
+/** Address shown to readers. This ID identifies the current generation but
+ * carries no delivery credential. A sender must supply a token or API key. */
+export function webhookHeaderPath(tenant: string, workspace: string, flow: string, kind: "webhook" | "email", gen = hookGeneration(tenant, workspace, flow)): string {
+  return `/v1/inbound/${inboundId(kind, tenant, workspace, flow, "header:" + gen)}`;
 }
 
 // ---------- one-click approval ----------
@@ -147,9 +153,10 @@ export function eventToken(tenant: string, workspace: string, runId: string, gat
 
 /** The URL a `wait: event` step is released at — absolute when the install
  *  knows its origin, a path otherwise. With `gate`, that step's own URL
- *  (`&step=<index>`); the route finds the park's moment on the record. */
+ *  (`?step=<index>`); the route finds the park's moment on the record. */
 export function eventUrl(tenant: string, workspace: string, runId: string, gate?: EventGate): string {
-  const p = `/v1/events/${tenant}/${workspace}/${runId}?token=${eventToken(tenant, workspace, runId, gate)}${gate ? `&step=${gate.step}` : ""}`;
+  const id = inboundId("event", tenant, workspace, runId, eventToken(tenant, workspace, runId, gate));
+  const p = `/v1/inbound/${id}${gate ? `?step=${gate.step}` : ""}`;
   const base = publicUrl();
   return base ? `${base}${p}` : p;
 }

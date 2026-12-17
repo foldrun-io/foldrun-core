@@ -5,6 +5,21 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { redactionsFor, scrubWith, maskCall, maskPatterns } from "../src/capture.ts";
 
+import { webhookPath, eventUrl } from "../src/webhook.ts";
+import { redactSecret } from "../src/scan.ts";
+
+test("captured delivery URLs mask the entire reusable inbound ID", () => {
+  for (const url of [
+    webhookPath("acme", "desk", "publish"),
+    webhookPath("acme", "desk", "mail", "email"),
+    eventUrl("acme", "desk", "run-1", { step: 0, at: "2026-12-17T00:00:00Z" }),
+  ]) {
+    const id = new URL(url, "https://example.test").pathname.split("/").pop()!;
+    const output = JSON.stringify({ url });
+    assert.equal(maskPatterns(output), output.replace(id, redactSecret(id)));
+  }
+});
+
 const scrub = (secrets: Record<string, string>, text: string) => scrubWith(redactionsFor(secrets), text);
 
 test("a four-digit PIN is masked as a token, in prose, a flag, JSON and a quote", () => {

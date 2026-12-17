@@ -756,6 +756,10 @@ export function findingFingerprint(rule: string, file: string, text: string): st
 
 // ── secrets ────────────────────────────────────────────────────────────────
 
+// Even four empty strings encrypt to 41 bytes with the nonce and tag (55 base64url characters).
+// Ciphertext may contain a placeholder word by chance and still be a live credential.
+const INBOUND_CREDENTIAL = /\b(?:webhook|email|event)_[A-Za-z0-9_-]{55,}/g;
+
 /** Shapes of real credentials, from the issuers' documented formats — the
  *  same families gitleaks' default rules cover for the services agents use. */
 const SECRET_SHAPES: [RegExp, string][] = [
@@ -779,6 +783,7 @@ const SECRET_SHAPES: [RegExp, string][] = [
   [/\bnpm_[A-Za-z0-9]{36}\b/g, "an npm token"],
   [/\bhf_[A-Za-z0-9]{34,}\b/g, "a Hugging Face token"],
   [/\blin_api_[A-Za-z0-9]{40}\b/g, "a Linear key"],
+  [INBOUND_CREDENTIAL, "a foldrun inbound credential"],
   // foldrun's own (FOL-154): API, gateway, A2A and deploy keys, and the
   // prefixes before them. 48 hex: the exact shape minted, never `fr_api_…`.
   [/\b(?:fr_(?:api|gw|a2a|dep)|md[ak])_[0-9a-f]{48}\b/g, "a foldrun key"],
@@ -858,7 +863,7 @@ function credentialsIn(line: string): [string, string][] {
   for (const [re, what] of SECRET_SHAPES) {
     if (what === "a private key") continue; // a header names a key; it is not one
     for (const m of line.matchAll(re)) {
-      if (!PLACEHOLDER.test(m[0]) && entropy(m[0]) >= 3) add(m[0], what);
+      if (re === INBOUND_CREDENTIAL || (!PLACEHOLDER.test(m[0]) && entropy(m[0]) >= 3)) add(m[0], what);
     }
   }
   for (const m of line.matchAll(ASSIGNED)) if (credentialLike(m[2]!)) add(m[2]!, `\`${m[1]}\` with a literal value`);
@@ -916,7 +921,7 @@ function scanSecrets(file: ScanFile, lines: string[], push: Push, untrusted = fa
           // has its base64 body after it, on the next line or after a \n.
           const after = line.slice((m.index ?? 0) + v.length) + "\n" + (lines[i + 1] ?? "");
           if (!/^(?:\\n|\s)*[A-Za-z0-9+/=]{40,}/.test(after.replace(/^["',]*/, ""))) continue;
-        } else if (PLACEHOLDER.test(v) || entropy(v) < 3) continue;
+        } else if (re !== INBOUND_CREDENTIAL && (PLACEHOLDER.test(v) || entropy(v) < 3)) continue;
         hit(v, what);
       }
     }
