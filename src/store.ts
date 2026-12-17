@@ -20,6 +20,7 @@
 //
 // An account is a named directory (per OKF: tenancy is a hosting concern).
 
+import { documentMetadata, resolveOwner, type OwnerSource } from "./document-header.ts";
 import { opsError } from "./ops-log.ts";
 import { readCompute } from "./resources.ts";
 import { expandPlatformVars } from "./host-env.ts";
@@ -1179,6 +1180,7 @@ export interface AgentInfo {
    *  workspace AGENTS.md's, else the account's. Null when none of the three
    *  names one. */
   owner: string | null;
+  metadata?: Record<string, unknown>;
   /** Which of the three `owner` came from. */
   ownerFrom: OwnerSource | null;
   /** What it runs on: its own `model:`, else the runtime's default. */
@@ -1668,6 +1670,7 @@ export interface FlowInfo {
    *  workspace AGENTS.md's, else the account's. parseFlow sees only the
    *  file, so it fills the flow's own; listFlows and readFlow add the rest. */
   owner: string | null;
+  metadata?: Record<string, unknown>;
   /** Which of the three `owner` came from. */
   ownerFrom: OwnerSource | null;
 
@@ -1860,6 +1863,7 @@ export function listAgents(tenant: string, workspace: string): AgentInfo[] {
         name,
         description: data.description ?? "",
         ...resolveOwner(data.owner, workspaceFront.owner, accountFront.owner),
+        ...documentMetadata(data.metadata),
         model: data.model ?? DEFAULT_MODEL,
         // Text only from a scalar: a mapping or list is not a model name.
         ...(typeof data.model === "string" || typeof data.model === "number" || typeof data.model === "boolean" ? { declaredModel: String(data.model) } : {}),
@@ -2425,7 +2429,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
 
   steps.sort((a, b) => a.group - b.group);
   return {
-    name: data.name ?? file.replace(/\.md$/, ""),
+    name: data.name ?? path.basename(file, ".md"),
     file,
     trigger: data.trigger ?? "manual",
     schedule: data.schedule ?? null,
@@ -2479,6 +2483,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
     approveWithin: durationOf(data.approve_within),
     description: typeof data.description === "string" ? data.description.trim() || null : null,
     ...resolveOwner(data.owner, undefined, undefined, "flow"),
+    ...documentMetadata(data.metadata),
     a2a: parseA2aPublish(data.a2a),
     frontProblems,
     ...(frontError ? { frontUnreadable: true as const } : {}),
@@ -2880,6 +2885,13 @@ export function listFlows(tenant: string, workspace: string): FlowInfo[] {
     .map((f) => owned(parseFlow(f, fs.readFileSync(path.join(dir, f), "utf8"))));
 }
 
+export { resolveOwner, type OwnerSource } from "./document-header.ts";
+
+/** Parse an edited project flow with the same owner as the stored view. */
+export function parseProjectFlow(tenant: string, workspace: string, file: string, raw: string): FlowInfo {
+  return flowOwner(tenant, workspace)(parseFlow(file, raw));
+}
+
 /** A flow with its owner filled from the workspace and account when its own
  *  file names none. */
 function flowOwner(tenant: string, workspace: string): (flow: FlowInfo) => FlowInfo {
@@ -2892,25 +2904,6 @@ function flowOwner(tenant: string, workspace: string): (flow: FlowInfo) => FlowI
     };
     return { ...flow, ...resolveOwner(undefined, above.workspace, above.account) };
   };
-}
-
-export type OwnerSource = "agent" | "flow" | "workspace" | "account";
-
-/** `owner:` down the cascade: the file's own, the workspace AGENTS.md's, the
- *  account's. A blank or non-string value is no value. `own` is labelled
- *  "agent" or "flow" by the caller's kind; here it is whichever is given. */
-export function resolveOwner(
-  own: unknown,
-  workspace?: unknown,
-  account?: unknown,
-  ownKind: "agent" | "flow" = "agent",
-): { owner: string | null; ownerFrom: OwnerSource | null } {
-  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
-  for (const [v, from] of [[own, ownKind], [workspace, "workspace"], [account, "account"]] as const) {
-    const t = text(v);
-    if (t) return { owner: t, ownerFrom: from };
-  }
-  return { owner: null, ownerFrom: null };
 }
 
 /** One flow of a workspace by name, or null. The same read listFlows makes,
@@ -2929,6 +2922,8 @@ export function readFlow(tenant: string, workspace: string, flowName: string): F
 export interface WorkspaceSummary {
   name: string;
   description: string;
+  owner?: string | null;
+  metadata?: Record<string, unknown>;
   agents: number;
   flows: number;
   deployedAt: string;
@@ -2972,6 +2967,7 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
   const dir = workspacesRoot(tenant);
   if (!fs.existsSync(dir)) return [];
   const recordCounts = records()?.runCounts(tenant) ?? null;
+  const teamOwner = readAgentsMdKeys(accountDir(tenant)).owner;
   return fs
     .readdirSync(dir)
     .filter((n) => fs.statSync(path.join(dir, n)).isDirectory())
@@ -2993,10 +2989,13 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
           // an unreadable file is not a description; try the next
         }
       }
+      const projectHeader = readAgentsMdKeys(pDir);
       const runsDir = path.join(pDir, "runs");
       return {
         name,
         description,
+        ...resolveOwner(projectHeader.owner, undefined, teamOwner, "workspace"),
+        ...documentMetadata(projectHeader.metadata),
         agents: listAgents(tenant, name).length,
         flows: listFlows(tenant, name).length,
         deployedAt: fs.statSync(pDir).mtime.toISOString(),
@@ -3170,11 +3169,21 @@ export function readAccountFile(tenant: string, rel: string): { content: string 
   if (sealed) return { sealed };
   const norm = rel.replaceAll("\\", "/");
   if (norm.includes("..")) return { sealed: "path escapes the account directory." };
-  const file = path.join(accountDir(tenant), norm);
+  const account = accountDir(tenant);
+  const file = path.join(account, norm);
   try {
-    return { content: readPlain(file, { root: accountDir(tenant), noParentLinks: true, maxBytes: 512 * 1024 }).toString("utf8") };
+    const workspace = /^(?:workspaces|projects)\/[^/]+(?=\/)/.exec(norm)?.[0];
+    if (workspace) {
+      // Use the exact workspace tree the listing showed, including legacy projects/.
+      const root = path.join(fs.realpathSync(account), workspace);
+      if (fs.realpathSync(root) !== root) return { sealed: "could not be read." };
+      const content = readPlain(path.join(root, norm.slice(workspace.length + 1)), { root, noParentLinks: true, maxBytes: MAX_EDITABLE_FILE });
+      if (fs.realpathSync(root) !== root) return { sealed: "could not be read." };
+      return { content: content.toString("utf8") };
+    }
+    return { content: readPlain(file, { root: account, noParentLinks: true, maxBytes: MAX_EDITABLE_FILE }).toString("utf8") };
   } catch (err) {
-    if (err instanceof UnsafeFileError && err.message.endsWith("larger than 524288 bytes")) return { sealed: "too large to show here — download it instead." };
+    if (err instanceof UnsafeFileError && err.message.endsWith(`larger than ${MAX_EDITABLE_FILE} bytes`)) return { sealed: "too large to show here — download it instead." };
     return { sealed: "could not be read." };
   }
 }

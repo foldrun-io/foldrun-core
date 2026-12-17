@@ -2,6 +2,7 @@
 // the names. Node-side (it reads store's parsers); the browser takes the
 // field list alone from frontmatter-fields.ts.
 
+import { metadataOf } from "./document-header.ts";
 import { FRONTMATTER, JOBS, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 import { nearestField } from "./nearest-field.ts";
 import { jobFold } from "./matter.ts";
@@ -116,6 +117,17 @@ function belongsIn(key: string, kind: SchemaKind): string | null {
   return homes.length ? homes.join(" or ") : null;
 }
 
+export function requiredFrontmatterProblems(kind: SchemaKind, data: Record<string, unknown>): FieldProblem[] {
+  const out: FieldProblem[] = [];
+  for (const field of FRONTMATTER[kind]) {
+    const value = data[field.key];
+    if (field.required && !(typeof value === "string" && value.trim())) {
+      out.push({ key: field.key, rule: "config/missing-field", level: "error", message: `a ${kind} needs a \`${field.key}:\` explaining what it does and when to use it` });
+    }
+  }
+  return out;
+}
+
 /**
  * What is wrong with one file's frontmatter, by its schema: a key nothing
  * reads (a near-miss names the field it meant), a value of the wrong type,
@@ -130,9 +142,9 @@ export function frontmatterProblems(
    *  its policy counts in who may start the skill. `loaded: false` is a
    *  SKILL.md outside the roots the runtime reads (a doc example): its
    *  fields are checked, but not who may start it or what it would do. */
-  skill: { codex?: CodexSkillMeta; loaded?: boolean } = {},
+  context: { codex?: CodexSkillMeta; loaded?: boolean; expectedName?: string; checkRequired?: boolean } = {},
 ): FieldProblem[] {
-  const codex = skill.codex ?? {};
+  const codex = context.codex ?? {};
   const fields = FRONTMATTER[kind];
   const out: FieldProblem[] = [];
   // The four job blocks (matter.ts folds them): a key set both ways, and a
@@ -195,6 +207,9 @@ export function frontmatterProblems(
       out.push({ key, rule: "config/wrong-type", level: "warn", message: `\`${key}:\` should be ${want.map((t) => (t === "list" ? "a list" : t === "object" ? "a map of keys" : `a ${t}`)).join(" or ")}, not ${got === "list" ? "a list" : got === "object" ? "a map" : `a ${got}`} — as written it is not read` });
       continue;
     }
+    if (key === "metadata" && metadataOf(value) === undefined) {
+      out.push({ key, rule: "config/invalid-value", level: "warn", message: "`metadata:` needs a map that can be represented as JSON without cyclic or oversized aliases" });
+    }
     // A field's own check knows its aliases (`effort: quick` is low), so it
     // decides alone; `values` alone is for a closed set with none.
     // A check reads customer YAML: a value shaped to break it (a map whose
@@ -246,12 +261,20 @@ export function frontmatterProblems(
   if (kind === "tool" && data.description === "TODO: describe this tool") {
     out.push({ key: "description", rule: "config/missing-field", level: "warn", message: "Replace the TODO description with what this tool does." });
   }
-  if (kind === "skill" && !(typeof data.description === "string" && data.description.trim())) {
-    out.push({ key: "description", rule: "config/missing-field", level: "warn", message: "no `description:` — a skill without one is never loaded; the model chooses a skill by it" });
+  if (context.checkRequired !== false) out.push(...requiredFrontmatterProblems(kind, data));
+  if (context.expectedName !== undefined && typeof data.name === "string" && data.name !== context.expectedName) {
+    out.push({ key: "name", rule: "config/invalid-value", level: "warn", message: `\`name:\` ${JSON.stringify(data.name)} does not match ${JSON.stringify(context.expectedName)}` });
   }
   // A skill written for Claude Code (FOL-799): who may start it, and the
   // fields that load without effect here, each with its foldrun home.
-  if (kind === "skill" && skill.loaded !== false) {
+  if (kind === "skill" && context.loaded !== false) {
+    if (typeof data.description === "string" && data.description.length > 1024) {
+      out.push({ key: "description", rule: "config/invalid-value", level: "warn", message: "description is longer than the Agent Skills limit of 1024 characters" });
+    }
+    const name = data.name ?? context.expectedName;
+    if (typeof name === "string" && (name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) {
+      out.push({ key: "name", rule: "config/invalid-value", level: "warn", message: "a skill name uses lowercase letters and digits separated by single hyphens, up to 64 characters" });
+    }
     if (skillInvoke(data, codex) === "nobody") {
       const noModel = skillInvoke(data) === "nobody" ? "`disable-model-invocation: true`" : "agents/openai.yaml's `allow_implicit_invocation: false`";
       out.push({ key: "user-invocable", rule: "skill/config", level: "warn", message: `${noModel} and \`user-invocable: false\` together leave nobody to start this skill — it is never used` });

@@ -29,14 +29,15 @@ export { nearestField } from "./nearest-field.ts";
 // reported, because "why is this allowed?" is the question a reviewer asks.
 
 import { spellingJoiners } from "./joiners.ts";
-import path from "node:path";
 import { retiredFlowPaths, retiredInlineMcpPaths, retiredToolPath } from "./retired-tool-path.ts";
 import crypto from "node:crypto";
+import path from "node:path";
 import matter, { frontmatterErrorLine, frontmatterErrorText, parseLenient, configMatter, opensFrontmatter } from "./matter.ts";
 import { refNames } from "./refs.ts";
 import { isRunHook } from "./hooks.ts";
 import { resolveNetwork } from "./network.ts";
-import { frontmatterProblems, REMOVED_OUTPUT_WARNING, schemaKindOf } from "./frontmatter-schema.ts";
+import { documentName } from "./document-header.ts";
+import { frontmatterProblems, requiredFrontmatterProblems, REMOVED_OUTPUT_WARNING, schemaKindOf, type SchemaKind } from "./frontmatter-schema.ts";
 import { readCodexSkillYaml, codexSkillYamlProblem } from "./skill-fields.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
@@ -94,6 +95,8 @@ export interface ScanOptions {
   /** Which project files may carry authored ignore directives. */
   allowIgnores?: (path: string) => boolean;
   inventory?: ReadonlySet<string>;
+  /** Project or team name for a root AGENTS.md. */
+  scopeName?: string;
   /** Tool names whose definition says `outward: true` — the CLI and the
    *  deploy resolve these across the library; the scanner also finds the
    *  workspace's own among the files it is given. */
@@ -458,9 +461,9 @@ export const SCAN_RULES: readonly ScanRule[] = [
   {
     id: "config/missing-field",
     category: "config",
-    level: "warn",
+    level: "error",
     title: "A required frontmatter field is missing",
-    help: "A skill with no description is never loaded: the model chooses skills by their descriptions.",
+    help: "A skill's SKILL.md and a tool.md need a readable description of what they do and when to use them.",
   },
   {
     // 30 Oct 2026: check and the scheduler read a schedule with the same
@@ -1478,6 +1481,33 @@ function frontOf(content: string, filePath?: string): Record<string, unknown> | 
   }
 }
 
+/** Read the header as check sees it, including the runtime's lenient skill parse. */
+function scanFrontmatter(file: string, content: string, schema: SchemaKind | null): Record<string, unknown> | null {
+  const strict = frontOf(content, file);
+  if (strict) return strict;
+  if (opensFrontmatter(content)) {
+    if (schema !== "skill") return null;
+    const recovered = parseLenient(content);
+    return recovered.failed ? null : recovered.data;
+  }
+  return manifestKind(file) ? {} : null;
+}
+
+function manifestKind(file: string) {
+  return SKILL_FOLDER_FILE.test(file) ? "skill"
+    : /^(?:library\/)?tools\/[^/]+\/tool\.md$/.test(file) ? "tool"
+    : null;
+}
+
+/** Required headers are checked on actual manifests, even in generated-looking directories. */
+export function manifestRequiredProblems(file: ScanFile) {
+  const destination = path.normalize(file.path).split(path.sep).join("/");
+  const kind = manifestKind(destination);
+  if (!kind) return [];
+  const content = file.encoding === "base64" ? Buffer.from(file.content, "base64").toString("utf8") : file.content;
+  return requiredFrontmatterProblems(kind, scanFrontmatter(destination, content, kind) ?? {});
+}
+
 type Kind = "agent" | "flow" | "tool" | null;
 function docKind(p: string): Kind {
   const rel = p.replace(/^library\//, "");
@@ -1935,7 +1965,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   const push: Push = (rule, file, line, text, message, level) => {
     if (!enabled(rule)) return;
     const ig = options.untrusted ? undefined : ignoresByFile.get(file);
-    if (ig && rule !== "tool/scripts-field" && ignored(ig, rule, line)) return;
+    if (ig && rule !== "tool/scripts-field" && !(rule === "config/missing-field" && level === "error") && ignored(ig, rule, line)) return;
     const key = `${rule}\0${file}\0${line ?? ""}\0${message}`;
     if (seen.has(key)) return;
     const rf = `${rule}\0${file}`;
@@ -1957,6 +1987,18 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   const flows: FlowFacts[] = [];
   const toolDefs = new Map<string, ToolFacts>();
 
+  // A missing required field refuses a new deploy, so check it before the
+  // text scan's exclusions and regardless of local suppression comments.
+  if (enabled("config/missing-field")) {
+    for (const f of files) {
+      for (const p of manifestRequiredProblems(f)) {
+        const lines = f.content.split(/\r?\n/);
+        const at = keyLine(lines, p.key);
+        push(p.rule, f.path, at, `${p.rule} ${at ? lines[at - 1] : p.key}`, p.message, p.level);
+      }
+    }
+  }
+
   // Files by path, for a skill's Codex sidecar (agents/openai.yaml).
   const byPath = new Map(files.map((f) => [f.path, f] as const));
   // A sidecar that is not UTF-8 text (UTF-16, binary) is read as nothing by
@@ -1971,10 +2013,14 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
   }
   const textFile = (f: ScanFile) => /^(?:agents\/[^/]+\/agent|(?:library\/)?tools\/[^/]+\/tool)\.md$/.test(f.path) || (options.untrusted ? !f.content.includes("\u0000") : isText(f));
-  for (const f of files.filter(textFile)) {
+  for (const f of files) {
+    const scanText = textFile(f);
+    // A skill or tool can be named build or dist. Check its manifest even
+    // when the rest of the directory is excluded from the text scan.
+    if (!scanText && (!manifestKind(f.path) || f.content.slice(0, 8000).includes("\u0000"))) continue;
     const lines = f.content.split(/\r?\n/);
     if (options.allowIgnores?.(f.path) !== false) ignoresByFile.set(f.path, readIgnores(f, lines, push));
-    scanSecrets(f, lines, push, options.untrusted);
+    if (scanText) scanSecrets(f, lines, push, options.untrusted);
     if (RUNTIME_WRITTEN.test(f.path) && !options.untrusted) continue;
     // A Codex sidecar whose policy cannot be read leaves its skill open to
     // the model: said on the sidecar of a skill the runtime loads (FOL-799).
@@ -1983,9 +2029,11 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       const why = byPath.has(skillMd) && SKILL_FOLDER_FILE.test(skillMd) && !f.content.includes("\u0000") ? codexSkillYamlProblem(f.content) : null;
       if (why) push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
     }
-    scanContent(f, lines, push, options.untrusted);
-    scanSupplyChain(f, lines, push);
-    if (SKILL_TREE.test(f.path)) scanSkillSafety(f, lines, push, { review: options.skillImport === true, untrusted: options.untrusted === true });
+    if (scanText) {
+      scanContent(f, lines, push, options.untrusted);
+      scanSupplyChain(f, lines, push);
+      if (SKILL_TREE.test(f.path)) scanSkillSafety(f, lines, push, { review: options.skillImport === true, untrusted: options.untrusted === true });
+    }
 
     const schema = schemaKindOf(f.path);
     // A flow can have steps without frontmatter. Let the parser tell an
@@ -2044,19 +2092,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
         push("config/invalid-frontmatter", f.path, frontmatterErrorLine(err), `config/invalid-frontmatter ${frontmatterErrorText(err)}`, `${frontmatterErrorText(err)} ${what === "the runtime cannot read this file" ? "The runtime cannot read this file" : what.replace(/^foldrun/, "foldrun").replace(/^the/, "The")}.`);
       }
     }
-    // A skill with no frontmatter at all is the clearest one that never
-    // loads: read it as empty, so its required fields are reported.
-    // Only the folder form: a flat `skills/<x>.md` with no frontmatter is
-    // as likely a README beside the skills as a skill.
-    // A skill whose YAML the runtime recovers (parseLenient) is checked on
-    // what it recovered: it loads, so who may start it still matters.
-    const strict = schema || docKind(f.path) ? frontOf(f.content, f.path) : null;
-    const recovered = !strict && schema === "skill" && opensFrontmatter(f.content) ? parseLenient(f.content) : null;
-    const data = schema || docKind(f.path)
-      ? (strict ??
-        (recovered && !recovered.failed ? recovered.data : null) ??
-        (schema === "skill" && /\/SKILL\.md$|^SKILL\.md$/.test(f.path) && !opensFrontmatter(f.content) ? {} : null))
-      : null;
+    const data = schema || docKind(f.path) ? scanFrontmatter(f.path, f.content, schema) : null;
     if (!data) continue;
     if (schema) {
       // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy
@@ -2066,13 +2102,18 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       // A folder SKILL.md outside the runtime's skill roots (a doc example
       // under knowledge/) is not loaded: who may start it is not checked.
       const loaded = schema !== "skill" || SKILL_FOLDER_FILE.test(f.path) || SKILL_FLAT_FILE.test(f.path);
-      for (const p of frontmatterProblems(schema, data, nearestField, { codex, loaded })) {
+      if (schema === "skill" && SKILL_FLAT_FILE.test(f.path) && !(typeof data.description === "string" && data.description.trim())) {
+        const at = keyLine(lines, "description");
+        push("config/missing-field", f.path, at, `config/missing-field ${at ? lines[at - 1] : "description"}`, "no `description:` — a skill without one is never loaded; the model chooses a skill by it", "warn");
+      }
+      for (const p of frontmatterProblems(schema, data, nearestField, { codex, loaded, expectedName: documentName(f.path, options.scopeName), checkRequired: false })) {
         // Fingerprint the key's own line, not the parsed value: a YAML alias
         // can make the value circular, and JSON of it would throw.
         const at = keyLine(lines, p.key);
         push(p.rule, f.path, at, `${p.rule} ${at ? lines[at - 1] : p.key}`, p.message, p.level);
       }
     }
+    if (!scanText) continue;
     const kind = docKind(f.path);
     if (!kind) continue;
     if (kind === "agent" || kind === "tool") scanSecretNames(f, data, lines, push);

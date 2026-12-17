@@ -35,6 +35,7 @@ import { accountModelEnv, withModelEnv, ModelKeyError } from "./model-env.ts";
 import type { TranslatorSpec } from "./translator.ts";
 import { sdkEnv, modelProcessError } from "./step-exec.ts";
 import { platformModelEnv } from "./runner.ts";
+import { documentMetadata, resolveOwner, type OwnerSource } from "./document-header.ts";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -83,6 +84,10 @@ export interface EvalCase {
 export interface EvalInfo {
   name: string;
   file: string;
+  description?: string;
+  owner?: string | null;
+  ownerFrom?: OwnerSource | null;
+  metadata?: Record<string, unknown>;
   /** The agent under test, or null when a flow is. */
   agent: string | null;
   flow: string | null;
@@ -171,7 +176,7 @@ function readScalar(
 
 /** `defaults`: the workspace's `judge:` (AGENTS.md), used where the eval
  *  names no model or effort of its own. */
-export function parseEval(file: string, raw: string, defaults: { model?: string; effort?: string } = {}): EvalInfo {
+export function parseEval(file: string, raw: string, defaults: { model?: string; effort?: string; projectOwner?: unknown; teamOwner?: unknown } = {}): EvalInfo {
   const { data, content } = matter(raw);
   const cases: EvalCase[] = [];
   let current: EvalCase | null = null;
@@ -253,8 +258,11 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
   }
 
   return {
-    name: data.name ?? file.replace(/\.md$/, ""),
+    name: data.name ?? path.basename(file, ".md"),
     file,
+    ...(typeof data.description === "string" ? { description: data.description } : {}),
+    ...resolveOwner(data.owner, defaults.projectOwner, defaults.teamOwner, "eval"),
+    ...documentMetadata(data.metadata),
     agent: typeof data.agent === "string" ? data.agent : null,
     flow: typeof data.flow === "string" ? data.flow : null,
     model: resolveModel(usable(writtenModel) ?? usable(defaults.model) ?? "haiku"),
@@ -298,6 +306,7 @@ function parseImprove(v: unknown, problems: string[]): number | null {
 export function listEvals(tenant: string, workspace: string): EvalInfo[] {
   const dir = path.join(workspaceDir(tenant, workspace), "evals");
   if (!fs.existsSync(dir)) return [];
+  const defaults = { ...judgeDefaults(tenant, workspace), projectOwner: readAgentsMdKeys(workspaceDir(tenant, workspace)).owner, teamOwner: readAgentsMdKeys(accountDir(tenant)).owner };
   return fs
     .readdirSync(dir)
     .filter((f) => f.endsWith(".md"))
@@ -309,7 +318,7 @@ export function listEvals(tenant: string, workspace: string): EvalInfo[] {
       // deploy refuses it (FOL-730: `---yaml` parsed before and is refused now).
       let info: EvalInfo;
       try {
-        info = parseEval(f, raw, judgeDefaults(tenant, workspace));
+        info = parseEval(f, raw, defaults);
       } catch {
         return [];
       }

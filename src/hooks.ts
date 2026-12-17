@@ -28,6 +28,7 @@
 // environment stripped to the basics — no model key, and no secret but the
 // ones its hook.md names in `secrets:` from the step's own.
 
+import { documentMetadata } from "./document-header.ts";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -78,6 +79,8 @@ export function isHookName(name: unknown): name is string {
 
 export interface HookDef {
   name: string;
+  owner?: string;
+  metadata?: Record<string, unknown>;
   /** The folder holding hook.md and run.mjs. */
   dir: string;
   scope: "workspace" | "account";
@@ -187,6 +190,8 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     ...(typeof data.tool === "string" ? { tool: data.tool.trim() } : {}),
     timeoutSec: timeout,
     ...(typeof data.description === "string" ? { description: data.description } : {}),
+    ...(typeof data.owner === "string" ? { owner: data.owner } : {}),
+    ...documentMetadata(data.metadata),
     ...(Array.isArray(secrets) && secrets.length ? { secrets: secrets as string[] } : {}),
     ...(can.length ? { can: [...new Set(can as HookCan[])] } : {}),
     code,

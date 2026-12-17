@@ -205,9 +205,9 @@ test("workspaceTools: a folder tool's .graphql files are read from beside it", a
 });
 
 test("frontmatter: transport: graphql, mutations: and persisted: are fields; persisted takes apq", () => {
-  const ok = frontmatterProblems("tool", { transport: "graphql", name: "gh", url: "https://x", operations: ["a.graphql"], mutations: false, persisted: "apq" });
+  const ok = frontmatterProblems("tool", { description: "Look up a record", transport: "graphql", name: "gh", url: "https://x", operations: ["a.graphql"], mutations: false, persisted: "apq" });
   assert.deepEqual(ok, []);
-  const bad = frontmatterProblems("tool", { transport: "graphql", url: "https://x", persisted: "always", mutations: "yes" });
+  const bad = frontmatterProblems("tool", { description: "Look up a record", transport: "graphql", url: "https://x", persisted: "always", mutations: "yes" });
   assert.deepEqual(bad.map((p) => [p.key, p.rule]).sort(), [["mutations", "config/wrong-type"], ["persisted", "config/invalid-value"]]);
 });
 

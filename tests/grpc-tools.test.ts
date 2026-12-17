@@ -269,9 +269,9 @@ test("check: config/grpc-proto names what is wrong, on the line; the frontmatter
   assert.equal(found[0].level, "warn");
   assert.equal(found[0].line, 5, "on the proto: line");
   // The keys and the transport are known to the schema; methods: under grpc takes Service/Method.
-  const schema = frontmatterProblems("tool", { transport: "grpc", name: "g", target: "a:1", proto: ["a.proto"], reflection: false, plaintext: false, services: ["S"], methods: ["S/M", "pkg.S.M"], max_messages: 10 }, () => null);
+  const schema = frontmatterProblems("tool", { description: "Look up a record", transport: "grpc", name: "g", target: "a:1", proto: ["a.proto"], reflection: false, plaintext: false, services: ["S"], methods: ["S/M", "pkg.S.M"], max_messages: 10 }, () => null);
   assert.deepEqual(schema, []);
-  assert.ok(frontmatterProblems("tool", { transport: "http", methods: ["S/M"] }, () => null).length, "an HTTP tool's methods are still verbs");
+  assert.ok(frontmatterProblems("tool", { description: "Look up a record", transport: "http", methods: ["S/M"] }, () => null).length, "an HTTP tool's methods are still verbs");
 });
 
 test("the wire's pieces: frames, timeouts, percent-decoded messages, NO_PROXY", () => {

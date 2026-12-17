@@ -13,6 +13,7 @@ interface Property {
   minimum?: number;
   maximum?: number;
   minLength?: number;
+  pattern?: string;
   items?: { type: "string"; minLength: number } | { type: "array"; minItems: number; maxItems: number; items: { type: string[] } };
   deprecated?: boolean;
   examples?: readonly string[];
@@ -42,6 +43,7 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
       Object.assign(property.properties.times, { type: "integer", minimum: 1, maximum: 5 });
       Object.assign(property.properties.model, { minLength: 1, minItems: 1, items: { type: "string", minLength: 1 } });
     }
+    if (f.required) property.pattern = "\\S";
     if (f.legacy) property.deprecated = true;
     if (f.examples) property.examples = f.examples;
     if (f.values) {
@@ -67,6 +69,7 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
 export function frontmatterJsonSchema(kind: string) {
   if (!schemaKinds.includes(kind)) throw new Error(`Unknown schema kind "${kind}". Choose ${schemaKinds.join(", ")}.`);
   const fields = kind === "step" ? STEP_OPTIONS : FRONTMATTER[kind as SchemaKind];
+  const required = fields.filter((field) => field.required).map((field) => field.key);
   const conflicts = fields.flatMap(({ key, job }) => job ? [{
     not: { required: [key, job], properties: { [job]: { required: [key] } } },
   }] : []);
@@ -76,6 +79,7 @@ export function frontmatterJsonSchema(kind: string) {
     type: "object",
     properties: properties(fields, true),
     ...(conflicts.length ? { allOf: conflicts } : {}),
+    ...(required.length ? { required } : {}),
     additionalProperties: false,
   };
 }

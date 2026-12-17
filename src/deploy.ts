@@ -61,7 +61,7 @@ import { actionProblems } from "./web-actions.ts";
 import { languageProblem } from "./language.ts";
 import { localeProblems } from "./locale.ts";
 import { entriesNoFollow } from "./paths.ts";
-import { filterIgnored, findingFingerprint, ruleForWhere, scanFiles, scanRule, STRICT_FRONTMATTER_PATH, type ScanFinding, type ScanOptions } from "./scan.ts";
+import { filterIgnored, findingFingerprint, manifestRequiredProblems, ruleForWhere, scanFiles, scanRule, STRICT_FRONTMATTER_PATH, type ScanFinding, type ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
 import { isRunHook } from "./hooks.ts";
 
@@ -347,7 +347,7 @@ export function deployBlockMode(files: DeployFile[], accountKeys: Record<string,
   return fromWorkspace ?? blockMode(accountKeys.deploy_block) ?? "none";
 }
 
-function blockersFor(tenant: string, given: DeployFile[]): DeployIssue[] {
+function deployFilesByPath(given: DeployFile[]): Map<string, DeployFile> {
   // The tree as it will be written: `./AGENTS.md` is saved as AGENTS.md, so
   // it is read as that here too (Codex review).
   // Two entries for one path: the save keeps the last, so this does too.
@@ -356,9 +356,13 @@ function blockersFor(tenant: string, given: DeployFile[]): DeployIssue[] {
     // path.normalize, as saveWorkspace writes it (a backslash is a filename
     // character here, not a separator — Codex review).
     const p = path.normalize(f.path);
-    byPath.set(p, { ...f, path: p });
+    byPath.set(p, f);
   }
-  const files = [...byPath.values()];
+  return byPath;
+}
+
+function blockersFor(tenant: string, given: DeployFile[]): DeployIssue[] {
+  const files = [...deployFilesByPath(given)].map(([path, f]) => ({ ...f, path }));
   const account = readAgentsMdKeys(accountDir(tenant));
   const mode = deployBlockMode(files, account);
   if (mode === "none") return [];
@@ -456,8 +460,8 @@ export function checkFiles(files: DeployFile[], options: ScanOptions = {}, deplo
     return { rule, level, file, ...(m?.[2] ? { line: Number(m[2]) } : {}), message: i.message, fingerprint: findingFingerprint(rule, file, i.message) };
   };
   const own = [
-    // scanFiles supplies retry errors with their specific config rule and line.
-    ...deployIssues(deployFiles, { scanRetry: false, inventory: options.inventory }).map((i) => finding(i, "error")),
+    // The scanner supplies retry and required-field errors with their rule and line.
+    ...deployIssues(deployFiles, { scanRetry: false, scanRequiredFields: false, inventory: options.inventory }).map((i) => finding(i, "error")),
     ...structuralWarnings(deployFiles, options.outwardTools, options.inventory).map((i) => finding(i, "warn", i.kind)),
   ];
   return [...filterIgnored(own, deployFiles), ...scanFiles(files, options)].sort(
@@ -590,7 +594,7 @@ export function deployPathProblems(files: { path: string }[]): { issues: DeployI
 
 export function deployIssues(
   files: DeployFile[],
-  { scanRetry = true, inventory }: { scanRetry?: boolean; inventory?: ReadonlySet<string> } = {},
+  { scanRetry = true, scanRequiredFields = true, inventory }: { scanRetry?: boolean; scanRequiredFields?: boolean; inventory?: ReadonlySet<string> } = {},
 ): DeployIssue[] {
   const issues: DeployIssue[] = [];
   const at = (where: string, message: string) => issues.push({ where, message });
@@ -645,6 +649,15 @@ export function deployIssues(
       matter(f.content);
     } catch (err) {
       at(f.path, frontmatterErrorText(err));
+    }
+  }
+
+  if (scanRequiredFields) {
+    for (const f of deployFilesByPath(files).values()) {
+      if (unwritable.has(f.path)) continue;
+      for (const p of manifestRequiredProblems(f)) {
+        at(f.path, `${p.message} [${p.rule}]`);
+      }
     }
   }
 
@@ -818,9 +831,9 @@ export function runsInFlight(tenant: string, workspace: string): string[] {
 }
 
 /** What a deploy would do, without doing it. */
-export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: Pick<DeployOptions, "keepUntracked" | "trackSkillAssets" | "keepSkillAssets"> = {}): DeployPlan {
+export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: Pick<DeployOptions, "keepUntracked" | "trackSkillAssets" | "keepSkillAssets" | "restoredFrom"> = {}): DeployPlan {
   const dir = workspaceDir(tenant, workspace);
-  const shipped = new Map(files.map((f) => [path.normalize(f.path), f]));
+  const shipped = deployFilesByPath(files);
 
   const present = new Set<string>();
   if (fs.existsSync(dir)) {
@@ -879,13 +892,20 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
     // deploy_block: (FOL-58) turns the scanner's findings into refusals —
     // scanned with what the Checks page passes too: the account's network:
     // and the library's outward tools (Codex review).
-    issues: [...(problem ? [problem] : []), ...deployIssues(files), ...retiredScriptBlockers(Array.from(shipped, ([path, file]) => ({ ...file, path }))), ...blockersFor(tenant, files), ...ownKeyBlockers(tenant, files)],
+    issues: [
+      ...(problem ? [problem] : []),
+      ...deployIssues(files, { scanRequiredFields: !opts.restoredFrom }),
+      ...retiredScriptBlockers(Array.from(shipped, ([path, file]) => ({ ...file, path }))),
+      ...blockersFor(tenant, files),
+      ...ownKeyBlockers(tenant, files),
+    ],
     warnings: [...deployWarnings(files), ...socketPriceWarnings(files)],
     blockedBy: runsInFlight(tenant, workspace),
   };
 }
 
 export interface DeployOptions {
+  /** Existing revision supplying this tree, so new manifest requirements do not block its restore. */
   restoredFrom?: string;
   /** The commit these files came from, recorded so the dashboard can show it. */
   commit?: string | null;

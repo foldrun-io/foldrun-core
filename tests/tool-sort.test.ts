@@ -135,9 +135,9 @@ test("check: tool/transport-field says to delete the line, and which wins", () =
 });
 
 test("check: the schema still knows transport:, so it is not called unknown", () => {
-  const problems = frontmatterProblems("tool", { transport: "http", base: "https://x" }, () => null);
+  const problems = frontmatterProblems("tool", { description: "Look up a record", transport: "http", base: "https://x" }, () => null);
   assert.deepEqual(problems.filter((p) => p.key === "transport"), []);
-  const bad = frontmatterProblems("tool", { transport: "rest" }, () => null);
+  const bad = frontmatterProblems("tool", { description: "Look up a record", transport: "rest" }, () => null);
   assert.equal(bad.filter((p) => p.key === "transport" && p.rule === "config/invalid-value").length, 1);
 });
 

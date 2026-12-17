@@ -44,3 +44,23 @@ test("a folder tool lists its code beside its manifest", async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a complete library skill with an unclosed header keeps its name and description", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-lib-"));
+  const previous = process.env.FOLDRUN_WORKSPACE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.FOLDRUN_WORKSPACE;
+    else process.env.FOLDRUN_WORKSPACE = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  process.env.FOLDRUN_WORKSPACE = path.join(root, "workspace");
+  fs.mkdirSync(process.env.FOLDRUN_WORKSPACE);
+  const folder = path.join(root, "library", "skills", "report");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "SKILL.md"), "---\nname: weekly-report\ndescription: Write a weekly report.\n");
+
+  const { listLibrary } = await import("../src/library.ts");
+  const [skill] = listLibrary("acme", "skills");
+  assert.equal(skill?.name, "weekly-report");
+  assert.equal(skill?.description, "Write a weekly report.");
+});

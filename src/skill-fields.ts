@@ -27,6 +27,8 @@ import path from "node:path";
 import { parseYamlFile, parseLenient, opensFrontmatter } from "./matter.ts";
 import { readPlainText } from "./safe-open.ts";
 
+export { documentMetadata } from "./document-header.ts";
+
 /**
  * A SKILL.md's frontmatter as the runner reads it (discoverSkills: lenient,
  * so an unquoted `description: Deploy: production` still loads), for a
