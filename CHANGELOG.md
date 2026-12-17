@@ -13,6 +13,48 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [70.0.0] — 2026-12-17
+
+### Breaking changes
+
+- settings leave flow lines; agent before flow; retry: {times, model, effort} (settings plan rows 6+8) (#486) (a126c0e)
+- `parseFlow` from `@foldrun/core` — parameter 3 changed
+- `RunRecord` from `@foldrun/core` — modelOverride changed
+- `warmGate` from `@foldrun/core` now needs 2 arguments, was 1
+- `agentContext` from `@foldrun/core` — parameter 7 changed
+- `runNeedsOf` from `@foldrun/core` — parameter 1 changed
+- `buildFlowRun` from `@foldrun/core` — parameter 8 changed
+- `createFlowRun` from `@foldrun/core` — parameter 8 changed
+- `AgentModelInfo` from `@foldrun/core` — model changed
+- `RuleOptionKey` from `@foldrun/core` — its declaration changed
+- `PatternOptions` from `@foldrun/core` — its declaration changed
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+- `RuleOptionKey` from `@foldrun/core/flow-patterns` — its declaration changed
+- `PatternOptions` from `@foldrun/core/flow-patterns` — its declaration changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowStep` from `@foldrun/core`
+- `updateFlowStep` from `@foldrun/core`
+- `StepAttempt` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `buildSubagentSpecs` from `@foldrun/core`
+- `enqueueAutoStart` from `@foldrun/core`
+- `deployIssues` from `@foldrun/core`
+
+### New in the public API
+
+- `REMOVED_SETTINGS` from `@foldrun/core`
+- `removedStepOption` from `@foldrun/core`
+- `parseRetry` from `@foldrun/core`
+- `stampRunNeeds` from `@foldrun/core`
+
+### feat
+
+- settings leave flow lines; agent before flow; retry: {times, model, effort} (settings plan rows 6+8) (#486) ([a126c0e](https://github.com/foldrun-io/foldrun-core/commit/a126c0e))
+
 ## [69.0.1] — 2026-12-17
 
 - fix(layout): stop the account search at a worktree's .git file (#484) ([c4248e5](https://github.com/foldrun-io/foldrun-core/commit/c4248e5))
