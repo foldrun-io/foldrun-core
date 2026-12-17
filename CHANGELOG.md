@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [74.1.0] — 2026-12-17
+
+- refactor(flows): wait and condition parsers in a dependency-free module (FOL-818 follow-up) (#499) ([ad0bc0b](https://github.com/foldrun-io/foldrun-core/commit/ad0bc0b))
+
 ## [74.0.0] — 2026-12-17
 
 ### Breaking changes
