@@ -13,6 +13,51 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [77.0.0] — 2026-12-17
+
+### Breaking changes
+
+- `MAX_TURNS_CAP` from `@foldrun/core` — was a const, now a value
+- `runNeedsOf` from `@foldrun/core` — parameter 1 changed
+- `buildFlowRun` from `@foldrun/core` — parameter 8 changed
+- `createFlowRun` from `@foldrun/core` — parameter 8 changed
+- `startFlowRun` from `@foldrun/core` — parameter 9 changed
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowStep` from `@foldrun/core`
+- `FlowInfo` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `RunRecord` from `@foldrun/core`
+- `stampRunNeeds` from `@foldrun/core`
+- `EvalRunOptions` from `@foldrun/core`
+- `enqueueAutoStart` from `@foldrun/core`
+- `cascadeLimits` from `@foldrun/core/limits`
+- `resolveNetwork` from `@foldrun/core/network`
+- `ScanOptions` from `@foldrun/core/scan`
+- `agentAsks` from `@foldrun/core/local-resources`
+
+### New in the public API
+
+- `orderedRunGroups` from `@foldrun/core`
+- `rewindReachableSteps` from `@foldrun/core`
+- `requestedRunHosts` from `@foldrun/core`
+- `launchAllowedHosts` from `@foldrun/core`
+- `launchCaps` from `@foldrun/core`
+- `launchBudgetCeiling` from `@foldrun/core`
+- `evalBudgetOverride` from `@foldrun/core`
+- `evalCapTarget` from `@foldrun/core`
+- `runBudgetOverride` from `@foldrun/core`
+- `launchBudgetOf` from `@foldrun/core`
+- `callCapLayer` from `@foldrun/core/limits`
+
+### feat
+
+- caps only tighten; a run may lower a cap, never raise or remove it (settings plan row 9) (#505) ([2d94631](https://github.com/foldrun-io/foldrun-core/commit/2d94631))
+
 ## [76.0.0] — 2026-12-17
 
 ### Breaking changes
