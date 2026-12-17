@@ -698,43 +698,54 @@ test("A silent candidate keeps its slot without taking prompt space from earlier
   assert.equal(context, `${earlier}\n\n${candidate}`);
 });
 
-for (const failed of [false, true]) {
-  test(`compare: ${failed ? "a required failure stops judging" : "reverse completion preserves slot order and both answers"}`, async () => {
-    const seen: string[] = [];
-    let finishSecond!: () => void;
-    const secondFinished = new Promise<void>((resolve) => { finishSecond = resolve; });
-    await withExecutor(async ({ input, emit }) => {
-      if (input.prompt.startsWith("first slot")) {
-        emit("text", "First slot has started responding.");
-        await secondFinished;
-        seen.push("first");
-        const conclusion = "first final answer";
-        return { ...answer("X".repeat(40_000) + "\n" + conclusion), conclusion };
-      }
-      if (input.prompt.startsWith("second slot")) {
-        seen.push("second");
-        setImmediate(finishSecond);
-        return failed ? { status: "failed", result: null, costUsd: 0 } : answer("second answer");
-      }
-      seen.push(input.prompt);
-      return answer("judged");
-    }, async () => {
-      const run = startCheckpoint([
-        step("writer", 1, { instruction: "first slot" }),
-        step("writer", 1, { instruction: "second slot" }),
-        step("editor", 2),
-      ]);
-      const done = await driveCheckpoint(run.id);
-      assert.deepEqual(seen.slice(0, 2), ["second", "first"]);
-      assert.equal(done.status, failed ? "failed" : "completed");
-      if (failed) assert.equal(seen.length, 2);
-      else {
-        assert.match(seen[2], /Candidate 1 \(writer\)\n\nfirst final answer[\s\S]*…\[truncated\][\s\S]*Candidate 2 \(writer\)\n\nsecond answer/);
-        assert.match(done.steps[0].result!, /^X{40000}\nfirst final answer$/);
-      }
-    });
+test("compare: reverse completion preserves slot order and both answers", async () => {
+  const conclusion = "first final answer";
+  const transcript = "X".repeat(40_000) + "\n" + conclusion;
+  const prompts: string[] = [];
+  await withExecutor(async ({ input }) => {
+    prompts.push(input.prompt);
+    if (input.prompt.startsWith("first slot")) return { ...answer(transcript), conclusion };
+    return answer("judged");
+  }, async () => {
+    const run = startCheckpoint([
+      step("writer", 1, { instruction: "first slot" }),
+      step("writer", 1, { instruction: "second slot" }),
+      step("editor", 2),
+    ]);
+    // Resume with slot two already finished so completion order is reversed
+    // even if the executor can only run one step at a time.
+    Object.assign(run.steps[1], { status: "completed", result: "second answer" });
+    writeRun("acme", "desk", run);
+
+    const done = await driveCheckpoint(run.id);
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[0].result, transcript);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[0], /^first slot/);
+    assert.match(prompts[1], /^do the editor thing/);
+    assert.match(prompts[1], /Candidate 1 \(writer\)\n\nfirst final answer[\s\S]*…\[truncated\][\s\S]*Candidate 2 \(writer\)\n\nsecond answer/);
   });
-}
+});
+
+test("compare: a required failure stops judging", async () => {
+  const ran: string[] = [];
+  await withExecutor(async ({ input }) => {
+    ran.push(input.agentRel);
+    if (input.prompt.startsWith("second slot")) return { status: "failed", result: null, costUsd: 0 };
+    return answer("first answer");
+  }, async () => {
+    const run = startCheckpoint([
+      step("writer", 1, { instruction: "first slot" }),
+      step("writer", 1, { instruction: "second slot" }),
+      step("editor", 2),
+    ]);
+    const done = await driveCheckpoint(run.id);
+    assert.equal(done.status, "failed");
+    assert.equal(done.steps[0].status, "completed");
+    assert.equal(done.steps[1].status, "failed");
+    assert.deepEqual(ran, ["agents/writer", "agents/writer"]);
+  });
+});
 
 for (const mode of ["zero", "several", "resume"] as const) {
   test(`choose workers: summary gets the outputs for ${mode} picks`, async (t) => {
