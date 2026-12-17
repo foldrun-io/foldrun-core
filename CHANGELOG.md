@@ -13,6 +13,28 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [68.0.0] — 2026-12-17
+
+### Breaking changes
+
+- saved webhook, inbound-mail, event and A2A URLs must be replaced with the new ones (0da090b)
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `rotateWebhook` from `@foldrun/core`
+- `webhookToken` from `@foldrun/core`
+- `webhookPath` from `@foldrun/core`
+
+### New in the public API
+
+- `webhookHeaderPath` from `@foldrun/core`
+
+### api
+
+- move external deliveries to /v1/inbound/<id> (R2) (#478) ([0da090b](https://github.com/foldrun-io/foldrun-core/commit/0da090b))
+
 ## [67.0.0] — 2026-12-16
 
 ### Breaking changes
