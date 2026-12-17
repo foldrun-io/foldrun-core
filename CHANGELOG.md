@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [69.0.1] — 2026-12-17
+
+- fix(layout): stop the account search at a worktree's .git file (#484) ([c4248e5](https://github.com/foldrun-io/foldrun-core/commit/c4248e5))
+
 ## [69.0.0] — 2026-12-17
 
 ### Breaking changes
