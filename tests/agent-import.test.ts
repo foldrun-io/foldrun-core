@@ -57,7 +57,7 @@ test("an agent is copied with its own skills, without its memory", () => {
     assert.deepEqual(listAgents("acme", "fresh").map((a) => a.name), ["reviewer"]);
     // What the copy names that the target lacks, said — not refused.
     assert.ok(r.warnings.some((w) => /nosuch_tool/.test(w)), r.warnings.join("\n"));
-    assert.ok(r.warnings.some((w) => /GITHUB_TOKEN/.test(w)), r.warnings.join("\n"));
+    assert.ok(r.warnings.some((w) => /GITHUB_TOKEN.*Project Settings → Secrets/.test(w)), r.warnings.join("\n"));
     assert.ok(!r.warnings.some((w) => /house-style/.test(w)), "its own skill came with it");
   });
 });

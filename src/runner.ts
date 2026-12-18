@@ -4001,7 +4001,7 @@ async function runStepBody(
     }
     for (const t of disabled) push("info", `tool ${t}: ask-mode is disabled for platform runs`);
     for (const s of missingSecrets) {
-      push("error", `secret ${s} is not set in this project — add it in Settings → Secrets`);
+      push("error", `secret ${s} is not set in this project — add it in Project Settings → Secrets`);
     }
     // Say which store each secret came from: a workspace quietly falling back
     // to an account credential is the kind of thing you want to see, not infer.

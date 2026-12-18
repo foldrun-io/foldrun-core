@@ -3111,8 +3111,8 @@ const ACCOUNT_SEALED: Record<string, string> = {
   "oauth-clients.json": "OAuth client credentials — never served to a browser.",
   "ledger.jsonl": "the billing ledger — append-only, read it through Usage and Wallet.",
   "billing.json": "the organization's billing settings — read and change them in Wallet.",
-  "oauth-connections.json": "connected apps and their health — see Settings → Secrets → Connections.",
-  "secret-health.json": "secret usage bookkeeping — see Settings → Secrets.",
+  "oauth-connections.json": "connected apps and their health — see Settings → Secrets & connections → Connections.",
+  "secret-health.json": "secret usage bookkeeping — see Settings → Secrets & connections.",
 };
 
 export function accountFileSealed(rel: string): string | null {

@@ -444,7 +444,7 @@ export function buildA2ATools(
     if (r.token !== undefined) token = r.token;
     else if (r.secret) {
       const raw = vault.env[r.secret];
-      if (raw === undefined) throw new A2AError(`${r.name} needs the secret ${r.secret}, which is not set — add it in Settings → Secrets`);
+      if (raw === undefined) throw new A2AError(`${r.name} needs the secret ${r.secret}, which is not set — add it in Project Settings → Secrets`);
       // Per request, as the API tools do: an oauth2 recipe becomes a fresh
       // access token here, so an hour-long step keeps a valid one — the
       // vault's recipe as it is now, in the account's scope, so a rotating

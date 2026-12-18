@@ -256,7 +256,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
     else if (flow.after === flow.name) warnings.push({ step: null, message: "trigger: flow — a flow cannot chain on itself", detail: "That is a loop with no bound. Chain on the flow that produces what this one needs." });
   }
   if (flow.signature && !flow.signingSecret) {
-    warnings.push({ step: null, message: `signature: ${flow.signature} needs \`signing_secret: \${NAME}\``, detail: "Every delivery will be refused until the secret is named and set in Settings → Secrets." });
+    warnings.push({ step: null, message: `signature: ${flow.signature} needs \`signing_secret: \${NAME}\``, detail: "Every delivery will be refused until the secret is named and set in Project Settings → Secrets." });
   }
   if (flow.filter != null && !(FILTERABLE_TRIGGERS as readonly string[]).includes(flow.trigger)) {
     warnings.push({ step: null, message: `filter: only applies to a webhook, email, flow, storage or websocket trigger`, detail: `trigger: ${flow.trigger} delivers no payload to match, so the filter does nothing here.` });

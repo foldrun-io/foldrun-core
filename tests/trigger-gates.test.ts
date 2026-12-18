@@ -190,3 +190,8 @@ test("a duration under a second is one second, the same to check, the parser and
   assert.deepEqual(rules({ trigger: "webhook", debounce: 0.1, throttle: "0.5s" }), []);
   assert.deepEqual(rules({ trigger: "webhook", idempotency: "x-delivery", debounce: 0.1 }), ["config/idempotency-with-debounce debounce"]);
 });
+
+test("missing webhook signing secrets point to the project's vault", () => {
+  const warning = lintFlow(flowWith("signature: hmac")).find((w) => w.message.includes("signing_secret:"));
+  assert.match(warning?.detail ?? "", /Project Settings → Secrets/);
+});

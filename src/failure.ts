@@ -212,7 +212,7 @@ function tooBig(reason: string): FailureExplained | null {
     const fix =
       scope === "run" ? "Ask for less with compute: on the agent, or raise the flow's compute:."
       : scope === "workspace" ? "Ask for less with compute: on the agent, or raise the project's compute: (its AGENTS.md)."
-      : scope === "account" ? `Ask for less with compute: on the agent, raise the organization's compute: (Settings → Policies → Governance), ${UPGRADE}.`
+      : scope === "account" ? `Ask for less with compute: on the agent, raise the organization's compute: (Settings → Defaults & policies → Governance), ${UPGRADE}.`
       : "Ask for less with compute: on the agent: no machine here can hold an agent this big.";
     return {
       class: "policy_denied",
