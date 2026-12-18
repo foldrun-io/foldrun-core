@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [82.2.0] — 2026-12-18
+
+### New in the public API
+
+- `listWorkspaceNames` from `@foldrun/core`
+- `vaultStoreServing` from `@foldrun/core`
+- `parseNotifyConfig` from `@foldrun/core`
+
+### feat
+
+- move a project to another organization, slice 1 — a read-only impact preview (what moves, stays, is revoked or reconnects; blockers; capacity) (#523) ([c9c26f1](https://github.com/foldrun-io/foldrun-core/commit/c9c26f1))
+
 ## [82.1.1] — 2026-12-18
 
 ### fix
