@@ -26,6 +26,15 @@ import {
 import { lintFlow } from "../src/flow-lint.ts";
 import { checkFiles } from "../src/deploy.ts";
 
+test("editing an inherited skills field creates an explicit allowlist, even after its last entry is removed", () => {
+  const raw = "---\nname: writer\n---\nWrite.\n";
+  assert.equal(matter(raw).data.skills, undefined);
+  const added = editFrontmatterList(raw, "skills", "research", "add");
+  assert.deepEqual(matter(added).data.skills, ["research"]);
+  const removed = editFrontmatterList(added, "skills", "research", "remove");
+  assert.deepEqual(matter(removed).data.skills, []);
+});
+
 const FLOW = `---
 name: desk
 trigger: schedule

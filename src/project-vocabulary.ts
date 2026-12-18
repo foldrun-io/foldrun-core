@@ -2,13 +2,14 @@
 // scopes it may read. Credentials never pass through filesystem discovery.
 import fs from "node:fs";
 import path from "node:path";
-import type { Vocabulary } from "./completions.ts";
+import { hookToolNames, type Vocabulary } from "./completions.ts";
 import { listHookDirs, readHookDef } from "./hooks.ts";
 import { buildApiTools } from "./api-tools.ts";
 import { attachGraphql } from "./graphql-tools.ts";
 import { attachOperations } from "./openapi.ts";
 import { parseScripts } from "./script-tools.ts";
 import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
+import { projectPaths } from "./project-inventory.ts";
 import { linkableDocs } from "./linkable.ts";
 import { readBundle } from "./okf.ts";
 import { modelMayStart } from "./skill-fields.ts";
@@ -62,6 +63,7 @@ export function projectVocabulary(dir: string, opts: {
   includeHumanOnlySkills?: boolean; // Older API versions listed every discovered skill.
   storageFiles?: { path: string }[];
   secrets?: string[];
+  members?: string[];
 } = {}): Vocabulary {
   const agents = sorted([...projectAgentNames(dir), ...importedAgents(dir)].filter(isSafeName));
   const roots = opts.libraryDir ? [dir, opts.libraryDir] : [dir];
@@ -101,13 +103,15 @@ export function projectVocabulary(dir: string, opts: {
       return typeof name === "string" && name.trim() ? [name] : [];
     }),
     tools: sorted(Object.keys(tools)),
-    hookTools: sorted(Object.values(tools).flatMap((def) => hookMatchers(def, dir, opts.tenant))),
+    hookTools: sorted(hookToolNames({ hookTools: Object.values(tools).flatMap((def) => hookMatchers(def, dir, opts.tenant)) })),
     skills: sorted([...sharedSkills].flatMap(([name, allowed]) => allowed || opts.includeHumanOnlySkills ? [name] : [])),
     agentLocal,
     hooks: sorted(hooks.keys()).map((n) => hooks.get(n)!),
     types: sorted([...roots, ...agentDirs].flatMap((base) => ["knowledge", "memory"].flatMap((kind) =>
       readBundle(path.join(base, kind)).map((d) => d.type).filter(Boolean)))),
     docs: linkableDocs(dir, opts.storageFiles),
+    paths: projectPaths(dir, opts.storageFiles).paths,
+    members: sorted(opts.members ?? []),
     secrets: sorted(opts.secrets ?? []),
     models: [],
   };

@@ -33,6 +33,8 @@ export interface FieldSpec {
   normalize?: "lowercase" | "trim-lowercase";
   /** Additional accepted spellings. */
   aliases?: Readonly<Record<string, string>>;
+  /** How a flow option accepts a path. */
+  pathValue?: "project-list" | "storage-list" | "project" | "file-assertion" | "rows" | "command";
   /** A scalar reference can also be written [[name]], a nested sequence in YAML. */
   linkedName?: boolean;
   /** Known examples of a field that also accepts free text. */
@@ -248,7 +250,7 @@ const FLOW: FieldSpec[] = [
   { key: "approve_within", type: ["string", "number"], help: "how long an approval may wait" },
   { key: "disable_after", type: ["number", "string"], help: "switch the flow off after this many failures in a row" },
   { key: "pause_when", type: "string", help: "a marker that pauses the flow when a run's result says it" },
-  { key: "approvers", type: ["list", "string"], help: "who may approve its gates" },
+  { key: "approvers", type: ["list", "string"], examples: ["admins"], help: "who may approve its gates" },
   { key: "budget", type: ["number", "string"], help: "USD per run: once a run has spent it, it asks before it starts the next agent (continue once, with more, or stop); an agent already started finishes" },
   { ...COMPUTE, help: "{vcpu, memory, disk} one run's agents may hold together at once — only narrows the project's and organization's" },
   { key: "live", type: "boolean", help: "true: agents may act for real in a test run" },
@@ -449,16 +451,16 @@ export const REMOVED_SETTINGS = Symbol.for("foldrun.removedFlowSettings");
 export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "approve", type: "boolean", validated: true, help: "stop for a person to approve before the agent runs (`N!.` is the same)" },
   { key: "ask", type: "string", validated: true, help: "ask a person this before the agent runs and hand it the answer; the run parks, free" },
-  { key: "when", type: "string", validated: true, help: "run only if a line of the previous result begins with this (or `rows of <csv>`)" },
+  { key: "when", pathValue: "rows", type: "string", validated: true, help: "run only if a line of the previous result begins with this (or `rows of <csv>`)" },
   { key: "case", type: "string", validated: true, help: "a branch: runs when a line of the previous group's result begins with this marker; the first case that matches wins" },
   { key: "else", type: "boolean", validated: true, help: "the branch that runs when no `case:` matched" },
   { key: "retry", type: ["number", "object"], validated: true, help: "extra attempts (0–5) or {times: 2, model: [sonnet, opus], effort: high}. times is required (1–5). Only retries use these settings, the last model repeats" },
   { key: "timeout", type: ["number", "string"], validated: true, help: "how long before the agent is cut off: seconds, or a duration (90s, 15m, 2h)" },
-  { key: "verify", type: "string", validated: true, help: "the agent fails unless this passes: a shell command, or contains:/not-contains:/matches:/file:/judge:" },
-  { key: "run", type: "string", validated: true, help: "run this shell command in the agent's sandbox instead of the model; exit 0 passes" },
+  { key: "verify", pathValue: "file-assertion", type: "string", validated: true, help: "the agent fails unless this passes: a shell command, or contains:/not-contains:/matches:/file:/judge:" },
+  { key: "run", pathValue: "command", type: "string", validated: true, help: "run this shell command in the agent's sandbox instead of the model; exit 0 passes" },
   { key: "output", type: "string", values: ["json"], normalize: "trim-lowercase", validated: true, help: "the reply ends with one JSON value, handed to the next agent as data" },
-  { key: "schema", type: ["object", "string"], validated: true, help: "with output: json — the JSON Schema the value must satisfy (inline, a block, or a file)" },
-  { key: "each", type: "string", validated: true, help: "fan out: once per line, per JSON item, or per CSV row (`rows of <path>`)" },
+  { key: "schema", pathValue: "project", type: ["object", "string"], validated: true, help: "with output: json — the JSON Schema the value must satisfy (inline, a block, or a file)" },
+  { key: "each", pathValue: "rows", type: "string", validated: true, help: "fan out: once per line, per JSON item, or per CSV row (`rows of <path>`)" },
   { key: "max", type: "number", validated: true, help: "cap how many runs `each:` makes" },
   { key: "parallel", type: "number", validated: true, help: "how many `each:` runs go at once (default all)" },
   { key: "loop", type: "number", validated: true, help: "while the `until:` marker line is missing, the previous group and this one run again: at most this many extra cycles (5 at most)" },
@@ -468,9 +470,9 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "on-fail", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
   { key: "onfail", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
   { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
-  { key: "preview", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
+  { key: "preview", pathValue: "storage-list", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
   { key: "delegate", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
-  { key: "inputs", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: project/… paths or globs, comma-separated, or none" },
+  { key: "inputs", pathValue: "project-list", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: project/… paths or globs, comma-separated, or none" },
   { key: "context", type: "string", values: ["all", "inputs"], validated: true, help: "inputs: hand the agent its instruction and inputs: only, not the earlier results" },
   { key: "reuse", type: "boolean", validated: true, help: "a read-only checker given exactly what an earlier run had takes that answer: nothing runs" },
 ];
