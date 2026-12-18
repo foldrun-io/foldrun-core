@@ -13,6 +13,42 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [80.0.0] — 2026-12-18
+
+### Breaking changes
+
+- one compute field on agents replaces size: and resources: (settings plan row 12) (#511) (b108526)
+- `writeSourceFiles` from `@foldrun/core` — parameter 5 changed
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+- `recordRevision` from `@foldrun/core` — parameter 4 changed
+- `recordRevision` from `@foldrun/core/history` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+- `agentContext` from `@foldrun/core`
+
+### New in the public API
+
+- `@foldrun/core/resources`
+- `RESOURCE_BOUNDS` from `@foldrun/core/resources`
+- `ResourceOverride` from `@foldrun/core/resources`
+- `quantityMi` from `@foldrun/core/resources`
+- `anyMemoryMi` from `@foldrun/core/resources`
+- `diskQuantityMi` from `@foldrun/core/resources`
+- `readResources` from `@foldrun/core/resources`
+- `resourcesProblem` from `@foldrun/core/resources`
+- `hasOverride` from `@foldrun/core/resources`
+- `ComputeAsk` from `@foldrun/core/resources`
+- `readCompute` from `@foldrun/core/resources`
+- `computeProblem` from `@foldrun/core/resources`
+
+### feat
+
+- one compute field on agents replaces size: and resources: (settings plan row 12) (#511) ([b108526](https://github.com/foldrun-io/foldrun-core/commit/b108526))
+
 ## [79.0.0] — 2026-12-18
 
 ### Breaking changes
