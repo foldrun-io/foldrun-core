@@ -13,6 +13,30 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [78.0.0] — 2026-12-18
+
+### Breaking changes
+
+- `StepRecord` from `@foldrun/core` — modelSource changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `buildSubagentSpecs` from `@foldrun/core`
+- `SubagentSpec` from `@foldrun/core/subagents`
+
+### New in the public API
+
+- `inheritedModelSetting` from `@foldrun/core`
+- `fitSubagentEfforts` from `@foldrun/core`
+- `agentsMdName` from `@foldrun/core/agents-md`
+- `settingWord` from `@foldrun/core/model-names`
+
+### feat
+
+- model and effort defaults in organization and project AGENTS.md; additions and kept skill rules written down (settings plan rows 10, 11, 18) (#507) ([ffa1c59](https://github.com/foldrun-io/foldrun-core/commit/ffa1c59))
+
 ## [77.0.0] — 2026-12-17
 
 ### Breaking changes
