@@ -15,7 +15,7 @@
 
 import { resolveDeferredTools } from "./deferred-tools.ts";
 import { providerPreset, type WireFormat } from "./providers.ts";
-import { PROVIDER_NAME_ALIASES, type ClaudeFamily } from "./model-names.ts";
+import { CLAUDE_FAMILIES, PROVIDER_NAME_ALIASES, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
 
 export type SupplyProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "moonshot" | "zai" | "qwen" | "minimax" | "mimo" | "bedrock";
@@ -260,6 +260,11 @@ export function isSupplyProvider(name: unknown): name is SupplyProviderName {
  *  `model:` (runner.ts), so a name routes the same everywhere. */
 export const PROVIDER_ALIASES = PROVIDER_NAME_ALIASES as Readonly<Record<string, SupplyProviderName>>;
 
+export const MODEL_FAMILY_PROVIDERS: ReadonlyMap<string, SupplyProviderName> = new Map([
+  ...CLAUDE_FAMILIES.map((family) => [family, "anthropic"] as const),
+  ["ergo", "bedrock"],
+]);
+
 /** A bare model name's provider by its prefix, or null when the name says
  *  none (a Claude id, or one this list does not know). */
 function prefixProvider(model: string): SupplyProviderName | null {
@@ -276,23 +281,24 @@ function prefixProvider(model: string): SupplyProviderName | null {
 }
 
 /** The provider a model name names, and the name the provider knows:
- *  `provider/model`, else a bare name's known prefix, else Anthropic. Null:
- *  a `provider/` this list does not know. */
+ *  `provider/model`, else a bare name's known family or prefix, else
+ *  Anthropic. Family names are left for the platform to resolve. Null
+ *  for a `provider/` this list does not know. */
 export function providerOfModel(model: string): { provider: SupplyProviderName; model: string } | null {
   const slash = model.indexOf("/");
   if (slash > 0) {
     const p = PROVIDER_ALIASES[model.slice(0, slash).toLowerCase()];
     return p ? { provider: p, model: model.slice(slash + 1) } : null;
   }
-  return { provider: prefixProvider(model) ?? "anthropic", model };
+  return { provider: MODEL_FAMILY_PROVIDERS.get(model.toLowerCase()) ?? prefixProvider(model) ?? "anthropic", model };
 }
 
 /**
  * The provider a step's `model:` asks for by name, on foldrun's models
  * (23 Nov 2026: `/model` picks any model behind foldrun's proxy, and a
  * cloud step runs it as the gateway would). Only a name that says so: a
- * `provider/model`, or a bare name with another provider's prefix
- * (`deepseek-chat`, `gpt-5`). Null for a tier word (the account's provider
+ * `provider/model`, or a bare name with another provider's family or prefix
+ * (`ergo`, `deepseek-chat`, `gpt-5`). Null for a tier word (the account's provider
  * serves it), a bare Claude id or an unknown name (sent as written, as
  * before), and a `foo/bar` whose provider is unknown.
  */
@@ -304,8 +310,8 @@ export function namedSupplyModel(value: unknown): { provider: SupplyProviderName
     const r = providerOfModel(raw);
     return r && r.model ? r : null;
   }
-  const p = prefixProvider(raw);
-  return p ? { provider: p, model: raw } : null;
+  const named = providerOfModel(raw);
+  return named && named.provider !== "anthropic" ? named : null;
 }
 
 /** The placeholder name a supply grant is filed under in a step's lease. */

@@ -298,8 +298,8 @@ export interface PlatformHooks {
    *  `want` (23 Nov 2026): a step whose `model:` names another provider of
    *  foldrun's models (`deepseek/deepseek-chat`) — the answer for THAT
    *  provider, on the same terms (the account's standing, the provider
-   *  offered, a Claude subscription's login for Anthropic). Asked only when
-   *  the account already runs on foldrun's models. */
+   *  offered, a Claude subscription's login for Anthropic). Operator-backed
+   *  steps can also ask for a catalogue provider. */
   modelSupply?(tenant: string, want?: { provider: SupplyProviderName; model?: string }): SupplyAnswer;
   /**
    * Does this isolation mode wall a step's network to the egress proxy and

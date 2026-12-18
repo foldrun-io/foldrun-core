@@ -539,6 +539,29 @@ test("a named provider that cannot be had now fails the step with why — never 
   );
 });
 
+test("operator-backed steps use the named catalogue provider's egress grant", async () => {
+  for (const [model, provider, sent] of [
+    ["ergo", "bedrock", "bedrock/ergo"],
+    ["bedrock/us.amazon.ergo-1.0", "bedrock", "bedrock/us.amazon.ergo-1.0"],
+    ["openai/gpt-6-luna", "openai", "openai/gpt-6-luna"],
+  ] as const) {
+    const asked: unknown[] = [];
+    await withAccount({
+      supply: { kind: "none" }, platformKey: true, operatorDoor: true, agentModel: model, asked,
+      supplyFor: (want) => want.provider === provider
+        ? { kind: "foldrun", provider, tiers: {} }
+        : { kind: "refused", reason: "wrong provider" },
+    }, async (c) => {
+      const done = await run();
+      assert.equal(done.status, "completed", events(done.steps[0]));
+      assert.deepEqual(asked, [{ provider, model: sent.slice(provider.length + 1) }]);
+      assert.deepEqual(c.grants[0].secrets.FOLDRUN_MODEL_KEY.supply, { provider });
+      assert.equal(sentModel(c), sent);
+      assert.equal(billedTokenCost(done.steps[0]), 0);
+    });
+  }
+});
+
 test("an account on its own key: a provider/model is sent as written, the platform never asked", async () => {
   const asked: unknown[] = [];
   await withAccount(

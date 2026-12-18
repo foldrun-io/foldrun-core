@@ -258,6 +258,17 @@ test("a block that merges another map (<<:) refuses a key it may bring in", asyn
   assert.throws(() => setNetworkSetting("---\nbase: &policy {network: none}\nguardrail:\n  <<: *policy\n---\n", { level: "trusted" }), /not written one key per line/);
 });
 
+test("check accepts catalogue model names in agents, flows and retries", () => {
+  for (const model of ["ergo", "bedrock/us.amazon.ergo-1.0", "openai/gpt-6-luna"]) {
+    const findings = checkFiles([
+      { path: "agents/w/agent.md", content: fm(`name: w\nmodel: ${model}\n`) + "\nWork.\n" },
+      { path: "agents/defaulted/agent.md", content: fm("name: defaulted\n") + "\nWork.\n" },
+      { path: "flows/f.md", content: fm(`model: ${model}\n`) + `\n1. [[defaulted]] — go\n   retry: {times: 2, model: ${model}}\n` },
+    ]);
+    assert.deepEqual(findings.filter((f) => /\bmodel\b/i.test(f.message)), [], model);
+  }
+});
+
 test("a retired model word is a check error and the deploy refuses it, in an agent, a flow and an eval (FOL-753)", async () => {
   const { deployIssues } = await import("../src/deploy.ts");
   const agent = { path: "agents/w/agent.md", content: "---\nname: w\nmodel: fast\n---\n\nWork.\n" };
