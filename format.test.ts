@@ -36,6 +36,7 @@ import { parseEval } from "./src/evals.ts";
 import { joinGroup, splitToRail } from "./src/arrange.ts";
 import { KINDS, ALL_KINDS, readTransport } from "./src/kinds.ts";
 import { testTool } from "./src/tool-test.ts";
+import { configMatter } from "./src/matter.ts";
 
 const VOCAB = {
   agents: ["writer", "checker"],
@@ -206,7 +207,7 @@ test("only OKF bundles declare what their documents are", () => {
         `a new ${meta.one} is an OKF concept and must declare type: ${meta.docType}`);
     } else {
       // Everything else is ours, and identified by `name`.
-      assert.match(body, /^name: sample$/m, `a new ${meta.one} must carry its name`);
+      assert.equal(configMatter(body).data.name, "sample", `a new ${meta.one} must carry its name`);
       assert.equal(meta.docType, null, `${kind} declares a noun but has no field to put it in`);
       assert.doesNotMatch(body, /^kind:/m, `a new ${meta.one} must not restate its path in kind:`);
       assert.doesNotMatch(body, /^type:/m, `a new ${meta.one} must not sit in OKF's field`);
@@ -606,4 +607,11 @@ test("rename moves a file, refuses to clobber, and stays inside the gate", () =>
     delete process.env.FOLDRUN_DATA;
     fs2.rmSync(data, { recursive: true, force: true });
   }
+});
+
+test("YAML-coerced tool names keep the path name", () => {
+  const { data } = configMatter("---\nname: 001\nurl: https://mcp.example.test\n---\n");
+  assert.equal(data.name, 1);
+  assert.equal(parseToolDef(data, "001")?.name, "001");
+  assert.equal(parseToolDef({ ...data, name: "1" }, "001")?.name, "1");
 });

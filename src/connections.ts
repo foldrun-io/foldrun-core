@@ -34,7 +34,7 @@ export interface ConnectionRemote {
 export interface ConnectionMcp {
   name: string;
   /** http: a URL shown by its origin alone; stdio: a program run in the sandbox. */
-  transport: "http" | "stdio";
+  transport: "http" | "sse" | "stdio";
   /** The origin, or the program's file name (never its arguments or env). */
   target: string;
   /** It sends headers or env the files name: shown, never their values. */
@@ -153,7 +153,7 @@ export function projectConnections(files: ScanFile[]): Connections {
     const target = url ? shownUrl(url) : shownProgram(command);
     const has = (v: unknown) => Boolean(v && typeof v === "object" && Object.keys(v as object).length);
     const k = key(name, target, file);
-    const row = mcps.get(k) ?? { name, transport: url ? "http" : "stdio", target, authenticated: has(spec.headers) || has(spec.env) || /[?@]|\$\{/.test(url), agents: [], file };
+    const row = mcps.get(k) ?? { name, transport: url ? (spec.type === "sse" ? "sse" : "http") : "stdio", target, authenticated: has(spec.headers) || has(spec.env) || /[?@]|\$\{/.test(url), agents: [], file };
     if (agent && !row.agents.includes(agent)) row.agents.push(agent);
     mcps.set(k, row);
   };
@@ -232,7 +232,7 @@ export function projectConnections(files: ScanFile[]): Connections {
         if (!t?.def) continue;
         // An agent's own mcpServers entry of the same name replaces the granted one (runner.ts).
         if (t.def.kind === "mcp" && inlineMcp.has(t.def.name ?? name)) continue;
-        if (t.def.kind === "mcp") addMcp(t.def.name ?? name, { url: t.def.spec.url, command: t.def.spec.command, headers: t.def.spec.headers, env: t.def.spec.env }, t.file, agent);
+        if (t.def.kind === "mcp") addMcp(t.def.name ?? name, { ...t.def.spec }, t.file, agent);
         else if (t.def.kind === "http") addApi(t.def.spec, t.file, agent);
       }
     }
@@ -248,7 +248,7 @@ export function projectConnections(files: ScanFile[]): Connections {
   // A tool nobody grants still reaches out when granted: listed, with no agents.
   for (const [name, t] of toolDefs) {
     if (!t.def) continue;
-    if (t.def.kind === "mcp" && ![...mcps.values()].some((m) => m.file === t.file)) addMcp(t.def.name ?? name, { url: t.def.spec.url, command: t.def.spec.command, headers: t.def.spec.headers, env: t.def.spec.env }, t.file, null);
+    if (t.def.kind === "mcp" && ![...mcps.values()].some((m) => m.file === t.file)) addMcp(t.def.name ?? name, { ...t.def.spec }, t.file, null);
     if (t.def.kind === "http" && ![...apis.values()].some((a) => a.file === t.file)) addApi(t.def.spec, t.file, null);
   }
 

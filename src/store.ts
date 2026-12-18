@@ -59,7 +59,7 @@ export { parseDuration, parseWait, whenRowsPath } from "./flow-option-values.ts"
 export function readFrontmatter(file: string): Record<string, unknown> {
   return configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
 }
-import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef } from "./tool-names.ts";
+import { legacyUseNames, retiredToolNames, linkedToolNames, grantedOwnToolNames, grantedBuiltinNames, toolDenials, deniedRef, isSafeName, readToolName } from "./tool-names.ts";
 import { MAX_DELEGATES, refNames, STEP_RE } from "./refs.ts";
 import { reuseStepProblems, reuseAgentProblem, contextStepProblems } from "./step-reuse.ts";
 import { checkFilter } from "./trigger-filter.ts";
@@ -204,9 +204,7 @@ function workspacesRoot(tenant: string) {
   const legacy = path.join(dataRoot(), tenant, LEGACY_WORKSPACES);
   return fs.existsSync(legacy) ? legacy : current;
 }
-const SAFE_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-
-export const isSafeName = (name: string): boolean => SAFE_NAME.test(name);
+export { isSafeName } from "./tool-names.ts";
 
 export function assertSafeName(name: string, kind: string) {
   if (!isSafeName(name)) throw new Error(`invalid ${kind} "${name}" — kebab-case only`);
@@ -740,6 +738,7 @@ export interface McpSpec {
   args: string[];
   env: Record<string, string>; // values may contain ${SECRET_NAME}
   url?: string;
+  type?: "sse";
   headers: Record<string, string>;
 }
 
@@ -847,6 +846,7 @@ function mcpDefOf(data: Record<string, unknown>, name: string): ToolDef | null {
       args: Array.isArray(data.args) ? data.args.map(String) : [],
       env: asRecord(data.env),
       url,
+      ...(url && data.type === "sse" ? { type: "sse" as const } : {}),
       headers: asRecord(data.headers),
     },
   };
@@ -861,7 +861,7 @@ export function parseToolDef(
    *  document "not read here" and resolves to no operation. */
   readFile?: (rel: string) => { text: string } | { error: string },
 ): ToolDef | null {
-  const name = typeof data.name === "string" ? data.name : fallbackName;
+  const name = readToolName(data.name, fallbackName);
   // What the tool is follows from its fields (tool-sort.ts): run: is code,
   // url: wss:// a WebSocket, url: with operations: GraphQL, target: gRPC,
   // command: an MCP server, base: an HTTP API. An old `transport:` (or the
@@ -2973,7 +2973,7 @@ export function listTenants(): string[] {
   if (!fs.existsSync(root)) return [];
   return fs
     .readdirSync(root)
-    .filter((name) => SAFE_NAME.test(name))
+    .filter(isSafeName)
     .filter((name) => {
       const dir = path.join(root, name);
       try {
@@ -3301,7 +3301,14 @@ export function readWorkspaceFileSent(tenant: string, workspace: string, rel: st
 function readWorkspaceBytes(tenant: string, workspace: string, rel: string, norm: string): Buffer {
   const dir = workspaceDir(tenant, workspace);
   const p = path.join(dir, norm);
-  if (!fs.existsSync(p)) throw new Error(`file not found: ${rel}`);
+  try {
+    fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw Object.assign(new Error(`file not found: ${rel}`), { status: 404 });
+    }
+    throw err;
+  }
   assertLandsInside(dir, p, rel);
   // The check above is by path. A link that stays inside the workspace is
   // allowed, so the read goes to where it really lands, opened without

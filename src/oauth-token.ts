@@ -40,6 +40,8 @@ export interface TokenClient {
   client_id: string;
   client_secret?: string;
   token_auth?: TokenAuth;
+  /** Some providers require JSON for token grants. */
+  token_format?: "json";
   /** private_key_jwt: the private key (PEM or JWK), its kid and alg, and
    *  its certificate when the provider names keys by it (oauth-assertion.ts). */
   client_assertion_key?: string;
@@ -54,7 +56,8 @@ export interface TokenClient {
 }
 
 /** Why a client's token_auth cannot work, or null. */
-export function tokenAuthProblem(client: { client_secret?: string; token_auth?: unknown; client_assertion_key?: string; client_assertion_alg?: unknown; client_assertion_cert?: string; tls_client_cert?: string; tls_client_key?: string; tls_client_passphrase?: string }): string | null {
+export function tokenAuthProblem(client: { client_secret?: string; token_auth?: unknown; token_format?: unknown; client_assertion_key?: string; client_assertion_alg?: unknown; client_assertion_cert?: string; tls_client_cert?: string; tls_client_key?: string; tls_client_passphrase?: string }): string | null {
+  if (client.token_format !== undefined && client.token_format !== "json") return "token_format must be json or omitted";
   const auth = client.token_auth;
   if (auth === undefined) return null;
   if (typeof auth !== "string" || !(TOKEN_AUTH_METHODS as readonly string[]).includes(auth)) {
@@ -132,6 +135,10 @@ export function oauthTokenRequest(
   } else {
     form.set("client_id", client.client_id);
     if (auth === "client_secret_post") form.set("client_secret", client.client_secret!);
+  }
+  if (client.token_format === "json" && form.has("grant_type")) {
+    headers["content-type"] = "application/json";
+    return { headers, body: JSON.stringify(Object.fromEntries(form)) };
   }
   return { headers, body: form.toString() };
 }

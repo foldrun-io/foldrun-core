@@ -262,7 +262,7 @@ const TOOL: FieldSpec[] = [
   { key: "transport", type: "string", legacy: true, values: ["http", "script", "mcp", "graphql", "websocket",
     "grpc",
   ], help: "deprecated — what the tool is follows from its fields (run:, base:, url:, command:, target:); delete it" },
-  { key: "type", type: "string", legacy: true, help: "older spelling of transport" },
+  { key: "type", type: "string", values: ["sse"], help: "mcp: sse selects the legacy SSE protocol; omit for Streamable HTTP" },
   { key: "outward", type: "boolean", help: "true: it changes something outside the project" },
   { key: "base", type: "string", help: "http: the API's base URL" },
   { key: "headers", type: "object", help: "http, mcp, graphql, websocket or grpc: request headers (a WebSocket's opening request; grpc: metadata); ${SECRET} is filled server-side" },
