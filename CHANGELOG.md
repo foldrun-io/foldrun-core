@@ -13,6 +13,38 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [81.0.0] — 2026-12-18
+
+### Breaking changes
+
+- `setFrontmatterScalar` from `@foldrun/core` — parameter 3 changed
+- `projectVocabulary` from `@foldrun/core` — parameter 2 changed
+- `setFrontmatterScalar` from `@foldrun/core/flow-patterns` — parameter 3 changed
+- `projectVocabulary` from `@foldrun/core/project-vocabulary` — parameter 2 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `parseFlow` from `@foldrun/core`
+- `Vocabulary` from `@foldrun/core`
+- `readIndex` from `@foldrun/core`
+- `listStorage` from `@foldrun/core`
+- `nearestField` from `@foldrun/core/scan`
+- `ScanOptions` from `@foldrun/core/scan`
+
+### New in the public API
+
+- `hookToolNames` from `@foldrun/core`
+- `fieldCompletions` from `@foldrun/core`
+- `flowOptionCompletionsAt` from `@foldrun/core`
+- `flowStepPathSource` from `@foldrun/core`
+- `projectPaths` from `@foldrun/core`
+
+### feat
+
+- autocomplete everywhere — project and storage paths in the editors, searchable selects, chip pickers for lists; foldrun check warns on a missing path (owner, 18 Dec 2026) (#515) ([01bec78](https://github.com/foldrun-io/foldrun-core/commit/01bec78))
+
 ## [80.1.0] — 2026-12-18
 
 - feat(models): every organization runs catalogue models (Ergo, GPT…) from credits; every model list shows them (owner, 18 Dec 2026, option a) (#513) ([9cfe473](https://github.com/foldrun-io/foldrun-core/commit/9cfe473))
