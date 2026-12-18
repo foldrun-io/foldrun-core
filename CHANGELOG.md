@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [82.1.1] — 2026-12-18
+
+### fix
+
+- dev findings 18 Dec — the deployed check runs every flow rule the CLI does; unknown model names warn (config/unknown-model); /a2a on the API host; DELETE source takes ?path=; whoami aligns; the unknown-command hint names the command you typed (#521) ([69a95b9](https://github.com/foldrun-io/foldrun-core/commit/69a95b9))
+
 ## [82.1.0] — 2026-12-18
 
 ### ui
