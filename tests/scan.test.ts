@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { checkFiles, deployWarnings } from "../src/deploy.ts";
+import { checkFiles, deployIssues, deployWarnings } from "../src/deploy.ts";
 import { registerPlatform, resetPlatform } from "../src/platform.ts";
 import { checkProjectFiles } from "../src/workspace-check.ts";
 import {
@@ -647,4 +647,51 @@ test("the old path spelling rule ID still suppresses the renamed advisory", asyn
   const findings = [2, 4].map((line) => ({ rule: "paths/project-spelling", file, line }));
   const content = "<!-- foldrun-ignore paths/workspace-spelling: older runner -->\nfirst step\n\nsecond step";
   assert.deepEqual(filterIgnored(findings, [{ path: file, content }]), [findings[1]]);
+});
+
+test("unknown model names warn in runtime model fields and do not block a deploy", () => {
+  const files = [
+    { path: "AGENTS.md", content: "---\nmodel: banana\n---\n" },
+    { path: "agents/a/agent.md", content: "---\nmodel: banana\n---\n" },
+    { path: "evals/e.md", content: "---\nmodel: banana\n---\n" },
+    { path: "flows/f.md", content: "---\nmodel: banana\n---\n1. [[a]] — Work.\n" },
+    { path: "skills/s/SKILL.md", content: "---\ndescription: A skill.\nmodel: banana\n---\n" },
+  ];
+  const only = ["config/unknown-model"];
+  const warnings = scanFiles(files, { only });
+  assert.deepEqual(warnings.map(f => [f.file, f.level, f.line]), files.slice(0, 4).map(f => [f.path, "warn", 2]));
+  for (const model of ["fable", "opus-5.5", "claude-opus-5-5-20261101", "sonnet[1m]", "ergo", "openai/gpt-6-luna", "bedrock/us.amazon.ergo-1.0", "default", "fast", "max", "''"]) {
+    assert.deepEqual(scanFiles([{ ...files[1]!, content: `---\nmodel: ${model}\n---\n` }], { only }), [], model);
+  }
+  assert.deepEqual(deployIssues([{ path: "agents/a/agent.md", content: "---\nname: a\ndescription: Work.\nmodel: banana\n---\nWork.\n" }]), []);
+});
+
+test("unknown-model diagnostics and exports never echo a key pasted into model", () => {
+  const findings = checkFiles([{
+    path: "agents/a/agent.md",
+    content: `---\nname: a\ndescription: Work.\nmodel: ${ANTHROPIC}\n---\nWork.\n`,
+  }]);
+  assert.ok(findings.some(f => f.rule === "secret/hardcoded"));
+  assert.ok(findings.some(f => f.rule === "config/unknown-model" && f.line === 4));
+  assert.equal(JSON.stringify(findings).includes(ANTHROPIC), false);
+  assert.equal(JSON.stringify(toSarif(findings)).includes(ANTHROPIC), false);
+});
+
+test("the model check accepts preset references and models on custom endpoints", () => {
+  const path = "agents/a/agent.md";
+  const only = ["config/unknown-model"];
+  const model = "private-model-v2";
+  const provider = { base_url: "https://gateway.example.test/anthropic" };
+  const block = `provider:\n  base_url: ${provider.base_url}\n`;
+  const agent = { path, content: `---\nmodel: ${model}\n---\n` };
+  const project = { path: "AGENTS.md", content: `---\nmodel: ${model}\n${block}---\n` };
+  const flow = { path: "flows/f.md", content: `---\nmodel: ${model}\n---\n1. [[a]] — Work.\n` };
+  const ownAgent = { path, content: `---\nmodel: ${model}\n${block}---\n` };
+  const customFlowAgent = { path, content: `---\n${block}---\n` };
+  assert.deepEqual(scanFiles([{ path, content: '---\nmodel: "@preset/daily"\n---\n' }], { only }), []);
+  assert.deepEqual(scanFiles([ownAgent], { only }), []);
+  assert.deepEqual(scanFiles([project, agent, flow], { only }), []);
+  assert.deepEqual(scanFiles([customFlowAgent, flow], { only }), []);
+  assert.deepEqual(scanFiles([agent, flow], { only, accountCaps: { provider } }), []);
+  assert.deepEqual(scanFiles([agent, flow], { only }).map(f => f.file), [path, flow.path]);
 });

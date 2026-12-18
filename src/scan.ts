@@ -45,8 +45,11 @@ import { readCodexSkillYaml, codexSkillYamlProblem } from "./skill-fields.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
-import { parseFlow, resolveEffort, REMOVED_OUTPUT_FIELD, DEFAULT_MODEL, type FlowStep } from "./store.ts";
-import { settingWord } from "./model-names.ts";
+import { parseFlow, parseProvider, resolveEffort, REMOVED_OUTPUT_FIELD, DEFAULT_MODEL, type FlowStep } from "./store.ts";
+import { isPresetRef } from "./catalog.ts";
+import { claudeFamily, retiredModelWord, settingWord } from "./model-names.ts";
+import { namedSupplyModel } from "./model-supply.ts";
+import { FRONTMATTER } from "./frontmatter-fields.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
 import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
@@ -360,6 +363,13 @@ export const SCAN_RULES: readonly ScanRule[] = [
     help:
       "`effort: extreme`, `size: giant`, `trigger: sometimes`, a cron the scheduler cannot read: each is ignored or falls back, " +
       "so the agent or flow quietly does something else. The message lists what the field takes.",
+  },
+  {
+    id: "config/unknown-model",
+    category: "config",
+    level: "warn",
+    title: "An unrecognized model name",
+    help: "Use a model family such as sonnet or ergo, a pinned name such as opus-5.5, a full model ID, or provider/model.",
   },
   {
     id: "config/conflict",
@@ -2015,6 +2025,10 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
 
   // Files by path, for a skill's Codex sidecar (agents/openai.yaml).
   const byPath = new Map(files.map((f) => [f.path, f] as const));
+  // project.md is the older name the runtime still reads (Codex review, FOL-58).
+  const workspaceMd = byPath.get("AGENTS.md") ?? byPath.get("project.md");
+  const projectFront = workspaceMd ? frontOf(workspaceMd.content, workspaceMd.path) ?? undefined : undefined;
+  const workspaceProvider = projectFront && "provider" in projectFront ? projectFront.provider : options.accountCaps?.provider;
   // A sidecar that is not UTF-8 text (UTF-16, binary) is read as nothing by
   // the runtime: said here, since the text pass below skips it.
   for (const f of files) {
@@ -2130,6 +2144,22 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       push("hook/renamed-event", f.path, keyLine(lines, "on"), data.on, `Hook event "${data.on}" was renamed to "${RENAMED_EVENTS[data.on]}".`);
     }
     if (schema) {
+      for (const { key, modelName } of FRONTMATTER[schema]) {
+        const model = modelName ? settingWord(data[key])?.trim() : undefined;
+        if (!model || retiredModelWord(model) || claudeFamily(model) || namedSupplyModel(model) || isPresetRef(model)) continue;
+        // An endpoint chosen in frontmatter has its own model catalog.
+        const provider = schema === "agent" ? data.provider ?? workspaceProvider : workspaceProvider;
+        if (schema !== "eval" && parseProvider(provider)?.baseUrl) continue;
+        const modelSteps = parsedFlow?.steps.filter(step => step.run === undefined);
+        if (modelSteps?.length && modelSteps.every(step => {
+          if (step.subflow) return false;
+          const agent = byPath.get(`agents/${step.agent}/agent.md`);
+          return agent && parseProvider(frontOf(agent.content, agent.path)?.provider)?.baseUrl;
+        })) continue;
+        const at = keyLine(lines, key);
+        push("config/unknown-model", f.path, at, `config/unknown-model ${model}`,
+          `${key}: unrecognized model name`);
+      }
       // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy
       // counts in who may start the skill (FOL-799).
       const sidecar = schema === "skill" && SKILL_FOLDER_FILE.test(f.path) ? byPath.get(f.path.replace(/SKILL\.md$/, "agents/openai.yaml")) : undefined;
@@ -2226,9 +2256,6 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
         ? `Move the bundle containing ${file.path} together into a folder tool, keeping its relative paths. Set run: to its entry point.`
         : `Move ${file.path} into ${scope}tools/${name}/ and write ${scope}tools/${name}/tool.md with run: ${program}.`);
   }
-  // project.md is the older name the runtime still reads (Codex review, FOL-58).
-  const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");
-  const projectFront = workspaceMd ? frontOf(workspaceMd.content, workspaceMd.path) ?? undefined : undefined;
   if (enabled("config/cap-raised")) {
     const team = { source: options.accountCapsFile ?? "organization AGENTS.md", front: options.accountCaps, period: "month" as const };
     const project = { source: workspaceMd?.path ?? "AGENTS.md", front: projectFront, period: "month" as const };

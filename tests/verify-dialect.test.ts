@@ -18,6 +18,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { lintFlow } from "../src/flow-lint.ts";
+import { checkFiles } from "../src/deploy.ts";
+import { applyBaseline, makeBaseline } from "../src/scan.ts";
 import { checkVerify } from "../src/step-exec.ts";
 import { parseFlow } from "../src/store.ts";
 
@@ -110,4 +112,33 @@ test("agents that do exist, and subflow steps, are not reported", () => {
 test("without the known names neither reference check fires", () => {
   const m = lintFlow(flow("1. [[ping]] — say hello\n")).map((x) => x.message);
   assert.ok(!m.some((x) => x.includes("is not an agent")), m.join(" | "));
+});
+
+test("the deployed check reports the flow linter's errors, warnings and spelling hints", () => {
+  const content = "---\ntrigger: manual\napprove_within: 5m\n---\n1. [[auditor]] — Read workspace/storage/report.md\n   verify: the reply names the file\n";
+  const findings = checkFiles([
+    { path: "agents/auditor/agent.md", content: "---\nname: auditor\ndescription: audits\n---\nAudit.\n" },
+    { path: "flows/x.md", content },
+  ]);
+  assert.ok(findings.some(f => f.rule === "flow/config" && f.level === "error" && f.message.includes("shell command")));
+  assert.ok(findings.some(f => f.rule === "flow/config" && f.level === "warn" && f.message.includes("approve_within:")));
+  assert.ok(findings.some(f => f.rule === "paths/project-spelling" && f.level === "info"));
+});
+
+test("a flow baseline follows the offending step and leaves another step's error visible", () => {
+  const checked = (content: string) => checkFiles([
+    { path: "agents/auditor/agent.md", content: "---\nname: auditor\ndescription: audits\n---\nAudit.\n" },
+    { path: "flows/x.md", content },
+  ]).filter(f => f.rule === "flow/config" && f.message.includes("shell command"));
+  const first = "1. [[auditor]] — Audit.\n   verify: the reply names the file\n";
+  const second = "2. [[auditor]] — Audit.\n   verify: the report lists each finding\n";
+  const before = checked(first);
+  assert.equal(before.length, 1);
+  const after = checked(`# Audit flow\n\n${first.replace("1.", "2.")}${second}`);
+  assert.equal(after.length, 2);
+  assert.equal(after[0].message, after[1].message);
+  assert.notEqual(after[0].line, before[0].line);
+  const result = applyBaseline(after, makeBaseline(before));
+  assert.equal(result.baselined, 1);
+  assert.deepEqual(result.kept, [after[1]]);
 });

@@ -31,6 +31,8 @@ export interface FieldSpec {
   values?: readonly string[];
   /** How the reader compares enum values. Completions keep the canonical spelling. */
   normalize?: "lowercase" | "trim-lowercase";
+  /** A model name resolved by the runtime. */
+  modelName?: true;
   /** Additional accepted spellings. */
   aliases?: Readonly<Record<string, string>>;
   /** How a flow option accepts a path. */
@@ -135,7 +137,7 @@ const STEP_CAPS: FieldSpec[] = [
   { key: "max_turns", type: ["number", "string"], help: "maximum model turns per agent attempt" },
 ];
 
-const MODEL: FieldSpec = { key: "model", type: "string", help: "fable | opus | sonnet | haiku (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" };
+const MODEL: FieldSpec = { key: "model", type: "string", modelName: true, help: "fable | opus | sonnet | haiku | ergo (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" };
 const MODEL_EFFORT: FieldSpec = { key: "effort", type: "string", ...EFFORT, help: "how long it thinks" };
 
 const MODEL_DEFAULTS: FieldSpec[] = [
@@ -328,7 +330,7 @@ const SKILL: FieldSpec[] = [
 const EVAL: FieldSpec[] = [
   { key: "agent", type: "string", help: "the agent it tests" },
   { key: "flow", type: "string", help: "or the flow" },
-  { key: "model", type: "string", help: "the judge's model" },
+  { ...MODEL, help: "the judge's model" },
   { key: "effort", type: "string", ...EFFORT, help: "the judge's effort" },
   { key: "trigger", type: "string", values: ["deploy", "manual", "runs"], help: "deploy (default) | manual | runs — runs: grade real finished runs of the agent or flow instead of running cases" },
   { key: "sample", type: ["number", "string"], validated: true, help: "trigger: runs — the share of finished runs graded, 0 to 100 percent (default 25)" },

@@ -285,6 +285,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         step: i,
         line: step.line,
         level: "error",
+        ...(problem.startsWith("retry: ") ? { kind: "retry-option" } : {}),
         message: problem,
         detail: problem.startsWith("reuse: —")
           ? "reuse: true replays the stored answer of an agent that was given exactly the same, so only a read-only " +
@@ -393,7 +394,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
     // one costs a send nobody can take back.
     if (known?.outwardAgents?.includes(step.agent ?? "") && !step.verify && !step.approve && !step.ask) {
       warnings.push({
-        step: step.group,
+        step: i,
         line: step.line,
         level: "error",
         kind: "outward",
@@ -471,6 +472,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
         step: i,
         line: step.line,
         level: "error",
+        kind: "step-agent",
         message: `[[${step.agent}]] is not an agent in this project`,
         detail:
           "This line has no agent to run. Every run of this flow fails here. Check the spelling " +
