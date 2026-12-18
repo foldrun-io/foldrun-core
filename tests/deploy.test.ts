@@ -210,11 +210,14 @@ test("legacy numeric retries deploy capped and still produce a check error", () 
   withData((root) => {
     const file = "flows/publish.md";
     const files = workspace({ [file]: FLOW + "   retry: 9\n" });
-    const findings = checkFiles(files).filter((f) => f.file === file && f.rule === "config/invalid-value");
+    const findings = checkFiles(files).filter((f) => f.file === file && f.level === "error");
     assert.equal(findings.length, 1);
+    assert.equal(findings[0].rule, "config/invalid-value");
     assert.equal(findings[0].line, 7);
     assert.equal(findings[0].level, "error");
     assert.match(findings[0].message, /at most 5/);
+    const ignored = workspace({ [file]: FLOW + "   <!-- foldrun-ignore config/invalid-value: legacy retry is capped -->\n   retry: 9\n" });
+    assert.deepEqual(checkFiles(ignored).filter(f => f.file === file && f.level === "error"), []);
 
     const deployed = deployWorkspace("acme", "desk", files);
     assert.deepEqual(deployed.issues, []);

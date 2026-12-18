@@ -448,28 +448,28 @@ export function socketPriceWarnings(files: DeployFile[]): DeployIssue[] {
 /**
  * Everything the platform can say about a workspace's files, as findings
  * with rule ids: what a deploy refuses (errors), what it warns about, and the
- * whole scanner. The Checks page and `GET …/check` answer with this; `foldrun
- * check` asks more (it resolves every library and the platform's), so treat
- * this as the server's view of the same rules, not a second set.
+ * whole scanner. The Checks page and `GET …/check` use the same flow lint
+ * and scanner as `foldrun check`.
  */
 export function checkFiles(files: DeployFile[], options: ScanOptions = {}, deployFiles = files): ScanFinding[] {
-  const finding = (i: DeployIssue, level: "error" | "warn", kind?: string): ScanFinding => {
+  const finding = (i: DeployIssue, level: ScanFinding["level"], kind?: string, stepText?: string): ScanFinding => {
     const m = /^(.*):(\d+)$/.exec(i.where);
     const file = m?.[1] || i.where;
     const rule = ruleForWhere(i.where, kind);
-    return { rule, level, file, ...(m?.[2] ? { line: Number(m[2]) } : {}), message: i.message, fingerprint: findingFingerprint(rule, file, i.message) };
+    const text = stepText === undefined ? i.message : `${i.message}\0${stepText}`;
+    return { rule, level, file, ...(m?.[2] ? { line: Number(m[2]) } : {}), message: i.message, fingerprint: findingFingerprint(rule, file, text) };
   };
   const own = [
     // The scanner supplies retry and required-field errors with their rule and line.
     ...deployIssues(deployFiles, { scanRetry: false, scanRequiredFields: false, inventory: options.inventory }).map((i) => finding(i, "error")),
-    ...structuralWarnings(deployFiles, options.outwardTools, options.inventory).map((i) => finding(i, "warn", i.kind)),
+    ...structuralWarnings(deployFiles, options.outwardTools, options.inventory, true).map((i) => finding(i, i.level ?? "warn", i.kind, i.stepText)),
   ];
   return [...filterIgnored(own, deployFiles), ...scanFiles(files, options)].sort(
     (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule),
   );
 }
 
-function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> = [], inventory?: ReadonlySet<string>): (DeployIssue & { kind?: string })[] {
+function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> = [], inventory?: ReadonlySet<string>, fullFlowLint = false): (DeployIssue & { kind?: string; level?: ScanFinding["level"]; stepText?: string })[] {
   const front = (content: string): Record<string, unknown> => {
     try { return matter(content).data as Record<string, unknown>; } catch { return {}; }
   };
@@ -489,9 +489,13 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
   }
   // Agents that grant one of them.
   const outwardAgents: string[] = [];
-  const agentNames: string[] = [];
+  const agentNames = new Set<string>();
+  for (const rel of inventory ?? []) {
+    const m = /^agents\/([^/]+)\/agent\.md$|^\.(?:claude|agents)\/agents\/([^/]+)\.md$/.exec(rel);
+    if (m) agentNames.add((m[1] ?? m[2])!);
+  }
   const reuseAgents: Record<string, string | null> = {};
-  const out: (DeployIssue & { kind?: string })[] = [];
+  const out: ReturnType<typeof structuralWarnings> = [];
   const hasAgent = (p: string) => /^agents\/[^/]+\/agent\.md$|^\.(claude|agents)\/agents\/[^/]+\.md$/.test(p);
   if (!files.some(f => hasAgent(f.path)) && !(inventory && [...inventory].some(hasAgent))) {
     out.push({ where: "agents/", message: "no agents yet — add one (agents/<name>/agent.md), or import one from another project" });
@@ -514,7 +518,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
   for (const f of files) {
     const m = f.path.match(/^agents\/([^/]+)\/agent\.md$/);
     if (!m) continue;
-    agentNames.push(m[1]);
+    agentNames.add(m[1]);
     const data = front(f.content);
     // What a run sets up: a denied outward tool sends nothing (tool-names.ts),
     // read as the runner reads it (a guardrail: block's denial counts).
@@ -552,13 +556,31 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
       }
     }
   }
+  const known = { agents: [...agentNames], outwardAgents, reuseAgents };
   for (const f of files) {
     if (!/^flows\/[^/]+\.md$/.test(f.path)) continue;
     let flow;
     try { flow = parseFlow(path.basename(f.path), f.content); } catch { continue; }
-    for (const w of lintFlow(flow, { agents: agentNames, outwardAgents, reuseAgents })) {
-      if (w.kind === "outward" || w.kind === "gate-conflict") out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: w.kind });
-      else if (w.message.startsWith("reuse: —") && w.message.includes(" cannot reuse an answer: ")) out.push({ where: `${f.path}${w.line ? `:${w.line}` : ""}`, message: w.message, kind: "reuse" });
+    const frontProblems = new Set(flow.frontProblems);
+    const lines = fullFlowLint ? f.content.split(/\r?\n/) : [];
+    for (const w of lintFlow(flow, known)) {
+      const where = w.line ? `${f.path}:${w.line}` : f.path;
+      if (fullFlowLint) {
+        // deployIssues already reports these, with coverage-aware target checks.
+        if (w.kind === "step-agent" || (!w.line && frontProblems.has(w.message))) continue;
+        // The scanner reports retry errors at the option, where ignores apply.
+        if (w.kind === "retry-option") continue;
+        const start = w.step === null ? undefined : flow.steps[w.step]?.line;
+        const next = w.step === null ? undefined : flow.steps[w.step + 1]?.line;
+        // Renumbering or moving the step does not change its identity.
+        const stepText = start === undefined ? undefined
+          : lines.slice(start - 1, next === undefined ? undefined : next - 1).join("\n").replace(/^\s*\d+\.?/, "");
+        out.push({ where, message: w.message, kind: w.kind, level: w.level ?? (w.kind === "spelling" ? "info" : "warn"), stepText });
+      } else if (w.kind === "outward" || w.kind === "gate-conflict") {
+        out.push({ where, message: w.message, kind: w.kind });
+      } else if (w.message.startsWith("reuse: —") && w.message.includes(" cannot reuse an answer: ")) {
+        out.push({ where, message: w.message, kind: "reuse" });
+      }
     }
   }
   return out;
