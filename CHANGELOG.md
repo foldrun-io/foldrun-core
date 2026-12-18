@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [82.1.0] — 2026-12-18
+
+### ui
+
+- Find in the top bar on every page; Organization settings in seven tabs; every page says less (owner, 18 Dec 2026) (#519) ([4dec583](https://github.com/foldrun-io/foldrun-core/commit/4dec583))
+
 ## [82.0.0] — 2026-12-18
 
 ### Breaking changes
