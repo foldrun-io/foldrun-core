@@ -23,6 +23,7 @@ export function configCapLayer(
   source: string,
   front: Record<string, unknown> | undefined,
   budgetPeriod: "run" | "month" = "run",
+  computeScope: "pool" | "agent" = "pool",
 ): CapLayer {
   const raw = front ?? {};
   const budget = parseBudget(raw.budget, budgetPeriod);
@@ -34,7 +35,7 @@ export function configCapLayer(
     network_enforce: typeof raw.network_enforce === "boolean" ? (raw.network_enforce ? 0 : 1) : undefined,
     ...(budget ? { [`budget (${budget.period})`]: budget.usd }
       : raw.budget !== undefined && !budgetProblem(raw.budget, [budgetPeriod]) ? { [`budget (${budgetPeriod})`]: null } : {}),
-    ...Object.fromEntries(Object.entries(readCompute(raw.compute).value).map(([key, value]) => [`compute.${key}`, value])),
+    ...Object.fromEntries(Object.entries(readCompute(raw.compute, computeScope).value).map(([key, value]) => [`compute.${key}`, value])),
   };
   return { source, values };
 }

@@ -88,7 +88,7 @@ export function currentTree(tenant: string, scope: string): RevisionFile[] | nul
  */
 export const SKILL_HISTORY_PREFIX = "Skill release ";
 
-type Journal = (tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string }) => void;
+type Journal = (tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> }) => void;
 export function registerJournal(fn: Journal | null) {
   REG.journal = fn;
 }
@@ -236,7 +236,7 @@ export function recordRevision(
   tenant: string,
   scope: string,
   files: RevisionFile[],
-  meta: { by?: string; message?: string; id?: string; commit?: string | null; forceRevision?: boolean; restoredFrom?: string } = {},
+  meta: { by?: string; message?: string; id?: string; commit?: string | null; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> } = {},
 ): Revision | null {
   const changed = meta.forceRevision ? files : files.filter((f) => {
     if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
@@ -244,7 +244,7 @@ export function recordRevision(
   });
   if (!changed.length && !meta.forceRevision) return null;
   if (!meta.forceRevision && meta.message?.startsWith(SKILL_HISTORY_PREFIX)) meta = { ...meta, message: "Edit: " + meta.message };
-  const tag = { ...(meta.forceRevision && { forceRevision: true }), ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }) };
+  const tag = { ...(meta.forceRevision && { forceRevision: true }), ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }), sourceEntries: meta.sourceEntries };
 
   // A pod whose folders are a copy of the heads (revisions.mirror): the
   // revisions store is the history, and this disk is a cache that goes with

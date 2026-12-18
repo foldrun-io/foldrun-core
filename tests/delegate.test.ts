@@ -195,10 +195,10 @@ test("a job ended for want of memory says so, and the next job for that colleagu
     // The first: failed, at the agent's own size, and the reply names the cause and the way on.
     assert.equal(got[0].status, "failed");
     assert.equal(jobs[0].sizeUp, undefined);
-    assert.match(got[0].result ?? "", /^reader's sandbox was ended for want of memory or disk at size: large/, "the cause comes first, where a long reply is not cut");
+    assert.match(got[0].result ?? "", /^reader's sandbox was ended for want of memory or disk with the large preset/, "the cause comes first, where a long reply is not cut");
     assert.match(got[0].result ?? "", /already done outside .* still stands/);
-    assert.match(got[0].result ?? "", /asks for size: heavy/);
-    assert.match(got[0].result ?? "", /agent\.md needs `size: heavy`, and a `resources:` memory or disk figure there, if any, raised or removed/);
+    assert.match(got[0].result ?? "", /again can grow within its caps/);
+    assert.match(got[0].result ?? "", /agent\.md, for example `compute: \{vcpu: 4, memory: 8Gi, disk: 20Gi\}`/);
     const next = "heavy";
     assert.deepEqual(sizes, ["large", "heavy", "heavy"], "what the executor was asked for");
     // The second: one class up, said once on its record, and it finishes.
@@ -210,6 +210,31 @@ test("a job ended for want of memory says so, and the next job for that colleagu
     assert.equal(jobs[2].sizeUp, next);
     assert.equal(jobs[2].events.filter((e) => /asks for a size class up/.test(e.text)).length, 0);
   });
+});
+
+test("another delegated job keeps its CPU when the preset cannot add memory or disk", async () => {
+  let serve: Serve | null = null;
+  const limits: (RunInContainerArgs["limits"])[] = [];
+  const fake: Fake = async (args) => {
+    if (agentOf(args) === "reader") {
+      limits.push(args.limits);
+      return limits.length === 1
+        ? { status: "failed", result: null, reason: "OOMKilled (exit 128)", costUsd: 0 }
+        : { status: "completed", result: "read it", costUsd: 0 };
+    }
+    const first = await serve!({ id: "j1", agent: "reader", job: "read" });
+    assert.match(first.result ?? "", /Give the agent more memory or disk/);
+    await serve!({ id: "j2", agent: "reader", job: "read again" });
+    return { status: "completed", result: "done", costUsd: 0 };
+  };
+  const agents = { ...AGENTS, reader: AGENTS.reader.replace("sandbox: own", "sandbox: own\ncompute: {memory: 2Gi, disk: 8Gi}") };
+  await withDesk(fake, { lease: async () => lease(), delegations: (_a, run) => ((serve = run), { close: async () => {} }) }, async () => {
+    const run = createFlowRun("acme", "desk", [step("writer")], "f", "running");
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    assert.equal(limits.length, 2);
+    assert.deepEqual(limits[1], limits[0]);
+  }, agents);
 });
 
 test("an ended job is not hidden by one that finished beside it, and a tool's own 'out of memory' moves nothing (FOL-438, Codex)", async () => {
@@ -276,7 +301,7 @@ test("a cleanup that throws after the sandbox was ended does not lose the verdic
     writeRun("acme", "desk", run);
     await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
     assert.equal(got[0].status, "failed");
-    assert.match(got[0].result ?? "", /^reader's sandbox was ended for want of memory or disk at size: large/);
+    assert.match(got[0].result ?? "", /^reader's sandbox was ended for want of memory or disk with the large preset/);
     assert.deepEqual(sizes, ["large", "heavy"]);
     const first = readRun("acme", "desk", run.id)!.steps.find((s) => s.subagentOf === "writer")!;
     assert.ok(first.events.some((e) => /proxy gone/.test(e.text)), "the drain did throw on this job: " + first.events.map((e) => e.text).join(" | "));
@@ -298,7 +323,7 @@ test("a job that failed for another reason is not moved up a size, and one at th
   const agents = {
     ...AGENTS,
     writer: AGENTS.writer.replace("subagents: [reader]", "subagents: [reader, big]"),
-    big: "---\nname: big\ndescription: Crunches.\ntools: [code]\nsandbox: own\nsize: heavy\n---\n\nCrunch it.\n",
+    big: "---\nname: big\ndescription: Crunches.\ntools: [code]\nsandbox: own\ncompute: {vcpu: 4, memory: 8Gi, disk: 20Gi}\n---\n\nCrunch it.\n",
   };
   await withDesk(fake, { lease: async () => lease(), delegations: (_a, run) => ((serve = run), { close: async () => {} }) }, async () => {
     const run = createFlowRun("acme", "desk", [step("writer")], "f", "running");
@@ -308,7 +333,7 @@ test("a job that failed for another reason is not moved up a size, and one at th
     assert.equal(jobs.length, 4);
     assert.doesNotMatch(got[0].result ?? "", /want of memory/);
     assert.equal(jobs[1].sizeUp, undefined, "a plain failure moves nothing");
-    assert.match(got[2].result ?? "", /at size: heavy.*Size: heavy, the largest class, has been tried: its agent\.md needs `resources:`/s);
+    assert.match(got[2].result ?? "", /with the heavy preset.*Give the agent more memory or disk with `compute:`/s);
     assert.equal(jobs[3].sizeUp, undefined, "nothing above heavy");
   }, agents);
 });

@@ -80,6 +80,8 @@ export interface PlatformHooks {
    *  one place, so "does an unbilled install show X" is a test and not an
    *  audit. */
   edition(): Edition;
+  /** The tightest hosted pool and per-sandbox plan ceilings. */
+  sandboxComputeCaps?(tenant: string): Promise<{ vcpu?: number; memGiB?: number; diskGiB?: number }>;
   /** Put a flow run where a worker will pick it up. Default: start it here, now. */
   enqueueFlowRun(
     tenant: string,
@@ -486,6 +488,7 @@ const LAPTOP_FETCH = Symbol.for("foldrun.laptop-fetch");
 
 const local: PlatformHooks = {
   edition: () => "self-hosted",
+  sandboxComputeCaps: undefined,
   async enqueueFlowRun(tenant, workspace, steps, flowName, modelOverride, tags = [], startedBy = null, opts = {}) {
     // Imported here, not at the top: runner.ts imports this file.
     const { startFlowRun } = await import("./runner.ts");

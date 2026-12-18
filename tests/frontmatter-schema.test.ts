@@ -188,9 +188,9 @@ test("a path maps to its schema", () => {
 
 test("values: what does nothing is reported, every alias and well-formed value is not", () => {
   const p = (kind: SchemaKind, data: Record<string, unknown>) => frontmatterProblems(kind, data, nearestField).map((x) => `${x.rule} ${x.key}`);
-  assert.deepEqual(p("agent", { effort: "quick", size: "heavy", permissionMode: "plan", tools: "web, read, text", budget: 5, ask: { timeout: "10m" } }), []);
-  assert.deepEqual(p("agent", { effort: "extreme", size: "giant", permissionMode: "yolo", ask: { timeout: "2d" } }), [
-    "config/invalid-value effort", "config/invalid-value size", "config/invalid-value permissionMode", "config/invalid-value ask",
+  assert.deepEqual(p("agent", { effort: "quick", compute: { vcpu: 4 }, permissionMode: "plan", tools: "web, read, text", budget: 5, ask: { timeout: "10m" } }), []);
+  assert.deepEqual(p("agent", { effort: "extreme", compute: { vcpu: 0.1 }, permissionMode: "yolo", ask: { timeout: "2d" } }), [
+    "config/invalid-value effort", "config/invalid-value compute", "config/invalid-value permissionMode", "config/invalid-value ask",
   ]);
   assert.deepEqual(p("agent", { tools: { web: true }, model: ["max"] }), ["config/wrong-type tools", "config/wrong-type model"]);
   // FOL-753: the old tier words are refused, with the family they ran on; real names pass.
@@ -200,10 +200,10 @@ test("values: what does nothing is reported, every alias and well-formed value i
   assert.match(frontmatterProblems("agent", { model: "max" }, nearestField)[0]!.message, /`opus`/);
   assert.equal(frontmatterProblems("agent", { model: "max" }, nearestField)[0]!.level, "error");
   for (const model of ["fable", "opus", "sonnet", "haiku", "opus-5.5", "claude-opus-5-5", "moonshot/kimi-k2"]) assert.deepEqual(p("agent", { model }), [], model);
-  assert.deepEqual(p("agent", { size: "large", resources: { cpu: 2, memory: "4Gi", disk: "10Gi" } }), []);
-  assert.deepEqual(p("agent", configMatter("---\nguardrail:\n  resources: { memory: 1536Mi }\n---\n").data), [], "a guardrail field");
-  assert.deepEqual(p("agent", { resources: { cpu: "fast" } }), ["config/invalid-value resources"]);
-  assert.deepEqual(p("agent", { resources: "big" }), ["config/wrong-type resources"]);
+  assert.deepEqual(p("agent", { compute: { vcpu: 2, memory: "4Gi", disk: "10Gi" } }), []);
+  assert.deepEqual(p("agent", configMatter("---\nguardrail:\n  compute: { memory: 1536Mi }\n---\n").data), [], "a guardrail field");
+  assert.deepEqual(p("agent", { compute: { vcpu: "fast" } }), ["config/invalid-value compute"]);
+  assert.deepEqual(p("agent", { compute: "big" }), ["config/wrong-type compute"]);
   assert.deepEqual(p("agent", { apis: [{ name: "crm", base: "https://x", methods: ["GET", "FETCH"] }] }), ["config/invalid-value apis"]);
   assert.deepEqual(p("flow", { trigger: "schedule", schedule: "@daily", every: "15m", disable_after: 3, live: true, at: "2026-11-01T09:00:00Z" }), []);
   assert.deepEqual(p("flow", { trigger: "sometimes", schedule: "every day", debounce: "soon", disable_after: 500 }), [

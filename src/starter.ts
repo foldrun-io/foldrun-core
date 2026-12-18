@@ -183,7 +183,7 @@ name: researcher
 description: Finds one thing worth writing about, and says why.
 model: haiku
 effort: high
-size: small
+compute: {vcpu: 1, memory: 1Gi, disk: 2Gi}
 tools:
   - web
   - read
@@ -201,7 +201,7 @@ Do not write the article.
       content: `---
 name: writer
 description: Turns a brief into a short draft.
-size: small
+compute: {vcpu: 1, memory: 1Gi, disk: 2Gi}
 tools:
   - write
 ---
@@ -519,9 +519,8 @@ description: Finds and summarises sources.
 owner: ana@example.com      # who answers for it; else the project's, else the organization's
 model: sonnet               # fable | opus | sonnet | haiku (the latest), opus-5.5 pins, or provider/model
 effort: low                 # how hard to think about it
-size: large                 # small | large | heavy — the sandbox it rents
+compute: {memory: 4Gi}       # sandbox memory cap
 media: text                 # text | as-is — an image handed to it: read into text (no image tokens) or looked at itself
-resources: { memory: 4Gi }  # optional: cpu, memory, disk in numbers, over the size class
 tools: [web, read, ask, peers, text, my-folder-tool]  # built-ins and your own tools/, one list; \`ask\` lets it ask you mid-run (its sandbox is charged while it waits: a question known before it starts goes in the flow as \`ask:\`), \`peers\` lets it message the agents running beside it, \`text\` reads images, PDFs, office files and recordings as text, \`docs\` reads a library's current docs, \`video\` renders Remotion video
 tool_search: true           # load rarely used tools on demand when the tool list is large — false loads all granted tools up front
 second_model: openai/gpt-5.5  # with tools: [debate, review]: another provider's model argues an idea or reviews code, in foldrun code and cloud runs; only what the agent sends it leaves

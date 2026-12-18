@@ -1,5 +1,3 @@
-import { readResources } from "./resources.ts";
-import { resolveResources } from "./step-limits.ts";
 import { resolveCaps } from "./caps.ts";
 import { configCapLayer, SIZES } from "./config-caps.ts";
 import { nearestField } from "./nearest-field.ts";
@@ -326,7 +324,7 @@ export const SCAN_RULES: readonly ScanRule[] = [
     category: "config",
     level: "warn",
     title: "A field foldrun no longer reads",
-    help: "Delete `max_output_tokens:`. Move a flow line's model or effort to the agent, the flow's top or the retry mapping.",
+    help: "Delete `max_output_tokens:`. Move a flow line's model or effort to the agent, the flow's top or the retry mapping. Replace an agent's size: and resources: with the compute: line named in the finding.",
   },
   {
     id: "config/agent-setting-wins",
@@ -2218,11 +2216,11 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     const team = { source: options.accountCapsFile ?? "organization AGENTS.md", front: options.accountCaps, period: "month" as const };
     const project = { source: workspaceMd?.path ?? "AGENTS.md", front: projectFront, period: "month" as const };
     const outer = [team, project];
-    const byAgent = new Map(agents.map(a => [a.name, { source: a.file, front: a.data }]));
-    type CapFile = { source: string; front?: Record<string, unknown>; period?: "month"; line?: number };
+    const byAgent = new Map(agents.map(a => [a.name, { source: a.file, front: a.data, scope: "agent" as const }]));
+    type CapFile = { source: string; front?: Record<string, unknown>; period?: "month"; line?: number; scope?: "agent" };
     const warn = (layers: CapFile[]) => {
       const bySource = new Map(layers.map(l => [l.source, l]));
-      const declared = layers.map(l => configCapLayer(l.source, l.front, l.period));
+      const declared = layers.map(l => configCapLayer(l.source, l.front, l.period, l.scope));
       const report = (key: string, source: string, asked: string, ceilingSource: string, ceiling: string) => {
         const line = bySource.get(source)?.line;
         const file = source.replace(/#step-\d+$/, "");
@@ -2235,20 +2233,6 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
         report(cap.key, cap.source, show(cap.requested), cap.ceilingSource, show(cap.ceiling));
       }
       const agentIndex = layers.findIndex(layer => layer.source.startsWith("agents/"));
-      if (agentIndex >= 0 && layers[agentIndex].front?.resources !== undefined) {
-        const agent = layers[agentIndex];
-        const ceiling = resolveCaps(declared.slice(0, agentIndex)).ceilings.get("size");
-        if (ceiling) {
-          const size = SIZES[Math.min(declared[agentIndex].values.size ?? 2, ceiling.value) - 1];
-          resolveResources(size, readResources(agent.front?.resources).value, {
-            ceiling: SIZES[ceiling.value - 1],
-            onRaise: (figure, asked, limit) => {
-              const unit = figure === "cpu" ? "" : " MiB";
-              report(`resources.${figure}`, agent.source, `${asked}${unit}`, ceiling.source, `${limit}${unit}`);
-            },
-          });
-        }
-      }
       const agentFront = layers[agentIndex]?.front;
       const readsWeb = refNames(agentFront?.tools).includes("web") && !refNames(agentFront?.disallowedTools).includes("web");
       if (layers.some(layer => layer.front?.network !== undefined)) resolveNetwork({

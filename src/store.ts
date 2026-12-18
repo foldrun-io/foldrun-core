@@ -2461,7 +2461,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
     priority: data.priority === "high" || data.priority === "low" || data.priority === "normal" ? data.priority : null,
     ...(() => {
       const caps = Object.fromEntries(Object.entries(data).filter(([key]) =>
-        ["limits", "network", "timeout", "max_turns", "size"].includes(key)));
+        ["limits", "network", "timeout", "max_turns", "size", "compute"].includes(key)));
       return Object.keys(caps).length ? { caps } : {};
     })(),
     budget: runBudget(data.budget),
@@ -3326,7 +3326,7 @@ export interface ChangeMeta {
 export function writeSourceFiles(
   tenant: string, scope: string, dir: string,
   files: (RevisionFile & { mode?: number })[],
-  meta: ChangeMeta & { forceRevision?: boolean },
+  meta: ChangeMeta & { forceRevision?: boolean; sourceEntries?: ReadonlyMap<string, string | null> },
   pruneUnder?: string,
 ) {
   for (const f of files) {
@@ -4557,6 +4557,8 @@ export interface StepRecord {
    *  why `reserved` differs from the class's figures. Absent before 26 Oct
    *  2026 and on steps of an agent that wrote none. */
   resources?: { cpu?: number; memory?: string; disk?: string };
+  /** The agent’s own sandbox compute, as configured when it ran. */
+  compute?: { vcpu?: number; memory?: string; disk?: string };
   /** What the step's sandbox holds while it exists — set once it is past
    *  the room gate, cleared when the attempt ends. What an account's
    *  compute in use sums; `reserved` is the bill's record of the same. */

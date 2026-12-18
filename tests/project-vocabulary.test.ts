@@ -30,8 +30,10 @@ test("schemas describe every field, enum and job member", () => {
   }
   assert.throws(() => frontmatterJsonSchema("__proto__"), /Unknown schema/);
   const problems = frontmatterProblems("agent", { efort: "high", size: "hevy" }, nearestField);
-  assert.ok(problems.every((p) => /did you mean/.test(p.message)));
   assert.equal(problems.length, 2);
+  assert.match(problems.find(p => p.key === "efort")!.message, /did you mean/);
+  assert.equal(problems.find(p => p.key === "size")!.rule, "config/removed-field");
+  assert.match(problems.find(p => p.key === "size")!.message, /replace with `compute:/);
 });
 
 test("project discovery combines only the scopes supplied by the caller", (t) => {

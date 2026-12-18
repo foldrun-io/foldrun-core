@@ -47,16 +47,18 @@ test("every tool grant the runtime serves is offered under tools:", () => {
 test("values follow the file's kind wherever it lives, and inside the job block that owns the field", () => {
   assert.ok(offered("library/evals/e.md", "---\ntrigger: ").has("runs"), "a library eval is an eval");
   assert.ok(!offered("library/evals/e.md", "---\ntrigger: ").has("webhook"), "not a flow's triggers");
-  assert.ok(offered(".claude/agents/a.md", "---\nsize: ").has("heavy"), "a Claude Code subagent is an agent");
+  assert.ok(offered(".claude/agents/a.md", "---\ncomp").has("compute"), "a Claude Code subagent is an agent");
+  assert.ok(!offered(PATH.agent, "---\nsi").has("size"));
+  assert.ok(!offered(PATH.agent, "---\nres").has("resources"));
   assert.ok(offered(PATH.agent, "---\nguardrail:\n  sandbox: ").has("own"), "inside the block that owns it");
   assert.ok(offered(PATH["agents-md"], "---\nobservability:\n  capture: ").has("metadata"));
   assert.ok(!offered(PATH.agent, "---\nmcpServers:\n  sandbox: ").has("own"), "not inside an unrelated mapping");
 });
 
 test("schema values only in the frontmatter, and only for a direct child of the job", () => {
-  assert.ok(!offered(PATH.agent, "---\nname: a\n---\n\nsize: ").has("heavy"), "not in the prose");
+  assert.ok(!offered(PATH.agent, "---\nname: a\n---\n\ncomp").has("compute"), "not in the prose");
   assert.ok(offered(PATH.agent, "---\nguardrail: # delegation\n  sandbox: ").has("own"), "a commented header");
-  assert.ok(!offered(PATH.agent, "---\nguardrail:\n  resources:\n    sandbox: ").has("own"), "not a grandchild");
+  assert.ok(!offered(PATH.agent, "---\nguardrail:\n  compute:\n    sandbox: ").has("own"), "not a grandchild");
 });
 
 test("the frontmatter opener is the parser's: a BOM opens it, ---- does not", () => {

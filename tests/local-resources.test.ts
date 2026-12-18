@@ -28,11 +28,11 @@ test("parseBudget: cpu=…,memory=…, off, a choice's name; out-of-range refuse
   assert.match((parseBudget("ram=4Gi", mac) as any).problem, /cpu=2,memory=4Gi/);
 });
 
-test("agentAsks: from size: and resources: as the cloud resolves them; nothing when it writes neither", async () => {
+test("agentAsks: from compute; nothing when it leaves it unset", async () => {
   assert.deepEqual(await agentAsks({}), { ask: null, problems: [] });
-  assert.deepEqual((await agentAsks({ size: "heavy" })).ask, { cpu: 4, memoryMi: 8192 });
-  assert.deepEqual((await agentAsks({ size: "small", resources: { memory: "3Gi" } })).ask, { cpu: 1, memoryMi: 3072 });
-  assert.match((await agentAsks({ size: "huge" })).problems.join(), /small, large or heavy/);
+  assert.deepEqual((await agentAsks({ compute: { vcpu: 4, memory: "8Gi" } })).ask, { cpu: 4, memoryMi: 8192 });
+  assert.deepEqual((await agentAsks({ compute: { vcpu: 1, memory: "3Gi" } })).ask, { cpu: 1, memoryMi: 3072 });
+  assert.match((await agentAsks({ size: "huge" })).problems.join(), /size: removed from agents — replace with .*compute:/);
 });
 
 test("resolveLocal: the lowest of budget, session ceiling and ask; over named; held said as it is", () => {
@@ -59,7 +59,7 @@ test("holds: each session's record, a gone session's dropped", () => {
 });
 
 test("koder uses the inherited size ceiling for an agent's resource request", async () => {
-  const cap = await agentAsks({ size: "heavy", resources: { memory: "8Gi", cpu: 4 } }, [{ size: "small" }, { size: "large" }]);
-  const small = await agentAsks({ size: "small" });
+  const cap = await agentAsks({ compute: { memory: "8Gi", vcpu: 4 } }, [{ size: "small" }, { size: "large" }]);
+  const small = await agentAsks({}, [{ size: "small" }]);
   assert.deepEqual(cap.ask, small.ask);
 });

@@ -24,11 +24,11 @@ function run(s: StepRecord): RunRecord {
 }
 
 test("a step that asks for more than one step may hold: the exact figures and a lighter setting or a plan", () => {
-  const f = explainFailure("this step holds 8 GiB and one step on this account may hold 4 GiB — ask for less with size: or resources:, or allow more");
+  const f = explainFailure("this step holds 8 GiB and one step on this organization may hold 4 GiB — ask for less with compute:, or allow more");
   assert.equal(f.class, "policy_denied");
   assert.equal(f.kind, "memory");
   assert.equal(f.message, "This agent asks for 8 GiB of memory; one agent on this organization may hold 4 GiB.");
-  assert.match(f.fix!, /size: or resources:/);
+  assert.match(f.fix!, /compute:/);
   assert.match(f.fix!, /plan that allows more/);
   assert.deepEqual([f.used, f.allowed, f.unit, f.scope], [8, 4, "GiB", "step"]);
 
@@ -65,7 +65,7 @@ test("out of memory: what it used of what its size allows, from the record", () 
   assert.equal(f.class, "oom");
   assert.equal(f.kind, "memory");
   assert.equal(f.message, "The agent ran out of memory. Memory limit: 4 GiB; last recorded peak: 3.9 GiB.");
-  assert.match(f.fix!, /size: \(large, heavy\) or resources: \{ memory: … \}/);
+  assert.match(f.fix!, /compute: \{ memory: … \}/);
   assert.deepEqual([f.used, f.allowed, f.unit], [3.9, 4, "GiB"]);
   // No peak read (the sandbox died first): the allowance alone, never a guess.
   const noPeak = explainFailure("sandbox ended: OOMKilled", step({ size: "small", reserved: { cpus: 1, memGiB: 1 } }));

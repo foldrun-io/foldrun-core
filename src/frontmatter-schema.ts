@@ -14,7 +14,8 @@ import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
 import { SECRET_NAME } from "./secrets.ts";
 import { modelSecretCollision } from "./model-credential.ts";
-import { resourcesProblem, computeProblem } from "./resources.ts";
+import { computeProblem } from "./resources.ts";
+import { removedAgentCompute } from "./step-limits.ts";
 import { remotesProblem } from "./a2a-remotes.ts";
 import { a2aPublishProblem } from "./a2a-publish.ts";
 import { networkProblems, toolSiteProblems } from "./network.ts";
@@ -71,7 +72,6 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     remotes: remotesProblem,
     budget: (v) => budgetProblem(v, ["run"]),
     ask: (v) => askProblem(v),
-    resources: resourcesProblem,
     secrets: modelSecretCollision,
   },
   "agents-md": {
@@ -167,7 +167,8 @@ export function frontmatterProblems(
 ): FieldProblem[] {
   const codex = context.codex ?? {};
   const fields = FRONTMATTER[kind];
-  const out: FieldProblem[] = [];
+  const removed = kind === "agent" ? removedAgentCompute(data) : null;
+  const out: FieldProblem[] = removed?.keys.map(key => ({ key, rule: "config/removed-field", level: "error", message: removed.message })) ?? [];
   // The four job blocks (matter.ts folds them): a key set both ways, and a
   // key left in a block that does not hold it.
   const fold = jobFold(data);
@@ -178,6 +179,7 @@ export function frontmatterProblems(
     const block = data[job];
     if (!block || typeof block !== "object" || Array.isArray(block)) continue;
     for (const inner of Object.keys(block as Record<string, unknown>)) {
+      if (job === "guardrail" && inner === "resources" && removed) continue;
       const meant = near(inner, fields.filter((f) => f.job === job).map((f) => f.key));
       const spec = fields.find((f) => f.key === inner);
       const message = spec?.job
@@ -194,6 +196,7 @@ export function frontmatterProblems(
   for (const [key, value] of Object.entries(data)) {
     // A block holding only misplaced keys is reported above, key by key.
     if (JOBS.some((j) => j.name === key) && value && typeof value === "object" && !Array.isArray(value)) continue;
+    if (removed?.keys.some(removedKey => removedKey === key)) continue;
     const spec = fields.find((f) => f.key === key);
     // A gRPC tool's `methods:` names Service/Method, not HTTP verbs (FOL-680).
     const check = kind === "tool" && key === "methods" && isGrpcData(data) ? grpcMethodsProblem : CHECKS[kind]?.[key];
@@ -217,6 +220,11 @@ export function frontmatterProblems(
       } else {
         out.push({ key, rule: "config/unknown-field", level: "info", message: `\`${key}:\` is not a field foldrun reads; it is ignored` });
       }
+      continue;
+    }
+    if (kind === "agent" && key === "compute") {
+      const why = computeProblem(value, "agent");
+      if (why) out.push({ key, rule: typeOf(value) === "object" ? "config/invalid-value" : "config/wrong-type", level: "error", message: `\`compute:\` ${why}` });
       continue;
     }
     if (spec.validated || value === null || value === undefined) continue;
