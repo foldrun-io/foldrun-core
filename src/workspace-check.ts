@@ -14,7 +14,8 @@ import { SUPPLY_TITLES, effortRunsAs, namedSupplyModel, supplyFamilyModels } fro
 import { claudeFamily, isLatestFamily, parseProvider, resolveModel } from "./store.ts";
 
 import path from "node:path";
-import { projectInventory } from "./project-inventory.ts";
+import { fileStoreEnabled, listStorage } from "./storage.ts";
+import { projectInventory, projectPaths } from "./project-inventory.ts";
 import { readPlain } from "./safe-open.ts";
 import { deployFile, SKILL_MEMBER } from "./deploy-file.ts";
 import { schemaKindOf } from "./frontmatter-fields.ts";
@@ -129,7 +130,15 @@ function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions
 
 /** The scanner sees generated reports too. Deploy constraints apply to source. */
 export function checkProjectFiles(tenant: string, workspace: string, files: DeployFile[], inventory: ReadonlySet<string>) {
-  return checkFiles(files, { ...checkOptions(tenant, workspace, files), inventory, allowIgnores: isSourcePath }, files.filter(f => isSourcePath(f.path)));
+  let paths: string[] | undefined;
+  try {
+    const dir = workspaceDir(tenant, workspace);
+    const listed = projectPaths(dir, fileStoreEnabled() ? listStorage(tenant, workspace, { strict: true }) : undefined);
+    if (listed.complete) paths = [...new Set([...listed.paths, ...inventory, ...files.map(f => f.path)])];
+  } catch {
+    // Storage may be unavailable. Missing-path warnings need a complete listing.
+  }
+  return checkFiles(files, { ...checkOptions(tenant, workspace, files), inventory, projectPaths: paths, allowIgnores: isSourcePath }, files.filter(f => isSourcePath(f.path)));
 }
 
 export function checkWorkspace(tenant: string, workspace: string, tree = checkTree(workspaceDir(tenant, workspace))): ScanFinding[] {

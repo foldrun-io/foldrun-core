@@ -10,16 +10,19 @@ function editDistance(a: string, b: string): number {
 }
 
 /** The known field a key was probably meant to be, or null. */
-export function nearestField(key: string, known: readonly string[]): string | null {
-  if (known.includes(key)) return null;
+export function nearestField(key: string, known: readonly string[], spend?: (work: number) => boolean): string | null {
+  if (!spend && known.includes(key)) return null;
   const lower = key.toLowerCase().replace(/[-_]/g, "");
   const allowed = key.length <= 4 ? 1 : 2;
   let best: string | null = null;
   let bestD = Infinity;
   for (const k of known) {
+    if (spend && !spend(1 + k.length)) return null;
+    if (k === key) return null;
     const kl = k.toLowerCase().replace(/[-_]/g, "");
     if (kl === lower) return k; // disallowed_tools for disallowedTools
     if (Math.abs(lower.length - kl.length) > allowed) continue;
+    if (spend && !spend((lower.length + 1) * (kl.length + 1))) return null;
     const d = editDistance(lower, kl);
     if (d < bestD) [best, bestD] = [k, d];
   }

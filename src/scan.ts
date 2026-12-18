@@ -36,7 +36,8 @@ import crypto from "node:crypto";
 import path from "node:path";
 import matter, { frontmatterErrorLine, frontmatterErrorText, parseLenient, configMatter, opensFrontmatter } from "./matter.ts";
 import { refNames } from "./refs.ts";
-import { isRunHook } from "./hooks.ts";
+import { projectPathCheck, projectPathReferences, stepPathReferences } from "./path-check.ts";
+import { isRunHook, RENAMED_EVENTS } from "./hooks.ts";
 import { resolveNetwork } from "./network.ts";
 import { documentName } from "./document-header.ts";
 import { frontmatterProblems, requiredFrontmatterProblems, REMOVED_OUTPUT_WARNING, schemaKindOf, type SchemaKind } from "./frontmatter-schema.ts";
@@ -98,6 +99,8 @@ export interface ScanOptions {
   /** Which project files may carry authored ignore directives. */
   allowIgnores?: (path: string) => boolean;
   inventory?: ReadonlySet<string>;
+  /** Set only when the caller has a complete project and storage listing. */
+  projectPaths?: readonly string[];
   /** Project or team name for a root AGENTS.md. */
   scopeName?: string;
   /** Tool names whose definition says `outward: true` — the CLI and the
@@ -140,6 +143,8 @@ const SKILL_SAFETY = "skill-safety-rules";
 export const OWASP_URL = "https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026";
 
 export const SCAN_RULES: readonly ScanRule[] = [
+  { id: "paths/missing", category: "config", level: "warn", title: "A project path does not exist", help: "Choose an existing project or storage path, or check that the file will be created before the step needs it." },
+  { id: "hook/renamed-event", category: "config", level: "warn", title: "A hook uses an older event name", help: "Write the current event name from the hook schema. Existing hooks still run on the renamed event." },
   {
     id: "secret/hardcoded",
     category: "secret",
@@ -2000,6 +2005,12 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     findings.push({ rule, level: level ?? scanRule(rule)?.level ?? "warn", file, ...(line ? { line } : {}), message, fingerprint: findingFingerprint(rule, file, text) });
   };
 
+  const checkPath = options.projectPaths && enabled("paths/missing") ? projectPathCheck(options.projectPaths) : undefined;
+  const warnPath = (file: string, line: number | undefined, value: string, target: string, patterns = true) => {
+    const closest = checkPath?.(target, patterns);
+    if (closest == null) return;
+    push("paths/missing", file, line, target, `"${value}" does not exist.${closest ? ` Closest existing path: project/${closest}.` : ""}`);
+  };
   const outward = new Set(options.outwardTools ?? []);
   const agents: AgentFacts[] = [];
   const flows: FlowFacts[] = [];
@@ -2059,6 +2070,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     let parsedFlow: ReturnType<typeof parseFlow> | undefined;
     if (schema === "flow") {
       try {
+        const optionLines = new Map<FlowStep, Map<string, number>>();
         parsedFlow = parseFlow(f.path.replace(/^.*\//, ""), f.content, (at, key, models) => {
           const retryModels = models?.slice(1) ?? [];
           const retryModel = retryModels.length > 1 ? `[${retryModels.join(", ")}]` : retryModels[0] || "…";
@@ -2069,8 +2081,17 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
           push("config/removed-field", f.path, at, `config/removed-field ${lines[at - 1]}`, message);
         }, (at, problem) => {
           push(problem.rule, f.path, at, lines[at - 1], `retry: ${problem.message}`, "error");
-        });
+        }, checkPath && ((step, key, line) => {
+          const at = optionLines.get(step) ?? new Map<string, number>();
+          at.set(key, line);
+          optionLines.set(step, at);
+        }));
         for (const step of parsedFlow.steps ?? []) {
+          if (checkPath && !f.path.startsWith("library/")) {
+            for (const { line, value, target, patterns } of stepPathReferences(step, key => optionLines.get(step)?.get(key))) {
+              warnPath(f.path, line, value, target, patterns);
+            }
+          }
           for (const target of retiredFlowPaths(step)) {
             push("tool/scripts-field", f.path, step.line, target, `The step references ${target}. Move the helper and update the command to its new path.`);
           }
@@ -2111,7 +2132,18 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       }
     }
     const data = schema || docKind(f.path) ? scanFrontmatter(f.path, f.content, schema) : null;
+    if (checkPath && (schema === "agent" || schema === "agents-md") && !f.path.startsWith("library/")) {
+      const close = opensFrontmatter(f.content) ? lines.findIndex((line, i) => i > 0 && /^---\s*$/.test(line)) : -1;
+      if (!opensFrontmatter(f.content) || close >= 0) {
+        for (let i = close + 1; i < lines.length; i++) {
+          for (const value of projectPathReferences(lines[i])) warnPath(f.path, i + 1, value, value.replace(/^(?:project|workspace)\//, ""));
+        }
+      }
+    }
     if (!data) continue;
+    if (schema === "hook" && typeof data.on === "string" && Object.hasOwn(RENAMED_EVENTS, data.on)) {
+      push("hook/renamed-event", f.path, keyLine(lines, "on"), data.on, `Hook event "${data.on}" was renamed to "${RENAMED_EVENTS[data.on]}".`);
+    }
     if (schema) {
       // A Codex skill's agents/openai.yaml beside its SKILL.md: its policy
       // counts in who may start the skill (FOL-799).

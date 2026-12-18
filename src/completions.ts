@@ -12,6 +12,7 @@
 import { isEngineHook, type HookEvent } from "./hook-events.ts";
 import { MAX_DELEGATES, refNames, STEP_NAME, STEP_RE } from "./refs.ts";
 import { yamlScalar } from "./frontmatter-text.ts";
+import { pathCompletion } from "./path-completions.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
 import { PROVIDERS } from "./providers.ts";
@@ -20,6 +21,8 @@ import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, sch
 export interface Vocabulary {
   /** Private files overlay the shared lists only inside their agent. */
   agentLocal?: { agent: string; skills: { name: string; modelMayStart: boolean }[] }[];
+  paths?: string[]; // project-relative names; folders end in /
+  members?: string[]; // visible project approvers
   hookTools?: string[]; // callable names and MCP server matchers
   hooks?: { name: string; on: HookEvent }[];
   agents: string[];
@@ -122,6 +125,9 @@ const SDK_TOOL_NAMES: Completion[] = [...BUILTIN_TOOLS].map((label) => ({ label,
 // mcp__server__name. A grant like "history" runs recall_runs and read_run.
 const hookTools = [...new Set(TOOL_TITLES.flatMap((row) => row.names)
   .filter((name) => name.startsWith("mcp__")).map((name) => name.split("__").at(-1)!))];
+export function hookToolNames(vocab: Pick<Vocabulary, "hookTools">): string[] {
+  return [...new Set([...(vocab.hookTools ?? []), ...BUILTIN_TOOLS, ...hookTools])];
+}
 
 const METHODS: Completion[] = ["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({ label: m }));
 
@@ -273,7 +279,7 @@ const FIELDS: Record<string, Completion[]> = {
   // required field, the rest are its v0.2 provenance and lifecycle signals.
   // A hook's hook.md: every field comes from the schema (fieldsFor), templates only add an insert.
   hook: [
-    { label: "on", insert: "on: tool.before", hint: "tool.before | tool.after | agent.before | agent.after | model.before | model.after | subagent.before | subagent.after | memory.before | compaction.before | webhook.before | run.before | run.after | failure.before | approval.before | approval.after | secret.before | network.before | notify.before | deploy.before | deploy.after" },
+    { label: "on", insert: "on: " },
   ],
   note: [
     { label: "type", insert: "type: Fact", hint: "required by OKF" },
@@ -521,6 +527,22 @@ export function completionsAt(
   const indent = line.length - line.trimStart().length;
   const step = kind === "flow" && !inFront && indent > 0
     && inFlowStep(prior.slice(close >= 0 ? close + 4 : 0), indent);
+  const option = step && /^\s+([\w-]+):[ \t]*(.*)$/.exec(line);
+  const optionSpec = option ? STEP_OPTION_SCHEMA.find(f => f.key === option[1]) : undefined;
+  const mode = optionSpec?.pathValue;
+  if (vocab.paths?.length && (mode || !inFront && (kind === "agent" || kind === "flow" && !optionSpec))) {
+    const found = pathCompletion(mode && option ? option[2] : line, after, cursor, vocab.paths, mode);
+    if (found) {
+      if (mode === "project-list" && option && !option[2].replace(/^["']/, "").trim()
+          && !after.split(/[\r\n]/, 1)[0].includes(",")) {
+        found.items.unshift({
+          label: "none",
+          ...(/^["']/.test(option[2]) && !after.startsWith(option[2][0]) ? { insert: "none" + option[2][0] } : {}),
+        });
+      }
+      return found;
+    }
+  }
   const headerText = text.slice(0, close < 0 ? undefined : close);
   const scalar = (key: string) => headerText.match(new RegExp(`^${key}:[ \\t]*["']?([\\w.-]+)`, "m"))?.[1];
   const webhook = schemaKind === "flow" && scalar("trigger") === "webhook";
@@ -557,6 +579,7 @@ export function completionsAt(
       case "tools": return [...TOOL_GROUPS, ...vocab.tools.map((label) => ({ label, hint: "your tool" })), ...SDK_TOOL_NAMES];
       case "disallowedTools": return [...TOOL_GROUPS, { label: "Bash" }, { label: "Write" }];
       case "skills": return skillItems;
+      case "approvers": return [...(spec?.examples ?? []), ...(vocab.members ?? [])].map(label => ({ label }));
       case "secrets": return vocab.secrets.map((label) => ({ label, hint: "secret" }));
       case "agents": case "delegate": case "subagents": return agents;
       case "after": return spec && schemaKind === "flow" ? flows : undefined;
@@ -785,12 +808,39 @@ export function completionsAt(
     }
     const lineValue = text.slice(from).split(/[\r\n]/, 1)[0];
     const length = scalarLength(lineValue, key === "hooks" || key === "delegate" ? /,/ : undefined);
-    if (typed.length > length || /^[ \t]*[\[{|>]/.test(lineValue)) return null;
+    if (/^[ \t]*[\[{|>]/.test(lineValue)) return null;
+    if (spec?.key === "approvers") {
+      const quote = /^["']/.exec(lineValue)?.[0];
+      const valueStart = quote ? 1 : 0;
+      const valueEnd = quote
+        ? (lineValue[length - 1] === quote && length > 1 ? length - 1 : length)
+        : lineValue.split(/(?:^|\s)#/, 1)[0].length;
+      if (typed.length < valueStart || typed.length > valueEnd) return null;
+      const value = lineValue.slice(valueStart, valueEnd);
+      const offset = Math.max(0, typed.length - valueStart);
+      const start = offset > 0 ? value.lastIndexOf(",", offset - 1) + 1 : 0;
+      const next = value.indexOf(",", offset);
+      const end = next < 0 ? value.length : next;
+      const entry = value.slice(start, end);
+      const padding = entry.length - entry.trimStart().length;
+      const partial = value.slice(start + padding, offset);
+      const chosen = (value.slice(0, start) + value.slice(end)).split(",").map(name => name.trim().toLowerCase());
+      const matches = filter((listOptions(key, margin, prior, true) ?? []).filter(item => !chosen.includes(item.label.toLowerCase())), partial);
+      const closeQuote = quote && valueEnd === length && next < 0;
+      const items = closeQuote ? matches.map(item => ({ ...item, insert: (item.insert ?? item.label) + quote })) : matches;
+      return separateValue({
+        from: from + valueStart + Math.min(offset, start + padding),
+        to: from + valueStart + start + Math.max(offset - start, entry.trimEnd().length),
+        query: partial, items, title: key,
+      });
+    }
+    if (typed.length > length) return null;
     const partial = typed.replace(/^["']/, "").replace(/["']$/, "");
     const byKey: Record<string, Completion[]> = {
       model: models,
+      ...(spec?.key === "owner" ? { owner: (vocab.members ?? []).map(label => ({ label })) } : {}),
       ...(schemaKind === "flow" && spec?.key === "after" ? { after: flows } : {}),
-      ...(schemaKind === "hook" && (!event || event === "tool.before" || event === "tool.after") ? { tool: [...new Set([...(vocab.hookTools ?? []), ...BUILTIN_TOOLS, ...hookTools])].map((label) => ({ label })) } : {}),
+      ...(schemaKind === "hook" && (!event || event === "tool.before" || event === "tool.after") ? { tool: hookToolNames(vocab).map((label) => ({ label })) } : {}),
       ...(hooks.length ? { hooks } : {}),
       ...(step ? { delegate: agents, "on-fail": agents.map((a) => ({ ...a, insert: `[[${a.label}]]` })) } : {}),
       effort: EFFORTS,
@@ -866,7 +916,8 @@ export function completionsAt(
     // Only in the frontmatter: a `size: ` in the prose is not a field.
     // The key's parent is the nearest line above that is less indented
     // (comments and blank lines skipped); only a top-level job block counts.
-    const allowed = spec?.values ?? spec?.examples ?? (spec?.type === "boolean" ? ["true", "false"] : undefined);
+    const allowed = spec?.values ?? spec?.examples
+      ?? (spec?.type === "boolean" ? ["true", "false"] : undefined);
     if (key === "can" && event && event !== "tool.before") return null;
     const items = allowed
       ? [...(byKey[key] ?? []).filter((c) => allowed.includes(c.label)), ...allowed.filter((v) => !(byKey[key] ?? []).some((c) => c.label === v)).map((v) => ({ label: v }))]
@@ -985,4 +1036,30 @@ export function completionsAt(
   }
 
   return null;
+}
+
+/** Forms use the same choices as the editor at an empty field value. */
+export function fieldCompletions(path: string, key: string, vocab: Vocabulary, options: { list?: boolean } = {}): Completion[] {
+  const text = `---\n${key}: ${options.list ? "[" : ""}`;
+  return completionsAt(path, text, text.length, vocab)?.items ?? [];
+}
+
+/** Path choices for a flow-step form, with offsets into the field itself. */
+export function flowOptionCompletionsAt(key: string, value: string, cursor: number, vocab: Vocabulary, prefix = ""): CompletionContext | null {
+  if (key === "schema" && /^\s*[\[{]/.test(value)) return null;
+  const head = `1. [[agent]] — Work\n   ${key}: ${prefix}`;
+  const found = completionsAt("flows/edit.md", head + value, head.length + cursor, vocab);
+  if (!found || !["Project path", "Storage path"].includes(found.title) || found.from < head.length) return null;
+  return { ...found, from: found.from - head.length, to: (found.to ?? head.length + cursor) - head.length };
+}
+
+/** Preserve the preceding command arguments or list entries on selection. */
+export function flowStepPathSource(vocab: Vocabulary, key: string, prefix = "") {
+  return (value: string): Completion[] => {
+    const found = flowOptionCompletionsAt(key, value, value.length, vocab, prefix);
+    return found?.items.map(item => ({
+      ...item,
+      insert: value.slice(0, found.from) + (item.insert ?? item.label),
+    })) ?? [];
+  };
 }

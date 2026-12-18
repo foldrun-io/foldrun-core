@@ -9,7 +9,7 @@ const imports: readonly string[] = [...SUBAGENT_IMPORT_DIRS, ".agents/skills"];
 const privateRoots = new Set([STORAGE_DIR, LEGACY_FILES_DIR, "account", "library"]);
 const privateNames = new Set([".git", ".foldrun", ".secret-files", "secrets.json", "node_modules", ".cache", ".results", ".ds_store", ".vault"]);
 
-export function publicProjectPath(rel: string, includeSource?: (path: string) => boolean): boolean {
+export function publicProjectPath(rel: string, includeSource?: (path: string) => boolean, fromStorage = false): boolean {
   const folded = rel.toLowerCase();
   const parts = folded.split("/");
   if (rel.includes("\\") || rel.includes("\0") || parts.some(p => !p || p === "." || p === ".." || privateNames.has(p))) return false;
@@ -19,7 +19,7 @@ export function publicProjectPath(rel: string, includeSource?: (path: string) =>
   // Named browser states contain cookies and login storage.
   if (/^(?:agents\/[^/]+\/)?state\/browser\/[^/]+\.json$/.test(folded)) return false;
   if (isPlatformPath(folded) || accountFileSealed(folded)) return false;
-  if (privateRoots.has(parts[0]!)) return false;
+  if (!fromStorage && privateRoots.has(parts[0]!)) return false;
   // The scanner also inspects hidden deploy inputs, including an authored .env.
   if (includeSource?.(rel)) return true;
   if (parts.some(p => p === ".env" || p.startsWith(".env."))) return false;
@@ -35,7 +35,7 @@ export interface ProjectEntry {
 }
 
 export function projectInventory(root: string, limits: { maxInventoryFiles: number; maxInventoryBytes: number },
-  onUnread: (path: string) => void, includeSource?: (path: string) => boolean) {
+  onUnread: (path: string) => void, includeSource?: (path: string) => boolean, directories?: string[], fromStorage = false) {
   const files: ProjectEntry[] = [];
   let remaining = limits.maxInventoryFiles;
   let remainingBytes = limits.maxInventoryBytes;
@@ -67,7 +67,7 @@ export function projectInventory(root: string, limits: { maxInventoryFiles: numb
       let entry: fs.Dirent | null;
       while ((entry = dir.readSync())) {
         const p = rel ? rel + "/" + entry.name : entry.name;
-        const visible = publicProjectPath(p, includeSource);
+        const visible = publicProjectPath(p, includeSource, fromStorage);
         if (!visible && !imports.some(d => d === p || d.startsWith(p + "/"))) continue;
         if (!entry.isDirectory() && !(visible && entry.isFile())) continue;
         if (remaining <= 0 || remainingBytes <= 0) {
@@ -76,6 +76,7 @@ export function projectInventory(root: string, limits: { maxInventoryFiles: numb
           continue;
         }
         if (entry.isDirectory()) {
+          if (visible && directories && reserve(p)) directories.push(p + "/");
           walk(p);
           continue;
         }
@@ -96,4 +97,36 @@ export function projectInventory(root: string, limits: { maxInventoryFiles: numb
   walk("");
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return { files, skippedCount };
+}
+
+/** Public file and folder names without reading any file contents. A hosted
+ * project supplies the storage index because materialized files may be stale. */
+export function projectPaths(root: string, storageFiles?: readonly { path: string }[]) {
+  const limits = { maxInventoryFiles: 10_000, maxInventoryBytes: 4 * 1024 * 1024 };
+  const directories: string[] = [];
+  let incomplete = false;
+  const unread = () => { incomplete = true; };
+  const project = projectInventory(root, limits, unread, undefined, directories);
+  const storedDirs: string[] = [];
+  const storageDir = path.join(root, STORAGE_DIR);
+  let localStorage = false;
+  if (storageFiles === undefined) {
+    try {
+      localStorage = fs.lstatSync(storageDir).isDirectory();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") unread();
+    }
+  }
+  const local = localStorage ? projectInventory(storageDir, limits, unread, undefined, storedDirs, true) : undefined;
+  const paths = new Set([...directories, ...project.files.map(f => f.path)]);
+  if (localStorage || storageFiles !== undefined) paths.add(STORAGE_DIR + "/");
+  for (const folder of storedDirs) paths.add(STORAGE_DIR + "/" + folder);
+  for (const file of storageFiles ?? local?.files ?? []) {
+    const rel = STORAGE_DIR + "/" + file.path;
+    paths.add(rel);
+    for (let parent = path.posix.dirname(rel); parent !== "."; parent = path.posix.dirname(parent)) {
+      paths.add(parent + "/");
+    }
+  }
+  return { paths: [...paths].sort(), complete: !incomplete && !project.skippedCount && !local?.skippedCount };
 }

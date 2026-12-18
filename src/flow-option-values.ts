@@ -22,3 +22,26 @@ export function whenRowsPath(when: string): string | null {
   const m = when.trim().match(/^rows\s+of\s+(\S.*)$/i);
   return m ? m[1].trim() : null;
 }
+
+/** Commas separating inputs, excluding commas inside glob braces. */
+export function* inputSeparators(value: string): Generator<number> {
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) yield i;
+  }
+}
+
+/** Keep empty entries so the check can name them. */
+export function splitInputs(value: string): string[] {
+  if (!value.trim()) return [];
+  const out: string[] = [];
+  let start = 0;
+  for (const end of inputSeparators(value)) {
+    out.push(value.slice(start, end).trim());
+    start = end + 1;
+  }
+  return [...out, value.slice(start).trim()];
+}

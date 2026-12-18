@@ -807,7 +807,7 @@ export const applyPatternEdit = (raw: string, edit: PatternEdit): string => asRa
 
 /** The frontmatter list fields an agent's team lives in: whom it delegates
  *  to, whom it consults, and what it may do (`ask` among them). */
-export const TEAM_LIST_KEYS = ["subagents", "agents", "tools"] as const;
+export const TEAM_LIST_KEYS = ["subagents", "agents", "tools", "skills"] as const;
 export type TeamListKey = (typeof TEAM_LIST_KEYS)[number];
 
 function eolOf(raw: string) {
@@ -921,13 +921,13 @@ export function editFrontmatterList(raw: string, key: string, name: string, acti
 
 /** Set one scalar key — `description:`, `model:`. Replaces its line (and the
  *  indented lines of a `>`/`|` block under it); absent, it goes right after
- *  `name:`, or last. */
-export function setFrontmatterScalar(raw: string, key: string, value: string): string {
+ *  `name:`, or last. A null value removes the key. */
+export function setFrontmatterScalar(raw: string, key: string, value: string | null): string {
   const eol = eolOf(raw);
   const lines = raw.split(eol);
   const b = frontBounds(lines);
-  const line = `${key}: ${yamlScalar(value)}`;
-  if (!b) return ["---", line, "---", ...lines].join(eol);
+  const line = value === null ? null : `${key}: ${yamlScalar(value)}`;
+  if (!b) return line === null ? raw : ["---", line, "---", ...lines].join(eol);
   const k = keyLine(lines, b.close, key);
   if (k) {
     const { comment } = splitComment(k.rest);
@@ -941,9 +941,10 @@ export function setFrontmatterScalar(raw: string, key: string, value: string): s
       if ((lines[i].match(/^\s*/)?.[0].length ?? 0) <= k.indent.length) break;
       end = i + 1;
     }
-    lines.splice(k.index, end - k.index, `${k.indent}${line}${comment}`);
+    lines.splice(k.index, end - k.index, ...(line === null ? [] : [`${k.indent}${line}${comment}`]));
     return lines.join(eol);
   }
+  if (line === null) return raw;
   const name = keyLine(lines, b.close, "name");
   lines.splice(name ? name.index + 1 : b.close, 0, line);
   return lines.join(eol);
@@ -954,6 +955,7 @@ export function setFrontmatterScalar(raw: string, key: string, value: string): s
 export function newAgentFile(template: string, o: { description?: string; model?: string }): string {
   let out = template;
   if (o.description?.trim()) out = setFrontmatterScalar(out, "description", o.description);
-  if (o.model?.trim()) out = setFrontmatterScalar(out, "model", o.model);
+  if (o.model === "") out = setFrontmatterScalar(out, "model", null);
+  else if (o.model?.trim()) out = setFrontmatterScalar(out, "model", o.model);
   return out;
 }

@@ -502,15 +502,16 @@ function typeOf(rel: string, declared?: string): string {
 
 // ---------- the index ----------
 
-export function readIndex(tenant: string, workspace: string): Index {
+export function readIndex(tenant: string, workspace: string, strict = false): Index {
   if (!fileStoreEnabled()) return { version: 1, files: [] };
   const port = records(tenant, workspace);
   if (port) return { version: 1, files: port.fileList(tenant, workspace) };
   try {
     const raw = JSON.parse(fs.readFileSync(indexPath(tenant, workspace), "utf8")) as Index;
-    if (!Array.isArray(raw?.files)) return { version: 1, files: [] };
+    if (!Array.isArray(raw?.files)) throw new Error("invalid project file index");
     return { version: 1, files: raw.files, ...(raw.uploads && { uploads: raw.uploads }) };
-  } catch {
+  } catch (err) {
+    if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return { version: 1, files: [] };
   }
 }
@@ -599,11 +600,11 @@ export function expiredApiFiles(tenant: string, workspace: string, now = Date.no
   return readIndex(tenant, workspace).files.filter((f) => isExpiredApiFile(f.path, now));
 }
 
-export function listStorage(tenant: string, workspace: string): FileRecord[] {
+export function listStorage(tenant: string, workspace: string, options?: { strict?: boolean }): FileRecord[] {
   // foldrun's own records (a run's held inputs) are not the workspace's files,
   // and an expired Files API object is no file at all.
   const now = Date.now();
-  return readIndex(tenant, workspace).files.filter((f) => !isReservedPath(f.path) && !isExpiredApiFile(f.path, now)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return readIndex(tenant, workspace, options?.strict).files.filter((f) => !isReservedPath(f.path) && !isExpiredApiFile(f.path, now)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export function getFile(tenant: string, workspace: string, rel: string): FileRecord | null {

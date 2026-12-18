@@ -43,9 +43,9 @@ import type { TestEffect } from "./test-mode.ts";
 import type { OperatorEvent } from "./operator.ts";
 import matter, { frontmatterErrorText, configMatter } from "./matter.ts";
 import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
-import { parseDuration, parseWait, wholeSeconds } from "./flow-option-values.ts";
+import { parseDuration, parseWait, splitInputs, wholeSeconds } from "./flow-option-values.ts";
 
-export { parseDuration, parseWait, whenRowsPath } from "./flow-option-values.ts";
+export { parseDuration, parseWait, splitInputs, whenRowsPath } from "./flow-option-values.ts";
 
 /**
  * The frontmatter of one markdown file, as the runtime reads it. Exported
@@ -2142,7 +2142,7 @@ export function stepGateConflicts(step: Pick<FlowStep, "approve" | "ask" | "wait
   return conflicts;
 }
 
-export function parseFlow(file: string, raw: string, onRemovedOption?: (line: number, key: string, models?: string[]) => void, onRetryProblem?: (line: number, problem: RetryProblem) => void): FlowInfo {
+export function parseFlow(file: string, raw: string, onRemovedOption?: (line: number, key: string, models?: string[]) => void, onRetryProblem?: (line: number, problem: RetryProblem) => void, onOption?: (step: FlowStep, key: string, line: number) => void): FlowInfo {
   // A flow saved with CRLF (Windows, some editors) read as no steps at all:
   // every line kept its "\r", which STEP_RE's `.` will not match. Read it as
   // LF; the line count, and so every step's `line`, is the same.
@@ -2295,6 +2295,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
     if (opt && steps.length) {
       const step = steps[steps.length - 1];
       const [, indentText, key, rawValue] = opt;
+      if (isOption) onOption?.(step, key, lineNo + offset);
       const value = unquote(rawValue);
       // A value the key cannot read is recorded, never guessed at. Every
       // one of these used to be coerced — Number("abc") || 0, clamped —
@@ -2414,7 +2415,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
           if ("problem" in parsed) problem(parsed.problem);
           else step.schema = parsed.schema;
         }
-        else if (!/\s/.test(value) && (/\.(json|ya?ml)$/i.test(value) || value.includes("/"))) step.schemaPath = value;
+        else if ((!/\s/.test(value) || rawValue.trim() !== value) && (/\.(json|ya?ml)$/i.test(value) || value.includes("/"))) step.schemaPath = value;
         else problem("a JSON object, a path under the project (schemas/lead.json), or a YAML block on the lines below");
       }
     }
@@ -6853,24 +6854,6 @@ registerTreeReader((tenant, scope) => {
     }
   });
 }, "workspace");
-
-/** `inputs:` entries, split at commas outside braces (`workspace/site/{a,b}.md` is one entry). An empty entry is
- *  kept, so the check can name it. */
-export function splitInputs(value: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let cur = "";
-  for (const ch of value) {
-    if (ch === "{") depth++;
-    else if (ch === "}") depth = Math.max(0, depth - 1);
-    if (ch === "," && depth === 0) {
-      out.push(cur.trim());
-      cur = "";
-    } else cur += ch;
-  }
-  out.push(cur.trim());
-  return out.length === 1 && out[0] === "" ? [] : out;
-}
 
 /** Why one `inputs:` entry is refused, or null: it is `workspace/` and then a path with no empty, `.` or `..` part. */
 export function inputPathProblem(entry: string): string | null {
