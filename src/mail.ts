@@ -217,6 +217,10 @@ export interface MailMessage {
   subject: string;
   text: string;
   html?: string;
+  /** Reuse both values from the same durable event when retrying. */
+  idempotency?: { key: string; createdAt: number };
+  /** Use the separate move-notice allowance for this sending organization. */
+  platformAllowance?: "project-moves";
   category: MailCategory;
   /** The workspace the mail is about, for per-workspace preferences. */
   workspace?: string | null;
@@ -288,6 +292,8 @@ const PLATFORM_MAX_RECIPIENTS = 10;
 const platformDayCap = (category: string) =>
   Number(platform.setting(category === "invites" ? "FOLDRUN_PLATFORM_INVITES_PER_DAY" : "FOLDRUN_PLATFORM_MAIL_PER_DAY")) ||
   (category === "invites" ? 25 : 200);
+const allowanceBucket = (category: string) =>
+  category === "invites" || category === "project-moves" ? category : "other";
 const platformSent = new Map<string, number>();
 
 /** The install's own mail credentials: its key, and CloudAgent's own key
@@ -299,14 +305,14 @@ export function platformMailKeys(): Set<string> {
 /** Recipients this account may still send to today on the platform's key. */
 export function platformMailAllowance(tenant: string, category: string, key: string, now = new Date()): number {
   if (!platformMailKeys().has(key.trim()) || UNCAPPED.has(category)) return Infinity;
-  const used = platformSent.get(`${now.toISOString().slice(0, 10)}|${tenant}|${category === "invites" ? "invites" : "other"}`) ?? 0;
+  const used = platformSent.get(`${now.toISOString().slice(0, 10)}|${tenant}|${allowanceBucket(category)}`) ?? 0;
   return Math.max(0, platformDayCap(category) - used);
 }
 
 function notePlatformSent(tenant: string, category: string, n: number, now = new Date()): void {
   const day = now.toISOString().slice(0, 10);
   for (const k of platformSent.keys()) if (!k.startsWith(day)) platformSent.delete(k);
-  const k = `${day}|${tenant}|${category === "invites" ? "invites" : "other"}`;
+  const k = `${day}|${tenant}|${allowanceBucket(category)}`;
   platformSent.set(k, (platformSent.get(k) ?? 0) + n);
 }
 
@@ -330,7 +336,8 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
     return { ok: false, error: "the organization's brand could not be read; not sent", sent: [], suppressed: [] };
   }
-  const capOf = () => platformMailAllowance(m.tenant, m.category, ownKey);
+  const allowanceCategory = m.platformAllowance ?? m.category;
+  const capOf = () => platformMailAllowance(m.tenant, allowanceCategory, ownKey);
   const allowance = capOf();
   if (allowance !== Infinity) {
     const n = recipients(m.to).length;
@@ -339,7 +346,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     }
   }
   const capped = allowance !== Infinity;
-  const overCap = `this organization reached today's limit for ${m.category} mail on the platform's sender — set its own RESEND_API_KEY and EMAIL_FROM, or try tomorrow`;
+  const overCap = `this organization reached today's limit for ${allowanceCategory} mail on the platform's sender — set its own RESEND_API_KEY and EMAIL_FROM, or try tomorrow`;
   const all = recipients(m.to);
   const required = isRequiredCategory(m.category);
   const workspace = m.workspace ?? null;
@@ -348,11 +355,14 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
   let status: number | undefined;
   let error: string | undefined;
 
-  const post = async (to: string[], headers: Record<string, string>, footer: string) => {
+  const post = async (to: string[], headers: Record<string, string>, footer: string, key?: string) => {
     try {
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
-        headers: { authorization: `Bearer ${m.mail.key}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${m.mail.key}`, "content-type": "application/json",
+          ...(key ? { "idempotency-key": key } : {}),
+        },
         body: JSON.stringify({
           from: m.mail.from,
           to: to.length === 1 ? to[0] : to,
@@ -378,8 +388,8 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
 
   if (required) {
     if (capped && all.length > allowance) return { ok: false, error: overCap, sent: [], suppressed: [] };
-    if (capped) notePlatformSent(m.tenant, m.category, all.length);
-    if (all.length) await post(all, {}, "");
+    if (capped) notePlatformSent(m.tenant, allowanceCategory, all.length);
+    if (all.length) await post(all, {}, "", m.idempotency?.key);
     return { ok: all.length > 0 && sent.length === all.length, status, error, sent, suppressed, from: m.mail.from };
   }
 
@@ -395,15 +405,18 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
         error = overCap;
         continue;
       }
-      notePlatformSent(m.tenant, m.category, 1);
+      notePlatformSent(m.tenant, allowanceCategory, 1);
     }
     const claim = { tenant: m.tenant, email: to, category: m.category, workspace: mailCategory(m.category)?.perWorkspace ? workspace : null };
-    const links = unsubscribeLinks(claim, Date.now(), origin);
+    const issuedAt = m.idempotency?.createdAt ?? Date.now();
+    const links = unsubscribeLinks(claim, issuedAt, origin);
     const label = mailCategory(m.category)?.label.toLowerCase() ?? m.category;
     const footer = links
       ? `\n\n—\nStop ${label}${claim.workspace ? ` from ${claim.workspace}` : ""}: ${links.page}\n`
       : "";
-    await post([to], unsubscribeHeaders(claim, Date.now(), origin), footer);
+    const key = m.idempotency && crypto.createHash("sha256")
+      .update(JSON.stringify([m.idempotency.key, to])).digest("hex");
+    await post([to], unsubscribeHeaders(claim, issuedAt, origin), footer, key);
   }
   const wanted = all.length - suppressed.length;
   return { ok: sent.length === wanted, status, error, sent, suppressed, from: m.mail.from };
