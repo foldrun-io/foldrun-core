@@ -10,6 +10,10 @@ import { dockerCpus, dockerMemory, sizeLimits, resolveResources, memoryGiB, held
 import { readResources, resourcesProblem, quantityMi, anyMemoryMi, hasOverride, readCompute, computeProblem } from "../src/resources.ts";
 import { parseFlow } from "../src/store.ts";
 import { frontmatterProblems } from "../src/frontmatter-schema.ts";
+import { migrateAgentCompute } from "../src/agent-compute-migration.ts";
+import { deployIssues } from "../src/deploy.ts";
+import { configMatter } from "../src/matter.ts";
+import { computeFields, computeOfClass, removedAgentCompute, resolveAgentCompute } from "../src/step-limits.ts";
 
 test("the docker CPU cap is the class's billed cores, no more than the engine has", () => {
   assert.equal(dockerCpus("2", 8), "2");
@@ -156,4 +160,116 @@ test("the record holds the cores the sandbox got: docker lowers them to the mach
   assert.equal(heldCores("4", "k8s", 2), 4, "the cluster's limit is the asked-for figure");
   assert.equal(heldCores("4", undefined, 2), 4, "in-process: no sandbox to lower it");
   assert.equal(heldCores("lots", "container", 2), 2, "an unreadable figure keeps the old fallback");
+});
+
+
+test("migration shares the check's replacement, preserves the prompt, and is idempotent", async () => {
+  const { scanFiles } = await import("../src/scan.ts");
+  const prompt = "\r\n\r\nExamples can still say size: small.\r\n\r\n";
+  const before = '---\r\nsize: heavy\r\nguardrail: {resources: {cpu: 1, disk: 12Gi}, network: none}\r\n---' + prompt;
+  const findings = scanFiles([{ path: "agents/a/agent.md", content: before }], { only: ["config/removed-field"] });
+  assert.equal(findings.length, 2);
+  for (const finding of findings) {
+    assert.equal(finding.level, "error");
+    assert.match(finding.message, /compute: \{vcpu: 1, memory: 8Gi, disk: 12Gi\}/);
+  }
+  const after = migrateAgentCompute(before)!;
+  assert.ok(after.endsWith(prompt));
+  assert.deepEqual(configMatter(after).data, { network: "none", compute: { vcpu: 1, memory: "8Gi", disk: "12Gi" } });
+  assert.equal(migrateAgentCompute(after), null);
+});
+
+test("migration preserves the prompt after spaced delimiters", () => {
+  const prompt = "\r\n\r\nPrompt\r\n---\r\n";
+  for (const [open, close] of [["---  ", "---"], ["---", "---  "], ["---  ", "---  "]]) {
+    const before = `\uFEFF${open}\r\nsize: small\r\n${close}${prompt}`;
+    const after = migrateAgentCompute(before)!;
+    assert.equal(configMatter(after).content, configMatter(before).content);
+    assert.ok(after.startsWith("\uFEFF"));
+    assert.ok(after.endsWith(prompt));
+    assert.equal(migrateAgentCompute(after), null);
+  }
+});
+
+test("migration preserves a fractional preset and can inherit the default", (t) => {
+  const keys = ["FOLDRUN_RUNNER_CPUS_SMALL", "FOLDRUN_RUNNER_CPUS", "FOLDRUN_RUNNER_DISK_SMALL"];
+  const previous = keys.map(key => process.env[key]);
+  t.after(() => keys.forEach((key, i) => {
+    if (previous[i] === undefined) delete process.env[key];
+    else process.env[key] = previous[i];
+  }));
+  process.env.FOLDRUN_RUNNER_CPUS_SMALL = "0.25";
+  process.env.FOLDRUN_RUNNER_CPUS = "0.75";
+  process.env.FOLDRUN_RUNNER_DISK_SMALL = "512Mi";
+  for (const [size, expected] of [["small", 0.25], ["large", undefined]] as const) {
+    const before = `---\nsize: ${size}\n---\n\nPrompt\n`;
+    const fields = configMatter(migrateAgentCompute(before)!).data.compute;
+    assert.equal(fields.vcpu, expected);
+    const { value, problems } = readCompute(fields, "agent");
+    assert.deepEqual(problems, []);
+    assert.equal(resolveAgentCompute("large", value, []).cpus, size === "small" ? "0.25" : "0.75");
+    assert.equal(value.diskGiB, size === "small" ? 0.5 : undefined);
+    assert.deepEqual(computeFields(removedAgentCompute({ size })!.replacement), fields);
+  }
+});
+
+test("migration removes folded compute from a legacy inline header", () => {
+  const before = "---\n{size: small, governance: {owner: me, compute: {vcpu: 0.5}}}\n---\n\nPrompt\n";
+  const after = migrateAgentCompute(before)!;
+  assert.ok(after.endsWith("\n\nPrompt\n"));
+  assert.deepEqual(configMatter(after).data, { owner: "me", compute: { vcpu: 0.5, memory: "1Gi", disk: "2Gi" } });
+  assert.ok(!frontmatterProblems("agent", configMatter(after).data, () => null).some(p => p.rule === "config/conflict"));
+});
+
+test("the disk preset uses decimal Kubernetes k while memory retains Docker's binary k", (t) => {
+  const key = "FOLDRUN_RUNNER_DISK";
+  const previous = process.env[key];
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  process.env[key] = "2000000k";
+  assert.equal(computeOfClass().diskGiB * 2 ** 30, 2_000_000_000);
+  assert.equal(anyMemoryMi("2000000k") * 2 ** 20, 2_048_000_000);
+});
+
+test("invalid agent compute blocks check and deploy", () => {
+  for (const raw of ["{cpu: 2}", "large", "{vcpu: 0.125}", "2026-12-18"]) {
+    const files = [{ path: "agents/a/agent.md", content: `---\nname: a\ncompute: ${raw}\n---\n\nWork.\n` }];
+    const problems = frontmatterProblems("agent", configMatter(files[0].content).data, () => null);
+    assert.ok(problems.some(p => p.key === "compute" && p.level === "error"), raw);
+    assert.ok(deployIssues(files).some(p => /compute:.*config\/(invalid-value|wrong-type)/.test(p.message)), raw);
+  }
+});
+
+test("agent caps compare Kubernetes preset quantities in cores and GiB", (t) => {
+  const presets = { FOLDRUN_RUNNER_CPUS: "750m", FOLDRUN_RUNNER_MEMORY: "2e9", FOLDRUN_RUNNER_DISK: "1E+10" };
+  for (const [key, quantity] of Object.entries(presets)) {
+    const previous = process.env[key];
+    process.env[key] = quantity;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const uncapped = resolveAgentCompute("large", {}, []);
+  assert.equal(uncapped.cpus, "0.75");
+  assert.equal(anyMemoryMi(uncapped.memory) * 2 ** 20, 2e9);
+  assert.equal(anyMemoryMi(uncapped.disk) * 2 ** 20, 1e10);
+  const capped = resolveAgentCompute("large", {}, [{ source: "flow", values: { memGiB: 1, diskGiB: 4 } }]);
+  assert.deepEqual(capped, { cpus: "0.75", memory: "1Gi", disk: "4Gi" });
+  process.env.FOLDRUN_RUNNER_MEMORY = "1e999";
+  assert.throws(() => resolveAgentCompute("large", {}, []), /invalid large sandbox preset for memGiB/);
+});
+
+test("migration leaves unconfigured dimensions of the default preset free to grow", () => {
+  const after = migrateAgentCompute("---\nresources: {cpu: 1}\n---\n\nPrompt\n")!;
+  const compute = configMatter(after).data.compute;
+  assert.deepEqual(compute, { vcpu: 1 });
+  const { value } = readCompute(compute, "agent");
+  const beforeRetry = resolveAgentCompute("large", value, []);
+  const afterRetry = resolveAgentCompute("heavy", value, []);
+  assert.equal(afterRetry.cpus, beforeRetry.cpus);
+  assert.ok(anyMemoryMi(afterRetry.memory) > anyMemoryMi(beforeRetry.memory));
+  assert.ok(anyMemoryMi(afterRetry.disk) > anyMemoryMi(beforeRetry.disk));
 });

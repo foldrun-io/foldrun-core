@@ -195,7 +195,7 @@ function tooBig(reason: string): FailureExplained | null {
       class: "policy_denied",
       kind,
       message: `This agent asks for ${fmt(need)} ${what}; one agent on this organization may hold ${fmt(cap)} ${kind === "cpu" ? "vCPU" : "GiB"}.`,
-      fix: `Ask for less with size: or resources: on the agent, ${UPGRADE}.`,
+      fix: `Ask for less with compute: on the agent, ${UPGRADE}.`,
       used: need,
       allowed: cap,
       unit: kind === "cpu" ? "vCPU" : "GiB",
@@ -210,10 +210,10 @@ function tooBig(reason: string): FailureExplained | null {
     const scope = SCOPES[pool[3]];
     const what = kind === "memory" ? "GiB of memory" : pool[2];
     const fix =
-      scope === "run" ? "Ask for less with size: or resources: on the agent, or raise the flow's compute:."
-      : scope === "workspace" ? "Ask for less with size: or resources: on the agent, or raise the project's compute: (its AGENTS.md)."
-      : scope === "account" ? `Ask for less with size: or resources: on the agent, raise the organization's compute: (Settings → Policies → Governance), ${UPGRADE}.`
-      : "Ask for less with size: or resources: on the agent: no machine here can hold an agent this big.";
+      scope === "run" ? "Ask for less with compute: on the agent, or raise the flow's compute:."
+      : scope === "workspace" ? "Ask for less with compute: on the agent, or raise the project's compute: (its AGENTS.md)."
+      : scope === "account" ? `Ask for less with compute: on the agent, raise the organization's compute: (Settings → Policies → Governance), ${UPGRADE}.`
+      : "Ask for less with compute: on the agent: no machine here can hold an agent this big.";
     return {
       class: "policy_denied",
       kind,
@@ -332,7 +332,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
       class: /ephemeral|disk/i.test(text) ? "disk_full" : "oom",
       kind: "platform",
       message: `The machine the agent ran on ran short of ${/ephemeral|disk/i.test(text) ? "disk" : "memory"} and the cluster evicted the agent.`,
-      fix: "Rerun it; if it happens again, a smaller size: or resources: makes the agent easier to place.",
+      fix: "Rerun it; if it happens again, a smaller compute: makes the agent easier to place.",
     };
   }
   if (DISK.test(text)) {
@@ -342,7 +342,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
       class: "disk_full",
       kind: "disk",
       message: allowed ? `The agent ran out of disk. Disk limit: ${fmt(allowed)} GiB.` : "The agent ran out of disk.",
-      fix: "Give it more with resources: { disk: … } or a larger size: (up to what your plan allows one agent), or have it write less at once — large files in parts.",
+      fix: "Give it more with compute: { disk: … } (up to what your plan allows one agent), or have it write less at once — large files in parts.",
       ...(allowed ? { used: null, allowed, unit: "GiB" as const, scope: "step" as const } : {}),
     };
   }
@@ -354,7 +354,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
       message: memGiB
         ? `The agent ran out of memory. Memory limit: ${fmt(memGiB)} GiB${used !== null ? `; last recorded peak: ${fmt(used)} GiB` : ""}.`
         : "The agent ran out of memory.",
-      fix: `Give it more with a larger size: (large, heavy) or resources: { memory: … } — up to what your plan allows one agent, ${UPGRADE} — or have it hold less at once.`,
+      fix: `Give it more with compute: { memory: … } — up to what your plan allows one agent, ${UPGRADE} — or have it hold less at once.`,
       ...(memGiB ? { used, allowed: memGiB, unit: "GiB" as const, scope: "step" as const } : {}),
     };
   }

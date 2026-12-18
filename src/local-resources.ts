@@ -1,7 +1,6 @@
 import { resolveCaps } from "./caps.ts";
-// CPU and memory on a person's own computer (FOL-240, slice 1): the same fields as the cloud — an agent's `size:` and
-// `resources:` — read with the cloud's own functions (resolveResources, readResources), set against what this computer
-// allows. The computer's budget is the person's answer, kept on the computer and never in a project's files; the limit
+// CPU and memory on a person's own computer (FOL-240): apply the agent's
+// `compute:` within the computer's limits. The computer's budget is the person's answer, kept on the computer and never in a project's files; the limit
 // in force is the lower of the two. Every open session draws on the one budget, so each records what it holds.
 //
 // This slice detects, resolves and reports. Holding a limit is the backends' (slice 2: the macOS watchdog, sampled;
@@ -10,7 +9,7 @@ import { resolveCaps } from "./caps.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { anyMemoryMi, quantityMi, readResources } from "./resources.ts";
+import { quantityMi, readCompute } from "./resources.ts";
 
 export type BudgetChoice = "light" | "balanced" | "most" | "none";
 export const BUDGET_CHOICES: readonly BudgetChoice[] = ["light", "balanced", "most", "none"];
@@ -69,28 +68,26 @@ export function parseBudget(raw: string, c: Computer): { budget: Budget } | { pr
   return { budget: out };
 }
 
-/** What an agent asks for, from its own fields: null when it writes neither `size:` nor `resources:`. The cloud's
- *  resolver (step-limits.ts, the same one run-container uses) is loaded only here, so a session stays light. */
+/** The CPU and memory an agent set, within its project’s ceilings. */
 export async function agentAsks(front: Record<string, unknown>, outer: readonly Record<string, unknown>[] = []): Promise<{ ask: Budget | null; problems: string[] }> {
+  const { computeOfClass, removedAgentCompute } = await import("./step-limits.ts");
+  const removed = removedAgentCompute(front);
+  if (removed) return { ask: null, problems: [removed.message] };
+  const read = readCompute(front.compute, "agent");
   const classes = ["small", "large", "heavy"] as const;
-  const layers = outer.map((entry, index) => ({ source: String(index), values: { size: classes.findIndex(size => size === entry.size) + 1 || undefined } }));
-  const ceiling = resolveCaps(layers).values.size;
-  const size = front.size;
-  const raw = front.resources;
-  if (size === undefined && raw === undefined && ceiling === undefined) return { ask: null, problems: [] };
-  const problems: string[] = [];
-  const cls = size === "small" || size === "large" || size === "heavy" ? size : undefined;
-  if (size !== undefined && !cls) problems.push(`size: ${String(size)} — small, large or heavy`);
-  const read = raw === undefined ? { value: {}, problems: [] } : readResources(raw);
-  problems.push(...read.problems);
-  const { resolveResources } = await import("./step-limits.ts");
-  const wanted = classes.findIndex(size => size === cls) + 1 || 2;
-  const r = resolveResources(classes[Math.min(wanted, ceiling ?? classes.length) - 1], read.value, {
-    ceiling: ceiling === undefined ? undefined : classes[ceiling - 1],
+  const layers = outer.flatMap((entry, index) => {
+    const size = classes.find(size => size === entry.size);
+    return [
+      { source: String(index), values: { ...readCompute(entry.compute).value } },
+      { source: String(index), values: size ? { ...computeOfClass(size) } : {} },
+    ];
   });
-  const cpu = Number(r.cpus);
-  const mi = anyMemoryMi(r.memory);
-  return { ask: { cpu: Number.isFinite(cpu) ? cpu : null, memoryMi: Number.isFinite(mi) ? mi : null }, problems };
+  const { values } = resolveCaps([...layers, { source: "agent", values: { ...read.value } }]);
+  const ask = values.vcpu === undefined && values.memGiB === undefined ? null : {
+    cpu: values.vcpu ?? null,
+    memoryMi: values.memGiB === undefined ? null : values.memGiB * 1024,
+  };
+  return { ask, problems: read.problems };
 }
 
 /** One resource's row: what is asked, what this computer and session allow, what is in force, how it is held. */

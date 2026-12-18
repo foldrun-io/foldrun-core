@@ -1,20 +1,4 @@
-// An agent's `resources:` — cores, memory and disk in numbers, over its
-// `size:` class's figures one key at a time:
-//
-//   size: large
-//   resources: { cpu: 2, memory: 4Gi, disk: 10Gi }
-//
-// `size:` stays the form most agents write; this is for the one that knows
-// its shape (much memory and one core for a big CSV, much disk for a video).
-// The figures are bounded and stepped the way sandbox platforms sell them,
-// so steps pack onto a node predictably and a price reads plainly. One
-// parser: `foldrun check` reports what it refuses, and the runner applies
-// what it accepts — so the two can never disagree about a value.
-//
-// Pure: no fs, no env. The class's figures come from sizeLimits
-// (run-container.ts), which resolveResources there merges these over.
-
-/** What an agent may ask for, and in what steps. */
+/** Bounds used by the retired resources field during migration. */
 export const RESOURCE_BOUNDS = {
   cpu: { min: 0.5, max: 8, step: 0.5 },
   memoryMi: { min: 256, max: 16 * 1024, step: 256 },
@@ -43,18 +27,28 @@ export function quantityMi(q: unknown): number {
   return m[2] === "Gi" || m[2] === "g" ? n * 1024 : n;
 }
 
-/** A class's memory figure in MiB, in any spelling an install may set it:
- *  bytes, Kubernetes' Ki/Mi/Gi/Ti and K/M/G/T, Docker's k/m/g/t. Wider than
- *  quantityMi, which reads only what an agent may write. NaN when none. */
+/** An install's memory figure in MiB. Accept Kubernetes quantities and
+ *  keep the binary meanings of Docker's k/m/g/t preset suffixes. */
 export function anyMemoryMi(q: unknown): number {
-  const m = /^(\d+(?:\.\d+)?)\s*(Ki|Mi|Gi|Ti|K|M|G|T|k|m|g|t|b)?$/.exec(String(q ?? "").trim());
+  return presetQuantityMi(q, true);
+}
+
+/** An install's Kubernetes disk quantity in MiB. */
+export function diskQuantityMi(q: unknown): number {
+  return presetQuantityMi(q, false);
+}
+
+function presetQuantityMi(q: unknown, docker: boolean): number {
+  const m = /^(\+?(?:\d+(?:\.\d*)?|\.\d+))\s*([KMGTPE]i|[numkKMGTPEgtb]|[eE][+-]?\d+)?$/.exec(String(q ?? "").trim());
   if (!m) return NaN;
-  const n = Number(m[1]);
   const MiB = 2 ** 20;
-  const bin: Record<string, number> = { Ki: 2 ** 10, Mi: MiB, Gi: 2 ** 30, Ti: 2 ** 40, k: 2 ** 10, m: MiB, g: 2 ** 30, t: 2 ** 40, b: 1 };
-  const dec: Record<string, number> = { K: 1e3, M: 1e6, G: 1e9, T: 1e12 };
-  const unit = m[2] ?? "b";
-  return (n * (unit in bin ? bin[unit] : dec[unit])) / MiB;
+  const bin: Record<string, number> = { Ki: 2 ** 10, Mi: MiB, Gi: 2 ** 30, Ti: 2 ** 40, Pi: 2 ** 50, Ei: 2 ** 60 };
+  const dockerUnits: Record<string, number> = { k: 2 ** 10, m: MiB, g: 2 ** 30, t: 2 ** 40, b: 1 };
+  const dec: Record<string, number> = { n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18 };
+  const unit = m[2] ?? "";
+  const scale = unit === "" ? 1 : bin[unit] ?? (docker ? dockerUnits[unit] : undefined) ?? dec[unit];
+  const bytes = /^[eE]./.test(unit) ? Number(m[1] + unit) : Number(m[1]) * scale;
+  return bytes / MiB;
 }
 
 const shown = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : Array.isArray(v) ? "a list" : "a map");
@@ -124,37 +118,39 @@ export interface ComputeAsk {
   diskGiB?: number;
 }
 
-export function readCompute(raw: unknown): { value: ComputeAsk; problems: string[] } {
+export function readCompute(raw: unknown, scope: "pool" | "agent" = "pool"): { value: ComputeAsk; problems: string[] } {
   const value: ComputeAsk = {};
   const problems: string[] = [];
   if (raw === undefined || raw === null) return { value, problems };
-  if (typeof raw !== "object" || Array.isArray(raw)) {
-    return { value, problems: [`is ${shown(raw)}, not a map — write {vcpu: 4, memory: 8Gi, disk: 40Gi}`] };
+  if (typeof raw !== "object" || (Object.getPrototypeOf(raw) !== Object.prototype && Object.getPrototypeOf(raw) !== null)) {
+    return { value, problems: [`is ${raw instanceof Date ? "a YAML date" : shown(raw)}, not a map — write {vcpu: 4, memory: 8Gi, disk: 40Gi}`] };
   }
   const r = raw as Record<string, unknown>;
   for (const k of Object.keys(r)) {
-    if (k !== "vcpu" && k !== "memory" && k !== "disk") problems.push(`\`${k}\` is not vcpu, memory or disk — it is ignored`);
+    if (k !== "vcpu" && k !== "memory" && k !== "disk") problems.push(`\`${k}\` is not vcpu, memory or disk${scope === "pool" ? " — it is ignored" : ""}`);
   }
   if (r.vcpu !== undefined && r.vcpu !== null) {
     const numeric = typeof r.vcpu === "number" || (typeof r.vcpu === "string" && /^\s*\d+(\.\d+)?\s*$/.test(r.vcpu));
     const n = numeric ? Number(r.vcpu) : NaN;
-    if (!Number.isFinite(n) || n < 0.5 || Math.round(n * 2) !== n * 2) problems.push(`vcpu: ${shown(r.vcpu)} is not a number of cores, 0.5 or more in halves`);
+    // Agents can carry fractional values inherited from an install preset.
+    const valid = scope === "agent" ? n >= 0.25 : n >= 0.5 && Number.isInteger(n * 2);
+    if (!Number.isFinite(n) || !valid) problems.push(`vcpu: ${shown(r.vcpu)} is not a number of cores, ${scope === "agent" ? "0.25 or more" : "0.5 or more in halves"}`);
     else value.vcpu = n;
   }
   if (r.memory !== undefined && r.memory !== null) {
     const mi = quantityMi(r.memory);
-    if (!Number.isFinite(mi) || mi < 256) problems.push(`memory: ${shown(r.memory)} is not a size of 256Mi or more — write 8Gi`);
+    if (!Number.isFinite(mi) || (scope === "agent" ? mi <= 0 : mi < 256)) problems.push(`memory: ${shown(r.memory)} is not ${scope === "agent" ? "a positive size in Mi or Gi" : "a size of 256Mi or more"} — write 8Gi`);
     else value.memGiB = mi / 1024;
   }
   if (r.disk !== undefined && r.disk !== null) {
     const mi = quantityMi(r.disk);
-    if (!Number.isFinite(mi) || mi < 1024) problems.push(`disk: ${shown(r.disk)} is not a size of 1Gi or more — write 40Gi`);
+    if (!Number.isFinite(mi) || (scope === "agent" ? mi <= 0 : mi < 1024)) problems.push(`disk: ${shown(r.disk)} is not ${scope === "agent" ? "a positive size in Mi or Gi" : "a size of 1Gi or more"} — write 40Gi`);
     else value.diskGiB = mi / 1024;
   }
   return { value, problems };
 }
 
-export function computeProblem(v: unknown): string | null {
-  const { problems } = readCompute(v);
+export function computeProblem(v: unknown, scope?: "pool" | "agent"): string | null {
+  const { problems } = readCompute(v, scope);
   return problems.length ? problems.join("; ") : null;
 }

@@ -2296,7 +2296,7 @@ function engineCpus(): number {
  *
  * Docker reads b/k/m/g (binary) and refuses Kubernetes' Mi and Gi outright
  * ("invalid suffix: 'mi'", Docker 29). The class defaults for small and
- * heavy are Kubernetes quantities (1Gi, 8Gi), and `resources: memory` is
+ * heavy are Kubernetes quantities (1Gi, 8Gi), and `compute: memory` is
  * normalised to Mi, so before 26 Oct 2026 every small and heavy step failed
  * to start on the docker executor; only large's `2g` worked. Binary suffixes
  * become whole bytes (1.5Gi has no Docker spelling), Docker's own pass
@@ -2423,15 +2423,16 @@ export interface RunInContainerArgs {
   stopRequested?: () => boolean;
   /** The reservation class — which limits this step's sandbox holds. */
   size?: "small" | "large" | "heavy";
-  /** The class's figures with the agent's `resources:` over them
-   *  (resolveResources). Absent: the class's own. */
+  /** The sandbox's effective compute limits. Absent: use the executor's defaults. */
   limits?: StepLimits;
   /** Re-attach to a sandbox a previous driver started, instead of creating
    *  one: its handle, and how many output lines that driver had applied.
    *  The executor replays nothing before `consumed`, and reads the step's
    *  files back from the sandbox's own copy-in snapshot. */
   /** `cursor`: what `consumed` counts — "seq" the driver's line numbers (FOL-717), "line" or unsaid the log's lines. */
-  resume?: { ref: string; consumed: number; cursor?: "line" | "seq" } | null;
+  resume?: { ref: string; consumed: number; cursor?: "line" | "seq"; diskGiB?: number } | null;
+  /** A configuration error that prevents starting a replacement sandbox. */
+  startProblem?: string;
   /** Called by an executor that can be resumed: when its sandbox exists
    *  (consumed 0), and before each output line it applies. The runner
    *  records these on the step, so the next driver knows where to attach. */
@@ -2553,7 +2554,7 @@ export function k8sMemory(value: string): string {
   return `${m[1]}${{ b: "", k: "Ki", m: "Mi", g: "Gi", t: "Ti" }[m[2]]}`;
 }
 
-// The class figures and an agent's resources: over them live in step-limits.ts (light, for foldrun code too).
+// Keep sandbox presets available here for existing executor callers.
 export { sizeLimits, resolveResources, classDisk, type StepLimits } from "./step-limits.ts";
 import { resolveResources, type StepLimits } from "./step-limits.ts";
 

@@ -680,7 +680,9 @@ export function deployIssues(
       continue; // unparseable frontmatter is its own report
     }
     for (const p of frontmatterProblems(kind, front, () => null)) {
-      if (p.level === "error" && (p.rule === "config/conflict" || p.rule === "config/misplaced" || p.rule === "config/idempotency-with-debounce" || (p.rule === "config/invalid-value" && p.key === "model"))) at(f.path, `${p.message} [${p.rule}]`);
+      const invalidAgentCompute = kind === "agent" && p.key === "compute"
+        && (p.rule === "config/invalid-value" || p.rule === "config/wrong-type");
+      if (p.level === "error" && (invalidAgentCompute || p.rule === "config/removed-field" || p.rule === "config/conflict" || p.rule === "config/misplaced" || p.rule === "config/idempotency-with-debounce" || (p.rule === "config/invalid-value" && p.key === "model"))) at(f.path, `${p.message} [${p.rule}]`);
     }
   }
 

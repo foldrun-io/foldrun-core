@@ -33,8 +33,9 @@ import { resolveAgentPath } from "./confine.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
 import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
-import { retiredScriptPath, runStepInContainer, resolveResources, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
-import { readResources, readCompute, hasOverride, anyMemoryMi } from "./resources.ts";
+import { retiredScriptPath, runStepInContainer, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
+import { readCompute, anyMemoryMi } from "./resources.ts";
+import { computeFields, computeLine, computeOfClass, removedAgentCompute, resolveAgentCompute } from "./step-limits.ts";
 import { hostSafeEnv, platformApiUrl } from "./host-env.ts";
 import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvName, declaredEnv, OWN_KEYS_OFF } from "./model-credential.ts";
 import { isProxyEnvName } from "./env-names.ts";
@@ -769,15 +770,16 @@ type SizeClass = keyof typeof SIZE_RANK;
  *  want of memory or disk (`roomEndedAt`, the executor's own word, never an
  *  error's text), or the class an earlier job was already moved to. Null
  *  when nothing moves it. `ceiling` is true when one was ended at heavy. */
-function delegateSizeFloor(jobs: Pick<StepRecord, "roomEndedAt" | "sizeUp">[]): { up: "large" | "heavy" | null; ceiling: boolean } {
+function delegateSizeFloor(jobs: Pick<StepRecord, "roomEndedAt" | "sizeUp" | "sizeCeiling">[]): { up: "large" | "heavy" | null; ceiling: boolean } {
   let rank = 0;
   let ceiling = false;
   for (const j of jobs) {
+    const cap = SIZE_RANK[j.sizeCeiling ?? "heavy"];
     if (j.roomEndedAt) {
-      if (j.roomEndedAt === "heavy") ceiling = true;
+      if (SIZE_RANK[j.roomEndedAt] >= cap) ceiling = true;
       else rank = Math.max(rank, SIZE_RANK[j.roomEndedAt] + 1);
     }
-    if (j.sizeUp) rank = Math.max(rank, SIZE_RANK[j.sizeUp]);
+    if (j.sizeUp) rank = Math.max(rank, Math.min(SIZE_RANK[j.sizeUp], cap));
   }
   return { up: rank === 2 ? "heavy" : rank === 1 ? "large" : null, ceiling };
 }
@@ -839,20 +841,15 @@ export function agentRuntimeSpec(tenant: string, workspace: string, agentDir: st
   return mergeRuntimes(ownRuntime(front, agentDir, tenant), ...tools);
 }
 
-/** The node disk one agent's steps may write: its `size:` class's, or its
- *  own `resources: disk` over it — the figure the runner gives its pod. */
+/** Disk needed when building the agent’s runtime ahead of a run. */
 export function agentDisk(agentDir: string): string {
   const file = path.join(agentDir, "agent.md");
-  let front: Record<string, unknown> = {};
   try {
-    // The step's own parser: it lifts `guardrail: { resources: … }` to the
-    // top, so both spellings of a disk override count here as they do there.
-    if (fs.existsSync(file)) front = configMatter(fs.readFileSync(file, "utf8")).data as Record<string, unknown>;
+    const front = configMatter(fs.readFileSync(file, "utf8")).data;
+    return computeFields(readCompute(front.compute, "agent").value).disk ?? classDisk();
   } catch {
-    /* frontmatter that does not parse: the class default, as `check` reports it */
+    return classDisk();
   }
-  const size: "small" | "large" | "heavy" = front.size === "small" ? "small" : front.size === "heavy" ? "heavy" : "large";
-  return resolveResources(size, readResources(front.resources).value).disk ?? classDisk(size);
 }
 
 /** Every distinct runtime a workspace's agents need, with who needs it and
@@ -1519,6 +1516,7 @@ export function agentContext(
    *  The model, door, payer and budget are the agent's as usual. */
   bare = false,
   localEnv: Record<string, string> = {},
+  reattaching = false,
 ) {
   // agentDir is <data>/<tenant>/projects/<workspace>/agents/<agent>, so the
   // workspace a secret should resolve against is two levels up.
@@ -1526,6 +1524,10 @@ export function agentContext(
   const parsedFront = configMatter(
     fs.readFileSync(path.join(agentDir, "agent.md"), "utf8"),
   );
+  const removed = removedAgentCompute(parsedFront.data);
+  if (removed && !reattaching) throw new Error(`config/removed-field: ${removed.message}`);
+  const compute = readCompute(parsedFront.data.compute, "agent");
+  if (compute.problems.length) throw new Error(`compute: ${compute.problems.join("; ")}`);
   const body = parsedFront.content;
   const front: typeof parsedFront.data = bare ? withoutGrants(parsedFront.data) : parsedFront.data;
   // A turn of the project's shared coding agent (FOL-550) gets no secret at
@@ -1918,18 +1920,6 @@ export function agentContext(
   // the proxy's health keys.
   Object.assign(secretScopes, remoteScopes);
   const { missing: missingDeclared } = resolveSecrets(tenant, declared, workspace);
-
-  // The step's pod size. Three classes, not a dial: a size is a price and a
-  // promise, and three of each is a menu while ten is a support queue. Default
-  // is large — the install's configured limits — so existing agents change
-  // nothing. `size: small` is the opt-in for agents that wait on APIs more
-  // than they work; `size: heavy` for a rendered browser or real data in
-  // memory. Memory and cores are hard ceilings per class and bill at the
-  // class rate (cores capped since 26 Oct 2026), so heavy both may use more
-  // and costs more. The actuals line in any trace — busy, throttled, peak —
-  // is the evidence for right-sizing.
-  const size: "small" | "large" | "heavy" =
-    front.size === "small" ? "small" : front.size === "heavy" ? "heavy" : "large";
 
   // Provider: which endpoint the model calls run against. Anthropic by
   // default; an Anthropic-compatible gateway (z.ai, LiteLLM, OpenRouter) by
@@ -2590,7 +2580,7 @@ export function agentContext(
     apiWarnings,
     secretScopes,
     missingTools,
-    size,
+    compute: compute.value,
     // Definitions that exist but could not be read. Carried alongside the
     // missing ones so the step can tell "you never made this" apart from
     // "it's right there with a typo in it".
@@ -3277,13 +3267,13 @@ async function runStepBody(
     configCapLayer("team", teamCaps, "month"),
     configCapLayer("project", projectCaps, "month"),
     ...inheritedFlowCaps.map(front => configCapLayer("source flow", front)),
-    configCapLayer("flow", flowCaps ?? undefined),
+    configCapLayer("flow", runRecord?.compute ? { ...flowCaps, compute: undefined } : flowCaps ?? undefined),
     ...(step.nestedCaps ?? []).map((front) => configCapLayer("subflow", front)),
     configCapLayer("run", runRecord?.runCaps),
   ];
   const { values: caps } = resolveCaps([
     ...outerCaps,
-    configCapLayer("agent", agentCaps),
+    configCapLayer("agent", agentCaps, "run", "agent"),
     configCapLayer("step", { limits: step.limits, max_turns: step.maxTurns, timeout: step.timeout }),
   ], DEFAULT_CALL_CAPS);
   const timeout = caps.timeout;
@@ -3622,6 +3612,9 @@ async function runStepBody(
   };
 
   try {
+    const removed = agentCaps && removedAgentCompute(agentCaps);
+    const startProblem = removed ? `config/removed-field: ${removed.message}` : undefined;
+    if (startProblem && !step.sandbox) throw new Error(startProblem);
     // An `openapi:` URL is fetched (and cached a day) before the context is
     // assembled, because assembling it is synchronous and the document has
     // to be on disk by then. Failures are lines in the trace, not a failed
@@ -3655,7 +3648,7 @@ async function runStepBody(
       front, clockEnv, clock, systemPrompt: contextPrompt, promptForSecond, promptLayers, allowed, disallowedTools, disabled, apiTools, scriptTools,
       secretEnv, secretScopes, missingSecrets, missingTools, runtime,
       unknownTools, shadowed, legacyUse, retiredTools, mcpServers, mcpNames,
-      apiSpecs, scriptSpecs, brokenTools, size: agentSize,
+      apiSpecs, scriptSpecs, brokenTools, compute: agentCompute,
       remotes, remoteOnlySecrets, remoteSecretEnv,
       providerEnv, providerLabel, providerSecrets, providerWarnings, formatWarning,
       searchChoice, fetchChoice, actionChoices, web, language, region,
@@ -3669,7 +3662,7 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv);
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox));
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this agent holds no tools — it only writes the summary");
@@ -3699,18 +3692,37 @@ async function runStepBody(
     // And each layer's size and hash, so a later reader can say which part
     // of the prompt changed between this step and the agent's last.
     step.promptLayers = promptLayers;
-    const requestedSize = step.sizeUp ?? agentSize;
-    const size = SIZES[Math.min(sizeCap(requestedSize)!, caps.size ?? SIZES.length) - 1];
-    const asked = readResources(front.resources);
-    for (const p of asked.problems) push("error", `resources: ${p}`);
-    const outerSize = resolveCaps(outerCaps).values.size;
-    const limits = resolveResources(size, asked.value, {
-      atLeastClass: !!step.sizeUp && size === step.sizeUp,
-      ceiling: outerSize === undefined ? undefined : SIZES[outerSize - 1],
-    });
+    const classCeiling = resolveCaps(outerCaps).values.size;
+    const maxSize = classCeiling === undefined ? undefined : SIZES[classCeiling - 1];
+    const computeCaps = [
+      ...outerCaps.map(({ source, values }) => ({
+        source,
+        values: { vcpu: values["compute.vcpu"], memGiB: values["compute.memGiB"], diskGiB: values["compute.diskGiB"] },
+      })),
+      { source: "run pool", values: { ...runRecord?.compute } },
+      { source: "size ceiling", values: maxSize ? { ...computeOfClass(maxSize) } : {} },
+      { source: "plan or install", values: { ...await platform.sandboxComputeCaps?.(tenant) } },
+    ];
+    const baseline = SIZES[Math.min(sizeCap(step.sizeUp ?? "large")!, classCeiling ?? SIZES.length) - 1];
+    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps);
+    const small = computeOfClass("small");
+    const heavy = computeOfClass("heavy");
+    const fits = (cap: ReturnType<typeof computeOfClass>) => Number(limits.cpus) <= cap.vcpu &&
+      anyMemoryMi(limits.memory) / 1024 <= cap.memGiB && anyMemoryMi(limits.disk) / 1024 <= cap.diskGiB;
+    const hasHeavyRoom = anyMemoryMi(limits.memory) / 1024 >= heavy.memGiB &&
+      anyMemoryMi(limits.disk) / 1024 >= heavy.diskGiB;
+    const size: SizeClass = fits(small) ? "small" : hasHeavyRoom ? "heavy" : baseline;
+    // Retry presets can raise only omitted dimensions. Record whether the
+    // next preset would actually have more memory or disk before suggesting it.
+    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps);
+    if (anyMemoryMi(retry.memory) <= anyMemoryMi(limits.memory) && anyMemoryMi(retry.disk) <= anyMemoryMi(limits.disk)) {
+      step.sizeCeiling = size;
+    }
     // What the sandbox holds while it exists — `step.holding`, what the
     // account's compute in use sums (Settings, `foldrun usage compute`).
     const held = { cpus: heldCores(limits.cpus, process.env.FOLDRUN_RUN_ISOLATION), memGiB: memoryGiB(limits.memory), diskGiB: memoryGiB(limits.disk ?? classDisk(size)) };
+    const recordedHold = step.sandbox ? step.holding ?? step.goes?.find(go => go.go === step.attemptId)?.reserved : undefined;
+    let sandboxHeld = recordedHold ?? held;
 
     // oauth2 secrets become live access tokens here — the one async moment
     // in secret resolution, at the last host-side point before anything is
@@ -5663,7 +5675,12 @@ async function runStepBody(
         // Resume: a sandbox a previous driver left running, recorded on the
         // step. Consumed once — a fresh attempt after this one (a retry, a
         // fallback) starts its own sandbox.
-        resume: step.sandbox && step.sandbox.kind === isolation ? { ref: step.sandbox.ref, consumed: step.sandbox.consumed, ...(step.sandbox.cursor ? { cursor: step.sandbox.cursor } : {}) } : null,
+        resume: step.sandbox && step.sandbox.kind === isolation ? {
+          ref: step.sandbox.ref, consumed: step.sandbox.consumed,
+          ...(step.sandbox.cursor ? { cursor: step.sandbox.cursor } : {}),
+          diskGiB: recordedHold?.diskGiB,
+        } : null,
+        ...(startProblem ? { startProblem } : {}),
         // Checkpoint: where the executor is, on the record, so a driver
         // that inherits this run can attach where this one left off. The
         // executor calls it before applying each line; the line's own emit
@@ -5676,7 +5693,8 @@ async function runStepBody(
           // inherits this run keeps when it re-attaches.
           if (sandboxGoId) step.attemptId = sandboxGoId;
           // The sandbox exists: past the room gate, it now holds its figures.
-          if (consumed === 0) step.holding = held;
+          if (fresh) sandboxHeld = held;
+          if (consumed === 0) step.holding = sandboxHeld;
           // And its go's row says from when (FOL-713 B3b-4): the go started.
           if (consumed === 0 && sandboxGoId) {
             const g = step.goes?.find((x) => x.go === sandboxGoId);
@@ -5742,6 +5760,7 @@ async function runStepBody(
         // is never handed a reference an earlier go's checkpoint left, which
         // would be the sandbox that just ended.
         if (!firstGo && a.resume) a = { ...a, resume: null };
+        if (!a.resume && startProblem) throw new Error(startProblem);
         // Its price list in hand before the gates below (a slow fetch never
         // sits after the last one, Codex on B3b-4a r3).
         if (billedGoes()) await catalogFor(!!(a as { [ON_FALLBACK]?: boolean })[ON_FALLBACK]);
@@ -5828,8 +5847,9 @@ async function runStepBody(
         // An executor that cannot report its sandbox (Docker: no room gate,
         // it starts at once) holds from the call; one that can says so at
         // its first checkpoint, after any wait for room.
+        if (!a.resume) sandboxHeld = held;
         if (!platform.sandboxResumable(isolation!)) {
-          step.holding = held;
+          step.holding = sandboxHeld;
           // Started: no longer waiting for room (an executor that can
           // report its sandbox clears this at its first checkpoint).
           step.roomWait = null;
@@ -6309,9 +6329,10 @@ async function runStepBody(
       // is per core-second and per GiB-second, and what was held must come
       // from the record, never from what the config says at billing time.
       step.size = size;
-      if (hasOverride(asked.value)) step.resources = asked.value;
+      step.compute = Object.keys(agentCompute).length ? computeFields(agentCompute) : undefined;
+      delete step.resources;
       // Cores, GiB and disk (27 Oct 2026): all three are billed as held.
-      step.reserved = held;
+      step.reserved = sandboxHeld;
       // The go the step's figures stand on: its row says the same (each go's
       // seconds are its own; the step's are their sum, recordAttempt). A
       // receipt (the go had returned before this driver re-attached) stands:
@@ -7513,8 +7534,9 @@ export function launchCaps(
     let front: Record<string, unknown> | undefined;
     try { front = readFrontmatter(path.join(root, "agents", agent, "agent.md")); } catch { /* The run checks the agent separately. */ }
     return [[
-      ...outer, ...(step.nestedCaps ?? []).map(nested => configCapLayer("subflow", nested)),
-      configCapLayer(agent, front),
+      ...outer, ...(step.nestedCaps ?? []).map(nested => configCapLayer("subflow", { ...nested, compute: undefined })),
+      // Agent compute limits a single sandbox, while a launch override caps the run pool.
+      configCapLayer(agent, { ...front, compute: undefined }),
       configCapLayer("flow line", { limits: step.limits, max_turns: step.maxTurns, timeout: step.timeout }),
     ]];
   }));
@@ -9688,13 +9710,14 @@ function driveRunInner(
             // From the same history the next job is sized from, so a job
             // that ends late never promises a class another already failed at.
             const floor = delegateSizeFloor(jobsFor());
-            const next = floor.up && !floor.ceiling && SIZE_RANK[floor.up] > SIZE_RANK[ran] ? floor.up : null;
+            const next = floor.up && !floor.ceiling && SIZE_RANK[floor.up] > SIZE_RANK[ran] &&
+              SIZE_RANK[floor.up] <= SIZE_RANK[child.sizeCeiling ?? "heavy"] ? floor.up : null;
             room =
-              `${agent}'s sandbox was ended for want of memory or disk at size: ${ran}${held}, before the job finished. ` +
+              `${agent}'s sandbox was ended for want of memory or disk with the ${ran} preset${held}, before the job finished. ` +
               `Anything it had already done outside (a form sent, a message posted) still stands, and only the files listed with this reply came back: check what was done before asking for it again. ` +
               (next
-                ? `A job handed to ${agent} again in this run asks for size: ${next} (refused if the organization's limits do not allow it). To make it lasting, its agent.md needs \`size: ${next}\`, and a \`resources:\` memory or disk figure there, if any, raised or removed.`
-                : `Size: heavy, the largest class, has been tried: its agent.md needs \`resources:\` with more memory or disk, or the job must be smaller.`) +
+                ? `A job handed to ${agent} again can grow within its caps. To give it more room, edit its agent.md, for example \`${computeLine(computeOfClass(next))}\`.`
+                : `Give the agent more memory or disk with \`compute:\` within its flow, project, organization and plan limits, or give it a smaller job.`) +
               "\n";
           }
           return {

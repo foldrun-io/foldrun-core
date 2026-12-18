@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
+import { keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, launchCaps, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
 import { parseFlow, readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -70,7 +70,7 @@ test("retry: waits with backoff, and an OOM-killed attempt comes back one size u
   });
 });
 
-test("resources: reaches the sandbox and the bill, and an OOM retry never holds it below the bigger class", async () => {
+test("compute reaches the sandbox and the bill, and an OOM retry retains explicit limits", async () => {
   const seen: RunInContainerArgs["limits"][] = [];
   const heldDuring: unknown[] = [];
   const fake: Fake = async (args) => {
@@ -90,22 +90,18 @@ test("resources: reaches the sandbox and the bill, and an OOM retry never holds 
     await withFake(fake, true, async (ws) => {
       fs.writeFileSync(
         path.join(ws, "agents/worker/agent.md"),
-        "---\nname: worker\ndescription: works\nguardrail:\n  resources: { cpu: 1, memory: 3Gi, disk: 12Gi, gpu: 1 }\n---\n\nWork.\n",
+        "---\nname: worker\ndescription: works\nguardrail:\n  compute: { vcpu: 1, memory: 3Gi }\n---\n\nWork.\n",
       );
       const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
       const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
       assert.equal(done?.status, "completed");
       const s = done!.steps[0];
-      // First attempt at large: the agent's numbers over the class's.
-      assert.deepEqual(seen[0], { cpus: "1", memory: "3072Mi", disk: "12Gi" });
-      // After the OOM, heavy: cores, memory and disk all raised to heavy's
-      // (12Gi < heavy's 20Gi, so the class's disk — null — applies).
-      assert.deepEqual(seen[1], { cpus: "4", memory: "8Gi", disk: null });
-      assert.deepEqual(s.reserved, { cpus: 4, memGiB: 8, diskGiB: 20 }, "the bill reads what was held — disk too (27 Oct 2026)");
-      assert.deepEqual(s.resources, { cpu: 1, memory: "3072Mi", disk: "12Gi" }, "what was asked is on the record");
-      assert.deepEqual(readRun("acme", "desk", run.id)!.steps[0].resources, s.resources, "the original request survives persistence");
-      assert.ok(s.events.some((e) => /resources: `gpu` is not one of cpu, memory, disk/.test(e.text)), "a dropped key is said");
-      assert.deepEqual(heldDuring.slice(0, 2), [null, { cpus: 1, memGiB: 3, diskGiB: 12 }], "nothing held until the sandbox exists");
+      assert.deepEqual(seen[0], { cpus: "1", memory: "3Gi", disk: "8Gi" });
+      assert.deepEqual(seen[1], { cpus: "1", memory: "3Gi", disk: "20Gi" });
+      assert.deepEqual(s.reserved, { cpus: 1, memGiB: 3, diskGiB: 20 });
+      assert.deepEqual(s.compute, { vcpu: 1, memory: "3Gi" });
+      assert.deepEqual(readRun("acme", "desk", run.id)!.steps[0].compute, s.compute);
+      assert.deepEqual(heldDuring.slice(0, 2), [null, { cpus: 1, memGiB: 3, diskGiB: 8 }]);
       assert.equal(s.holding, null, "nothing held once the attempt ended");
     });
   } finally {
@@ -116,26 +112,30 @@ test("resources: reaches the sandbox and the bill, and an OOM retry never holds 
   }
 });
 
-test("a step whose driver died is re-attached, not re-run, when the executor can resume", async () => {
+test("a step whose driver died can reattach to a sandbox started with legacy compute fields", async () => {
   const calls: RunInContainerArgs[] = [];
   const fake: Fake = async (args) => {
     calls.push(args);
     return { status: "completed", result: "carried on", costUsd: 0 };
   };
   await withFake(fake, true, async (ws) => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\nsize: large\nresources: {cpu: 1}\n---\nWork.\n");
     // The record a rolled worker leaves behind: the step running, its pod
     // named, two lines already applied, attempt 1 of 2.
     const run = createFlowRun("acme", "desk", [step({ retry: 1 })], "f", "running");
     run.steps[0].status = "running";
     run.steps[0].attempts = 1;
     run.steps[0].sandbox = { kind: "fake", ref: "pod-abc", consumed: 2, since: new Date().toISOString() };
+    run.steps[0].holding = { cpus: 1, memGiB: 4, diskGiB: 12 };
     writeRun("acme", "desk", run);
     await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
     const done = readRun("acme", "desk", run.id)!;
     assert.equal(done.status, "completed");
+    assert.equal(done.steps[0].result, "carried on");
     assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0].resume, { ref: "pod-abc", consumed: 2 }, "the executor was told where to attach");
+    assert.deepEqual(calls[0].resume, { ref: "pod-abc", consumed: 2, diskGiB: 12 }, "the executor was given the existing sandbox and its disk allowance");
     assert.equal(done.steps[0].attempts, 1, "a resume is the same attempt, not a retry");
+    assert.deepEqual(done.steps[0].reserved, { cpus: 1, memGiB: 4, diskGiB: 12 }, "reattach keeps the sandbox’s original compute");
     assert.ok(done.steps[0].events.some((e) => /re-attaching to the running sandbox \(pod-abc, 2 lines already applied\)/.test(e.text)));
     assert.equal(done.steps[0].sandbox, null);
     assert.ok(fs.existsSync(path.join(ws, "runs", `${run.id}.json`)));
@@ -263,17 +263,38 @@ test("a run carries its flow's compute:, and a step's disk is held, waited with 
     return { status: "completed", result: "ok", costUsd: 0, timing: { sandboxMs: 0, totalMs: 10_000 } };
   };
   await withFake(fake, true, async (ws) => {
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\ncompute: { vcpu: 1, memory: 6Gi }\n---\n");
     fs.mkdirSync(path.join(ws, "flows"), { recursive: true });
     fs.writeFileSync(path.join(ws, "flows/f.md"), "---\ncompute: { vcpu: 2, disk: 20Gi }\n---\n\n1. [[worker]] — work\n");
-    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ndescription: works\nsize: heavy\nresources: { disk: 30Gi }\n---\n\nWork.\n");
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ndescription: works\ncompute: { vcpu: 4, memory: 8Gi, disk: 30Gi }\n---\n\nWork.\n");
     const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    // Older records stamped the pool without a flowCaps object for a compute-only flow.
+    delete run.flowCaps;
     writeRun("acme", "desk", run);
-    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    fs.writeFileSync(path.join(ws, "flows/f.md"), "---\ncompute: { vcpu: 2, disk: 10Gi }\n---\n\n1. [[worker]] — work\n");
+    registerPlatform({ sandboxComputeCaps: async () => ({ vcpu: 3, memGiB: 4, diskGiB: 25 }) });
+    try {
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    } finally {
+      registerPlatform({ sandboxComputeCaps: undefined });
+    }
     const done = readRun("acme", "desk", run.id)!;
     assert.deepEqual(done.compute, { vcpu: 2, diskGiB: 20 }, "the flow's pool, on the run");
-    assert.equal(done.steps[0].reserved?.diskGiB, 30, "the bill's record holds the disk the step was allowed");
-    assert.equal(runComputeMeter(done).diskGibSecs, 300, "10 s × 30 GiB");
+    assert.deepEqual(done.steps[0].reserved, { cpus: 1, memGiB: 4, diskGiB: 20 }, "the smallest value in each dimension reaches the meter");
+    assert.deepEqual(seen[0].limits, { cpus: "1", memory: "4Gi", disk: "20Gi" });
+    assert.equal(runComputeMeter(done).diskGibSecs, 200, "10 s × 20 GiB");
     assert.equal(seen[0].room?.key, `${run.id}#0`, "its tie-break key");
+  });
+});
+
+test("a launch can lower the run pool while agents keep smaller sandbox limits", async () => {
+  await withFake(async () => { throw new Error("unexpected launch"); }, false, async (ws) => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\ncompute: { vcpu: 1 }\n---\n");
+    const flow = parseFlow("f.md", "---\ncompute: { vcpu: 4 }\n---\n\n1. [[worker]] — work\n2. [[worker]] — work again\n");
+    const caps = { compute: { vcpu: 2 } };
+    const nested = flow.steps.map(step => ({ ...step, nestedCaps: [{ compute: { vcpu: 0.5 } }] }));
+    assert.deepEqual(launchCaps("acme", "desk", nested, flow, caps), caps);
+    assert.throws(() => launchCaps("acme", "desk", flow.steps, flow, { compute: { vcpu: 5 } }), { code: "cap_override" });
   });
 });
 
@@ -1114,5 +1135,22 @@ test("a first attempt refused at launch keeps the request out of actual settings
     } finally {
       registerPlatform({ platformKeyAllowed: allowed });
     }
+  });
+});
+
+test("an old agent fails with the replacement before launching its sandbox", async () => {
+  let launches = 0;
+  await withFake(async () => {
+    launches++;
+    return { status: "completed", result: "unexpected", costUsd: 0 };
+  }, true, async (ws) => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nsize: small\nresources: { cpu: 0.5 }\n---\nWork.\n");
+    const run = createFlowRun("acme", "desk", [step()], "f", "running");
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const failed = readRun("acme", "desk", run.id)!;
+    assert.equal(failed.steps[0].status, "failed");
+    assert.match(failed.steps[0].events.map(event => event.text).join("\n"), /config\/removed-field.*compute: \{vcpu: 0.5, memory: 1Gi, disk: 2Gi\}/);
+    assert.equal(launches, 0);
   });
 });

@@ -761,7 +761,7 @@ Hosts should not backfill missed scheduled occurrences beyond a bounded catch-up
 
 Beside the trigger, a flow's frontmatter may carry `budget: 5` — the most one run of it may spend, in USD. A literal, never an expression, so the cap is readable off the file. It is checked between groups: the group that crosses it is the last one that runs, the remaining steps are skipped as "over budget", and the run fails saying so. The workspace's monthly `budget:` in AGENTS.md still applies on top.
 
-`[[name]]` is the format's one reference syntax, and the rule for where it may appear is one sentence: **if it names a file, you can link it.** Agents, flows, skills, tools, knowledge and memory are files; secrets, `model:`, `size:` and `effort:` are values. So a frontmatter field that names files — `tools:`, `skills:`, `agents:`, a step's `delegate:`, a flow's `after:` — accepts a link or a bare name and reads both as the same name, and hosts must offer `[[` completion inside them. The brackets carry one distinction: a linked name can only mean one of the author's own files, so in `tools:` a bare `search` is the runtime's group and `[[search]]` is `tools/search.md` — which is how a tool named after a built-in is granted at all. Prefer the block form when linking (`- [[site_repo]]`); to YAML `[[x]]` is a nested list, which is why the inline `tools: [read, [[site_repo]]]` parses but reads badly. In a flow's step line the first link is structural — it names the agent (or `flow:`) the step runs, parsed and validated. Anywhere prose reaches a model — a step's instruction, an agent's prompt — a `[[link]]` naming a knowledge or memory document (by filename, or by its `title:`/`name:` frontmatter, compared case- and separator-insensitively) or a `storage/` path — or a workspace folder itself (`[[storage/]]`, `[[state/]]`) — resolves to the real agent-relative path before the prompt is built. Unresolved links pass through as written: the syntax is sugar over paths, never a gate in front of them.
+`[[name]]` is the format's one reference syntax, and the rule for where it may appear is one sentence: **if it names a file, you can link it.** Agents, flows, skills, tools, knowledge and memory are files; secrets, `model:`, `compute:` and `effort:` are values. So a frontmatter field that names files — `tools:`, `skills:`, `agents:`, a step's `delegate:`, a flow's `after:` — accepts a link or a bare name and reads both as the same name, and hosts must offer `[[` completion inside them. The brackets carry one distinction: a linked name can only mean one of the author's own files, so in `tools:` a bare `search` is the runtime's group and `[[search]]` is `tools/search.md` — which is how a tool named after a built-in is granted at all. Prefer the block form when linking (`- [[site_repo]]`); to YAML `[[x]]` is a nested list, which is why the inline `tools: [read, [[site_repo]]]` parses but reads badly. In a flow's step line the first link is structural — it names the agent (or `flow:`) the step runs, parsed and validated. Anywhere prose reaches a model — a step's instruction, an agent's prompt — a `[[link]]` naming a knowledge or memory document (by filename, or by its `title:`/`name:` frontmatter, compared case- and separator-insensitively) or a `storage/` path — or a project folder itself (`[[storage/]]`, `[[state/]]`) — resolves to the real agent-relative path before the prompt is built. Unresolved links pass through as written: the syntax is sugar over paths, never a gate in front of them.
 
 The idiom hosts and authors should follow: **link what you read, spell out what you write.** A link points at something that exists — an input. An output destination does not exist yet, so it stays a literal path.
 
@@ -830,19 +830,18 @@ The isolation boundary is the **run**, not the individual script. A single agent
 
 Long-lived per-agent containers are **not** recommended: state leaks between runs and tenants, and idle capacity is paid for whether or not anything runs.
 
-### Reservation classes — `size`
+### Sandbox compute
 
-A step declares how much sandbox it needs with `size:` in the agent's frontmatter (or a flow step's options, nearest wins). The host maps each class to a memory ceiling and a compute rate:
+Set `compute: {vcpu: 2, memory: 4Gi, disk: 8Gi}` in an agent's
+frontmatter. The host fills omitted dimensions with its configured defaults.
+For each dimension it applies the tightest limit from the agent, flow,
+project, organization and plan. The top-level flow, project and organization can
+also cap combined reservations. A called flow's cap applies to each
+sandbox it starts. Those sandboxes share the top-level run's pool.
 
-| `size` | Reference memory | CPU | For |
-|---|---|---|---|
-| `small` | 1Gi | burstable | agents that mostly wait on an API |
-| `large` (default) | 2Gi | burstable | ordinary model work |
-| `heavy` | 8Gi | burstable | a rendered browser, or real data in memory |
-
-The figures are the host's to set (env-tunable), but the **shape** is normative: memory is a **hard ceiling** and CPU is **not capped**. This is because the two resources fail differently. CPU is compressible — a step over its share is throttled, so capping it only wastes idle cores the customer is paying for. Memory is not — a step over its ceiling is killed by the kernel, and on a single-node host an *uncapped* runaway takes the control plane and every other tenant's runs down with it. So the ceiling exists to bound the blast radius, not to ration.
-
-Because a bigger class costs more (more GiB-seconds, a higher compute rate) and the price is billed from the class the step **actually held** — recorded on the run, not read from config at billing time — right-sizing is the author's own interest to get right. A host must not bill a class the step did not hold, and must treat a step with no recorded reservation (from before sizing existed) as the default class.
+Enforce the sandbox's CPU and memory limits. On Kubernetes, also enforce
+its ephemeral disk limit. Record the compute actually reserved on the run
+and use that record to meter the sandbox.
 
 **Copy, don't bind-mount.** Hosts should copy the agent's directory into the container and copy `outputs/` back out, rather than bind-mounting it. Bind mounts require the host path to be in the container runtime's shared-paths configuration and fail *silently* (an empty mount) when it isn't — and copying additionally prevents a script from corrupting the source tree. Any Docker-compatible CLI then works unchanged: Docker Engine, colima, Podman, nerdctl, OrbStack.
 

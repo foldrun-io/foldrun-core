@@ -25,7 +25,7 @@ export interface JournalRecord {
   tenant: string;
   workspace: string;
   id: string;
-  files: { path: string; before: null; after: string | null; base?: string | null; handed?: string | null; enc?: "base64" }[];
+  files: { path: string; before: null; after: string | null; base?: string | null; handed?: string | null; sourceEntry?: string | null; enc?: "base64" }[];
   by: string;
   message: string;
   at: string;

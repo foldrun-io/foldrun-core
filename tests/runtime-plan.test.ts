@@ -157,10 +157,10 @@ test("the plan carries the most disk any agent sharing the runtime may write", (
   withWorkspace(
     {
       // Sorted by name: the small one opens the entry, the heavy one must raise it.
-      "agents/a-small/agent.md": agent("read", "size: small\nruntime:\n  packages: [manim]\n"),
-      "agents/z-heavy/agent.md": agent("read", "size: heavy\nruntime:\n  packages: [manim]\n"),
-      "agents/own/agent.md": agent("read", "size: small\nresources: { disk: 30Gi }\nruntime:\n  npm: [sharp]\n"),
-      "agents/guarded/agent.md": agent("read", "size: small\nguardrail: { resources: { disk: 12Gi } }\nruntime:\n  npm: [jimp]\n"),
+      "agents/a-small/agent.md": agent("read", "compute: { disk: 2Gi }\nruntime:\n  packages: [manim]\n"),
+      "agents/z-heavy/agent.md": agent("read", "compute: { disk: 20Gi }\nruntime:\n  packages: [manim]\n"),
+      "agents/own/agent.md": agent("read", "compute: { disk: 30Gi }\nruntime:\n  npm: [sharp]\n"),
+      "agents/guarded/agent.md": agent("read", "guardrail: { compute: { disk: 12Gi } }\nruntime:\n  npm: [jimp]\n"),
       "agents/plain/agent.md": agent("read", "runtime:\n  packages: [requests]\n"),
     },
     () => {

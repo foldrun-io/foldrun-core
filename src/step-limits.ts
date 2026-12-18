@@ -1,10 +1,9 @@
-// A step's cores, memory and disk: the size class's figures (env-tunable per install) with an agent's `resources:`
-// over them. Kept apart from run-container.ts so foldrun code reads what an agent asks without loading the
-// container machinery (FOL-240: its module ceiling); run-container re-exports all of it.
+// Sandbox presets and per-dimension compute limits. Keep these independent
+// of the executor so the checker, migration and local sessions can use them.
 
-import { resolveCaps } from "./caps.ts";
+import { resolveCaps, type CapLayer } from "./caps.ts";
 import { platform } from "./platform.ts";
-import { anyMemoryMi, quantityMi, type ResourceOverride } from "./resources.ts";
+import { anyMemoryMi, diskQuantityMi, quantityMi, readCompute, readResources, type ComputeAsk, type ResourceOverride } from "./resources.ts";
 
 export function sizeLimits(size?: "small" | "large" | "heavy"): { cpus: string; memory: string } {
   if (size === "small") {
@@ -35,8 +34,7 @@ export function sizeLimits(size?: "small" | "large" | "heavy"): { cpus: string; 
 export interface StepLimits {
   cpus: string;
   memory: string;
-  /** The agent's `resources: disk`, or null for the class's (the k8s tier's
-   *  diskFor; Docker has no per-container disk cap). */
+  /** Ephemeral storage limit. Null uses the executor’s preset. */
   disk: string | null;
 }
 
@@ -70,7 +68,7 @@ export function resolveResources(
   // fail again at 2Gi, whatever class the retry moved it to.
   let disk = override?.disk ?? null;
   if (disk && opts.atLeastClass) {
-    const classMi = anyMemoryMi(classDisk(size));
+    const classMi = diskQuantityMi(classDisk(size));
     if (Number.isFinite(classMi) && classMi > quantityMi(disk)) disk = null;
   }
   if (opts.ceiling) {
@@ -79,7 +77,7 @@ export function resolveResources(
     const figures = (cpu: string, mem: string, storage: string | null) => ({
       cpu: Number.isFinite(Number(cpu)) ? Number(cpu) : undefined,
       memory: anyMemoryMi(mem),
-      disk: storage === null ? undefined : anyMemoryMi(storage),
+      disk: storage === null ? undefined : diskQuantityMi(storage),
     });
     const { raised } = resolveCaps([
       { source: "size", values: figures(ceiling.cpus, ceiling.memory, diskCeiling) },
@@ -103,3 +101,69 @@ export function classDisk(size?: "small" | "large" | "heavy"): string {
   return process.env.FOLDRUN_RUNNER_DISK ?? "8Gi";
 }
 
+
+type Size = Parameters<typeof sizeLimits>[0];
+
+function presetCores(cpus: string): number {
+  return cpus.trim().endsWith("m") ? Number(cpus.trim().slice(0, -1)) / 1000 : Number(cpus);
+}
+
+function presetGiB(quantity: string): number {
+  return anyMemoryMi(quantity) / 1024;
+}
+
+export function computeOfClass(size?: Size): Required<ComputeAsk> {
+  const base = sizeLimits(size);
+  const compute = { vcpu: presetCores(base.cpus), memGiB: presetGiB(base.memory), diskGiB: diskQuantityMi(classDisk(size)) / 1024 };
+  for (const [key, value] of Object.entries(compute)) {
+    if (!Number.isFinite(value)) throw new Error(`invalid ${size ?? "large"} sandbox preset for ${key}`);
+  }
+  return compute;
+}
+
+const inGiB = (value: number) => `${value.toLocaleString("en-US", { useGrouping: false, maximumSignificantDigits: 17 })}Gi`;
+
+export function computeFields({ vcpu, memGiB, diskGiB }: ComputeAsk) {
+  return {
+    ...(vcpu === undefined ? {} : { vcpu }),
+    ...(memGiB === undefined ? {} : { memory: inGiB(memGiB) }),
+    ...(diskGiB === undefined ? {} : { disk: inGiB(diskGiB) }),
+  };
+}
+
+export function computeLine(compute: ComputeAsk): string {
+  return `compute: {${Object.entries(computeFields(compute)).map(([key, value]) => `${key}: ${value}`).join(", ")}}`;
+}
+
+/** The old fields are read only to explain or migrate them. */
+export function removedAgentCompute(authored: Record<string, unknown>) {
+  const guardrail = authored.guardrail;
+  const inner = guardrail && typeof guardrail === "object" ? guardrail : {};
+  const keys = (["size", "resources"] as const).filter(key => Object.hasOwn(authored, key) || (key === "resources" && Object.hasOwn(inner, key)));
+  if (!keys.length) return null;
+  const size = authored.size === "small" || authored.size === "heavy" ? authored.size : "large";
+  const raw = Object.hasOwn(authored, "resources") ? authored.resources : (inner as Record<string, unknown>).resources;
+  const { value } = readResources(raw);
+  const old = resolveResources(size, value);
+  // Leave default dimensions inherited, including on a retry at a larger preset.
+  const compute: ComputeAsk = {
+    vcpu: size !== "large" || value.cpu !== undefined ? presetCores(old.cpus) : undefined,
+    memGiB: size !== "large" || value.memory !== undefined ? presetGiB(old.memory) : undefined,
+    diskGiB: size !== "large" || value.disk !== undefined ? diskQuantityMi(old.disk ?? classDisk(size)) / 1024 : undefined,
+  };
+  for (const [key, amount] of Object.entries(compute)) {
+    if (amount !== undefined && !Number.isFinite(amount)) throw new Error(`invalid ${size} sandbox preset for ${key}`);
+  }
+  const alreadySet = readCompute(authored.compute, "agent").value;
+  const replacement = resolveCaps([{ source: "old fields", values: { ...compute } }, { source: "compute", values: { ...alreadySet } }]).values;
+  return { keys, replacement, message: `${keys.map(key => `${key}:`).join(" and ")} removed from agents — replace with \`${computeLine(replacement)}\`` };
+}
+
+/** Fill omitted dimensions from the baseline, then apply all sandbox ceilings. */
+export function resolveAgentCompute(size: Size, agent: ComputeAsk, ceilings: readonly CapLayer[]): StepLimits {
+  const { values } = resolveCaps([
+    { source: "sandbox", values: { ...computeOfClass(size), ...agent } },
+    ...ceilings,
+  ]);
+  return { cpus: String(values.vcpu), memory: inGiB(values.memGiB), disk: inGiB(values.diskGiB) };
+}

@@ -22,13 +22,13 @@ test("check names the closer file, ceiling file and both values", () => {
   const findings = scanFiles([
     { path: "AGENTS.md", content: "---\nname: desk\nsize: small\ncompute: {vcpu: 6}\nnetwork: open\n---\n" },
     { path: "flows/f.md", content: "---\nname: f\nbudget: 4\nlimits: {calls: 5}\nmax_turns: 9\ntimeout: 20s\ncompute: {vcpu: 5}\nnetwork: {level: none, allow: [api.example.test]}\n---\n1. [[a]] Write.\n   limits: {calls: 7}\n" },
-    { path: "agents/a/agent.md", content: "---\nname: a\nbudget: 6\nsize: heavy\nmax_turns: 12\ntimeout: 30s\nnetwork: open\n---\nWrite.\n" },
+    { path: "agents/a/agent.md", content: "---\nname: a\nbudget: 6\ncompute: {vcpu: 8}\nmax_turns: 12\ntimeout: 30s\nnetwork: open\n---\nWrite.\n" },
   ], { only: ["config/cap-raised"], accountCaps: { compute: { vcpu: 4 } }, accountCapsFile: "team/AGENTS.md" });
   const messages = findings.map(f => f.message).join("\n");
   for (const expected of [
     /AGENTS.md sets compute.vcpu to 6; team\/AGENTS.md sets the ceiling to 4/,
     /agents\/a\/agent.md sets budget \(run\) to 6; flows\/f.md sets the ceiling to 4/,
-    /agents\/a\/agent.md sets size to heavy; AGENTS.md sets the ceiling to small/,
+    /agents\/a\/agent.md sets compute.vcpu to 8; team\/AGENTS.md sets the ceiling to 4/,
     /agents\/a\/agent.md sets max_turns to 12; flows\/f.md sets the ceiling to 9/,
     /agents\/a\/agent.md sets timeout to 30; flows\/f.md sets the ceiling to 20/,
     /agents\/a\/agent.md sets network to open; flows\/f.md sets the ceiling to none, api.example.test/,
@@ -46,4 +46,11 @@ test("the scanner follows a calling flow's caps into nested flows", () => {
   ], { only: ["config/cap-raised"] });
   assert.ok(findings.some(f => /child\.md sets timeout to 30; flows\/root\.md sets the ceiling to 20/.test(f.message)));
   assert.ok(findings.some(f => /agent\.md sets timeout to 17; flows\/leaf\.md sets the ceiling to 15/.test(f.message)));
+});
+test("check warns when a fractional agent CPU request exceeds the project ceiling", () => {
+  const findings = scanFiles([
+    { path: "AGENTS.md", content: "---\ncompute: {vcpu: 0.5}\n---\n" },
+    { path: "agents/a/agent.md", content: "---\nguardrail: {compute: {vcpu: 0.75}}\n---\nWork.\n" },
+  ], { only: ["config/cap-raised"] });
+  assert.ok(findings.some(f => /agents\/a\/agent.md sets compute.vcpu to 0.75; AGENTS.md sets the ceiling to 0.5/.test(f.message)));
 });

@@ -33,6 +33,7 @@ test("the public API is declared, and every entry in it resolves to a source fil
   const pkg = JSON.parse(readHere("package.json")!);
   const api: string[] = pkg.foldrun.publicApi;
   assert.ok(api.includes("."), "the root is public");
+  assert.ok(api.includes("./resources"), "the CLI's compute parser is public");
   const s = surface(readHere);
   for (const entry of api) assert.ok(s[`entry ${entry}`], `${entry} resolves to a file`);
 });

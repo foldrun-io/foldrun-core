@@ -46,6 +46,7 @@
       "./oauth-mcp",
       "./local-sandbox",
       "./local-resources",
+      "./resources",
       "./frontmatter-read",
       "./frontmatter-json-schema",
       "./project-vocabulary",

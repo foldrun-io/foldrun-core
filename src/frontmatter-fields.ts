@@ -141,13 +141,14 @@ const MODEL_DEFAULTS: FieldSpec[] = [
   { ...MODEL_EFFORT, help: "default effort for agents that set none" },
 ];
 
+const COMPUTE = { key: "compute", type: "object" } as const;
+
 const AGENT: FieldSpec[] = [
   ...STEP_CAPS,
   MODEL,
   MODEL_EFFORT,
-  { key: "size", type: "string", values: ["small", "large", "heavy"], help: "the sandbox it rents; anything else becomes large" },
+  { ...COMPUTE, help: "{vcpu, memory, disk} for this agent’s sandbox; only narrows the flow, project and organization limits" },
   { key: "media", type: "string", values: ["text", "as-is"], help: "what an image handed to it becomes: text (the default — read on foldrun's servers, no image tokens) or as-is (it looks at the image itself: UIs, charts, designs); recordings and documents are always read into text" },
-  { key: "resources", type: "object", help: "{cpu, memory, disk} in numbers, over the size class's figures key by key — cpu 0.5–8, memory 256Mi–16Gi, disk 1–40Gi" },
   { key: "permissionMode", type: "string", values: ["plan"], help: "plan = read-only; no other mode changes anything here" },
   { key: "tools", type: ["list", "string"], help: "the one grant list" },
   { key: "tool_search", type: "boolean", help: "SDK steps use Claude Code's ToolSearch when deferrable definitions reach 10% of context. The foldrun engine uses search for more than 20 deferrable tools. Scripts stay loaded. Set false to load all granted tools up front." },
@@ -201,7 +202,7 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "budget", type: ["number", "string"], help: "USD per month, or N/day | N/week | N/month" },
   { key: "priority", type: "string", values: PRIORITIES, help: "organization: where its runs stand in the queue" },
   { key: "concurrency", type: ["number", "string"], help: "organization: runs at once" },
-  { key: "compute", type: "object", help: "{vcpu, memory, disk} the agents running here may hold together — the organization's pool, or this project's; only narrows the level above" },
+  { ...COMPUTE, help: "{vcpu, memory, disk} the agents running here may hold together — the organization's pool, or this project's; only narrows the level above" },
   { key: "alerts", type: "object", validated: true, help: "thresholds that tell notify: — failure_rate (30%), min_runs, credits_day, run_minutes, stale_days, cost_spike, runs_per_hour, new_host" },
   { key: "capture", type: "string", values: ["full", "metadata"], help: "what runs record of each tool call: full (its input and output, secrets masked) or metadata (name, size and time only)" },
   { key: "network_enforce", type: "boolean", help: "true: a site off an agent's network: list is refused, not only named in the trace. The organization's or the project's true is enough" },
@@ -249,7 +250,7 @@ const FLOW: FieldSpec[] = [
   { key: "pause_when", type: "string", help: "a marker that pauses the flow when a run's result says it" },
   { key: "approvers", type: ["list", "string"], help: "who may approve its gates" },
   { key: "budget", type: ["number", "string"], help: "USD per run: once a run has spent it, it asks before it starts the next agent (continue once, with more, or stop); an agent already started finishes" },
-  { key: "compute", type: "object", help: "{vcpu, memory, disk} one run's agents may hold together at once — only narrows the project's and organization's" },
+  { ...COMPUTE, help: "{vcpu, memory, disk} one run's agents may hold together at once — only narrows the project's and organization's" },
   { key: "live", type: "boolean", help: "true: agents may act for real in a test run" },
   { key: "a2a", type: "object", help: "serve this flow to outside agents over A2A 1.0 — {publish: true, name?, description?, examples?, public_card?, input?, accept_risk?: [agent]}; changing it needs project:manage" },
 ];
@@ -375,7 +376,7 @@ const SAID_WHAT_IT_IS: FieldSpec[] = [
 const JOB_FIELDS: Partial<Record<SchemaKind, Partial<Record<Job, readonly string[]>>>> = {
   agent: {
     governance: ["owner", "budget"],
-    guardrail: ["limits", "network", "hooks", "disallowedTools", "permissionMode", "secrets", "sandbox", "resources"],
+    guardrail: ["limits", "network", "hooks", "disallowedTools", "permissionMode", "secrets", "sandbox", "compute"],
   },
   flow: {
     governance: ["owner", "approvers", "approve_within", "budget", "priority"],

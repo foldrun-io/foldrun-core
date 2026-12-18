@@ -154,6 +154,7 @@ export function setRevisionBackend(deps: Deps | null, opts: BackendOptions = {})
 }
 export const revisionBackend = (): Deps | null => S.backend;
 const journalOn = (): boolean => !!S.backend && safe(S.gate.journal);
+export { journalOn as revisionJournalOn };
 /** Reads of content from heads (and run stage-in): its own switch, and only
  *  where the journal runs too (a head that is not kept current is not a source). */
 export const revisionReadsOn = (): boolean => journalOn() && safe(S.gate.read);
@@ -198,6 +199,8 @@ export function setBlobCache(c: BlobCache | null): void {
 type EntryFile = RevisionFile & {
   base?: string | null;
   handed?: string | null;
+  /** Exact entry ID the source rewrite was prepared against. */
+  sourceEntry?: string | null;
 };
 const bytesOfEntry = (f: EntryFile): Buffer => Buffer.from(f.after ?? "", f.enc === "base64" ? "base64" : "utf8");
 /** Is this exactly the UTF-8 of some text? (What a history page can show.) */
@@ -273,7 +276,7 @@ function forget(tenant: string, workspace: string, e: Entry): void {
 
 /** Called by history.recordRevision for every change set. Synchronous and
  *  cheap; the commit happens in the background (flushRevisions waits for it). */
-function journalChange(tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string }): void {
+function journalChange(tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> }): void {
   if (!S.backend) return;
   const k = key(tenant, scope);
   if (!safe(S.gate.journal)) {
@@ -285,7 +288,10 @@ function journalChange(tenant: string, scope: string, files: RevisionFile[], met
   // history record, not the journal's (it can be a quarter megabyte a file).
   // The account shelf's paths are `<kind>/<file>` in its own history and
   // `library/<kind>/<file>` in its revisions (its folder is the account's).
-  const slim = files.map((f) => ({ path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after, ...(f.enc ? { enc: f.enc } : {}) }));
+  const slim = files.map((f) => ({
+    path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after,
+    ...(f.enc ? { enc: f.enc } : {}), sourceEntry: meta.sourceEntries?.get(f.path),
+  }));
   enqueue(tenant, scope, { id: crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, forceRevision: meta.forceRevision, restoredFrom: meta.restoredFrom ?? restoring.get(k) });
 }
 
@@ -1321,6 +1327,9 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
   const changes: Changes = {};
   const baseline: { authored: boolean; state: boolean } = { authored: !heads.workspace, state: !heads.state };
   staleFolder(tenant, workspace, heads);
+  if (baseline.authored && entry.files.some(f => typeof f.sourceEntry === "string")) {
+    throw new PublishError("the source head was removed before its rewrite was published", "gone");
+  }
 
   // A run's copy-back is pinned to the revisions its stage-in started from: a
   // path's base is what THAT revision held, so a head that moved since (another
@@ -1336,7 +1345,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
   const plainBase = (rel: string, was: ManifestEntry | undefined): string | null =>
     synced ? (synced.files[rel] ? entryId(synced.files[rel]) : null) : was ? entryId(was) : null;
 
-  const put = (rel: string, buf: Buffer, side: "authored" | "state", pinned?: string | null, handed?: string | null) => {
+  const put = (rel: string, buf: Buffer, side: "authored" | "state", pinned?: string | null, handed?: string | null, sourceEntry?: string | null) => {
     const sha = sha256Hex(buf);
     bytes.set(sha, buf);
     const was = head[side].files[rel];
@@ -1348,7 +1357,8 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
     const atRev = fromRev[side]?.files[rel];
     const usable = fromRev[side] !== undefined && handed !== undefined && handed === (atRev ? atRev.sha : null);
     const pinnedTo = pinned === undefined ? undefined : usable ? (atRev ? entryId(atRev) : null) : pinnedBase(pinned, was);
-    changes[rel] = { op: "put", base: pinned === undefined ? plainBase(rel, was) : pinnedTo!, sha, size: buf.length, mode };
+    const base = sourceEntry === undefined ? (pinned === undefined ? plainBase(rel, was) : pinnedTo!) : sourceEntry;
+    changes[rel] = { op: "put", base, sha, size: buf.length, mode };
   };
 
   let trackSkillAssets: boolean | undefined;
@@ -1379,7 +1389,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
       // A delete of a file this pod never synced deletes nothing elsewhere.
       if (was && (!synced || synced.files[f.path])) changes[f.path] = { op: "delete", base: plainBase(f.path, was) ?? entryId(was) };
     } else {
-      put(f.path, bytesOfEntry(f), side, f.base, f.handed);
+      put(f.path, bytesOfEntry(f), side, f.base, f.handed, f.sourceEntry);
     }
   }
   if (!Object.keys(changes).length && !entry.forceRevision) return null;
@@ -1417,7 +1427,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
             if (!b) throw new Error(`the journal lost the bytes for ${sha.slice(0, 12)}…`);
             return b;
           },
-        }));
+        }), new Set(entry.files.filter(f => f.sourceEntry !== undefined).map(f => f.path)));
       } catch (err) {
         // Never "done" by itself: a side that finished is found by sidesDone on
         // the next look. One that keeps answering OpIdReused without having
@@ -1558,9 +1568,10 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
  *  paths. A path that conflicted kept the head's version (this pod's is the
  *  conflict copy beside it), so this pod takes the head's version too — unless
  *  the file changed here again since. Returns the result unchanged. */
-async function afterPublish(deps: Deps, ws: WorkspaceRef, changes: Changes, r: PublishResult): Promise<PublishResult> {
+async function afterPublish(deps: Deps, ws: WorkspaceRef, changes: Changes, r: PublishResult, sourcePaths?: ReadonlySet<string>): Promise<PublishResult> {
   noteHeadsSeen(ws.tenant, ws.workspace); // it has heads now, whether or not the mirror is on
-  if (!mirrorOn()) return r;
+  const mirrored = mirrorOn();
+  if (!mirrored && (!sourcePaths?.size || !r.conflicts.length)) return r;
   try {
     const { tenant, workspace } = ws;
     const base: MirrorBase = readMirrorBase(tenant, workspace) ?? { workspaceHead: null, stateHead: null, files: {}, at: new Date().toISOString() };
@@ -1568,6 +1579,9 @@ async function afterPublish(deps: Deps, ws: WorkspaceRef, changes: Changes, r: P
     const dir = folderOf(tenant, workspace);
     let head: Record<string, ManifestEntry> | null = null;
     for (const [p, c] of Object.entries(changes)) {
+      // A source rewrite must also leave the winner in the shared folder so
+      // a subsequent reconcile cannot publish the losing rewrite over it.
+      if (!mirrored && !(sourcePaths?.has(p) && conflicted.has(p))) continue;
       if (!conflicted.has(p)) {
         if (c.op === "delete") delete base.files[p];
         else base.files[p] = { sha: c.sha, mode: c.mode };
@@ -1605,7 +1619,7 @@ async function afterPublish(deps: Deps, ws: WorkspaceRef, changes: Changes, r: P
         delete base.files[p];
       }
     }
-    writeMirrorBase(tenant, workspace, { ...base, at: new Date().toISOString() });
+    if (mirrored) writeMirrorBase(tenant, workspace, { ...base, at: new Date().toISOString() });
   } catch (err) {
     opsError("revisions.mirror_note_failed", err, { tenant: ws.tenant, workspace: ws.workspace }, "warn");
   }
