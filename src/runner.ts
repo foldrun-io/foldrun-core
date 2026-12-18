@@ -1961,7 +1961,9 @@ export function agentContext(
   // refused now (another may still be had) — never past a provider: block
   // the account wrote (Codex review).
   const selected = typeof stepModel === "function" ? stepModel(front) : stepModel;
-  const named = supply.kind === "foldrun" || (supply.kind === "refused" && !writtenBlock) ? namedSupplyModel(selected ?? front.model) : null;
+  const named = !writtenBlock && (supply.kind !== "none" || platform.platformKeyAllowed(tenant))
+    ? namedSupplyModel(selected ?? front.model)
+    : null;
   if (named && platform.modelSupply) {
     supply = platform.modelSupply(tenant, { provider: named.provider, model: named.model });
   } else if (named && supply.kind === "foldrun" && named.provider !== supply.provider) {

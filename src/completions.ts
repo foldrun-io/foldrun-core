@@ -67,8 +67,8 @@ function scalarItem(item: Completion): Completion {
 
 // No model is written here (owner, 16 Dec 2026: "no need to keep claude at
 // the top … fully dynamic"): every `model:` choice is the platform's
-// catalogue (`vocab.models`), each by its real name. `haiku`, `sonnet`,
-// `opus` and `fable` still read as the latest of each; they are not offered.
+// catalogue (`vocab.models`), each by its real name. Family names such as
+// `haiku`, `sonnet`, `opus`, `fable` and `ergo` name the latest of each.
 
 // Effort is the other knob, and the one people miss: it decides how long the
 // model thinks, not which model thinks. `haiku` + `effort: max` is a real
