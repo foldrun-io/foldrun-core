@@ -279,3 +279,16 @@ export function exactPlatformDenials(d: Denials): string[] {
 
 /** Single-tool groups by their one registered name: denied exactly, the group is gone. */
 const ONLY_MEMBER: Record<string, string> = { install: "mcp__foldrun_install__install", ask: "mcp__foldrun_ask__ask_person" };
+
+const SAFE_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+export const isSafeName = (name: string): boolean => SAFE_NAME.test(name);
+
+export function isNewToolName(name: string): boolean {
+  return /^[a-z]/.test(name) && isSafeName(name);
+}
+
+/** Older manifests can have a scalar that YAML inferred from an unquoted name. */
+export function readToolName(value: unknown, fallback: string): string {
+  return typeof value === "string" ? value : fallback;
+}

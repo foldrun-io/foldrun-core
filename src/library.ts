@@ -1,3 +1,4 @@
+import { readToolName } from "./tool-names.ts";
 // The account library: shared skills, memory and tool definitions
 // that every workspace in the account can use.
 //
@@ -151,7 +152,7 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
       const header = kind === "tools" || kind === "skills" || kind === "hooks"
         ? { owner: resolveOwner(data.owner, undefined, teamOwner).owner, ...documentMetadata(data.metadata) }
         : {};
-      return { name: data.name ?? fallback, description: data.description ?? "", ...header };
+      return { name: kind === "tools" ? readToolName(data.name, fallback) : data.name ?? fallback, description: data.description ?? "", ...header };
     } catch {
       return { name: fallback, description: "" };
     }
@@ -262,7 +263,14 @@ function toolShape(file: string, rel: string): Pick<LibraryEntry, "transport" | 
 
 function readLibraryBytes(tenant: string, kind: LibraryKind, rel: string): Buffer {
   const p = path.join(libraryDir(tenant, kind), assertLibraryPath(kind, rel));
-  if (!fs.existsSync(p)) throw new Error(`not found: ${rel}`);
+  try {
+    fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw Object.assign(new Error(`not found: ${rel}`), { status: 404 });
+    }
+    throw err;
+  }
   // The same rule as a workspace file (FOL-83): a link inside the shelf that
   // leads out of it is not read through.
   assertLandsInside(libraryDir(tenant, kind), p, rel);

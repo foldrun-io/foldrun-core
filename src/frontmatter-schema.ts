@@ -19,7 +19,7 @@ import { removedAgentCompute } from "./step-limits.ts";
 import { remotesProblem } from "./a2a-remotes.ts";
 import { a2aPublishProblem } from "./a2a-publish.ts";
 import { networkProblems, toolSiteProblems } from "./network.ts";
-import { toolSort } from "./tool-sort.ts";
+import { declaredTransport, toolSort } from "./tool-sort.ts";
 
 export { FRONTMATTER, schemaKindOf, type FieldSpec, type FieldType, type SchemaKind } from "./frontmatter-fields.ts";
 
@@ -104,6 +104,7 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     a2a: a2aPublishProblem,
   },
   "tool": {
+    type: (v) => typeof v === "string" && (v.trim() === "sse" || declaredTransport({ type: v })) ? null : `"${shown(v)}" is not a supported tool type — as written it is ignored`,
     transport: (v) => (["http", "script", "mcp", "graphql", "websocket", "grpc"].includes(String(v).toLowerCase()) ? null : `"${String(v)}" is not a transport — http, script, mcp, graphql, websocket or grpc`),
     methods: methodsProblem,
     rate: (v) => (parseRate(v) ? null : `"${shown(v)}" is not a rate — N/s, N/minute, N/hour, or a number per second, above 0`),

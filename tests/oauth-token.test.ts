@@ -47,6 +47,21 @@ test("client_secret_basic form-urlencodes id and secret before base64 (RFC 6749 
   assert.deepEqual([id, secret], ["my app", "p:ss%w+rd"]);
 });
 
+test("JSON token endpoints use JSON for both code exchange and refresh", () => {
+  const client = { client_id: "cid", client_secret: "shh", token_auth: "client_secret_basic", token_format: "json" } as const;
+  for (const params of [
+    { grant_type: "authorization_code", code: "one-time-code" },
+    { grant_type: "refresh_token", refresh_token: "refresh" },
+  ]) {
+    const request = oauthTokenRequest(client, params);
+    assert.equal(request.headers["content-type"], "application/json");
+    assert.match(request.headers.authorization ?? "", /^Basic /);
+    assert.deepEqual(JSON.parse(request.body), params);
+  }
+  const par = oauthTokenRequest(client, { state: "s" }, { clientIdInBody: true });
+  assert.equal(new URLSearchParams(par.body).get("client_id"), "cid");
+});
+
 test("clientIdInBody: Basic still puts client_id in the form (a PAR request)", () => {
   const r = oauthTokenRequest({ client_id: "cid", client_secret: "shh", token_auth: "client_secret_basic" }, { state: "s" }, { clientIdInBody: true });
   assert.equal(new URLSearchParams(r.body).get("client_id"), "cid");
@@ -251,4 +266,30 @@ test("setOAuth2Secret refuses a token_auth that cannot work", () =>
       () => setOAuth2Secret("acme", "X", { token_url: "https://a.example/token", client_id: "c", client_secret: "s", refresh_token: "r", token_auth: "bogus" as never }),
       /must be one of/,
     );
+  }));
+
+test("Figma uses its dedicated refresh endpoint for new and existing vault recipes", (t) =>
+  withVault(async () => {
+    const { platform } = await import("../src/platform.ts");
+    const { oauth2ValueAt } = await import("../src/secrets.ts");
+    const { OAUTH_PRESETS } = await import("../src/oauth-presets.ts");
+    const preset = OAUTH_PRESETS.figma!;
+    const config = { token_url: preset.token_url, token_auth: preset.token_auth, client_id: "cid", client_secret: "secret", refresh_token: "figma-rt" };
+    setOAuth2Secret("acme", "FIGMA", config);
+    setSecret("acme", "FIGMA_LEGACY", "@oauth2 " + JSON.stringify({ ...config, refresh_token: "old-figma-rt" }), undefined, "oauth2");
+    assert.equal(JSON.parse(oauth2ValueAt("acme", "FIGMA")!.slice("@oauth2 ".length)).refresh_url, preset.refresh_url);
+    const requests: string[] = [];
+    t.mock.method(platform, "fetchUntrusted", async (url: string, init?: RequestInit) => {
+      assert.equal(url, "https://api.figma.com/v1/oauth/refresh");
+      assert.equal(new Headers(init?.headers).get("authorization"), "Basic Y2lkOnNlY3JldA==");
+      const form = new URLSearchParams(String(init?.body));
+      assert.deepEqual([...form.keys()], ["refresh_token"]);
+      const token = form.get("refresh_token")!;
+      requests.push(token);
+      return Response.json({ access_token: `access-${token}`, expires_in: 3600 });
+    });
+    const live = await materializeSecrets(resolveSecrets("acme", ["FIGMA", "FIGMA_LEGACY"]).env);
+    assert.deepEqual([...requests].sort(), ["figma-rt", "old-figma-rt"]);
+    assert.equal(live.FIGMA, "access-figma-rt");
+    assert.equal(live.FIGMA_LEGACY, "access-old-figma-rt");
   }));

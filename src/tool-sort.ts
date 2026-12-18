@@ -214,3 +214,18 @@ export function transportFieldProblem(data: Record<string, unknown>, body?: stri
     : "give it run: (the program beside tool.md)";
   return `${line} still decides what this tool is, and the field is going — ${instead}, then delete the line`;
 }
+
+export function unpinnedMcpRunner(command: unknown, args: unknown): string | null {
+  const parts = [command, ...(Array.isArray(args) ? args : [])].filter((x): x is string => typeof x === "string");
+  const words = parts.flatMap((p) => p.split(/\s+/)).filter(Boolean);
+  const runner = words.findIndex((w) => /^(?:npx|bunx|pnpx|uvx)$/.test(w) || w === "dlx");
+  if (runner < 0) return null;
+  const pkg = words.slice(runner + 1).find((w) => !w.startsWith("-"));
+  if (!pkg) return null;
+  if (/==/.test(pkg)) return null; // uvx pkg==1.2.0
+  const at = pkg.lastIndexOf("@");
+  const version = at > 0 ? pkg.slice(at + 1) : "";
+  if (!version || version === "latest" || version === "next") return pkg;
+  // uvx pins with ==; a bare name there is unpinned too.
+  return null;
+}

@@ -198,7 +198,7 @@ export function unbindMcpHeaders(
   const known = Object.fromEntries(bound.filter((n) => n in values).map((n) => [n, values[n]]));
   const out: Record<string, McpServerConfig> = Object.create(null);
   for (const [name, server] of Object.entries(servers)) {
-    if (server.type !== "http") {
+    if (server.type !== "http" && server.type !== "sse") {
       out[name] = server;
       continue;
     }
@@ -347,7 +347,7 @@ export function liveMcpServers(servers: Record<string, McpServerConfig>, live: R
     const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => (held.includes(n) ? null : plainSecret(tpl, n, live)) ?? whole);
     const fill = (values: Record<string, string>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, render(v)]));
     out[name] =
-      server.type === "http"
+      (server.type === "http" || server.type === "sse")
         ? remembered({ ...server, url: render(tpl.url), headers: fill(tpl.headers) }, tpl)
         : server.type === "stdio" && tpl.env
           ? remembered({ ...server, env: fill(tpl.env) }, tpl)
@@ -390,7 +390,7 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
   return spec.url
     ? // ${NAME} in the URL as in the headers (FOL-160); a site-bound one goes
       // back to its name for the egress proxy (unbindMcpHeaders).
-      remembered({ type: "http", url: fillOne(spec.url), headers: fill(spec.headers) }, { url: spec.url, headers: spec.headers, tenant, workspace, secrets })
+      remembered({ type: spec.type ?? "http", url: fillOne(spec.url), headers: fill(spec.headers) }, { url: spec.url, headers: spec.headers, tenant, workspace, secrets })
     : remembered(
         {
           type: "stdio",

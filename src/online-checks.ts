@@ -189,6 +189,7 @@ export async function vulnerabilityFindings(files: ScanFile[], fetchImpl: Fetch 
 export interface RemoteMcp {
   name: string;
   url: string;
+  transport: "http" | "sse";
   /** Configured headers or a URL that may carry a credential: never probed. */
   needsCredential: boolean;
   file: string;
@@ -210,7 +211,7 @@ export function remoteMcpServers(files: ScanFile[]): RemoteMcp[] {
       credentialUrl = true;
     }
     const hasHeaders = Boolean(s.headers && typeof s.headers === "object" && Object.keys(s.headers as object).length);
-    out.push({ name, url: s.url, needsCredential: credentialUrl || hasHeaders, file, line: lineOf(content, s.url) });
+    out.push({ name, url: s.url, transport: s.type === "sse" ? "sse" : "http", needsCredential: credentialUrl || hasHeaders, file, line: lineOf(content, s.url) });
   };
   for (const f of files) {
     if (!ONLINE_CONFIG_FILE.test(f.path)) continue;
@@ -224,7 +225,7 @@ export function remoteMcpServers(files: ScanFile[]): RemoteMcp[] {
     const tool = /^(?:library\/)?tools\/([^/]+?)(?:\/tool)?\.md$/.exec(f.path);
     if (tool) {
       const def = parseToolDef(data, tool[1]!, f.content);
-      if (def?.kind === "mcp" && def.spec.url) add(def.name ?? tool[1]!, { url: def.spec.url, headers: def.spec.headers }, f.path, f.content);
+      if (def?.kind === "mcp" && def.spec.url) add(def.name ?? tool[1]!, def.spec, f.path, f.content);
     }
   }
   return out;
@@ -245,55 +246,74 @@ function matchAnswer(raw: string, id: number): { msg: Record<string, unknown> } 
   return { msg: m };
 }
 
-/**
- * The JSON-RPC message answering `id`: one JSON body, or an SSE stream read
- * incrementally — events joined per the SSE standard, the reader cancelled
- * the moment the answer arrives (a server may keep the stream open). Never
- * more than the byte budget.
- */
-async function rpcAnswer(res: Response, id: number, budget: { bytes: number }): Promise<{ msg: Record<string, unknown> } | { problem: string }> {
-  if (!res.body) return { problem: "gave no answer to the request" };
-  const sse = (res.headers.get("content-type") ?? "").includes("text/event-stream");
+/** Read within the shared byte budget, closing the body when the consumer stops. */
+async function* responseChunks(res: Response, budget: { bytes: number }) {
+  if (!res.body) return;
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
-  let data: string[] = [];
-  const done = async (r: { msg: Record<string, unknown> } | { problem: string }) => {
-    await reader.cancel().catch(() => undefined);
-    return r;
-  };
-  for (;;) {
-    const { done: end, value } = await reader.read();
-    if (value) {
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
       budget.bytes -= value.byteLength;
-      if (budget.bytes < 0) return done({ problem: `answered more than ${MCP_LIMITS.bytes} bytes` });
-      buffer += decoder.decode(value, { stream: true });
+      if (budget.bytes < 0) throw new Error(`answered more than ${MCP_LIMITS.bytes} bytes`);
+      yield decoder.decode(value, { stream: true });
     }
-    if (sse) {
-      // Complete lines only; an event ends at a blank line. A trailing CR
-      // may be the first half of a CRLF the next chunk completes, so it
-      // waits for more (Codex review).
-      let nl: number;
-      while ((nl = buffer.search(end ? /\r\n|\r|\n/ : /\r\n|\r(?!$)|\n/)) >= 0) {
-        const line = buffer.slice(0, nl);
-        buffer = buffer.slice(nl + (buffer.startsWith("\r\n", nl) ? 2 : 1));
-        if (line === "") {
-          if (data.length) {
-            const hit = matchAnswer(data.join("\n"), id);
-            data = [];
-            if (hit) return done(hit);
-          }
-        } else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
-      }
+    yield decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+/** Keep one iterator open across the endpoint event and all legacy RPC replies. */
+async function* mcpEvents(res: Response, budget: { bytes: number }) {
+  let buffer = "";
+  let event = "message";
+  let data: string[] = [];
+  for await (const chunk of responseChunks(res, budget)) {
+    buffer += chunk;
+    let nl: number;
+    while ((nl = buffer.search(/\r\n|\r(?!$)|\n/)) >= 0) {
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + (buffer.startsWith("\r\n", nl) ? 2 : 1));
+      if (line === "") {
+        if (data.length) yield { event, data: data.join("\n") };
+        event = "message";
+        data = [];
+      } else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      else if (line.startsWith("event:")) event = line.slice(6).trimStart();
     }
-    if (end) break;
   }
-  if (sse) {
-    if (buffer.startsWith("data:")) data.push(buffer.slice(5).replace(/^ /, ""));
-    if (data.length) return matchAnswer(data.join("\n"), id) ?? { problem: "gave no answer to the request" };
-    return { problem: "gave no answer to the request" };
+  if (buffer.startsWith("data:")) data.push(buffer.slice(5).replace(/^ /, "").replace(/\r$/, ""));
+  if (data.length) yield { event, data: data.join("\n") };
+}
+
+type McpEvents = ReturnType<typeof mcpEvents>;
+
+async function eventAnswer(events: McpEvents, id: number) {
+  // Returning from a for-await loop would close the legacy SSE connection.
+  for (;;) {
+    const next = await events.next();
+    if (next.done) return { problem: "gave no answer to the request" };
+    if (next.value.event !== "message") continue;
+    const hit = matchAnswer(next.value.data, id);
+    if (hit) return hit;
   }
-  return matchAnswer(buffer, id) ?? { problem: "gave no answer to the request" };
+}
+
+async function rpcAnswer(res: Response, id: number, budget: { bytes: number }) {
+  if ((res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    const events = mcpEvents(res, budget);
+    try {
+      return await eventAnswer(events, id);
+    } finally {
+      await events.return(undefined);
+    }
+  }
+  let body = "";
+  for await (const chunk of responseChunks(res, budget)) body += chunk;
+  return matchAnswer(body, id) ?? { problem: "gave no answer to the request" };
 }
 
 /** Everything a tool shows the model: name, title, description, annotation title, schema descriptions. */
@@ -318,13 +338,16 @@ function toolText(tool: Record<string, unknown>): string {
 }
 
 /** initialize → notifications/initialized → tools/list (every page, within limits), anonymously. */
-export async function mcpTools(url: string, fetchImpl: Fetch, deadline = Infinity): Promise<{ tools: { name: string; text: string }[]; incomplete?: string } | { problem: string }> {
+export async function mcpTools(url: string, fetchImpl: Fetch, deadline = Infinity, transport: RemoteMcp["transport"] = "http"): Promise<{ tools: { name: string; text: string }[]; incomplete?: string } | { problem: string }> {
   const budget = { bytes: MCP_LIMITS.bytes };
   const tools: { name: string; text: string }[] = [];
   let session: string | null = null;
   let version = MCP_VERSION;
+  let messageUrl = url;
+  let events: McpEvents | undefined;
+  const timeout = () => AbortSignal.timeout(Math.max(1, Math.min(TIMEOUT_MS, deadline - Date.now())));
   const post = (body: unknown) =>
-    fetchImpl(url, {
+    fetchImpl(messageUrl, {
       method: "POST",
       // Protocol headers only: nothing configured is forwarded, so no
       // credential can leave on a probe (Codex review).
@@ -336,14 +359,38 @@ export async function mcpTools(url: string, fetchImpl: Fetch, deadline = Infinit
       },
       body: JSON.stringify(body),
       // The request's own limit, or what is left of the caller's — whichever is sooner.
-      signal: AbortSignal.timeout(Math.max(1, Math.min(TIMEOUT_MS, deadline - Date.now()))),
+      signal: timeout(),
       redirect: "manual",
     });
+  const answerTo = async (res: Response, id: number) => {
+    if (!events) return rpcAnswer(res, id, budget);
+    await res.body?.cancel().catch(() => undefined);
+    return eventAnswer(events, id);
+  };
   try {
-    const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: MCP_VERSION, capabilities: {}, clientInfo: { name: "foldrun-check", version: "1" } } });
+    if (transport === "sse") {
+      const stream = await fetchImpl(url, { headers: { accept: "text/event-stream" }, signal: timeout(), redirect: "manual" });
+      if (!stream.ok || !(stream.headers.get("content-type") ?? "").includes("text/event-stream")) {
+        await stream.body?.cancel().catch(() => undefined);
+        return { problem: `did not open an SSE stream (HTTP ${stream.status})` };
+      }
+      events = mcpEvents(stream, budget);
+      for (;;) {
+        const next = await events.next();
+        if (next.done) return { problem: "did not send an SSE message endpoint" };
+        if (next.value.event !== "endpoint") continue;
+        const endpoint = new URL(next.value.data, url);
+        if (endpoint.origin !== new URL(url).origin || endpoint.username || endpoint.password) {
+          return { problem: "SSE message endpoint must be on the same origin without credentials" };
+        }
+        messageUrl = endpoint.href;
+        break;
+      }
+    }
+    const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: events ? "2024-11-05" : MCP_VERSION, capabilities: {}, clientInfo: { name: "foldrun-check", version: "1" } } });
     if (!init.ok) return { problem: `answered HTTP ${init.status} to initialize` };
     session = init.headers.get("mcp-session-id");
-    const initAnswer = await rpcAnswer(init, 1, budget);
+    const initAnswer = await answerTo(init, 1);
     if ("problem" in initAnswer) return { problem: `initialize: ${initAnswer.problem}` };
     const negotiated = (initAnswer.msg.result as { protocolVersion?: unknown }).protocolVersion;
     if (typeof negotiated !== "string" || !negotiated) return { problem: "initialize: no protocolVersion in the answer" };
@@ -362,7 +409,7 @@ export async function mcpTools(url: string, fetchImpl: Fetch, deadline = Infinit
       const stop = (why: string) => (page === 0 ? { problem: why } : { tools, incomplete: `page ${page + 1} of tools/list: ${why}` });
       const list = await post({ jsonrpc: "2.0", id, method: "tools/list", ...(cursor ? { params: { cursor } } : {}) });
       if (!list.ok) return stop(`answered HTTP ${list.status} to tools/list`);
-      const answer = await rpcAnswer(list, id, budget);
+      const answer = await answerTo(list, id);
       if ("problem" in answer) return stop(`tools/list: ${answer.problem}`);
       const result = answer.msg.result as { tools?: unknown; nextCursor?: unknown };
       if (!Array.isArray(result.tools)) return stop("tools/list: no tools array in the answer");
@@ -387,6 +434,8 @@ export async function mcpTools(url: string, fetchImpl: Fetch, deadline = Infinit
     const why = `could not be reached (${err instanceof Error ? err.message : String(err)})`;
     // Thrown mid-way (a dropped connection on page 2): what was read stays (Codex review).
     return tools.length ? { tools, incomplete: why } : { problem: why };
+  } finally {
+    await events?.return(undefined);
   }
 }
 
@@ -417,7 +466,7 @@ export async function mcpDescriptionFindings(files: ScanFile[], opts: { fetch?: 
       sources.push({ source, checked: false, skipped: true, problem });
       continue;
     }
-    const got = await mcpTools(server.url, fetchImpl, deadline);
+    const got = await mcpTools(server.url, fetchImpl, deadline, server.transport);
     if ("problem" in got) {
       const problem = `mcpServers.${server.name} (${server.url}) ${got.problem} — its tools were not checked`;
       problems.push(problem);

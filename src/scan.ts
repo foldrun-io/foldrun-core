@@ -53,7 +53,7 @@ import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials 
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
-import { transportFieldProblem } from "./tool-sort.ts";
+import { transportFieldProblem, unpinnedMcpRunner } from "./tool-sort.ts";
 
 export type ScanLevel = "error" | "warn" | "info";
 export type ScanCategory = "secret" | "security" | "content" | "supply-chain" | "config";
@@ -1428,21 +1428,6 @@ function scanSkillSafety(file: ScanFile, lines: string[], push: Push, opts: { re
 
 /** `npx pkg`, `npx -y pkg@latest`, `uvx pkg` — the package argument, if it
  *  carries no exact version. */
-function unpinnedRunner(command: unknown, args: unknown): string | null {
-  const parts = [command, ...(Array.isArray(args) ? args : [])].filter((x): x is string => typeof x === "string");
-  const words = parts.flatMap((p) => p.split(/\s+/)).filter(Boolean);
-  const runner = words.findIndex((w) => /^(?:npx|bunx|pnpx|uvx)$/.test(w) || w === "dlx");
-  if (runner < 0) return null;
-  const pkg = words.slice(runner + 1).find((w) => !w.startsWith("-"));
-  if (!pkg) return null;
-  if (/==/.test(pkg)) return null; // uvx pkg==1.2.0
-  const at = pkg.lastIndexOf("@");
-  const version = at > 0 ? pkg.slice(at + 1) : "";
-  if (!version || version === "latest" || version === "next") return pkg;
-  // uvx pins with ==; a bare name there is unpinned too.
-  return null;
-}
-
 function unpinned(pkg: string): boolean {
   const s = pkg.trim();
   if (!s || s.startsWith("-") || /^(?:git\+|https?:|file:|\.|\/)/.test(s)) return false;
@@ -1677,13 +1662,13 @@ function scanAgents(agents: AgentFacts[], outward: Set<string>, toolDefs: Map<st
 
     // MCP servers launched by a package runner at no fixed version.
     for (const [name, spec] of Object.entries((d.mcpServers ?? {}) as Record<string, any>)) {
-      const pkg = spec && typeof spec === "object" ? unpinnedRunner(spec.command, spec.args) : null;
+      const pkg = spec && typeof spec === "object" ? unpinnedMcpRunner(spec.command, spec.args) : null;
       if (pkg) push("supply-chain/unpinned-mcp", a.file, keyLine(a.lines, "mcpServers"), `mcp ${name} ${pkg}`, `mcpServers.${name} runs \`${pkg}\` — whatever was published last; pin a version`);
     }
     runtimePackages(d.runtime, a.file, a.lines, push);
   }
   for (const [file, { data: def, lines }] of toolDefs) {
-    const pkg = unpinnedRunner(def.command, def.args);
+    const pkg = unpinnedMcpRunner(def.command, def.args);
     if (pkg) push("supply-chain/unpinned-mcp", file, keyLine(lines, "command"), `mcp ${pkg}`, `command runs \`${pkg}\` — whatever was published last; pin a version`);
     runtimePackages(def.runtime, file, lines, push);
   }

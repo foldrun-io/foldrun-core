@@ -28,6 +28,13 @@ test("headers and the URL: filled on the host; a bound secret back to its name, 
     assert.equal(out.crm!.headers.authorization, "Bearer ${MCP_KEY}");
     assert.ok(!JSON.stringify(out).includes("mcp-test-value-not-a-key"), "the value is nowhere in what the sandbox gets");
     assert.deepEqual((grant as { secrets: Record<string, { hosts: string[] }> }).secrets.MCP_KEY!.hosts, ["mcp.example.com"], "granted to that host only");
+    const sse = mcpConfig({
+      name: "legacy", description: "", args: [], env: {}, type: "sse",
+      url: "https://mcp.example.com/sse", headers: { authorization: "Bearer ${MCP_KEY}" },
+    }, "acme", "desk");
+    const legacy = unbindMcpHeaders({ legacy: sse }, ["MCP_KEY"], { MCP_KEY: "mcp-test-value-not-a-key" }, { secrets: {} } as never).legacy;
+    assert.equal(legacy.type, "sse");
+    assert.equal("headers" in legacy && legacy.headers?.authorization, "Bearer ${MCP_KEY}");
     // A short value (Codex): put back by NAME from the server's text, not
     // found by value — and an unbound name beside it is still filled.
     setSecret("acme", "PIN", "abc");

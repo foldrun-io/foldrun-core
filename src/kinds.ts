@@ -207,7 +207,7 @@ trigger: manual
     // go beside tool.md. No transport: — base: is what makes it an API.
     file: (name) => `tools/${name}/tool.md`,
     template: (name) => `---
-name: ${name}
+name: ${JSON.stringify(name)}
 description: What this does, and when to call it.
 base: https://api.example.com/v1
 methods: [GET]
@@ -218,7 +218,7 @@ headers:
 Notes for whoever maintains this. Agents opt in with:
 
 \`\`\`yaml
-tools: [${name}]
+tools: [${JSON.stringify(name)}]
 \`\`\`
 `,
   },
@@ -438,7 +438,7 @@ export function toolStarter(
       {
         file: `tools/${name}/tool.md`,
         content: `---
-name: ${name}
+name: ${JSON.stringify(name)}
 description: What this does, and when an agent should call it.
 run: ${program}
 args:
@@ -466,7 +466,7 @@ runtime:
 Agents opt in with:
 
 \`\`\`yaml
-tools: [${name}]
+tools: [${JSON.stringify(name)}]
 \`\`\`
 
 Run it by hand while you are writing it:
@@ -485,10 +485,10 @@ ${lang.value === "python" ? "python3" : lang.value === "bash" ? "bash" : "node"}
       {
         file: `tools/${name}/tool.md`,
         content: `---
-name: ${name}
+name: ${JSON.stringify(name)}
 description: What this server provides, and when an agent should reach for it.
 command: npx
-args: ["-y", "@example/mcp-server"]
+args: ["-y", "@example/mcp-server@1.0.0"]
 env:
   EXAMPLE_TOKEN: \${${envName(name)}_TOKEN}
 ---
@@ -496,7 +496,7 @@ env:
 Every tool this server exposes reaches the agent that opts in with:
 
 \`\`\`yaml
-tools: [${name}]
+tools: [${JSON.stringify(name)}]
 \`\`\`
 `,
       },
@@ -519,7 +519,7 @@ export function graphqlToolStarter(name: string): { file: string; content: strin
     {
       file: `tools/${name}/tool.md`,
       content: `---
-name: ${name}
+name: ${JSON.stringify(name)}
 description: What this API holds, and when an agent should reach for it.
 url: https://api.example.com/graphql
 mutations: false         # a GraphQL endpoint, read-only (true: may send mutations)
@@ -534,7 +534,7 @@ headers:
 The API's queries reach the agent that opts in with:
 
 \`\`\`yaml
-tools: [${name}]
+tools: [${JSON.stringify(name)}]
 \`\`\`
 `,
     },
@@ -553,7 +553,7 @@ export function websocketToolStarter(name: string): { file: string; content: str
     {
       file: `tools/${name}/tool.md`,
       content: `---
-name: ${name}
+name: ${JSON.stringify(name)}
 description: What this stream carries, and when an agent should reach for it.
 url: wss://stream.example.com/v1
 headers:
@@ -568,7 +568,7 @@ last read). The socket opens at the first call and closes when the agent finishe
 Secrets go in headers: or query:, over wss:// only — never in a message.
 
 \`\`\`yaml
-tools: [${name}]
+tools: [${JSON.stringify(name)}]
 \`\`\`
 `,
     },
@@ -586,7 +586,7 @@ export function grpcToolStarter(name: string): { file: string; content: string }
     {
       file: `tools/${name}/tool.md`,
       content: `---
-name: ${name}
+name: ${JSON.stringify(name)}
 description: What this service does, and when an agent should reach for it.
 target: api.example.com:443   # host:port; TLS unless plaintext: true
 proto: [${name}.proto]        # beside this file: each unary or server-streaming
@@ -599,7 +599,7 @@ headers:                      # metadata on every call
 The service's methods reach the agent that opts in with:
 
 \`\`\`yaml
-tools: [${name}]
+tools: [${JSON.stringify(name)}]
 \`\`\`
 `,
     },

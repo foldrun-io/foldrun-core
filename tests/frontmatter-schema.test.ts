@@ -425,3 +425,11 @@ test("project and team AGENTS.md validate model and effort through the file sche
     assert.ok(deployIssues(files(bad)).some(({ message }) => message.includes("config/invalid-value") && message.includes("fast")));
   }
 });
+
+test("legacy tool types validate without appearing as suggested values", () => {
+  for (const type of ["http", "script", "mcp", "sse"]) {
+    assert.equal(frontmatterProblems("tool", { type }).some((problem) => problem.key === "type"), false, type);
+  }
+  assert.equal(frontmatterProblems("tool", { type: "typo" }).some((problem) => problem.key === "type"), true);
+  assert.deepEqual(FRONTMATTER.tool.find((field) => field.key === "type")?.values, ["sse"]);
+});

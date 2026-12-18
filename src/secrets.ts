@@ -24,6 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataRoot } from "./paths.ts";
 import { platform } from "./platform.ts";
+import { OAUTH_PRESETS } from "./oauth-presets.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
 import { oauthTokenRequest, readTokenResponse, tokenAuthProblem, type TokenAuth } from "./oauth-token.ts";
 import { isSecureUrl } from "./oauth-discovery.ts";
@@ -445,6 +446,8 @@ export function signingSecretShown(name: string): string {
  * list under the same lock — retargetSecretWorkspaces).
  */
 export interface SecretLimit {
+  /** Refuse to replace an entry in the destination vault. */
+  createOnly?: boolean;
   workspaces?: string[] | null;
   exists?: (workspace: string) => boolean;
   /** Bind the new value to exactly these sites, in the same write: checked
@@ -502,6 +505,9 @@ export function setSecret(
   const wanted = limitFor(workspace, limit);
   const pinned = limit.sites === undefined ? undefined : cleanSites(limit.sites, kind);
   mutateVault(tenant, workspace, (all) => {
+    if (limit.createOnly && Object.hasOwn(all, name)) {
+      throw Object.assign(new Error(`a secret named ${name} already exists — choose another name`), { status: 409 });
+    }
     // A new value keeps the sites the old one was bound to: binding is a
     // property of the credential's use, not of its current value, and a
     // rotation that silently unbound it would put the new value in pods.
@@ -1095,6 +1101,8 @@ export function rotateMasterKey(
 
 export interface OAuth2Config {
   token_url: string;
+  /** A provider-specific refresh endpoint. Code exchange still uses token_url. */
+  refresh_url?: string;
   client_id: string;
   /** Absent for a public client (an app with no secret, connected with
    *  PKCE): its refresh sends client_id and refresh_token only. */
@@ -1114,6 +1122,7 @@ export interface OAuth2Config {
   /** How the client authenticates at the token endpoint (oauth-token.ts):
    *  absent is the form body, with the secret when there is one. */
   token_auth?: TokenAuth;
+  token_format?: "json";
   /** Plain fields the provider returned beside the first token (Salesforce's
    *  instance_url) — kept with the recipe, never a credential. */
   fields?: Record<string, string>;
@@ -1149,6 +1158,14 @@ export function oauthRetryDelayMs(n: number): number {
   return base * (n === 1 ? 1 : 3);
 }
 
+const presetRefreshUrls = new Map(Object.values(OAUTH_PRESETS)
+  .flatMap((preset) => preset.refresh_url ? [[preset.token_url, preset.refresh_url] as const] : []));
+
+function oauthRefreshUrl(config: OAuth2Config): string | undefined {
+  if (config.grant_type === "client_credentials") return undefined;
+  return config.refresh_url ?? presetRefreshUrls.get(config.token_url);
+}
+
 export function setOAuth2Secret(
   tenant: string,
   name: string,
@@ -1178,7 +1195,11 @@ export function setOAuth2Secret(
   if (!isSecureUrl(config.token_url)) {
     throw new Error("token_url must be https — a refresh token over http is a leaked one");
   }
-  setSecret(tenant, name, OAUTH2_PREFIX + JSON.stringify(config), workspace, "oauth2", limit);
+  const refreshUrl = oauthRefreshUrl(config);
+  if (refreshUrl !== undefined && (typeof refreshUrl !== "string" || !isSecureUrl(refreshUrl))) {
+    throw new Error("refresh_url must be https");
+  }
+  setSecret(tenant, name, OAUTH2_PREFIX + JSON.stringify(refreshUrl ? { ...config, refresh_url: refreshUrl } : config), workspace, "oauth2", limit);
 }
 
 export function isOAuth2Value(value: string): boolean {
@@ -1389,16 +1410,18 @@ async function exchange(config: OAuth2Config, cacheKey: string): Promise<OAuthLi
   const pending = oauthFlight.get(cacheKey);
   if (pending) return pending;
 
+  const tokenUrl = oauthRefreshUrl(config) ?? config.token_url;
+  if (!isSecureUrl(tokenUrl)) throw new Error("the OAuth token endpoint must be https");
   const flight = (async () => {
     // One builder for every token request (oauth-token.ts): the client's
     // identity goes where its token_auth says, and an `extra` cannot set it.
     // Built per try: a private_key_jwt assertion's jti is good once, so a
     // retry after a lost answer must carry a new one (Codex review).
     const build = () => oauthTokenRequest(config, {
-      grant_type: config.grant_type ?? "refresh_token",
+      ...(tokenUrl === OAUTH_PRESETS.figma?.refresh_url ? {} : { grant_type: config.grant_type ?? "refresh_token" }),
       ...(config.grant_type === "client_credentials" ? {} : { refresh_token: config.refresh_token! }),
       ...(config.extra ?? {}),
-    }, { audience: config.token_url });
+    }, { audience: tokenUrl });
     build(); // a config that cannot make a request says so before any network
     // A network blip is retried; a provider's answer is not. "fetch failed"
     // (a reset, a DNS hiccup, a timeout) failed whole steps on the first try
@@ -1419,9 +1442,9 @@ async function exchange(config: OAuth2Config, cacheKey: string): Promise<OAuthLi
         const request = build();
         // DPoP: a fresh proof per try, with the server's nonce when it gave one.
         const headers = config.dpop_key
-          ? { ...request.headers, dpop: dpopProof(config.dpop_key, { htm: "POST", htu: config.token_url, ...(dpopNonceFor(config.token_url, config.dpop_key) ? { nonce: dpopNonceFor(config.token_url, config.dpop_key) } : {}) }) }
+          ? { ...request.headers, dpop: dpopProof(config.dpop_key, { htm: "POST", htu: tokenUrl, ...(dpopNonceFor(tokenUrl, config.dpop_key) ? { nonce: dpopNonceFor(tokenUrl, config.dpop_key) } : {}) }) }
           : request.headers;
-        res = await fetchUntrusted(config.token_url, {
+        res = await fetchUntrusted(tokenUrl, {
           method: "POST",
           headers,
           body: request.body,
@@ -1439,7 +1462,7 @@ async function exchange(config: OAuth2Config, cacheKey: string): Promise<OAuthLi
       text = await res.text().catch(() => "");
       if (res.status === 429 || res.status >= 500) continue;
       if (config.dpop_key) {
-        noteDpopNonce(config.token_url, res, config.dpop_key);
+        noteDpopNonce(tokenUrl, res, config.dpop_key);
         // The server wants a nonce in the proof (RFC 9449 §8): once more, at once.
         if (!nonceRetried && res.status === 400 && res.headers.get("dpop-nonce") && readTokenResponse(text, res.headers.get("content-type") ?? "").error === "use_dpop_nonce") {
           nonceRetried = true;
