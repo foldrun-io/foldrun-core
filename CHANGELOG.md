@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [79.0.0] — 2026-12-18
+
+### Breaking changes
+
+- Organization and Project everywhere customers look (owner, 18 Dec 2026) (#509) (7bb2e1a)
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowWarning` from `@foldrun/core`
+
+### rename
+
+- Organization and Project everywhere customers look (owner, 18 Dec 2026) (#509) ([7bb2e1a](https://github.com/foldrun-io/foldrun-core/commit/7bb2e1a))
+
 ## [78.0.0] — 2026-12-18
 
 ### Breaking changes
