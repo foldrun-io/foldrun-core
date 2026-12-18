@@ -56,7 +56,7 @@ authorization server (Keycloak) and against recorded provider answers.
 
 Presets include ${providers}.
 
-For CLI setup, register \`http://localhost:8642/callback\` in the provider's developer console before running \`foldrun connect DRIVE_TOKEN --provider google\`. If you pass \`--port\`, register the same URL with that port. If the provider requires a hosted callback, save the app in the dashboard and run \`foldrun connect DRIVE_TOKEN --client <saved-app>\`. The preset catalogue is available from \`GET /v1/oauth/presets\`.
+When you are signed in to the platform, \`foldrun connect DRIVE_TOKEN --provider google\` can reuse a saved app and use its hosted callback. To select a saved app explicitly, use \`foldrun connect DRIVE_TOKEN --client <saved-app>\`. For a new app using the CLI's loopback callback, register \`http://localhost:8642/callback\` in the provider's developer console. Use \`--new-client\` to force this flow and register the chosen port if you pass \`--port\`. The preset catalogue is available from \`GET /v1/oauth/presets\`.
 
 ## When an agent connects to a provider
 
