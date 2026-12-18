@@ -46,7 +46,7 @@ test("a step bigger than its account's or its flow's whole pool names the pool a
   assert.equal(acct.kind, "memory");
   assert.equal(acct.message, "This agent alone asks for 16 GiB of memory, more than this organization's 8 for all its agents together.");
   assert.equal(acct.scope, "account");
-  assert.match(acct.fix!, /Settings → Policies → Governance/);
+  assert.match(acct.fix!, /Settings → Defaults & policies → Governance/);
   assert.match(acct.fix!, /plan/);
   const flow = explainFailure("this step holds 4 vCPU, more than this run's 2 vCPU for all its steps (its flow's compute:) — ask for less");
   assert.equal(flow.kind, "cpu");

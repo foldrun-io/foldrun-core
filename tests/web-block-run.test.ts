@@ -67,7 +67,7 @@ test("web: a provider per action becomes its env and its declared key; actions: 
   assert.equal(env.FOLDRUN_WEB_SEARCH_VIA, undefined, "search unset: foldrun's own engine");
   assert.ok(args!.input.scripts.some((s) => s.name === "web"), "the web tool is granted");
   // Declared, and absent from the vault: said on the record, as for any key.
-  assert.ok(events.some((e) => /secret FIRECRAWL_API_KEY is not set/.test(e)), events.join("\n"));
+  assert.ok(events.some((e) => /secret FIRECRAWL_API_KEY is not set in this project — add it in Project Settings → Secrets/.test(e)), events.join("\n"));
   assert.ok(events.some((e) => /secret EXA_API_KEY is not set/.test(e)), events.join("\n"));
 });
 

@@ -370,7 +370,7 @@ test("a test run sends nothing; a missing secret or a bound one says why", async
     assert.equal(remote.seen.length, 0);
     const noSecret = buildA2ATools("t", remotesAt(remote.url), undefined, { env: {}, missing: ["CHECKER_TOKEN"] }, { stateDir: null, runId: "r", step: 0 });
     assert.deepEqual(noSecret.missingSecrets, ["CHECKER_TOKEN"]);
-    assert.match(text(await noSecret.send({ remote: "checker", text: "quick" })), /needs the secret CHECKER_TOKEN, which is not set/);
+    assert.match(text(await noSecret.send({ remote: "checker", text: "quick" })), /needs the secret CHECKER_TOKEN, which is not set — add it in Project Settings → Secrets/);
     const bound = tools(remotesAt(remote.url).map((x) => ({ ...x, unavailable: "checker cannot be called: its secret is bound elsewhere" })));
     assert.match(text(await bound.send({ remote: "checker", text: "quick" })), /bound elsewhere/);
     assert.equal(remote.seen.length, 0);

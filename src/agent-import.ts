@@ -157,7 +157,7 @@ function missingFor(tenant: string, to: string, name: string, front: Record<stri
     have = new Set();
   }
   const noSecret = list(front.secrets).filter((s) => !have.has(s));
-  if (noSecret.length) out.push(`secrets not set for ${to}: ${noSecret.join(", ")} — add them with \`foldrun secrets set\` or Settings → Secrets`);
+  if (noSecret.length) out.push(`secrets not set for ${to}: ${noSecret.join(", ")} — add them with \`foldrun secrets set\` or Project Settings → Secrets`);
 
   return out;
 }

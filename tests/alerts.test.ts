@@ -68,8 +68,9 @@ test("cost_spike: a run far above its flow's week; runs_per_hour: a flow started
     run("e", "daily", 1, 1.1),                       // ordinary
     ...[0.1, 0.2, 0.3, 0.4].map((h, i) => run(`h${i}`, "hook", h, 0)),
   ];
-  const keys = evaluateAlerts(config!, { outcomes: [], chargedUsd: 0, live: [], runs }, "desk", now).map((a) => a.key);
-  assert.deepEqual(keys, ["cost_spike/d", "runs_per_hour/hook"]);
+  const alerts = evaluateAlerts(config!, { outcomes: [], chargedUsd: 0, live: [], runs }, "desk", now);
+  assert.deepEqual(alerts.map((a) => a.key), ["cost_spike/d", "runs_per_hour/hook"]);
+  assert.match(alerts[1]!.detail, /Project Settings → Policies → Pause runs/);
   const few = evaluateAlerts(config!, { outcomes: [], chargedUsd: 0, live: [], runs: [run("x", "new", 3, 1), run("y", "new", 1, 9)] }, "desk", now);
   assert.deepEqual(few.map((a) => a.key), [], "too few earlier runs to call anything a spike");
   assert.match(parseAlerts({ cost_spike: 1 }).problems.join(), /cost_spike 1 — a number, at least 1.5/);
