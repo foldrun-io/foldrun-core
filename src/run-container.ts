@@ -792,7 +792,7 @@ export function applyContainerChanges(
     }
   };
   walk(containerWs, typeof baseline === "string" ? baseline : undefined);
-  if (scratch) opts.onScratch?.(`files: ${scratch} scratch file${scratch === 1 ? " was" : "s were"} left behind and not kept (${examples.join(", ")}) — put what the next run needs in workspace/state/`);
+  if (scratch) opts.onScratch?.(`files: ${scratch} scratch file${scratch === 1 ? " was" : "s were"} left behind and not kept (${examples.join(", ")}) — put what the next run needs in project/state/`);
   // The step's outputs as one revision (all its paths, or none). Never allowed
   // to fail the copy-back: the folder is written already.
   if (opts.revision && written.length) {
@@ -1134,7 +1134,7 @@ try {
   const api = buildApiTools("", input.apis, undefined, { env: toolEnv, missing: [] }, keepIn);
   // remotes: — the four a2a tools, rebuilt from values. Each token crossed in
   // its spec (a placeholder the proxy fills for the card's origin alone), so
-  // nothing here asks a vault; handles go under the workspace's state/.
+  // nothing here asks a vault; handles go under the project's state/.
   const a2a = input.a2a && Array.isArray(input.a2a.remotes) && input.a2a.remotes.length
     ? buildA2ATools("", input.a2a.remotes, undefined, { env: {}, missing: [] }, {
         stateDir: "/workspace/state/a2a/" + input.agentRel.split("/").pop(),
@@ -1285,7 +1285,7 @@ try {
     delegateNames: (input.delegates ?? []).map((d) => d.name),
     ...(input.hookNames?.length ? { hookNames: input.hookNames, hookBase: input.hookBase ?? {}, ...(input.teamHookNames?.length ? { teamHookNames: input.teamHookNames } : {}) } : {}),
     // Slim browsing: the platform put this step on the slim image to browse
-    // through the account's pod, and named the file the web tool logs its
+    // through the organization's pod, and named the file the web tool logs its
     // reconnects to. A lost pod stops the step; what it wrote decides what
     // the runner does next (browser-pod.ts).
     ...(env.FOLDRUN_BROWSER_POD_EVENTS ? { browserPod: { events: env.FOLDRUN_BROWSER_POD_EVENTS, methods: api.methods ?? {}, paidWeb: paidWebActions(env), ...(env.FOLDRUN_BROWSER_INIT ? { browseInit: env.FOLDRUN_BROWSER_INIT } : {}) } } : {}),
@@ -1512,7 +1512,7 @@ FROM base AS browsers
 # root's HOME). The browsers' own sandboxes are disabled at launch time — in
 # this platform the container/gVisor IS the sandbox, and the two fight.
 # Pinned exactly, not @1: web browse's numbered elements use ariaSnapshot's
-# "ai" mode (1.59+), and the per-account browser pod runs this same image, so
+# "ai" mode (1.59+), and the per-organization browser pod runs this same image, so
 # a floating version would move both under a working tool on any rebuild.
 # Raise it on purpose, with the gallery tests and one real call.
 # axe-core beside it is web browse's mode=a11y: one file the tool injects
@@ -2621,7 +2621,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // the test overlay, so the copy is their baseline too and a folder of
     // that name in the workspace never mixes in.
     if (args.inputs?.files.length) {
-      if (!args.tenant) throw new Error("an agent with inputs needs its account");
+      if (!args.tenant) throw new Error("an agent with inputs needs its organization");
       const inputsDir = path.join(wsIn, args.input.agentRel, INPUTS_DIR);
       const staged = await stageRunInputs(args.tenant, path.basename(args.workspaceRoot), args.inputs.runId, args.inputs.files, inputsDir);
       args.emit("info", stagedLine(staged.files, staged.bytes));

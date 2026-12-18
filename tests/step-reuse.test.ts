@@ -27,7 +27,7 @@ test("inputs: none is an empty list; a path outside workspace/ or with .. is a p
   assert.deepEqual(flow("1. [[c]] — x\n   inputs: none").steps[0]!.inputs, []);
   const bad = flow("1. [[c]] — x\n   inputs: storage/a.md, workspace/../secrets.json, workspace/ok.md").steps[0]!;
   assert.deepEqual(bad.inputs, ["ok.md"]);
-  assert.match(bad.problems?.[0] ?? "", /^inputs: .*workspace\/…/);
+  assert.match(bad.problems?.[0] ?? "", /^inputs: .*project\/…/);
 });
 
 test("context: takes all or inputs; reuse: takes true or false", () => {
@@ -156,7 +156,7 @@ test("context: inputs hands the step its instruction and inputs, never the earli
     assert.ok(!String(narrow.prompt).includes("previous_step_results"), String(narrow.prompt));
     assert.ok(!String(narrow.prompt).includes("previous_step_data"));
     assert.ok(!String(narrow.prompt).includes("BUILDER SUMMARY"));
-    assert.match(String(narrow.prompt), /<inputs>\n[^]*workspace\/storage\/site\/pricing\/\*\*\n<\/inputs>/);
+    assert.match(String(narrow.prompt), /<inputs>\n[^]*project\/storage\/site\/pricing\/\*\*\n<\/inputs>/);
     assert.match(String(wide.prompt), /<previous_step_results>[^]*BUILDER SUMMARY/, "context: all (the default) is today's behaviour");
     assert.match(String(wide.prompt), /<previous_step_data>/);
     assert.equal(done!.steps[1]!.context, "inputs");
@@ -410,7 +410,7 @@ test("A1/A3/A5: a rescue and a delegate pick inherit context: inputs; the conver
     assert.ok(rescue, JSON.stringify(done?.steps.map((s) => s.events)));
     assert.ok(!String(rescue!.input.prompt).includes("SECRET SUMMARY"), String(rescue!.input.prompt));
     assert.ok(!String(rescue!.input.prompt).includes("previous_step_data"));
-    assert.match(String(rescue!.input.prompt), /workspace\/storage\/a\.md/);
+    assert.match(String(rescue!.input.prompt), /project\/storage\/a\.md/);
   });
 });
 

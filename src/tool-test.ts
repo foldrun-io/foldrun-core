@@ -137,7 +137,7 @@ function hostCodeRefusal(transport: "script" | "mcp"): Omit<ToolTestResult, "ms"
     detail:
       "Test it locally with\n  foldrun tool test <name>\n" +
       "or with a test run of a flow whose agent has it under tools:, e.g.\n" +
-      "  foldrun invoke <flow> --to <workspace> --test --wait",
+      "  foldrun invoke <flow> --to <project> --test --wait",
   };
 }
 
@@ -420,12 +420,15 @@ export async function testTool(
       toolRuntime.interpreters,
     );
     // The `workspace` link a step holds, held for the test too — a tool
-    // whose code says `workspace/state/x` found nothing here while the same
+    // whose code says `project/state/x` found nothing here while the same
     // call worked in a flow. Only from an agent's folder: at the workspace
     // root there is no depth for it to stand at (the note below says so).
     const link = caller ? linkWorkspace(cwd, dir) : null;
     let ran: Awaited<ReturnType<typeof runOnce>>;
     try {
+      if (link?.projectError) {
+        return done({ ok: false, transport: "script", missingSecrets: missing, summary: "could not link project/ for the shell", detail: link.projectError });
+      }
       ran = await runOnce(cmd, [...args, ...flags], cwd, workspaceLinkEnv({
         ...hostSafeBaseEnv(),
         ...toolRuntime.env,
@@ -452,7 +455,7 @@ export async function testTool(
       detail: clip(
         (caller
           ? `ran from agents/${caller.name}/, where a run runs\n\n`
-          : `ran from the project root — there is no agent to stand in for, so a script that reaches workspace/ or ../../ will not find the project there\n\n`) +
+          : `ran from the project root — there is no agent to stand in for, so a script that reaches project/ or ../../ will not find the project there\n\n`) +
           (out || "(no output)"),
       ),
     });

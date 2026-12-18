@@ -27,24 +27,24 @@ test("a step that asks for more than one step may hold: the exact figures and a 
   const f = explainFailure("this step holds 8 GiB and one step on this account may hold 4 GiB — ask for less with size: or resources:, or allow more");
   assert.equal(f.class, "policy_denied");
   assert.equal(f.kind, "memory");
-  assert.equal(f.message, "This agent asks for 8 GiB of memory; one agent on this account may hold 4 GiB.");
+  assert.equal(f.message, "This agent asks for 8 GiB of memory; one agent on this organization may hold 4 GiB.");
   assert.match(f.fix!, /size: or resources:/);
   assert.match(f.fix!, /plan that allows more/);
   assert.deepEqual([f.used, f.allowed, f.unit, f.scope], [8, 4, "GiB", "step"]);
 
   const cpu = explainFailure("sandbox ended: this step holds 6 vCPU and one step on this account may hold 2 vCPU — ask for less");
   assert.deepEqual([cpu.kind, cpu.used, cpu.allowed, cpu.unit], ["cpu", 6, 2, "vCPU"]);
-  assert.equal(cpu.message, "This agent asks for 6 vCPU; one agent on this account may hold 2 vCPU.");
+  assert.equal(cpu.message, "This agent asks for 6 vCPU; one agent on this organization may hold 2 vCPU.");
 
   const disk = explainFailure("this step holds 60 GiB of disk and one step on this account may hold 40 GiB of disk — ask for less");
   assert.deepEqual([disk.kind, disk.used, disk.allowed], ["disk", 60, 40]);
-  assert.match(disk.message, /60 GiB of disk; one agent on this account may hold 40 GiB\./);
+  assert.match(disk.message, /60 GiB of disk; one agent on this organization may hold 40 GiB\./);
 });
 
 test("a step bigger than its account's or its flow's whole pool names the pool and where to raise it", () => {
   const acct = explainFailure("this step holds 16 GiB, more than this account's 8 GiB for all its running steps — ask for less");
   assert.equal(acct.kind, "memory");
-  assert.equal(acct.message, "This agent alone asks for 16 GiB of memory, more than this account's 8 for all its agents together.");
+  assert.equal(acct.message, "This agent alone asks for 16 GiB of memory, more than this organization's 8 for all its agents together.");
   assert.equal(acct.scope, "account");
   assert.match(acct.fix!, /Settings → Policies → Governance/);
   assert.match(acct.fix!, /plan/);
@@ -455,4 +455,15 @@ test("Codex r3 (FOL-740): a run: command refused a site keeps the site", () => {
   const s = step({ events: [ev("info", line), ev("error", "run: the command exited 6 — curl: (56)")] });
   const f = explainFailure("run: the command exited 6 — curl: (56)", s);
   assert.deepEqual([f.class, f.kind, f.host], ["policy_denied", "network", "api.example.com"]);
+});
+
+test("old and new compute pool messages produce the same scoped refusal", () => {
+  for (const [old, current, scope] of [["workspace", "project", "workspace"], ["account", "organization", "account"]]) {
+    const legacy = explainFailure(`this step holds 8 GiB, more than this ${old}'s 4 GiB for all its running steps`);
+    const renamed = explainFailure(`this step holds 8 GiB, more than this ${current}’s 4 GiB for all its running steps`);
+    assert.equal(renamed.class, "policy_denied");
+    assert.equal(renamed.scope, scope);
+    assert.equal(renamed.allowed, 4);
+    assert.deepEqual(renamed, legacy);
+  }
 });

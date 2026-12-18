@@ -198,7 +198,7 @@ export function runScript(
       return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
     };
     if (!allowedRoots.some(within)) {
-      return resolve({ code: null, out: `script path escapes the workspace: ${spec.run}` });
+      return resolve({ code: null, out: `script path escapes the project: ${spec.run}` });
     }
 
     const { cmd, args } = commandFor(spec, abs, interpreters);
@@ -318,11 +318,12 @@ export function containerPath(p: string, agentDir: string, mounts: Record<string
   return hit ? path.posix.join(hit.mount, hit.rel!.split(path.sep).join("/")) : p;
 }
 
-/** Where a `workspace/…` script argument is staged in a script container,
+/** Where a `project/…` or legacy `workspace/…` script argument is staged in a script container,
  *  or null when it is not one (or climbs out of the workspace). */
 export function stageWorkspaceArg(arg: string, workspaceRoot: string): { host: string; container: string } | null {
-  if (arg !== "workspace" && !arg.startsWith("workspace/")) return null;
-  const rel = arg.slice("workspace".length).replace(/^\/+/, "");
+  const prefix = /^(?:project\/+|workspace(?:\/+|$))/.exec(arg);
+  if (!prefix) return null;
+  const rel = arg.slice(prefix[0].length);
   const host = path.resolve(workspaceRoot, rel);
   const within = path.relative(workspaceRoot, host);
   if (within.startsWith("..") || path.isAbsolute(within)) return null;
@@ -348,8 +349,8 @@ export interface ScriptToolResult {
 }
 
 // `run:` accepts:
-//   workspace/tools/<t>/x.py  a folder tool's own code, in this workspace
-//   account/tools/<t>/x.py    a folder tool's own code, in the library
+//   project/tools/<t>/x.py  a folder tool's own code, in this workspace
+//   organization/tools/<t>/x.py    a folder tool's own code, in the library
 //
 // The tools/ forms are written by readToolDir rather than by hand: a folder
 // tool's definition says `run: run.mjs` and never names its own scope, which
@@ -363,16 +364,18 @@ function retiredProgramTarget(file: string, workspaceRoot: string, libraryTools:
 export function resolveRunPath(agentDir: string, run: string, libraryTools: string): string | null {
   const workspaceRoot = path.resolve(agentDir, "..", "..");
 
-  if (/^(?:workspace|account)\/scripts\//.test(run)) {
+  if (/^(?:project|workspace|organization|account)\/scripts\//.test(run)) {
     const normalized = path.posix.normalize(run);
-    return /^(?:workspace|account)\/tools\//.test(normalized) ? resolveRunPath(agentDir, normalized, libraryTools) : null;
+    return /^(?:project|workspace|organization|account)\/tools\//.test(normalized) ? resolveRunPath(agentDir, normalized, libraryTools) : null;
   }
-  if (run.startsWith("workspace/tools/")) {
-    const file = path.resolve(workspaceRoot, "tools", run.slice("workspace/tools/".length));
+  const projectTool = /^(?:project|workspace)\/tools\//.exec(run);
+  if (projectTool) {
+    const file = path.resolve(workspaceRoot, "tools", run.slice(projectTool[0].length));
     return retiredProgramTarget(file, workspaceRoot, libraryTools) ? null : file;
   }
-  if (run.startsWith("account/tools/")) {
-    const rel = run.slice("account/tools/".length);
+  const libraryTool = /^(?:organization|account)\/tools\//.exec(run);
+  if (libraryTool) {
+    const rel = run.slice(libraryTool[0].length);
     const own = path.resolve(libraryTools, rel);
     if (retiredProgramTarget(own, workspaceRoot, libraryTools)) return null;
     // A gallery tool nobody installed has no copy in the library. In a
@@ -429,7 +432,7 @@ export function buildScriptTools(
     const shape = scriptArgShape(spec.args);
     return tool(
       spec.name,
-      `${spec.description || `Run ${spec.run}.`} Runs the workspace script ${spec.run}; returns its output. ` +
+      `${spec.description || `Run ${spec.run}.`} Runs the project script ${spec.run}; returns its output. ` +
         `Credentials it needs are already in its environment.` +
         (spec.guide ? `\n\nHow to use it (from its tool.md):\n${spec.guide}` : ""),
       shape,

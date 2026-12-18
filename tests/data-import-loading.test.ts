@@ -66,7 +66,7 @@ test("an imported account AGENTS.md reaches an agent on a fresh pod, from the st
 
   // What the agent is given: the account's prose in its shared context, and its settings.
   const shared = sharedInstructions(agentDir, "acme") ?? "";
-  assert.match(shared, /## Everyone in this account\n\nAcme house rule: answer in plain English\./);
+  assert.match(shared, /## Everyone in this organization\n\nAcme house rule: answer in plain English\./);
   assert.equal(agentClock(agentDir, "acme", {}).timezone, "Australia/Sydney", "the account's frontmatter is read too");
 });
 
@@ -78,7 +78,7 @@ test("control: without the shelf in the store, the same fresh pod gives the agen
   const agentDir = await freshPod();
   assert.ok(fs.existsSync(path.join(workspaceDir("acme", "desk"), "agents", "writer", "AGENTS.md")), "the workspace itself did sync");
   assert.ok(!fs.existsSync(path.join(accountDir("acme"), "AGENTS.md")));
-  assert.doesNotMatch(sharedInstructions(agentDir, "acme") ?? "", /Everyone in this account/);
+  assert.doesNotMatch(sharedInstructions(agentDir, "acme") ?? "", /Everyone in this organization/);
 });
 
 test("a rerun of the import is a no-op for the shelf, and an edit to it reaches the pod", async () => {
@@ -142,7 +142,7 @@ test("when the shelf's heads are gone, the pod removes every root file it held, 
   assert.equal(await syncFromHeads("acme", "@library"), "removed");
   for (const n of ["AGENTS.md", "project.md", "library"]) assert.ok(!fs.existsSync(path.join(accountDir("acme"), n)), `${n} is gone`);
   assert.ok(fs.existsSync(path.join(workspaceDir("acme", "desk"), "AGENTS.md")), "the workspaces under the account are untouched");
-  assert.doesNotMatch(sharedInstructions(agentDir, "acme") ?? "", /Everyone in this account/);
+  assert.doesNotMatch(sharedInstructions(agentDir, "acme") ?? "", /Everyone in this organization/);
 });
 
 test("a child the scan cannot stat is reported unreadable, and --mirror keeps what is stored under it", { skip: process.getuid?.() === 0 ? "root can read anything" : false }, async () => {

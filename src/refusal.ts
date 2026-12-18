@@ -294,7 +294,7 @@ export function explainRefusal(ctx: RefusalContext): string {
   }
 
   if (ctx.status === 402) {
-    return `the account${where} is out of credit (HTTP 402) and the response said nothing about windows${supply}`;
+    return `the organization${where} is out of credit (HTTP 402) and the response said nothing about windows${supply}`;
   }
 
   return `the model supply${where} refused this agent's call (HTTP ${ctx.status})${supply}`;

@@ -116,9 +116,9 @@ const EFFORT = { values: EFFORT_LEVELS, aliases: EFFORT_ALIASES, normalize: "tri
 const LOCALE = { validated: true } as const;
 
 const HEADER: readonly FieldSpec[] = [
-  { key: "name", type: "string", help: "matches the file or folder name (the project or team for AGENTS.md); defaults to that name" },
+  { key: "name", type: "string", help: "matches the file or folder name (the project or organization for AGENTS.md); defaults to that name" },
   { key: "description", type: "string", help: "what it does and when to use it" },
-  { key: "owner", type: "string", help: "who is accountable; defaults to the project's owner, then the team's" },
+  { key: "owner", type: "string", help: "who is accountable; defaults to the project's owner, then the organization's" },
   { key: "metadata", type: "object", help: "a map of your own keys for display and API readers" },
 ];
 
@@ -183,7 +183,7 @@ const AGENTS_MD: FieldSpec[] = [
   ...STEP_CAPS,
   ...MODEL_DEFAULTS,
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
-  { key: "foldrun_version", type: ["string", "number"], help: "the format version this account targets" },
+  { key: "foldrun_version", type: ["string", "number"], help: "the format version this organization targets" },
   { key: "mdagent_version", type: ["string", "number"], legacy: true, help: "older spelling of foldrun_version" },
   { key: "provider", type: "object", help: "the model endpoint every agent here uses unless it names its own" },
   { key: "runtime", type: "object", help: "packages for agents that declare none" },
@@ -199,12 +199,12 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "calendar", type: "string", ...LOCALE, help: "default calendar" },
   { key: "notify", type: ["string", "object"], help: "an email or URL told about failed runs and waiting approvals" },
   { key: "budget", type: ["number", "string"], help: "USD per month, or N/day | N/week | N/month" },
-  { key: "priority", type: "string", values: PRIORITIES, help: "account: where its runs stand in the queue" },
-  { key: "concurrency", type: ["number", "string"], help: "account: runs at once" },
-  { key: "compute", type: "object", help: "{vcpu, memory, disk} the agents running here may hold together — the account's pool, or this project's; only narrows the level above" },
+  { key: "priority", type: "string", values: PRIORITIES, help: "organization: where its runs stand in the queue" },
+  { key: "concurrency", type: ["number", "string"], help: "organization: runs at once" },
+  { key: "compute", type: "object", help: "{vcpu, memory, disk} the agents running here may hold together — the organization's pool, or this project's; only narrows the level above" },
   { key: "alerts", type: "object", validated: true, help: "thresholds that tell notify: — failure_rate (30%), min_runs, credits_day, run_minutes, stale_days, cost_spike, runs_per_hour, new_host" },
   { key: "capture", type: "string", values: ["full", "metadata"], help: "what runs record of each tool call: full (its input and output, secrets masked) or metadata (name, size and time only)" },
-  { key: "network_enforce", type: "boolean", help: "true: a site off an agent's network: list is refused, not only named in the trace. The account's or the project's true is enough" },
+  { key: "network_enforce", type: "boolean", help: "true: a site off an agent's network: list is refused, not only named in the trace. The organization's or the project's true is enough" },
   { key: "telemetry", type: "object", validated: true, help: "send each run as an OpenTelemetry trace — otlp: <https …/v1/traces>, headers: { authorization: ${SECRET} }" },
   { key: "deploy_block", type: "string", values: ["none", "secrets", "security"], help: "refuse a deploy on scanner findings: secrets (a key written in) or security (any security warning)" },
   { key: "judge", type: "object", validated: true, help: "the model every judge: here grades with — {model: haiku | sonnet | opus | fable or a pinned id, effort}; an eval's own model: wins" },
@@ -214,7 +214,7 @@ const AGENTS_MD: FieldSpec[] = [
 const FLOW: FieldSpec[] = [
   ...STEP_CAPS,
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
-  { key: "limits", type: "object", validated: true, help: "per-agent tool call ceilings, applied with project, team and agent limits" },
+  { key: "limits", type: "object", validated: true, help: "per-agent tool call ceilings, applied with project, organization and agent limits" },
   { key: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "network ceiling for agents in this flow" },
   { key: "trigger", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
   { key: "schedule", type: "string", help: "cron, when trigger: schedule" },
@@ -249,7 +249,7 @@ const FLOW: FieldSpec[] = [
   { key: "pause_when", type: "string", help: "a marker that pauses the flow when a run's result says it" },
   { key: "approvers", type: ["list", "string"], help: "who may approve its gates" },
   { key: "budget", type: ["number", "string"], help: "USD per run: once a run has spent it, it asks before it starts the next agent (continue once, with more, or stop); an agent already started finishes" },
-  { key: "compute", type: "object", help: "{vcpu, memory, disk} one run's agents may hold together at once — only narrows the project's and account's" },
+  { key: "compute", type: "object", help: "{vcpu, memory, disk} one run's agents may hold together at once — only narrows the project's and organization's" },
   { key: "live", type: "boolean", help: "true: agents may act for real in a test run" },
   { key: "a2a", type: "object", help: "serve this flow to outside agents over A2A 1.0 — {publish: true, name?, description?, examples?, public_card?, input?, accept_risk?: [agent]}; changing it needs project:manage" },
 ];
@@ -469,7 +469,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
   { key: "preview", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
   { key: "delegate", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
-  { key: "inputs", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: workspace/… paths or globs, comma-separated, or none" },
+  { key: "inputs", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: project/… paths or globs, comma-separated, or none" },
   { key: "context", type: "string", values: ["all", "inputs"], validated: true, help: "inputs: hand the agent its instruction and inputs: only, not the earlier results" },
   { key: "reuse", type: "boolean", validated: true, help: "a read-only checker given exactly what an earlier run had takes that answer: nothing runs" },
 ];

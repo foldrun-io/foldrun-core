@@ -223,7 +223,7 @@ test("FOL-496: the local store drops one agent's record of a run and leaves the 
     assert.deepEqual(gone.map((r) => r.agent), ["coder"]);
     assert.deepEqual((await store.list("acme", "desk", "run-1")).map((r) => r.agent), ["helper"]);
     assert.deepEqual((await store.list("acme", "desk", "run-2")).map((r) => r.agent), ["coder"], "another run's record of the agent stays");
-    await assert.rejects(store.drop({ tenant: "acme", agent: "coder" }), /needs its workspace and run/);
+    await assert.rejects(store.drop({ tenant: "acme", agent: "coder" }), /needs its project and run/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -223,7 +223,7 @@ export function buildSecondTools(opts: {
       const got = readFile(p, p);
       if ("error" in got) return fail(got.error);
       size += got.content.length;
-      files.push({ path: p.replace(/^workspace\//, ""), content: got.content });
+      files.push({ path: p.replace(/^(?:project|workspace)\//, ""), content: got.content });
     }
     if (size > SECOND_REVIEW_MAX_CHARS) return fail(`review: the diff and files are ${size.toLocaleString("en-US")} characters; one review takes ${SECOND_REVIEW_MAX_CHARS.toLocaleString("en-US")}. Send fewer files, or review in parts. Nothing was sent.`);
     return ask("review", { diff, ...(files.length ? { files } : {}), ...(args.instructions ? { instructions: args.instructions } : {}) }, args.max_tokens);

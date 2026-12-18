@@ -125,7 +125,7 @@ test("when: rows of — a path outside the workspace never opens the step", () =
   withStubbedRun(AGENTS, {}, [step("scan", 1), step("sheet", 2, { when: "rows of ../../../../../etc/passwd" })], (run) => {
     const sheet = run.steps.find((s) => s.agent === "sheet")!;
     assert.equal(sheet.status, "skipped");
-    assert.match(sheet.skipReason ?? "", /outside this workspace/);
+    assert.match(sheet.skipReason ?? "", /outside this project/);
   }));
 
 test("when: rows of parses from a flow file and is not a 'runs first' warning", () => {

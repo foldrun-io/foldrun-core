@@ -58,7 +58,7 @@ function verdictFor(status: number): { verdict: HealthVerdict; detail: string } 
   if (status === 401 || status === 403) {
     return { verdict: "credential", detail: "the key is no longer accepted — revoked, rotated, or wrong for this endpoint" };
   }
-  if (status === 402) return { verdict: "credential", detail: "the account behind this key is out of credit" };
+  if (status === 402) return { verdict: "credential", detail: "the organization behind this key is out of credit" };
   if (status === 404) {
     return { verdict: "not-found", detail: "the endpoint or the model id does not exist there — check base_url and models:" };
   }
@@ -110,7 +110,7 @@ export async function checkProvider(
 
   const token = resolve(tenant, workspace, spec.token);
   if (!token || token.includes("${")) {
-    return fail("credential", `the secret named in provider.token is not in this account's vault (${spec.token})`);
+    return fail("credential", `the secret named in provider.token is not in this organization's vault (${spec.token})`);
   }
   if (!spec.baseUrl) return fail("unreachable", "this provider block has no base_url");
 
@@ -244,7 +244,7 @@ export function providersInUse(tenant: string): ProviderInUse[] {
 
   add(frontmatterOf(path.join(accountDir(tenant), "AGENTS.md")).provider, null, "account");
   // The account's own key from Settings → Models, which needs no block.
-  add(accountModelBlock((name) => getSecret(tenant, name)?.value ?? null), null, "account (Settings → Models)");
+  add(accountModelBlock((name) => getSecret(tenant, name)?.value ?? null), null, "organization (Settings → Models)");
   for (const ws of safeList(() => listWorkspaces(tenant))) {
     const dir = workspaceDir(tenant, ws.name);
     add(frontmatterOf(path.join(dir, "AGENTS.md")).provider, ws.name, ws.name);

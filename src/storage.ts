@@ -160,7 +160,7 @@ export function fileStoreEnabled(): boolean {
 
 function storeDir(tenant: string, workspace: string) {
   if (!fileStoreEnabled()) {
-    throw new Error("the file store is not used in single-workspace mode — storage/ is a plain folder");
+    throw new Error("the file store is not used in single-project mode — storage/ is a plain folder");
   }
   assertSafeName(tenant, "tenant");
   assertSafeName(workspace, "workspace");

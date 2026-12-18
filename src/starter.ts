@@ -43,14 +43,14 @@ export function accountFiles(account: string): StarterFile[] {
       path: "AGENTS.md",
       content: `---
 foldrun_version: "0.1"
-# Config here applies to every project under this account, and a project
+# Config here applies to every project under this organization, and a project
 # that declares the same key replaces it *whole* — base_url and token never
 # merge across scopes, so a provider block belongs entirely at one level.
 #
 # Your own model key needs no block: Settings → Models, or
-# \`foldrun account model set anthropic --key …\` (an API key, not a login).
+# \`foldrun organization model set anthropic --key …\` (an API key, not a login).
 # On foldrun's own platform you can run on foldrun's models instead, billed
-# in credits: \`foldrun account model use foldrun --provider anthropic\`.
+# in credits: \`foldrun organization model use foldrun --provider anthropic\`.
 # A provider: block here or lower wins over either.
 #
 # provider:
@@ -105,17 +105,22 @@ dropped further down.
 export function accountGitignore(): StarterFile {
   return {
     path: ".gitignore",
-    content: `# The key that decrypts every secret in this account, plus the local run
+    content: `# The key that decrypts every secret in this organization, plus the local run
 # store. Never commit these.
 .foldrun/
 
 # Written by runs, not by you.
+projects/*/runs/
 workspaces/*/runs/
+projects/*/outputs/
 workspaces/*/outputs/
 state/
 storage/
-# The link a running agent keeps in its folder (workspace/ for the
+# The link a running agent keeps in its folder (project/ for the
 # shell); removed when the agent finishes, ignored in case one is left behind.
+projects/*/agents/*/project
+projects/*/agents/*/workspace
+workspaces/*/agents/*/project
 workspaces/*/agents/*/workspace
 
 .env
@@ -160,8 +165,9 @@ Context every agent here shares. Prices, rules, anything they should all know.
 # Written by runs, not by you.
 runs/
 outputs/
-# The link a running agent keeps in its folder (workspace/ for the
+# The link a running agent keeps in its folder (project/ for the
 # shell); removed when the agent finishes, ignored in case one is left behind.
+agents/*/project
 agents/*/workspace
 
 .env
@@ -267,9 +273,9 @@ Short drafts got edited less than long ones. Prefer four paragraphs to eight.
       // conversion. That path is much more useful when the tool knows it
       // exists, which is most of what this file is for.
       path: "CLAUDE.md",
-      content: `# Working on this foldrun workspace
+      content: `# Working on this foldrun project
 
-This is a foldrun workspace: agents, flows and knowledge as markdown. There is
+This is a foldrun project: agents, flows and knowledge as markdown. There is
 no build — the files ARE the program — so the loop is edit, check, run, deploy.
 
 ## The loop
@@ -283,7 +289,7 @@ foldrun deploy --url <server> --token $FOLDRUN_TOKEN
 
 \`check\` is cheap and catches a broken flow before a schedule fires it at 3am.
 Run it after edits, the way you would run a typecheck. For an editor or coding agent,
-\`foldrun check --schema <kind>\` prints the format and \`foldrun workspace vocabulary --json\` lists the names in this project.
+\`foldrun check --schema <kind>\` prints the format and \`foldrun project vocabulary --json\` lists the names in this project.
 
 It is also the security scanner: a key written into a file, hidden text in
 knowledge or skills, an agent that reads the web while holding a secret and
@@ -322,13 +328,13 @@ as \`agents/<name>/agent.md\` at deploy, no conversion. Write it either way.
 ## Paths inside a project
 
 An agent's working directory is \`agents/<name>/\`. Write every path to the
-project's own folders as \`workspace/…\` — \`workspace/storage/report.csv\`,
-\`workspace/state/cursor.json\` — in an agent's prose, in flow options
+project's own folders as \`project/…\` — \`project/storage/report.csv\`,
+\`project/state/cursor.json\` — in an agent's prose, in flow options
 (\`each: rows of\`, \`when: rows of\`, \`verify:\`, \`preview:\`, \`schema:\`) and in
 script arguments. It resolves the same in the file tools, the shell, scripts
 and checks. The older \`../../storage/…\` reaches the same place and still
 works; \`foldrun check\` suggests the new spelling where it sees it.
-A Node script started as \`node workspace/tools/x/run.mjs\` is its own main
+A Node script started as \`node project/tools/x/run.mjs\` is its own main
 module there, so its \`import.meta.url\` entry check runs (it did not before
 2 Oct 2026 and exited 0 doing nothing).
 
@@ -402,11 +408,11 @@ All of it, \`/v1/projects/<project>\` unless noted:
 | \`/assistant\` | POST | ask the assistant, or have it write agents, flows, tools and skills — from the docs only; proposals come back, nothing is written |
 
 Account-level, outside \`/projects\`: \`/v1/secrets\`, \`/v1/keys\`, \`/v1/schedule\`,
-\`/v1/approvals\`, \`/v1/issues\` (what went wrong, open until resolved), \`/v1/team/usage\`, \`/v1/knowledge\`, \`/v1/tools\`, \`/v1/hooks\`, \`/v1/memory\`, \`/v1/team/skills\` (raw files), \`/v1/skills?scope=team\`, \`/v1/team\` (members), \`/v1/team/defaults\`, \`/v1/billing\`,
+\`/v1/approvals\`, \`/v1/issues\` (what went wrong, open until resolved), \`/v1/organization/usage\`, \`/v1/organization/knowledge\`, \`/v1/organization/tools\`, \`/v1/organization/hooks\`, \`/v1/organization/memory\`, \`/v1/organization/skills\` (raw files), \`/v1/skills?scope=organization\`, \`/v1/organization\` (members), \`/v1/organization/defaults\`, \`/v1/billing\`,
 \`/v1/me/notifications\` (what mail you get; a key acts for whoever minted it),
 \`/v1/me/inbox\` (what waits on you: gates, questions, issues, proposed fixes, your failed runs),
-\`/v1/mcp\` (this account as MCP tools for an AI app such as Claude Desktop or Cursor — an API key; \`foldrun mcp\` serves the same over stdio, \`foldrun docs mcp\`),
-\`/v1/team/backups\` (snapshots, restore requests), \`/v1/me/onboarding\` (getting started),
+\`/v1/mcp\` (this organization as MCP tools for an AI app such as Claude Desktop or Cursor — an API key; \`foldrun mcp\` serves the same over stdio, \`foldrun docs mcp\`),
+\`/v1/organization/backups\` (snapshots, restore requests), \`/v1/me/onboarding\` (getting started),
 \`/v1/healthz\` and \`/v1/version\` (open), \`/v1/changelog\` (release notes)
 and \`/v1/metrics\` (Prometheus).
 
@@ -417,7 +423,7 @@ and \`/v1/metrics\` (Prometheus).
 | \`/a2a\` · \`/a2a/<id>\` | GET | discover flows with an A2A key, or read a published flow’s card |
 
 Every call answers — and the CLI sends — \`Foldrun-Version: YYYY-MM-DD\` (dated API
-versions; an account pin in API keys → API), \`X-RateLimit-*\` headers (a \`429\`
+versions; an organization pin in API keys → API), \`X-RateLimit-*\` headers (a \`429\`
 carries \`Retry-After\`), and writes that start work take an \`Idempotency-Key\`
 (a retry with the same key replays the first answer). The whole surface as
 OpenAPI 3.1: \`/v1/openapi.json\` (open), or \`foldrun api spec --out openapi.json\`.
@@ -444,7 +450,7 @@ ask, wait, rescue, command, subflow), \`foldrun flow rm --at <n|agent>\` removes
 trigger: manual          # manual | schedule | webhook | email | flow | once | watch | storage | websocket
 schedule: "0 9 * * 1"    # cron, when trigger: schedule
 timezone: Australia/Sydney
-owner: ana@example.com   # who answers for it; else the workspace's, else the account's
+owner: ana@example.com   # who answers for it; else the project's, else the organization's
 model: sonnet            # used when the agent sets no model
 effort: low
 overlap: skip            # skip | queue — what a second run does while one is live
@@ -496,7 +502,7 @@ Indented under an agent's line, any of:
 | \`each: items\` | run once per element of the previous agent's JSON array |
 | \`parallel: 3\` | how many \`each:\` instances run at once — default all |
 | \`max_turns: 20\` | the most model turns before the agent is stopped, beside \`budget:\` and \`timeout:\` |
-| \`inputs: workspace/storage/site/**\` | the project files the agent works from, named in its prompt |
+| \`inputs: project/storage/site/**\` | the project files the agent works from, named in its prompt |
 | \`context: inputs\` | hand the agent its instruction and its \`inputs:\` only, not the earlier agents' results |
 | \`reuse: true\` | a read-only checker given exactly the same as an earlier run takes that answer: nothing runs, nothing is charged |
 | \`limits: {web.search: 10}\` | call limits for this agent here, over the agent's own key by key |
@@ -510,7 +516,7 @@ by a model: what this role is for, what it must not do, what good looks like.
 ---
 name: researcher
 description: Finds and summarises sources.
-owner: ana@example.com      # who answers for it; else the workspace's, else the account's
+owner: ana@example.com      # who answers for it; else the project's, else the organization's
 model: sonnet               # fable | opus | sonnet | haiku (the latest), opus-5.5 pins, or provider/model
 effort: low                 # how hard to think about it
 size: large                 # small | large | heavy — the sandbox it rents
@@ -532,7 +538,7 @@ secrets: [CRM_TOKEN]        # keys the agent uses itself; a tool's own come with
 limits: {web.search: 40, crm: 20, calls: 300}  # each time it runs; a call past a limit is refused, never run
 network: [api.example.com]  # sites its sandbox may reach, added to the trusted list; open | trusted | none
 timezone: Australia/Sydney  # the calendar it works to — IANA name or UTC+10
-provider: {}                # BYOK for this agent, where the platform allows own keys (models.byok); account-wide: \`foldrun account model set\`
+provider: {}                # BYOK for this agent, where the platform allows own keys (models.byok); organization-wide: \`foldrun organization model set\`
 permissionMode: plan        # plan = read-only, whatever else is granted
 runtime:                    # only if scripts need packages
   packages: [requests]
@@ -549,16 +555,16 @@ hooks, disallowedTools, permissionMode, secrets, sandbox, resources), and in AGE
 (judge). A block reads exactly as the same keys at the top; a key written
 both ways is refused (\`config/conflict\`). \`foldrun docs four-jobs\`.
 
-Agents, flows, skills, tools, hooks, evals and team or project AGENTS.md share
-four header fields. \`name\` defaults to the file or folder name (the team or
+Agents, flows, skills, tools, hooks, evals and organization or project AGENTS.md share
+four header fields. \`name\` defaults to the file or folder name (the organization or
 project name for AGENTS.md). Check warns if it differs. \`description\` says
 what the file is for and when to use it, and is required on skills and tools.
-\`owner\` defaults to the project's owner, then the team's. \`metadata\` is
+\`owner\` defaults to the project's owner, then the organization's. \`metadata\` is
 a map of your own keys for display and API readers. The runner ignores it.
 \`license\` and \`compatibility\` are skill fields.
 
 \`timezone:\` is nearest-wins all the way down: the agent's own, else its
-flow's, else the project's AGENTS.md, else the account's, else UTC. It sets
+flow's, else the project's AGENTS.md, else the organization's, else UTC. It sets
 \`TZ\` and the date the agent is told, so a Sydney desk stamps the Sydney date.
 
 \`runtime:\` installs pip/npm packages in the sandbox each agent runs in. Pin

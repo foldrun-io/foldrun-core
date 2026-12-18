@@ -36,7 +36,7 @@ description: Every kind of OAuth, and what foldrun does about it — when an age
 foldrun meets OAuth in two roles:
 
 - **As a client.** An agent reaches Google, Slack, Notion or a bank. You
-  connect the account once ([connected accounts](secrets#connected-accounts)),
+  connect the account once ([connected accounts](secrets#oauth-connections)),
   and foldrun holds the token and refreshes it.
 - **As an authorization server.** An AI app such as claude.ai signs in to
   foldrun's MCP endpoint ([MCP](mcp)), and foldrun issues the token.

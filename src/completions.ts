@@ -101,7 +101,7 @@ const TOOL_GROUPS: Completion[] = [
   { label: "install", hint: "install apt, pip or npm packages mid-run — every agent has it; disallowedTools: [install] removes it" },
   { label: "search", hint: "search_files — ranked full-text search over knowledge, memory, state and storage" },
   { label: "history", hint: "recall_runs + read_run — what this project's earlier runs concluded, and what each agent said" },
-  { label: "desks", hint: "recall_desk_runs + read_desk_run — the same, for every other project in the account" },
+  { label: "desks", hint: "recall_desk_runs + read_desk_run — the same, for every other project in the organization" },
   { label: "debate", hint: "argue an idea with another provider's model — needs second_model:" },
   { label: "review", hint: "another provider's model reviews the code — needs second_model:" },
 ];
@@ -853,7 +853,7 @@ export function completionsAt(
       each: [
         { label: "lines", hint: "one instance per line of the previous result" },
         { label: "items", hint: "one per element of the previous output: json array" },
-        { label: "rows of workspace/storage/x.csv", hint: "one per CSV row" },
+        { label: "rows of project/storage/x.csv", hint: "one per CSV row" },
       ],
     };
     // A field whose values are a closed set in the schema offers all of them:

@@ -104,7 +104,7 @@ export function textPromptLine(): string {
   return (
     "`extract_text` turns a file you can reach — an image, a scanned or text PDF, DOCX, PPTX, XLSX, EPUB, HTML, audio or video — " +
     "into text with foldrun's extraction service (Persian and English OCR, document parsing, speech recognition). " +
-    "Give it the file's path (`workspace/…` for the workspace's folders); `lang` is fa, en or auto; `save: true` also writes `<path>.txt` beside the file. " +
+    "Give it the file's path (`project/…` for the project's folders); `lang` is fa, en or auto; `save: true` also writes `<path>.txt` beside the file. " +
     "Use it rather than reading a binary file yourself. A long recording can take minutes."
   );
 }
@@ -130,7 +130,7 @@ export function buildTextTools(opts: {
 
   /** Where `raw` points, or why it may not be read. The file tools' own
    *  rule (confine.ts): the workspace and the library, never secrets or the
-   *  run journal; `workspace/…` from the workspace root. */
+   *  run journal; `project/…` from the workspace root. */
   const resolve = (raw: string): { abs: string } | { error: string } => {
     const verdict = checkPaths("Read", { file_path: raw }, roots);
     if (!verdict.ok) return { error: (verdict.reason ?? `"${raw}" may not be read`).replace(/^Read was denied/, "extract_text was refused") };
@@ -168,7 +168,7 @@ export function buildTextTools(opts: {
     "extract_text",
     "Turn a file into text: an image or a scanned PDF (OCR, Persian and English), a text PDF, DOCX, PPTX, XLSX, EPUB or HTML (document parsing), audio or video (speech recognition). Returns a one-line header (kind, pages or length, language, warnings) and the text. Very long text returns its start; ask again with save: true to keep all of it in <path>.txt (the second call is answered from the cache).",
     {
-      path: z.string().describe("The file, relative to your agent folder, or workspace/… for the workspace (workspace/storage/scan.pdf)"),
+      path: z.string().describe("The file, relative to your agent folder, or project/… for the project (project/storage/scan.pdf)"),
       lang: z.enum(["fa", "en", "auto"]).optional().describe("The language of the text or speech: fa, en, or auto (default) to detect it"),
       ocr: z.enum(["auto", "always", "never"]).optional().describe("auto (default): OCR only pages with no text layer; always: OCR every page; never: the text layer only"),
       save: z.boolean().optional().describe("Also write the text to <path>.txt beside the file, never over an existing file (default false)"),

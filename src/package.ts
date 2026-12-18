@@ -115,7 +115,7 @@ const MAX_PACKAGE_FILE = 10 * 1024 * 1024;
 export function packageOf(tenant: string, workspace: string, kind: PackageKind, name?: string): Package {
   assertSafeName(workspace, "workspace");
   if (!listWorkspaces(tenant).some((w) => w.name === workspace)) {
-    throw new PackageError(`no project called "${workspace}" in this account`, 404);
+    throw new PackageError(`no project called "${workspace}" in this organization`, 404);
   }
   const inventory = listWorkspaceFiles(tenant, workspace, { skillAssets: true, retiredScripts: true });
   const all = inventory.filter(isPackagedPath);
@@ -221,7 +221,7 @@ function agentClosure(names: string[], all: string[], read: (p: string) => strin
       for (const p of tools.get(t) ?? []) {
         out.add(p);
         // A single-file tool's program lives elsewhere in the workspace
-        // (`run: workspace/tools/programs/x.mjs`); without it the tool has nothing
+        // (`run: project/tools/programs/x.mjs`); without it the tool has nothing
         // to run. onpage-desk's apply-onpage was exported without its script.
         const prog = /^tools\/[^/]+\.md$/.test(p) ? toolProgram(read(p)) : null;
         if (prog && all.includes(prog)) out.add(prog);
@@ -639,7 +639,7 @@ function frontOf(content: string): AgentFront {
 function toolProgram(content: string): string | null {
   const run = safeFront(content).run;
   if (typeof run !== "string") return null;
-  const rel = run.trim().replace(/^\.\//, "").replace(/^workspace\//, "").replace(/^(\.\.\/)+/, "");
+  const rel = run.trim().replace(/^\.\//, "").replace(/^(?:project|workspace)\//, "").replace(/^(\.\.\/)+/, "");
   if (/^(account|library|shared)\//.test(run.trim()) || rel.includes("..") || rel.startsWith("/")) return null;
   return rel || null;
 }

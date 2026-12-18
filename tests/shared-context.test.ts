@@ -84,7 +84,7 @@ test("either scope alone is enough", () => {
     (agentDir) => {
       const out = sharedInstructions(agentDir, "acme") ?? "";
       assert.match(out, /Account rule\./);
-      assert.doesNotMatch(out, /Everyone in this workspace/);
+      assert.doesNotMatch(out, /Everyone in this project/);
     },
   );
 
@@ -96,7 +96,7 @@ test("either scope alone is enough", () => {
     (agentDir) => {
       const out = sharedInstructions(agentDir, "acme") ?? "";
       assert.match(out, /Workspace rule\./);
-      assert.doesNotMatch(out, /Everyone in this account/);
+      assert.doesNotMatch(out, /Everyone in this organization/);
     },
   );
 });
@@ -138,7 +138,7 @@ test("the account AGENTS.md is scaffolded, and its prose reaches an agent", () =
   withAccount({ "desk/agents/writer/agent.md": AGENT }, (agentDir) => {
     const root = path.resolve(agentDir, "../../..");
     assert.deepEqual(ensureAccountFiles("acme", root), ["AGENTS.md"]);
-    assert.match(sharedInstructions(agentDir, "acme") ?? "", /Everyone in this account/);
+    assert.match(sharedInstructions(agentDir, "acme") ?? "", /Everyone in this organization/);
   });
 });
 

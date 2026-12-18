@@ -28,7 +28,7 @@ export const WEBHOOK_EVENTS: readonly WebhookEventInfo[] = [
   { name: "security", about: "the daily rescan found a new security finding", run: false },
   { name: "room", about: "a run has waited an hour for room to start", run: false },
   { name: "alert", about: "a threshold in alerts: was crossed", run: false },
-  { name: "provider", about: "a model provider the account uses is not answering", run: false },
+  { name: "provider", about: "a model provider the organization uses is not answering", run: false },
   { name: "paused", about: "a flow paused itself: its work is done", run: false },
   { name: "test", about: "a test send from a person", run: false },
 ];

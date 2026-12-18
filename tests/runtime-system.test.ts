@@ -472,7 +472,7 @@ test("a rewritten snapshot without the account's key is refused: nothing lands o
   ]);
   const attempts: [string, string | null, RegExp][] = [
     ["the genuine seal kept", genuine, /^its contents do not match its seal$/],
-    ["a seal made with the agent's own key", f.sealOf(key, f.BASE, f.now(), evil, crypto.randomBytes(32).toString("hex")), /^its seal was not made with the account key$/],
+    ["a seal made with the agent's own key", f.sealOf(key, f.BASE, f.now(), evil, crypto.randomBytes(32).toString("hex")), /^its seal was not made with the organization key$/],
     ["no seal", null, /^it carries no seal$/],
     ["a seal that never ends", "/dev/zero", /^it carries no seal$/],
     ["a seal dated in the future", f.sealOf(key, f.BASE, f.now() + 86_400, evil, crypto.randomBytes(32).toString("hex")), /^its seal is dated in the future$/],

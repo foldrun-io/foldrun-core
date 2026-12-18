@@ -38,7 +38,7 @@ test("resolveHooks: a team name the project also defines is an error; everything
     const r = resolveHooks({ workspaceRoot: ws, libraryRoot: lib, names: ["guard", "mine", "shared"], teamNames: ["guard", "mine", "shared"] });
     assert.deepEqual(r.hooks.map((h) => h.name), ["mine", "shared"]);
     assert.equal(r.errors.length, 1);
-    assert.match(r.errors[0]!, /team's AGENTS\.md turns on its own guard hook .* rename the project's hooks\/guard/);
+    assert.match(r.errors[0]!, /organization's AGENTS\.md turns on its own guard hook .* rename the project's hooks\/guard/);
     // A team name only the project has still resolves to the project's.
     assert.equal(r.hooks.find((h) => h.name === "mine")?.dir, path.join(ws, "hooks", "mine"));
   } finally {

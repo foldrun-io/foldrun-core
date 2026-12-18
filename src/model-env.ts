@@ -26,14 +26,14 @@ export class ModelKeyError extends Error {
 }
 
 export const NO_MODEL_KEY =
-  "no model key: this account runs on its own API key, and none is set — add one in Settings → Models " +
-  "(or `foldrun account model set <provider> --key …`), or write a provider: block in AGENTS.md";
+  "no model key: this organization runs on its own API key, and none is set — add one in Settings → Models " +
+  "(or `foldrun organization model set <provider> --key …`), or write a provider: block in AGENTS.md";
 
 /** The same refusal where own keys are off (models.byok): the account has no
  *  key to add, so it is told what it can do — get a plan. Never "add an API
  *  key" to a customer who is not allowed to. */
 export const NO_PLAN =
-  "no plan: this platform runs every model call on its own models, and this account has no plan — pick one in Billing → Plans";
+  "no plan: this platform runs every model call on its own models, and this organization has no plan — pick one in Billing → Plans";
 
 /** The refusal for an account with no way to pay for a model call. */
 export const noModelKeyMessage = (ownKeys: boolean): string => (ownKeys ? NO_MODEL_KEY : NO_PLAN);

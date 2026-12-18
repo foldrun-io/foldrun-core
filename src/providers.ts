@@ -422,7 +422,7 @@ export const PROVIDERS: readonly ProviderPreset[] = [
   { name: "zai", title: "z.ai (GLM)", format: "anthropic", baseUrl: "https://api.z.ai/api/anthropic", auth: "bearer" , search: "anthropic" },
   { name: "minimax", title: "MiniMax", format: "anthropic", baseUrl: "https://api.minimax.io/anthropic", auth: "bearer" },
   { name: "qwen", title: "Alibaba Qwen (Model Studio)", format: "anthropic", auth: "x-api-key",
-    note: "base_url depends on the plan: pay-as-you-go https://<workspace>.<region>.maas.aliyuncs.com/apps/anthropic; Coding Plan https://coding-intl.dashscope.aliyuncs.com/apps/anthropic. Own model ids (qwen3.7-max …), no remap; no reasoning_effort, use thinking." },
+    note: "base_url depends on the plan: pay-as-you-go https://<project>.<region>.maas.aliyuncs.com/apps/anthropic; Coding Plan https://coding-intl.dashscope.aliyuncs.com/apps/anthropic. Own model ids (qwen3.7-max …), no remap; no reasoning_effort, use thinking." },
   { name: "fireworks", title: "Fireworks AI", format: "anthropic", baseUrl: "https://api.fireworks.ai/inference", auth: "bearer",
     note: "No server-side tools; no adaptive thinking." },
   { name: "deepinfra", title: "DeepInfra", format: "anthropic", baseUrl: "https://api.deepinfra.com/anthropic", auth: "bearer" },
@@ -433,7 +433,7 @@ export const PROVIDERS: readonly ProviderPreset[] = [
   { name: "litellm", title: "LiteLLM (yours)", format: "anthropic", auth: "x-api-key",
     note: "base_url is your proxy, e.g. http://litellm.internal:4000. It presents an Anthropic endpoint and speaks anything behind it." },
   { name: "cloudflare-gateway", title: "Cloudflare AI Gateway", format: "anthropic", auth: "x-api-key",
-    note: "base_url is https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic — a pass-through to Anthropic with logging; for Cloudflare's own models use name: cloudflare." },
+    note: "base_url is https://gateway.ai.cloudflare.com/v1/<account-id>/<gateway>/anthropic — a pass-through to Anthropic with logging; for Cloudflare's own models use name: cloudflare." },
   { name: "ollama", title: "Ollama (local)", format: "anthropic", baseUrl: "http://localhost:11434", auth: "x-api-key",
     note: "v0.14+. Ignores tool_choice and cache_control; accepts but does not enforce thinking budgets; base64 images only. Any key value is accepted." },
   { name: "lmstudio", title: "LM Studio (local)", format: "anthropic", baseUrl: "http://localhost:1234", auth: "x-api-key" },
@@ -458,7 +458,7 @@ export const PROVIDERS: readonly ProviderPreset[] = [
   { name: "huggingface", title: "Hugging Face", format: "openai", baseUrl: "https://router.huggingface.co/v1", auth: "bearer",
     note: "The Inference Providers router; model ids are Hub ids, e.g. meta-llama/Llama-3.3-70B-Instruct." },
   { name: "cloudflare", title: "Cloudflare Workers AI", format: "openai", auth: "bearer",
-    note: "base_url is https://api.cloudflare.com/client/v4/accounts/<account>/ai/v1" },
+    note: "base_url is https://api.cloudflare.com/client/v4/accounts/<account-id>/ai/v1" },
   { name: "nebius", title: "Nebius Token Factory", format: "openai", baseUrl: "https://api.tokenfactory.nebius.com/v1", auth: "bearer" },
   { name: "novita", title: "Novita", format: "openai", baseUrl: "https://api.novita.ai/openai", auth: "bearer",
     note: "Also has an Anthropic-shaped route at https://api.novita.ai/anthropic — spell it out with format: anthropic to skip the translator (header shape unverified)." },
@@ -850,7 +850,7 @@ export function browseSessionProblems(settings: BrowseSettings, vendor: string |
   }
   if (!s) return out;
   if (!api) {
-    out.push(`${at}: is what a vendor's own session is asked for, and this browser is the account's own — name one with via:, or drop vendor_session:.`);
+    out.push(`${at}: is what a vendor's own session is asked for, and this browser is the organization's own — name one with via:, or drop vendor_session:.`);
     return out;
   }
   const label = api.title;
@@ -988,7 +988,7 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
       continue;
     }
     if (k === "state") {
-      if (typeof v !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(v)) return { settings, rest: left(rest), error: "web.browse.state is a plain name (letters, digits, dot, dash, underscore), like youtube — the login is kept in workspace/state/browser/<name>.json." };
+      if (typeof v !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(v)) return { settings, rest: left(rest), error: "web.browse.state is a plain name (letters, digits, dot, dash, underscore), like youtube — the login is kept in project/state/browser/<name>.json." };
       settings.state = v;
       continue;
     }
@@ -1236,7 +1236,7 @@ export function readSearchSettings(raw: unknown): { settings: SearchSettings; re
   if (bothP) return fail(`web.search: ${bothP} is in both plugins and exclude_plugins — say which.`);
   if (Object.keys(settings).length && (rest.name !== undefined || rest.key !== undefined)) {
     return fail(
-      `web.search: ${Object.keys(settings).join(", ")} ${Object.keys(settings).length === 1 ? "is a setting" : "are settings"} for the account's own engine (SearXNG); ` +
+      `web.search: ${Object.keys(settings).join(", ")} ${Object.keys(settings).length === 1 ? "is a setting" : "are settings"} for the organization's own engine (SearXNG); ` +
         `beside name: ${String(rest.name)} ${Object.keys(settings).length === 1 ? "it" : "they"} would do nothing. Drop name: to use them, or drop them to use ${String(rest.name)}.`,
     );
   }
@@ -1332,7 +1332,7 @@ export function resolveSearch(name: unknown, kind: "search" | "fetch" | "browse"
   if (kind === "browse") {
     const b = findBrowserApi(key);
     if (!b) {
-      return { provider: null, error: `web.browse: ${key} — no remote browser by that name. The ones this tool can connect to: ${BROWSER_APIS.map((a) => a.name).join(", ")}. Unset means the account's own browser.` };
+      return { provider: null, error: `web.browse: ${key} — no remote browser by that name. The ones this tool can connect to: ${BROWSER_APIS.map((a) => a.name).join(", ")}. Unset means the organization's own browser.` };
     }
     return { provider: b.name, shape: "direct", index: b.what, secret: read.secret ?? b.secret, secretOptional: false, host: b.host };
   }
@@ -1384,7 +1384,7 @@ export function resolveSearch(name: unknown, kind: "search" | "fetch" | "browse"
       error:
         `web.search: ${key} — ${preset.title} has no server-side search. ` +
         `Its endpoint is ${preset.format}-shaped, but speaking a wire is not the same as running a tool on it. ` +
-        `Leave web.search: unset to use the account's own search engine.`,
+        `Leave web.search: unset to use the organization's own search engine.`,
     };
   }
   return { provider: key, shape: preset.search, index: SEARCH_INDEX[key] };

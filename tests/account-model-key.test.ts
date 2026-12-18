@@ -63,9 +63,9 @@ test("a customer account with no key of its own is refused before a sandbox, and
     assert.ok(done.steps[0].events.some((e) => /no model key: .*Settings → Models/.test(e.text)), done.steps[0].events.map((e) => e.text).join("\n"));
     // The command it names is the CLI's real one, and the record never says
     // the step ran on the operator's login (FOL-14, 18 Oct 2026).
-    assert.ok(done.steps[0].events.some((e) => /`foldrun account model set <provider> --key …`/.test(e.text)));
+    assert.ok(done.steps[0].events.some((e) => /`foldrun organization model set <provider> --key …`/.test(e.text)));
     assert.ok(!done.steps[0].events.some((e) => /^model credential: /.test(e.text)), "no credential line for a refused account");
-    assert.equal(done.steps[0].credential, "none — this account has no model key");
+    assert.equal(done.steps[0].credential, "none — this organization has no model key");
   });
 });
 

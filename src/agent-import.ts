@@ -80,8 +80,8 @@ export function importAgent(
   const name = opts.as?.trim() || agent;
   assertSafeName(name, "agent");
   const known = new Set(listWorkspaces(tenant).map((w) => w.name));
-  if (!known.has(from)) throw new AgentImportError(`no project called "${from}" in this account`, 404);
-  if (!known.has(to)) throw new AgentImportError(`no project called "${to}" in this account`, 404);
+  if (!known.has(from)) throw new AgentImportError(`no project called "${from}" in this organization`, 404);
+  if (!known.has(to)) throw new AgentImportError(`no project called "${to}" in this organization`, 404);
   if (from === to && name === agent) {
     throw new AgentImportError(`${agent} is already in ${to} — give the copy another name with "as"`, 409);
   }
@@ -135,7 +135,7 @@ function missingFor(tenant: string, to: string, name: string, front: Record<stri
 
   const tools = { ...libraryTools(tenant), ...workspaceTools(tenant, to) };
   const noTool = list(front.tools).filter((t) => !isRuntimeTool(t) && !tools[t]);
-  if (noTool.length) out.push(`tools not in ${to} or the account library: ${noTool.join(", ")} — import or add them under tools/`);
+  if (noTool.length) out.push(`tools not in ${to} or the organization library: ${noTool.join(", ")} — import or add them under tools/`);
 
   const skills = new Set<string>();
   for (const [base, sub] of [
@@ -148,7 +148,7 @@ function missingFor(tenant: string, to: string, name: string, front: Record<stri
     for (const s of discoverSkills(base, sub)) skills.add(s.name);
   }
   const noSkill = list(front.skills).filter((s) => !skills.has(s));
-  if (noSkill.length) out.push(`skills not in ${to} or the account library: ${noSkill.join(", ")}`);
+  if (noSkill.length) out.push(`skills not in ${to} or the organization library: ${noSkill.join(", ")}`);
 
   let have: Set<string>;
   try {

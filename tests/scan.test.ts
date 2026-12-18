@@ -604,7 +604,7 @@ test("blank agent settings inherit the flow's model and effort in scan diagnosti
   assert.match(found.find(f => f.rule === "config/effort-fitted")!.message, /effort: max \(the flow's, on a\) runs as high/);
 });
 
-test("effort checks use the project and team defaults on initial attempts and retries", () => {
+test("effort checks use the project and organization defaults on initial attempts and retries", () => {
   const files = [
     { path: "AGENTS.md", content: "---\nmodel: opus\neffort: ' '\n---\n" },
     { path: "agents/a/agent.md", content: "---\nname: a\n---\nGo.\n" },
@@ -639,4 +639,12 @@ test("Checks fits inherited effort on the named provider instead of the account'
     .filter(f => f.rule === "config/effort-fitted");
   assert.deepEqual(warnings.map(f => f.file), ["agents/a/agent.md"]);
   assert.match(warnings[0].message, /max \(inherited\) runs as high on foldrun's models \(OpenAI\) \(gpt-5\.5\)/);
+});
+
+test("the old path spelling rule ID still suppresses the renamed advisory", async () => {
+  const { filterIgnored } = await import("../src/scan.ts");
+  const file = "flows/weekly.md";
+  const findings = [2, 4].map((line) => ({ rule: "paths/project-spelling", file, line }));
+  const content = "<!-- foldrun-ignore paths/workspace-spelling: older runner -->\nfirst step\n\nsecond step";
+  assert.deepEqual(filterIgnored(findings, [{ path: file, content }]), [findings[1]]);
 });

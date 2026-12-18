@@ -32,9 +32,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** Where an account keeps its workspaces. `projects/` is the pre-rename name,
- *  still read so an existing tree keeps working. */
-export const WORKSPACES_DIRS = ["workspaces", "projects"] as const;
+/** New repositories use projects/. Existing workspaces/ directories remain readable. */
+export const WORKSPACES_DIRS = ["projects", "workspaces"] as const;
 
 function isDir(p: string): boolean {
   try {
@@ -56,11 +55,11 @@ export function isWorkspaceDir(dir: string): boolean {
 
 /** `<dir>/workspaces` when `dir` is an account root, else null. */
 export function accountWorkspacesDir(dir: string): string | null {
-  for (const name of WORKSPACES_DIRS) {
-    const full = path.join(dir, name);
-    if (isDir(full)) return full;
+  const dirs = WORKSPACES_DIRS.map((name) => path.join(dir, name)).filter(isDir);
+  if (dirs.length > 1) {
+    throw new Error(`${dir} contains both projects/ and workspaces/. Move the projects you want to keep into projects/ and remove the empty workspaces/ directory.`);
   }
-  return null;
+  return dirs[0] ?? null;
 }
 
 /** The workspaces in the selected layout (by default the account's preferred layout), by name, sorted. */
@@ -129,20 +128,26 @@ function* upward(from: string): Generator<string> {
  */
 export function detectLayout(from: string): Layout {
   const start = path.resolve(from);
-  let workspaceDir: string | null = null;
-  let accountRoot: string | null = null;
-
-  for (const dir of upward(start)) {
-    if (!workspaceDir && isWorkspaceDir(dir)) workspaceDir = dir;
-    const ws = accountWorkspacesDir(dir);
-    // An account root holds `workspaces/`. The workspace directory we may
-    // have just found must be *inside* it — a workspace that happens to have
-    // its own `workspaces/` folder of something else is not an account.
-    if (ws && (!workspaceDir || workspaceDir.startsWith(ws + path.sep))) {
-      accountRoot = dir;
-      break;
+  const ancestors = [...upward(start)];
+  const workspaceIndex = ancestors.findIndex(isWorkspaceDir);
+  const workspace = ancestors[workspaceIndex] ?? null;
+  const accountRoot = ancestors.find((dir, index) => {
+    if (!workspace) return !!accountWorkspacesDir(dir);
+    if (index === workspaceIndex) return false;
+    if (index > workspaceIndex) {
+      return WORKSPACES_DIRS.some((name) => workspace.startsWith(path.join(dir, name) + path.sep))
+        && !!accountWorkspacesDir(dir);
     }
-  }
+    // An incidental layout folder inside a project does not make an organization.
+    // An organization with its own projects takes precedence over an enclosing project.
+    const hasProject = WORKSPACES_DIRS.some((name) => listWorkspaceDirs(dir, name).some((child) => {
+      const project = path.join(dir, name, child);
+      return isWorkspaceDir(project) || fs.existsSync(path.join(project, "AGENTS.md"));
+    }));
+    return (hasProject || fs.existsSync(path.join(dir, "AGENTS.md"))) && !!accountWorkspacesDir(dir);
+  });
+  const nestedOrganization = accountRoot && ancestors.indexOf(accountRoot) < workspaceIndex;
+  const workspaceDir = nestedOrganization ? null : workspace;
 
   if (accountRoot) {
     const workspaces = listWorkspaceDirs(accountRoot);

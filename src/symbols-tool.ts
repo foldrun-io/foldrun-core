@@ -21,7 +21,7 @@ export const SYMBOLS_TOOL = `mcp__${SYMBOLS_SERVER}__symbols`;
 export function symbolsPromptLine(): string {
   return (
     "`symbols` finds where a name is defined, or every place it is used, with a language server (TypeScript and JavaScript, Python, Go): " +
-    "give the file (`workspace/…` for the workspace's folders), the line, and the name as written on that line. " +
+    "give the file (`project/…` for the project's folders), the line, and the name as written on that line. " +
     "It follows imports and types as the compiler does, which a text search cannot; its first call for a language installs that language's server (some seconds)."
   );
 }
@@ -63,7 +63,7 @@ export function buildSymbolsTools(opts: { agentDir: string; workspaceRoot: strin
     SYMBOLS_DESCRIPTION,
     {
       action: z.enum(["definition", "references"]).describe("definition: where it is defined; references: every place it is used"),
-      file_path: z.string().describe("The file the name is written in, relative to your agent folder, or workspace/… for the workspace"),
+      file_path: z.string().describe("The file the name is written in, relative to your agent folder, or project/… for the project"),
       line: z.number().int().describe("The line it is on, counting from 1"),
       symbol: z.string().optional().describe("The name as written on that line"),
       column: z.number().int().optional().describe("Instead of symbol, or to choose between two on one line: the column, counting from 1"),

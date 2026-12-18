@@ -181,7 +181,7 @@ test("value and limit in one write: a new secret is never open in between; a wor
   // null opens it again with the new value, in the same write.
   s.setSecret("acme", "BORN_LIMITED", "w", undefined, undefined, { workspaces: null });
   assert.equal(s.getSecret("acme", "BORN_LIMITED", "blog")?.value, "w");
-  assert.throws(() => s.setSecret("acme", "OWN", "v", "blog", undefined, { workspaces: ["sales"] }), /only an account secret/);
+  assert.throws(() => s.setSecret("acme", "OWN", "v", "blog", undefined, { workspaces: ["sales"] }), /only an organization secret/);
   // A name that does not exist, asked under the lock: nothing is written.
   assert.throws(() => s.setSecret("acme", "GHOST", "v", undefined, undefined, { workspaces: ["nosuch"], exists: (w) => w !== "nosuch" }), /no project nosuch/);
   assert.equal(readJson().GHOST, undefined);

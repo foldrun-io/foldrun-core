@@ -93,7 +93,7 @@ export const DOOR_CAPABILITIES: DoorCapability[] = [
   // ------------------------------------------------------------------- MCP
   {
     door: "mcp", aspect: "start", flows: "supported", agents: "supported",
-    note: "Each flow and agent the key may run is a tool of its own, `flow__<ws>__<flow>` and `agent__<ws>__<agent>`, with its input schema (a flow's `a2a: input:` when it has one), 100 to a page. Left out: a name past 64 characters or not made of letters, digits, `-` and `_`, and anything past the first 2,000 in the account; `run_flow` and `run_agent` take any by name.",
+    note: "Each flow and agent the key may run is a tool of its own, `flow__<ws>__<flow>` and `agent__<ws>__<agent>`, with its input schema (a flow's `a2a: input:` when it has one), 100 to a page. Left out: a name past 64 characters or not made of letters, digits, `-` and `_`, and anything past the first 2,000 in the organization; `run_flow` and `run_agent` take any by name.",
     proof: [web("tests/mcp-route.test.ts", "tools/list offers every flow and agent the key may run as a tool"), web("tests/mcp-route.test.ts", "calling a flow's or an agent's own tool starts its run"), web("tests/api-e2e.test.ts", "MCP: tools/list offers a flow and an agent as tools")],
   },
   {

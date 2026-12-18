@@ -192,7 +192,7 @@ const ACTION: Record<Exclude<IssueKind, "platform">, string> = {
   failed: "Read why it failed, fix the flow or agent, then rerun",
   blocked: "Clear what it is waiting on (a login, a key, an input), then rerun",
   bad: "Read what it found and decide what to do",
-  missed: "Check why it did not start: the flow or the account paused, out of credit, or the scheduler down — then run it by hand",
+  missed: "Check why it did not start: the flow or the organization paused, out of credit, or the scheduler down — then run it by hand",
 };
 
 const lastOf = (h: IssueEvent[], actions: IssueAction[]) => [...h].reverse().find((e) => actions.includes(e.action)) ?? null;

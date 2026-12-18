@@ -996,7 +996,7 @@ if (mode === "verify") {
     const sha = hash.digest("hex");
     if (sha !== seal[2]) refuse("its contents do not match its seal");
     const want = Buffer.from(macOf(seal[1], sha), "hex"), got = Buffer.from(seal[3], "hex");
-    if (!crypto.timingSafeEqual(want, got)) refuse("its seal was not made with the account key");
+    if (!crypto.timingSafeEqual(want, got)) refuse("its seal was not made with the organization key");
     const why = finish(sha);
     if (why) refuse(why);
     process.stdout.write("ok\n");
@@ -1133,7 +1133,7 @@ export function systemInstallSh(cacheDir: string, logDir = "/opt/runner/job", op
   AS=""; AU=""
   if [ "$(id -u)" = 0 ]; then AU=$(id -u agent 2>/dev/null) && AS="runuser -u agent --" || S=""; fi
   # Bounded: a FIFO or an endless file in place of a snapshot must not hold
-  # every later start-up of the account.
+  # every later start-up of the organization.
   command -v timeout > /dev/null 2>&1 && AS="timeout 300 $AS"
   W=$(mktemp -d /tmp/.foldrun-sys.XXXXXX 2>/dev/null) || { W=""; S=""; }
   { [ -n "$KF" ] && [ -f "$KF" ] && command -v node > /dev/null 2>&1; } || S=""

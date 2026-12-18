@@ -229,13 +229,13 @@ const UNREADABLE = Symbol.for("foldrun.unreadableHooks");
 
 export function resolveRunHooks(args: { tenant: string; workspace: string; targetHooks?: unknown; moreHooks?: unknown; on: "run.before" | "run.after" | "failure.before" | import("./platform-hooks.ts").PlatformHookEvent }): { hooks: HookDef[]; problems: string[]; readable?: HookDef[] } {
   // An AGENTS.md that is there but cannot be read is a problem, never "no policy" (fail closed, Codex S3 r1).
-  const account = agentsMdHooks(accountDir(args.tenant), "the account's");
+  const account = agentsMdHooks(accountDir(args.tenant), "the organization's");
   const project = agentsMdHooks(workspaceDir(args.tenant, args.workspace), "the project's");
   const unreadable = [account, project].flatMap((x) => ("error" in x ? [x.error] : []));
   if (isUnreadableHooks(args.targetHooks)) unreadable.push(args.targetHooks.message);
   if (isUnreadableHooks(args.moreHooks)) unreadable.push(args.moreHooks.message);
   // An account's or project's hooks: is a name or a list of names; anything else is an error, never "none".
-  for (const [where, x] of [["the account's AGENTS.md", account], ["the project's AGENTS.md", project]] as const) {
+  for (const [where, x] of [["the organization's AGENTS.md", account], ["the project's AGENTS.md", project]] as const) {
     const h = "hooks" in x ? x.hooks : undefined;
     // A name, `[[name]]` (YAML reads it as a nested list), or a list of either — as hookNames reads them.
     const nameLike = (n: unknown): boolean => typeof n === "string" || (Array.isArray(n) && n.length > 0 && n.every((x) => typeof x === "string" || (Array.isArray(x) && x.every((y) => typeof y === "string"))));
@@ -245,13 +245,13 @@ export function resolveRunHooks(args: { tenant: string; workspace: string; targe
   const listed = (x: typeof account, where: string) =>
     "hooks" in x && !unreadable.some((u) => u.startsWith(where)) ? hookNames(x.hooks) : [];
   const names = [...new Set([
-    ...listed(account, "the account's AGENTS.md"),
+    ...listed(account, "the organization's AGENTS.md"),
     ...listed(project, "the project's AGENTS.md"),
     ...(isUnreadableHooks(args.targetHooks) ? [] : hookNames(args.targetHooks)),
     ...(isUnreadableHooks(args.moreHooks) ? [] : hookNames(args.moreHooks)),
   ])];
   const r = names.length
-    ? resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names, teamNames: listed(account, "the account's AGENTS.md") })
+    ? resolveHooks({ workspaceRoot: path.resolve(workspaceDir(args.tenant, args.workspace)), libraryRoot: libraryDir(args.tenant), names, teamNames: listed(account, "the organization's AGENTS.md") })
     : { hooks: [] as HookDef[], missing: [] as string[], errors: [] as string[], teamShadowed: [] as HookDef[] };
   const found = r.hooks.filter((h) => h.on === args.on);
   // A team hook a project hook shadows (refused below) is still the team's
@@ -316,7 +316,7 @@ function readHooksOf(file: string, label: string): { hooks: unknown; missing?: f
 }
 
 /** The `hooks:` of a directory's AGENTS.md: none when there is no file, an error when it does not parse. */
-function agentsMdHooks(dir: string, whose: "the account's" | "the project's"): { hooks: unknown } | { error: string } {
+function agentsMdHooks(dir: string, whose: "the organization's" | "the project's"): { hooks: unknown } | { error: string } {
   // The same files, in the same order, as readAgentsMdKeys; only a parse error is told apart.
   // Labelled by whose it is, never by folder name: an account and a project may share a name.
   for (const name of ["AGENTS.md", "project.md"]) {

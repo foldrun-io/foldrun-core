@@ -9,7 +9,7 @@ export function retiredToolPath(file: string, data: Record<string, unknown>, con
   if (sort === "mcp") return retiredMcpPath(data);
   if (typeof run !== "string" || sort !== "code") return;
   const base = definition[1] ? "tools/" + definition[1] : "agents/agent";
-  const qualified = /^\/?(?:workspace|account|library)\/(.*)$/.exec(run);
+  const qualified = /^\/?(?:project|workspace|organization|account|library)\/(.*)$/.exec(run);
   const rel = path.posix.normalize(qualified ? qualified[1]! : base + "/" + run);
   if (/^(?:shared|library)\//.test(run) || /^(?:agents\/[^/]+\/|library\/)?scripts(?:\/|$)/.test(rel)) {
     return `run: ${run} targets a retired scripts directory. Put the program beside tool.md and use its relative path.`;
@@ -48,9 +48,9 @@ function retiredMcpPath(data: Record<string, unknown>) {
     const program = interpreterProgram(data.command, args);
     const retired = [data.command, program].find(arg => {
       if (typeof arg !== "string") return false;
-      const target = /^\/?(?:workspace|library|account)\//.test(arg) ? path.posix.normalize(arg) :
+      const target = /^\/?(?:project|workspace|library|organization|account)\//.test(arg) ? path.posix.normalize(arg) :
         path.posix.resolve("/workspace/agents/agent", arg);
-      return /^\/?(?:workspace|library|account)\/(?:agents\/[^/]+\/)?scripts(?:\/|$)/.test(target);
+      return /^\/?(?:project|workspace|library|organization|account)\/(?:agents\/[^/]+\/)?scripts(?:\/|$)/.test(target);
     });
     if (retired) return `The MCP server references ${retired}. Move the program and update its command or arguments.`;
   }
@@ -128,7 +128,7 @@ export function flowCommandPaths(step: { agent?: string; run?: string; verify?: 
         start = false;
       } else if (command === "cd" || command === "pushd") {
         if (command === "pushd") pushedDirs.push(cwd);
-        cwd = path.posix.isAbsolute(word) || /^(workspace|account)(?:\/|$)/.test(word) ? word : path.posix.join(cwd || "workspace/agents/" + (step.agent ?? "agent"), word);
+        cwd = path.posix.isAbsolute(word) || /^(project|workspace|organization|account)(?:\/|$)/.test(word) ? word : path.posix.join(cwd || "workspace/agents/" + (step.agent ?? "agent"), word);
         command = "";
         continue;
       }
@@ -190,9 +190,9 @@ export function flowCommandPaths(step: { agent?: string; run?: string; verify?: 
 export function retiredFlowPaths(step: { agent?: string; run?: string; verify?: string }): string[] {
   return flowCommandPaths(step).filter(target => {
     const norm = path.posix.normalize(target);
-    if (norm.startsWith("/") && !/^\/(?:workspace|library|account)(?:\/|$)/.test(norm)) return false;
-    const rel = /^\/?(?:workspace|library|account)(?:\/|$)/.test(norm) ? norm.replace(/^\//, "") :
+    if (norm.startsWith("/") && !/^\/(?:project|workspace|library|organization|account)(?:\/|$)/.test(norm)) return false;
+    const rel = /^\/?(?:project|workspace|library|organization|account)(?:\/|$)/.test(norm) ? norm.replace(/^\//, "") :
       path.posix.join("workspace/agents", step.agent ?? "agent", norm);
-    return /^(?:workspace\/(?:agents\/[^/]+\/)?|library\/|account\/)scripts(?:\/|$)/.test(rel);
+    return /^(?:(?:project|workspace)\/(?:agents\/[^/]+\/)?|library\/|organization\/|account\/)scripts(?:\/|$)/.test(rel);
   });
 }

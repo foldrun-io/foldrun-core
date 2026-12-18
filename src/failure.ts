@@ -172,7 +172,9 @@ const UPGRADE = "or a plan that allows more (Billing)";
 
 const SCOPES: Record<string, LimitScope> = {
   "this run's": "run",
+  "this project's": "workspace",
   "this workspace's": "workspace",
+  "this organization's": "account",
   "this account's": "account",
   "the install's": "install",
   "the largest node's": "node",
@@ -181,8 +183,9 @@ const SCOPES: Record<string, LimitScope> = {
 /** The room gate's "never fits" sentences (platform pod-room.ts tooBig —
  *  its tests feed every one of them through here). */
 function tooBig(reason: string): FailureExplained | null {
+  reason = reason.replaceAll("’", "'");
   const kindOf = (unit: string): FailureKind => (unit === "vCPU" ? "cpu" : unit === "GiB" ? "memory" : "disk");
-  const one = /this (?:step|agent) holds ([\d.]+) (GiB of disk|GiB|vCPU) and one (?:step|agent) on this account may hold ([\d.]+)/.exec(reason);
+  const one = /this (?:step|agent) holds ([\d.]+) (GiB of disk|GiB|vCPU) and one (?:step|agent) on this (?:account|organization) may hold ([\d.]+)/.exec(reason);
   if (one) {
     const need = Number(one[1]);
     const cap = Number(one[3]);
@@ -191,7 +194,7 @@ function tooBig(reason: string): FailureExplained | null {
     return {
       class: "policy_denied",
       kind,
-      message: `This agent asks for ${fmt(need)} ${what}; one agent on this account may hold ${fmt(cap)} ${kind === "cpu" ? "vCPU" : "GiB"}.`,
+      message: `This agent asks for ${fmt(need)} ${what}; one agent on this organization may hold ${fmt(cap)} ${kind === "cpu" ? "vCPU" : "GiB"}.`,
       fix: `Ask for less with size: or resources: on the agent, ${UPGRADE}.`,
       used: need,
       allowed: cap,
@@ -199,7 +202,7 @@ function tooBig(reason: string): FailureExplained | null {
       scope: "step",
     };
   }
-  const pool = /this (?:step|agent) holds ([\d.]+) (GiB of disk|GiB|vCPU), more than (this run's|this workspace's|this account's|the install's|the largest node's) ([\d.]+)/.exec(reason);
+  const pool = /this (?:step|agent) holds ([\d.]+) (GiB of disk|GiB|vCPU), more than (this run's|this (?:workspace|project|account|organization)'s|the install's|the largest node's) ([\d.]+)/.exec(reason);
   if (pool) {
     const need = Number(pool[1]);
     const cap = Number(pool[4]);
@@ -209,7 +212,7 @@ function tooBig(reason: string): FailureExplained | null {
     const fix =
       scope === "run" ? "Ask for less with size: or resources: on the agent, or raise the flow's compute:."
       : scope === "workspace" ? "Ask for less with size: or resources: on the agent, or raise the project's compute: (its AGENTS.md)."
-      : scope === "account" ? `Ask for less with size: or resources: on the agent, raise the account's compute: (Settings → Policies → Governance), ${UPGRADE}.`
+      : scope === "account" ? `Ask for less with size: or resources: on the agent, raise the organization's compute: (Settings → Policies → Governance), ${UPGRADE}.`
       : "Ask for less with size: or resources: on the agent: no machine here can hold an agent this big.";
     return {
       class: "policy_denied",
@@ -217,7 +220,7 @@ function tooBig(reason: string): FailureExplained | null {
       message:
         scope === "node"
           ? `This agent asks for ${fmt(need)} ${what}; the largest machine here holds ${fmt(cap)}.`
-          : `This agent alone asks for ${fmt(need)} ${what}, more than ${pool[3]} ${fmt(cap)} for all its agents together.`,
+          : `This agent alone asks for ${fmt(need)} ${what}, more than ${scope === "workspace" ? "this project's" : scope === "account" ? "this organization's" : pool[3]} ${fmt(cap)} for all its agents together.`,
       fix,
       used: need,
       allowed: cap,
@@ -241,11 +244,11 @@ const NODE_PRESSURE = /\bEvicted\b[^\n]*\bThe node (was|had) (low on|condition)|
 /** The runner's (and model-env's) refusal when a hosted account has no model
  *  key of its own: the whole sentence, so a step's own "no model key …" error
  *  is not mistaken for it (Codex). */
-export const NO_MODEL_KEY = /^no model key: this account runs on its own API key, and none is set\b/;
+export const NO_MODEL_KEY = /^no model key: this (?:account|organization) runs on its own API key, and none is set\b/;
 
 /** The same refusal where own keys are off (model-env.ts NO_PLAN): the
  *  account needs a plan, not a key. */
-export const NO_PLAN = /^no plan: this platform runs every model call on its own models, and this account has no plan\b/;
+export const NO_PLAN = /^no plan: this platform runs every model call on its own models, and this (?:account|organization) has no plan\b/;
 
 /** The lines a person's stop writes on a step: the queue's (queue.ts, with or
  *  without who) and a step's own mid-step one (step-exec.ts, run-k8s.ts). */
@@ -400,8 +403,8 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     return {
       class: "policy_denied",
       kind: "credential",
-      message: "This account has no model key for this run, and foldrun's models are not open to it.",
-      fix: "Add one in Settings → Models (or `foldrun account model set <provider> --key …`), or a provider: block in AGENTS.md, then rerun.",
+      message: "This organization has no model key for this run, and foldrun's models are not open to it.",
+      fix: "Add one in Settings → Models (or `foldrun organization model set <provider> --key …`), or a provider: block in AGENTS.md, then rerun.",
     };
   }
 
@@ -409,7 +412,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     return {
       class: "policy_denied",
       kind: "credential",
-      message: "This account needs a plan: bringing your own model key is turned off on this platform.",
+      message: "This organization needs a plan: bringing your own model key is turned off on this platform.",
       fix: "Pick a plan in Billing → Plans, then rerun.",
     };
   }

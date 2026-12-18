@@ -439,7 +439,7 @@ function teamHookNamesOf(tenant: string): { names: string[] } | { error: string 
       text = fs.readFileSync(p, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
-      return { error: `the team's ${file} could not be read (${(err as Error).message})` };
+      return { error: `the organization's ${file} could not be read (${(err as Error).message})` };
     }
     try {
       return { names: hookNames((configMatter(text).data ?? {}).hooks) };
@@ -509,11 +509,7 @@ function touchesHook(changed: string[], name: string): boolean {
  */
 function deployProblemMended(problem: string, changed: string[]): boolean {
   // The team's own hook is broken: nothing a project deploys mends it.
-  if (problem.startsWith("the team's ")) return false;
-  // A project hook named like a team hook: askDeployBefore refuses any deploy
-  // that would keep or bring one (teamHookClashes), so one that got this far
-  // takes the project's copy away.
-  if (/^hooks\/[a-z0-9][a-z0-9-]*: the team's AGENTS\.md turns on/.test(problem)) return true;
+  if (problem.startsWith("the organization's ")) return false;
   const touchesAgentsMd = changed.includes("AGENTS.md") || changed.includes("project.md");
   if (problem.startsWith("the project's AGENTS.md") || problem.startsWith("the project's project.md")) return touchesAgentsMd;
   const missing = /^no hook named ([a-z0-9][a-z0-9-]*) in hooks\//.exec(problem);
@@ -549,12 +545,15 @@ export async function askDeployBefore(tenant: string, workspace: string, input: 
   const found = platformHooksFor({ tenant, workspace, on: "deploy.before" });
   const { problems } = found;
   const team = new Set(teamRead.names);
+  // The prospective tree passed teamHookClashes. Any existing clash it
+  // reports here is therefore removed by this deploy.
+  const removedClashes = new Set(teamRead.names.map(teamHookShadowed));
   // Every problem mended (below): the hooks of every scope that does read are
   // still asked — mending the project's AGENTS.md never skips the account's.
   const hooks = found.readable ?? found.hooks;
   const notes: string[] = [];
   for (const p of problems) {
-    if (!deployProblemMended(p, changed)) {
+    if (!removedClashes.has(p) && !deployProblemMended(p, changed)) {
       return { allow: false, refuse: { hook: "", reason: `${p} — no deploy goes live until it is mended`, failed: true }, results: [], notes: [`deploy.before hooks: ${p}`] };
     }
     notes.push(`deploy.before hooks: ${p} — this deploy mends it, so it was not held`);

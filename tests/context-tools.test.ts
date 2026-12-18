@@ -129,19 +129,31 @@ test("desks: the account's other workspaces, named per line, filterable, read in
   assert.ok(built.server, "a server exists when there is a digest");
 });
 
-test("desks: the digest names the workspace on every line and honours the filters", () => {
+test("desks: recall filters by project through its public MCP tool", async () => {
   const digest = [
     ...digestRuns([run("h1", "completed", "2026-09-05T02:00:00Z", "GOOD — nothing broken.", "health")]).map((d) => ({ ...d, workspace: "health-desk" })),
     ...digestRuns([run("r1", "completed", "2026-09-05T01:00:00Z", "BAD — 3 targets fell out.", "rankings")]).map((d) => ({ ...d, workspace: "rank-desk" })),
     ...digestRuns([run("r0", "failed", "2026-08-29T01:00:00Z", null, "rankings")]).map((d) => ({ ...d, workspace: "rank-desk" })),
   ];
-  // The same filtering the tool applies, checked on the values rather than
-  // through the MCP transport (which the SDK owns).
-  const since = "2026-09-01";
-  const recent = digest.filter((r) => r.startedAt >= since);
-  assert.deepEqual(recent.map((r) => `${r.workspace}:${r.id}`), ["health-desk:h1", "rank-desk:r1"]);
-  assert.equal(recent[1].summary, "BAD — 3 targets fell out.");
-  const onlyRank = digest.filter((r) => r.workspace === "rank-desk");
-  assert.equal(onlyRank.length, 2);
-  assert.equal(digest.find((r) => r.id === "r0")!.status, "failed");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const server = buildDeskTools(digest).server!;
+  const client = new Client({ name: "test", version: "1" });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.instance.connect(serverSide);
+    await client.connect(clientSide);
+    const recall = (await client.listTools()).tools.find((tool) => tool.name === "recall_desk_runs");
+    assert.ok(recall?.inputSchema.properties?.project);
+    assert.ok(recall?.inputSchema.properties?.workspace);
+    for (const selection of [{ project: "rank-desk" }, { workspace: "rank-desk" }, { project: "rank-desk", workspace: "health-desk" }]) {
+      const result = await client.callTool({ name: "recall_desk_runs", arguments: { ...selection, since: "2026-09-01", limit: 1 } });
+      const text = (result.content as { text: string }[])[0].text;
+      assert.match(text, /rank-desk\s+r1.*BAD/);
+      assert.doesNotMatch(text, /health-desk|r0/);
+    }
+  } finally {
+    await client.close();
+    await server.instance.close();
+  }
 });

@@ -61,7 +61,7 @@ test("judge: grades the conclusion as the reply, with the work beside it", () =>
 
 test("the refusal names the path the agent probably meant", () => {
   assert.match(suggestPath("/tmp/outputs/report.md"), /outputs\/report\.md/);
-  assert.match(suggestPath("/data/acme/workspaces/desk/storage/x.md"), /workspace\/storage\/x\.md/);
+  assert.match(suggestPath("/data/acme/workspaces/desk/storage/x.md"), /project\/storage\/x\.md/);
   assert.match(suggestPath("/tmp/foldrun-site/content/a.mdx"), /through that tool/);
   assert.match(suggestPath("/etc/passwd"), /relative to your agent directory/);
 });
