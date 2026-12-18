@@ -11,8 +11,9 @@ import path from "node:path";
 import type { HookInput } from "@anthropic-ai/claude-agent-sdk";
 import { subagentTools, toAgentDefinitions, subagentGuard, gatherSubagents, checkOverlap, type SubagentSpec } from "../src/subagents.ts";
 import { executeStep, type ExecOptions, type QueryFn } from "../src/step-exec.ts";
-import { buildSubagentSpecs, repriced } from "../src/runner.ts";
+import { buildSubagentSpecs, fitSubagentEfforts, repriced } from "../src/runner.ts";
 import { workspaceDir } from "../src/store.ts";
+import { parseModels } from "../src/catalog.ts";
 
 const researcher: SubagentSpec = {
   name: "researcher",
@@ -346,6 +347,73 @@ test("shared-sandbox subagents with blank models inherit the flow default", (t) 
     push: (_type, text) => lines.push(text),
   });
   assert.deepEqual(specs.map(({ name, model }) => [name, model]), [["blank", "opus"], ["spaces", "opus"], ["explicit", "haiku"]], lines.join("\n"));
+});
+
+test("shared-sandbox subagents send their own inherited effort to the SDK", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-subagent-effort-"));
+  const previous = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const tenant = "acme";
+  const ws = workspaceDir(tenant, "desk");
+  for (const [name, settings] of [["lead", "effort: high\n"], ["child", "model: haiku\n"], ["explicit", "effort: quick\n"]]) {
+    const dir = path.join(ws, "agents", name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "agent.md"), `---\ndescription: Reads sources\ntools: [read]\n${settings}---\nRead.\n`);
+  }
+  const projectFile = path.join(ws, "AGENTS.md");
+  fs.writeFileSync(path.join(root, tenant, "AGENTS.md"), "---\neffort: medium\n---\n");
+  fs.writeFileSync(projectFile, "---\neffort: low\n---\n");
+  const definitions = (flowEffort?: string) => toAgentDefinitions(buildSubagentSpecs({
+    names: ["child", "explicit"], self: "lead", workspaceRoot: ws, tenant, flowEffort,
+    parentAllowed: ["Read"], push: () => {},
+  }));
+  assert.equal(definitions().child.model, "haiku");
+  assert.equal(definitions().child.effort, "low");
+  assert.equal(definitions("max").child.effort, "max");
+  assert.equal(definitions("max").explicit.effort, "low");
+  fs.unlinkSync(projectFile);
+  assert.equal(definitions().child.effort, "medium");
+});
+
+test("shared-sandbox subagents fit effort to their effective gateway model", (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-subagent-gateway-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const root = path.join(temp, "desk");
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, "AGENTS.md"), "---\neffort: max\n---\n");
+  for (const [name, settings] of [
+    ["inherited", ""],
+    ["remapped", "model: haiku\neffort: max\n"],
+    ["no-reasoning", "model: plain\n"],
+  ]) {
+    const dir = path.join(root, "agents", name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "agent.md"), `---\ndescription: Reads sources\ntools: [read]\n${settings}---\nRead.\n`);
+  }
+  const lines: string[] = [];
+  const models = parseModels({ data: [
+    { id: "parent", supported_parameters: ["reasoning"], reasoning: { supported_efforts: ["high"] } },
+    { id: "small", supported_parameters: ["reasoning"], reasoning: { supported_efforts: ["low"] } },
+    { id: "plain", supported_parameters: ["temperature"] },
+  ] });
+  const specs = buildSubagentSpecs({
+    names: ["inherited", "remapped", "no-reasoning"], self: "lead", workspaceRoot: root, tenant: "default",
+    parentAllowed: ["Read"], push: (_type, line) => lines.push(line),
+  });
+  const definitions = toAgentDefinitions(fitSubagentEfforts(
+    specs, { baseUrl: "https://gateway.test", fetchedAt: "", models },
+    "parent", { ANTHROPIC_DEFAULT_HAIKU_MODEL: "small" }, (_type, line) => lines.push(line),
+  ));
+  assert.deepEqual(Object.fromEntries(Object.entries(definitions).map(([name, { model, effort }]) => [name, [model, effort]])), {
+    inherited: ["inherit", "high"],
+    remapped: ["haiku", "low"],
+    "no-reasoning": ["plain", undefined],
+  }, lines.join("\n"));
 });
 
 test("gatherSubagents reports names that are not agents", () => {

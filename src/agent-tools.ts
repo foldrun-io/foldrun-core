@@ -20,7 +20,10 @@ import path from "node:path";
 import { configMatter } from "./matter.ts";
 import { z } from "zod";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
-import { resolveModel, resolveEffort, type Effort } from "./store.ts";
+import { inheritedModelSetting, resolveModel, resolveEffort, type Effort } from "./store.ts";
+import { settingWord, wireModelOf } from "./model-names.ts";
+import { clampEffort, type Catalog } from "./catalog.ts";
+import { namedSupplyModel, supplyModelName, type SupplyAnswer } from "./model-supply.ts";
 import { executeStep } from "./step-exec.ts";
 import { refNames } from "./refs.ts";
 
@@ -28,8 +31,7 @@ export interface ConsultSpec {
   name: string;
   systemPrompt: string;
   model: string;
-  /** A colleague answers at its own declared effort, not the caller's — the
-   *  point of consulting one is that it is configured differently. */
+  /** The colleague's effort, including its project or team default. */
   effort: Effort | null;
 }
 
@@ -41,11 +43,14 @@ export interface ConsultSpec {
 export function gatherConsults(
   workspaceRoot: string,
   names: unknown,
+  scope?: { tenant: string; projectDir: string },
 ): { consults: ConsultSpec[]; missing: string[]; refused?: { name: string; reason: string }[] } {
   const list = refNames(names);
   const consults: ConsultSpec[] = [];
   const missing: string[] = [];
   const refused: { name: string; reason: string }[] = [];
+  const inherited = (key: "model" | "effort") =>
+    scope ? inheritedModelSetting(key, scope.projectDir, scope.tenant)?.value : undefined;
   for (const name of list) {
     const file = path.join(workspaceRoot, "agents", name, "agent.md");
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || !fs.existsSync(file)) {
@@ -62,8 +67,8 @@ export function gatherConsults(
         `You are being consulted by another agent mid-task. Answer the question ` +
         `directly and completely in your reply — you have no tools and no files; ` +
         `everything you know is in this prompt and the question.`,
-      model: resolveModel((parsed.data as { model?: string }).model),
-      effort: resolveEffort((parsed.data as { effort?: string }).effort),
+      model: resolveModel(settingWord(parsed.data.model) ?? inherited("model")),
+      effort: resolveEffort(settingWord(parsed.data.effort) ?? inherited("effort")),
     });
   }
   return { consults, missing, ...(refused.length ? { refused } : {}) };
@@ -75,6 +80,26 @@ export interface ConsultToolResult {
   toolNames: string[];
   /** Model spend by the consults so far — the caller adds it to its step. */
   drainCost: () => number;
+}
+
+/** Resolve the calls on the caller's route, before proxying its endpoint. */
+export function resolveConsults(
+  consults: ConsultSpec[],
+  env: Record<string, string | undefined>,
+  catalog: Catalog | null,
+  supply: Extract<SupplyAnswer, { kind: "foldrun" }> | null,
+  emit: (type: "info" | "error", text: string) => void,
+): ConsultSpec[] {
+  return consults.map((consult) => {
+    const named = supply ? namedSupplyModel(consult.model) : null;
+    let model = consult.model;
+    if (named && supply && named.provider === supply.provider) {
+      model = supply.door ? supplyModelName(named.provider, named.model) : named.model;
+    }
+    const { effort, note } = clampEffort(catalog, wireModelOf(model, env), consult.effort);
+    if (note) emit("info", `consult ${consult.name} — ${note}`);
+    return { ...consult, model, effort };
+  });
 }
 
 /**

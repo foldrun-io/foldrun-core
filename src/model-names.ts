@@ -146,6 +146,11 @@ export function modelWordProblem(value: unknown): string | null {
 // narrow theirs, so a level added upstream is one line here.
 export type Effort = (typeof EFFORT_LEVELS)[number];
 
+/** A blank model or effort setting inherits from the next scope. */
+export function settingWord(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
 /**
  * `null` for both "not set" and "not a level we know" — unlike a model, the
  * set is closed, so passing an unrecognised word through would be a 400 from

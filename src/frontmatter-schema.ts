@@ -50,6 +50,11 @@ const stepCaps = {
   max_turns: (v: unknown) => turnCap(v) === undefined ? `expected a whole number from 1 to ${MAX_TURNS_CAP}` : null,
 };
 
+const modelSettings = {
+  model: modelProblem,
+  effort: (v: unknown) => (resolveEffort(v) ? null : `"${shown(v)}" is not an effort — low, medium, high, xhigh or max`),
+};
+
 const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => string | null>>> = {
   "skill": {
     "disable-model-invocation": skillFlagProblem,
@@ -57,8 +62,11 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
   },
   "agent": {
     ...stepCaps,
-    model: modelProblem,
-    effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max; the agent runs at the model's default`),
+    ...modelSettings,
+    effort: (v) => {
+      const problem = modelSettings.effort(v);
+      return problem ? `${problem}; the agent runs at the model's default` : null;
+    },
     apis: apisProblem,
     remotes: remotesProblem,
     budget: (v) => budgetProblem(v, ["run"]),
@@ -68,6 +76,8 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
   },
   "agents-md": {
     ...stepCaps,
+    ...modelSettings,
+    effort: (v) => typeof v === "string" && !v.trim() ? null : modelSettings.effort(v),
     budget: (v) => budgetProblem(v, ["day", "week", "month"]),
     concurrency: (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? null : `${String(v)} is not a whole number of runs, 1 or more`),
     compute: computeProblem,
@@ -76,9 +86,8 @@ const CHECKS: Partial<Record<SchemaKind, Record<string, (value: unknown) => stri
     ...stepCaps,
     limits: (v) => readLimits(v).problems[0] ?? null,
     network: (v) => networkProblems(v)[0] ?? null,
-    model: modelProblem,
+    ...modelSettings,
     schedule: cronProblem,
-    effort: (v) => (resolveEffort(v) ? null : `"${String(v)}" is not an effort — low, medium, high, xhigh or max`),
     at: (v) => (parseInstant(v) ? null : `"${String(v)}" is not an ISO 8601 instant — a once flow with it never fires`),
     // ws(s):// for trigger: websocket (FOL-686); which scheme fits which
     // trigger is the trigger's own check (flow-lint, socketTriggerProblems).

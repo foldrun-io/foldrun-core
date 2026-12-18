@@ -270,6 +270,13 @@ export function accountDir(tenant: string) {
   return path.join(dataRoot(), tenant);
 }
 
+export function inheritedModelSetting(key: "model" | "effort", projectDir: string, tenant: string) {
+  const project = settingWord(readAgentsMdKeys(projectDir)[key]);
+  if (project) return { value: project, source: "project" as const };
+  const team = settingWord(readAgentsMdKeys(accountDir(tenant))[key]);
+  if (team) return { value: team, source: "team" as const };
+}
+
 /**
  * Create the account's AGENTS.md if it is missing. Returns what it wrote.
  *
@@ -1298,7 +1305,7 @@ const ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 export { CLAUDE_FAMILIES, DEFAULT_MODEL, FAMILY_ENV_NAMES, wireModelOf, claudeFamily, isLatestFamily, resolveModel, retiredModelWord, retiredModelMessage, resolveEffort, isEffortWord } from "./model-names.ts";
 export { EFFORT_LEVELS } from "./frontmatter-fields.ts";
 export type { ClaudeFamily, Effort } from "./model-names.ts";
-import { CLAUDE_FAMILIES, DEFAULT_MODEL, FAMILY_ENV_NAMES, isLatestFamily, resolveEffort, retiredModelWord, retiredModelMessage, type ClaudeFamily } from "./model-names.ts";
+import { CLAUDE_FAMILIES, DEFAULT_MODEL, FAMILY_ENV_NAMES, isLatestFamily, resolveEffort, retiredModelWord, retiredModelMessage, settingWord, type ClaudeFamily } from "./model-names.ts";
 
 const RATE_UNIT_SECONDS: Record<string, number> = {
   s: 1, sec: 1, second: 1,
@@ -4228,7 +4235,7 @@ export interface StepRecord {
   models?: string[];
   effort?: string;
   requestedEffort?: string;
-  modelSource?: "agent" | "flow" | "default" | "retry" | "request";
+  modelSource?: "agent" | "flow" | "project" | "team" | "default" | "retry" | "request";
   effortSource?: StepRecord["modelSource"];
   retryModels?: string[];
   retryEffort?: string;

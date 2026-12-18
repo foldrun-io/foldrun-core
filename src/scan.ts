@@ -47,6 +47,7 @@ import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, resolveEffort, REMOVED_OUTPUT_FIELD, DEFAULT_MODEL, type FlowStep } from "./store.ts";
+import { settingWord } from "./model-names.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
 import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
@@ -1915,7 +1916,7 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
  * the account changes provider. Agents' own effort, a flow's default and a
  * retry's overrides, each on the model it would run with.
  */
-function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullable<ScanOptions["effortRunsAs"]>, push: Push): void {
+function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], defaults: { model: string; effort?: string }, runsAs: NonNullable<ScanOptions["effortRunsAs"]>, push: Push): void {
   const say = (file: string, line: number | undefined, effort: string, model: string, whence: string) => {
     const r = runsAs(model, effort);
     if (!r || r.effort === effort) return;
@@ -1929,31 +1930,36 @@ function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], runsAs: NonNullab
   };
   // Each agent: its own effort on its own model, as the runner reads them
   // (resolveEffort: MAX, maximum, extra-high … are levels too).
-  const byName = new Map<string, { model?: string; raw: unknown }>();
+  const byName = new Map<string, { model?: string; raw?: string }>();
   const ownProvider = new Set<string>();
   for (const a of agents) {
-    const model = typeof a.data.model === "string" ? a.data.model.trim() || undefined : undefined;
-    const raw = typeof a.data.effort === "string" && a.data.effort.trim() ? a.data.effort : undefined;
-    const effort = resolveEffort(raw);
+    const model = settingWord(a.data.model);
+    const raw = settingWord(a.data.effort);
+    const effort = resolveEffort(raw ?? defaults.effort);
     byName.set(a.name, { model, raw });
     // An agent with its own provider: runs there, not on the account's choice.
     if (a.data.provider) {
       ownProvider.add(a.name);
       continue;
     }
-    if (effort) say(a.file, keyLine(a.lines, "effort"), effort, model ?? DEFAULT_MODEL, "");
+    if (effort) say(a.file, raw ? keyLine(a.lines, "effort") : undefined, effort, model ?? defaults.model, raw ? "" : " (inherited)");
   }
   for (const fl of flows) {
     const { info } = fl;
+    const flowModel = settingWord(info.model);
+    const flowEffort = settingWord(info.effort);
     const steps = [...info.steps].sort((x, y) => (x.line ?? 0) - (y.line ?? 0));
     const flowEffortLine = keyLine(fl.lines, "effort");
     for (const st of steps) {
       if (st.subflow || st.run !== undefined || ownProvider.has(st.agent)) continue;
       const agent = byName.get(st.agent);
-      const model = agent?.model ?? info.model ?? DEFAULT_MODEL;
-      const effort = resolveEffort(agent?.raw ?? info.effort);
-      if (effort && agent?.raw == null) say(fl.file, flowEffortLine, effort, model, ` (the flow's, on ${st.agent})`);
-      else if (effort && !agent?.model && info.model) say(fl.file, st.line, effort, model, ` (${st.agent}'s own, on the model this flow gives it)`);
+      const model = agent?.model ?? flowModel ?? defaults.model;
+      const effort = resolveEffort(agent?.raw ?? flowEffort ?? defaults.effort);
+      if (effort && !agent?.raw && flowEffort) say(fl.file, flowEffortLine, effort, model, ` (the flow's, on ${st.agent})`);
+      else if (effort && !agent?.model && flowModel && flowModel !== defaults.model) {
+        const source = agent?.raw ? `${st.agent}'s own` : `${st.agent}'s inherited effort`;
+        say(fl.file, st.line, effort, model, ` (${source}, on the model this flow gives it)`);
+      }
       const retryEffort = resolveEffort(st.retryEffort ?? effort);
       if (!retryEffort || !(st.retryModels || st.retryEffort)) continue;
       for (const m of new Set(st.retryModels?.slice(0, st.retry) ?? [model])) say(fl.file, st.retryLine, retryEffort, m, ` (retry of ${st.agent})`);
@@ -2206,9 +2212,10 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   }
   // project.md is the older name the runtime still reads (Codex review, FOL-58).
   const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");
+  const projectFront = workspaceMd ? frontOf(workspaceMd.content, workspaceMd.path) ?? undefined : undefined;
   if (enabled("config/cap-raised")) {
     const team = { source: options.accountCapsFile ?? "team AGENTS.md", front: options.accountCaps, period: "month" as const };
-    const project = { source: workspaceMd?.path ?? "AGENTS.md", front: workspaceMd ? frontOf(workspaceMd.content, workspaceMd.path) ?? undefined : undefined, period: "month" as const };
+    const project = { source: workspaceMd?.path ?? "AGENTS.md", front: projectFront, period: "month" as const };
     const outer = [team, project];
     const byAgent = new Map(agents.map(a => [a.name, { source: a.file, front: a.data }]));
     type CapFile = { source: string; front?: Record<string, unknown>; period?: "month"; line?: number };
@@ -2282,11 +2289,11 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   }
   // The runner's and the platform's hooks (hooks.ts isRunHook): named on an agent, they do not gate its tools.
   const startHooks = new Set([...hookOn].filter(([, h]) => isRunHook(h.on)).map(([n]) => n));
-  const legs = scanAgents(agents, outward, toolDefs, push, { account: options.accountNetwork, workspace: workspaceMd ? frontOf(workspaceMd.content, "AGENTS.md")?.network : undefined }, startHooks);
+  const legs = scanAgents(agents, outward, toolDefs, push, { account: options.accountNetwork, workspace: projectFront?.network }, startHooks);
   scanPublishedFlows(flows, legs, a2aTree(files.filter((f) => isText(f) && !RUNTIME_WRITTEN.test(f.path)), { accountNetwork: options.accountNetwork }), push);
   // A workspace that names its own provider: does not run on the account's
   // choice, so the account's models say nothing about its efforts.
-  const ownWorkspaceProvider = Boolean(workspaceMd && frontOf(workspaceMd.content, "AGENTS.md")?.provider);
+  const ownWorkspaceProvider = Boolean(projectFront?.provider);
   // Own keys off on this platform (models.byok): every provider: is refused.
   if (options.ownModelKeys === false) {
     const lineOf = (content: string) => {
@@ -2326,7 +2333,12 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       }
     }
   }
-  if (options.effortRunsAs && !ownWorkspaceProvider) scanEfforts(agents, flows, options.effortRunsAs, push);
+  if (options.effortRunsAs && !ownWorkspaceProvider) {
+    scanEfforts(agents, flows, {
+      model: settingWord(projectFront?.model) ?? settingWord(options.accountCaps?.model) ?? DEFAULT_MODEL,
+      effort: settingWord(projectFront?.effort) ?? settingWord(options.accountCaps?.effort),
+    }, options.effortRunsAs, push);
+  }
   for (const m of more.values()) {
     findings.push({ rule: m.rule, level: m.level ?? scanRule(m.rule)?.level ?? "warn", file: m.file, message: `and ${m.n} more like this in this file, not listed`, fingerprint: m.hash.digest("hex").slice(0, 16), truncated: true });
   }

@@ -29,6 +29,8 @@ import path from "node:path";
 import { refNames } from "./refs.ts";
 import { TOOL_MAP } from "./tool-names.ts";
 import { A2A_SERVER } from "./a2a-remotes.ts";
+import type { AgentDefinition } from "@anthropic-ai/claude-agent-sdk";
+import type { Effort } from "./model-names.ts";
 
 /**
  * The a2a tools (remotes:) are the parent's: one server, built for the
@@ -59,6 +61,7 @@ export interface SubagentSpec {
   /** A model alias (haiku/sonnet/opus, remapped by the step's provider like
    *  the step's own) or "inherit". */
   model: string;
+  effort?: Effort;
 }
 
 /** An isolated sub-agent (`sandbox: own` on its own agent.md): what the
@@ -151,14 +154,8 @@ export function subagentPrompt(o: {
 
 /** SDK definitions. `tools` is always set — an absent list inherits every
  *  tool the parent has, which is the one thing this module exists to stop. */
-export function toAgentDefinitions(specs: SubagentSpec[]): Record<string, {
-  description: string;
-  prompt: string;
-  tools: string[];
-  disallowedTools: string[];
-  model: string;
-}> {
-  const out: Record<string, { description: string; prompt: string; tools: string[]; disallowedTools: string[]; model: string }> = {};
+export function toAgentDefinitions(specs: SubagentSpec[]): Record<string, AgentDefinition & { tools: string[]; disallowedTools: string[] }> {
+  const out: ReturnType<typeof toAgentDefinitions> = {};
   for (const s of specs) {
     out[s.name] = {
       description: s.description,
@@ -166,6 +163,7 @@ export function toAgentDefinitions(specs: SubagentSpec[]): Record<string, {
       tools: [...s.tools],
       disallowedTools: [...new Set([...s.disallowedTools, ...DELEGATE_TOOLS])],
       model: s.model || "inherit",
+      ...(s.effort ? { effort: s.effort } : {}),
     };
   }
   return out;

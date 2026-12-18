@@ -628,6 +628,23 @@ test("a platform whose proxy does not know the door: the provider's own endpoint
   });
 });
 
+test("a consult inherits the same OpenAI model ID the parent sends on its route", async () => {
+  const supply = { kind: "foldrun", provider: "openai", tiers: {} } as const;
+  for (const noDoor of [true, false]) {
+    await withAccount({ supply, supplyFor: () => supply, noDoor, wsFront: "model: openai/gpt-5.5\n" }, async (c) => {
+      const agents = path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/desk/agents");
+      fs.writeFileSync(path.join(agents, "worker/agent.md"), "---\nagents: [researcher]\n---\nWork.\n");
+      fs.mkdirSync(path.join(agents, "researcher"));
+      fs.writeFileSync(path.join(agents, "researcher/agent.md"), "Research.\n");
+      const done = await run();
+      assert.equal(done.status, "completed", events(done.steps[0]));
+      const expected = noDoor ? "gpt-5.5" : "openai/gpt-5.5";
+      assert.equal(c.calls[0].input.model, expected);
+      assert.equal(c.calls[0].input.consults[0]?.model, expected);
+    });
+  }
+});
+
 test("an own-key OpenAI route uses the step translator for SDK tool references", async () => {
   await withAccount({ supply: { kind: "none" }, ownKeys: true, agentProvider: "provider:\n  name: openai\n  token: example-key\n" }, async (c) => {
     const done = await run();

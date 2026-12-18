@@ -56,14 +56,14 @@ const isolatedRun = () => {
   const mode = process.env.FOLDRUN_RUN_ISOLATION;
   return mode === "container" || (!!mode && mode in platform.isolation);
 };
-import { gatherConsults, buildConsultTools } from "./agent-tools.ts";
+import { gatherConsults, buildConsultTools, resolveConsults } from "./agent-tools.ts";
 import { DELEGATE_TOOL, gatherSubagents, ownSandbox, subagentPrompt, subagentTools, SUBAGENT_NO_REMOTES, type DelegateSpec, type SubagentSpec } from "./subagents.ts";
 import { DELEGATE_SERVER, buildDelegateTools, delegatePromptLine, delegateToolNames, localDelegateChannel, readCopyBack } from "./delegate-tools.ts";
 import type { DelegationResult, OperatorEvent } from "./operator.ts";
 import type { StepDelegation } from "./store.ts";
 import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-tool.ts";
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
-import { providerOfName } from "./model-names.ts";
+import { providerOfName, settingWord } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
 import { ASK_TOOL, PEER_TOOLS, PaidWait, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
@@ -94,6 +94,7 @@ import {
   whenRowsPath,
   parseApis,
   resolveModel,
+  inheritedModelSetting,
   isLatestFamily,
   claudeFamily,
   retiredModelWord,
@@ -992,6 +993,7 @@ export function buildSubagentSpecs(o: {
   attempt?: AttemptRef;
   flowTimezone?: string | null;
   flowModel?: string | null;
+  flowEffort?: string | null;
   parentAllowed: string[];
   /** The step's own second_model: when it was granted debate or review; a sub-agent shares them only for the same one. */
   parentSecondModel?: string | null;
@@ -1037,8 +1039,11 @@ export function buildSubagentSpecs(o: {
         o.push("error", `subagents: "${sub.name}" holds none of its tools inside this agent — it can only answer from its prompt (use agents: for that)`);
       }
       const body = withoutAgentRules(matter(fs.readFileSync(path.join(sub.dir, "agent.md"), "utf8")).content);
-      const declaredModel = own.front.model;
-      const model = typeof declaredModel === "string" ? declaredModel.trim() || o.flowModel : declaredModel ?? o.flowModel;
+      const modelSetting = settingWord(own.front.model) ?? settingWord(o.flowModel)
+        ?? inheritedModelSetting("model", o.workspaceRoot, o.tenant)?.value;
+      const model = subagentModel(modelSetting, sub.name, o.parentProvider ?? null, o.push);
+      const effort = resolveEffort(settingWord(own.front.effort) ?? settingWord(o.flowEffort)
+        ?? inheritedModelSetting("effort", o.workspaceRoot, o.tenant)?.value);
       out.push({
         name: sub.name,
         description,
@@ -1053,13 +1058,31 @@ export function buildSubagentSpecs(o: {
         // SDK names only: a [[link]] denies the agent's own tool, never an SDK one.
         disallowedTools: [...toolDenials(own.front.disallowedTools).sdk],
         ...(own.front.tool_search === false ? { toolSearch: false } : {}),
-        model: subagentModel(model, sub.name, o.parentProvider ?? null, o.push),
+        model,
+        ...(effort ? { effort } : {}),
       });
     } catch (err) {
       o.push("error", `subagents: "${sub.name}" could not be read — ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return out;
+}
+
+/** Keep the declared effort for later attempts on a different gateway. */
+export function fitSubagentEfforts(
+  subagents: SubagentSpec[],
+  catalog: Catalog | null,
+  parentModel: string,
+  env: Record<string, string | undefined>,
+  push: (type: "info" | "error", text: string) => void,
+): SubagentSpec[] {
+  if (!catalog) return subagents;
+  return subagents.map(({ effort: requested, ...sub }) => {
+    const wire = wireModelOf(sub.model === "inherit" ? parentModel : sub.model, env);
+    const { effort, note } = clampEffort(catalog, wire, requested ?? null);
+    if (note) push("info", `subagents: "${sub.name}" — ${note}`);
+    return { ...sub, ...(effort ? { effort } : {}) };
+  });
 }
 
 /** A shared-sandbox sub-agent's model: it runs inside its parent's step, on
@@ -2781,15 +2804,16 @@ const runRefused = (runId: string | undefined) => !!runId && refusedRuns.has(run
 
 /** The last model used is an output, never a setting for the next loop or
  * resume. Explicit requests come from callers such as eval comparisons. */
-function attemptChoice(step: StepRecord, n: number, agentModel: () => unknown, flow?: string | null): { value: string; source: NonNullable<StepRecord["modelSource"]> } {
+function attemptChoice(step: StepRecord, n: number, agentModel: () => unknown, projectDir: string, tenant: string, flow?: string | null): { value: string; source: NonNullable<StepRecord["modelSource"]> } {
   if (n > 1 && step.retryModels?.length) return { value: step.retryModels[Math.min(n - 2, step.retryModels.length - 1)], source: "retry" };
   if (!step.retryModels && step.models?.length) return { value: step.models[Math.min(n, step.models.length) - 1], source: n > 1 ? "retry" : "request" };
   const request = step.requestModel ?? ((!step.modelSource || step.modelSource === "request") ? step.model : undefined);
   if (request) return { value: request, source: "request" };
-  const own = agentModel();
-  if (typeof own === "string" && own.trim()) return { value: own, source: "agent" };
-  const fallback = step.flowModel ?? flow;
-  return fallback ? { value: fallback, source: "flow" } : { value: DEFAULT_MODEL, source: "default" };
+  const own = settingWord(agentModel());
+  if (own) return { value: own, source: "agent" };
+  const fallback = settingWord(step.flowModel ?? flow);
+  if (fallback) return { value: fallback, source: "flow" };
+  return inheritedModelSetting("model", projectDir, tenant) ?? { value: DEFAULT_MODEL, source: "default" };
 }
 
 /** Pin the actual choice, including an inherited default, across an edit
@@ -3450,7 +3474,7 @@ async function runStepBody(
     if (!step.modelSource || step.modelSource === "request") step.requestModel ??= step.model;
     if (!step.effortSource || step.effortSource === "request") step.requestEffort ??= step.effort;
     const pinned = step.sandbox ? sandboxModelChoice(step, runId, modelOverride) : fundedAgentModel(step, runId);
-    const choice = pinned ?? attemptChoice(step, n, () => front.model, modelOverride);
+    const choice = pinned ?? attemptChoice(step, n, () => front.model, workspaceRootForCaps, tenant, modelOverride);
     step.model = choice.value;
     step.modelSource = choice.source;
     if (!step.sandbox && step.retryModels && n === 1) step.models = [choice.value, ...step.retryModels];
@@ -3459,10 +3483,16 @@ async function runStepBody(
     const request = step.requestEffort;
     // Without an effort source, a live legacy sandbox used flow before agent.
     const legacyFlow = step.sandbox ? effortOverride : undefined;
-    const flow = step.flowEffort ?? effortOverride;
-    const own = typeof front.effort === "string" && front.effort.trim() ? front.effort : undefined;
-    step.requestedEffort = retry || request || legacyFlow || own || flow || undefined;
-    step.effortSource = retry ? "retry" : request ? "request" : legacyFlow ? "flow" : own ? "agent" : flow ? "flow" : "default";
+    const flow = settingWord(step.flowEffort ?? effortOverride);
+    const own = settingWord(front.effort);
+    const chosen = retry ? { value: retry, source: "retry" as const }
+      : request ? { value: request, source: "request" as const }
+      : legacyFlow ? { value: legacyFlow, source: "flow" as const }
+      : own ? { value: own, source: "agent" as const }
+      : flow ? { value: flow, source: "flow" as const }
+      : inheritedModelSetting("effort", workspaceRootForCaps, tenant);
+    step.requestedEffort = chosen?.value;
+    step.effortSource = chosen?.source ?? "default";
     return step.model;
   };
 
@@ -4209,7 +4239,8 @@ async function runStepBody(
     }
     // Colleagues this agent may consult mid-turn — declared, like every
     // other capability.
-    const { consults, missing: missingConsults, refused: refusedConsults } = gatherConsults(workspaceRoot, front.agents);
+    const { consults, missing: missingConsults, refused: refusedConsults } =
+      gatherConsults(workspaceRoot, front.agents, { tenant, projectDir: workspaceRootForCaps });
     for (const m of missingConsults) {
       push("error", `agents: "${m}" is not an agent in this workspace — no consult tool granted`);
     }
@@ -4240,6 +4271,7 @@ async function runStepBody(
     }
     const subagents = buildSubagentSpecs({
       names: step.subagentOf ? [] : front.subagents, self: step.agent, workspaceRoot, tenant, tags, runId, attempt, flowTimezone, flowModel: step.flowModel ?? modelOverride,
+      flowEffort: step.flowEffort ?? effortOverride,
       parentAllowed: [...allowed, ...consultNames.map((n) => `mcp__${n}`)], parentSecondModel: secondGrant?.model ?? null, push,
       parentProvider: supply.kind === "foldrun" ? supply.provider : null,
     });
@@ -4404,11 +4436,20 @@ async function runStepBody(
     // Start again from the requested level on the fallback's own catalogue.
     let fallbackEffort = requestedEffort;
     const fitFallback = async () => {
-      if (requestedEffort) fallbackEffort = clampEffort(await catalogFor(true), fallbackWire, requestedEffort).effort;
+      if (requestedEffort || consults.some((c) => c.effort) || subagents.some((s) => s.effort)) {
+        fallbackEffort = clampEffort(await catalogFor(true), fallbackWire, requestedEffort).effort;
+      }
     };
     const catalogNow = (onFallback: boolean): Catalog | null => {
       const base = onFallback ? fallbackBase : primaryBase;
       return base === primaryBase ? catalog : base ? (catalogs.get(base) ?? null) : null;
+    };
+    const colleaguesFor = (env: Record<string, string | undefined>, fallback: boolean) => {
+      const attemptCatalog = catalogNow(fallback);
+      return {
+        consults: resolveConsults(consults, env, attemptCatalog, !fallback && onSupply ? supply : null, push),
+        subagents: fitSubagentEfforts(subagents, attemptCatalog, model, env, push),
+      };
     };
     /** The list a go's tokens are priced on: the rates its row took as it
      *  started (a gateway changed or remapped since prices nothing it ran). */
@@ -5425,12 +5466,12 @@ async function runStepBody(
         // Check the original URL after proxied registers this attempt's grant.
         // Ordinary egress rewrites the URL too, but forwards tool references unchanged.
         const sdkToolReferences = !!translation || supportsToolReferences(upstream.ANTHROPIC_BASE_URL, grant.secrets[keyName]?.supply?.provider);
-        const a = isolatedArgsOf(env, translation, sdkToolReferences, input.prompt, input.effort);
+        const a = isolatedArgsOf(env, translation, sdkToolReferences, input.prompt, input.effort, colleaguesFor(upstream, !primary));
         // On the args themselves, under a symbol: a copy ({ ...args }) keeps
         // it, and the sandbox never sees it.
         return Object.assign(a, { [METERED_AT_DOOR]: atDoor });
       };
-      const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, translation: TranslatorSpec | null, sdkToolReferences: boolean, userPrompt: string, level: typeof effort) => ({
+      const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, translation: TranslatorSpec | null, sdkToolReferences: boolean, userPrompt: string, level: typeof effort, colleagues: ReturnType<typeof colleaguesFor>) => ({
         workspaceRoot,
         ...(reusePin ? { pinned: reusePin.files } : {}),
         ...(snapshotId ? { snapshot: { id: snapshotId } } : {}),
@@ -5462,12 +5503,12 @@ async function runStepBody(
           // The merged spec, not `front.runtime` — see the plan's `runtime`
           // field. A tool's own `runtime:` is part of what this step needs.
           runtime: runtime.spec,
-          consults,
+          consults: colleagues.consults,
           ...(peers ? { peers: { self: step.agent, siblings } } : {}),
           ...(textTool ? { text: true } : {}),
           ...(symbolsTool ? { symbols: true } : {}),
           ...(secondGrant ? { second: { tools: secondGrant.tools, model: secondGrant.model } } : {}),
-          ...(subagents.length ? { subagents } : {}),
+          ...(colleagues.subagents.length ? { subagents: colleagues.subagents } : {}),
           ...(delegates.length ? { delegates } : {}),
           timeoutSec: timeout,
           budgetUsd: stepBudgetUsd,
@@ -6331,11 +6372,6 @@ async function runStepBody(
       const localModelEnv: Record<string, string> = Object.keys(providerEnv).length ? providerEnv : resolveModelCredential().env;
       // Keep the local SDK's existing login when tools get a disposable HOME.
       const sdkEnv = { ...localEnv, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude") };
-      const consultTools = buildConsultTools(
-        consults,
-        { ...hostSafeEnv(), ...declaredEnv(stepSecrets), ...localModelEnv, ...sdkEnv },
-        (type, text) => push(type, text),
-      );
       // On this machine nobody can write in and there is no proxy: the
       // question goes to the terminal when there is one, else unanswered.
       // A wait at the terminal for the person's answer stops the step's timeout: clock (FOL-654).
@@ -6423,7 +6459,7 @@ async function runStepBody(
             emit: (type, text) => push(type, text),
           })
         : null;
-      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>, budgetUsd: number | null) => executeStep({
+      const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>, budgetUsd: number | null, attemptSubagents: SubagentSpec[], consultTools: ReturnType<typeof buildConsultTools>) => executeStep({
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,
@@ -6431,7 +6467,7 @@ async function runStepBody(
         // configuration and code (FOL-96) — the desks' retro applies fixes so.
         configWrites: step.approve === true && Boolean(step.approvedAt),
         libraryRoot: libraryDir(tenant),
-        ...(subagents.length ? { subagents } : {}),
+        ...(attemptSubagents.length ? { subagents: attemptSubagents } : {}),
         // The colleagues' inbox, read after every tool call — the same hook
         // a pod uses for a person's messages.
         ...(localInbox ? { inbox: localInbox } : {}),
@@ -6545,6 +6581,12 @@ async function runStepBody(
           const env = t ? { ...modelEnv, ...t.env } : modelEnv;
           const fallback = modelEnv === secondSupply;
           const input = attemptInput(env, (!fallback && onSupply) || !!t, fallback ? fallbackEffort : effort);
+          const colleagues = colleaguesFor(modelEnv, fallback);
+          const consultTools = buildConsultTools(
+            colleagues.consults,
+            { ...hostSafeEnv(), ...declaredEnv(stepSecrets), ...env, ...sdkEnv },
+            push,
+          );
           const localGo = openGo(id, { onFallback: fallback, reserved: null, door: false, rentNow: true, effort: input.effort });
           step.effort = input.effort ?? undefined;
           attemptRan.add(step); // reached the model (FOL-661)
@@ -6552,7 +6594,7 @@ async function runStepBody(
           try {
             const budgetUsd = modelGoBudget();
             if (launchCeiling !== undefined) sideSpend.usd = 0;
-            out = await attemptInProcess(env, !!t, input, budgetUsd);
+            out = await attemptInProcess(env, !!t, input, budgetUsd, colleagues.subagents, consultTools);
           } catch (err) {
             if (localGo?.open) delete localGo.open;
             throw err;
@@ -6560,10 +6602,9 @@ async function runStepBody(
           // Its own figures on its row (FOL-713 B3b-4), saved before any
           // clean-up below can wait (Codex on B3b-4a, r1).
           closeGo(localGo, out, null);
+          goConsultCost = consultTools.drainCost();
+          consultSpent += goConsultCost;
           if (launchCeiling !== undefined) {
-            const consultCost = consultTools.drainCost();
-            goConsultCost = consultCost - consultSpent;
-            consultSpent = consultCost;
             meterGo(out, localGo, fallback, goConsultCost);
             if (localGo && goConsultCost > 0) localGo.costUsd = goSpend.modelUsd;
           }
@@ -6656,7 +6697,7 @@ async function runStepBody(
       step.conclusion = redactText(outcome.conclusion);
       if (outcome.data !== undefined) step.data = redactData(outcome.data);
       // A consult's spend belongs to the step that asked.
-      const consultCost = launchCeiling === undefined ? consultTools.drainCost() : goConsultCost;
+      const consultCost = launchCeiling === undefined ? consultSpent : goConsultCost;
       // A billed execution's last go at the wire it started with (B3b-4).
       const finalLocal = lastGo();
       const stepCost = repriced(rowCatalog(finalLocal), finalLocal?.priceWire ?? wireModel, outcome.usage, outcome.costUsd, push, outcome.turnsCostUsd);
@@ -8732,7 +8773,7 @@ function driveRunInner(
             // runStep reports an agent file it cannot read.
             return undefined;
           }
-        }, modelOverride);
+        }, pDir, tenant, modelOverride);
         const resolved = resolveModel(choice.value);
         return { resolved, wire: wireModelOf(resolved, process.env), own: choice.value, source: choice.source };
       };
