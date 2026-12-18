@@ -1004,7 +1004,7 @@ export function buildSubagentSpecs(o: {
 }): SubagentSpec[] {
   const out: SubagentSpec[] = [];
   const { found, missing } = gatherSubagents(o.workspaceRoot, o.names);
-  for (const m of missing) o.push("error", `subagents: "${m}" is not an agent in this workspace — not delegated to`);
+  for (const m of missing) o.push("error", `subagents: "${m}" is not an agent in this project — not delegated to`);
   for (const sub of found) {
     if (sub.name === o.self) {
       o.push("error", `subagents: "${sub.name}" is this agent itself — an agent does not delegate to itself`);
@@ -1165,8 +1165,8 @@ export function buildDelegateSpecs(o: {
 
 export function sharedInstructions(agentDir: string, tenant: string): string | null {
   const sections = [
-    ["Everyone in this account", readAgentsMd(accountDir(tenant))?.body],
-    ["Everyone in this workspace", readAgentsMd(workspaceRootOf(agentDir))?.body],
+    ["Everyone in this organization", readAgentsMd(accountDir(tenant))?.body],
+    ["Everyone in this project", readAgentsMd(workspaceRootOf(agentDir))?.body],
   ].filter(([, body]) => body) as [string, string][];
   if (!sections.length) return null;
 
@@ -1254,7 +1254,7 @@ export function resolveDocLinks(text: string, workspaceRoot: string): string {
   for (const dir of [STORAGE_DIR, "state", "knowledge", "memory", "skills", "outputs"]) {
     // storage/ and state/ by the one spelling that works in every tool,
     // the shell included; the rest as they always were.
-    if (fs.existsSync(path.join(workspaceRoot, dir))) map.set(norm(dir), dir === STORAGE_DIR || dir === "state" ? `workspace/${dir}/` : `../../${dir}/`);
+    if (fs.existsSync(path.join(workspaceRoot, dir))) map.set(norm(dir), dir === STORAGE_DIR || dir === "state" ? `project/${dir}/` : `../../${dir}/`);
   }
   for (const kind of ["knowledge", "memory"] as const) {
     const dir = path.join(workspaceRoot, kind);
@@ -1293,7 +1293,7 @@ export function resolveDocLinks(text: string, workspaceRoot: string): string {
         continue;
       }
       const fwd = entry.split(path.sep).join("/");
-      const rel = `workspace/state/${fwd}`;
+      const rel = `project/state/${fwd}`;
       map.set(norm(`state/${fwd}`), rel);
       map.set(norm(fwd), rel);
     }
@@ -1309,7 +1309,7 @@ export function resolveDocLinks(text: string, workspaceRoot: string): string {
         "utf8",
       ),
     ) as { files?: { path: string }[] };
-    for (const f of index.files ?? []) map.set(norm(`${STORAGE_DIR}/${f.path}`), `workspace/${STORAGE_DIR}/${f.path}`);
+    for (const f of index.files ?? []) map.set(norm(`${STORAGE_DIR}/${f.path}`), `project/${STORAGE_DIR}/${f.path}`);
   } catch {
     // no file store index is normal
   }
@@ -1324,8 +1324,8 @@ export function resolveDocLinks(text: string, workspaceRoot: string): string {
       }
       const fwd = entry.split(path.sep).join("/");
       if (fwd.startsWith(".store/")) continue;
-      map.set(norm(`${STORAGE_DIR}/${fwd}`), `workspace/${STORAGE_DIR}/${fwd}`);
-      map.set(norm(fwd), `workspace/${STORAGE_DIR}/${fwd}`);
+      map.set(norm(`${STORAGE_DIR}/${fwd}`), `project/${STORAGE_DIR}/${fwd}`);
+      map.set(norm(fwd), `project/${STORAGE_DIR}/${fwd}`);
     }
   }
   // `[` excluded from the name: with it allowed, a run of `[[` makes the
@@ -1571,7 +1571,7 @@ export function agentContext(
         // "we don't force any languages") — an English question to an
         // account set to Persian was answered in Persian.
         `When a person writes to you, answer them in the language they wrote in, whatever this setting says. ` +
-        `What you produce on your own account — a document, a page, a report nobody asked for in another language — is in ${languageName(language.language)} unless the task you are given says otherwise; ` +
+        `What you produce on your own initiative — a document, a page, a report nobody asked for in another language — is in ${languageName(language.language)} unless the task you are given says otherwise; ` +
         `use these currency, units and calendar conventions in anything you produce. ` +
         `Your tools already know: a search asks in it and for this country, the browser reports it, a fetch requests it.`,
     );
@@ -1579,11 +1579,11 @@ export function agentContext(
   parts.add("where",
     `# Where you are\n\n` +
       `Your working directory is \`agents/${path.basename(agentDir)}/\` inside the ` +
-      `\`${workspace}\` workspace. Every path in this prompt is relative to it — ` +
-      `\`outputs/\` is yours, and \`workspace/\` is the workspace root, in every tool ` +
-      `and in the shell: the shared file store is \`workspace/storage/\`, what runs ` +
-      `carry forward is \`workspace/state/\`, its knowledge \`workspace/knowledge/\`. ` +
-      `Absolute paths are outside the workspace and will be refused.\n\n` +
+      `\`${workspace}\` project. Every path in this prompt is relative to it — ` +
+      `\`outputs/\` is yours, and \`project/\` is the project root, in every tool ` +
+      `and in the shell: the shared file store is \`project/storage/\`, what runs ` +
+      `carry forward is \`project/state/\`, its knowledge \`project/knowledge/\`. ` +
+      `Absolute paths are outside the project and will be refused.\n\n` +
       // A flow's whole point is that a later step works on what an earlier one
       // produced, and each agent writes to its own outputs/. A run showed what
       // omitting this costs: the checker looked in its own empty outputs/ and
@@ -1604,9 +1604,9 @@ export function agentContext(
       // adoptLegacyFilesDir's "move files/ to storage/" is a no-op by the time
       // the run ends — a deliverable written where this text pointed was
       // harvested from nowhere and silently never appeared.
-      `\`workspace/storage/\` is the workspace file store: anything you leave there is kept ` +
+      `\`project/storage/\` is the project file store: anything you leave there is kept ` +
       `after the run and shown on the Storage page for people to download. Write ` +
-      `deliverables people asked for — CSVs, reports, PDFs, images — to \`workspace/storage/\`; ` +
+      `deliverables people asked for — CSVs, reports, PDFs, images — to \`project/storage/\`; ` +
       `use \`outputs/\` for working text the next agent reads. ` +
       // A Glob PATTERN that climbs (`../../storage/draft/*.md`) always answered
       // "No files found", even when the file was there. On blog-desk that made
@@ -1615,7 +1615,7 @@ export function agentContext(
       // (run-munef2am-439a, 2026-09-30). checkPaths now splits such a pattern
       // into Glob's `path` and the rest; the advice stays, as the plain form.
       `To look for files there, open a known file with Read by its exact path, or ` +
-      `Glob with \`path: "workspace/storage/..."\` and a pattern like \`*.md\`.`,
+      `Glob with \`path: "project/storage/..."\` and a pattern like \`*.md\`.`,
   );
 
   // Shared context before anything derived — an account or workspace rule is
@@ -1682,15 +1682,15 @@ export function agentContext(
         `frontmatter: type (e.g. Fact, Decision, Preference), name and description — these ` +
         `bundles follow the Open Knowledge Format. The index above maintains itself — you do not ` +
         `need to edit it. Read a memory file before relying on it, update an existing file ` +
-        `rather than duplicating it, and don't record what this workspace's files already say.`
+        `rather than duplicating it, and don't record what this project's files already say.`
       : "";
     const projectMem = workspaceMemoryIndex(tenant, workspace);
     const shared = libraryMemoryIndex(tenant);
     // Dynamic: agents write memory, so the index moves between runs.
     parts.add("memory",
       `# Memory — what you have learned\n\n${memoryIndex ? `Your own (files under memory/):\n\n${memoryIndex}` : "You have no memories of your own yet."}` +
-        (projectMem ? `\n\nShared across this workspace:\n\n${projectMem}` : "") +
-        (shared ? `\n\nShared across every workspace:\n\n${shared}` : "") +
+        (projectMem ? `\n\nShared across this project:\n\n${projectMem}` : "") +
+        (shared ? `\n\nShared across every project:\n\n${shared}` : "") +
         howTo,
       { dynamic: true },
     );
@@ -1706,8 +1706,8 @@ export function agentContext(
   if (ownKnowledge || projectKnowledge || sharedKnowledge) {
     const sections = [
       ownKnowledge && `Your own (files under knowledge/):\n\n${ownKnowledge}`,
-      projectKnowledge && `Shared across this workspace:\n\n${projectKnowledge}`,
-      sharedKnowledge && `Shared across every workspace:\n\n${sharedKnowledge}`,
+      projectKnowledge && `Shared across this project:\n\n${projectKnowledge}`,
+      sharedKnowledge && `Shared across every project:\n\n${sharedKnowledge}`,
     ].filter(Boolean);
     parts.add("knowledge",
       `# Knowledge — what you were given\n\nReference material. Open a file when a task depends ` +
@@ -1735,12 +1735,12 @@ export function agentContext(
     return out.sort();
   };
 
-  const state = listDir(path.join(agentDir, "..", "..", "state"), "workspace/state/");
+  const state = listDir(path.join(agentDir, "..", "..", "state"), "project/state/");
   if (state.length) {
     // Dynamic: runs add and remove state files.
     parts.add("state",
       `# State — what you carry between runs\n\n` +
-        `What this workspace keeps across runs: a count, a cursor, where you got to. ` +
+        `What this project keeps across runs: a count, a cursor, where you got to. ` +
         `Read and write these directly, and update them before you finish so the next ` +
         `run starts where you left off.\n\n${state.join("\n")}\n\n` +
         `Keep a file in the format it is already in, and write markdown for anything new. ` +
@@ -2214,7 +2214,7 @@ export function agentContext(
   // layer behind it once a day.
   parts.add("clock",
     `# Clock\n\nToday is ${clockEnv.FOLDRUN_DATE} (${timezone}). Use this date for anything you ` +
-    `write or check — it is the workspace's calendar, not the container's clock.`,
+    `write or check — it is the project's calendar, not the container's clock.`,
     { dynamic: true },
   );
   if (scriptTools.promptLines.length) {
@@ -2243,10 +2243,10 @@ export function agentContext(
   }
 
   parts.add("rules",
-    "Write deliverables for people to workspace/storage/ (kept and downloadable); write working text for later agents to outputs/; " +
-      "what the next run needs in workspace/state/. Paths are relative to your agent directory, or start with workspace/ " +
-      "for the workspace root (workspace/storage/ and the older ../../storage/ are the same place). There is no /tmp for you: a " +
-      "directory a tool made outside the workspace, such as a checkout, is reached only through that tool. " +
+    "Write deliverables for people to project/storage/ (kept and downloadable); write working text for later agents to outputs/; " +
+      "what the next run needs in project/state/. Paths are relative to your agent directory, or start with project/ " +
+      "for the project root (project/storage/ and the older ../../storage/ are the same place). There is no /tmp for you: a " +
+      "directory a tool made outside the project, such as a checkout, is reached only through that tool. " +
       // 45 refusals in 34 runs (6–7 Oct 2026), nearly all an agent rewriting
       // a plan or draft an earlier run left: the Write tool refuses a file
       // that exists and has not been Read in this step, before any hook of
@@ -2385,10 +2385,10 @@ export function agentContext(
     ? [
         { label: "knowledge/", dir: path.join(agentDir, "knowledge") },
         { label: "memory/", dir: path.join(agentDir, "memory") },
-        { label: "workspace/knowledge/", dir: path.join(wsRoot, "knowledge") },
-        { label: "workspace/memory/", dir: path.join(wsRoot, "memory") },
-        { label: "workspace/state/", dir: path.join(wsRoot, "state") },
-        { label: `workspace/${STORAGE_DIR}/`, dir: path.join(wsRoot, STORAGE_DIR) },
+        { label: "project/knowledge/", dir: path.join(wsRoot, "knowledge") },
+        { label: "project/memory/", dir: path.join(wsRoot, "memory") },
+        { label: "project/state/", dir: path.join(wsRoot, "state") },
+        { label: `project/${STORAGE_DIR}/`, dir: path.join(wsRoot, STORAGE_DIR) },
         { label: "outputs/", dir: path.join(agentDir, "outputs") },
         { label: "[library] knowledge/", dir: libraryDir(tenant, "knowledge") },
         { label: "[library] memory/", dir: libraryDir(tenant, "memory") },
@@ -3848,7 +3848,7 @@ async function runStepBody(
       ? supply.via === "login"
         ? "Claude subscription"
         : `foldrun models · ${SUPPLY_TITLES[supply.provider]}`
-      : credential ? credential.label : noKey ? "none — this account has no model key" : `provider: ${providerLabel}`;
+      : credential ? credential.label : noKey ? "none — this organization has no model key" : `provider: ${providerLabel}`;
     // Set where the operator's door is handed out (isolatedArgs), per attempt
     // — not on a reattach to a live sandbox (step.sandbox), which keeps the
     // lease it started with, and so the meter it was given (Codex review).
@@ -3910,7 +3910,7 @@ async function runStepBody(
     // Chosen, but not to be had now: failed with why, before a sandbox —
     // never onto the account's stored key or the operator's.
     if (!commandStep && supply.kind === "refused") {
-      push("error", platform.ownModelKeys?.(tenant) ?? true ? `foldrun's models: ${supply.reason} — or switch this account back to its own key (Settings → Models, \`foldrun account model use own\`)` : `foldrun's models: ${supply.reason}`);
+      push("error", platform.ownModelKeys?.(tenant) ?? true ? `foldrun's models: ${supply.reason} — or switch this organization back to its own key (Settings → Models, \`foldrun organization model use own\`)` : `foldrun's models: ${supply.reason}`);
       step.status = "failed";
       save();
       return;
@@ -3939,8 +3939,8 @@ async function runStepBody(
         push(
           "error",
           (platform.ownModelKeys?.(tenant) ?? true)
-            ? `no model key: this account runs on its own API key, and none is set. Add one in Settings → Models ` +
-                `(or \`foldrun account model set <provider> --key …\`), or write a provider: block in AGENTS.md`
+            ? `no model key: this organization runs on its own API key, and none is set. Add one in Settings → Models ` +
+                `(or \`foldrun organization model set <provider> --key …\`), or write a provider: block in AGENTS.md`
             : NO_PLAN,
         );
         step.status = "failed";
@@ -3957,10 +3957,10 @@ async function runStepBody(
     if (!commandStep && noCredentialInContainer) {
       push(
         "error",
-        "no model credential: this install has none and the account has no key of its own. Set ANTHROPIC_API_KEY " +
+        "no model credential: this install has none and the organization has no key of its own. Set ANTHROPIC_API_KEY " +
           "(or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`) in the platform's environment — for Docker Compose, " +
-          "self-hosting/.env, then `docker compose up -d` — or add the account's key in Settings → Models " +
-          "(`foldrun account model set <provider> --key …`)",
+          "self-hosting/.env, then `docker compose up -d` — or add the organization's key in Settings → Models " +
+          "(`foldrun organization model set <provider> --key …`)",
       );
       step.status = "failed";
       save();
@@ -3978,7 +3978,7 @@ async function runStepBody(
     for (const t of unknownTools) {
       push(
         "error",
-        `tools: "${t}" is not a tool group (read, write, code, search, history, desks), an SDK tool name, or a tool in this workspace's library — nothing was granted for it`,
+        `tools: "${t}" is not a tool group (read, write, code, search, history, desks), an SDK tool name, or a tool in this project's library — nothing was granted for it`,
       );
     }
     for (const name of mcpNames) push("info", `mcp server connected: ${name}`);
@@ -3987,7 +3987,7 @@ async function runStepBody(
     }
     for (const t of disabled) push("info", `tool ${t}: ask-mode is disabled for platform runs`);
     for (const s of missingSecrets) {
-      push("error", `secret ${s} is not set in this workspace — add it in Settings → Secrets`);
+      push("error", `secret ${s} is not set in this project — add it in Settings → Secrets`);
     }
     // Say which store each secret came from: a workspace quietly falling back
     // to an account credential is the kind of thing you want to see, not infer.
@@ -4148,7 +4148,7 @@ async function runStepBody(
     if (context) prompt += `\n\n<previous_step_results>\n${context.slice(0, CONTEXT_CHARS)}\n</previous_step_results>`;
     // FOL-668: the files the step's inputs: names (with context: inputs, all it is handed beside its instruction).
     if (step.inputs?.length) {
-      prompt += `\n\n<inputs>\nThe project files this agent works from (read them with your tools):\n${step.inputs.map((p) => `workspace/${p}`).join("\n")}\n</inputs>`;
+      prompt += `\n\n<inputs>\nThe project files this agent works from (read them with your tools):\n${step.inputs.map((p) => `project/${p}`).join("\n")}\n</inputs>`;
     }
     if (priorData !== undefined) {
       // The value itself, beside the prose that mentioned it. This is the
@@ -4242,7 +4242,7 @@ async function runStepBody(
     const { consults, missing: missingConsults, refused: refusedConsults } =
       gatherConsults(workspaceRoot, front.agents, { tenant, projectDir: workspaceRootForCaps });
     for (const m of missingConsults) {
-      push("error", `agents: "${m}" is not an agent in this workspace — no consult tool granted`);
+      push("error", `agents: "${m}" is not an agent in this project — no consult tool granted`);
     }
     for (const r of refusedConsults ?? []) push("error", `agents: "${r.name}" is not consulted — its ${r.reason}`);
     const consultNames = [
@@ -4599,7 +4599,7 @@ async function runStepBody(
     // the contract the author wrote down cannot be checked.
     const resolvedSchema: Record<string, unknown> | boolean | null = step.schema ?? (step.schemaPath ? readSchemaFile(workspaceRoot, step.schemaPath) : null);
     if (step.schemaPath && resolvedSchema === null) {
-      throw new Error(`schema: ${step.schemaPath} — not a readable JSON or YAML schema under the workspace`);
+      throw new Error(`schema: ${step.schemaPath} — not a readable JSON or YAML schema under the project`);
     }
     if (maxTurns) push("info", `max_turns: ${maxTurns}`);
     const stepLimits = Object.fromEntries(Object.entries(caps).filter(([key]) => key.startsWith("limits."))
@@ -5998,7 +5998,7 @@ async function runStepBody(
       // the post may be up, and a second attempt would post it again.
       for (let n = 1; n <= DROP_RETRIES && outcome.status === "failed" && !outcome.failRun && lastDrop && !runRefused(runId); n++) {
         if (!dropRetrySafe(canActOutward, step.events.slice(attemptFrom))) {
-          push("info", `the model connection dropped after this agent's tools ran — not retried: they can act outside the workspace, and another attempt could repeat what they did`);
+          push("info", `the model connection dropped after this agent's tools ran — not retried: they can act outside the project, and another attempt could repeat what they did`);
           break;
         }
         if (!canRestart()) break;
@@ -6026,7 +6026,7 @@ async function runStepBody(
       // connection: never again after an outward tool already ran.
       for (let n = 1; n <= TEXT_CALL_RETRIES && !commandStep && !outcome.failRun && !runRefused(runId) && wroteToolCallAsText(attemptText(outcome.result, step.events.slice(attemptFrom))); n++) {
         if (!dropRetrySafe(canActOutward, step.events.slice(attemptFrom))) {
-          push("info", "the model wrote a tool call as text instead of making it — not run again: this agent's tools can act outside the workspace and already ran");
+          push("info", "the model wrote a tool call as text instead of making it — not run again: this agent's tools can act outside the project and already ran");
           break;
         }
         if (!canRestart()) break;
@@ -7295,7 +7295,7 @@ function jsonItemsTyped(data: unknown, take: number): string[] | null {
 function csvItems(workspaceDir: string, step: StepRecord, take: number): string[] {
   const raw = step.eachPath ?? "";
   if (!raw) {
-    step.skipReason = "each: rows needs a path — `each: rows of workspace/storage/x.csv`";
+    step.skipReason = "each: rows needs a path — `each: rows of project/storage/x.csv`";
     return [];
   }
   const read = csvDataRows(workspaceDir, step.agent, raw);
@@ -7316,11 +7316,11 @@ function csvDataRows(
   agent: string,
   raw: string,
 ): { header: string; data: string[] } | { problem: string } {
-  // `workspace/storage/x.csv` from the workspace root, anything else from
+  // `project/storage/x.csv` from the workspace root, anything else from
   // the agent's folder (`../../storage/x.csv` is the same file).
   const resolved = resolveAgentPath(workspaceDir, path.join(workspaceDir, "agents", agent), raw);
   if (!resolved.startsWith(path.resolve(workspaceDir) + path.sep)) {
-    return { problem: `${raw} is outside this workspace` };
+    return { problem: `${raw} is outside this project` };
   }
   let text: string;
   try {
@@ -7349,15 +7349,15 @@ function csvDataRows(
 
 /**
  * `schema: <path>` — the file, read and parsed, or null. Agent-relative like
- * every other path in a flow (`workspace/schemas/lead.json`), confined to the
+ * every other path in a flow (`project/schemas/lead.json`), confined to the
  * workspace: a schema is the author's document, never something a step
  * can point outside.
  */
 export function readSchemaFile(workspaceRoot: string, rel: string): Record<string, unknown> | boolean | null {
   const root = path.resolve(workspaceRoot);
-  // Written `workspace/schemas/x.json`, agent-relative (`../../schemas/x.json`)
+  // Written `project/schemas/x.json`, agent-relative (`../../schemas/x.json`)
   // or workspace-relative (`schemas/x.json`); all land on the same file.
-  const candidates = [path.resolve(root, rel.replace(/^((\.\.\/){2}|workspace\/)/, "")), path.resolve(root, "agents", "x", rel)];
+  const candidates = [path.resolve(root, rel.replace(/^((\.\.\/){2}|(?:project|workspace)\/)/, "")), path.resolve(root, "agents", "x", rel)];
   for (const abs of candidates) {
     if (abs !== root && !abs.startsWith(root + path.sep)) continue;
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
@@ -8591,7 +8591,7 @@ function driveRunInner(
           run.steps[0]?.events.push({
             t: new Date().toISOString(),
             type: "info",
-            text: `files: ${brought.length} brought into the workspace`,
+            text: `files: ${brought.length} brought into the project`,
           });
         }
         await writeStorageBaseline(runRoot, tenant, workspace, run.id, storageBaseline(tenant, workspace));
@@ -9167,7 +9167,7 @@ function driveRunInner(
             step.events.push({
               t: new Date().toISOString(),
               type: "error",
-              text: `agent "${step.agent}" not found in workspace`,
+              text: `agent "${step.agent}" not found in project`,
             });
             if (!step.optional) missing = true;
           }
@@ -9466,7 +9466,7 @@ function driveRunInner(
         const delegateFor = (parent: StepRecord) => async (agent: string, job: string, cancelled: () => boolean, door?: { id: string; resume?: boolean }): Promise<DelegationResult> => {
           // One folder under agents/, never a path — as the group check above.
           const dir = isOneSegment(agent) ? path.join(pDir, "agents", agent) : null;
-          if (!dir || !fs.existsSync(path.join(dir, "agent.md"))) return { status: "failed", result: `${agent} is not an agent in this workspace` };
+          if (!dir || !fs.existsSync(path.join(dir, "agent.md"))) return { status: "failed", result: `${agent} is not an agent in this project` };
           // A stable id on both records: an index into run.steps moves when a
           // rescue or a fan-out is spliced in before the child.
           // A worker taking the parent over (FOL-457): the job the last worker
@@ -9693,7 +9693,7 @@ function driveRunInner(
               `${agent}'s sandbox was ended for want of memory or disk at size: ${ran}${held}, before the job finished. ` +
               `Anything it had already done outside (a form sent, a message posted) still stands, and only the files listed with this reply came back: check what was done before asking for it again. ` +
               (next
-                ? `A job handed to ${agent} again in this run asks for size: ${next} (refused if the account's limits do not allow it). To make it lasting, its agent.md needs \`size: ${next}\`, and a \`resources:\` memory or disk figure there, if any, raised or removed.`
+                ? `A job handed to ${agent} again in this run asks for size: ${next} (refused if the organization's limits do not allow it). To make it lasting, its agent.md needs \`size: ${next}\`, and a \`resources:\` memory or disk figure there, if any, raised or removed.`
                 : `Size: heavy, the largest class, has been tried: its agent.md needs \`resources:\` with more memory or disk, or the job must be smaller.`) +
               "\n";
           }
@@ -10158,7 +10158,7 @@ function driveRunInner(
                     type: "info",
                     text: step.run !== undefined
                       ? `not retried — the command started and is not known to have failed (it exited 0, or how it ended never came back), so another attempt could repeat what it did (${attempts - attempt} left unused)`
-                      : `not retried — this agent's tools can act outside the workspace and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
+                      : `not retried — this agent's tools can act outside the project and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
                   });
                   save();
                   break;
@@ -10357,7 +10357,7 @@ function driveRunInner(
             step.events.push({
               t: new Date().toISOString(),
               type: "error",
-              text: `on-fail: "${step.onFail}" is not an agent in this workspace — no rescue`,
+              text: `on-fail: "${step.onFail}" is not an agent in this project — no rescue`,
             });
             return;
           }
@@ -11280,7 +11280,7 @@ export function scriptMounts(agentDir: string, tenant: string): Record<string, s
  * the platform — koder reads them in place on a laptop, and `foldrun check`
  * says to move or import one (owner, 16 Dec 2026: one place for skills).
  *
- * The workspace's are written `workspace/skills/…`, the one spelling for the
+ * The workspace's are written `project/skills/…`, the one spelling for the
  * workspace root, which the file tools expand themselves. `../../skills/…`
  * left the model to resolve it against a path it had to guess, and on the
  * hello template it climbed one level too far and was refused.
@@ -11297,7 +11297,7 @@ export function skillsInScope(agentDir: string, tenant: string): DiscoveredSkill
   };
   const workspaceRoot = path.join(agentDir, "..", "..");
   add(agentDir, "");
-  add(workspaceRoot, "workspace/");
+  add(workspaceRoot, "project/");
   // The account library keeps its relative path: `account/` is expanded by
   // the file tools only, and a skill's bundled scripts are run from the shell.
   add(path.join(libraryDir(tenant)), "../../../../library/");

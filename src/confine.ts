@@ -114,18 +114,21 @@ export interface Roots {
 // three — `workspace/` meant the workspace root while `shared/` meant the
 // workspace's *scripts*, which is exactly the kind of near-synonym that gets
 // mis-typed. The old spellings still resolve so nothing existing breaks.
+const PROJECT_PATH_NAMES = ["project", "workspace"] as const;
+const PROJECT_PATH = /^(?:project|workspace)(?:\/|$)/;
+
 const VIRTUAL = [
+  { prefix: "organization/", root: (r: Roots) => r.libraryRoot, readOnly: true },
   { prefix: "account/", root: (r: Roots) => r.libraryRoot, readOnly: true },
-  { prefix: "workspace/", root: (r: Roots) => r.workspaceRoot, readOnly: false },
+  ...PROJECT_PATH_NAMES.map((name) => ({ prefix: `${name}/`, root: (r: Roots) => r.workspaceRoot, readOnly: false })),
   // legacy, still accepted
   { prefix: "library/", root: (r: Roots) => r.libraryRoot, readOnly: true },
-  { prefix: "workspace/", root: (r: Roots) => r.workspaceRoot, readOnly: false },
 ];
 
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 
 /** Workspace-level directories an agent's own folder must never grow. */
-const SHARED_DIRS = new Set(["storage", "state", "workspace"]);
+const SHARED_DIRS = new Set(["storage", "state", ...PROJECT_PATH_NAMES]);
 
 // Only the built-in filesystem tools get path checks. foldrun's own MCP tools
 // are already confined at their own layer — script paths by resolveRunPath,
@@ -166,7 +169,7 @@ export function suggestPath(raw: string): string {
     const [, dir, rest] = m;
     return dir === "outputs"
       ? `Did you mean outputs/${rest} (relative to your agent directory)?`
-      : `Did you mean workspace/${dir}/${rest}?`;
+      : `Did you mean project/${dir}/${rest}?`;
   }
   if (/^\/tmp\//.test(posix)) {
     return (
@@ -174,20 +177,20 @@ export function suggestPath(raw: string): string {
       `(for example its read or find action); scratch files go to outputs/.`
     );
   }
-  return `Use a path relative to your agent directory, or workspace/<dir>/… for the workspace root (workspace/storage/, workspace/state/).`;
+  return `Use a path relative to your agent directory, or project/<dir>/… for the project root (project/storage/, project/state/).`;
 }
 
 /**
  * A path an author wrote in a flow or an agent wrote in a tool call, as an
  * absolute path: `workspace/…` from the workspace root, anything else from
  * the agent's own folder (so the older `../../storage/x` lands in the same
- * place as `workspace/storage/x`). Confinement is the caller's: this only
+ * place as `project/storage/x`). Confinement is the caller's: this only
  * says where the path points.
  */
 export function resolveAgentPath(workspaceRoot: string, agentDir: string, raw: string): string {
   const p = raw.trim();
-  if (p === "workspace" || p === "workspace/") return path.resolve(workspaceRoot);
-  if (p.startsWith("workspace/")) return path.resolve(workspaceRoot, p.slice("workspace/".length));
+  const prefix = PROJECT_PATH.exec(p);
+  if (prefix) return path.resolve(workspaceRoot, p.slice(prefix[0].length));
   return path.resolve(agentDir, p);
 }
 
@@ -200,8 +203,8 @@ export function isWithin(root: string, abs: string): boolean {
 /** Expand a virtual prefix to a real absolute path, or null if it has none. */
 export function expandVirtual(raw: string, roots: Roots): { abs: string; readOnly: boolean; prefix: string } | null {
   // The SDK resolves a relative path against the cwd BEFORE canUseTool sees
-  // it, so `workspace/storage/x.json` arrives as
-  // `<agentDir>/workspace/storage/x.json` and never matched a prefix. The
+  // it, so `project/storage/x.json` arrives as
+  // `<agentDir>/project/storage/x.json` and never matched a prefix. The
   // write then made a literal `workspace/` folder inside the agent's own
   // directory and reported success: gbp-desk's reply-sheet, 2026-09-24, whose
   // approved replies never reached the poster. Read the prefix off the path
@@ -218,8 +221,8 @@ export function expandVirtual(raw: string, roots: Roots): { abs: string; readOnl
 
 /** Whether `<agentDir>/workspace` is the step's link to the workspace root
  *  (linkWorkspace), so a `workspace/…` path opens the right file as written. */
-function linkedWorkspace(roots: Roots): boolean {
-  const link = path.join(roots.agentDir, "workspace");
+function linkedWorkspace(roots: Roots, prefix: string): boolean {
+  const link = path.join(roots.agentDir, prefix.slice(0, -1));
   try {
     return fs.lstatSync(link).isSymbolicLink() && real(link) === real(path.resolve(roots.workspaceRoot));
   } catch {
@@ -326,7 +329,7 @@ export function checkPaths(
         ok: false,
         reason:
           `${toolName} was denied: "${raw}" is in the shared library, which is read-only from a ` +
-          `run. Change it in the dashboard under Shared, or write your own copy in this workspace.`,
+          `run. Change it in the dashboard under Shared, or write your own copy in this project.`,
       };
     }
 
@@ -336,8 +339,8 @@ export function checkPaths(
       return {
         ok: false,
         reason:
-          `${toolName} was denied: "${raw}" is outside this workspace. Agents may only read and ` +
-          `write inside their own workspace. ${suggestPath(raw)}`,
+          `${toolName} was denied: "${raw}" is outside this project. Agents may only read and ` +
+          `write inside their own project. ${suggestPath(raw)}`,
       };
     }
 
@@ -361,13 +364,13 @@ export function checkPaths(
       const own = path.relative(real(path.resolve(roots.agentDir)), abs).split(path.sep).join("/");
       const [top, ...rest] = own.split("/");
       if (!own.startsWith("..") && rest.length && SHARED_DIRS.has(top)) {
-        const meant = top === "workspace" ? `workspace/${rest.join("/")}` : `workspace/${top}/${rest.join("/")}`;
+        const meant = PROJECT_PATH.test(top) ? `project/${rest.join("/")}` : `project/${top}/${rest.join("/")}`;
         return {
           ok: false,
           reason:
             `${toolName} was denied: "${raw}" would create ${top}/ inside your own agent folder, where no ` +
-            `other agent or run looks. Did you mean ${meant}? Shared files go under workspace/ ` +
-            `(workspace/storage/, workspace/state/, workspace/memory/); your own scratch goes to outputs/.`,
+            `other agent or run looks. Did you mean ${meant}? Shared files go under project/ ` +
+            `(project/storage/, project/state/, project/memory/); your own scratch goes to outputs/.`,
         };
       }
     }
@@ -391,9 +394,9 @@ export function checkPaths(
       return {
         ok: false,
         reason:
-          `${toolName} was denied: "${raw}" is this workspace's ${asConfig === "config" ? "configuration" : "code"}, ` +
+          `${toolName} was denied: "${raw}" is this project's ${asConfig === "config" ? "configuration" : "code"}, ` +
           `which a run does not change. Say what should change and why in your answer — a person ` +
-          `applies it (or it becomes a Proposed fix). Your own notes go to outputs/ or workspace/memory/.`,
+          `applies it (or it becomes a Proposed fix). Your own notes go to outputs/ or project/memory/.`,
       };
     }
 
@@ -405,14 +408,14 @@ export function checkPaths(
     // hook sees it: Read workspace/x (rewritten) then Edit workspace/x was
     // refused "File has not been read yet" on every try, and blog-desk's
     // fact-checker spent a pass on it (run-muuhguk3-vhrg, 2026-10-05).
-    if (virtual && !(virtual.prefix === "workspace/" && linkedWorkspace(roots))) {
+    if (virtual && !(PROJECT_PATH.test(virtual.prefix) && linkedWorkspace(roots, virtual.prefix))) {
       rewritten = { ...(rewritten ?? input), [key]: abs };
     }
   }
 
   // Glob searches from `path` (the cwd when absent) and its PATTERN never
   // climbs: `../../storage/draft/*.md` answered "No files found" with the
-  // files there (run-munef2am-439a), and an expanded `workspace/storage/*.md`
+  // files there (run-munef2am-439a), and an expanded `project/storage/*.md`
   // is an absolute pattern the tool does not search by either. Split such a
   // pattern at its first wildcard: the fixed directories become `path`, the
   // rest stays the pattern — so both spellings find what is there.
@@ -534,7 +537,7 @@ export function checkBash(command: string): ConfineVerdict {
       return {
         ok: false,
         reason:
-          `Bash was denied: this command reaches outside the workspace. Work with paths relative ` +
+          `Bash was denied: this command reaches outside the project. Work with paths relative ` +
           `to your agent directory.`,
       };
     }
@@ -576,59 +579,76 @@ export function checkBash(command: string): ConfineVerdict {
  * folder already called `workspace` (a stray from before the prefix was
  * expanded) is left alone and reported — linking over it would hide files.
  */
-const workspaceLinks = new Map<string, number>();
+const workspaceLinks = new Map<string, { users: number; stat: fs.Stats }>();
 
-export function linkWorkspace(agentDir: string, workspaceRoot: string): { release: () => void; note: string | null } {
-  const link = path.join(agentDir, "workspace");
+export function linkWorkspace(agentDir: string, workspaceRoot: string): { release: () => void; note: string | null; projectError: string | null } {
+  const links = PROJECT_PATH_NAMES.map((name) => linkProjectPath(agentDir, workspaceRoot, name));
+  return {
+    projectError: links[0]!.note ?? links.find((link) => link.unsafe)?.note ?? null,
+    note: links.map((link) => link.note).filter(Boolean).join("\n") || null,
+    release: () => links.forEach((link) => link.release()),
+  };
+}
+
+function pointsToWorkspace(link: string, workspaceRoot: string): boolean {
+  try {
+    return fs.realpathSync(link) === fs.realpathSync(workspaceRoot);
+  } catch {
+    return false;
+  }
+}
+
+function linkProjectPath(agentDir: string, workspaceRoot: string, name: string): { release: () => void; note: string | null; unsafe?: boolean } {
+  const link = path.resolve(agentDir, name);
   const target = path.relative(path.resolve(agentDir), path.resolve(workspaceRoot)) || ".";
-  const held = workspaceLinks.get(link) ?? 0;
-  let note: string | null = null;
-  let own = false;
-  if (held > 0) {
-    own = true;
-  } else {
+  let owned = workspaceLinks.get(link);
+  if (owned && !pointsToWorkspace(link, workspaceRoot)) {
+    return { note: `agents/${path.basename(agentDir)}/${name}/ no longer points to the project root. Move it aside to enable the link.`, unsafe: true, release: () => {} };
+  }
+  if (!owned) {
+    let recoveringLegacy = false;
     try {
-      const st = fs.lstatSync(link);
-      if (st.isSymbolicLink()) {
-        // Left by a step that ended without its cleanup — adopt it when it
-        // points where ours would, replace it when it does not.
-        if (fs.readlinkSync(link) !== target) {
-          fs.unlinkSync(link);
-          fs.symlinkSync(target, link, "dir");
-        }
-        own = true;
-      } else {
-        note =
-          `agents/${path.basename(agentDir)}/workspace/ is a real folder, so a shell command's ` +
-          `workspace/… reaches it rather than the workspace root — move what it holds to the ` +
-          `workspace's own storage/ or state/ and delete it`;
-      }
-    } catch {
+      let stat: fs.Stats;
       try {
         fs.symlinkSync(target, link, "dir");
-        own = true;
+        stat = fs.lstatSync(link);
       } catch (err) {
-        note = `could not link workspace/ for the shell: ${err instanceof Error ? err.message : String(err)}`;
+        if (name !== "workspace" || (err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        stat = fs.lstatSync(link);
+        if (!stat.isSymbolicLink()) throw err;
+        recoveringLegacy = true;
+        // Recover the legacy alias left by a step that missed its cleanup.
+        if (!pointsToWorkspace(link, workspaceRoot)) {
+          fs.unlinkSync(link);
+          fs.symlinkSync(target, link, "dir");
+          stat = fs.lstatSync(link);
+        }
       }
+      owned = { users: 0, stat };
+      workspaceLinks.set(link, owned);
+    } catch (err) {
+      const note = (err as NodeJS.ErrnoException).code === "EEXIST"
+        ? `agents/${path.basename(agentDir)}/${name}/ blocks the link to the project root. Move it aside to enable the link.`
+        : `could not link ${name}/ for the shell: ${err instanceof Error ? err.message : String(err)}`;
+      return { note, unsafe: recoveringLegacy, release: () => {} };
     }
   }
-  if (own) workspaceLinks.set(link, held + 1);
+  const entry = owned;
+  entry.users++;
   let released = false;
   return {
-    note,
+    note: null,
     release: () => {
-      if (!own || released) return;
+      if (released) return;
       released = true;
-      const left = (workspaceLinks.get(link) ?? 1) - 1;
-      if (left > 0) {
-        workspaceLinks.set(link, left);
-        return;
-      }
+      if (--entry.users > 0) return;
       workspaceLinks.delete(link);
       try {
-        if (fs.lstatSync(link).isSymbolicLink()) fs.unlinkSync(link);
+        const current = fs.lstatSync(link);
+        if (current.isSymbolicLink() && current.dev === entry.stat.dev && current.ino === entry.stat.ino
+          && current.birthtimeMs === entry.stat.birthtimeMs) fs.unlinkSync(link);
       } catch {
-        // already gone
+        // Already gone.
       }
     },
   };
@@ -675,18 +695,18 @@ const MAIN_IMPORT = `--import=data:text/javascript,${encodeURIComponent(MAIN_PRE
  * a path under it.
  */
 export function workspaceLinkEnv<T extends Record<string, string | undefined>>(env: T, agentDir: string): T {
-  const link = path.join(path.resolve(agentDir), "workspace");
-  let real = link;
+  const dirs = [path.resolve(agentDir)];
   try {
-    real = path.join(fs.realpathSync(agentDir), "workspace");
+    dirs.push(fs.realpathSync(agentDir));
   } catch {
-    // not there yet — the lexical path is the one a shell would type
+    // The lexical path is the one a shell would type.
   }
+  const links = dirs.flatMap((dir) => PROJECT_PATH_NAMES.map((name) => path.join(dir, name)));
   const held = env.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? "";
   const options = held.includes(MAIN_IMPORT) ? held : [held.trim(), MAIN_IMPORT].filter(Boolean).join(" ");
   return {
     ...env,
-    FOLDRUN_WORKSPACE_LINK: [...new Set([link, real])].join(path.delimiter),
+    FOLDRUN_WORKSPACE_LINK: [...new Set(links)].join(path.delimiter),
     NODE_OPTIONS: options,
   };
 }

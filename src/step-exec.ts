@@ -492,13 +492,18 @@ export async function executeStep(
     opts.emit("error", "run: a run: line runs only inside its sandbox, and this executor is not in one — the command did not run", { commandNotRun: true });
     return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
   }
-  // `workspace/…` for the shell, the scripts and a shell `verify:` — the
+  // `project/…` for the shell, the scripts and a shell `verify:` — the
   // file tools expand the prefix themselves. Held for the step, verify
   // included, and gone before anyone reads the step's files back
   // (confine.ts#linkWorkspace says why it is not permanent).
   fs.mkdirSync(opts.agentDir, { recursive: true });
   const link = linkWorkspace(opts.agentDir, opts.workspaceRoot);
-  if (link.note) opts.emit("info", `workspace/: ${link.note}`);
+  if (link.projectError) {
+    link.release();
+    opts.emit("error", `Project path: ${link.projectError}`, opts.command !== undefined ? { commandNotRun: true } : undefined);
+    return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+  }
+  if (link.note) opts.emit("info", `Project path: ${link.note}`);
   // In a run container with a memory limit, the largest command is stopped before the sandbox fills and the
   // kernel takes the model process with it (step-watchdog.ts) — for the whole step, its verify: included (Codex).
   // Not on a person's machine or an in-process runner.
@@ -948,7 +953,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       // Only the servers foldrun passes. See sdkEnv for the claude.ai half.
       strictMcpConfig: true,
       // canUseTool is only asked when the SDK wants permission, and it never
-      // asks for a read inside the cwd — so `Read workspace/storage/x` went
+      // asks for a read inside the cwd — so `Read project/storage/x` went
       // to `<agentDir>/workspace/storage/x` unchecked and unrewritten. On
       // 2026-09-24 that read a stray copy a broken write had left there,
       // with no error. A PreToolUse hook runs on every call: expand the
@@ -2001,14 +2006,14 @@ export async function checkVerify(
       }
     }
     case "file": {
-      // Agent-relative like every path in a flow, or `workspace/…` from the
+      // Agent-relative like every path in a flow, or `project/…` from the
       // workspace root; confined to the workspace. It was confined to the
       // agent's own folder, so the one place a step's deliverable belongs —
-      // `workspace/storage/x`, or `../../storage/x` — was always "escapes".
+      // `project/storage/x`, or `../../storage/x` — was always "escapes".
       const workspaceRoot = path.resolve(agentDir, "..", "..");
       const target = resolveAgentPath(workspaceRoot, agentDir, value);
       if (!isWithin(workspaceRoot, target) || target === workspaceRoot) {
-        return { ok: false, headline: "path escapes the workspace", detail: "" };
+        return { ok: false, headline: "path escapes the project", detail: "" };
       }
       const ok = fs.existsSync(target) && fs.statSync(target).size > 0;
       return { ok, headline: ok ? "present and non-empty" : `${value} is missing or empty`, detail: "" };
@@ -2105,7 +2110,7 @@ function runVerify(
     // Never process.env whole — see host-env.ts.
     const child = spawn("bash", ["-lc", command], {
       cwd: agentDir,
-      // workspaceLinkEnv: `node workspace/tools/x/check.mjs` must run its
+      // workspaceLinkEnv: `node project/tools/x/check.mjs` must run its
       // check, not pass for having skipped it (confine.ts says how).
       env: workspaceLinkEnv({ ...hostSafeEnv(), ...env }, agentDir),
       stdio: ["pipe", "pipe", "pipe"],

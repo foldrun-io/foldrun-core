@@ -58,15 +58,15 @@ export const MAIL_CATEGORIES: readonly MailCategoryInfo[] = [
     label: "Security",
     required: true,
     perWorkspace: false,
-    description: "Password resets, email confirmations, a login address changed, an account made for you.",
-    why: "these are how you get back into your account and how you hear that someone else tried to",
+    description: "Password resets, email confirmations, changes to your sign-in email, and new profile setup.",
+    why: "These help you recover access to your profile and tell you if someone else tried to sign in.",
   },
   {
     id: "invites",
     label: "Invites",
     required: true,
     perWorkspace: false,
-    description: "An invitation to join an account. Sent once, to an address someone typed.",
+    description: "An invitation to join an organization. Sent once, to an address someone typed.",
     why: "an invite is a one-off message someone asked to send you, not a subscription",
   },
   {
@@ -75,14 +75,14 @@ export const MAIL_CATEGORIES: readonly MailCategoryInfo[] = [
     required: true,
     perWorkspace: false,
     description: "A payment that failed, and the grace period before runs stop.",
-    why: "a failed payment you never hear about is an account that stops working without warning",
+    why: "a failed payment you never hear about is an organization that stops working without warning",
   },
   {
     id: "account",
-    label: "Account notices",
+    label: "Organization notices",
     required: true,
     perWorkspace: false,
-    description: "Something about the account stopped working on its own, or is about to — a notification webhook switched off after days of failures, a close request, an API route it still calls being switched off.",
+    description: "Something about the organization stopped working on its own, or is about to — a notification webhook switched off after days of failures, a close request, an API route it still calls being switched off.",
     why: "each one is the only message saying a thing you rely on has stopped",
   },
   {
@@ -328,18 +328,18 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     origin = face?.origin ? face.origin.replace(/\/+$/, "") : null;
   } catch (err) {
     opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
-    return { ok: false, error: "the team's brand could not be read; not sent", sent: [], suppressed: [] };
+    return { ok: false, error: "the organization's brand could not be read; not sent", sent: [], suppressed: [] };
   }
   const capOf = () => platformMailAllowance(m.tenant, m.category, ownKey);
   const allowance = capOf();
   if (allowance !== Infinity) {
     const n = recipients(m.to).length;
     if (n > PLATFORM_MAX_RECIPIENTS) {
-      return { ok: false, error: `more than ${PLATFORM_MAX_RECIPIENTS} recipients on the platform's sender — set the account's own RESEND_API_KEY and EMAIL_FROM to send more`, sent: [], suppressed: [] };
+      return { ok: false, error: `more than ${PLATFORM_MAX_RECIPIENTS} recipients on the platform's sender — set the organization's own RESEND_API_KEY and EMAIL_FROM to send more`, sent: [], suppressed: [] };
     }
   }
   const capped = allowance !== Infinity;
-  const overCap = `this account reached today's limit for ${m.category} mail on the platform's sender — set its own RESEND_API_KEY and EMAIL_FROM, or try tomorrow`;
+  const overCap = `this organization reached today's limit for ${m.category} mail on the platform's sender — set its own RESEND_API_KEY and EMAIL_FROM, or try tomorrow`;
   const all = recipients(m.to);
   const required = isRequiredCategory(m.category);
   const workspace = m.workspace ?? null;

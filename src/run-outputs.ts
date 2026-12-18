@@ -227,7 +227,7 @@ export function localRunOutputStore(root: string = path.join(dataRoot(), ".run-o
       if (agent !== undefined) {
         // One agent's record of one run: the files that say they are its own,
         // and only those (a name the disk folds to another agent's is not).
-        if (!workspace || !runId) throw new Error("dropping one agent's outputs needs its workspace and run");
+        if (!workspace || !runId) throw new Error("dropping one agent's outputs needs its project and run");
         agentName(agent);
         const mine = filesIn(dir(tenant, workspace, runId)).filter((x) => x.rec.agent === agent);
         for (const x of mine) fs.rmSync(x.file, { force: true });

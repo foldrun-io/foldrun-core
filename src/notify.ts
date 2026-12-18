@@ -382,7 +382,7 @@ export async function attemptWebhook(
   }
   const { url, refused, filled } = webhookTarget(tenant, workspace, config);
   if (!url) {
-    return { ...base, ok: false, statusCode: null, durationMs: 0, response: null, error: refused ?? "the secret named in notify.url is not in this account's vault" };
+    return { ...base, ok: false, statusCode: null, durationMs: 0, response: null, error: refused ?? "the secret named in notify.url is not in this organization's vault" };
   }
   // A URL that carries a secret is a credential: a redirect is followed only
   // within the origin it was sent to, as the tool tester does.
@@ -729,7 +729,7 @@ export async function sendTestNotification(
       ok: false,
       destination: "none",
       detail:
-        "no notify: in this project's AGENTS.md or the account's — nothing would be sent for a failure or a gate either",
+        "no notify: in this project's AGENTS.md or the organization's — nothing would be sent for a failure or a gate either",
     };
   }
   const sent = new Date().toISOString();
@@ -743,12 +743,12 @@ export async function sendTestNotification(
         ok: false,
         destination: config.email,
         detail:
-          "email is configured but there is no mail credential — set RESEND_API_KEY (and EMAIL_FROM) on the account, or FOLDRUN_RESEND_API_KEY on the platform",
+          "email is configured but there is no mail credential — set RESEND_API_KEY (and EMAIL_FROM) on the organization, or FOLDRUN_RESEND_API_KEY on the platform",
       };
     }
     // The team's mail face, read once: the mail wears it and the answer names it (platform.mailFace).
     const read = await readMailFace(tenant);
-    if (!read) return { ok: false, destination: config.email, detail: "not sent: the team's brand could not be read just now — try again" };
+    if (!read) return { ok: false, destination: config.email, detail: "not sent: the organization's brand could not be read just now — try again" };
     const face = read.face;
     const r = await sendMail({ tenant, mail, face, to: config.email, category: "run-alerts", workspace, subject: headline, text: `${headline}\n\n${detail}\n` });
     if (r.status !== undefined) noteMailUse(tenant, r.status);
@@ -769,7 +769,7 @@ export async function sendTestNotification(
   // a page that leaks it into a screenshot.
   const { url, shown, refused } = webhookTarget(tenant, workspace, config);
   if (!url) {
-    return { ok: false, destination: shown, detail: refused ?? `the secret named in notify.url is not in this account's vault` };
+    return { ok: false, destination: shown, detail: refused ?? `the secret named in notify.url is not in this organization's vault` };
   }
   const payload = JSON.stringify({ text: `${headline} — ${detail}`, workspace, status: "test", summary: detail });
   // One attempt, recorded in the delivery log like any other — and the way

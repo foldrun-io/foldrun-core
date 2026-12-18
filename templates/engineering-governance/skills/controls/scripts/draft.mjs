@@ -12,7 +12,7 @@ if (!root || !["start", "show"].includes(verb)) {
 }
 const dir = runDir(root);
 const draft = path.join(dir, "draft.md");
-const asWorkspace = (p) => `workspace/${path.relative(path.resolve(root, "..", ".."), p).replaceAll("\\", "/")}`;
+const asWorkspace = (p) => `project/${path.relative(path.resolve(root, "..", ".."), p).replaceAll("\\", "/")}`;
 
 if (verb === "start") {
   fs.mkdirSync(dir, { recursive: true });

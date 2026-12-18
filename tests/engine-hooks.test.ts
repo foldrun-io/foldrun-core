@@ -306,12 +306,13 @@ const text = e.memory.content ?? e.memory.new_string ?? "";
 if (/password/i.test(text)) console.log(JSON.stringify({ decision: "deny", reason: "no secrets in memory" }));
 else console.log(JSON.stringify({ content: text.trim() + "\\n(source: run " + e.run_id + ")" }));
 `);
-    let write: Out, secret: Out, edit: Out, project: Out, other: Out;
+    let write: Out, secret: Out, edit: Out, project: Out, renamed: Out, other: Out;
     const { hookLines } = await step(w, ["mem"], async (l) => {
       write = await l.pre("Write", { file_path: "memory/prices.md", content: "Prices rise in May." });
       secret = await l.pre("Write", { file_path: "memory/login.md", content: "the password is hunter2" });
       edit = await l.pre("Edit", { file_path: "memory/prices.md", old_string: "May", new_string: "June" });
       project = await l.pre("Write", { file_path: "workspace/memory/shared.md", content: "Shared fact." });
+      renamed = await l.pre("Write", { file_path: "project/memory/renamed.md", content: "Same scope." });
       other = await l.pre("Write", { file_path: "notes.md", content: "the password is not memory" });
     });
     assert.equal(decide(write), "allow");
@@ -321,9 +322,10 @@ else console.log(JSON.stringify({ content: text.trim() + "\\n(source: run " + e.
     assert.equal(updated(edit)?.new_string, "June\n(source: run run-1)");
     assert.equal(updated(edit)?.old_string, "May");
     assert.equal(updated(project)?.content, "Shared fact.\n(source: run run-1)");
+    assert.equal(updated(renamed)?.content, "Same scope.\n(source: run run-1)");
     assert.notEqual(decide(other), "deny", "notes.md is not memory");
     const asked = seen(log);
-    assert.deepEqual(asked.map((e) => (e.memory as { path: string }).path), ["memory/prices.md", "memory/login.md", "memory/prices.md", "workspace/memory/shared.md"]);
+    assert.deepEqual(asked.map((e) => (e.memory as { path: string }).path), ["memory/prices.md", "memory/login.md", "memory/prices.md", "workspace/memory/shared.md", "workspace/memory/renamed.md"]);
     assert.equal((asked[2].memory as { old_string?: string }).old_string, "May");
     assert.ok(hookLines.some((r) => r.event === "memory.before" && r.did === "rewrite"));
     assert.ok(hookLines.some((r) => r.event === "memory.before" && r.did === "deny"));

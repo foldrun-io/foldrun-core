@@ -30,7 +30,7 @@ test("the block's shape: durations, locations, a secret for your own proxy", () 
 test("everything a vendor offers passes; a session with no vendor is refused", () => {
   const all = { vendor_session: { proxy: { country: "US", state: "CA", city: "Los Angeles" }, captcha: true, stealth: true, region: "us-east-1", timeout: "1h", keep: "portal", record: true, block: ["ads"], options: { x: 1 } } };
   assert.deepEqual(problems(all, "browserbase"), []);
-  assert.match(problems({ vendor_session: { captcha: true } }, null)[0], /the account's own — name one with via:/);
+  assert.match(problems({ vendor_session: { captcha: true } }, null)[0], /the organization's own — name one with via:/);
 });
 
 test("an option the vendor has not got names the vendors that have it", () => {

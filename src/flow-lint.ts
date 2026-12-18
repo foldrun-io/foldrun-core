@@ -42,6 +42,8 @@ export interface FlowWarning {
   /** A stable tag for warnings a caller wants to single out — the deploy
    *  surfaces `kind: "outward"` as a non-blocking warning. */
   kind?: string;
+  /** Previous diagnostic text, used to match existing check baselines. */
+  legacyBaselineMessage?: string;
 }
 
 // Anaphora: phrases that only mean something if earlier output exists.
@@ -241,7 +243,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
   // Trigger shapes that can never fire, said at check time rather than
   // discovered as a flow that "never runs".
   if (flow.budgetProblem) {
-    warnings.push({ step: null, message: flow.budgetProblem, detail: "A flow's `budget:` is a checkpoint for one run — a number in USD, or `unlimited`: once the run has spent it, it asks a person before it starts the next agent. A cap over a day, week or month belongs in the project's or the account's AGENTS.md, where it means every run put together." });
+    warnings.push({ step: null, message: flow.budgetProblem, detail: "A flow's `budget:` is a checkpoint for one run — a number in USD, or `unlimited`: once the run has spent it, it asks a person before it starts the next agent. A cap over a day, week or month belongs in the project's or the organization's AGENTS.md, where it means every run put together." });
   }
   if (flow.trigger === "once" && !flow.at) {
     warnings.push({ step: null, message: "trigger: once needs an `at:` instant", detail: "Write `at: 2026-09-05T09:00:00+10:00` (ISO 8601). Without a readable instant this flow never fires." });
@@ -343,27 +345,28 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
       });
     }
 
-    // `../../storage/…` still works everywhere; `workspace/storage/…` is the
-    // spelling that also works in a shell, and the one the docs teach. Said
-    // once per step, advisory — never an error on a path that resolves.
+    // A resolved older spelling is advisory. Suggest the replacement once per step.
     {
       const rowsOf = step.when ? whenRowsPath(step.when) : null;
-      const spots = [
-        step.eachPath ? ["each: rows of", step.eachPath] : null,
-        rowsOf ? ["when: rows of", rowsOf] : null,
-        step.verify ? ["verify:", step.verify] : null,
-        step.schemaPath ? ["schema:", step.schemaPath] : null,
-        step.instruction ? ["the instruction", step.instruction] : null,
-      ].filter((x): x is [string, string] => !!x && /\.\.\/\.\.\/(storage|state)\b/.test(x[1]));
+      const paths = [
+        ["each: rows of", step.eachPath],
+        ["when: rows of", rowsOf],
+        ["verify:", step.verify],
+        ["run:", step.run],
+        ["schema:", step.schemaPath],
+        ["the instruction", step.instruction],
+      ];
+      const spots = paths.filter(([, value]) => value && /(?:^|[^\w/.-])(?:workspace\/|\.\.\/\.\.\/(?:storage|state)\b)/.test(value));
       if (spots.length) {
+        const legacySpots = paths.filter(([field, value]) => field !== "run:" && value && /\.\.\/\.\.\/(storage|state)\b/.test(value));
+        const agent = step.subflow ?? step.agent;
         warnings.push({
           step: i,
           line: step.line,
           kind: "spelling",
-          message: `"${step.subflow ?? step.agent}" writes ../../storage or ../../state in ${spots.map((x) => x[0]).join(", ")}`,
-          detail:
-            "It still works. The documented spelling is workspace/storage/… and workspace/state/… — " +
-            "the same place, and it also resolves in the shell and in scripts.",
+          message: `"${agent}" uses an older project path in ${spots.map(([field]) => field).join(", ")}`,
+          ...(legacySpots.length ? { legacyBaselineMessage: `"${agent}" writes ../../storage or ../../state in ${legacySpots.map(([field]) => field).join(", ")}` } : {}),
+          detail: "Use project/… for a path from the project root, for example project/storage/… or project/state/….",
         });
       }
     }

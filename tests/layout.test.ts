@@ -128,13 +128,34 @@ test("a linked Git worktree does not inherit an enclosing workspace", (t) => {
   assert.equal(detectLayout(blog).kind, "flat");
 });
 
-test("the legacy projects/ directory still reads as an account", () => {
+test("projects/ lists the organization’s projects", () => {
   const root = tmp();
   write(path.join(root, "AGENTS.md"));
   write(path.join(root, "projects", "old", "agents", "a", "agent.md"), "---\nname: a\n---\n");
   const l = detectLayout(root);
   assert.equal(l.kind, "account");
   assert.deepEqual(l.workspaces, ["old"]);
+});
+
+test("a nested organization takes precedence over an enclosing project", () => {
+  const root = tmp();
+  const organization = path.join(root, "nested");
+  write(path.join(root, "flows", "outer.md"));
+  write(path.join(organization, "projects", "desk", "flows", "inner.md"));
+  const layout = detectLayout(organization);
+  assert.equal(layout.kind, "account");
+  assert.equal(layout.accountRoot, organization);
+  assert.deepEqual(accountTreeFrom(organization).tree.workspaces.map((project) => project.name), ["desk"]);
+});
+
+test("a repository containing both project directories is refused from its root and a child", () => {
+  const root = tmp();
+  const project = path.join(root, "projects", "new");
+  write(path.join(project, "agents", "a", "agent.md"));
+  fs.mkdirSync(path.join(root, "workspaces"));
+  for (const cwd of [root, project]) {
+    assert.throws(() => detectLayout(cwd), /contains both projects\/ and workspaces\//);
+  }
 });
 
 test("the runtime's account scope follows the layout, flat and nested", (t) => {
@@ -225,4 +246,17 @@ test("standing in a workspace of an account plans that workspace alone", () => {
   const { tree } = accountTreeFrom(path.join(root, "workspaces", "blog", "flows"));
   assert.deepEqual(tree.workspaces.map((w) => w.name), ["blog"]);
   assert.equal(tree.agentsMd, "# account\n");
+});
+
+test("a flat project can have ordinary projects/ and workspaces/ folders", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "flat-layout-"));
+  try {
+    for (const dir of ["flows", "projects", "workspaces", ".git", "materials/projects", "materials/workspaces"]) {
+      fs.mkdirSync(path.join(root, dir), { recursive: true });
+    }
+    assert.equal(detectLayout(root).kind, "flat");
+    assert.equal(detectLayout(path.join(root, "materials")).kind, "flat");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

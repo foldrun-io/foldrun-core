@@ -74,7 +74,7 @@ test("the runner refuses an agent name that is a path, even when the file it nam
     assert.ok(done);
     assert.equal(done.status, "failed");
     assert.equal(done.steps[0].status, "failed");
-    assert.ok(done.steps[0].events.some((e) => /not found in workspace/.test(e.text)));
+    assert.ok(done.steps[0].events.some((e) => /not found in project/.test(e.text)));
     assert.ok(!done.steps[0].events.some((e) => /stub call/.test(e.text)), "the step never ran");
   } finally {
     if (prevStub === undefined) delete process.env.FOLDRUN_STUB_STEP;

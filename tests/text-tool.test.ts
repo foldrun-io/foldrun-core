@@ -242,8 +242,8 @@ test("a path outside the agent's reach, a secret, or nothing at all is refused",
   const f = fakeFetch(() => json(200, RESULT));
   const t = buildTextTools({ egress: EGRESS, agentDir, workspaceRoot: ws, libraryRoot: lib, fetchImpl: f.impl });
   for (const [p, want] of [
-    [path.join(root, "outside.pdf"), /outside this workspace/],
-    ["../../../outside.pdf", /outside this workspace/],
+    [path.join(root, "outside.pdf"), /outside this project/],
+    ["../../../outside.pdf", /outside this project/],
     ["workspace/secrets.json", /protected platform file/],
     ["workspace/storage/missing.pdf", /does not exist/],
     ["workspace/storage", /not a file/],

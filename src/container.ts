@@ -197,7 +197,7 @@ export async function runInContainer(
     const own = fs
       .readdirSync(opts.agentDir)
       .filter((name) => {
-        if (name !== "workspace") return true;
+        if (name !== "project" && name !== "workspace") return true;
         try {
           return !fs.lstatSync(path.join(opts.agentDir, name)).isSymbolicLink();
         } catch {

@@ -136,7 +136,7 @@ test("chosen but refused now: the step fails with why, before a sandbox, and nev
     const done = await run();
     assert.equal(done.status, "failed");
     assert.equal(c.calls.length, 0, "no sandbox");
-    assert.match(events(done.steps[0]), /switched off .* switch this account back to its own key/);
+    assert.match(events(done.steps[0]), /switched off .* switch this organization back to its own key/);
   });
 });
 
@@ -441,7 +441,7 @@ test("own keys off: an agent that names its own provider: is refused before a sa
       assert.equal(done.status, "failed");
       assert.equal(c.calls.length, 0, "no sandbox");
       assert.match(events(done.steps[0]), /cannot name its own model endpoint .*provider:/);
-      assert.doesNotMatch(events(done.steps[0]), /switch this account back to its own key/, "no way back offered where there is none");
+      assert.doesNotMatch(events(done.steps[0]), /switch this organization back to its own key/, "no way back offered where there is none");
     },
   );
 });

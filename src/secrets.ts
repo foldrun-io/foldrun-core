@@ -471,7 +471,7 @@ function cleanWorkspaceList(workspaces: unknown): string[] | null {
 function assertWorkspacesExist(list: string[] | null, exists?: (w: string) => boolean) {
   if (!list || !exists) return;
   const missing = list.filter((w) => !exists(w));
-  if (missing.length) throw Object.assign(new Error(`no project ${missing.join(", ")} in this account`), { status: 400 });
+  if (missing.length) throw Object.assign(new Error(`no project ${missing.join(", ")} in this organization`), { status: 400 });
 }
 
 export function setSecret(
@@ -524,7 +524,7 @@ export function setSecret(
  *  asked to change it. Only the account's store has lists. */
 function limitFor(workspace: string | undefined, limit: SecretLimit): string[] | null | undefined {
   if (limit.workspaces === undefined) return undefined;
-  if (workspace) throw new Error("a project's own secret is that project's already — only an account secret is limited to projects");
+  if (workspace) throw new Error("a project's own secret is that project's already — only an organization secret is limited to projects");
   return cleanWorkspaceList(limit.workspaces);
 }
 
@@ -583,7 +583,7 @@ export function setSecretSites(tenant: string, name: string, sites: string[], wo
     else delete rec.sites;
     return all;
   });
-  if (!found) throw new Error(`no secret ${name}${workspace ? ` in project ${workspace}` : " in the account"}`);
+  if (!found) throw new Error(`no secret ${name}${workspace ? ` in project ${workspace}` : " in the organization"}`);
   return clean;
 }
 
@@ -777,7 +777,7 @@ export function setSecretWorkspaces(
     all[name] = withWorkspaces(tenant, name, rec, clean);
     return all;
   });
-  if (!found) throw Object.assign(new Error(`no secret ${name} in the account`), { status: 404 });
+  if (!found) throw Object.assign(new Error(`no secret ${name} in the organization`), { status: 404 });
   return clean;
 }
 
@@ -1759,7 +1759,7 @@ export function setServiceAccountSecret(
     throw new Error("private_key must be a PEM key (from the service account JSON)");
   }
   if (config.subject !== undefined) {
-    if (typeof config.subject !== "string" || !config.subject.trim()) throw new Error("subject is the user to act as — leave it out to act as the account itself");
+    if (typeof config.subject !== "string" || !config.subject.trim()) throw new Error("subject is the user to act as — leave it out to authenticate as the configured service account");
     if (config.subject.length > 320 || /[\u0000-\u001f\u007f\s]/.test(config.subject.trim())) throw new Error("subject is one identifier, no spaces or control characters");
   }
   const stored: ServiceAccountConfig = { ...config, ...(config.subject !== undefined ? { subject: config.subject.trim() } : {}) };

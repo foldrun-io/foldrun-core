@@ -39,12 +39,14 @@ test("resolveAgentPath: workspace/ from the root, anything else from the agent f
   assert.equal(resolveAgentPath(ws, agentDir, "../../storage/x.txt"), path.join(ws, "storage/x.txt"));
   assert.equal(resolveAgentPath(ws, agentDir, "outputs/y.md"), path.join(agentDir, "outputs/y.md"));
   assert.equal(resolveAgentPath(ws, agentDir, "workspace"), ws);
+  assert.equal(resolveAgentPath(ws, agentDir, "project"), ws);
+  assert.equal(resolveAgentPath(ws, agentDir, "project/storage/x.txt"), path.join(ws, "storage/x.txt"));
 });
 
 test("Glob: a workspace/ or climbing pattern is split into path + pattern", () => {
   const { ws, agentDir } = workspace();
   const roots = { agentDir, workspaceRoot: ws, libraryRoot: path.join(ws, "..", "lib-none") };
-  for (const pattern of ["workspace/storage/*.txt", "../../storage/*.txt"]) {
+  for (const pattern of ["project/storage/*.txt", "workspace/storage/*.txt", "../../storage/*.txt"]) {
     const v = checkPaths("Glob", { pattern }, roots);
     assert.ok(v.ok, pattern);
     assert.equal(v.updatedInput?.path, path.join(ws, "storage"), pattern);
@@ -64,14 +66,29 @@ test("linkWorkspace: a shell reaches workspace/, the last holder removes the lin
   const a = linkWorkspace(agentDir, ws);
   const b = linkWorkspace(agentDir, ws); // a parallel instance of the same agent
   assert.equal(a.note, null);
-  assert.equal(execFileSync("bash", ["-c", "cat workspace/storage/x.txt && cat ../../storage/x.txt"], { cwd: agentDir, encoding: "utf8" }), "stored\nstored\n");
+  assert.equal(execFileSync("bash", ["-c", "cat workspace/storage/x.txt && cat project/storage/x.txt && cat ../../storage/x.txt"], { cwd: agentDir, encoding: "utf8" }), "stored\nstored\nstored\n");
   execFileSync("bash", ["-c", "echo new > workspace/state/written.txt"], { cwd: agentDir });
   assert.equal(fs.readFileSync(path.join(ws, "state", "written.txt"), "utf8"), "new\n");
   a.release();
-  assert.ok(fs.lstatSync(path.join(agentDir, "workspace")).isSymbolicLink(), "still held by the other instance");
+  for (const name of ["project", "workspace"]) assert.ok(fs.lstatSync(path.join(agentDir, name)).isSymbolicLink(), "still held by the other instance");
   b.release();
   b.release(); // twice is harmless
+  assert.equal(fs.existsSync(path.join(agentDir, "project")), false);
   assert.equal(fs.existsSync(path.join(agentDir, "workspace")), false);
+});
+
+test("linkWorkspace repairs a legacy symlink left by an interrupted step", () => {
+  const { ws, agentDir } = workspace();
+  const alias = path.join(agentDir, "workspace");
+  fs.symlinkSync("../missing", alias, "dir");
+  const link = linkWorkspace(agentDir, ws);
+  try {
+    assert.equal(link.note, null);
+    assert.equal(fs.readFileSync(path.join(alias, "storage/x.txt"), "utf8").trim(), "stored");
+  } finally {
+    link.release();
+  }
+  assert.throws(() => fs.lstatSync(alias), { code: "ENOENT" });
 });
 
 test("linkWorkspace: a real workspace/ folder is left alone and reported", () => {
@@ -79,18 +96,23 @@ test("linkWorkspace: a real workspace/ folder is left alone and reported", () =>
   fs.mkdirSync(path.join(agentDir, "workspace", "storage"), { recursive: true });
   fs.writeFileSync(path.join(agentDir, "workspace", "storage", "stray.txt"), "stray");
   const l = linkWorkspace(agentDir, ws);
-  assert.match(l.note ?? "", /real folder/);
+  assert.match(l.note ?? "", /blocks the link to the project root/);
   l.release();
   assert.ok(fs.existsSync(path.join(agentDir, "workspace", "storage", "stray.txt")));
 });
 
-test("linkWorkspace: a link left by a step that never cleaned up is adopted and removed", () => {
-  const { ws, agentDir } = workspace();
-  fs.symlinkSync("../..", path.join(agentDir, "workspace"), "dir");
-  const l = linkWorkspace(agentDir, ws);
-  assert.equal(l.note, null);
-  l.release();
-  assert.equal(fs.existsSync(path.join(agentDir, "workspace")), false);
+test("linkWorkspace: existing project symlinks are collisions, even when they point at the project", () => {
+  for (const target of ["../..", "../authored"]) {
+    const { ws, agentDir } = workspace();
+    const link = path.join(agentDir, "project");
+    fs.symlinkSync(target, link, "dir");
+    const held = linkWorkspace(agentDir, ws);
+    assert.match(held.note ?? "", /project\/ blocks the link/);
+    assert.equal(fs.readlinkSync(link), target);
+    held.release();
+    assert.equal(fs.readlinkSync(link), target);
+    assert.equal(fs.existsSync(path.join(agentDir, "workspace")), false);
+  }
 });
 
 test("the workspace walkers do not follow the link back up the tree", () => {
@@ -151,19 +173,21 @@ test("preview: and schema: take workspace/ like ../../", () => {
   assert.deepEqual(readSchemaFile(ws, "../../schemas/lead.json"), { type: "object" });
 });
 
-test("doc links name storage/ and state/ files by workspace/", () => {
+test("doc links name storage/ and state/ files by project/", () => {
   const { ws } = workspace();
   const out = resolveDocLinks("read [[cursor.json]] and [[storage/x.txt]]", ws);
-  assert.match(out, /workspace\/state\/cursor\.json/);
-  assert.match(out, /workspace\/storage\/x\.txt/);
+  assert.match(out, /project\/state\/cursor\.json/);
+  assert.match(out, /project\/storage\/x\.txt/);
 });
 
-test("foldrun check: ../../storage is a hint, never an error; workspace/ is silent", () => {
+test("foldrun check: both older spellings are hints; project/ is silent", () => {
   const old = parseFlow("flows/x.md", "---\nname: x\n---\n\n1. [[a]] — go\n   verify: test -s ../../storage/out.md\n");
   const w = lintFlow(old, { agents: ["a"] }).filter((x) => x.kind === "spelling");
   assert.equal(w.length, 1);
   assert.equal(w[0].level, undefined);
-  const fresh = parseFlow("flows/x.md", "---\nname: x\n---\n\n1. [[a]] — go\n   verify: test -s workspace/storage/out.md\n");
+  const legacy = parseFlow("flows/x.md", "---\nname: x\n---\n\n1. [[a]] — go\n   verify: test -s workspace/storage/out.md\n");
+  assert.equal(lintFlow(legacy, { agents: ["a"] }).filter((x) => x.kind === "spelling").length, 1);
+  const fresh = parseFlow("flows/x.md", "---\nname: x\n---\n\n1. [[a]] — go\n   verify: test -s project/storage/out.md\n");
   assert.equal(lintFlow(fresh, { agents: ["a"] }).filter((x) => x.kind === "spelling").length, 0);
 });
 
@@ -217,3 +241,31 @@ for (const csv of ["workspace/storage/q.csv", "../../storage/q.csv"]) {
     assert.deepEqual(run.steps.filter((s) => s.agent === "sheet").map((s) => s.status), ["completed"]);
   });
 }
+
+test("lintFlow suggests migrating paths in run commands", () => {
+  for (const [prefix, warns] of [["workspace", true], ["project", false]] as const) {
+    const f = parseFlow("flows/shell.md", `---\nname: shell\n---\n\n1. [[a]] — go\n   run: node ${prefix}/skills/controls/scripts/test.mjs\n`);
+    const spelling = lintFlow(f, { agents: ["a"] }).filter((w) => w.kind === "spelling");
+    assert.equal(spelling.length, warns ? 1 : 0);
+    if (warns) assert.match(spelling[0].message, /in run:/);
+  }
+});
+
+test("executeStep refuses a command when project/ is shadowed", async () => {
+  const { ws, agentDir } = workspace();
+  const project = path.join(agentDir, "project");
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, "kept.txt"), "existing");
+  const events: { text: string; data?: { commandNotRun?: boolean } }[] = [];
+  const result = await executeStep({
+    agentDir, workspaceRoot: ws, libraryRoot: path.join(ws, "..", "lib-none"), prompt: "p", model: "haiku", systemPrompt: "s",
+    allowed: [], mcpNames: [], mcpServers: {}, env: {}, emit: (_t: string, text: string, data: { commandNotRun?: boolean }) => events.push({ text, data }),
+    command: "touch project/misdirected", commandInSandbox: true,
+  } as any, () => assert.fail("an agent must not start with a shadowed project alias"));
+  assert.equal(result.status, "failed");
+  assert.match(events[0]?.text ?? "", /project\/ blocks the link/);
+  assert.equal(events[0]?.data?.commandNotRun, true);
+  assert.equal(fs.readFileSync(path.join(project, "kept.txt"), "utf8"), "existing");
+  assert.equal(fs.existsSync(path.join(project, "misdirected")), false);
+  assert.equal(fs.existsSync(path.join(agentDir, "workspace")), false);
+});

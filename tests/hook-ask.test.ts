@@ -192,7 +192,7 @@ test("a call that fails foldrun's checks is refused before anyone is asked; with
       // Outside the workspace: refused by the path check (before any hook), never put to a person.
       const out = await pre("Read", { file_path: "/etc/deploy.conf" });
       assert.equal(out.hookSpecificOutput?.permissionDecision, "deny");
-      assert.match(out.hookSpecificOutput!.permissionDecisionReason!, /outside this workspace/);
+      assert.match(out.hookSpecificOutput!.permissionDecisionReason!, /outside this project/);
       // A tool the agent was not granted: the hook asks, the final check refuses first.
       const ungranted = await pre("WebFetch", { url: "https://deploy.example.com" });
       assert.equal(ungranted.hookSpecificOutput?.permissionDecision, "deny");

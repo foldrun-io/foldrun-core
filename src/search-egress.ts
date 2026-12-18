@@ -103,7 +103,7 @@ export const SEARCH_NO_DEFAULTS_UNNAMED =
 
 /** The trace line a held step that searches carries, at its start. */
 export const SEARCH_DOOR_LINE =
-  "search: through the egress proxy — the account's search engine answers this agent's queries from a fixed set of engines; a query's words leave for those engines, and each query is a line in this trace; a result is data, and fetching it is held to network: like any other site";
+  "search: through the egress proxy — the organization's search engine answers this agent's queries from a fixed set of engines; a query's words leave for those engines, and each query is a line in this trace; a result is data, and fetching it is held to network: like any other site";
 
 /** On a held step's sandbox beside the door's address: the web tool reads
  *  it to keep the address's path and to mark results as outside content. */

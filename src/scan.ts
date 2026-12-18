@@ -485,7 +485,7 @@ export const SCAN_RULES: readonly ScanRule[] = [
     id: "config/effort-fitted",
     category: "config",
     level: "warn",
-    title: "An effort level the model this account runs on does not have",
+    title: "An effort level the model this organization runs on does not have",
     help:
       "Each model takes its own effort levels: GPT-6 and Claude take all five, Gemini stops at high, Kimi has low, high and max. " +
       "The agent still runs, at the nearest level the model has, and its log says so. Write the level it has, or choose " +
@@ -511,7 +511,7 @@ export const SCAN_RULES: readonly ScanRule[] = [
     help:
       "This platform's admin turned own model keys off (setting models.byok), so every model call goes through foldrun's models. " +
       "An agent's or a project's `provider:` block names an endpoint and key of its own, which would run unmetered. Remove the " +
-      "block: the agent then runs on the account's choice in Settings → Models.",
+      "block: the agent then runs on the organization's choice in Settings → Models.",
   },
   {
     id: "config/socket-not-priced",
@@ -738,7 +738,7 @@ export const CHECK_RULES: readonly (Omit<ScanRule, "level"> & { level?: ScanLeve
     id: "check/coverage",
     category: "config",
     level: "warn",
-    title: "Incomplete workspace check",
+    title: "Incomplete project check",
     help: "Some project content could not be inspected. See the skipped paths and their reasons in the check coverage.",
   },
   { id: "agent/config", anchor: OWN_RULES, category: "config", title: "An agent's frontmatter or references are wrong", help: "A field foldrun cannot read, or a tool, skill, colleague or hook it names that does not exist. The message says which and what to write." },
@@ -749,16 +749,16 @@ export const CHECK_RULES: readonly (Omit<ScanRule, "level"> & { level?: ScanLeve
   { id: "eval/config", anchor: OWN_RULES, category: "config", title: "An eval names nothing, or has no cases", help: "An eval names one agent or flow that exists and holds at least one case." },
   { id: "hook/config", anchor: OWN_RULES, category: "config", title: "A hook is not a valid hook, or a hooks: name resolves to nothing", help: "hooks/<name>/hook.md with on:, and run.mjs beside it; a run refuses an agent whose hook is missing rather than run it unguarded." },
   { id: "knowledge/okf", anchor: OWN_RULES, category: "config", title: "A knowledge or memory document is not a conformant OKF bundle entry", help: "Each document needs a type:; dates are YYYY-MM-DD; stale documents are flagged so an agent does not treat them as current." },
-  { id: "workspace/config", anchor: OWN_RULES, category: "config", title: "A project or account setting cannot be read", help: "AGENTS.md defaults — limits:, network:, foldrun_version: — that would leave every agent on the level above, and paths a deploy refuses." },
-  { id: "library/config", anchor: OWN_RULES, category: "config", title: "A library entry is wrong", help: "The same rules as in a project, for the account's shared library." },
-  { id: "paths/workspace-spelling", anchor: OWN_RULES, category: "config", title: "An older spelling of a project path", help: "`../../storage/x` still works; `workspace/storage/x` reads the same in every tool, script and check." },
+  { id: "workspace/config", anchor: OWN_RULES, category: "config", title: "A project or organization setting cannot be read", help: "AGENTS.md defaults — limits:, network:, foldrun_version: — that would leave every agent on the level above, and paths a deploy refuses." },
+  { id: "library/config", anchor: OWN_RULES, category: "config", title: "A library entry is wrong", help: "The same rules as in a project, for the organization's shared library." },
+  { id: "paths/project-spelling", anchor: OWN_RULES, category: "config", title: "An older spelling of a project path", help: "`workspace/storage/x` and `../../storage/x` still work. Use `project/storage/x` in new files." },
 ];
 
 /** The rule id of a check or deploy problem, from where it was found and
  *  the flow lint's tag when it has one. */
 export function ruleForWhere(where: string, kind?: string): string {
   if (kind === "outward") return "flow/outward-ungated";
-  if (kind === "spelling") return "paths/workspace-spelling";
+  if (kind === "spelling") return "paths/project-spelling";
   if (/(?:^|\/)(?:knowledge|memory)\//.test(where)) return "knowledge/okf";
   const lib = where.startsWith("library/");
   const top = where.replace(/^library\//, "").split(/[/: ]/)[0] ?? "";
@@ -1800,13 +1800,14 @@ function readIgnores(file: ScanFile, lines: string[], push: Push): Ignores {
       push("check/ignore-needs-reason", file.path, i + 1, lines[i]!, `foldrun-ignore ${rules.join(", ")} has no reason, so it ignores nothing — add one after a colon`);
       continue;
     }
+    const ids = rules.map((rule) => rule === "paths/workspace-spelling" ? "paths/project-spelling" : rule);
     if (m[1]) {
-      for (const r of rules) out.file.add(r);
+      for (const id of ids) out.file.add(id);
       continue;
     }
     for (const at of [i + 1, i + 2]) {
       const set = out.lines.get(at) ?? new Set<string>();
-      for (const r of rules) set.add(r);
+      for (const id of ids) set.add(id);
       out.lines.set(at, set);
     }
   }
@@ -2214,7 +2215,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   const workspaceMd = files.find((f) => f.path === "AGENTS.md") ?? files.find((f) => f.path === "project.md");
   const projectFront = workspaceMd ? frontOf(workspaceMd.content, workspaceMd.path) ?? undefined : undefined;
   if (enabled("config/cap-raised")) {
-    const team = { source: options.accountCapsFile ?? "team AGENTS.md", front: options.accountCaps, period: "month" as const };
+    const team = { source: options.accountCapsFile ?? "organization AGENTS.md", front: options.accountCaps, period: "month" as const };
     const project = { source: workspaceMd?.path ?? "AGENTS.md", front: projectFront, period: "month" as const };
     const outer = [team, project];
     const byAgent = new Map(agents.map(a => [a.name, { source: a.file, front: a.data }]));
@@ -2301,7 +2302,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       return i >= 0 ? i + 1 : 1;
     };
     const say = (file: string, content: string) =>
-      push("config/own-model-key", file, lineOf(content), `config/own-model-key ${file}`, "provider: names a model endpoint of its own, and this platform runs every model call on its own models (own keys are off) — remove it; the agent runs on the account's choice in Settings → Models.");
+      push("config/own-model-key", file, lineOf(content), `config/own-model-key ${file}`, "provider: names a model endpoint of its own, and this platform runs every model call on its own models (own keys are off) — remove it; the agent runs on the organization's choice in Settings → Models.");
     for (const a of agents) if (a.data.provider) say(a.file, files.find((f) => f.path === a.file)?.content ?? "");
     if (workspaceMd && ownWorkspaceProvider) say(workspaceMd.path, workspaceMd.content);
   }
@@ -2389,8 +2390,12 @@ export function applyBaseline<T extends Pick<ScanFinding, "rule" | "file" | "fin
     (f): f is ScanBaseline["findings"][number] =>
       !!f && typeof f === "object" && typeof (f as any).rule === "string" && typeof (f as any).file === "string" && typeof (f as any).fingerprint === "string",
   );
-  const known = new Set(entries.map((f) => `${f.rule}\0${f.file}\0${f.fingerprint}`));
-  const kept = findings.filter((f) => !known.has(`${f.rule}\0${f.file}\0${f.fingerprint}`));
+  const key = (f: ScanBaseline["findings"][number]) => {
+    const rule = f.rule === "paths/workspace-spelling" ? "paths/project-spelling" : f.rule;
+    return `${rule}\0${f.file}\0${f.fingerprint}`;
+  };
+  const known = new Set(entries.map(key));
+  const kept = findings.filter((f) => !known.has(key(f)));
   return { kept, baselined: findings.length - kept.length };
 }
 

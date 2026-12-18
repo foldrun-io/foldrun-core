@@ -704,7 +704,7 @@ export function buildMemoryIndex(dir: string, prefix = ""): string | null {
 // Workspace-scoped shared assets: skills/, memory/, tools/ sit beside agents/
 // and are available to every agent in that workspace.
 export function workspaceMemoryIndex(tenant: string, workspace: string): string | null {
-  return buildMemoryIndex(path.join(workspaceDir(tenant, workspace), "memory"), "workspace/memory/");
+  return buildMemoryIndex(path.join(workspaceDir(tenant, workspace), "memory"), "project/memory/");
 }
 
 // Knowledge is what you *gave* an agent — stable reference material an agent
@@ -716,7 +716,7 @@ export function knowledgeIndex(dir: string, prefix = ""): string | null {
 }
 
 export function workspaceKnowledgeIndex(tenant: string, workspace: string): string | null {
-  return knowledgeIndex(path.join(workspaceDir(tenant, workspace), "knowledge"), "workspace/knowledge/");
+  return knowledgeIndex(path.join(workspaceDir(tenant, workspace), "knowledge"), "project/knowledge/");
 }
 
 // One noun for capability. A tools/<name>.md file declares either an HTTP
@@ -1077,7 +1077,7 @@ function readToolDir(dir: string, scope: "workspace" | "account" = "workspace"):
       const d = { ...(data as Record<string, unknown>) };
       // A folder tool's code sits beside its definition; qualify the path so
       // the runner can find it from an agent directory two levels down.
-      if (folder && typeof d.run === "string" && !/^(workspace|account|shared|library)\//.test(d.run)) {
+      if (folder && typeof d.run === "string" && !/^(project|workspace|organization|account|shared|library)\//.test(d.run)) {
         d.run = `${scope}/tools/${folder}/${d.run.replace(/^\.\//, "")}`;
       }
       // The ecosystem's own dependency files, beside the code that needs them,
@@ -1408,7 +1408,7 @@ export interface FlowStep {
    *  checkers only: `stepReuseProblems` lists what makes a step ineligible. */
   reuse?: boolean;
   /** `inputs:` (FOL-668) — the project files the step reads, as globs relative to the workspace (written
-   *  `workspace/…`, kept here without that prefix). `inputs: none` is []. */
+   *  `project/…`, kept here without that prefix). `inputs: none` is []. */
   inputs?: string[];
   /** Explicit programmatic requests (e.g. eval comparisons), never parsed from line options. */
   model?: string;
@@ -2001,7 +2001,7 @@ export function parseInstant(raw: unknown): string | null {
  * removed a leading OR a trailing quote independently, so a value that
  * merely *ended* with one lost it — and
  *
- *   verify: test "$(cat workspace/storage/draft/published.run)" = "$FOLDRUN_RUN_ID"
+ *   verify: test "$(cat project/storage/draft/published.run)" = "$FOLDRUN_RUN_ID"
  *
  * reached bash unbalanced, which exited 2 with "unexpected EOF" on every
  * run. The step could never pass, whatever the agent did, and nothing said
@@ -2348,9 +2348,9 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
         else {
           const list = splitInputs(value);
           const bad = list.filter((p) => inputPathProblem(p));
-          if (!list.length) problem("a list of workspace/… paths or globs, or none");
-          else if (bad.length) problem(`each entry is a path in the project written workspace/…, with no empty, . or .. part (${bad.join(", ")})`);
-          step.inputs = list.filter((p) => !bad.includes(p)).map((p) => p.slice("workspace/".length));
+          if (!list.length) problem("a list of project/… paths or globs, or none");
+          else if (bad.length) problem(`each entry is a path in the project written project/…, with no empty, . or .. part (${bad.join(", ")})`);
+          step.inputs = list.filter((p) => !bad.includes(p)).map((p) => p.replace(/^(?:project|workspace)\//, ""));
         }
       }
       else if (key === "output") {
@@ -2368,9 +2368,9 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
         else if (value === "items") step.each = "items";
         else if (/^rows\b/.test(value)) {
           step.each = "rows";
-          // "rows of workspace/storage/leads.csv" — the path is the part after "of".
+          // "rows of project/storage/leads.csv" — the path is the part after "of".
           step.eachPath = value.replace(/^rows(\s+of)?\s*/, "").trim() || undefined;
-          if (!step.eachPath) problem("rows needs a file: each: rows of workspace/storage/leads.csv");
+          if (!step.eachPath) problem("rows needs a file: each: rows of project/storage/leads.csv");
         }
         else problem("lines, items, or rows of <path>");
       }
@@ -2384,7 +2384,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
       }
       else if (key === "ask") { step.ask = value; }
       else if (key === "preview") {
-        step.preview = value.split(",").map((p) => p.trim().replace(/^(\.\.\/\.\.\/|workspace\/)?storage\//, "")).filter(Boolean);
+        step.preview = value.split(",").map((p) => p.trim().replace(/^(\.\.\/\.\.\/|(?:project|workspace)\/)?storage\//, "")).filter(Boolean);
       }
       else if (key === "delegate") step.delegate = refNames(value).slice(0, MAX_DELEGATES);
       else if (key === "max") {
@@ -3109,7 +3109,7 @@ const ACCOUNT_SEALED: Record<string, string> = {
   "secrets.json": "the vault — encrypted, and never served to a browser. Manage secrets in Settings.",
   "oauth-clients.json": "OAuth client credentials — never served to a browser.",
   "ledger.jsonl": "the billing ledger — append-only, read it through Usage and Wallet.",
-  "billing.json": "the account's billing settings — read and change them in Wallet.",
+  "billing.json": "the organization's billing settings — read and change them in Wallet.",
   "oauth-connections.json": "connected apps and their health — see Settings → Secrets → Connections.",
   "secret-health.json": "secret usage bookkeeping — see Settings → Secrets.",
 };
@@ -3192,7 +3192,7 @@ export function readAccountFile(tenant: string, rel: string): { content: string 
   const sealed = accountFileSealed(rel);
   if (sealed) return { sealed };
   const norm = rel.replaceAll("\\", "/");
-  if (norm.includes("..")) return { sealed: "path escapes the account directory." };
+  if (norm.includes("..")) return { sealed: "path escapes the organization directory." };
   const account = accountDir(tenant);
   const file = path.join(account, norm);
   try {
@@ -3702,7 +3702,7 @@ export function renameWorkspace(tenant: string, from: string, to: string) {
   // Deliberately not workspaceDir(): that returns the *legacy* path when one
   // exists, and renaming into `projects/` would resurrect the old layout.
   const dest = singleWorkspace()
-    ? (() => { throw new Error("cannot rename in single-workspace mode"); })()
+    ? (() => { throw new Error("cannot rename in single-project mode"); })()
     : path.join(dataRoot(), tenant, WORKSPACES, to);
   if (fs.existsSync(dest)) throw new Error(`project ${to} already exists`);
 
@@ -6680,7 +6680,7 @@ export function parseProvider(raw: unknown): ProviderSpec | null {
   else if (authRaw === "api-key" || authRaw === "key" || authRaw === "header") auth = "x-api-key";
   else if (authRaw) warnings.push(`provider.auth: "${authRaw}" is not bearer or x-api-key — using ${auth}`);
   if (preset && !baseUrl) {
-    warnings.push(`provider.name: ${preset.name} needs a base_url — ${preset.note ?? "its address is per account"}`);
+    warnings.push(`provider.name: ${preset.name} needs a base_url — ${preset.note ?? "its address is per organization"}`);
   }
   // A pasted Chat-Completions URL with no format: the runtime would speak
   // Anthropic at it and get a 404 from the wrong path. Said here, at the
@@ -6872,8 +6872,9 @@ export function splitInputs(value: string): string[] {
 
 /** Why one `inputs:` entry is refused, or null: it is `workspace/` and then a path with no empty, `.` or `..` part. */
 export function inputPathProblem(entry: string): string | null {
-  if (!entry.startsWith("workspace/")) return "not workspace/…";
-  const rest = entry.slice("workspace/".length);
+  const prefix = /^(?:project|workspace)\//.exec(entry);
+  if (!prefix) return "expected a project/… path";
+  const rest = entry.slice(prefix[0].length);
   if (!rest || rest.split("/").some((part) => part === "" || part === "." || part === "..")) return "an empty, . or .. part";
   return null;
 }

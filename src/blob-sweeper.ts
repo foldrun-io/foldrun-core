@@ -266,7 +266,7 @@ async function sweepTenant(deps: SweepDeps, marks: SweepMarks, opts: SweepOption
               try {
                 m = await loadManifest({ blobs, revisions }, tenant, id);
               } catch (err) {
-                throw new Error(`a revision committed during the sweep names manifest ${id.slice(0, 12)}…, which cannot be read: stopping this account's sweep`, { cause: err });
+                throw new Error(`a revision committed during the sweep names manifest ${id.slice(0, 12)}…, which cannot be read: stopping this organization's sweep`, { cause: err });
               }
               set = new Set(Object.values(m.files).map((f) => f.sha));
               newlyLive.set(id, set);

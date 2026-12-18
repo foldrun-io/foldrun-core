@@ -73,10 +73,10 @@ test("a Claude Code skill: recognised, converted with every change listed, insta
     assert.equal(review.originalName, "PDF Tools");
     assert.equal(review.blocked, false);
     const md = review.files.find((f) => f.path === "SKILL.md")!.content;
-    assert.match(md, /python workspace\/skills\/pdf-tools\/scripts\/fill\.py/);
+    assert.match(md, /python project\/skills\/pdf-tools\/scripts\/fill\.py/);
     assert.match(md, /^name: pdf-tools$/m);
     const changes = review.conversion.map((c) => `${c.file}: ${c.change}`);
-    assert.ok(changes.some((c) => /SKILL\.md: \$\{CLAUDE_SKILL_DIR\} → workspace\/skills\/pdf-tools \(1×\)/.test(c)), changes.join("\n"));
+    assert.ok(changes.some((c) => /SKILL\.md: \$\{CLAUDE_SKILL_DIR\} → project\/skills\/pdf-tools \(1×\)/.test(c)), changes.join("\n"));
     assert.ok(changes.includes("SKILL.md: name: PDF Tools → name: pdf-tools"));
     assert.ok(changes.includes("SKILL.md: allowed-tools: kept, not acted on"));
     assert.deepEqual(review.left, []);
@@ -99,7 +99,7 @@ test("a Claude Code skill: recognised, converted with every change listed, insta
     const dir = path.join(workspaceDir("acme", "desk"), "skills", "pdf-tools");
     assert.deepEqual(fs.readdirSync(dir).sort(), [".import.json", "SKILL.md", "assets", "scripts"]);
     assert.deepEqual(fs.readFileSync(path.join(dir, "assets/logo.png")), CLAUDE_SKILL["pdf-tools/assets/logo.png"]);
-    assert.match(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8"), /workspace\/skills\/pdf-tools\/scripts\/fill\.py/);
+    assert.match(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8"), /project\/skills\/pdf-tools\/scripts\/fill\.py/);
     const record = JSON.parse(fs.readFileSync(path.join(dir, ".import.json"), "utf8"));
     assert.equal(record.source, "claude");
     assert.equal(record.originalName, "PDF Tools");
@@ -370,7 +370,7 @@ test("Codex round 1: apply re-runs the review; plugin siblings, folded names, lo
       { target: "project" },
     );
     const md = plug.files[0]!.content;
-    assert.match(md, /Run workspace\/skills\/foo\/x\.sh then \$\{CLAUDE_PLUGIN_ROOT\}\/skills\/foo-bar\/y\.sh/);
+    assert.match(md, /Run project\/skills\/foo\/x\.sh then \$\{CLAUDE_PLUGIN_ROOT\}\/skills\/foo-bar\/y\.sh/);
     assert.ok(plug.findings.some((f) => f.rule === "import/plugin-root"));
 
     // A folded name is replaced whole, and reads back as the new one.

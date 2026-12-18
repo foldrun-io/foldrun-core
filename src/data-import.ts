@@ -422,9 +422,9 @@ export async function scanSource(opts: ScanOptions): Promise<SourceScan> {
       const p = path.join(troot, e.name);
       const tl = e.isDirectory() ? tally(p) : { files: 1, bytes: fs.lstatSync(p).size };
       const reason = e.name === ".history" ? "old history snapshots (revisions start from the imported tree)"
-        : /^secrets\.json(\.|$)/.test(e.name) ? "account secrets (never opened here; they move with the vault)"
+        : /^secrets\.json(\.|$)/.test(e.name) ? "organization secrets (never opened here; they move with the vault)"
         : e.name === "storage" || e.name === "files" ? "the storage index and its blobs (moved in FOL-152; not read here)"
-        : "account-level, nothing maps it here";
+        : "organization-level, nothing maps it here";
       t.unmapped.push({ path: e.name, reason, ...tl });
     }
     tenants.push(t);
@@ -631,7 +631,7 @@ export function renderPlan(scan: SourceScan, plan: PlanWorkspace[]): string {
   let files = 0;
   let bytes = 0;
   for (const t of scan.tenants) {
-    L.push(`account ${t.tenant}  (${t.workspaces.length} project(s))`);
+    L.push(`organization ${t.tenant}  (${t.workspaces.length} project(s))`);
     for (const u of t.unmapped) L.push(`  can't map  ${u.path}: ${u.reason} (${u.files ?? 0} files, ${kb(u.bytes ?? 0)})`);
     for (const w of t.workspaces) {
       const p = plan.find((x) => x.tenant === w.tenant && x.workspace === w.workspace)!;

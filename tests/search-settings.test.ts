@@ -31,7 +31,7 @@ test("the long form with name: and key: still resolves as before", () => {
 
 test("SearXNG settings beside a search API are refused — the API would ignore them", () => {
   const read = readSearchSettings({ name: "exa", engines: ["bing"] });
-  assert.match(read.error!, /for the account's own engine/);
+  assert.match(read.error!, /for the organization's own engine/);
   assert.match(read.error!, /name: exa/);
   assert.deepEqual(webProblems({ web: { search: { name: "exa", engines: ["bing"] } } }), [read.error]);
 });

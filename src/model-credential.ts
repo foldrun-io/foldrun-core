@@ -83,7 +83,7 @@ export function credentialLine(c: ModelCredential): { type: "info" | "error"; te
 //
 // An account brings its own model key without writing a provider: block:
 // three secrets in the ACCOUNT vault (set from Settings → Models, the API's
-// /v1/team/model, or `foldrun account model set`). A provider: block at any
+// /v1/organization/model, or `foldrun account model set`). A provider: block at any
 // level still wins; this is what a step falls to when none names one, before
 // the platform's own credential.
 
@@ -221,7 +221,7 @@ export function modelSecretCollision(names: unknown): string | null {
   return credential
     ? `${which} ${list.length === 1 ? "is a name" : "are names"} the agent's own model call uses, so the model keeps its own value: ` +
         "its script and API tools and `verify:` get the declared one, but its own shell sees the model's — " +
-        "give the secret another name (MY_ANTHROPIC_KEY), or run the model on it with `provider:` or `foldrun account model set`"
+        "give the secret another name (MY_ANTHROPIC_KEY), or run the model on it with `provider:` or `foldrun organization model set`"
     : `${which} ${list.length === 1 ? "is in" : "are in"} the names the agent's model process reserves (ANTHROPIC_*, CLAUDE_*, OTEL_* and the switches it reads), ` +
         "so the secret goes in as FOLDRUN_DECLARED_<name>: its script and API tools and `verify:` get it under its own name, the agent's own shell does not — " +
         "give the secret another name if the shell needs it";

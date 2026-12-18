@@ -219,7 +219,7 @@ export const renamedNote = (h: Pick<HookDef, "name" | "on" | "renamedFrom">): st
 
 /** A project hook named like one the team turns on. */
 export const teamHookShadowed = (name: string): string =>
-  `hooks/${name}: the team's AGENTS.md turns on its own ${name} hook (library/hooks/${name}), and a project hook may not replace it — rename the project's hooks/${name}`;
+  `hooks/${name}: the organization's AGENTS.md turns on its own ${name} hook (library/hooks/${name}), and a project hook may not replace it — rename the project's hooks/${name}`;
 
 /**
  * The hooks one agent runs, in order: what the account turned on, then the
@@ -272,7 +272,7 @@ export function resolveHooks(args: {
       // A team hook that cannot be resolved (its folder, or the project's of
       // the same name, unreadable) is said as the team's, so a project's
       // deploy never counts as mending it (platform-hooks).
-      errors.push(team && (sharedAt !== "absent" || ownAt !== "unreadable") ? `the team's hook ${name} cannot be resolved: ${sharedAt === "unreadable" ? "its library folder" : "the project's hooks/" + name} could not be read` : `hooks/${name}: its folder could not be read`);
+      errors.push(team && (sharedAt !== "absent" || ownAt !== "unreadable") ? `the organization's hook ${name} cannot be resolved: ${sharedAt === "unreadable" ? "its library folder" : "the project's hooks/" + name} could not be read` : `hooks/${name}: its folder could not be read`);
       continue;
     }
     if (team && ownAt === "present" && sharedAt === "present") {
@@ -280,14 +280,14 @@ export function resolveHooks(args: {
       // The team's own copy must read too: a deploy that removes the
       // project's can never mend a broken team hook (platform-hooks).
       const def = readHookDef(shared, "account");
-      if ("error" in def) errors.push(`the team's library ${def.error}`);
+      if ("error" in def) errors.push(`the organization's library ${def.error}`);
       else teamShadowed.push(def);
       continue;
     }
     const dir = ownAt === "present" ? own : sharedAt === "present" ? shared : null;
     if (!dir) { missing.push(name); continue; }
     const def = readHookDef(dir, dir === own ? "workspace" : "account");
-    if ("error" in def) errors.push(dir === shared && team ? `the team's library ${def.error}` : def.error);
+    if ("error" in def) errors.push(dir === shared && team ? `the organization's library ${def.error}` : def.error);
     else {
       hooks.push(def);
       if (def.renamedFrom) notes.push(renamedNote(def));

@@ -1,6 +1,6 @@
 // Where an agent is told a skill is. The workspace's were announced as
 // `../../skills/…`; on the hello template the model resolved that one level
-// too far and was refused. `workspace/skills/…` is the one spelling, and the
+// too far and was refused. `project/skills/…` is the one spelling, and the
 // file tools expand it to the workspace root.
 
 import test from "node:test";
@@ -16,7 +16,7 @@ const skill = (dir: string, name: string) => {
   fs.writeFileSync(path.join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${name} things\n---\n\nDo it.\n`);
 };
 
-test("a workspace skill is announced at workspace/skills/…, and that path opens the real file", () => {
+test("a workspace skill is announced at project/skills/…, and that path opens the real file", () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "skills-scope-"));
   try {
     const agentDir = path.join(ws, "agents/notetaker");
@@ -26,8 +26,8 @@ test("a workspace skill is announced at workspace/skills/…, and that path open
     skill(path.join(agentDir, "skills"), "own");
 
     const got = Object.fromEntries(skillsInScope(agentDir, "default").map((s) => [s.name, s]));
-    assert.equal(got["plain-english"].path, "workspace/skills/plain-english/SKILL.md");
-    assert.equal(got["plain-english"].dir, "workspace/skills/plain-english");
+    assert.equal(got["plain-english"].path, "project/skills/plain-english/SKILL.md");
+    assert.equal(got["plain-english"].dir, "project/skills/plain-english");
     // Not deployed, so never read by a run: koder reads it in place, check says to move it.
     assert.equal(got["cross-client"], undefined);
     assert.equal(got.own.path, "skills/own/SKILL.md");

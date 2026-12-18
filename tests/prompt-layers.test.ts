@@ -110,7 +110,7 @@ test("agentContext puts the agent's prose, knowledge and rules before the bounda
     for (const s of ["The desk's context.", "# Knowledge", "house style", "Write deliverables for people"]) {
       assert.ok(p.indexOf(s) >= 0 && p.indexOf(s) < firstDynamic, `before memory: ${s}`);
     }
-    for (const d of ["what we charge", "# State", "workspace/state/cursor.json", "# Clock"]) {
+    for (const d of ["what we charge", "# State", "project/state/cursor.json", "# Clock"]) {
       assert.ok(p.indexOf(d) > firstDynamic, `after the stable layers: ${d}`);
     }
     const dyn = ctx.promptLayers.filter((l) => l.stable === false).map((l) => l.name);

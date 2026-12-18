@@ -1,12 +1,12 @@
 ---
 name: engineering-governance
-description: Principles, decisions and rules for a team building software, and one review flow that holds every change to them. Read this first.
+description: Principles, decisions and rules for an organization building software, and one review flow that holds every change to them. Read this first.
 foldrun_version: "0.1"
 ---
 
 # Engineering governance
 
-This project holds a software team's principles, decisions and rules, and
+This project holds a software organization's principles, decisions and rules, and
 checks code changes against them. Every agent here reads this file.
 
 ## Our principles

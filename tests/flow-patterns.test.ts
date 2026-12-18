@@ -595,7 +595,7 @@ test("Inputs-only model steps stay inputs-only after a review rewind", async () 
     assert.equal(done.steps[1].loopNotes, undefined);
     assert.equal(writerPrompts.length, 2);
     for (const prompt of writerPrompts) {
-      assert.match(prompt, /workspace\/storage\/draft\.md/);
+      assert.match(prompt, /project\/storage\/draft\.md/);
       assert.doesNotMatch(prompt, /sent back by|previous_step_|unique review notes|earlier reply/);
     }
   });

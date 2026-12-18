@@ -31,7 +31,7 @@ export function reuseStepProblems(step: FlowStep): string[] {
   if (!step.reuse) return [];
   const out: string[] = [];
   const no = (what: string, why: string) => out.push(`reuse: — ${what} cannot go with reuse: (${why})`);
-  if (step.inputs === undefined) out.push("reuse: — needs inputs: (the workspace/… files the agent reads, or none), so what it saw can be pinned");
+  if (step.inputs === undefined) out.push("reuse: — needs inputs: (the project/… files the agent reads, or none), so what it saw can be pinned");
   if (step.subflow) no(`[[flow:${step.subflow}]]`, "another flow's agents are not one answer");
   if (step.run !== undefined) no("run:", "a command's effects are outside what is kept");
   if (step.approve) no("approve", "a person's decision is not replayed");
@@ -70,7 +70,7 @@ export function contextStepProblems(step: FlowStep): string[] {
 /** What `foldrun check` warns about `context:` (FOL-668), on the step as written. */
 export function contextStepWarnings(step: FlowStep): string[] {
   if (step.context !== "inputs") return [];
-  if (step.inputs === undefined) return ["context: inputs — without inputs: the agent is handed only its instruction; name the files it should read (inputs: workspace/…), or write inputs: none if that is meant"];
+  if (step.inputs === undefined) return ["context: inputs — without inputs: the agent is handed only its instruction; name the files it should read (inputs: project/…), or write inputs: none if that is meant"];
   return [];
 }
 

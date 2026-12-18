@@ -514,10 +514,10 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
     opts.from ?? (hasSidecar ? "codex" : CLAUDE_FIELDS.some((k) => front[k] !== undefined) || CLAUDE_TEXT.test(skillText) ? "claude" : "plain");
 
   // The skill's folder as a command run from the agent's folder reaches it:
-  // `workspace/…` for the project (the file tools and the shell both read
+  // `project/…` for the project (the file tools and the shell both read
   // it), and the library at the relative path the runner gives it in an
   // account folder (runner.ts skillsInScope: `../../../../library/`).
-  const base = target === "project" ? `workspace/skills/${name}` : `../../../../library/skills/${name}`;
+  const base = target === "project" ? `project/skills/${name}` : `../../../../library/skills/${name}`;
   const conversion: SkillConversion[] = [];
   const findings: SkillFinding[] = [];
   const files: DeployFile[] = [];
@@ -716,7 +716,7 @@ export function skillShelf(tenant: string, where: SkillImportWhere): { root: str
     } catch {
       exists = false;
     }
-    if (!exists) throw refuse(`no project called "${where.workspace}" in this account`, 404);
+    if (!exists) throw refuse(`no project called "${where.workspace}" in this organization`, 404);
     const ws = workspaceDir(tenant, where.workspace);
     // Only skills/ clashes: a run reads no other skill folder of the project
     // (.agents/skills is not deployed), so moving one from there is allowed.

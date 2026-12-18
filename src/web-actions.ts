@@ -69,9 +69,9 @@ export const FOLDRUN: WebProvider = {
   name: "foldrun",
   title: "foldrun",
   actions: {
-    search: { status: "live", how: "the account's own SearXNG" },
+    search: { status: "live", how: "the organization's own SearXNG" },
     fetch: { status: "live", how: "one plain HTTP request in the sandbox" },
-    browse: { status: "live", how: "the account's browser pod", via: "cdp" },
+    browse: { status: "live", how: "the organization's browser pod", via: "cdp" },
     crawl: { status: "live", how: "plain HTTP, same site, robots.txt honoured" },
     map: { status: "live", how: "the site's sitemaps, else its links" },
     extract: { status: "live", how: "selectors, or the page's own JSON-LD and OpenGraph — no model" },

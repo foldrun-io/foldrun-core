@@ -1,6 +1,6 @@
 ---
 name: review
-description: Checks one code change against the team's rules. Controls first, then the reviewer's judgement, then the owner when a decision is open.
+description: Checks one code change against the organization's rules. Controls first, then the reviewer's judgement, then the owner when a decision is open.
 trigger: manual
 owner: cto@example.com
 approvers:
@@ -15,12 +15,12 @@ bytes, so a later upload cannot swap them. (With no input, it reads
 run makes lives in its own folder, `storage/review/by-run/<run id>/`.
 
 1. [[checker]] — Run every control on the change.
-   run: node workspace/skills/controls/scripts/run.mjs workspace/storage/review
+   run: node project/skills/controls/scripts/run.mjs project/storage/review
    timeout: 300
 2. [[reviewer]] — Review the change against the principles, decisions and policies. The previous agent's result names the change and the control results to read. End your reply with PASS or OWNER-REVIEW on its own last line.
 3. [[checker]] — Combine the controls and the review into the report. The reviewer may add a question for the owner but cannot remove one a control asked.
-   run: node workspace/skills/controls/scripts/combine.mjs workspace/storage/review
+   run: node project/skills/controls/scripts/combine.mjs project/storage/review
 4!. [[checker]] — The owner approves the change after reading the report.
    when: OWNER-REVIEW
    preview: review/report.md
-   run: node workspace/skills/controls/scripts/record.mjs workspace/storage/review approved
+   run: node project/skills/controls/scripts/record.mjs project/storage/review approved

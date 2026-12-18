@@ -600,8 +600,8 @@ export function deployIssues(
   const at = (where: string, message: string) => issues.push({ where, message });
 
   const fileCount = inventory ? [...inventory].filter(isSourcePath).length : files.length;
-  if (fileCount === 0) at("/", "nothing to deploy — no workspace files in this tree");
-  if (fileCount > 500) at("/", `${fileCount} files — a workspace is capped at 500`);
+  if (fileCount === 0) at("/", "nothing to deploy — no project files in this tree");
+  if (fileCount > 500) at("/", `${fileCount} files — a project is capped at 500`);
 
   // Path safety, as questions rather than exceptions: a push should report
   // everything wrong with it at once, not fail on the first bad path.
