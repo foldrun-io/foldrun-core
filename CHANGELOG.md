@@ -13,6 +13,37 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [82.0.0] — 2026-12-18
+
+### Breaking changes
+
+- `OAuthPreset` from `@foldrun/core` — scopes_example changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `McpSpec` from `@foldrun/core`
+- `SecretLimit` from `@foldrun/core`
+- `OAuth2Config` from `@foldrun/core`
+- `TokenClient` from `@foldrun/core`
+- `tokenAuthProblem` from `@foldrun/core`
+
+### New in the public API
+
+- `isNewToolName` from `@foldrun/core`
+- `readToolName` from `@foldrun/core`
+- `unpinnedMcpRunner` from `@foldrun/core`
+- `OAUTH_PROVIDER_PRESETS` from `@foldrun/core`
+- `isSafeName` from `@foldrun/core/tool-names`
+- `isNewToolName` from `@foldrun/core/tool-names`
+- `readToolName` from `@foldrun/core/tool-names`
+- `unpinnedMcpRunner` from `@foldrun/core/tool-sort`
+
+### feat
+
+- connections that work and OAuth you can find (#517) ([8b99e6d](https://github.com/foldrun-io/foldrun-core/commit/8b99e6d))
+
 ## [81.0.0] — 2026-12-18
 
 ### Breaking changes
