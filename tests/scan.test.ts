@@ -10,6 +10,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { checkFiles, deployWarnings } from "../src/deploy.ts";
+import { registerPlatform, resetPlatform } from "../src/platform.ts";
+import { checkProjectFiles } from "../src/workspace-check.ts";
 import {
   SCAN_RULES,
   applyBaseline,
@@ -600,4 +602,41 @@ test("blank agent settings inherit the flow's model and effort in scan diagnosti
   ], { effortRunsAs: (model, effort) => model === "opus" && effort === "max" ? { effort: "high", model, on: "Gemini" } : null });
   assert.ok(!found.some(f => f.rule === "config/agent-setting-wins"));
   assert.match(found.find(f => f.rule === "config/effort-fitted")!.message, /effort: max \(the flow's, on a\) runs as high/);
+});
+
+test("effort checks use the project and team defaults on initial attempts and retries", () => {
+  const files = [
+    { path: "AGENTS.md", content: "---\nmodel: opus\neffort: ' '\n---\n" },
+    { path: "agents/a/agent.md", content: "---\nname: a\n---\nGo.\n" },
+    { path: "flows/f.md", content: "1. [[a]] — go\n   retry: {times: 1, effort: max}\n2. [[a]] — go\n   retry: {times: 1, model: haiku}\n" },
+  ];
+  const check = (project: string) => scanFiles([{ ...files[0], content: project }, ...files.slice(1)], {
+    accountCaps: { model: "fable", effort: "xhigh" },
+    effortRunsAs: (model, effort) => model !== "sonnet" && effort !== "low" ? { effort: "low", model, on: "test provider" } : null,
+  }).filter(f => f.rule === "config/effort-fitted");
+
+  const projectModel = check(files[0].content);
+  assert.deepEqual(projectModel.map(f => [f.file, f.line]), [["agents/a/agent.md", undefined], ["flows/f.md", 2], ["flows/f.md", 4]]);
+  assert.match(projectModel[0].message, /xhigh .*\(opus\)/);
+  assert.match(projectModel[1].message, /max .*\(opus\)/);
+  assert.match(projectModel[2].message, /xhigh .*\(haiku\)/);
+
+  const projectEffort = check("---\nmodel: ' '\neffort: medium\n---\n");
+  assert.match(projectEffort[0].message, /medium .*\(fable\)/);
+  assert.match(projectEffort[1].message, /max .*\(fable\)/);
+  assert.match(projectEffort[2].message, /medium .*\(haiku\)/);
+});
+
+test("Checks fits inherited effort on the named provider instead of the account's default provider", (t) => {
+  registerPlatform({ modelSupply: () => ({ kind: "foldrun", provider: "deepseek", tiers: {} }) });
+  t.after(resetPlatform);
+  const files = [
+    { path: "AGENTS.md", content: agent("model: openai/gpt-5.5\neffort: max") },
+    { path: "agents/a/agent.md", content: agent("name: a") },
+    { path: "agents/b/agent.md", content: agent("name: b\nmodel: deepseek/deepseek-chat") },
+  ];
+  const warnings = checkProjectFiles("effort-test", "desk", files, new Set(files.map(f => f.path)))
+    .filter(f => f.rule === "config/effort-fitted");
+  assert.deepEqual(warnings.map(f => f.file), ["agents/a/agent.md"]);
+  assert.match(warnings[0].message, /max \(inherited\) runs as high on foldrun's models \(OpenAI\) \(gpt-5\.5\)/);
 });

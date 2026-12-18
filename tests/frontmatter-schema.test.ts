@@ -29,6 +29,11 @@ const keys = (kind: SchemaKind) => new Set(FRONTMATTER[kind].map((f) => f.key));
 const reads = (text: string, obj: string) => new Set([...text.matchAll(new RegExp(`\\b${obj}\\.([A-Za-z_][A-Za-z0-9_]*)`, "g"))].map((m) => m[1]!));
 const missing = (read: Set<string>, kinds: SchemaKind[]) => [...read].filter((k) => !kinds.some((kind) => keys(kind).has(k))).sort();
 
+test("blank AGENTS.md effort inherits and invalid levels are still reported", () => {
+  for (const effort of ["", " \t "]) assert.deepEqual(frontmatterProblems("agents-md", { effort }), []);
+  assert.equal(frontmatterProblems("agents-md", { effort: "huge" })[0]?.rule, "config/invalid-value");
+});
+
 test("every agent field the runner reads is in the schema", () => {
   const read = reads(src("runner.ts"), "front");
   assert.ok(read.size >= 15, `expected the runner's reads, found ${[...read]}`);
@@ -146,7 +151,7 @@ test("the editor offers exactly the schema's fields for each kind of file, and A
     for (const key of want) assert.ok(offeredFor(file, key).includes(key), `${file}: typing ${key} offers it`);
   }
   assert.ok(!offered("flows/f.md").has("language"), "no run reads language: on a flow");
-  assert.ok(!offered("AGENTS.md").has("model"), "AGENTS.md does not set an agent's model");
+  assert.ok(offered("AGENTS.md").has("model"), "AGENTS.md can set an inherited model");
   assert.ok(offered("flows/AGENTS.md").has("trigger"), "a flow named AGENTS.md is a flow");
 });
 
@@ -207,7 +212,7 @@ test("values: what does nothing is reported, every alias and well-formed value i
   assert.deepEqual(p("flow", { language: "en" }), ["config/unknown-field language"]);
   assert.match(frontmatterProblems("flow", { language: "en" }, nearestField)[0]!.message, /read in an agent or AGENTS\.md, not in a flow/);
   assert.deepEqual(p("tool", { description: "Look up a record", transport: "HTTP", methods: "GET,POST", rate: "10/m" }), []);
-  assert.deepEqual(p("agents-md", { budget: "50/month", priority: "high", concurrency: 2, model: "max" }), ["config/unknown-field model"]);
+  assert.deepEqual(p("agents-md", { budget: "50/month", priority: "high", concurrency: 2, model: "max" }), ["config/invalid-value model"]);
   assert.deepEqual(p("agents-md", { compute: { vcpu: 4, memory: "8Gi" } }), []);
   assert.deepEqual(p("agents-md", configMatter("---\ngovernance:\n  compute: { vcpu: 2 }\n---\n").data), [], "a governance field");
   assert.deepEqual(p("agents-md", { compute: { vcpu: "many" } }), ["config/invalid-value compute"]);
@@ -404,4 +409,19 @@ test("metadata with cyclic YAML aliases yields a finding without breaking serial
   const { data } = configMatter("---\nmetadata: &map {self: *map}\n---\n");
   assert.equal(metadataOf(data.metadata), undefined);
   assert.equal(frontmatterProblems("flow", data).find((p) => p.key === "metadata")?.level, "warn");
+});
+
+test("project and team AGENTS.md validate model and effort through the file schema", () => {
+  for (const scopeName of ["desk", "team"]) {
+    const files = (settings: string) => [{ path: "AGENTS.md", content: `---\n${settings}\n---\n\nTeam context.\n` }];
+    const scan = (settings: string) => scanFiles(files(settings), { scopeName, only: ["config/invalid-value", "config/unknown-field"] });
+    assert.deepEqual(scan("model: openai/gpt-5.5\neffort: quick"), []);
+    const bad = "model: fast\neffort: never";
+    assert.deepEqual(scan(bad).map(({ rule, level, line }) => [rule, level, line]), [
+      ["config/invalid-value", "error", 2],
+      ["config/invalid-value", "warn", 3],
+    ]);
+    assert.ok(checkFiles(files(bad)).some((finding) => finding.rule === "config/invalid-value" && finding.line === 3));
+    assert.ok(deployIssues(files(bad)).some(({ message }) => message.includes("config/invalid-value") && message.includes("fast")));
+  }
 });

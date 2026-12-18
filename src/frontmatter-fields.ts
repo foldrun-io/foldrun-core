@@ -133,10 +133,18 @@ const STEP_CAPS: FieldSpec[] = [
   { key: "max_turns", type: ["number", "string"], help: "maximum model turns per agent attempt" },
 ];
 
+const MODEL: FieldSpec = { key: "model", type: "string", help: "fable | opus | sonnet | haiku (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" };
+const MODEL_EFFORT: FieldSpec = { key: "effort", type: "string", ...EFFORT, help: "how long it thinks" };
+
+const MODEL_DEFAULTS: FieldSpec[] = [
+  { ...MODEL, help: "default model for agents that set none. " + MODEL.help },
+  { ...MODEL_EFFORT, help: "default effort for agents that set none" },
+];
+
 const AGENT: FieldSpec[] = [
   ...STEP_CAPS,
-  { key: "model", type: "string", help: "fable | opus | sonnet | haiku (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" },
-  { key: "effort", type: "string", ...EFFORT, help: "how long it thinks" },
+  MODEL,
+  MODEL_EFFORT,
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "the sandbox it rents; anything else becomes large" },
   { key: "media", type: "string", values: ["text", "as-is"], help: "what an image handed to it becomes: text (the default — read on foldrun's servers, no image tokens) or as-is (it looks at the image itself: UIs, charts, designs); recordings and documents are always read into text" },
   { key: "resources", type: "object", help: "{cpu, memory, disk} in numbers, over the size class's figures key by key — cpu 0.5–8, memory 256Mi–16Gi, disk 1–40Gi" },
@@ -173,6 +181,7 @@ const AGENT: FieldSpec[] = [
 
 const AGENTS_MD: FieldSpec[] = [
   ...STEP_CAPS,
+  ...MODEL_DEFAULTS,
   { key: "size", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
   { key: "foldrun_version", type: ["string", "number"], help: "the format version this account targets" },
   { key: "mdagent_version", type: ["string", "number"], legacy: true, help: "older spelling of foldrun_version" },
@@ -210,8 +219,7 @@ const FLOW: FieldSpec[] = [
   { key: "trigger", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
   { key: "schedule", type: "string", help: "cron, when trigger: schedule" },
   { key: "timezone", type: "string", validated: true, help: "the zone its schedule reads in" },
-  { key: "model", type: "string", help: "default model for agents that set none" },
-  { key: "effort", type: "string", ...EFFORT, help: "default effort for agents that set none" },
+  ...MODEL_DEFAULTS,
   { key: "overlap", type: "string", values: ["skip", "queue"], validated: true, help: "skip | queue" },
   { key: "issues", type: "string", values: ["stay-open", "auto-close"], help: "what a good run does to this flow's open issues: stay-open (the default — a person resolves them) or auto-close" },
   { key: "priority", type: "string", values: PRIORITIES, validated: true, help: "high | normal | low" },

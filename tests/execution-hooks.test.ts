@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { createFlowRun, driveRun, recordAttempt, startFlowRun, waitForRun } from "../src/runner.ts";
 import { loadCatalog } from "../src/catalog.ts";
-import { executionMeter, executionTries, meteredSteps, readRun, runExecutions, runFailure, runListMeter, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
+import { executionMeter, executionTries, meteredSteps, accountDir, workspaceDir, readRun, runExecutions, runFailure, runListMeter, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { resolveModel } from "../src/model-names.ts";
 import { matchesRunFilter } from "../src/runs-filter.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
@@ -234,6 +234,33 @@ test("admission is asked for the model the step will run on: the agent's own bef
     const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
     assert.equal(done?.status, "completed");
     assert.equal(calls.admit[0].model, resolveModel("opus"));
+  });
+});
+
+test("admission checks inherited models and a refusal prevents launch", async () => {
+  let launched = 0;
+  await withHooks(async () => {
+    launched++;
+    return ok();
+  }, (_step, _admits, model) => model === resolveModel("opus") ? "model disabled in console" : null, async (calls) => {
+    fs.writeFileSync(path.join(accountDir("acme"), "AGENTS.md"), "---\nmodel: opus\neffort: high\n---\n");
+    const project = path.join(workspaceDir("acme", "desk"), "AGENTS.md");
+    fs.writeFileSync(project, "---\nmodel: haiku\n---\n");
+
+    const first = startFlowRun("acme", "desk", [step()], "f");
+    const { run: completed } = await waitForRun("acme", "desk", first.id, 20_000);
+    assert.equal(completed?.status, "completed");
+    assert.equal(calls.admit[0]?.model, resolveModel("haiku"));
+    assert.equal(completed.steps[0]?.modelSource, "project");
+    assert.equal(completed.steps[0]?.effortSource, "team");
+
+    fs.unlinkSync(project);
+    const second = startFlowRun("acme", "desk", [step()], "f");
+    const { run: refused } = await waitForRun("acme", "desk", second.id, 20_000);
+    assert.equal(refused?.status, "failed");
+    assert.equal(calls.admit.at(-1)?.model, resolveModel("opus"));
+    assert.match(refused.billingRefused ?? "", /model disabled in console/);
+    assert.equal(launched, 1);
   });
 });
 
@@ -984,19 +1011,28 @@ test("a primary go and its fallback each record their own wire, price and fitted
     FOLDRUN_FALLBACK_BASE_URL: "http://fallback.invalid",
     FOLDRUN_FALLBACK_TOKEN: "t",
     FOLDRUN_FALLBACK_SONNET_MODEL: "fb-model",
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: "prim-child",
+    FOLDRUN_FALLBACK_HAIKU_MODEL: "fb-child",
   });
   try {
     const sentEfforts: unknown[] = [];
+    const childEfforts: unknown[] = [];
+    const consultEfforts: unknown[] = [];
     const fake: Fake = async (a) => {
       sentEfforts.push(a.input.effort);
+      childEfforts.push(a.input.subagents?.[0]?.effort);
+      consultEfforts.push(a.input.consults[0]?.effort);
       if (a.env.ANTHROPIC_DEFAULT_SONNET_MODEL === "fb-model") return { ...ok(0), usage: usage(1000) };
       a.emit("error", "API Error: 402 credit balance is too low");
       return { ...bad(0), usage: usage(100) };
     };
     await withHooks(fake, () => null, async () => {
       // The primary's list names fb-model too, at another price: the fallback's own gateway decides (Codex r1).
-      catalogAt("http://cat.invalid", { "prim-model": 0.000001, "fb-model": 0.5 }, { "prim-model": ["low"] });
-      catalogAt("http://fallback.invalid", { "fb-model": 0.001 }, { "fb-model": ["high"] });
+      const ws = workspaceDir("acme", "desk");
+      fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nsubagents: [pricey]\nagents: [pricey]\ntools: [read]\n---\nWork.\n");
+      fs.writeFileSync(path.join(ws, "agents/pricey/agent.md"), "---\ndescription: Reads sources\nmodel: haiku\neffort: max\ntools: [read]\n---\nRead.\n");
+      catalogAt("http://cat.invalid", { "prim-model": 0.000001, "fb-model": 0.5, "prim-child": 0 }, { "prim-model": ["low"], "prim-child": ["max"] });
+      catalogAt("http://fallback.invalid", { "fb-model": 0.001, "fb-child": 0 }, { "fb-model": ["high"], "fb-child": ["high"] });
       const run = startFlowRun("acme", "desk", [step({ effort: "max" })], "f");
       const { run: done } = await waitForRun("acme", "desk", run.id, 30_000);
       const s = done!.steps[0];
@@ -1004,6 +1040,8 @@ test("a primary go and its fallback each record their own wire, price and fitted
       assert.equal(s.tries?.length, 2, "the primary's go is a row of its own");
       const [prim, fb] = s.tries!;
       assert.deepEqual(sentEfforts, ["low", "high"]);
+      assert.deepEqual(childEfforts, ["max", "high"]);
+      assert.deepEqual(consultEfforts, ["max", "high"]);
       assert.deepEqual(s.tries!.map((t) => [t.effort, t.requestedEffort]), [["low", "max"], ["high", "max"]]);
       assert.equal(prim.wire, "prim-model");
       assert.equal(fb.wire, "fb-model");

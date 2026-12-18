@@ -18,18 +18,19 @@ export { keySpan };
 
 const FRONT = /^(---\r?\n)([\s\S]*?)(\r?\n---)(\r?\n|$)/;
 
+/** Prefer AGENTS.md, with project.md as the legacy configuration file. */
+export function agentsMdName(dir: string): "AGENTS.md" | "project.md" {
+  return !fs.existsSync(path.join(dir, "AGENTS.md")) && fs.existsSync(path.join(dir, "project.md"))
+    ? "project.md" : "AGENTS.md";
+}
+
 /** The frontmatter of a directory's AGENTS.md (or project.md), or {}. */
 export function readAgentsMdKeys(dir: string): Record<string, unknown> {
-  for (const name of ["AGENTS.md", "project.md"]) {
-    const file = path.join(dir, name);
-    if (!fs.existsSync(file)) continue;
-    try {
-      return (configMatter(fs.readFileSync(file, "utf8")).data ?? {}) as Record<string, unknown>;
-    } catch {
-      return {};
-    }
+  try {
+    return (configMatter(fs.readFileSync(path.join(dir, agentsMdName(dir)), "utf8")).data ?? {}) as Record<string, unknown>;
+  } catch {
+    return {};
   }
-  return {};
 }
 
 /** One key as YAML lines, the way gray-matter writes frontmatter — the same
@@ -95,11 +96,12 @@ function patchFrontmatterText(content: string, patch: Record<string, unknown | n
   return `${front}${m ? m[4] ?? "\n" : "\n"}${rest.replace(/^\r?\n/, m ? "" : "")}`;
 }
 
-/** Apply a frontmatter patch to a directory's AGENTS.md, creating the file
- *  when the directory has none. Returns the new content. */
+/** Apply a frontmatter patch to AGENTS.md, carrying over legacy project.md
+ *  content when creating it. Returns the new content. */
 export function setAgentsMdKeys(dir: string, patch: Record<string, unknown | null>): string {
   const file = path.join(dir, "AGENTS.md");
-  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const active = path.join(dir, agentsMdName(dir));
+  const before = fs.existsSync(active) ? fs.readFileSync(active, "utf8") : "";
   const after = patchFrontmatter(before, patch);
   fs.writeFileSync(file, after);
   return after;

@@ -138,3 +138,52 @@ test("non-string and blank agent models inherit the flow model", async (t) => {
     ["opus", "flow"], ["opus", "flow"], ["opus", "flow"], ["42", "agent"],
   ]);
 });
+
+test("model and effort use the nearest setting independently, through project and team defaults", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-model-defaults-"));
+  const prevData = process.env.FOLDRUN_DATA;
+  const prevStub = process.env.FOLDRUN_STUB_STEP;
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_STUB_STEP = "1";
+  t.after(() => {
+    if (prevData === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prevData;
+    if (prevStub === undefined) delete process.env.FOLDRUN_STUB_STEP;
+    else process.env.FOLDRUN_STUB_STEP = prevStub;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const team = path.join(root, "acme");
+  const project = path.join(team, "workspaces/desk");
+  fs.mkdirSync(path.join(project, "agents/a"), { recursive: true });
+  fs.mkdirSync(path.join(project, "flows"));
+  const write = (file: string, settings: string, body = "") =>
+    fs.writeFileSync(file, `---\n${settings}\n---\n\n${body}\n`);
+  const steps = [{ agent: "a", instruction: "go", group: 1, optional: false }];
+  const runStep = async () => {
+    const { id } = await platform.enqueueFlowRun("acme", "desk", steps, "f");
+    const { run } = await waitForRun("acme", "desk", id, 20_000);
+    assert.equal(run?.status, "completed");
+    const { model, modelSource, requestedEffort, effortSource } = run.steps[0]!;
+    return [model, modelSource, requestedEffort, effortSource];
+  };
+  const agent = path.join(project, "agents/a/agent.md");
+  const flow = path.join(project, "flows/f.md");
+  write(path.join(team, "AGENTS.md"), "model: fable\neffort: high");
+  write(path.join(project, "AGENTS.md"), "model: haiku\neffort: medium");
+  write(flow, "name: f\nmodel: sonnet\neffort: low", "1. [[a]] — go");
+  write(agent, "name: a\nmodel: opus\neffort: max", "Go.");
+  assert.deepEqual(await runStep(), ["opus", "agent", "max", "agent"]);
+
+  write(agent, "name: a\neffort: max", "Go.");
+  assert.deepEqual(await runStep(), ["sonnet", "flow", "max", "agent"]);
+  write(agent, "name: a", "Go.");
+  assert.deepEqual(await runStep(), ["sonnet", "flow", "low", "flow"]);
+
+  write(flow, "name: f", "1. [[a]] — go");
+  assert.deepEqual(await runStep(), ["haiku", "project", "medium", "project"]);
+
+  write(path.join(project, "AGENTS.md"), "model: ' '\neffort: null");
+  assert.deepEqual(await runStep(), ["fable", "team", "high", "team"]);
+  fs.unlinkSync(path.join(team, "AGENTS.md"));
+  assert.deepEqual(await runStep(), ["sonnet", "default", undefined, "default"]);
+});

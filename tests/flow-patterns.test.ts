@@ -13,7 +13,8 @@ import os from "node:os";
 import path from "node:path";
 import { CONTEXT_CHARS, createFlowRun, driveRun, startFlowRun, waitForRun } from "../src/runner.ts";
 import { parseFlow, readRun, runFilePath, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
-import { gatherConsults, buildConsultTools } from "../src/agent-tools.ts";
+import { gatherConsults, buildConsultTools, resolveConsults } from "../src/agent-tools.ts";
+import { parseModels } from "../src/catalog.ts";
 import { applyPatternEdit } from "../src/flow-patterns.ts";
 
 import { platform, registerPlatform, type IsolatedStepRunner } from "../src/platform.ts";
@@ -343,10 +344,52 @@ test("gatherConsults reads personas and reports what does not exist", () => {
   }
 });
 
+test("consults inherit project and team model and effort independently", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-consult-defaults-"));
+  const previous = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const tenant = "acme";
+  const projectDir = path.join(root, tenant, "workspaces/desk");
+  const dir = path.join(projectDir, "agents/researcher");
+  fs.mkdirSync(dir, { recursive: true });
+  const agentFile = path.join(dir, "agent.md");
+  const projectFile = path.join(projectDir, "AGENTS.md");
+  const write = (file: string, settings: string) => fs.writeFileSync(file, `---\n${settings}\n---\nResearch.\n`);
+  write(path.join(root, tenant, "AGENTS.md"), "model: fable\neffort: medium");
+  write(projectFile, "model: opus\neffort: ' '");
+  write(agentFile, "model: ' '");
+
+  const settings = () => {
+    const [{ model, effort }] = gatherConsults(projectDir, ["researcher"], { tenant, projectDir }).consults;
+    return [model, effort];
+  };
+  assert.deepEqual(settings(), ["opus", "medium"]);
+  write(projectFile, "effort: high");
+  assert.deepEqual(settings(), ["fable", "high"]);
+  write(agentFile, "model: haiku\neffort: quick");
+  assert.deepEqual(settings(), ["haiku", "low"]);
+
+  write(agentFile, "model: ' '");
+  write(projectFile, "model: openai/gpt-5.5\neffort: max");
+  const { consults } = gatherConsults(projectDir, ["researcher"], { tenant, projectDir });
+  const models = parseModels({ data: [
+    { id: "gpt-5.5", supported_parameters: ["reasoning"], reasoning: { supported_efforts: ["high"] } },
+  ] });
+  const [resolved] = resolveConsults(consults, {}, { baseUrl: "https://gateway.test", fetchedAt: "", models },
+    { kind: "foldrun", provider: "openai", tiers: {} }, () => {});
+  assert.deepEqual([resolved.model, resolved.effort], ["gpt-5.5", "high"]);
+  assert.deepEqual([consults[0].model, consults[0].effort], ["openai/gpt-5.5", "max"]);
+});
+
 test("consult tools exist exactly when colleagues are declared", () => {
   assert.equal(buildConsultTools([], {}, () => {}).server, null);
   const built = buildConsultTools(
-    [{ name: "fact-checker", systemPrompt: "check", model: "haiku" }],
+    [{ name: "fact-checker", systemPrompt: "check", model: "haiku", effort: null }],
     {},
     () => {},
   );
