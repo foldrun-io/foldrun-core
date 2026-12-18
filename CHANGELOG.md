@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [80.1.0] — 2026-12-18
+
+- feat(models): every organization runs catalogue models (Ergo, GPT…) from credits; every model list shows them (owner, 18 Dec 2026, option a) (#513) ([9cfe473](https://github.com/foldrun-io/foldrun-core/commit/9cfe473))
+
 ## [80.0.0] — 2026-12-18
 
 ### Breaking changes
