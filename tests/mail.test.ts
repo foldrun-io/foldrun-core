@@ -138,6 +138,46 @@ test("required mail is never held back and carries no unsubscribe", async () => 
   }
 });
 
+test("keyed optional copies have distinct keys and keep their full payload on retry", async (t) => {
+  const createdAt = Date.now();
+  const clock = t.mock.method(Date, "now", () => createdAt);
+  const payloads = new Map<string, string>();
+  const requests: { key: string; body: string }[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const key = new Headers(init.headers).get("idempotency-key");
+    assert.ok(key);
+    const body = String(init.body);
+    requests.push({ key, body });
+    if (payloads.has(key) && payloads.get(key) !== body) return new Response("payload conflict", { status: 409 });
+    payloads.set(key, body);
+    if (requests.length === 2) throw new Error("timed out after acceptance");
+    return new Response("{}", { status: 200 });
+  });
+  const to = ["one@example.test", "two@example.test"];
+  const message = {
+    tenant: "acme", mail, to, subject: "Run completed", text: "body", category: "run-alerts" as const,
+    face: { origin: "https://app.example.test", cli: "foldrun", sender: () => mail },
+    idempotency: { key: "run-event", createdAt },
+  };
+  const first = await sendMail(message);
+  assert.equal(first.ok, false);
+  assert.deepEqual(first.sent, [to[0]]);
+  assert.equal(payloads.size, 2);
+  for (const [index, { body }] of requests.entries()) {
+    const payload = JSON.parse(body);
+    const url = new URL(payload.headers["List-Unsubscribe"].slice(1, -1));
+    const token = url.searchParams.get("token");
+    const read = readUnsubscribeToken(token);
+    assert.ok("claim" in read);
+    assert.equal(read.claim.email, to[index]);
+    assert.ok(payload.text.includes(`/unsubscribe?token=${token}`));
+  }
+  clock.mock.mockImplementation(() => createdAt + 60_000);
+  const retried = await sendMail({ ...message, to: [...to].reverse(), idempotency: { ...message.idempotency } });
+  assert.equal(retried.ok, true);
+  assert.deepEqual(requests.slice(2).reverse(), requests.slice(0, 2));
+});
+
 test("a preference store that throws sends anyway — a missed alert is worse", async () => {
   registerPlatform({ mailPreference: async () => { throw new Error("db down"); } });
   const cap = captureResend();
