@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [82.3.0] — 2026-12-18
+
+### feat
+
+- move a project to another organization, slice 2 — offers and consent (behind the "Project move offers" setting, off by default) (#525) ([0e6f2cf](https://github.com/foldrun-io/foldrun-core/commit/0e6f2cf))
+
 ## [82.2.0] — 2026-12-18
 
 ### New in the public API
