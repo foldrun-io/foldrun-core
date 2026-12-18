@@ -170,6 +170,10 @@ export function notifyConfig(tenant: string, workspace: string): NotifyConfig | 
   const raw =
     (readAgentsMd(workspaceDir(tenant, workspace))?.data.notify as unknown) ??
     (readAgentsMd(accountDir(tenant))?.data.notify as unknown);
+  return parseNotifyConfig(raw);
+}
+
+export function parseNotifyConfig(raw: unknown): NotifyConfig | null {
   if (!raw) return null;
   if (typeof raw === "string") {
     // A bare string is whichever destination it looks like.

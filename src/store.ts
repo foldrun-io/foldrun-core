@@ -2987,6 +2987,24 @@ export function listTenants(): string[] {
     .sort();
 }
 
+/** Project names without reading project contents or record indexes. */
+export function listWorkspaceNames(tenant: string, bothLayouts = false): string[] {
+  assertSafeName(tenant, "tenant");
+  const dirs = bothLayouts
+    ? [WORKSPACES, LEGACY_WORKSPACES].map((layout) => path.join(dataRoot(), tenant, layout))
+    : [workspacesRoot(tenant)];
+  const names = new Set<string>();
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    if (bothLayouts && !fs.lstatSync(dir).isDirectory()) continue;
+    for (const name of fs.readdirSync(dir)) {
+      const entry = path.join(dir, name);
+      if ((bothLayouts ? fs.lstatSync(entry, { throwIfNoEntry: false }) : fs.statSync(entry))?.isDirectory()) names.add(name);
+    }
+  }
+  return [...names];
+}
+
 export function listWorkspaces(tenant: string): WorkspaceSummary[] {
   assertSafeName(tenant, "tenant");
   const dir = workspacesRoot(tenant);

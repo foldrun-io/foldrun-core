@@ -86,7 +86,7 @@ function readFiles(shelf: SkillShelf, entry: Entry, modes: Modes): Files {
 
 // A restore starts from the target's version history. Follow its edge while
 // walking backwards, then replay the surviving markers in publication order.
-function skillHistory(rows: RevisionSummary[], at?: string) {
+function skillHistory(rows: Pick<RevisionSummary, "id" | "message" | "restoredFrom">[], at?: string) {
   let seek = at;
   const events: { m: Marker; revision: string }[] = [];
   for (const row of rows) {
@@ -120,6 +120,13 @@ function skillHistory(rows: RevisionSummary[], at?: string) {
     skills.set(key, skill);
   }
   return skills;
+}
+
+/** A metadata-only view of published releases, with the same restore and
+ * delete rules as skill discovery. The caller supplies newest-first rows. */
+export function skillPublicationCounts(rows: Parameters<typeof skillHistory>[0]) {
+  const published = [...skillHistory(rows).values()].filter((skill) => skill.versions.length > 0);
+  return { skills: published.length, versions: published.reduce((n, skill) => n + skill.versions.length, 0) };
 }
 
 export function skillObject(s: Skill) {

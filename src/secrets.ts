@@ -288,6 +288,11 @@ export function setVaultStore(store: VaultStore | null): void {
 }
 const inStore = (tenant: string, workspace?: string): VaultStore | null => (VAULT.store?.on(tenant, workspace) ? VAULT.store : null);
 
+/** Whether a scope is served by the registered store, without reading or importing it. */
+export function vaultStoreServing(tenant: string, workspace?: string): boolean {
+  return inStore(tenant, workspace) !== null;
+}
+
 function read(tenant: string, workspace?: string): SecretsFile {
   const store = inStore(tenant, workspace);
   return store ? store.read(tenant, workspace) : readFile(secretsFile(tenant, workspace));
