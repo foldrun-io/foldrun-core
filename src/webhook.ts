@@ -8,6 +8,7 @@ import { opsLog } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { workspaceDir } from "./store.ts";
+import { syncDirectory } from "./sync-directory.ts";
 import { installKeyMaterial, lockFileForProcess } from "./secrets.ts";
 import crypto from "node:crypto";
 import { docRows, docStore, quietly } from "./workspace-docs.ts";
@@ -89,6 +90,7 @@ export function rotateWebhook(tenant: string, workspace: string, flow: string, k
     const gen = hookGeneration(tenant, workspace, flow) + 1;
     fs.writeFileSync(tmp, JSON.stringify({ ...hooks, [flow]: { gen, rotatedAt } }, null, 2), { flag: "wx", flush: true });
     fs.renameSync(tmp, file);
+    syncDirectory(path.dirname(file));
     return webhookPath(tenant, workspace, flow, kind, webhookToken(tenant, workspace, flow, gen));
   } finally {
     try { fs.rmSync(tmp, { force: true }); } finally { release(); }
@@ -239,6 +241,7 @@ export function recordDelivery(tenant: string, workspace: string, delivery: Hook
       const tmp = `${file}.tmp`;
       fs.writeFileSync(tmp, lines.slice(-KEEP_DELIVERIES).join("\n") + "\n");
       fs.renameSync(tmp, file);
+    syncDirectory(path.dirname(file));
     }
   } catch {
     // compaction is best-effort; the append already landed
