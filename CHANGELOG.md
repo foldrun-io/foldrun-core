@@ -13,6 +13,28 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.0.0] — 2026-12-19
+
+### Breaking changes
+
+- `renameWorkspaceFile` from `@foldrun/core` — parameter 5 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunRecord` from `@foldrun/core`
+- `RunSummary` from `@foldrun/core`
+
+### New in the public API
+
+- `readRunFlow` from `@foldrun/core`
+- `renameStoragePath` from `@foldrun/core`
+
+### feat
+
+- rename and move any file or folder, references and trigger state follow, one journal intent ([72d040e](https://github.com/foldrun-io/foldrun-core/commit/72d040e))
+
 ## [85.0.0] — 2026-12-19
 
 ### Breaking changes
