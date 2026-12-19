@@ -269,7 +269,7 @@ const RUN_COMMAND_FAILED = /^run: the command (exited -?\d+|killed by (SIG[A-Z0-
 /** The sandbox's own end, as the runner and executors write it. */
 /** The sandbox's end that a stop causes: the pod removed. An OOMKilled or an
  *  eviction is its own cause, stop or not. */
-const SANDBOX_END = /^sandbox (ended: pod gone\b|\S+ is gone\b)/;
+const SANDBOX_END = /^sandbox (ended: pod gone\b|ended: Error \(exit 143\)$|\S+ is gone\b)/;
 
 /** The stop's line on a step when only the sandbox's end comes after it. */
 function stoppedAtEnd(step?: FailedStepLike | null): string | undefined {
