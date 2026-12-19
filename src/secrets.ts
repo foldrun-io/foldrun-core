@@ -848,7 +848,7 @@ function withWorkspaces(tenant: string, name: string, rec: StoredSecret, workspa
  * rename untouched and could never pass to a new workspace given an old
  * name — the stronger design, not built yet (30 Oct 2026).
  */
-export function retargetSecretWorkspaces(tenant: string, from: string, to: string | null): { changed: string[]; failed: string[] } {
+export function retargetSecretWorkspaces(tenant: string, from: string, to: string | null, checkOnly = false): { changed: string[]; failed: string[] } {
   const changed: string[] = [];
   const failed: string[] = [];
   if (!inStore(tenant) && !fs.existsSync(secretsFile(tenant))) return { changed, failed };
@@ -880,7 +880,7 @@ export function retargetSecretWorkspaces(tenant: string, from: string, to: strin
       changed.length = 0;
       return null;
     }
-    if (!changed.length) return null;
+    if (checkOnly || !changed.length) return null;
     Object.assign(all, staged);
     return all;
   });
