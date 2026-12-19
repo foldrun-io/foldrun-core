@@ -2094,7 +2094,7 @@ async function moveUnlocked(tenant: string, from: string, to: string, prepared: 
     fs.renameSync(src, dest);
   }
   // The index follows the bytes, once they are all across.
-  port?.fileMove(tenant, from, to);
+  port?.fileMove(tenant, from, to, prepared);
   if (prepared && driver.kind === "s3") await driver.removePrefix!(blobKey(tenant, from, ""));
   else for (const sha of shas) await driver.remove(blobKey(tenant, from, sha)).catch(() => {});
 }

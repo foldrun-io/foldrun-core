@@ -3692,7 +3692,7 @@ export function renameWorkspace(tenant: string, from: string, to: string, prepar
   // Its runs and trigger log in the database follow the name; if they cannot,
   // the folder goes back, so the two never disagree about where the workspace is.
   try {
-    moveLocalHistory(tenant, from, to, () => records()?.workspaceMove(tenant, from, to), prepared);
+    moveLocalHistory(tenant, from, to, () => records()?.workspaceMove(tenant, from, to, prepared), prepared);
   } catch (err) {
     if (!prepared) fs.renameSync(dest, src);
     throw err;

@@ -196,7 +196,7 @@ export interface RevisionStore {
    *  name to another, in one step. Whatever the new name already holds belonged
    *  to a workspace that no longer exists and is removed first. Revision ids
    *  do not change. A name with nothing under it moves nothing. */
-  move(tenant: string, from: string, to: string): Promise<void>;
+  move(tenant: string, from: string, to: string, prepared?: boolean): Promise<void>;
   /** Remove these revisions of one head (and the pins they held on their
    *  manifests; the objects themselves are the sweeper's). The head itself is
    *  never removed. Returns how many went. */
@@ -450,7 +450,7 @@ export function localRevisionStore(root: string = path.join(dataRoot(), ".revisi
         return n;
       }));
     },
-    async move(tenant, from, to) {
+    async move(tenant, from, to, prepared) {
       const a = { tenant, workspace: from };
       const b = { tenant, workspace: to };
       // Both names, in a fixed order, so two crossing renames cannot wait on each other.
@@ -458,7 +458,10 @@ export function localRevisionStore(root: string = path.join(dataRoot(), ".revisi
       return locked(first, () => locked(second, async () => {
         const src = dirOf(a);
         const dest = dirOf(b);
-        fs.rmSync(dest, { recursive: true, force: true }); // stale: that name has no workspace
+        if (prepared && fs.existsSync(dest) && fs.readdirSync(dest).length) {
+          throw Object.assign(new Error("Revision history exists under both project names. Reconcile the histories before retrying."), { status: 409 });
+        }
+        if (!prepared) fs.rmSync(dest, { recursive: true, force: true });
         if (fs.existsSync(src)) fs.renameSync(src, dest);
       }));
     },

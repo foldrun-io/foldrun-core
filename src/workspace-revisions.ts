@@ -731,7 +731,7 @@ export async function moveWorkspaceRevisions(tenant: string, from: string, to: s
     // process left for it is stale.
     if (!prepared) dropJournal(tenant, to);
     if (!prepared || await deps.revisions.head({ tenant, workspace: from }) || await deps.revisions.head({ tenant, workspace: from, scope: "state" })) {
-      await deps.revisions.move(tenant, from, to);
+      await deps.revisions.move(tenant, from, to, prepared);
     }
     await moveWorkspaceOutputs(tenant, from, to, prepared).catch(async (err) => {
       if (prepared) throw err;
