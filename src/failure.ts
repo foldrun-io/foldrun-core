@@ -265,6 +265,10 @@ export const RUN_LENGTH_STOPPER = "the run length limit";
 
 /** A `run:` command that ran and failed: a non-zero exit or a signal. */
 const RUN_COMMAND_FAILED = /^run: the command (exited -?\d+|killed by (SIG[A-Z0-9]+))/;
+/** The refusal a run: line gets before its command starts, and why. */
+const RUN_NOT_RUN = /^run: (.+) — the command did not run$/s;
+/** The refusals that are the install's: no sandbox for a command here. */
+const NO_COMMAND_SANDBOX = /\bsandbox\b|executor does not say it runs commands/;
 
 /** The sandbox's own end, as the runner and executors write it. */
 /** The sandbox's end that a stop causes: the pod removed. An OOMKilled or an
@@ -304,6 +308,23 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
   if (STOP_LINE.test(text) || facts?.stopped || stoppedAtEnd(step) || (ctx?.stopped && SANDBOX_END.test(text))) {
     const line = STOP_LINE.test(text) ? text : stoppedAtEnd(step);
     return { class: "cancelled", kind: "stopped", message: line ? firstSentence(line) : "Stopped by a person.", fix: null };
+  }
+
+  // A `run:` line refused before it started (runner.ts, step-exec.ts): the
+  // agent's grant, the flow's own rules, a shell rule or a tool.before hook
+  // said no — the flow's setting, not foldrun's. It fell to the platform_error
+  // bucket below and a schedule repeating it was counted as ours every tick
+  // (staging, 19 Dec 2026). Wanting a sandbox is the install's, left to it.
+  const notRun = RUN_NOT_RUN.exec(text);
+  if (notRun && !NO_COMMAND_SANDBOX.test(notRun[1])) {
+    return {
+      class: "policy_denied",
+      kind: "code",
+      message: firstSentence(text),
+      fix: /may not use Bash/.test(notRun[1])
+        ? "Give the agent Bash in its tools: (and not in disallowedTools:, no permissionMode: plan), or move the run: line to an agent that has it, then rerun."
+        : "Change the step or the rule it names so the command may run, then rerun.",
+    };
   }
 
   // A `run:` step's own command failed (FOL-667's driver line, step-exec.ts):

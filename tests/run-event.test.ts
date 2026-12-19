@@ -112,6 +112,10 @@ test("SLO: the customer's own code, settings and decisions are excluded; ours, a
   assert.deepEqual(failed("pod never became ready in 300s"), { slo: "bad", reason: "platform" });
   assert.deepEqual(failed("Claude Code process exited with code 1"), { slo: "bad", reason: "model" });
   assert.deepEqual(failed("something nobody has seen"), { slo: "bad", reason: "unexplained" });
+  // A run: line its flow does not let run is theirs; no sandbox for it is ours (staging, 19 Dec 2026).
+  const noBash = "run: this agent may not use Bash (its tools:, disallowedTools: or permissionMode: plan), and a run: line runs with the agent's own rights — the command did not run";
+  assert.deepEqual(failed(noBash, { events: [ev("error", noBash, { commandNotRun: true })] }), { slo: "excluded", reason: "customer_code" });
+  assert.deepEqual(failed("run: a run: line runs only inside its sandbox, and this executor is not in one — the command did not run"), { slo: "bad", reason: "unexplained" });
   // A model key refused: theirs is excluded, the platform's is ours.
   assert.deepEqual(failed("authentication_error: invalid x-api-key", { supply: "own" }), { slo: "excluded", reason: "customer_credential" });
   assert.deepEqual(failed("authentication_error: invalid x-api-key", { supply: "operator" }), { slo: "bad", reason: "model" });
