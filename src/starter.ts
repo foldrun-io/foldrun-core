@@ -299,6 +299,8 @@ fails on any of them; \`<!-- foldrun-ignore <rule>: <reason> -->\` on the line
 before accepts one; \`--write-baseline\` accepts what is there today, and
 \`--format sarif\` feeds GitHub code scanning (\`foldrun docs checks\`).
 
+In the Organization repository, push changes under \`projects/<name>/\` to \`main\` to deploy that Project.
+
 A deploy that would delete files this folder no longer has lists them and
 stops: with no terminal it is refused. Tell the person what it would delete; add \`--yes\`
 only when they asked for exactly that deletion.

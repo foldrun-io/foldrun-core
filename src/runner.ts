@@ -1,3 +1,4 @@
+import { deployGeneration } from "./deploy-journal.ts";
 import type { FlowInfo } from "./store.ts";
 import { capRefusal, resolveCaps } from "./caps.ts";
 import { configCapLayer, SIZES, sizeCap } from "./config-caps.ts";
@@ -7630,6 +7631,7 @@ export function buildFlowRun(
   /** FOL-729: RunRecord.modelOverride. Its own trailing argument. */
   modelOverride?: string | null,
 ): RunRecord {
+  const sourceGeneration = deployGeneration(workspaceDir(tenant, workspace));
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
   let effortOverride = opts.effortOverride;
@@ -7748,6 +7750,7 @@ export function buildFlowRun(
   if (customer) run.customer = customer;
   if (payer) run.payer = payer;
   if (sessionMessages?.length && run.context) run.sessionMessages = sessionMessages;
+  if (sourceGeneration !== deployGeneration(workspaceDir(tenant, workspace))) throw new Error("Project source changed. Retry the run.");
   return run;
 }
 

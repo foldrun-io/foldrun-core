@@ -91,7 +91,8 @@ import { trimChars, trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
 import type { RunContext, RunInput, ConversationRecord, SessionMessage } from "./conversation.ts";
 import type { RunInputFile } from "./storage.ts";
 import { attachmentSent, deployFile, encodingProblem, fileBytes, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
-import { copyPlain, readPlain, UnsafeFileError } from "./safe-open.ts";
+import { replaceSource, recoverDeploy } from "./deploy-journal.ts";
+import { readPlain, UnsafeFileError } from "./safe-open.ts";
 
 // Where workspaces live. The hosted app keeps many under data/; the CLI runs
 // against one folder, which is what `foldrun run ./my-desk` has to mean.
@@ -530,26 +531,7 @@ export function saveWorkspace(
 
   const dir = workspaceDir(tenant, workspace);
 
-  // A deploy replaces the workspace, but it must not destroy what it never
-  // owned. Git is authoritative for the files it ships; the platform owns
-  // everything an agent produced at run time. So:
-  //
-  //   runs/            always kept — the audit trail
-  //   state/           always kept — what an agent carries between runs
-  //   storage/         always kept — the file store's run mirror, which no
-  //                    deploy can ship (a deploy carries source, and bytes
-  //                    are not source) and every run expects to find. Note
-  //                    the pre-rename `files/` is NOT protected here: a
-  //                    workspace still holding one loses it on deploy, which
-  //                    is why adoptLegacyFilesDir runs on the read paths.
-  //   memory/**/*.md   kept when the deploy doesn't ship that file
-  //
-  // That last rule is the subtle one. Memory is written from both sides: a
-  // human commits a fact, and an agent learns one. Keeping only the files the
-  // deploy *didn't* mention means deleting a memory in git deletes it on the
-  // server, while a memory an agent wrote survives a push that never knew
-  // about it. Before this, every deploy silently erased everything the agents
-  // had learned.
+  recoverDeploy(dir);
   const shipped = new Set(files.map((f) => path.normalize(f.path)));
   // What is there now, for the revision: every editable file's content
   // before this save replaces the tree.
@@ -572,21 +554,15 @@ export function saveWorkspace(
   };
 
   const keepPaths: string[] = [];
-  if (fs.existsSync(dir)) {
-    for (const entry of entriesNoFollow(dir)) {
-      const rel = String(entry).split(path.sep).join("/");
-      const from = path.join(dir, rel);
-      try {
-        // lstat, never stat: a link is never followed. An agent folder's link
-        // to a file outside the workspace was copied in as that file's
-        // contents — on a restore with keepUntracked, any such link
-        // (Codex, 18 Oct 2026).
-        if (!fs.lstatSync(from).isFile() || !isAgentOwned(rel)) continue;
-      } catch {
-        continue; // a file that vanished mid-deploy
-      }
-      keepPaths.push(rel);
-    }
+  const remove: string[] = [];
+  const prune: string[] = [];
+  for (const rel of entriesNoFollow(dir)) {
+    const st = fs.lstatSync(path.join(dir, rel), { throwIfNoEntry: false });
+    if (!st) continue;
+    if (st.isDirectory()) {
+      if (!isPlatformPath(rel) && !isRuntimeDataPath(rel)) prune.push(rel);
+    } else if (st.isFile() && isAgentOwned(rel)) keepPaths.push(rel);
+    else if (!shipped.has(rel) || !st.isFile()) remove.push(rel);
   }
   const issue = replacementProblem(shipped, keepPaths, meta.keepSkillAssets);
   if (issue) throw new Error(`${issue.where}: ${issue.message}`);
@@ -596,50 +572,15 @@ export function saveWorkspace(
   // New button, the API, and `git push` deploys all land here.
   ensureAccountFiles(tenant);
 
-  const snapshot = keepPaths.length ? fs.mkdtempSync(path.join(dataRoot(), ".keep-")) : null;
-  const preserved: string[] = [];
-  if (snapshot) {
-    for (const rel of keepPaths) {
-      const from = path.join(dir, rel);
-      const to = path.join(snapshot, rel);
-      fs.mkdirSync(path.dirname(to), { recursive: true });
-      try {
-        // From a descriptor opened without following a link: the lstat above
-        // can be out of date by now (SYMRACE), and a swapped-in link would copy
-        // its target into the snapshot, then back into the workspace.
-        copyPlain(from, to);
-      } catch (err) {
-        if (err instanceof UnsafeFileError || (err as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw err;
-      }
-      preserved.push(rel);
-    }
-  }
-
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
-
-  for (const f of files) {
-    const target = path.join(dir, path.normalize(f.path));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, fileBytes(f));
-    // A skill may invoke these helpers directly.
-    if (isScript(f.path)) fs.chmodSync(target, 0o755);
-  }
-
-  // Restore after writing, so a deploy never overwrites preserved state.
-  if (snapshot) {
-    for (const rel of preserved) {
-      const to = path.join(dir, rel);
-      fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.copyFileSync(path.join(snapshot, rel), to);
-    }
-    fs.rmSync(snapshot, { recursive: true, force: true });
-  }
-
-  // The revision: shipped files against what they replaced, plus anything
-  // that was there and is not any more (and was not preserved).
+  const preserved = keepPaths;
   const keep = new Set(preserved);
+  const writes = new Map<string, { bytes: Buffer; executable: boolean }>();
+  for (const f of files) {
+    const rel = path.normalize(f.path);
+    if (!keep.has(rel)) writes.set(rel, { bytes: fileBytes(f), executable: isScript(rel) });
+  }
+  replaceSource(dir, remove, prune.reverse(), writes);
+
   const changes: RevisionFile[] = files.map((f) => {
     const rel = path.normalize(f.path).split(path.sep).join("/");
     return revisionFile(rel, before.get(rel), f);
@@ -3006,6 +2947,7 @@ export function listWorkspaceNames(tenant: string, bothLayouts = false): string[
     if (!fs.existsSync(dir)) continue;
     if (bothLayouts && !fs.lstatSync(dir).isDirectory()) continue;
     for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith(".deploy-")) continue;
       const entry = path.join(dir, name);
       if ((bothLayouts ? fs.lstatSync(entry, { throwIfNoEntry: false }) : fs.statSync(entry))?.isDirectory()) names.add(name);
     }
@@ -3021,7 +2963,7 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
   const teamOwner = readAgentsMdKeys(accountDir(tenant)).owner;
   return fs
     .readdirSync(dir)
-    .filter((n) => fs.statSync(path.join(dir, n)).isDirectory())
+    .filter((n) => !n.startsWith(".deploy-") && fs.statSync(path.join(dir, n)).isDirectory())
     .map((name) => {
       const pDir = path.join(dir, name);
       // AGENTS.md is the workspace's config file; project.md is the name it

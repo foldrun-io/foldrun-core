@@ -1,3 +1,5 @@
+import { recoverDeploy } from "./deploy-journal.ts";
+import { workspaceDir, isSafeName } from "./store.ts";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { dataRoot } from "./paths.ts";
@@ -18,6 +20,7 @@ export function withSourceLock<T>(tenant: string, scope: string, run: () => Prom
   const port = records();
   const guarded = async () => {
     if (!opts.ownershipChange) await state.checkWrite?.(tenant, scope);
+    if (isSafeName(scope)) recoverDeploy(workspaceDir(tenant, scope));
     return run();
   };
   return port ? port.lock(key, guarded) :
