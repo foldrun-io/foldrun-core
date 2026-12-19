@@ -434,7 +434,7 @@ export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>, keepSkil
     /^(?:agents\/[^/]+\/)?state\//.test(rel) ||
     rel === STORAGE_DIR ||
     rel.startsWith(`${STORAGE_DIR}/`) ||
-    (/^(?:agents\/[^/]+\/)?memory\/.+\.md$/.test(rel) && !shipped.has(rel))
+    /^(?:agents\/[^/]+\/)?memory\//.test(rel)
   );
 }
 
@@ -581,7 +581,7 @@ export function saveWorkspace(
     if (!keep.has(rel)) writes.set(rel, { bytes: fileBytes(f), executable: isScript(rel) });
   }
 
-  const changes: RevisionFile[] = files.map((f) => {
+  const changes: RevisionFile[] = files.filter(f => !keep.has(path.normalize(f.path))).map((f) => {
     const rel = path.normalize(f.path).split(path.sep).join("/");
     return revisionFile(rel, before.get(rel), f);
   });

@@ -913,3 +913,16 @@ test("deploy rolls forward after each journal rename and keeps runtime files in 
     if (stop === 6) t.diagnostic(`1 GiB sparse storage, interrupted deploy and recovery: ${(performance.now() - started).toFixed(1)} ms`);
   });
 });
+
+test("deploy preserves existing agent memory and its index even when the upload supplies replacements", () => {
+  withData(root => {
+    const files = workspace({});
+    saveWorkspace("acme", "desk", files);
+    const dir = path.join(root, "acme/workspaces/desk/agents/writer/memory");
+    fs.mkdirSync(dir, { recursive: true });
+    const originals = { "index.md": "agent index", "note.md": "---\ntype: Memory\n---\nA memory.", "note.txt": "agent note" };
+    for (const [name, bytes] of Object.entries(originals)) fs.writeFileSync(path.join(dir, name), bytes);
+    saveWorkspace("acme", "desk", [...files, { path: "agents/writer/memory/note.md", content: "incoming" }]);
+    for (const [name, bytes] of Object.entries(originals)) assert.equal(fs.readFileSync(path.join(dir, name), "utf8"), bytes);
+  });
+});

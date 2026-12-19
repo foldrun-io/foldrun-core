@@ -80,7 +80,7 @@ export function recoverDeploy(dir: string) {
   for (const folder of dirty) if (fs.existsSync(folder)) sync(folder);
   if (intent.revision) {
     const { tenant, scope, files, meta, sourceEntries } = intent.revision;
-    if (intent.revision.refreshBundles) syncWorkspaceBundles(dir);
+    if (intent.revision.refreshBundles) syncWorkspaceBundles(dir, { preserveMemory: true });
     for (const edit of intent.revision.bundleEdits ?? []) syncBundleFor(inside(dir, edit.path), edit.change, new Date(edit.at));
     recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
   }
