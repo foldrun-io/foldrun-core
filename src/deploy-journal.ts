@@ -5,13 +5,14 @@ import path from "node:path";
 import { syncWorkspaceBundles } from "./okf.ts";
 import { syncBundleFor } from "./store.ts";
 import { recordRevision, type RevisionFile } from "./history.ts";
+import { stageDeployEvent, type DeployNotice } from "./deploy-events.ts";
 import { readPlain } from "./safe-open.ts";
 import { dataRoot } from "./paths.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 export class SourceWriteAborted extends Error {}
 
-export interface DeployRevision { rollbackWrites?: boolean; reviewed?: (string | null)[]; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
+export interface DeployRevision { notice?: DeployNotice; rollbackWrites?: boolean; reviewed?: (string | null)[]; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
 interface Intent { revision?: DeployRevision; createdDirectories?: string[]; preserve?: string[]; remove: string[]; prune: string[]; write: string[]; generation: string }
 const legacyDir = (dir: string) => path.join(path.dirname(dir), ".deploy-" + path.basename(dir));
 function intentDir(dir: string) {
@@ -169,6 +170,7 @@ export function recoverDeploy(dir: string) {
     const { tenant, scope, files, meta, sourceEntries } = intent.revision;
     if (intent.revision.refreshBundles) syncWorkspaceBundles(dir, { preserveMemory: true });
     for (const edit of intent.revision.bundleEdits ?? []) syncBundleFor(inside(dir, edit.path), edit.change, new Date(edit.at));
+    if (intent.revision.notice) stageDeployEvent(tenant, scope, meta.operationId, intent.revision.notice);
     recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
   }
   const stamp = path.join(journal, "stamp");

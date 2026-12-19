@@ -487,6 +487,7 @@ export function saveWorkspace(
   meta: ChangeMeta & {
     commit?: string | null;
     operationId?: string;
+    notice?: import("./deploy-events.ts").DeployNotice;
     /** Keep every file that is not editable source — what an agent wrote
      *  into its own folder at run time (a browser profile, a PDF it
      *  downloaded). A restore sets it: history holds source, so a file it
@@ -592,7 +593,7 @@ export function saveWorkspace(
   // Choose the revision id before publishing the intent so replay after
   // any rename records the same operation, including in a mirror pod.
   const id = meta.commit && !readRevisionLocal(tenant, workspace, meta.commit) ? meta.commit : newRevisionId();
-  replaceSource(dir, remove, prune.reverse(), writes, { tenant, scope: workspace, files: changes, refreshBundles: true, meta: {
+  replaceSource(dir, remove, prune.reverse(), writes, { tenant, scope: workspace, files: changes, notice: meta.notice, refreshBundles: true, meta: {
     id, operationId: meta.operationId ?? randomBytes(12).toString("hex"), fromOrganizationGit: meta.fromOrganizationGit,
     by: meta.by ?? (meta.commit ? "deploy" : "system"),
     message: meta.message ?? (meta.commit ? `deployed ${meta.commit.slice(0, 7)}` : undefined),
