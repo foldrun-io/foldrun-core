@@ -22,6 +22,7 @@
 import { opsLog, withOpsReason } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { dataRoot } from "./paths.ts";
 import { platform } from "./platform.ts";
 import { OAUTH_PRESETS } from "./oauth-presets.ts";
@@ -373,13 +374,6 @@ export function readVaultFile(file: string): SecretsFile {
 // re-wrap ran in every pod at once through ONE shared temp name, so two pods
 // could interleave into it and rename a corrupt file into place.
 //
-// Now every change goes through mutateVaultFile: an exclusive lock file
-// (O_EXCL, which NFS 4.1 and EFS honour, so it holds across pods), the read
-// and the change under it, a temp file unique to this writer, and a rename —
-// atomic on the same filesystem, so a reader sees the old file or the new
-// one, never half. A lock older than LOCK_STALE_MS is a crashed holder.
-
-const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -417,34 +411,27 @@ function lockVault(file: string): () => void {
 }
 
 /**
- * An exclusive lock on `file` for a read-change-write, across processes and
- * pods: `<file>.lock` opened O_EXCL (NFS 4.1 and EFS honour it), taken over
- * when older than LOCK_STALE_MS (a holder that died), waited for up to
- * LOCK_WAIT_MS, then `busy` is thrown. Returns the release. The vault's,
- * and any other small state file several runs write (a2a-tools' handles).
+ * SQLite's rollback-mode exclusive transaction holds OS byte-range locks
+ * until the connection closes or the process dies. Keep the lock inode in
+ * place so all writers contend on the same inode, even after a long pause.
  */
 export function lockFileExclusive(file: string, busy = `${path.basename(file)} is busy — another writer holds it; try again`): () => void {
-  const lock = `${file}.lock`;
+  const db = new DatabaseSync(file + ".writer.sqlite");
   const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      const fd = fs.openSync(lock, "wx", 0o600);
-      fs.writeSync(fd, `${process.pid}@${new Date().toISOString()}`);
-      fs.closeSync(fd);
-      return () => fs.rmSync(lock, { force: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  try {
+    for (;;) {
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
-          fs.rmSync(lock, { force: true }); // a holder that died; take it over
-          continue;
-        }
-      } catch {
-        continue; // released between the open and the stat
+        db.exec("BEGIN EXCLUSIVE");
+        return () => db.close();
+      } catch (err) {
+        if ((err as { errcode?: number }).errcode !== 5) throw err;
+        if (Date.now() >= deadline) throw new Error(busy);
+        sleep(25);
       }
-      if (Date.now() > deadline) throw new Error(busy);
-      sleep(25);
     }
+  } catch (err) {
+    db.close();
+    throw err;
   }
 }
 
