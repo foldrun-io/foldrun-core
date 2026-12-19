@@ -13,6 +13,19 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.3.0] — 2026-12-19
+
+### New in the public API
+
+- `@foldrun/core/source-links`
+- `SourceLink` from `@foldrun/core/source-links`
+- `SourceLinks` from `@foldrun/core/source-links`
+- `sourceLinkGraph` from `@foldrun/core/source-links`
+
+### feat
+
+- index source links and backlinks with the rename reference walker ([4bd6720](https://github.com/foldrun-io/foldrun-core/commit/4bd6720))
+
 ## [86.2.0] — 2026-12-19
 
 ### Widened in the public API
