@@ -1980,16 +1980,16 @@ async function purgeUnlocked(tenant: string, workspace: string): Promise<void> {
  * Whatever a store under the new name held is dropped first: it belonged to a
  * workspace of that name that no longer exists, never to this one.
  */
-export async function moveWorkspaceStorage(tenant: string, from: string, to: string): Promise<void> {
+export async function moveWorkspaceStorage(tenant: string, from: string, to: string, prepared = false): Promise<void> {
   if (!fileStoreEnabled() || from === to) return;
   // Both names, in a fixed order: an upload to the NEW name must not land in a
   // store this call is about to replace, and two crossing renames must not
   // each hold one lock and wait for the other.
   const [first, second] = [from, to].sort();
-  return withFileStoreLock(tenant, first, () => withFileStoreLock(tenant, second, () => moveUnlocked(tenant, from, to)));
+  return withFileStoreLock(tenant, first, () => withFileStoreLock(tenant, second, () => moveUnlocked(tenant, from, to, prepared)));
 }
 
-async function moveUnlocked(tenant: string, from: string, to: string): Promise<void> {
+async function moveUnlocked(tenant: string, from: string, to: string, prepared: boolean): Promise<void> {
   const src = storeDirOf(tenant, from);
   const dest = storeDirOf(tenant, to);
   if (!src || !dest || src === dest) return;
@@ -1997,11 +1997,14 @@ async function moveUnlocked(tenant: string, from: string, to: string): Promise<v
   // Whatever a store under the new name held belonged to a workspace of that
   // name that no longer exists. (The file index has not moved yet: it moves
   // below, after the bytes, so rows under `to` are that stale store's.)
-  await purgeUnlocked(tenant, to);
+  if (!prepared) await purgeUnlocked(tenant, to);
   const driver = driverFor(tenant, from);
   if (driver.kind === "s3") await driver.removePrefix!(stagingPrefix(tenant, from));
   port?.docs?.drop(tenant, from, STORAGE_UPLOADS_DOC, null);
-  if (!fs.existsSync(src) && !(port && port.fileList(tenant, from).length)) return;
+  if (!fs.existsSync(src) && !(port && port.fileList(tenant, from).length)) {
+    if (prepared && driver.kind === "s3") await driver.removePrefix!(blobKey(tenant, from, ""));
+    return;
+  }
   const shas = driver.kind === "fs" ? [] : [...new Set(readIndex(tenant, from).files.map((f) => f.sha))];
   if (shas.length && !driver.copy) throw new Error(`the ${driver.kind} store cannot move files to a new project name`);
   for (const sha of shas) await driver.copy!(blobKey(tenant, from, sha), blobKey(tenant, to, sha));
@@ -2018,7 +2021,8 @@ async function moveUnlocked(tenant: string, from: string, to: string): Promise<v
   }
   // The index follows the bytes, once they are all across.
   port?.fileMove(tenant, from, to);
-  for (const sha of shas) await driver.remove(blobKey(tenant, from, sha)).catch(() => {});
+  if (prepared && driver.kind === "s3") await driver.removePrefix!(blobKey(tenant, from, ""));
+  else for (const sha of shas) await driver.remove(blobKey(tenant, from, sha)).catch(() => {});
 }
 
 // ---------- the run mirror ----------

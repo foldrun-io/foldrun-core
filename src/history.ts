@@ -117,7 +117,7 @@ export function workspaceGone(tenant: string, workspace: string): void {
  */
 export interface WorkspaceLifecycle {
   drop(tenant: string, workspace: string, remove: () => void): Promise<void>;
-  move(tenant: string, from: string, to: string, rename: () => void): Promise<void>;
+  move(tenant: string, from: string, to: string, rename: () => void, prepared?: boolean): Promise<void>;
   moved(tenant: string, from: string, to: string): void;
 }
 export function registerWorkspaceLifecycle(l: WorkspaceLifecycle | null) {
@@ -193,10 +193,14 @@ const historyDir = (tenant: string, scope: string) => {
   return path.join(dataRoot(), tenant, ".history", scope);
 };
 
+export function dropLocalHistory(tenant: string, scope: string) {
+  fs.rmSync(historyDir(tenant, scope), { recursive: true, force: true });
+}
+
 /** Keep local snapshots with the workspace, including on installations without a revision backend. */
-export function moveLocalHistory(tenant: string, from: string, to: string, moveRecords: () => void) {
+export function moveLocalHistory(tenant: string, from: string, to: string, moveRecords: () => void, prepared = false) {
   const src = historyDir(tenant, from), dest = historyDir(tenant, to);
-  const old = fs.existsSync(dest) ? fs.mkdtempSync(path.join(path.dirname(dest), ".rename-")) : null;
+  const old = !prepared && fs.existsSync(dest) ? fs.mkdtempSync(path.join(path.dirname(dest), ".rename-")) : null;
   let moved = false;
   if (old) fs.renameSync(dest, path.join(old, "previous"));
   try {

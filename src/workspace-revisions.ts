@@ -713,7 +713,7 @@ function movedNow(tenant: string, from: string, to: string): void {
  * journal entries follow. If the folder cannot move, the history goes back. A
  * store that cannot be reached throws BEFORE `rename` runs.
  */
-export async function moveWorkspaceRevisions(tenant: string, from: string, to: string, rename?: () => void): Promise<void> {
+export async function moveWorkspaceRevisions(tenant: string, from: string, to: string, rename?: () => void, prepared = false): Promise<void> {
   const deps = S.backend;
   if (!deps || from === "@library" || to === "@library") {
     rename?.();
@@ -729,9 +729,12 @@ export async function moveWorkspaceRevisions(tenant: string, from: string, to: s
     await Promise.all(befores.map((b) => b?.catch(() => {})));
     // Nothing is queued for the new name (no folder has it); what a dead
     // process left for it is stale.
-    dropJournal(tenant, to);
-    await deps.revisions.move(tenant, from, to);
-    await moveWorkspaceOutputs(tenant, from, to).catch(async (err) => {
+    if (!prepared) dropJournal(tenant, to);
+    if (!prepared || await deps.revisions.head({ tenant, workspace: from }) || await deps.revisions.head({ tenant, workspace: from, scope: "state" })) {
+      await deps.revisions.move(tenant, from, to);
+    }
+    await moveWorkspaceOutputs(tenant, from, to, prepared).catch(async (err) => {
+      if (prepared) throw err;
       await deps.revisions.move(tenant, to, from).catch((e) => opsError("revisions.move_back_failed", e, { tenant, workspace: from, to }));
       throw err;
     });
@@ -739,6 +742,7 @@ export async function moveWorkspaceRevisions(tenant: string, from: string, to: s
       try {
         rename();
       } catch (err) {
+        if (prepared) throw err;
         await deps.revisions.move(tenant, to, from).catch((e) => opsError("revisions.move_back_failed", e, { tenant, workspace: from, to }));
         await moveWorkspaceOutputs(tenant, to, from).catch((e) => opsError("run_outputs.move_back_failed", e, { tenant, workspace: from, to }));
         throw err;
