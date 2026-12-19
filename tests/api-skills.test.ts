@@ -245,3 +245,24 @@ test("restoring a skill needs only the blobs inside its version's folder", async
   await removeSkill(s, first.id, second.version, "editor");
   assert.equal(fs.readFileSync(path.join(s.root, "reports/SKILL.md"), "utf8"), upload("First").files[0].content);
 });
+
+test("a moved publication keeps releases under a fresh skill ID", async (t) => {
+  const { moveSkillIds, setMovedSkillIds } = await import("../src/api-skills.ts");
+  const source = project("move-skills");
+  const { result } = await publish(source, "Before move");
+  await publish(source, "Last release", result.id);
+  const mapping = await moveSkillIds(tenant, source.scope, tenant, "incoming", "move-123");
+  assert.equal(mapping.links[0].from, result.id);
+  assert.notEqual(mapping.links[0].to, result.id);
+  renameWorkspace(tenant, source.scope, "incoming");
+  const target = project("incoming");
+  setMovedSkillIds((_tenant, scope) => scope === target.scope ? mapping.ids : undefined);
+  t.after(() => setMovedSkillIds(() => undefined));
+  await assert.rejects(getSkill(target, result.id), { status: 404 });
+  const moved = await getSkill(target, mapping.links[0].to);
+  assert.deepEqual(skillVersions(moved).map((r) => r.description), ["Last release", "Before move"]);
+  await removeSkill(target, moved.id, undefined, "editor");
+  const { result: recreated } = await publish(target, "Recreated");
+  assert.equal(recreated.id, moved.id);
+  assert.equal(skillVersions(await getSkill(target, recreated.id))[0].description, "Recreated");
+});

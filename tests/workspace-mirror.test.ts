@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { writeWorkspaceFile, deleteWorkspacePath, workspaceDir, listWorkspaceFiles, listAccountFiles, accountDir, isPlatformPath } from "../src/store.ts";
+import { saveWorkspace, writeWorkspaceFile, deleteWorkspacePath, workspaceDir, listWorkspaceFiles, listAccountFiles, accountDir, isPlatformPath } from "../src/store.ts";
 import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore } from "../src/revision-store.ts";
 import {
@@ -577,4 +577,54 @@ test("a workspace deferred on a fresh pod leaves no folder behind (Codex r5)", a
   assert.equal(headsSeen(T, "bigdesk"), false, "no heads-seen marker for a copy not yet applied (Codex r7)");
   assert.equal(await syncFromHeads(T, "bigdesk"), "synced");
   assert.equal(fs.statSync(path.join(workspaceDir(T, "bigdesk"), "memory/n.md")).size, 9 * 1024 * 1024);
+});
+
+test("reusing a moved project's name replaces a stale mirror without adopting old edits", async (t) => {
+  const { setMirrorIncarnation } = await import("../src/mirror-base.ts");
+  t.after(() => setMirrorIncarnation(() => ""));
+  writeWorkspaceFile(T, W, "memory/old.md", "prior project");
+  await flushRevisions();
+  on(podB);
+  await syncFromHeads(T, W);
+  fs.writeFileSync(file("memory/old.md"), "stale edit");
+  on(podA);
+  await dropWorkspaceRevisions(T, W);
+  fs.rmSync(workspaceDir(T, W), { recursive: true });
+  await syncFromHeads(T, W);
+  setMirrorIncarnation(() => "recreated");
+  saveWorkspace(T, W, [{ path: "AGENTS.md", content: "---\nname: desk\n---\n" }, { path: "memory/new.md", content: "new project" }]);
+  await flushRevisions();
+  on(podB);
+  assert.equal(await reconcileWorkspace(T, W), null);
+  assert.equal(await syncFromHeads(T, W), "synced");
+  assert.equal(read("memory/old.md"), null);
+  assert.equal(read("memory/new.md"), "new project");
+});
+
+test("a sync interrupted by name reuse saves the generation it started downloading", async (t) => {
+  const { setMirrorIncarnation } = await import("../src/mirror-base.ts");
+  let generation = "old-instance";
+  setMirrorIncarnation(() => generation);
+  t.after(() => setMirrorIncarnation(() => ""));
+  writeWorkspaceFile(T, W, "memory/old.md", "prior project");
+  await flushRevisions();
+
+  const inner = fsBlobStore(path.join(shared, ".objects"));
+  setRevisionBackend({
+    blobs: {
+      ...inner,
+      async get(key) {
+        // The heads have already been selected when this download starts.
+        if (key.includes("/blobs/")) generation = "replacement";
+        return inner.get(key);
+      },
+    },
+    revisions: localRevisionStore(path.join(shared, ".revisions")),
+  }, ON);
+  on(podB);
+  assert.equal(await syncFromHeads(T, W), "synced");
+  assert.equal(generation, "replacement");
+  assert.equal(readMirrorBase(T, W)?.projectGeneration, "old-instance");
+  fs.writeFileSync(file("memory/old.md"), "stale local edit");
+  assert.equal(await reconcileWorkspace(T, W), null);
 });

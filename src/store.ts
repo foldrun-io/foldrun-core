@@ -3456,6 +3456,7 @@ export function writeWorkspaceFile(
   writeSourceFiles(tenant, workspace, dir, [{
     ...revisionFile(path.normalize(rel), before, after), mode: code ? 0o755 : undefined,
   }], meta);
+  return after;
 }
 
 /** Tell the platform, and never let its listener fail a write. */
@@ -4927,6 +4928,8 @@ export interface RunRecord {
    *  on the run's charges (model_usage, the ledger); nothing reads it to
    *  decide anything yet. */
   payer?: string;
+  /** Original billing organization for a terminal run imported by a project move. */
+  billingOrigin?: string;
   steps: StepRecord[];
 }
 
@@ -5715,6 +5718,7 @@ export interface RunSummary {
   checkpoint?: true;
   /** RunRecord.customer (FOL-168). */
   customer?: string;
+  billingOrigin?: string;
   /** RunRecord.allowedHosts (FOL-695). */
   allowedHosts?: string[];
   steps: RunSummaryStep[];
@@ -5780,6 +5784,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
     ...(run.context ? { context: run.context } : {}),
     ...(isCheckpointRun(run) ? { checkpoint: true as const } : {}),
     ...(run.customer ? { customer: run.customer } : {}),
+    ...(run.billingOrigin ? { billingOrigin: run.billingOrigin } : {}),
     ...(run.allowedHosts ? { allowedHosts: run.allowedHosts } : {}),
     // A budget gate (FOL-669) is a person's question whatever else the step says.
     awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && (s.waitFor !== "event" || (!!s.budgetGate && !s.budgetGate.answeredAt))),

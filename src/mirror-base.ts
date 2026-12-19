@@ -16,12 +16,22 @@ import { processState } from "./process-state.ts";
 
 export interface MirrorBase {
   workspaceHead: string | null;
+  projectGeneration?: string;
   stateHead: string | null;
   /** path → what the heads held for it at that sync (a path's base when this
    *  pod's change to it is published). */
   files: Record<string, { sha: string; mode: number }>;
   at: string;
 }
+
+const incarnation = processState("mirror-incarnation", () => ({
+  read: (_tenant: string, _workspace: string): string => "",
+}));
+export function setMirrorIncarnation(read: typeof incarnation.read) {
+  incarnation.read = read;
+}
+export const mirrorIncarnation = (tenant: string, workspace: string) =>
+  workspace === "@library" ? "" : incarnation.read(tenant, workspace);
 
 const GATE = processState("mirror-gate", () => ({ on: (() => false) as () => boolean }));
 

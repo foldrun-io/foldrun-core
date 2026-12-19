@@ -36,7 +36,7 @@
 import type { ManifestId } from "./manifest.ts";
 
 export type PinKind = "blob" | "manifest";
-export type HolderKind = "publish" | "run" | "revision";
+export type HolderKind = "publish" | "run" | "revision" | "move";
 
 export interface PinHolder {
   kind: HolderKind;

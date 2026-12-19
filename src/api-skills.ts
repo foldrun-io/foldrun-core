@@ -1,6 +1,7 @@
 // Releases and deletions are markers in source history. A release reads its
 // files from that revision's project or library snapshot.
 import fs from "node:fs";
+import { processState } from "./process-state.ts";
 import path from "node:path";
 import { createHash, randomInt } from "node:crypto";
 import { SKILL_IMPORT_BLOCKING, SKILL_IMPORT_LIMITS, skillNameCollision, skillShelf, type SkillImportWhere } from "./skill-import.ts";
@@ -18,6 +19,13 @@ import { withSourceLock } from "./source-lock.ts";
 
 const fail = (message: string, status: number) => Object.assign(new Error(message), { status });
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const skillMove = processState("skill-move", () => ({
+  ids: (_tenant: string, _scope: string): Record<string, string> | undefined => undefined,
+}));
+export function setMovedSkillIds(ids: typeof skillMove.ids) {
+  skillMove.ids = ids;
+}
+
 const ordered = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 type Files = Map<string, string>;
 type Modes = Record<string, number>;
@@ -35,7 +43,7 @@ export function apiSkillShelf(tenant: string, where: SkillImportWhere): SkillShe
   return { tenant, scope: "workspace" in where ? where.workspace : "@library", root: skillShelf(tenant, where).root };
 }
 
-function skillId(shelf: SkillShelf, directory: string, flat = false) {
+function skillId(shelf: Pick<SkillShelf, "tenant" | "scope">, directory: string, flat = false) {
   return "skill_" + hash(JSON.stringify([shelf.tenant, shelf.scope === "@library" ? "team" : "project", directory, ...(flat ? ["flat"] : [])])).slice(0, 32);
 }
 
@@ -86,7 +94,7 @@ function readFiles(shelf: SkillShelf, entry: Entry, modes: Modes): Files {
 
 // A restore starts from the target's version history. Follow its edge while
 // walking backwards, then replay the surviving markers in publication order.
-function skillHistory(rows: Pick<RevisionSummary, "id" | "message" | "restoredFrom">[], at?: string) {
+function skillHistory(rows: Pick<RevisionSummary, "id" | "message" | "restoredFrom">[], at?: string, ids?: Record<string, string>) {
   let seek = at;
   const events: { m: Marker; revision: string }[] = [];
   for (const row of rows) {
@@ -99,6 +107,7 @@ function skillHistory(rows: Pick<RevisionSummary, "id" | "message" | "restoredFr
     if (!m || !isOneSegment(m.directory) || !/^skill_[a-f0-9]{32}$/.test(m.id) ||
         !["publish", "create", "delete-version", "delete"].includes(m.action) || !Number.isFinite(Date.parse(m.at))) continue;
     if (m.release && ![m.release.version, m.release.name, m.release.description, m.release.digest].every(v => typeof v === "string")) continue;
+    m.id = ids?.[m.id] ?? m.id;
     events.push({ m, revision: row.id });
   }
   const skills = new Map<string, Skill>();
@@ -153,7 +162,8 @@ export async function restoreChangesVersions(tenant: string, scope: string, to: 
 }
 
 async function recordsOnShelf(shelf: SkillShelf) {
-  const history = skillHistory(await historyRows(shelf.tenant, shelf.scope));
+  const ids = skillMove.ids(shelf.tenant, shelf.scope);
+  const history = skillHistory(await historyRows(shelf.tenant, shelf.scope), undefined, ids);
   const skills: Skill[] = [];
   for (const entry of entries(shelf)) {
     const key = entry.directory + (entry.flat ? ".md" : "/");
@@ -168,13 +178,46 @@ async function recordsOnShelf(shelf: SkillShelf) {
       const { description } = readSkillFront(text).data;
       if (typeof description !== "string" || !description.trim()) continue;
       const at = fs.statSync(file).mtime.toISOString();
-      skills.push({ ...entry, id: skillId(shelf, entry.directory, entry.flat), display_title: null, versions: [], created_at: at, updated_at: at });
+      const id = skillId(shelf, entry.directory, entry.flat);
+      skills.push({ ...entry, id: ids?.[id] ?? id, display_title: null, versions: [], created_at: at, updated_at: at });
     } catch (err) { if (!isRecordError(err)) throw err; }
   }
   // Deleting the last version leaves an addressable skill with no files.
   for (const s of history.values()) if (!s.versions.length) skills.push(s);
   if (new Set(skills.map(s => s.id)).size !== skills.length) throw fail("two source entries claim the same skill id", 409);
   return skills;
+}
+
+export async function moveSkillIds(tenant: string, project: string, target: string, destination: string, moveId: string) {
+  const shelf = apiSkillShelf(tenant, { workspace: project });
+  const dest = { tenant: target, scope: destination };
+  const rows = await historyRows(tenant, project);
+  const raw = skillHistory(rows);
+  const previous = skillMove.ids(tenant, project);
+  const ids: Record<string, string> = {};
+  const links: { from: string; to: string }[] = [];
+  for (const skill of await recordsOnShelf(shelf)) {
+    const key = skill.directory + (skill.flat ? ".md" : "/");
+    const from = raw.get(key)?.id ?? skillId(shelf, skill.directory, skill.flat);
+    const to = "skill_" + hash(JSON.stringify([target, destination, moveId, key])).slice(0, 32);
+    ids[from] = to;
+    ids[skill.id] = to;
+    ids[skillId(dest, skill.directory, skill.flat)] = to;
+    links.push({ from: previous?.[from] ?? skill.id, to });
+  }
+  // Historical markers can become visible after a revision restore.
+  for (const row of rows) {
+    if (!row.message.startsWith(SKILL_HISTORY_PREFIX)) continue;
+    try {
+      const id = JSON.parse(row.message.slice(SKILL_HISTORY_PREFIX.length))?.id;
+      if (typeof id === "string" && /^skill_[a-f0-9]{32}$/.test(id)) {
+        ids[id] ??= "skill_" + hash(JSON.stringify([target, destination, moveId, id])).slice(0, 32);
+      }
+    } catch {
+      // Older installations let any text use the revision message prefix.
+    }
+  }
+  return { ids, links };
 }
 
 export async function listSkills(shelf: SkillShelf) {
@@ -277,7 +320,8 @@ export function publishSkill(shelf: SkillShelf, id: string | undefined, upload: 
     const error = findings.find(f => f.level === "error" || SKILL_IMPORT_BLOCKING.has(f.rule));
     if (error) throw fail(`${error.file}: ${error.message} (${error.rule})`, 400);
     const at = new Date().toISOString();
-    const s: Skill = id === undefined ? { directory, flat: false, id: skillId(shelf, directory), display_title: title, versions: [], created_at: at, updated_at: at }
+    const defaultId = skillId(shelf, directory);
+    const s: Skill = id === undefined ? { directory, flat: false, id: skillMove.ids(shelf.tenant, shelf.scope)?.[defaultId] ?? defaultId, display_title: title, versions: [], created_at: at, updated_at: at }
       : await getSkill(shelf, id);
     if (s.directory !== directory) throw fail("the version must use this skill's directory", 400);
     const original = live(shelf, s);
