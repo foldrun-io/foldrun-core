@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.1.0] — 2026-12-19
+
+### New in the public API
+
+- `lockFileForProcess` from `@foldrun/core`
+
+- Describe frontmatter by execution environment and test runner parity ([b971d0e](https://github.com/foldrun-io/foldrun-core/commit/b971d0e))
+- fix(failure): recognize sandbox exit 143 after a requested stop (FOL-740) ([deab27e](https://github.com/foldrun-io/foldrun-core/commit/deab27e))
+- Verify SQLite warning filtering and fallback on earlier Node versions ([1a2e19f](https://github.com/foldrun-io/foldrun-core/commit/1a2e19f))
+- Support file writers on Node builds without SQLite ([39be1bd](https://github.com/foldrun-io/foldrun-core/commit/39be1bd))
+- Preserve existing install key material byte for byte ([7e24571](https://github.com/foldrun-io/foldrun-core/commit/7e24571))
+- Sync the published hook generation directory ([3f9f46a](https://github.com/foldrun-io/foldrun-core/commit/3f9f46a))
+- Keep vault lock inodes outside replaceable account directories ([f75ec2c](https://github.com/foldrun-io/foldrun-core/commit/f75ec2c))
+- Keep existing lock-file protocol for unrelated writers ([ed795da](https://github.com/foldrun-io/foldrun-core/commit/ed795da))
+- Serialize and atomically publish hook generations ([8094bbb](https://github.com/foldrun-io/foldrun-core/commit/8094bbb))
+- Hold file mutations under a process-lifetime write lock ([a3c33e0](https://github.com/foldrun-io/foldrun-core/commit/a3c33e0))
+- Publish one synced install key on first use ([8938511](https://github.com/foldrun-io/foldrun-core/commit/8938511))
+
 ## [86.0.0] — 2026-12-19
 
 ### Breaking changes
