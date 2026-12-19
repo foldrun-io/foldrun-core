@@ -103,7 +103,7 @@ function secretsFile(tenant: string, workspace?: string) {
  *  the run's scratch. Plain values have no kind. */
 export type SecretKind = "oauth2" | "service-account" | "file" | "ssh" | "api" | "client-cert" | "identity" | "token-exchange";
 
-interface StoredSecret {
+export interface StoredSecret {
   iv: string;
   tag: string;
   data: string;
@@ -236,6 +236,29 @@ function sealRecord(
   return rec;
 }
 
+/** Classify a stored grant without disclosing its recipe or opening it elsewhere. */
+export function isStoredProjectOAuth(tenant: string, project: string, name: string, record: StoredSecret): boolean {
+  return record.kind === "oauth2" || isOAuth2Value(openRecord(tenant, project, name, record) ?? "");
+}
+
+/** Prepare project vault records for an ownership transaction. Values never
+ * leave the vault implementation. OAuth grants require fresh authorization. */
+export function rewrapProjectVault(
+  source: { tenant: string; project: string },
+  target: { tenant: string; project: string },
+  records: Record<string, StoredSecret>,
+): Record<string, StoredSecret> {
+  return Object.fromEntries(Object.entries(records).flatMap(([name, record]) => {
+    if (record.kind === "oauth2") return [];
+    const value = openRecord(source.tenant, source.project, name, record);
+    if (value === null) throw new Error("The project vault could not be verified.");
+    if (isOAuth2Value(value)) return [];
+    const sealed = sealRecord(target.tenant, target.project, name, value, record, true);
+    if (openRecord(target.tenant, target.project, name, sealed) !== value) throw new Error("The destination vault could not be verified.");
+    return [[name, sealed]];
+  }));
+}
+
 /** A record's value, opened for its place; null when it will not open. */
 function openRecord(tenant: string, workspace: string | undefined, name: string, rec: StoredSecret | undefined): string | null {
   if (!rec) return null;
@@ -281,7 +304,13 @@ export interface VaultStore {
 }
 
 /** One per process (process-state.ts): the dashboard's routes must see the store the boot registered. */
-const VAULT = processState("vault", () => ({ store: null as VaultStore | null }));
+const VAULT = processState("vault", () => ({
+  store: null as VaultStore | null,
+  inherit: (_tenant: string, _workspace: string): boolean => true,
+}));
+export function setSecretInheritanceGuard(allowed: (tenant: string, workspace: string) => boolean) {
+  VAULT.inherit = allowed;
+}
 /** Register (or, with null, remove) the platform's vault store. None: files. */
 export function setVaultStore(store: VaultStore | null): void {
   VAULT.store = store;
@@ -606,7 +635,7 @@ export function setSecretSites(tenant: string, name: string, sites: string[], wo
 export function secretSites(tenant: string, names: string[], workspace?: string): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   const own = workspace ? read(tenant, workspace) : {};
-  const account = read(tenant);
+  const account = !workspace || VAULT.inherit(tenant, workspace) ? read(tenant) : {};
   for (const name of names) {
     // The record getSecret would take the VALUE from — the workspace's only
     // when it opens, else the account's. Picking by presence paired an
@@ -715,6 +744,7 @@ export function getSecret(
     const own = openRecord(tenant, workspace, name, read(tenant, workspace)[name]);
     if (own !== null) return { value: own, scope: "workspace" };
   }
+  if (workspace && !VAULT.inherit(tenant, workspace)) return null;
   const rec = read(tenant)[name];
   if (workspace && !usableIn(rec, workspace)) return null;
   const shared = openRecord(tenant, undefined, name, rec);
@@ -733,6 +763,7 @@ export function secretWithSites(
     const own = openRecord(tenant, workspace, name, rec);
     if (own !== null) return { value: own, scope: "workspace", sites: [...(rec?.sites ?? [])] };
   }
+  if (workspace && !VAULT.inherit(tenant, workspace)) return null;
   const rec = read(tenant)[name];
   if (workspace && !usableIn(rec, workspace)) return null;
   const shared = openRecord(tenant, undefined, name, rec);
@@ -884,7 +915,7 @@ export interface SecretEntry {
 // store; with one it lists what that workspace actually resolves, marking
 // which scope each name comes from.
 export function listSecrets(tenant: string, workspace?: string): SecretEntry[] {
-  const records = Object.entries(read(tenant));
+  const records = !workspace || VAULT.inherit(tenant, workspace) ? Object.entries(read(tenant)) : [];
   const account = records
     // What a workspace resolves leaves out an account secret limited to
     // others: it is not set, as far as that workspace is concerned.

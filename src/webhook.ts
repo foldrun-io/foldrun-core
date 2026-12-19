@@ -2,7 +2,7 @@
 // identity under the install's secret key. Stable across restarts, unique
 // per flow, and rotating FOLDRUN_SECRET_KEY invalidates every hook at once.
 
-import { inboundId } from "./inbound.ts";
+import { inboundGeneration, inboundId } from "./inbound.ts";
 import { opsLog } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -87,9 +87,14 @@ export function rotateWebhook(tenant: string, workspace: string, flow: string, k
   return webhookPath(tenant, workspace, flow, kind);
 }
 
+function scopedIdentity(tenant: string, workspace: string, identity: string): string {
+  const generation = inboundGeneration(tenant, workspace);
+  return generation ? JSON.stringify([identity, generation]) : identity;
+}
+
 export function webhookToken(tenant: string, workspace: string, flow: string, gen = hookGeneration(tenant, workspace, flow)): string {
   const identity = gen === 0 ? `${tenant}/${workspace}/${flow}` : `${tenant}/${workspace}/${flow}#${gen}`;
-  return crypto.createHmac("sha256", installKey()).update(identity).digest("hex").slice(0, 32);
+  return crypto.createHmac("sha256", installKey()).update(scopedIdentity(tenant, workspace, identity)).digest("hex").slice(0, 32);
 }
 
 export function webhookPath(tenant: string, workspace: string, flow: string, kind: "webhook" | "email" = "webhook", token = webhookToken(tenant, workspace, flow)): string {
@@ -118,7 +123,7 @@ export function webhookHeaderPath(tenant: string, workspace: string, flow: strin
 export function approveToken(tenant: string, workspace: string, runId: string): string {
   return crypto
     .createHmac("sha256", installKey())
-    .update(`approve:${tenant}/${workspace}/${runId}`)
+    .update(scopedIdentity(tenant, workspace, `approve:${tenant}/${workspace}/${runId}`))
     .digest("hex")
     .slice(0, 32);
 }
@@ -146,7 +151,7 @@ export interface EventGate {
 export function eventToken(tenant: string, workspace: string, runId: string, gate?: EventGate): string {
   return crypto
     .createHmac("sha256", installKey())
-    .update(gate ? `event:${tenant}/${workspace}/${runId}#${gate.step}@${gate.at}` : `event:${tenant}/${workspace}/${runId}`)
+    .update(scopedIdentity(tenant, workspace, gate ? `event:${tenant}/${workspace}/${runId}#${gate.step}@${gate.at}` : `event:${tenant}/${workspace}/${runId}`))
     .digest("hex")
     .slice(0, 32);
 }

@@ -45,6 +45,7 @@ import { approveLinkPath, approveLinkTtlMs } from "./approvals.ts";
 import { legacyGateMark, legacyGateWaiting, legacyStepGateId } from "./gate-answer.ts";
 import { noteSecretUse, healthKey } from "./secret-health.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
+import { processState } from "./process-state.ts";
 import { platform, type MailFace } from "./platform.ts";
 import { readMailFace, sendMail, type MailCategory } from "./mail.ts";
 import { personStopped } from "./failure.ts";
@@ -166,7 +167,17 @@ export interface NotifyConfig {
 
 const DEFAULT_EVENTS = ["failed", "awaiting-approval"];
 
+const outbound = processState("outbound-notifications", () => ({ allowed: (_tenant: string, _workspace: string, _config: NotifyConfig | null): boolean => true }));
+export function setOutboundNotificationGuard(allowed: typeof outbound.allowed) {
+  outbound.allowed = allowed;
+}
+
 export function notifyConfig(tenant: string, workspace: string): NotifyConfig | null {
+  const config = configuredNotifications(tenant, workspace);
+  return outbound.allowed(tenant, workspace, config) ? config : null;
+}
+
+export function configuredNotifications(tenant: string, workspace: string): NotifyConfig | null {
   const raw =
     (readAgentsMd(workspaceDir(tenant, workspace))?.data.notify as unknown) ??
     (readAgentsMd(accountDir(tenant))?.data.notify as unknown);

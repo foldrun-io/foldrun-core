@@ -180,3 +180,33 @@ test("the sites reported for a secret come from the record its value comes from"
   assert.equal(s.getSecret("pair", "SAME_NAME", "w")?.value, "account-value");
   assert.deepEqual(s.secretSites("pair", ["SAME_NAME"], "w").SAME_NAME, ["api.good.example"], "never the tampered workspace sites with the account value");
 });
+
+test("project rewrap omits OAuth recipes stored through the generic value path", () => {
+  s.setSecret("acme", "UNTAGGED_OAUTH", '@oauth2 {"refresh_token":"test-grant"}', "ops");
+  s.setSecret("acme", "PLAIN_MOVE", "ordinary secret", "ops");
+  const { UNTAGGED_OAUTH, PLAIN_MOVE } = readJson(file("acme", "ops"));
+  const records = { UNTAGGED_OAUTH, PLAIN_MOVE };
+  assert.equal(records.UNTAGGED_OAUTH.kind, undefined);
+  const rewrapped = s.rewrapProjectVault({ tenant: "acme", project: "ops" }, { tenant: "other", project: "ops" }, records);
+  assert.equal(rewrapped.UNTAGGED_OAUTH, undefined);
+  assert.ok(rewrapped.PLAIN_MOVE);
+});
+
+test("an unconfirmed moved project sees its own secret metadata and no inherited bindings", (t) => {
+  fs.mkdirSync(path.join(data, "guarded", "workspaces", "incoming"), { recursive: true });
+  s.setSecret("guarded", "INHERITED", "account-value");
+  s.setSecretSites("guarded", "INHERITED", ["account.example"]);
+  s.setSecret("guarded", "PROJECT_ONLY", "project-value", "incoming");
+  s.setSecretSites("guarded", "PROJECT_ONLY", ["project.example"], "incoming");
+  s.setSecretInheritanceGuard((_tenant, workspace) => workspace !== "incoming");
+  t.after(() => s.setSecretInheritanceGuard(() => true));
+
+  assert.equal(s.getSecret("guarded", "INHERITED", "incoming"), null);
+  assert.deepEqual(s.listSecrets("guarded", "incoming").map(({ name }) => name), ["PROJECT_ONLY"]);
+  assert.deepEqual(s.secretSites("guarded", ["INHERITED", "PROJECT_ONLY"], "incoming"), {
+    PROJECT_ONLY: ["project.example"],
+  });
+  assert.deepEqual(s.listSecrets("guarded").map(({ name }) => name), ["INHERITED"]);
+  s.setSecretInheritanceGuard(() => true);
+  assert.deepEqual(s.listSecrets("guarded", "incoming").map(({ name }) => name), ["INHERITED", "PROJECT_ONLY"]);
+});

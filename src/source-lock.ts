@@ -4,10 +4,22 @@ import { dataRoot } from "./paths.ts";
 import { records } from "./records.ts";
 import { withFileLock } from "./storage.ts";
 
+import { processState } from "./process-state.ts";
+
+const state = processState("source-lock", () => ({ checkWrite: undefined as ((tenant: string, scope: string) => Promise<void>) | undefined }));
+
+export function setSourceWriteGuard(guard: (tenant: string, scope: string) => Promise<void>) {
+  state.checkWrite = guard;
+}
+
 /** The dashboard and folder uploads serialize read/check/write on the same shelf. */
-export function withSourceLock<T>(tenant: string, scope: string, run: () => Promise<T>): Promise<T> {
+export function withSourceLock<T>(tenant: string, scope: string, run: () => Promise<T>, opts: { ownershipChange?: boolean } = {}): Promise<T> {
   const key = JSON.stringify(["source", tenant, scope]);
   const port = records();
-  return port ? port.lock(key, run) :
-    withFileLock(path.join(dataRoot(), tenant, ".locks", createHash("sha256").update(key).digest("hex")), run);
+  const guarded = async () => {
+    if (!opts.ownershipChange) await state.checkWrite?.(tenant, scope);
+    return run();
+  };
+  return port ? port.lock(key, guarded) :
+    withFileLock(path.join(dataRoot(), tenant, ".locks", createHash("sha256").update(key).digest("hex")), guarded);
 }

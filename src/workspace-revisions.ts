@@ -62,7 +62,7 @@ import {
   type Manifest,
   type ManifestEntry,
 } from "./manifest.ts";
-import { mirrorOn, localDisk, readMirrorBase, writeMirrorBase, dropMirrorBase, mirroredWorkspaces, headsSeen, noteHeadsSeen, dropHeadsSeen, type MirrorBase } from "./mirror-base.ts";
+import { mirrorOn, localDisk, readMirrorBase, mirrorIncarnation, writeMirrorBase, dropMirrorBase, mirroredWorkspaces, headsSeen, noteHeadsSeen, dropHeadsSeen, type MirrorBase } from "./mirror-base.ts";
 import { headsOf, loadManifest, manifestsAt, manifestsOf, publish, restore, requestDigest, stateOpId, BlobMissing, PublishError, type Deps, type Heads, type PublishResult } from "./publish.ts";
 import { OpIdReused, type HeadIds, type Revision, type WorkspaceRef } from "./revision-store.ts";
 import { pruneStateRevisions, type StateRetention } from "./state-retention.ts";
@@ -1319,6 +1319,16 @@ function staleFolder(tenant: string, workspace: string, heads: Heads): void {
  *  whole tree. */
 async function commitEntry(deps: Deps, tenant: string, workspace: string, entry: Entry): Promise<PublishResult | null> {
   const ws: WorkspaceRef = { tenant, workspace };
+  const mirrored = mirrorOn();
+  const synced = mirrored ? readMirrorBase(tenant, workspace) : null;
+  let projectGeneration = synced ? synced.projectGeneration ?? "" : undefined;
+  if (mirrored && !synced) {
+    try {
+      projectGeneration = mirrorIncarnation(tenant, workspace);
+    } catch (err) {
+      opsError("revisions.mirror_note_failed", err, { tenant, workspace }, "warn");
+    }
+  }
   const heads = await headsOf(deps, ws);
   const head = await manifestsAt(deps, tenant, heads);
   const bytes = new Map<string, Buffer>();
@@ -1341,7 +1351,6 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
   // base, so one made meanwhile on another pod is a conflict (both kept),
   // never overwritten (Codex review). Syncs wait while entries are queued, so
   // the record still says what the writer saw.
-  const synced = mirrorOn() ? readMirrorBase(tenant, workspace) : null;
   const plainBase = (rel: string, was: ManifestEntry | undefined): string | null =>
     synced ? (synced.files[rel] ? entryId(synced.files[rel]) : null) : was ? entryId(was) : null;
 
@@ -1427,7 +1436,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
             if (!b) throw new Error(`the journal lost the bytes for ${sha.slice(0, 12)}…`);
             return b;
           },
-        }), new Set(entry.files.filter(f => f.sourceEntry !== undefined).map(f => f.path)));
+        }), projectGeneration, new Set(entry.files.filter(f => f.sourceEntry !== undefined).map(f => f.path)));
       } catch (err) {
         // Never "done" by itself: a side that finished is found by sidesDone on
         // the next look. One that keeps answering OpIdReused without having
@@ -1481,7 +1490,10 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
   // empty disk at start would otherwise publish every file as deleted. Its
   // own writes reach the head through the journal; the reconcile waits for a
   // sync to say what "changed here" means.
-  if (mirrorOn() && !readMirrorBase(tenant, workspace)) return null;
+  const mirrorBase = mirrorOn() ? readMirrorBase(tenant, workspace) : undefined;
+  if (mirrorBase === null) return null;
+  const projectGeneration = mirrorBase?.projectGeneration ?? "";
+  if (mirrorBase && projectGeneration !== mirrorIncarnation(tenant, workspace)) return null;
   // This pod's own disk with the mirror off: nothing brings the folder to the
   // heads, so it is not the truth about anything either — an emptyDir after a
   // restart would publish every file as deleted (Kousha's review, 14 Nov 2026).
@@ -1550,7 +1562,7 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
         // the sha, so a file that changed since the scan fails this repair (the
         // mark is put back and the next one sees the new bytes).
         bytesOf: async (sha) => fs.promises.readFile(onDisk.get(sha)!),
-      }));
+      }), projectGeneration);
     } finally {
       await release();
     }
@@ -1568,13 +1580,16 @@ async function reconcileNow(tenant: string, workspace: string, by = "reconcile")
  *  paths. A path that conflicted kept the head's version (this pod's is the
  *  conflict copy beside it), so this pod takes the head's version too — unless
  *  the file changed here again since. Returns the result unchanged. */
-async function afterPublish(deps: Deps, ws: WorkspaceRef, changes: Changes, r: PublishResult, sourcePaths?: ReadonlySet<string>): Promise<PublishResult> {
+async function afterPublish(deps: Deps, ws: WorkspaceRef, changes: Changes, r: PublishResult, projectGeneration: string | undefined, sourcePaths?: ReadonlySet<string>): Promise<PublishResult> {
   noteHeadsSeen(ws.tenant, ws.workspace); // it has heads now, whether or not the mirror is on
   const mirrored = mirrorOn();
   if (!mirrored && (!sourcePaths?.size || !r.conflicts.length)) return r;
   try {
     const { tenant, workspace } = ws;
-    const base: MirrorBase = readMirrorBase(tenant, workspace) ?? { workspaceHead: null, stateHead: null, files: {}, at: new Date().toISOString() };
+    const previous = readMirrorBase(tenant, workspace);
+    const base: MirrorBase = previous ?? {
+      workspaceHead: null, stateHead: null, files: {}, at: new Date().toISOString(), projectGeneration,
+    };
     const conflicted = new Set(r.conflicts.map((c) => c.path));
     const dir = folderOf(tenant, workspace);
     let head: Record<string, ManifestEntry> | null = null;
@@ -1619,7 +1634,9 @@ async function afterPublish(deps: Deps, ws: WorkspaceRef, changes: Changes, r: P
         delete base.files[p];
       }
     }
-    if (mirrored) writeMirrorBase(tenant, workspace, { ...base, at: new Date().toISOString() });
+    if (mirrored && (previous || projectGeneration !== undefined)) {
+      writeMirrorBase(tenant, workspace, { ...base, at: new Date().toISOString() });
+    }
   } catch (err) {
     opsError("revisions.mirror_note_failed", err, { tenant: ws.tenant, workspace: ws.workspace }, "warn");
   }
@@ -1689,7 +1706,16 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
     dropMirrorBase(tenant, workspace);
     base = null;
   }
+  const projectGeneration = mirrorIncarnation(tenant, workspace);
   const heads = await headsOf(deps, { tenant, workspace });
+  if (projectGeneration !== mirrorIncarnation(tenant, workspace)) return "skipped";
+  if (base && (base.projectGeneration ?? "") !== projectGeneration && workspace !== "@library") {
+    if (busy()) return "skipped";
+    fs.rmSync(dir, { recursive: true, force: true });
+    dropMirrorBase(tenant, workspace);
+    base = null;
+    notifyWorkspaceChanged(tenant, workspace, "delete");
+  }
   if (!heads.workspace && !heads.state) {
     if (!base) return "absent";
     if (busy()) return "skipped";
@@ -1861,13 +1887,13 @@ async function syncNow(tenant: string, workspace: string, smallOnly = false): Pr
   // A file the heads have that could not be put in place (a link, a folder in
   // the way) keeps the old head ids, so every pass looks again rather than
   // answering "unchanged" until the next commit (Codex review).
-  writeMirrorBase(tenant, workspace, { ...(blocked ? { workspaceHead: base?.workspaceHead ?? null, stateHead: base?.stateHead ?? null } : ids), files: next, at: new Date().toISOString() });
+  writeMirrorBase(tenant, workspace, { ...(blocked ? { workspaceHead: base?.workspaceHead ?? null, stateHead: base?.stateHead ?? null } : ids), files: next, at: new Date().toISOString(), projectGeneration });
   finished = true;
   if (ownChanges) requestReconcile(tenant, workspace);
   if (wrote && workspace !== "@library") notifyWorkspaceChanged(tenant, workspace, "write");
   return "synced";
   } finally {
-    if (!finished && touched) writeMirrorBase(tenant, workspace, { workspaceHead: base?.workspaceHead ?? null, stateHead: base?.stateHead ?? null, files: progress, at: new Date().toISOString() });
+    if (!finished && touched) writeMirrorBase(tenant, workspace, { workspaceHead: base?.workspaceHead ?? null, stateHead: base?.stateHead ?? null, files: progress, at: new Date().toISOString(), projectGeneration });
   }
 }
 

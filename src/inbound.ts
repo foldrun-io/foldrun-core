@@ -2,6 +2,7 @@
 // shared install key. The type is authenticated too: a public card ID cannot
 // be repurposed as a webhook. No reverse lookup or scan of customer data.
 import { createCipheriv, createDecipheriv, createHmac } from "node:crypto";
+import { processState } from "./process-state.ts";
 import { installKeyMaterial } from "./secrets.ts";
 
 export type InboundKind = "webhook" | "email" | "event" | "a2a";
@@ -11,14 +12,23 @@ export interface InboundTarget {
   workspace: string;
   name: string;
   token: string;
+  generation?: string;
 }
 
 function key(label: string) {
   return createHmac("sha256", installKeyMaterial()).update("inbound/v1/" + label).digest();
 }
 
+const state = processState("inbound", () => ({ generation: (_tenant: string, _project: string): string => "" }));
+export function setInboundGeneration(resolve: (tenant: string, project: string) => string) {
+  state.generation = resolve;
+}
+
+export const inboundGeneration = (tenant: string, project: string) => state.generation(tenant, project);
+
 export function inboundId(kind: InboundKind, tenant: string, workspace: string, name: string, token = ""): string {
-  const body = Buffer.from(JSON.stringify([tenant, workspace, name, token]));
+  const generation = inboundGeneration(tenant, workspace);
+  const body = Buffer.from(JSON.stringify([tenant, workspace, name, token, ...(generation ? [generation] : [])]));
   // A keyed nonce for this exact plaintext under a separate key per kind.
   // Re-reading a URL produces the same address. Rotation changes its token.
   const nonce = createHmac("sha256", key(kind + "/nonce")).update(body).digest().subarray(0, 12);
@@ -38,8 +48,8 @@ export function openInboundId(id: string): InboundTarget | null {
   decipher.setAuthTag(data.subarray(-16));
   try {
     const plain = Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]);
-    const [tenant, workspace, name, token] = JSON.parse(plain.toString());
-    return { kind, tenant, workspace, name, token };
+    const [tenant, workspace, name, token, generation] = JSON.parse(plain.toString());
+    return { kind, tenant, workspace, name, token, ...(generation ? { generation } : {}) };
   } catch {
     return null;
   }
