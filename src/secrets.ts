@@ -78,9 +78,23 @@ export function installKeyMaterial(): string {
   }
   fs.mkdirSync(dataRoot(), { recursive: true });
   if (!fs.existsSync(keyFile())) {
-    fs.writeFileSync(keyFile(), crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
+    const candidate = path.join(dataRoot(), `.secret-key.${crypto.randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(candidate, crypto.randomBytes(32).toString("hex"), { flag: "wx", mode: 0o600, flush: true });
+      try {
+        fs.linkSync(candidate, keyFile());
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+      const dir = fs.openSync(dataRoot(), "r");
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    } finally {
+      fs.rmSync(candidate, { force: true });
+    }
   }
-  return fs.readFileSync(keyFile(), "utf8");
+  const winner = fs.readFileSync(keyFile(), "utf8");
+  if (!/^[0-9a-f]{64}$/.test(winner) || winner.length !== 64) throw new Error("Invalid install key file");
+  return winner;
 }
 
 function masterKey(): Buffer {
