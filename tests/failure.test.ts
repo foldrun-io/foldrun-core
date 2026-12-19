@@ -457,6 +457,24 @@ test("Codex r3 (FOL-740): a run: command refused a site keeps the site", () => {
   assert.deepEqual([f.class, f.kind, f.host], ["policy_denied", "network", "api.example.com"]);
 });
 
+test("a run: line refused before it starts is the flow's setting, with a fix; wanting a sandbox stays the install's", () => {
+  const why = (reason: string) => explainFailure(`run: ${reason} — the command did not run`);
+  const bash = why("this agent may not use Bash (its tools:, disallowedTools: or permissionMode: plan), and a run: line runs with the agent's own rights");
+  assert.deepEqual([bash.class, bash.kind], ["policy_denied", "code"]);
+  assert.match(bash.fix ?? "", /Bash in its tools:/);
+  for (const r of ["the command is empty", "verify: judge: is a model call; a run: line checks its work with contains:, matches:, file: or a shell command", "a tool.before hook refused it", "the shell check refused it"]) {
+    const f = why(r);
+    assert.deepEqual([f.class, f.kind], ["policy_denied", "code"], r);
+    assert.ok(f.fix, r);
+  }
+  for (const r of ["a run: line runs only inside its sandbox, and this executor is not in one", "a run: line runs only in an isolated sandbox, and agents here run in this process with no sandbox — set FOLDRUN_RUN_ISOLATION=container (Docker) to run it on this machine", "the lambda executor does not say it runs commands, so nothing is sent to it"]) {
+    assert.equal(why(r).class, "platform_error", r);
+  }
+  // A stop before the command started is still a stop; the command's own exit is still its code.
+  assert.equal(why("the run was stopped before the command started").class, "cancelled");
+  assert.equal(explainFailure("run: the command exited 2 — boom").class, "user_code_error");
+});
+
 test("old and new compute pool messages produce the same scoped refusal", () => {
   for (const [old, current, scope] of [["workspace", "project", "workspace"], ["account", "organization", "account"]]) {
     const legacy = explainFailure(`this step holds 8 GiB, more than this ${old}'s 4 GiB for all its running steps`);
