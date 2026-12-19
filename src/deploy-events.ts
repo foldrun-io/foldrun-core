@@ -47,8 +47,10 @@ export function saveDeployEvent(tenant: string, workspace: string, event: Deploy
   if (done) fs.rmSync(file, { force: true });
   else {
     const tmp = path.join(dir, randomUUID() + ".tmp");
-    fs.writeFileSync(tmp, JSON.stringify(event), { flag: "wx", flush: true, mode: 0o600 });
-    fs.renameSync(tmp, file);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(event), { flag: "wx", flush: true, mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } finally { fs.rmSync(tmp, { force: true }); }
   }
   for (const folder of [dir, path.dirname(dir)]) {
     const fd = fs.openSync(folder, "r");
