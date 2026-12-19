@@ -54,3 +54,16 @@ test("check warns when a fractional agent CPU request exceeds the project ceilin
   ], { only: ["config/cap-raised"] });
   assert.ok(findings.some(f => /agents\/a\/agent.md sets compute.vcpu to 0.75; AGENTS.md sets the ceiling to 0.5/.test(f.message)));
 });
+
+test("a value that is not a finite number from 0 never becomes a ceiling nor hides one", () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, "3" as unknown as number]) {
+    const { values, raised } = resolveCaps([
+      { source: "team", values: { budget: bad } },
+      { source: "flow", values: { budget: 5 } },
+      { source: "run", values: { budget: bad } },
+    ]);
+    assert.deepEqual(values, { budget: 5 }, String(bad));
+    assert.deepEqual(raised.map(cap => cap.source), ["run"], String(bad));
+  }
+  assert.deepEqual(resolveCaps([{ source: "flow", values: { retries: 0 } }, { source: "run", values: { retries: 2 } }]).values, { retries: 0 });
+});
