@@ -22,8 +22,32 @@ const UNITS = ["metric", "imperial"] as const;
 
 export type FieldType = "string" | "number" | "boolean" | "list" | "object";
 
+export const FIELD_PLACES = {
+  reader: { cloud: "Shared field reader", local: "Shared field reader" },
+  caps: { cloud: "Run executor applies the ceiling", local: "Run executor applies the ceiling" },
+  grants: { cloud: "Runner resolves the grant", local: "Runner resolves the grant" },
+  budget: { cloud: "Runner checks the spending budget", local: "Runner checks the spending budget" },
+  compatibility: { cloud: "See compatibility behavior in the field description", local: "See compatibility behavior in the field description" },
+  scheduler: { cloud: "Platform service", local: "No platform service in a manual run" },
+  compute: { cloud: "Kubernetes resource limits", local: "No sandbox resource limit" },
+  sandbox: { cloud: "Own pod or parent sandbox", local: "Shared files and network, separate context for own" },
+  network: { cloud: "Egress policy at the proxy, according to enforcement settings", local: "No egress proxy around the process" },
+  runtime: { cloud: "Packages in the sandbox image", local: "Local package installation; system packages need a container" },
+  hooks: { cloud: "Runner and platform events", local: "Runner events; platform events need their service" },
+  secrets: { cloud: "Declared grants; host-bound secrets through the proxy", local: "Declared grants in the host process; no sandbox site binding" },
+  ask: { cloud: "Person inbox", local: "Local terminal" },
+  block: { cloud: "See each member field", local: "See each member field" },
+} as const;
+export type FieldPlace = keyof typeof FIELD_PLACES;
+
+export function fieldPlace(field: FieldSpec): FieldPlace {
+  return field.place ?? (field.legacy ? "compatibility" : "reader");
+}
+
 export interface FieldSpec {
   key: string;
+  /** Where the setting takes effect in a hosted run and a plain local run. */
+  place?: FieldPlace;
   /** What YAML may hand over. "list" is also offered where the runtime
    *  splits `a, b` on one line, so such fields list "string" too. */
   type: FieldType | FieldType[];
@@ -134,8 +158,8 @@ function header(kind: SchemaKind): FieldSpec[] {
 }
 
 const STEP_CAPS: FieldSpec[] = [
-  { key: "timeout", type: ["number", "string"], help: "maximum time per agent attempt, in seconds or as a duration (90s, 15m, 2h)" },
-  { key: "max_turns", type: ["number", "string"], help: "maximum model turns per agent attempt" },
+  { key: "timeout", place: "caps", type: ["number", "string"], help: "maximum time per agent attempt, in seconds or as a duration (90s, 15m, 2h)" },
+  { key: "max_turns", place: "caps", type: ["number", "string"], help: "maximum model turns per agent attempt" },
 ];
 
 const MODEL: FieldSpec = { key: "model", type: "string", modelName: true, help: "fable | opus | sonnet | haiku | ergo (the latest of each), a pinned version (opus-5.5), a full model id, or provider/model (any model behind foldrun's proxy)" };
@@ -146,7 +170,7 @@ const MODEL_DEFAULTS: FieldSpec[] = [
   { ...MODEL_EFFORT, help: "default effort for agents that set none" },
 ];
 
-const COMPUTE = { key: "compute", type: "object" } as const;
+const COMPUTE = { key: "compute", place: "compute", type: "object" } as const;
 
 const AGENT: FieldSpec[] = [
   ...STEP_CAPS,
@@ -154,27 +178,27 @@ const AGENT: FieldSpec[] = [
   MODEL_EFFORT,
   { ...COMPUTE, help: "{vcpu, memory, disk} for this agent’s sandbox; only narrows the flow, project and organization limits" },
   { key: "media", type: "string", values: ["text", "as-is"], help: "what an image handed to it becomes: text (the default — read on foldrun's servers, no image tokens) or as-is (it looks at the image itself: UIs, charts, designs); recordings and documents are always read into text" },
-  { key: "permissionMode", type: "string", values: ["plan"], help: "plan = read-only; no other mode changes anything here" },
-  { key: "tools", references: "tool", type: ["list", "string"], help: "the one grant list" },
+  { key: "permissionMode", place: "grants", type: "string", values: ["plan"], help: "plan = read-only; no other mode changes anything here" },
+  { key: "tools", place: "grants", references: "tool", type: ["list", "string"], help: "the one grant list" },
   { key: "tool_search", type: "boolean", help: "SDK steps use Claude Code's ToolSearch when deferrable definitions reach 10% of context. The foldrun engine uses search for more than 20 deferrable tools. Scripts stay loaded. Set false to load all granted tools up front." },
-  { key: "second_model", type: "string", help: "provider/model of ANOTHER provider than model:, who answers tools: [debate, review]; in foldrun code and in cloud runs, on foldrun's meter" },
-  { key: "disallowedTools", references: "tool", type: ["list", "string"], help: "subtract from what it would otherwise have" },
-  { key: "skills", references: "skill", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },
-  { key: "hooks", references: "hook", type: ["list", "string", "object"], help: "hook names — tool and agent hooks (tool.before, tool.after, agent.before, agent.after), and run.before hooks (on: run.before) asked before each direct run of this agent; failure.before, approval.*, secret.before and network.before hooks asked about this agent; a Claude Code hooks: object is read as none" },
+  { key: "second_model", place: "scheduler", type: "string", help: "provider/model of ANOTHER provider than model:, who answers tools: [debate, review]; in foldrun code and in cloud runs, on foldrun's meter" },
+  { key: "disallowedTools", place: "grants", references: "tool", type: ["list", "string"], help: "subtract from what it would otherwise have" },
+  { key: "skills", place: "grants", references: "skill", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },
+  { key: "hooks", place: "hooks", references: "hook", type: ["list", "string", "object"], help: "hook names — tool and agent hooks (tool.before, tool.after, agent.before, agent.after), and run.before hooks (on: run.before) asked before each direct run of this agent; failure.before, approval.*, secret.before and network.before hooks asked about this agent; a Claude Code hooks: object is read as none" },
   { key: "apis", type: "list", help: "an HTTP API as a tool" },
   { key: "mcpServers", type: "object", help: "MCP servers, name → {command | url, args, env, headers}" },
   { key: "remotes", type: "list", help: "outside A2A agents it may call — [{name, card: the https URL of its agent card, secret?: a vault NAME sent as a bearer token, description?}]" },
-  { key: "agents", references: "agent", type: ["list", "string"], help: "colleagues it may consult" },
-  { key: "subagents", references: "agent", type: ["list", "string"], help: "colleagues it may delegate to" },
-  { key: "sandbox", type: "string", values: ["own", "parent"], help: "when delegated to as a sub-agent: own = its own sandbox, tools, secrets and network; parent (default) = inside the delegating agent's" },
-  { key: "secrets", type: ["list", "string"], help: "keys it spends itself" },
-  { key: "budget", type: ["number", "string"], help: "USD per run" },
-  { key: "limits", type: "object", validated: true, help: "call limits, each time the agent runs" },
-  { key: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "open | trusted | none, sites, or {level, allow, defaults}" },
+  { key: "agents", place: "grants", references: "agent", type: ["list", "string"], help: "colleagues it may consult" },
+  { key: "subagents", place: "grants", references: "agent", type: ["list", "string"], help: "colleagues it may delegate to" },
+  { key: "sandbox", place: "sandbox", type: "string", values: ["own", "parent"], help: "when delegated to as a sub-agent: own = its own sandbox, tools, secrets and network; parent (default) = inside the delegating agent's" },
+  { key: "secrets", place: "secrets", type: ["list", "string"], help: "keys it spends itself" },
+  { key: "budget", place: "budget", type: ["number", "string"], help: "USD per run" },
+  { key: "limits", place: "caps", type: "object", validated: true, help: "call limits, each time the agent runs" },
+  { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "open | trusted | none, sites, or {level, allow, defaults}" },
   { key: "web", type: "object", validated: true, help: "providers for the web tool's actions" },
   { key: "provider", type: "object", help: "an Anthropic- or OpenAI-format endpoint for this agent" },
-  { key: "runtime", type: "object", help: "packages and system packages for its sandbox" },
-  { key: "ask", type: "object", help: "{timeout} for tools: [ask]" },
+  { key: "runtime", place: "runtime", type: "object", help: "packages and system packages for its sandbox" },
+  { key: "ask", place: "ask", type: "object", help: "{timeout} for tools: [ask]" },
   { key: "timezone", type: "string", ...LOCALE, help: "IANA name or offset" },
   { key: "language", type: "string", ...LOCALE, help: "BCP-47 tag" },
   { key: "region", type: "string", ...LOCALE, help: "two-letter country" },
@@ -188,15 +212,15 @@ const AGENT: FieldSpec[] = [
 const AGENTS_MD: FieldSpec[] = [
   ...STEP_CAPS,
   ...MODEL_DEFAULTS,
-  { key: "size", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
+  { key: "size", place: "compute", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
   { key: "foldrun_version", type: ["string", "number"], help: "the format version this organization targets" },
   { key: "mdagent_version", type: ["string", "number"], legacy: true, help: "older spelling of foldrun_version" },
   { key: "provider", type: "object", help: "the model endpoint every agent here uses unless it names its own" },
-  { key: "runtime", type: "object", help: "packages for agents that declare none" },
+  { key: "runtime", place: "runtime", type: "object", help: "packages for agents that declare none" },
   { key: "web", type: "object", validated: true, help: "web.browse defaults" },
-  { key: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "every agent's default network" },
-  { key: "limits", type: "object", validated: true, help: "per-agent call ceilings" },
-  { key: "hooks", references: "hook", type: ["list", "string"], help: "hooks every agent here runs, and the runner's and platform's hooks asked for everything here: run.before, run.after, failure.before, approval.*, secret.before, network.before, notify.before, deploy.before and deploy.after (a deploy reads the copy already live)" },
+  { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "every agent's default network" },
+  { key: "limits", place: "caps", type: "object", validated: true, help: "per-agent call ceilings" },
+  { key: "hooks", place: "hooks", references: "hook", type: ["list", "string"], help: "hooks every agent here runs, and the runner's and platform's hooks asked for everything here: run.before, run.after, failure.before, approval.*, secret.before, network.before, notify.before, deploy.before and deploy.after (a deploy reads the copy already live)" },
   { key: "timezone", type: "string", ...LOCALE, help: "default timezone" },
   { key: "language", type: "string", ...LOCALE, help: "default language" },
   { key: "region", type: "string", ...LOCALE, help: "default region" },
@@ -204,60 +228,60 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "units", type: "string", values: UNITS, normalize: "lowercase", ...LOCALE, help: "default units" },
   { key: "calendar", type: "string", ...LOCALE, help: "default calendar" },
   { key: "notify", type: ["string", "object"], help: "an email or URL told about failed runs and waiting approvals" },
-  { key: "budget", type: ["number", "string"], help: "USD per month, or N/day | N/week | N/month" },
-  { key: "priority", type: "string", values: PRIORITIES, help: "organization: where its runs stand in the queue" },
-  { key: "concurrency", type: ["number", "string"], help: "organization: runs at once" },
+  { key: "budget", place: "budget", type: ["number", "string"], help: "USD per month, or N/day | N/week | N/month" },
+  { key: "priority", place: "scheduler", type: "string", values: PRIORITIES, help: "organization: where its runs stand in the queue" },
+  { key: "concurrency", place: "scheduler", type: ["number", "string"], help: "organization: runs at once" },
   { ...COMPUTE, help: "{vcpu, memory, disk} the agents running here may hold together — the organization's pool, or this project's; only narrows the level above" },
-  { key: "alerts", type: "object", validated: true, help: "thresholds that tell notify: — failure_rate (30%), min_runs, credits_day, run_minutes, stale_days, cost_spike, runs_per_hour, new_host" },
+  { key: "alerts", place: "scheduler", type: "object", validated: true, help: "thresholds that tell notify: — failure_rate (30%), min_runs, credits_day, run_minutes, stale_days, cost_spike, runs_per_hour, new_host" },
   { key: "capture", type: "string", values: ["full", "metadata"], help: "what runs record of each tool call: full (its input and output, secrets masked) or metadata (name, size and time only)" },
-  { key: "network_enforce", type: "boolean", help: "true: a site off an agent's network: list is refused, not only named in the trace. The organization's or the project's true is enough" },
+  { key: "network_enforce", place: "network", type: "boolean", help: "true: a site off an agent's network: list is refused, not only named in the trace. The organization's or the project's true is enough" },
   { key: "telemetry", type: "object", validated: true, help: "send each run as an OpenTelemetry trace — otlp: <https …/v1/traces>, headers: { authorization: ${SECRET} }" },
-  { key: "deploy_block", type: "string", values: ["none", "secrets", "security"], help: "refuse a deploy on scanner findings: secrets (a key written in) or security (any security warning)" },
+  { key: "deploy_block", place: "scheduler", type: "string", values: ["none", "secrets", "security"], help: "refuse a deploy on scanner findings: secrets (a key written in) or security (any security warning)" },
   { key: "judge", type: "object", validated: true, help: "the model every judge: here grades with — {model: haiku | sonnet | opus | fable or a pinned id, effort}; an eval's own model: wins" },
   { key: "schedule", type: ["string", "object"], validated: true, legacy: true, help: "refused: only a flow has a clock" },
 ];
 
 const FLOW: FieldSpec[] = [
   ...STEP_CAPS,
-  { key: "size", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
-  { key: "limits", type: "object", validated: true, help: "per-agent tool call ceilings, applied with project, organization and agent limits" },
-  { key: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "network ceiling for agents in this flow" },
-  { key: "trigger", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
-  { key: "schedule", type: "string", help: "cron, when trigger: schedule" },
-  { key: "timezone", type: "string", validated: true, help: "the zone its schedule reads in" },
+  { key: "size", place: "compute", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
+  { key: "limits", place: "caps", type: "object", validated: true, help: "per-agent tool call ceilings, applied with project, organization and agent limits" },
+  { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "network ceiling for agents in this flow" },
+  { key: "trigger", place: "scheduler", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
+  { key: "schedule", place: "scheduler", type: "string", help: "cron, when trigger: schedule" },
+  { key: "timezone", place: "scheduler", type: "string", validated: true, help: "the zone its schedule reads in" },
   ...MODEL_DEFAULTS,
-  { key: "overlap", type: "string", values: ["skip", "queue"], validated: true, help: "skip | queue" },
-  { key: "issues", type: "string", values: ["stay-open", "auto-close"], help: "what a good run does to this flow's open issues: stay-open (the default — a person resolves them) or auto-close" },
-  { key: "priority", type: "string", values: PRIORITIES, validated: true, help: "high | normal | low" },
-  { key: "catchup", type: "string", values: ["none", "last"], validated: true, help: "last | none" },
-  { key: "on", type: "string", values: ["completed", "failed", "blocked", "any"], validated: true, help: "trigger: flow — completed | failed | blocked | any" },
-  { key: "signature", type: "string", values: ["github", "stripe", "slack", "hmac", "standard"], validated: true, help: "standard (the Standard Webhooks spec: webhook-id/-timestamp/-signature) | github | stripe | slack | hmac" },
-  { key: "signing_secret", type: "string", help: "the NAME of the vault secret a webhook's signature is checked with — never the value" },
-  { key: "hooks", references: "hook", type: ["list", "string"], help: "run.before hooks (on: run.before) asked before each new run of this flow, at every door; run.after, failure.before, approval.*, secret.before, network.before and notify.before hooks for its runs; and, with trigger: webhook, webhook.before hooks (on: webhook.before) that answer at the door before any run: refuse, reply as the sender expects, or start" },
-  { key: "delivery", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first agent the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },
-  { key: "after", references: "flow", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
-  { key: "at", type: "string", help: "trigger: once — when" },
-  { key: "url", type: "string", help: "trigger: watch — the page watched; trigger: websocket — the wss:// address the platform holds open (https:// with protocol: sse)" },
-  { key: "every", type: ["string", "number"], help: "trigger: watch — how often" },
-  { key: "path", type: "string", help: "trigger: storage — the prefix under storage/" },
-  { key: "protocol", type: "string", values: ["websocket", "sse"], normalize: "trim-lowercase", validated: true, help: "trigger: websocket — websocket (the default) | sse: url: answers text/event-stream, resumed with Last-Event-ID" },
-  { key: "headers", type: "object", validated: true, help: "trigger: websocket — headers on the opening request; ${SECRET} is filled by the platform, over wss:// or https:// only" },
-  { key: "query", type: "object", validated: true, help: "trigger: websocket — query parameters on url:; ${SECRET} is filled by the platform, over wss:// or https:// only" },
-  { key: "protocols", type: ["list", "string"], validated: true, help: "trigger: websocket — Sec-WebSocket-Protocol values to offer, in order" },
-  { key: "send", type: ["list", "string", "object"], validated: true, help: "trigger: websocket — messages sent each time the socket opens (a subscribe frame); an object is sent as JSON; ${SECRET} filled, wss:// only" },
-  { key: "filter", type: "object", validated: true, help: "webhook, email, flow, storage or websocket trigger: the fields a delivery (a socket's message) must have to start a run — e.g. {action: [opened], sender: {type: {not_in: [Bot]}}}" },
-  { key: "idempotency", type: ["string", "boolean"], help: "a header name, or body:<field>, that marks a repeat delivery; none (or false) to turn off (signature: github defaults to x-github-delivery)" },
-  { key: "debounce", type: ["string", "number"], help: "wait for a burst to end" },
-  { key: "throttle", type: ["string", "number"], help: "at most one run per window" },
-  { key: "sla", type: ["string", "number"], help: "tell someone when a run outlives it" },
+  { key: "overlap", place: "scheduler", type: "string", values: ["skip", "queue"], validated: true, help: "skip | queue" },
+  { key: "issues", place: "scheduler", type: "string", values: ["stay-open", "auto-close"], help: "what a good run does to this flow's open issues: stay-open (the default — a person resolves them) or auto-close" },
+  { key: "priority", place: "scheduler", type: "string", values: PRIORITIES, validated: true, help: "high | normal | low" },
+  { key: "catchup", place: "scheduler", type: "string", values: ["none", "last"], validated: true, help: "last | none" },
+  { key: "on", place: "scheduler", type: "string", values: ["completed", "failed", "blocked", "any"], validated: true, help: "trigger: flow — completed | failed | blocked | any" },
+  { key: "signature", place: "scheduler", type: "string", values: ["github", "stripe", "slack", "hmac", "standard"], validated: true, help: "standard (the Standard Webhooks spec: webhook-id/-timestamp/-signature) | github | stripe | slack | hmac" },
+  { key: "signing_secret", place: "scheduler", type: "string", help: "the NAME of the vault secret a webhook's signature is checked with — never the value" },
+  { key: "hooks", place: "hooks", references: "hook", type: ["list", "string"], help: "run.before hooks (on: run.before) asked before each new run of this flow, at every door; run.after, failure.before, approval.*, secret.before, network.before and notify.before hooks for its runs; and, with trigger: webhook, webhook.before hooks (on: webhook.before) that answer at the door before any run: refuse, reply as the sender expects, or start" },
+  { key: "delivery", place: "scheduler", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first agent the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },
+  { key: "after", place: "scheduler", references: "flow", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
+  { key: "at", place: "scheduler", type: "string", help: "trigger: once — when" },
+  { key: "url", place: "scheduler", type: "string", help: "trigger: watch — the page watched; trigger: websocket — the wss:// address the platform holds open (https:// with protocol: sse)" },
+  { key: "every", place: "scheduler", type: ["string", "number"], help: "trigger: watch — how often" },
+  { key: "path", place: "scheduler", type: "string", help: "trigger: storage — the prefix under storage/" },
+  { key: "protocol", place: "scheduler", type: "string", values: ["websocket", "sse"], normalize: "trim-lowercase", validated: true, help: "trigger: websocket — websocket (the default) | sse: url: answers text/event-stream, resumed with Last-Event-ID" },
+  { key: "headers", place: "scheduler", type: "object", validated: true, help: "trigger: websocket — headers on the opening request; ${SECRET} is filled by the platform, over wss:// or https:// only" },
+  { key: "query", place: "scheduler", type: "object", validated: true, help: "trigger: websocket — query parameters on url:; ${SECRET} is filled by the platform, over wss:// or https:// only" },
+  { key: "protocols", place: "scheduler", type: ["list", "string"], validated: true, help: "trigger: websocket — Sec-WebSocket-Protocol values to offer, in order" },
+  { key: "send", place: "scheduler", type: ["list", "string", "object"], validated: true, help: "trigger: websocket — messages sent each time the socket opens (a subscribe frame); an object is sent as JSON; ${SECRET} filled, wss:// only" },
+  { key: "filter", place: "scheduler", type: "object", validated: true, help: "webhook, email, flow, storage or websocket trigger: the fields a delivery (a socket's message) must have to start a run — e.g. {action: [opened], sender: {type: {not_in: [Bot]}}}" },
+  { key: "idempotency", place: "scheduler", type: ["string", "boolean"], help: "a header name, or body:<field>, that marks a repeat delivery; none (or false) to turn off (signature: github defaults to x-github-delivery)" },
+  { key: "debounce", place: "scheduler", type: ["string", "number"], help: "wait for a burst to end" },
+  { key: "throttle", place: "scheduler", type: ["string", "number"], help: "at most one run per window" },
+  { key: "sla", place: "scheduler", type: ["string", "number"], help: "tell someone when a run outlives it" },
   { key: "approve_within", type: ["string", "number"], help: "how long an approval may wait" },
-  { key: "disable_after", type: ["number", "string"], help: "switch the flow off after this many failures in a row" },
+  { key: "disable_after", place: "scheduler", type: ["number", "string"], help: "switch the flow off after this many failures in a row" },
   { key: "pause_when", type: "string", help: "a marker that pauses the flow when a run's result says it" },
   { key: "approvers", type: ["list", "string"], examples: ["admins"], help: "who may approve its gates" },
-  { key: "budget", type: ["number", "string"], help: "USD per run: once a run has spent it, it asks before it starts the next agent (continue once, with more, or stop); an agent already started finishes" },
+  { key: "budget", place: "budget", type: ["number", "string"], help: "USD per run: once a run has spent it, it asks before it starts the next agent (continue once, with more, or stop); an agent already started finishes" },
   { ...COMPUTE, help: "{vcpu, memory, disk} one run's agents may hold together at once — only narrows the project's and organization's" },
   { key: "live", type: "boolean", help: "true: agents may act for real in a test run" },
-  { key: "a2a", type: "object", help: "serve this flow to outside agents over A2A 1.0 — {publish: true, name?, description?, examples?, public_card?, input?, accept_risk?: [agent]}; changing it needs project:manage" },
+  { key: "a2a", place: "scheduler", type: "object", help: "serve this flow to outside agents over A2A 1.0 — {publish: true, name?, description?, examples?, public_card?, input?, accept_risk?: [agent]}; changing it needs project:manage" },
 ];
 
 const TOOL: FieldSpec[] = [
@@ -283,9 +307,9 @@ const TOOL: FieldSpec[] = [
   { key: "args", type: ["object", "list"], help: "script: its arguments, name → what it is; mcp: the command's arguments" },
   { key: "interpreter", type: "string", help: "script: what runs it" },
   { key: "test_mode", type: "string", values: ["allow"], help: "script: allow — it may run in a test run" },
-  { key: "secrets", type: ["list", "string"], help: "script: secret names, or proxied | materialised" },
-  { key: "runtime", type: "object", help: "script: packages it needs" },
-  { key: "network", type: ["list", "string"], help: "script: the sites its program reaches, added to the granting agent's network: list — [api.example.com]" },
+  { key: "secrets", place: "secrets", type: ["list", "string"], help: "script: secret names, or proxied | materialised" },
+  { key: "runtime", place: "runtime", type: "object", help: "script: packages it needs" },
+  { key: "network", place: "network", type: ["list", "string"], help: "script: the sites its program reaches, added to the granting agent's network: list — [api.example.com]" },
   { key: "code", type: "string", help: "script: the program inline" },
   { key: "command", type: "string", help: "mcp: the server's command" },
   { key: "env", type: "object", help: "mcp: its environment" },
@@ -304,9 +328,9 @@ const TOOL: FieldSpec[] = [
 const SKILL: FieldSpec[] = [
   { key: "when", type: ["list", "string"], help: "run tags it loads on" },
   // The Agent Skills format's own optional fields: not read, not wrong.
-  { key: "license", type: "string", help: "Agent Skills format" },
-  { key: "compatibility", type: "string", help: "Agent Skills format" },
-  { key: "allowed-tools", type: ["string", "list"], help: "Agent Skills format: pre-approved tools — never acted on here: a skill does not pre-approve a tool" },
+  { key: "license", place: "compatibility", type: "string", help: "Agent Skills format" },
+  { key: "compatibility", place: "compatibility", type: "string", help: "Agent Skills format" },
+  { key: "allowed-tools", place: "compatibility", type: ["string", "list"], help: "Agent Skills format: pre-approved tools — never acted on here: a skill does not pre-approve a tool" },
   // Claude Code's own skill fields (code.claude.com/docs/en/skills, read
   // 14 Dec 2026, FOL-799). Two decide who starts the skill and are read
   // (skill-fields.ts skillInvoke); `when_to_use` joins the description.
@@ -314,18 +338,18 @@ const SKILL: FieldSpec[] = [
   // (skill/portability).
   { key: "when_to_use", type: "string", help: "Claude Code: more on when to use it — added to the description the model chooses by" },
   { key: "disable-model-invocation", type: ["boolean", "string", "number"], help: "Claude Code: true — only a person starts it (koder's /<skill>); never offered to the model" },
-  { key: "user-invocable", type: ["boolean", "string", "number"], help: "Claude Code: false — only the model starts it; left out of koder's / list" },
-  { key: "disallowed-tools", type: ["string", "list"], help: "Claude Code: tools removed while the skill is active — koder turns them off for the turn /<skill> starts; an agent's tools are its tools: and disallowedTools:" },
-  { key: "model", type: "string", help: "Claude Code: the model for the skill's turn — not acted on here; the agent's model: is" },
-  { key: "effort", type: "string", help: "Claude Code: effort for the skill's turn — not acted on here; the agent's effort: is" },
-  { key: "context", type: "string", examples: ["fork"], help: "Claude Code: fork — run it in a sub-agent; not acted on here (use subagents:)" },
-  { key: "agent", type: "string", help: "Claude Code: the sub-agent type for context: fork — not acted on here" },
-  { key: "background", type: ["boolean", "string", "number"], help: "Claude Code: with context: fork — not acted on here" },
-  { key: "hooks", type: "object", help: "Claude Code: hooks while the skill is active — not acted on here (hooks/ and hooks:)" },
-  { key: "paths", type: ["string", "list"], help: "Claude Code: file globs that load the skill — not acted on here (when: tags)" },
-  { key: "shell", type: "string", examples: ["bash", "powershell"], help: "Claude Code: bash | powershell for ! command blocks — not acted on here" },
-  { key: "arguments", type: ["string", "list"], help: "Claude Code: names for the words after /<skill>, used as $name — koder fills them; an agent reads the skill with no arguments" },
-  { key: "argument-hint", type: ["string", "list"], help: "Claude Code: the hint shown while typing /<skill> — koder shows it; `[issue-number]` unquoted reads as a list and is fine" },
+  { key: "user-invocable", place: "compatibility", type: ["boolean", "string", "number"], help: "Claude Code: false — only the model starts it; left out of koder's / list" },
+  { key: "disallowed-tools", place: "compatibility", type: ["string", "list"], help: "Claude Code: tools removed while the skill is active — koder turns them off for the turn /<skill> starts; an agent's tools are its tools: and disallowedTools:" },
+  { key: "model", place: "compatibility", type: "string", help: "Claude Code: the model for the skill's turn — not acted on here; the agent's model: is" },
+  { key: "effort", place: "compatibility", type: "string", help: "Claude Code: effort for the skill's turn — not acted on here; the agent's effort: is" },
+  { key: "context", place: "compatibility", type: "string", examples: ["fork"], help: "Claude Code: fork — run it in a sub-agent; not acted on here (use subagents:)" },
+  { key: "agent", place: "compatibility", type: "string", help: "Claude Code: the sub-agent type for context: fork — not acted on here" },
+  { key: "background", place: "compatibility", type: ["boolean", "string", "number"], help: "Claude Code: with context: fork — not acted on here" },
+  { key: "hooks", place: "compatibility", type: "object", help: "Claude Code: hooks while the skill is active — not acted on here (hooks/ and hooks:)" },
+  { key: "paths", place: "compatibility", type: ["string", "list"], help: "Claude Code: file globs that load the skill — not acted on here (when: tags)" },
+  { key: "shell", place: "compatibility", type: "string", examples: ["bash", "powershell"], help: "Claude Code: bash | powershell for ! command blocks — not acted on here" },
+  { key: "arguments", place: "compatibility", type: ["string", "list"], help: "Claude Code: names for the words after /<skill>, used as $name — koder fills them; an agent reads the skill with no arguments" },
+  { key: "argument-hint", place: "compatibility", type: ["string", "list"], help: "Claude Code: the hint shown while typing /<skill> — koder shows it; `[issue-number]` unquoted reads as a list and is fine" },
 ];
 
 const EVAL: FieldSpec[] = [
@@ -333,9 +357,9 @@ const EVAL: FieldSpec[] = [
   { key: "flow", references: "flow", type: "string", help: "or the flow" },
   { ...MODEL, help: "the judge's model" },
   { key: "effort", type: "string", ...EFFORT, help: "the judge's effort" },
-  { key: "trigger", type: "string", values: ["deploy", "manual", "runs"], help: "deploy (default) | manual | runs — runs: grade real finished runs of the agent or flow instead of running cases" },
-  { key: "sample", type: ["number", "string"], validated: true, help: "trigger: runs — the share of finished runs graded, 0 to 100 percent (default 25)" },
-  { key: "improve", type: ["boolean", "number"], validated: true, help: "trigger: runs — true (or a count, default 5): propose a fix once that many graded runs failed" },
+  { key: "trigger", place: "scheduler", type: "string", values: ["deploy", "manual", "runs"], help: "deploy (default) | manual | runs — runs: grade real finished runs of the agent or flow instead of running cases" },
+  { key: "sample", place: "scheduler", type: ["number", "string"], validated: true, help: "trigger: runs — the share of finished runs graded, 0 to 100 percent (default 25)" },
+  { key: "improve", place: "scheduler", type: ["boolean", "number"], validated: true, help: "trigger: runs — true (or a count, default 5): propose a fix once that many graded runs failed" },
   { key: "live", type: "boolean", help: "true: real calls" },
   { key: "inputs", type: "boolean", help: "true: cases carry inputs" },
 ];
@@ -362,10 +386,10 @@ export type HookEvent = (typeof HOOK_EVENTS)[number];
 export const HOOK_CAN = ["ask"] as const;
 
 const HOOK: FieldSpec[] = [
-  { key: "on", type: "string", validated: true, values: HOOK_EVENTS, help: "tool.before | tool.after | agent.before | agent.after | model.before | model.after (each model call, and its reply) | subagent.before | subagent.after (work handed to a sub-agent, and back) | memory.before (a lesson saved to memory/) | compaction.before (a long conversation about to be shortened) | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door) | run.after (a run ended) | failure.before (an agent failed, before a retry or rescue) | approval.before | approval.after (a person decides a gate) | secret.before (a secret is filled into a request) | network.before (the sandbox reaches a new site) | notify.before (an alert or notify: message is about to leave) | deploy.before | deploy.after (a project is deployed)" },
+  { key: "on", place: "hooks", type: "string", validated: true, values: HOOK_EVENTS, help: "tool.before | tool.after | agent.before | agent.after | model.before | model.after (each model call, and its reply) | subagent.before | subagent.after (work handed to a sub-agent, and back) | memory.before (a lesson saved to memory/) | compaction.before (a long conversation about to be shortened) | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door) | run.after (a run ended) | failure.before (an agent failed, before a retry or rescue) | approval.before | approval.after (a person decides a gate) | secret.before (a secret is filled into a request) | network.before (the sandbox reaches a new site) | notify.before (an alert or notify: message is about to leave) | deploy.before | deploy.after (a project is deployed)" },
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
   { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a webhook.before hook, and every hook foldrun runs outside a sandbox — run.*, failure.before, approval.*, secret.before, network.before, notify.before, deploy.*: 1 to 3, default 1)" },
-  { key: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a tool or agent hook: among the agent's own, in its environment; a webhook.before hook: from the vault, as req.secrets (never one bound to sites); a run.*, failure.before, approval.*, secret.before, network.before, notify.before or deploy.* hook: none" },
+  { key: "secrets", place: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a tool or agent hook: among the agent's own, in its environment; a webhook.before hook: from the vault, as req.secrets (never one bound to sites); a run.*, failure.before, approval.*, secret.before, network.before, notify.before or deploy.* hook: none" },
   { key: "can", type: ["list", "string"], values: HOOK_CAN, validated: true, help: "what it may do beyond allow and deny — ask: a tool.before hook may hand the call to a person to approve" },
 ];
 
@@ -415,6 +439,7 @@ function withJobs(kind: SchemaKind, fields: FieldSpec[]): FieldSpec[] {
   const tagged = fields.map((f) => (jobOf.has(f.key) ? { ...f, job: jobOf.get(f.key)! } : f));
   const blocks: FieldSpec[] = JOBS.filter((j) => (byJob[j.name]?.length ?? 0) > 0).map((j) => ({
     key: j.name,
+    place: "block",
     type: "object",
     help: `${j.title} — ${j.what}: ${byJob[j.name]!.join(", ")}, as one block`,
   }));

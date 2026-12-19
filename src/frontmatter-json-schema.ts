@@ -1,11 +1,12 @@
 // An editor validates the parsed YAML mapping. Markdown's fences and the
 // numbered lines around a flow step belong to the Markdown editor.
-import { FRONTMATTER, RETRY_FIELDS, STEP_OPTIONS, type FieldSpec, type SchemaKind } from "./frontmatter-fields.ts";
+import { fieldPlace, FIELD_PLACES, FRONTMATTER, RETRY_FIELDS, STEP_OPTIONS, type FieldSpec, type SchemaKind } from "./frontmatter-fields.ts";
 
 export const schemaKinds = [...Object.keys(FRONTMATTER), "step"] as readonly string[];
 
 interface Property {
   description: string;
+  "x-foldrun-place"?: { cloud: string; local: string };
   type: string | string[];
   minItems?: number;
   maxItems?: number;
@@ -23,10 +24,11 @@ interface Property {
   additionalProperties?: boolean;
 }
 
-function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string, Property> {
+function properties(fields: readonly FieldSpec[], jobs: boolean, showPlace: boolean): Record<string, Property> {
   return Object.fromEntries(fields.map((f) => {
     const types = [f.type].flat().map((t) => t === "list" ? "array" : t);
     const property: Property = { description: f.help, type: types.length === 1 ? types[0]! : types };
+    if (showPlace) property["x-foldrun-place"] = FIELD_PLACES[fieldPlace(f)];
     // YAML reads [[123]] and [[true]] as nested sequences with scalar leaves.
     if (f.linkedName) {
       property.type = ["string", "array"];
@@ -37,7 +39,7 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
       property.type = ["integer", "object"];
       property.minimum = 0;
       property.maximum = 5;
-      property.properties = properties(RETRY_FIELDS, false);
+      property.properties = properties(RETRY_FIELDS, false, false);
       property.required = ["times"];
       property.additionalProperties = false;
       Object.assign(property.properties.times, { type: "integer", minimum: 1, maximum: 5 });
@@ -59,7 +61,7 @@ function properties(fields: readonly FieldSpec[], jobs: boolean): Record<string,
     }
     const members = jobs ? fields.filter((member) => member.job === f.key) : [];
     if (members.length) {
-      property.properties = properties(members, false);
+      property.properties = properties(members, false, showPlace);
       property.additionalProperties = false;
     }
     return [f.key, property];
@@ -77,7 +79,7 @@ export function frontmatterJsonSchema(kind: string) {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: kind,
     type: "object",
-    properties: properties(fields, true),
+    properties: properties(fields, true, kind !== "step"),
     ...(conflicts.length ? { allOf: conflicts } : {}),
     ...(required.length ? { required } : {}),
     additionalProperties: false,
