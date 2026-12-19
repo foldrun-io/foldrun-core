@@ -1336,7 +1336,7 @@ async function putFileQuietly(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
+  opts: { baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
 ): Promise<FileRecord> {
   const norm = assertNotReserved(assertFilePath(rel));
   if (!opts.filesApi) assertNotApiFiles(norm);
@@ -1381,8 +1381,20 @@ async function putFileQuietly(
 
   return withFileStoreLock(tenant, workspace, async () => {
     const index = readIndex(tenant, workspace);
-    assertNoNameClash(index.files, norm);
-    const previous = index.files.find((f) => f.path === norm);
+    let target = norm;
+    const current = index.files.find(f => f.path === norm);
+    if (opts.baseline !== undefined && (current?.sha ?? null) !== opts.baseline && current?.sha !== sha) {
+      // Derive a flat name so even a maximum-length original fits. Replays
+      // reuse their copy, and a user who claimed the name keeps their bytes.
+      const stem = "run-conflict-" + sha256(Buffer.from(JSON.stringify([by, norm, sha])));
+      for (let suffix = 0; ; suffix++) {
+        target = suffix ? stem + "-" + suffix : stem;
+        const occupied = index.files.find(f => f.path === target || f.path.startsWith(target + "/"));
+        if (!occupied || (occupied.path === target && occupied.by === by && occupied.sha === sha)) break;
+      }
+    }
+    assertNoNameClash(index.files, target);
+    const previous = index.files.find((f) => f.path === target);
     if (previous?.sha === sha) {
       // Same bytes, same name: nothing happened, unless this run has just
       // found a secret in them that the record does not say yet.
@@ -1392,7 +1404,7 @@ async function putFileQuietly(
       return marked;
     }
 
-    const next = [...index.files.filter((f) => f.path !== norm), { sha, size: body.length }];
+    const next = [...index.files.filter((f) => f.path !== target), { sha, size: body.length }];
     const added = bytesOf(next) - bytesOf(index.files);
     const projected = usedBytes(tenant, workspace) + added;
     if (projected > quotaBytes() && added > 0) {
@@ -1417,7 +1429,7 @@ async function putFileQuietly(
     if (!(await driver.has(key))) await driver.put(key, body, mime);
 
     const record: FileRecord = {
-      path: norm,
+      path: target,
       sha,
       size: body.length,
       mime,
@@ -2128,9 +2140,13 @@ export async function harvestFiles(
       // An edit by a run that does not hold the secret a mark names proves
       // nothing about it being gone: the mark stays.
       if (!why && previous?.secret && opts.knows && !opts.knows(previous.secret)) why = previous.secret;
-      await putFileQuietly(tenant, workspace, norm, bytes, by, { secret: why });
-      saved.push(norm);
-      if (why) marked.push({ path: norm, why });
+      const record = await putFileQuietly(tenant, workspace, norm, bytes, by, {
+        secret: why,
+        baseline: opts.changedFrom ? (Object.hasOwn(opts.changedFrom, norm) ? opts.changedFrom[norm] : null) : undefined,
+      });
+      saved.push(record.path);
+      if (record.path !== norm) errors.push(`${norm} changed during the run; saved run output as ${record.path}`);
+      if (why) marked.push({ path: record.path, why });
     } catch (err) {
       errors.push(`${rel}: ${err instanceof Error ? err.message : String(err)}`);
     }

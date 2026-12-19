@@ -1095,3 +1095,20 @@ test("a registration the host could not judge keeps its object for a retry", asy
   const rec = await registerUpload(TENANT, WS, "r.bin", sha, 300, "user:me", { admit: async () => {} });
   assert.equal(rec.size, 300);
 });
+
+test("harvest retains an upload racing the run's final write", async () => {
+  await putFile(TENANT, WS, "draft.txt", Buffer.from("base"), "user:me");
+  await materializeFiles(TENANT, WS);
+  const changedFrom = storageBaseline(TENANT, WS);
+  const draft = path.join(workspaceDir(TENANT, WS), "storage", "draft.txt");
+  fs.unlinkSync(draft);
+  fs.writeFileSync(draft, "run");
+  const result = await harvestFiles(TENANT, WS, "run:one", { changedFrom, check: async () => {
+    await putFile(TENANT, WS, "draft.txt", Buffer.from("upload"), "user:me");
+    return null;
+  } });
+  assert.equal((await readFileBytes(TENANT, WS, "draft.txt"))?.toString(), "upload");
+  assert.equal(result.saved.length, 1);
+  assert.equal((await readFileBytes(TENANT, WS, result.saved[0]))?.toString(), "run");
+  assert.match(result.errors.join(" "), /draft.txt/);
+});
