@@ -7849,11 +7849,11 @@ export function startFlowRun(
   tags: string[] = [],
   effortOverride?: string | null,
   startedBy: string | null = null,
-  opts: { test?: boolean; fresh?: boolean; policyFlow?: string; caps?: unknown } = {},
+  opts: { id?: string; test?: boolean; fresh?: boolean; policyFlow?: string; caps?: unknown } = {},
   /** A budget in USD at or below the configured ceiling. Omit to inherit it. */
   budget?: number | null,
 ): RunRecord {
-  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, { ...opts, effortOverride }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget, modelOverride);
+  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, { ...opts, effortOverride }, undefined, undefined, undefined, undefined, undefined, undefined, opts.id, undefined, undefined, undefined, budget, modelOverride);
   void driveRun(tenant, workspace, run, modelOverride, tags, { effortOverride });
   return run;
 }

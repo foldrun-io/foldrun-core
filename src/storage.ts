@@ -96,7 +96,10 @@ interface UploadTicket {
 
 type UploadTickets = Record<string, UploadTicket>;
 
+interface UploadEvent { id: string; path: string; by: string; arrivedAt: number; delivered: string[] }
+const UPLOAD_EVENTS = "storage-upload-events";
 interface Index {
+  events?: Record<string, UploadEvent>;
   uploads?: UploadTickets;
   version: 1;
   files: FileRecord[];
@@ -424,6 +427,7 @@ export async function sweepHeldInputs(tenant: string, workspace: string, alive: 
     if (alive(runId)) continue;
     if ((await releaseRunInputs(tenant, workspace, runId)) > 0) gone++;
   }
+  await drainUploadEvents(tenant, workspace);
   await sweepCanonicalBlobs(tenant, workspace);
   return gone;
 }
@@ -534,7 +538,7 @@ export function readIndex(tenant: string, workspace: string, strict = false): In
   try {
     const raw = JSON.parse(fs.readFileSync(indexPath(tenant, workspace), "utf8")) as Index;
     if (!Array.isArray(raw?.files)) throw new Error("invalid project file index");
-    return { version: 1, files: raw.files, ...(raw.uploads && { uploads: raw.uploads }) };
+    return { version: 1, files: raw.files, ...(raw.events && { events: raw.events }), ...(raw.uploads && { uploads: raw.uploads }) };
   } catch (err) {
     if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return { version: 1, files: [] };
@@ -567,16 +571,17 @@ function writeIndex(tenant: string, workspace: string, index: Index) {
 /** Save one record, where `index` is the index it was read from (the file
  *  store rewrites the whole file; the database upserts one row, which is why
  *  two writers of different paths never touch each other). */
-function indexPut(tenant: string, workspace: string, index: Index, record: FileRecord, uploads?: UploadTickets) {
+function indexPut(tenant: string, workspace: string, index: Index, record: FileRecord, uploads?: UploadTickets, event?: UploadEvent) {
   const port = records(tenant, workspace);
   if (port) {
     const doc = uploads && { kind: STORAGE_UPLOADS_DOC, key: workspace, data: uploads };
-    port.filePut(tenant, workspace, record, doc);
+    port.filePut(tenant, workspace, record, doc, event && { kind: UPLOAD_EVENTS, key: event.id, data: event });
     // Main's three-argument port saves just the file. Keep its verified stage
     // available for retry until the receipt has also been saved under the lock.
     if (uploads && !port.filePutCommitsDoc) saveTickets(tenant, workspace, index, uploads);
     return;
   }
+  if (event) (index.events ??= {})[event.id] = event;
   writeIndex(tenant, workspace, { ...index, ...(uploads && { uploads }), files: [...index.files.filter((f) => f.path !== record.path), record] });
 }
 
@@ -1329,6 +1334,45 @@ async function announceFiles(tenant: string, workspace: string, paths: string[],
   }
 }
 
+function uploadEvent(path: string, by: string, id: string = crypto.randomUUID()): UploadEvent {
+  return { id, path, by, arrivedAt: Date.now(), delivered: [] };
+}
+
+export async function drainUploadEvents(tenant: string, workspace: string, id?: string) {
+  const port = records(tenant, workspace);
+  const events = () => port?.docs
+    ? port.docs.list(tenant, workspace, UPLOAD_EVENTS).map(row => row.data as UploadEvent)
+    : Object.values(readIndex(tenant, workspace, true).events ?? {});
+  for (const pending of events()) {
+    if (id && pending.id !== id) continue;
+    const deliver = async () => {
+      const event = events().find(e => e.id === pending.id);
+      if (!event) return;
+      const save = (done: boolean) => withFileStoreLock(tenant, workspace, async () => {
+        if (port?.docs) {
+          if (done) port.docs.drop(tenant, workspace, UPLOAD_EVENTS, event.id);
+          else port.docs.put(tenant, workspace, UPLOAD_EVENTS, event.id, event);
+        } else {
+          const index = readIndex(tenant, workspace, true);
+          if (!index.events?.[event.id]) return;
+          if (done) delete index.events[event.id];
+          else index.events[event.id] = event;
+          writeIndex(tenant, workspace, index);
+        }
+      });
+      const { fireStorageTriggers } = await import("./triggers.ts");
+      await fireStorageTriggers(tenant, workspace, [event.path], event.by, {
+        ...event, ack: async flow => { event.delivered.push(flow); await save(false); },
+      });
+      await save(true);
+    };
+    try {
+      if (port) await port.lock("storage-event:" + pending.id, deliver);
+      else await withFileLock(path.join(storeDir(tenant, workspace), ".delivery-locks", pending.id), deliver);
+    } catch (err) { opsError("trigger.storage_failed", err, { tenant, workspace }); }
+  }
+}
+
 /** The host's say on what an upload adds to the project's store, in bytes
  *  (distinct blobs, as the quota counts them): asked after the limits, under
  *  the store's lock before anything is named. A throw refuses the upload with
@@ -1349,9 +1393,10 @@ export async function putFile(
   // A person's upload. A run's harvest writes through putFileQuietly, into a
   // workspace that was there when the run began.
   requireWorkspace(tenant, workspace);
-  const record = await putFileQuietly(tenant, workspace, rel, body, by, { ...(opts.admit ? { admit: opts.admit } : {}), ...(opts.mime ? { mime: opts.mime } : {}), ...(opts.filesApi ? { filesApi: true } : {}) });
+  const event = by.startsWith("run:") ? undefined : uploadEvent(assertFilePath(rel), by);
+  const record = await putFileQuietly(tenant, workspace, rel, body, by, { event, ...(opts.admit ? { admit: opts.admit } : {}), ...(opts.mime ? { mime: opts.mime } : {}), ...(opts.filesApi ? { filesApi: true } : {}) });
   // A run's copy-back announces once, for all its files, from harvestFiles.
-  if (!by.startsWith("run:")) await announceFiles(tenant, workspace, [record.path], by);
+  if (event) await drainUploadEvents(tenant, workspace, event.id);
   return record;
 }
 
@@ -1361,7 +1406,7 @@ async function putFileQuietly(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
+  opts: { event?: UploadEvent; baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
 ): Promise<FileRecord> {
   const norm = assertNotReserved(assertFilePath(rel));
   if (!opts.filesApi) assertNotApiFiles(norm);
@@ -1423,7 +1468,10 @@ async function putFileQuietly(
     if (previous?.sha === sha) {
       // Same bytes, same name: nothing happened, unless this run has just
       // found a secret in them that the record does not say yet.
-      if (!opts.secret || previous.secret) return previous;
+      if (!opts.secret || previous.secret) {
+        if (opts.event) indexPut(tenant, workspace, index, previous, undefined, opts.event);
+        return previous;
+      }
       const marked = { ...previous, secret: opts.secret };
       indexPut(tenant, workspace, index, marked);
       return marked;
@@ -1462,7 +1510,7 @@ async function putFileQuietly(
       by,
       ...(opts.secret ? { secret: opts.secret } : {}),
     };
-    indexPut(tenant, workspace, index, record);
+    indexPut(tenant, workspace, index, record, undefined, opts.event);
     if (previous) await collectLocked(tenant, workspace, previous.sha);
     return record;
   });
@@ -1592,7 +1640,7 @@ async function retryCommittedUpload(driver: Driver, tenant: string, workspace: s
   if (!canonical || canonical.size !== size || canonical.size > maxBytes()) throw uploadChanged();
   const digest = await streamSha256((await driver.open(key)).getReader(), size);
   if (digest !== sha) throw uploadChanged();
-  return withFileStoreLock(tenant, workspace, async () => {
+  const record = await withFileStoreLock(tenant, workspace, async () => {
     requireWorkspace(tenant, workspace);
     const index = readIndex(tenant, workspace);
     const ticket = ticketFor(readTickets(tenant, workspace, index), id, norm, sha, size);
@@ -1603,6 +1651,8 @@ async function retryCommittedUpload(driver: Driver, tenant: string, workspace: s
     await driver.remove(stagingPrefix(tenant, workspace) + id).catch(() => {});
     return previous;
   });
+  await drainUploadEvents(tenant, workspace, id);
+  return record;
 }
 
 /** Register a signed PUT by promoting its verified snapshot. Local registrations
@@ -1702,7 +1752,7 @@ export async function registerUpload(
       local?.confirm();
       if (snapshot) await driver.copy!(snapshot, key);
       if (ticket) ticket.consumed = true;
-      indexPut(tenant, workspace, index, record, uploads);
+      indexPut(tenant, workspace, index, record, uploads, uploadEvent(norm, by, attempt?.id));
       if (previous && previous.sha !== sha) await collectLocked(tenant, workspace, previous.sha);
       if (stage) await driver.remove(stage).catch(() => {});
       return record;
@@ -1710,7 +1760,7 @@ export async function registerUpload(
     // Keep a failed verification attached to this registration while the
     // finally block removes its snapshot.
     if (!record) return await retryCommittedUpload(driver, tenant, workspace, norm, sha, claimed, attempt!.id);
-    await announceFiles(tenant, workspace, [record.path], by);
+    await drainUploadEvents(tenant, workspace, attempt?.id);
     return record;
   } finally {
     await local?.close();

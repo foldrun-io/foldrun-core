@@ -239,3 +239,19 @@ test("an eval case whose hooks are busy is asked again, not failed at once (Code
     assert.equal(tries, 2, "asked again after the busy answer");
     assert.doesNotMatch(r.cases[0]!.error ?? "", /^not run/);
   }));
+
+test("a committed upload retries its storage trigger after queue failure", () =>
+  withProject({ intake: "---\nname: intake\ntrigger: storage\npath: leads/\n---\n1. [[writer]] — read\n" }, async (tenant, ws) => {
+    const { putFile, sweepHeldInputs } = await import("../src/storage.ts");
+    let calls = 0;
+    registerPlatform({ asksStartHooks: true, enqueueFlowRun: async () => {
+      if (++calls === 1) throw new Error("queue unavailable");
+      return { id: "run-intake" } as RunRecord;
+    } });
+    await putFile(tenant, ws, "leads/in.csv", Buffer.from("a"), "user:u");
+    assert.equal(calls, 1);
+    await sweepHeldInputs(tenant, ws, () => true);
+    assert.equal(calls, 2);
+    await sweepHeldInputs(tenant, ws, () => true);
+    assert.equal(calls, 2);
+  }));

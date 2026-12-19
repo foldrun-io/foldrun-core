@@ -104,7 +104,7 @@ export interface PlatformHooks {
      *  `start` (FOL-796): an automatic start whose run.before hooks are asked
      *  as it is admitted; not allowed, it throws (403 start_refused, 503
      *  start_hooks_busy) and nothing is made. */
-    opts?: { test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start?: AutoStart; budget?: number; policyFlow?: string; caps?: unknown },
+    opts?: { id?: string; test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start?: AutoStart; budget?: number; policyFlow?: string; caps?: unknown },
   ): Promise<RunRecord>;
   /** FOL-796: this platform's enqueueFlowRun asks an `opts.start`'s run.before
    *  hooks itself, inside its admission. Unset on a queue that does not:
@@ -615,7 +615,7 @@ export async function enqueueAutoStart(
   modelOverride: string | null | undefined,
   tags: string[],
   startedBy: string | null,
-  opts: { test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start: AutoStart; budget?: number; policyFlow?: string; caps?: unknown },
+  opts: { id?: string; test?: boolean; payer?: string; fresh?: boolean; effortOverride?: string | null; start: AutoStart; budget?: number; policyFlow?: string; caps?: unknown },
 ): Promise<RunRecord> {
   if (platformQueues() && !platform.asksStartHooks) {
     const { start, ...rest } = opts;
