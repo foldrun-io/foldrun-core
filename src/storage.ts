@@ -2090,7 +2090,7 @@ async function moveUnlocked(tenant: string, from: string, to: string, prepared: 
  * run is currently reading the file it is about to remove, and that bookkeeping
  * is worth writing when a workspace actually outgrows its quota, not before.
  */
-export async function materializeFiles(tenant: string, workspace: string): Promise<string[]> {
+export async function materializeFiles(tenant: string, workspace: string, baseline?: Record<string, string>): Promise<string[]> {
   if (!fileStoreEnabled()) return [];
   adoptLegacyFilesDir(workspaceDir(tenant, workspace));
   const root = path.join(workspaceDir(tenant, workspace), STORAGE_DIR);
@@ -2106,6 +2106,7 @@ export async function materializeFiles(tenant: string, workspace: string): Promi
     // A run's held inputs are staged into its own step, never mirrored; nor
     // are the Files API's objects (removed whole below).
     if (isReservedPath(record.path) || isApiFilesPath(record.path)) continue;
+    if (baseline) baseline[record.path] = record.sha;
     const target = path.join(root, record.path);
     try {
       const stat = fs.statSync(target);

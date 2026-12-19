@@ -1154,3 +1154,15 @@ test("an old agent fails with the replacement before launching its sandbox", asy
     assert.equal(launches, 0);
   });
 });
+
+test("an upload during the last step survives the run's final harvest", async () => {
+  await withFake(async () => {
+    await putFile("acme", "desk", "post.txt", Buffer.from("upload"), "run:other");
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, false, async () => {
+    await putFile("acme", "desk", "post.txt", Buffer.from("original"), "run:fixture");
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    assert.equal((await waitForRun("acme", "desk", run.id, 20_000)).run?.status, "completed");
+    assert.equal((await readFileBytes("acme", "desk", "post.txt"))?.toString(), "upload");
+  });
+});
