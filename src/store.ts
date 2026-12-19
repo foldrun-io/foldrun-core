@@ -413,11 +413,17 @@ export function isPlatformPath(rel: string): boolean {
   return norm === "runs" || norm.startsWith("runs/") || norm === ".foldrun" || norm.startsWith(".foldrun/");
 }
 
+/** Live project data outside the authority of a repository link. */
+export function isRuntimeDataPath(rel: string): boolean {
+  return /^(?:agents\/[^/]+\/)?(?:state|storage|memory|runs|outputs)(?:\/|$)/i.test(rel);
+}
+
 /** What a deploy keeps whatever it ships — the rule above saveWorkspace's
  *  body. planDeploy reports removals through the same test, so a plan never
  *  lists a file the save would keep. */
-export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>, keepSkillAssets = false): boolean {
+export function keptOnDeploy(rel: string, shipped: ReadonlySet<string>, keepSkillAssets = false, preserveRuntimeData = false): boolean {
   return (
+    (preserveRuntimeData && isRuntimeDataPath(rel)) ||
     // Platform bookkeeping (the vault, hook rotation state, the delivery
     // log, the trigger log, run history) — losing any of it on deploy
     // silently breaks something: agents lose secrets, a rotated hook
@@ -484,6 +490,8 @@ export function saveWorkspace(
      *  downloaded). A restore sets it: history holds source, so a file it
      *  never tracked is not one a restore may take away. */
     keepUntracked?: boolean;
+    preserveRuntimeData?: boolean;
+    forceRevision?: boolean;
     restoredFrom?: string;
     trackSkillAssets?: boolean;
     keepSkillAssets?: boolean;
@@ -557,7 +565,7 @@ export function saveWorkspace(
   }
 
   const isAgentOwned = (rel: string) => {
-    if (keptOnDeploy(rel, shipped, meta.keepSkillAssets)) return true;
+    if (keptOnDeploy(rel, shipped, meta.keepSkillAssets, meta.preserveRuntimeData)) return true;
     if (!meta.keepUntracked || shipped.has(rel)) return false;
     const existing = before.get(rel);
     return !existing || !trackedOnRestore(existing, meta.trackSkillAssets);
@@ -643,7 +651,7 @@ export function saveWorkspace(
     by: meta.by ?? (meta.commit ? "deploy" : "system"),
     message: meta.message ?? (meta.commit ? `deployed ${meta.commit.slice(0, 7)}` : undefined),
     restoredFrom: meta.restoredFrom,
-    forceRevision: !!meta.restoredFrom,
+    forceRevision: meta.forceRevision || !!meta.restoredFrom,
     commit: meta.commit ?? null,
   });
 

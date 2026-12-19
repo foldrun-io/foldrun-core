@@ -65,6 +65,8 @@ export class SnapshotRefused extends Error {
   }
 }
 
+export class SnapshotLimitRefused extends SnapshotRefused {}
+
 /** The path rules, for the packer to check before it packs, and the reader after. */
 export function snapshotPathProblem(p: string): string | null {
   if (!p) return "an empty path";
@@ -145,7 +147,7 @@ function header(path: string, size: number, mode: number, type: "0" | "5"): Buff
 
 /** A deterministic gzipped tar of these files (directories are implied). */
 export function packSnapshot(entries: SnapshotEntry[], limits: SnapshotLimits = SNAPSHOT_LIMITS): { archive: Buffer; sha256: string; files: number; bytes: number } {
-  if (entries.length > limits.maxFiles) throw new SnapshotRefused(`${entries.length} files — the most is ${limits.maxFiles}`);
+  if (entries.length > limits.maxFiles) throw new SnapshotLimitRefused(`${entries.length} files — the most is ${limits.maxFiles}`);
   const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const parts: Buffer[] = [];
   let total = 0;
@@ -154,9 +156,9 @@ export function packSnapshot(entries: SnapshotEntry[], limits: SnapshotLimits = 
     const problem = snapshotPathProblem(e.path);
     if (problem) throw new SnapshotRefused(`${e.path}: ${problem}`);
     paths.add(e.path, false);
-    if (e.content.length > limits.maxFileBytes) throw new SnapshotRefused(`${e.path}: ${e.content.length} bytes — the most for one file is ${limits.maxFileBytes}`);
+    if (e.content.length > limits.maxFileBytes) throw new SnapshotLimitRefused(`${e.path}: ${e.content.length} bytes — the most for one file is ${limits.maxFileBytes}`);
     total += e.content.length;
-    if (total > limits.maxTotalBytes) throw new SnapshotRefused(`more than ${limits.maxTotalBytes} bytes in all`);
+    if (total > limits.maxTotalBytes) throw new SnapshotLimitRefused(`more than ${limits.maxTotalBytes} bytes in all`);
     parts.push(header(e.path, e.content.length, e.mode === 0o755 ? 0o755 : 0o644, "0"));
     parts.push(e.content);
     const pad = (512 - (e.content.length % 512)) % 512;
@@ -167,7 +169,7 @@ export function packSnapshot(entries: SnapshotEntry[], limits: SnapshotLimits = 
   // gzip's header carries an mtime and an OS byte; both fixed, so the bytes are the folder's alone.
   archive.writeUInt32LE(0, 4);
   archive[9] = 255;
-  if (archive.length > limits.maxCompressedBytes) throw new SnapshotRefused(`${archive.length} bytes compressed — the most is ${limits.maxCompressedBytes}`);
+  if (archive.length > limits.maxCompressedBytes) throw new SnapshotLimitRefused(`${archive.length} bytes compressed — the most is ${limits.maxCompressedBytes}`);
   return { archive, sha256: crypto.createHash("sha256").update(archive).digest("hex"), files: sorted.length, bytes: total };
 }
 
@@ -269,8 +271,8 @@ function paxRecords(data: Buffer): { path?: string } {
  * SnapshotRefused naming the first thing wrong; nothing is written anywhere —
  * the caller gets the entries to store.
  */
-export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHOT_LIMITS): { entries: SnapshotEntry[]; sha256: string; bytes: number } {
-  if (archive.length > limits.maxCompressedBytes) throw new SnapshotRefused(`${archive.length} bytes compressed — the most is ${limits.maxCompressedBytes}`);
+export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHOT_LIMITS, gitCommit?: string): { entries: SnapshotEntry[]; sha256: string; bytes: number } {
+  if (archive.length > limits.maxCompressedBytes) throw new SnapshotLimitRefused(`${archive.length} bytes compressed — the most is ${limits.maxCompressedBytes}`);
   let tar: Buffer;
   try {
     // The tar is at most the files, their headers and padding: past that, a
@@ -281,7 +283,8 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     tar = zlib.gunzipSync(archive, { maxOutputLength: ceiling });
   } catch (err) {
     const code = (err as { code?: string }).code;
-    throw new SnapshotRefused(code === "ERR_BUFFER_TOO_LARGE" || /larger than/i.test(String((err as Error).message)) ? `it unpacks past ${limits.maxTotalBytes} bytes` : "it is not a gzip archive");
+    if (code === "ERR_BUFFER_TOO_LARGE" || /larger than/i.test(String((err as Error).message))) throw new SnapshotLimitRefused(`it unpacks past ${limits.maxTotalBytes} bytes`);
+    throw new SnapshotRefused("it is not a gzip archive");
   }
   const entries: SnapshotEntry[] = [];
   const paths = new PathSet();
@@ -302,7 +305,7 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     if (size > MAX_EXTENDED) throw new SnapshotRefused(`${what} of ${size} bytes — the most is ${MAX_EXTENDED}`);
     if (off + size > tar.length) throw new SnapshotRefused(`${what}: cut short`);
     extended += size;
-    if (total + extended > limits.maxTotalBytes) throw new SnapshotRefused(`more than ${limits.maxTotalBytes} bytes in all`);
+    if (total + extended > limits.maxTotalBytes) throw new SnapshotLimitRefused(`more than ${limits.maxTotalBytes} bytes in all`);
     const data = tar.subarray(off, off + size);
     off += size + ((512 - (size % 512)) % 512);
     return data;
@@ -329,6 +332,13 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     const type = String.fromCharCode(h[156]!);
     const size0 = readOctal(h, 124, 12, "size");
     off += 512;
+    // git archive writes one global comment before the tree. Accept only that
+    // exact record for the requested commit, never global path or size rules.
+    if (type === "g" && off === 512 && gitCommit && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(gitCommit)) {
+      const record = Buffer.from(`${gitCommit.length + 12} comment=${gitCommit}\n`);
+      if (!takeData(size0, "the Git commit header").equals(record)) throw new SnapshotRefused("unexpected Git archive header");
+      continue;
+    }
     if (type === "x" || type === "L") {
       if (type === "x") {
         if (pending.pax) throw new SnapshotRefused("two pax headers for one entry");
@@ -364,21 +374,21 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     const size = size0;
     if (isDir && p1 === ".") {
       if (size !== 0) throw new SnapshotRefused("./: a folder with a size");
-      if (++count > limits.maxFiles) throw new SnapshotRefused(`more than ${limits.maxFiles} entries`);
+      if (++count > limits.maxFiles) throw new SnapshotLimitRefused(`more than ${limits.maxFiles} entries`);
       continue;
     }
     const p = p1.startsWith("./") ? p1.slice(2) : p1;
     const problem = snapshotPathProblem(p);
     if (problem) throw new SnapshotRefused(`${p}: ${problem}`);
     if (isDir && size !== 0) throw new SnapshotRefused(`${p}: a folder with a size`);
-    if (size > limits.maxFileBytes) throw new SnapshotRefused(`${p}: ${size} bytes — the most for one file is ${limits.maxFileBytes}`);
-    if (++count > limits.maxFiles) throw new SnapshotRefused(`more than ${limits.maxFiles} entries`);
+    if (size > limits.maxFileBytes) throw new SnapshotLimitRefused(`${p}: ${size} bytes — the most for one file is ${limits.maxFileBytes}`);
+    if (++count > limits.maxFiles) throw new SnapshotLimitRefused(`more than ${limits.maxFiles} entries`);
     paths.add(p, isDir);
     if (!isDir) {
       if (off + size > tar.length) throw new SnapshotRefused(`${p}: cut short`);
       total += size;
-      if (total + extended > limits.maxTotalBytes) throw new SnapshotRefused(`more than ${limits.maxTotalBytes} bytes in all`);
-      if (entries.length + 1 > limits.maxFiles) throw new SnapshotRefused(`more than ${limits.maxFiles} files`);
+      if (total + extended > limits.maxTotalBytes) throw new SnapshotLimitRefused(`more than ${limits.maxTotalBytes} bytes in all`);
+      if (entries.length + 1 > limits.maxFiles) throw new SnapshotLimitRefused(`more than ${limits.maxFiles} files`);
       const mode = readOctal(h, 100, 8, "mode");
       entries.push({ path: p, mode: mode & 0o100 ? 0o755 : 0o644, content: Buffer.from(tar.subarray(off, off + size)) });
       off += size + ((512 - (size % 512)) % 512);
