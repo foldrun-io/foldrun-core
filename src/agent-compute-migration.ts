@@ -53,3 +53,38 @@ export function migrateAgentCompute(text: string): string | null {
   verify(updated);
   return updated;
 }
+
+/**
+ * The way back for a rollback past settings plan row 12: an agent the
+ * migration rewrote to `compute: {vcpu, memory, disk}` gets
+ * `resources: {cpu, memory, disk}` again, which a release from before row 12
+ * reads on top of its default size (it reads `compute:` on flows only, so an
+ * agent left on `compute:` would run at the default). The migration left
+ * default dimensions out of `compute:`, so the same figures in `resources:`
+ * resolve to the same sandbox. Null when there is nothing to put back.
+ */
+export function revertAgentCompute(text: string): string | null {
+  const parsed = configMatter(text);
+  if (removedAgentCompute(parsed.data)) return null;
+  const top = parsed.data.compute;
+  const { data, content } = matter(text.startsWith("﻿") ? text.slice(1) : text);
+  const guardrail = data.guardrail && typeof data.guardrail === "object" && !Array.isArray(data.guardrail) ? (data.guardrail as Record<string, unknown>) : null;
+  const raw = data.compute ?? guardrail?.compute ?? top;
+  if (raw === undefined || raw === null) return null;
+  const { value, problems } = readCompute(raw, "agent");
+  if (problems.length) throw new Error(problems.join("; "));
+  const fields = computeFields(value);
+  if (!Object.keys(fields).length) return null;
+  const { vcpu, ...rest } = fields;
+  const resources = { ...(vcpu === undefined ? {} : { cpu: vcpu }), ...rest };
+  const patch: Record<string, unknown> = { compute: null, resources };
+  if (guardrail && Object.hasOwn(guardrail, "compute")) {
+    const kept = { ...guardrail };
+    delete kept.compute;
+    patch.guardrail = Object.keys(kept).length ? kept : null;
+  }
+  const bom = text.startsWith("﻿") ? "﻿" : "";
+  const updated = patchFrontmatter(text.slice(bom.length), patch);
+  if (configMatter(updated).content !== content) throw new Error("agent prompt changed");
+  return bom + updated;
+}
