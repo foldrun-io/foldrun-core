@@ -30,10 +30,11 @@ import { scanFiles, scanRule, type ScanFinding } from "./scan.ts";
 import { opensFrontmatter } from "./matter.ts";
 import { readSkillFront, skillChooseText, skillPortability, SKILL_FIELDS_ELSEWHERE, SKILL_FIELDS_KODER_ONLY } from "./skill-fields.ts";
 import { PackageError, isPackagedPath } from "./package.ts";
-import { assertCanonicalCase, assertSafeName, landsInside, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
+import { assertCanonicalCase, assertSafeName, accountDir, landsInside, notifyWorkspaceChanged, workspaceDir } from "./store.ts";
 import { libraryDir, LIBRARY_TEXT_EXT } from "./library.ts";
 import { deployFile, encodingProblem, fileBytes, isSkillAsset, type DeployFile } from "./deploy-file.ts";
-import { recordRevision, revisionFile, type RevisionFile } from "./history.ts";
+import { newRevisionId, revisionFile, type RevisionFile } from "./history.ts";
+import { replaceSource, SourceWriteAborted } from "./deploy-journal.ts";
 import { assertManifestPath } from "./manifest.ts";
 import { MAX_EDITABLE_FILE } from "./paths.ts";
 import { readPlain, readPlainText } from "./safe-open.ts";
@@ -1112,22 +1113,12 @@ export function applySkillImport(
   // skill's knowledge/ folder is its own, written exactly as reviewed.
   const shelf = "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "skills") : libraryDir(tenant, "skills");
   const folder = path.join(shelf, review.name);
-  const changes: { rel: string; before: Buffer | null; mode: number | null; after: Buffer; ino: number; dev: number }[] = [];
-  // `fresh`: the name must still be free — linked into place, which fails
-  // if another import put a file there since the plan (no overwrite race).
-  const put = (abs: string, bytes: Buffer | string, mode?: number, fresh = false, exact = true) => {
-    const tmp = path.join(path.dirname(abs), `.imp-${crypto.randomBytes(6).toString("hex")}`);
-    try {
-      // A new file's mode goes through the umask (the open applies it); a
-      // replaced file's own mode, 0 included, is set exactly.
-      fs.writeFileSync(tmp, bytes, { flag: "wx", ...(mode !== undefined ? { mode } : {}) });
-      if (mode !== undefined && exact) fs.chmodSync(tmp, mode);
-      if (fresh) fs.linkSync(tmp, abs);
-      else fs.renameSync(tmp, abs);
-    } finally {
-      fs.rmSync(tmp, { force: true });
-    }
-  };
+  const scope = "workspace" in where ? where.workspace : "@library";
+  const root = "workspace" in where ? workspaceDir(tenant, scope) : accountDir(tenant);
+  const writes = new Map<string, { bytes: Buffer; mode: number; executable: boolean }>();
+  const reviewed: (string | null)[] = [];
+  const changes: RevisionFile[] = [];
+  const written: string[] = [];
   const planned = new Set(plan.added);
   // The shelf the plan checked, by identity: a shelf swapped for a link (or
   // another folder) since is refused before each write and each undo.
@@ -1138,7 +1129,7 @@ export function applySkillImport(
     return !now.isSymbolicLink() && now.isDirectory() && now.ino === pinned.ino && now.dev === pinned.dev;
   };
   if (pinned.isSymbolicLink() || !pinned.isDirectory()) throw refuse("the skills folder is not a plain folder", 409);
-  let rev: ReturnType<typeof recordRevision> = null;
+  const revision = newRevisionId();
   const realShelf = fs.realpathSync(shelf);
   let held = 0;
   try {
@@ -1162,41 +1153,18 @@ export function applySkillImport(
       // Code is executable where it lives: a skill's scripts/ (store.ts's rule).
       const want = wantedMode(f.path, mode);
       if (before !== null && before.equals(after) && f.path !== SKILL_IMPORT_RECORD && want === mode) continue;
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      put(abs, after, want, planned.has(f.path), mode !== null);
-      const st = fs.lstatSync(abs);
-      changes.push({ rel: f.path, before, mode, after, ino: st.ino, dev: st.dev });
+      const rel = path.relative(root, abs);
+      reviewed.push(before && crypto.createHash("sha256").update(before).digest("hex"));
+      writes.set(rel, { bytes: after, mode: mode === null ? want & ~process.umask() : want, executable: !!(want & 0o111) });
+      changes.push(revisionFile(`skills/${review.name}/${f.path}`, before, after));
+      written.push(f.path);
     }
-    const revFiles: RevisionFile[] = changes.map((c) => revisionFile(`skills/${review.name}/${c.rel}`, c.before, c.after));
-    const meta = { message, ...(opts.by ? { by: opts.by } : {}) };
-    rev = changes.length ? recordRevision(tenant, "workspace" in where ? where.workspace : "@library", revFiles, meta) : null;
+    replaceSource(root, [], [], writes, { tenant, scope, files: changes, rollbackWrites: true, reviewed,
+      meta: { by: opts.by ?? "system", message, id: revision, operationId: crypto.randomUUID(), commit: null } });
   } catch (err) {
-    // Undo only what is still this import's own file (same inode it wrote):
-    // one another writer has changed since is theirs, and is left and said.
-    const left: string[] = [];
-    for (const c of [...changes].reverse()) {
-      const abs = path.join(folder, c.rel);
-      try {
-        const st = fs.lstatSync(abs);
-        if (!samePlace() || !landsInside(shelf, abs, false) || st.ino !== c.ino || st.dev !== c.dev || !readPlain(abs, { maxBytes: CONVERTED_MAX, root: realShelf }).equals(c.after)) {
-          left.push(c.rel);
-          continue;
-        }
-        if (c.before === null) fs.rmSync(abs, { force: true });
-        else put(abs, c.before, c.mode ?? undefined);
-      } catch {
-        left.push(c.rel);
-      }
-    }
-    const why = err instanceof Error ? err.message : String(err);
-    throw new PackageError(
-      left.length
-        ? `the import could not be written, and these files could not be put back: ${left.join(", ")} — ${why}`
-        : `the import could not be written, and nothing was kept: ${why}`,
-      500,
-      { cause: err },
-    );
+    const cause = err instanceof SourceWriteAborted ? err.cause : err;
+    throw new PackageError(`the import could not be written: ${cause instanceof Error ? cause.message : String(cause)}`, 500, { cause: err });
   }
   if ("workspace" in where && changes.length) notifyWorkspaceChanged(tenant, where.workspace, "write");
-  return { ...plan, written: changes.map((c) => c.rel), revision: rev?.id ?? null, record };
+  return { ...plan, written, revision, record };
 }

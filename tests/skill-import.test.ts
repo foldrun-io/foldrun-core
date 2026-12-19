@@ -848,3 +848,27 @@ test("binary files are part of the skill's digest and install unchanged in eithe
       refused(() => applySkillImport("acme", where, review, { expect: review.digest }), /digest differs/);
     }
   }));
+
+test("an interrupted skill installation recovers the other reviewed files", () =>
+  withData(() => {
+    const review = reviewSkill(source({ "SKILL.md": skill("Tidy."), "notes.md": "notes" }, "tidy"), { target: "project" });
+    const script = `
+      import fs from "node:fs";
+      import { applySkillImport } from "./src/skill-import.ts";
+      const review = JSON.parse(process.argv[1]);
+      for (const method of ["linkSync", "renameSync"]) {
+        const original = fs[method];
+        fs[method] = (...args) => {
+          const result = original(...args);
+          if (String(args[1]).endsWith("/skills/tidy/SKILL.md")) process.exit(75);
+          return result;
+        };
+      }
+      applySkillImport("acme", { workspace: "desk" }, review, { expect: review.digest });
+    `;
+    assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(review)]),
+      (err: unknown) => (err as { status: number }).status === 75);
+    execFileSync(process.execPath, ["--input-type=module", "-e",
+      'import { recoverSourceIfNeeded } from "./src/source-lock.ts"; await recoverSourceIfNeeded("acme", "desk");']);
+    assert.equal(fs.readFileSync(path.join(workspaceDir("acme", "desk"), "skills/tidy/notes.md"), "utf8"), review.files.find(f => f.path === "notes.md")!.content);
+  }));
