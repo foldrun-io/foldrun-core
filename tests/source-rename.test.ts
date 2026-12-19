@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { planWorkspaceRename, planLibraryRename } from "../src/source-rename.ts";
 import { recoverDeploy } from "../src/deploy-journal.ts";
+import { sourceLinkGraph } from "../src/source-links.ts";
 import { KINDS } from "../src/kinds.ts";
 
 let data: string, desk: string;
@@ -34,10 +35,15 @@ for (const kind of Object.values(KINDS)) {
     write(old, "---\nname: old\n---\n");
     const link = kind.kind === "flows" ? "flow:old" : "old";
     write("AGENTS.md", "See [[" + link + "]].\n");
+    const graph = () => sourceLinkGraph([{ dir: desk, prefix: "" }]);
+    assert.equal(graph().get("AGENTS.md")?.links[0]?.path, old);
+    assert.equal(graph().get(old)?.backlinks[0]?.path, "AGENTS.md");
     const preview = plan(source, destination);
     assert.ok(preview.changed.includes("AGENTS.md"));
     assert.ok(fs.existsSync(path.join(desk, old)));
     preview.commit();
+    assert.equal(graph().get("AGENTS.md")?.links[0]?.path, next);
+    assert.equal(graph().get(next)?.backlinks[0]?.path, "AGENTS.md");
     assert.equal(fs.existsSync(path.join(desk, old)), false);
     assert.ok(fs.existsSync(path.join(desk, next)));
     assert.equal(read("AGENTS.md"), "See [[" + link.replace("old", "next") + "]].\n");
@@ -283,4 +289,33 @@ test("an agent that has run renames: its run outputs move with its folder, never
   assert.equal(read("flows/publish.md"), "1. [[author]] — draft it\n");
   assert.equal(read("agents/author/outputs/draft.md"), "a run's draft\n");
   assert.equal(fs.existsSync(path.join(desk, "agents/writer")), false);
+});
+
+test("typed fields, step options and scoped library references retain their locations", () => {
+  const library = path.join(data, "team/library");
+  write("skills/guide/SKILL.md", "", library);
+  write("agents/writer/skills/guide/SKILL.md", "");
+  write("agents/writer/agent.md", "---\nskills: [guide]\ntools: [read, absent]\n---\n[[flow:daily]]");
+  write("agents/editor/agent.md", "---\nskills: [guide]\n---\n");
+  write("flows/daily.md", "1. [[writer]]\n   on-fail: [[missing]]\n   delegate: editor, writer");
+  write("evals/check.md", "---\nagent: writer\n---\n");
+  const graph = sourceLinkGraph([{ dir: desk, prefix: "" }, { dir: library, prefix: "library/", library: true }]);
+  const writer = graph.get("agents/writer/agent.md")!;
+  assert.deepEqual(writer.links.map(e => [e.field, e.path, e.line]), [
+    ["tools", null, 3], ["skills", "agents/writer/skills/guide/SKILL.md", 2], ["wikilink", "flows/daily.md", 5]
+  ]);
+  assert.equal(writer.links[0].name, "absent");
+  assert.deepEqual(writer.backlinks.map(e => [e.field, e.line]), [["agent", 2], ["step", 1], ["delegate", 3]]);
+  assert.deepEqual(graph.get("flows/daily.md")?.links[1], {kind: "agent", name: "missing", field: "on-fail", line: 2, path: null});
+  assert.equal(graph.get("library/skills/guide/SKILL.md")?.backlinks[0]?.path, "agents/editor/agent.md");
+});
+
+test("wikilinks in metadata and block-list entries retain their original lines through a rename", () => {
+  write("agents/writer/agent.md", "");
+  write("agents/editor/agent.md", "---\nsubagents:\n  - [[writer]]\n  - absent\ndescription: 'Ask [[writer]]'\n---\n");
+  const roots = [{ dir: desk, prefix: "" }];
+  const get = () => sourceLinkGraph(roots).get("agents/editor/agent.md")!.links;
+  assert.deepEqual(get().map(e => [e.field, e.line]), [["subagents", 3], ["subagents", 4], ["wikilink", 5]]);
+  plan("agents/writer", "agents/author").commit();
+  assert.deepEqual(get().map(e => e.path), ["agents/author/agent.md", null, "agents/author/agent.md"]);
 });

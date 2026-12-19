@@ -7,11 +7,9 @@ import { records } from "./records.ts";
 import { entriesNoFollow } from "./paths.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
-import { FRONTMATTER, STEP_OPTIONS, schemaKindOf } from "./frontmatter-fields.ts";
-import { STEP_RE, stripLink } from "./refs.ts";
-import { isRuntimeTool } from "./tool-names.ts";
+import { schemaKindOf } from "./frontmatter-fields.ts";
+import { identity, referenceSpellings, visitReferences } from "./source-references.ts";
 import { configMatter } from "./matter.ts";
-import { patchFrontmatter } from "./agents-md.ts";
 import { revisionFile, newRevisionId, type RevisionFile } from "./history.ts";
 import { deployGeneration, replaceSource } from "./deploy-journal.ts";
 import { readPlain } from "./safe-open.ts";
@@ -33,20 +31,6 @@ import {
 } from "./store.ts";
 
 type Identity = { kind: string; before: string; after: string; definition: string; scope?: string };
-
-function identity(rel: string) {
-  const kind = schemaKindOf(rel);
-  if (kind && kind !== "agents-md") {
-    const stem = path.basename(rel, ".md");
-    const name =
-      /\/(?:agent|tool|hook|SKILL|skill)\.md$/.test(rel) && rel.split("/").length > 2
-        ? path.basename(path.dirname(rel))
-        : stem;
-    return { kind, name };
-  }
-  const doc = /^(?:agents\/[^/]+\/)?(knowledge|memory)\/(.+)\.md$/.exec(rel);
-  return doc && !anchoredReason(rel) ? { kind: doc[1], name: doc[2] } : null;
-}
 
 function overrides(dir: string, id: Identity) {
   if (fs.existsSync(path.join(dir, id.definition))) return true;
@@ -83,90 +67,20 @@ function folderScope(rel: string) {
 
 function rewrite(raw: string, rel: string, ids: Identity[], references: boolean) {
   const kind = schemaKindOf(rel);
-  let text = raw;
   const own = ids.find((id) => id.definition === rel);
   const relevant = references ? ids.filter((id) => !id.scope || rel.startsWith(id.scope)) : [];
   const patch: Record<string, unknown> = {};
-  if (kind && (own || relevant.length)) {
-    const data = configMatter(text).data;
-    if (own && data.name === own.before) patch.name = own.after;
-    if (own?.kind === "flow" && data.a2a && typeof data.a2a === "object" && (data.a2a as Record<string, unknown>).name === own.before)
-      patch.a2a = {...data.a2a, name: own.after};
-    for (const field of FRONTMATTER[kind]) {
-      if (!field.references || data[field.key] == null) continue;
-      const names = relevant.filter((id) => id.kind === field.references);
-      if (!names.length) continue;
-      const renameName = (value: string, linked: boolean) => {
-        const ref = stripLink(value);
-        const flowPrefix = field.references === "flow" && ref.name.startsWith("flow:");
-        const name = flowPrefix ? ref.name.slice(5) : ref.name;
-        if (field.references === "tool" && !linked && !ref.linked && isRuntimeTool(name)) return value;
-        const found = names.find((id) => id.before === name);
-        if (!found) return value;
-        return value.replace(ref.name, () => (flowPrefix ? "flow:" : "") + found.after);
-      };
-      const apply = (value: unknown, linked: boolean): unknown => {
-        if (Array.isArray(value)) return value.map((entry) => apply(entry, true));
-        if (typeof value === "string")
-          return value
-            .split(",")
-            .map((part) => renameName(part, linked))
-            .join(",");
-        if (value && typeof value === "object" && field.references === "tool") {
-          return Object.fromEntries(Object.entries(value).map(([key, mode]) => [renameName(key, false), mode]));
-        }
-        return value;
-      };
-      const value = data[field.key];
-      const changed = Array.isArray(value) ? value.map((entry) => apply(entry, false)) : apply(value, false);
-      if (JSON.stringify(changed) !== JSON.stringify(data[field.key])) patch[field.key] = changed;
+  const data = kind && (own || relevant.length) ? configMatter(raw).data : {};
+  if (own && data.name === own.before) patch.name = own.after;
+  if (own?.kind === "flow" && data.a2a && typeof data.a2a === "object" && (data.a2a as Record<string, unknown>).name === own.before)
+    patch.a2a = {...data.a2a, name: own.after};
+  return visitReferences(raw, rel, data, (typed, name) => {
+    for (const id of relevant) {
+      if (typed ? id.kind !== typed : id.kind === "flow") continue;
+      const index = referenceSpellings(id.kind, id.before).indexOf(name);
+      if (index >= 0) return referenceSpellings(id.kind, id.after)[index];
     }
-    if (Object.keys(patch).length) text = patchFrontmatter(text, patch);
-  }
-  const opts = new Map(STEP_OPTIONS.map((field) => [field.key, field.references]));
-  const headerText = /^---[^\n]*\n[\s\S]*?\n---(?:\r?\n|$)/.exec(text)?.[0] ?? "";
-  const body = text
-    .slice(headerText.length)
-    .split("\n")
-    .map((line) => {
-      const step = kind === "flow" ? STEP_RE.exec(line) : null;
-      const option = kind === "flow" ? /^(\s+)([\w-]+):([^\r\n]*)/.exec(line) : null;
-      const targetKind = option && opts.get(option[2]);
-      if (option && targetKind) {
-        return line.replace(
-          option[0],
-          () =>
-            option[1] +
-            option[2] +
-            ":" +
-            option[3].replace(
-              /[\w-]+/g,
-              (name) => relevant.find((id) => id.kind === targetKind && id.before === name)?.after ?? name,
-            ),
-        );
-      }
-      const firstLink = step ? line.indexOf("[[") : -1;
-      return line.replace(/\[\[(flow:)?([^\]\n]+)\]\]/g, (link, prefix, rawName: string, offset: number) => {
-        const name = rawName.trim();
-        const typed = prefix ? "flow" : offset === firstLink ? "agent" : undefined;
-        for (const id of relevant) {
-          if (typed ? id.kind !== typed : id.kind === "flow") continue;
-          let replacement: string | undefined;
-          if (name === id.before) replacement = id.after;
-          if (id.kind === "knowledge" || id.kind === "memory") {
-            for (const dir of ["", id.kind + "/"])
-              for (const ext of ["", ".md"]) {
-                if (name === dir + id.before + ext) replacement = dir + id.after + ext;
-              }
-          }
-          if (replacement !== undefined)
-            return "[[" + (prefix ?? "") + rawName.replace(name, () => replacement!) + "]]";
-        }
-        return link;
-      });
-    })
-    .join("\n");
-  return headerText + body;
+  }, patch);
 }
 
 export function planWorkspaceRename(
