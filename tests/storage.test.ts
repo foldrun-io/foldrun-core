@@ -1132,3 +1132,37 @@ test("daily project storage cleanup collects an aged blob from an interrupted up
   assert.ok(!fs.existsSync(orphan));
   assert.ok(fs.existsSync(kept));
 });
+
+test("bucket deletion retains a retryable cleanup when the object store refuses a delete", async (t) => {
+  const files = new Set<string>();
+  let refuse = true;
+  const env = { FOLDRUN_STORAGE_DRIVER: "s3", FOLDRUN_S3_ENDPOINT: "https://bucket.test", FOLDRUN_S3_BUCKET: "unit",
+    FOLDRUN_S3_PATH_STYLE: "true", FOLDRUN_S3_ACCESS_KEY_ID: "test", FOLDRUN_S3_SECRET_ACCESS_KEY: "test" };
+  for (const [k, value] of Object.entries(env)) {
+    const prior = process.env[k];
+    process.env[k] = value;
+    t.after(() => { if (prior === undefined) delete process.env[k]; else process.env[k] = prior; });
+  }
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    const key = url.pathname.slice("/unit/".length);
+    if (url.searchParams.has("list-type")) {
+      const prefix = url.searchParams.get("prefix")!;
+      return new Response("<ListBucketResult>" + [...files].filter(k => k.startsWith(prefix)).map(k => `<Contents><Key>${k}</Key></Contents>`).join("") + "</ListBucketResult>");
+    }
+    if (init.method === "PUT") files.add(key);
+    if (init.method === "DELETE") {
+      if (refuse) return new Response("", { status: 503 });
+      files.delete(key);
+    }
+    return new Response(null);
+  });
+  const file = await putFile(TENANT, WS, "report.txt", uploadBody, "run:fixture");
+  const key = blobKey(TENANT, WS, file.sha);
+  await assert.rejects(purgeWorkspaceStorage(TENANT, WS), /503/);
+  assert.equal(getFile(TENANT, WS, "report.txt"), null);
+  assert.ok(files.has(key));
+  refuse = false;
+  await purgeWorkspaceStorage(TENANT, WS);
+  assert.ok(!files.has(key));
+});

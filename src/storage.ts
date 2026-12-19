@@ -1954,14 +1954,15 @@ async function purgeUnlocked(tenant: string, workspace: string): Promise<void> {
   const port = records(tenant, workspace);
   if (!dir) return;
   const driver = driverFor(tenant, workspace);
-  if (driver.kind !== "fs") {
-    // A workspace can have only an abandoned PUT, with no directory or rows.
-    await driver.removePrefix!(stagingPrefix(tenant, workspace));
-    const shas = new Set(readIndex(tenant, workspace).files.map((f) => f.sha));
-    for (const sha of shas) await driver.remove(blobKey(tenant, workspace, sha)).catch(() => {});
-  }
   port?.docs?.drop(tenant, workspace, STORAGE_UPLOADS_DOC, null);
   if (port) for (const f of port.fileList(tenant, workspace)) port.fileDelete(tenant, workspace, f.path);
+  fs.rmSync(indexPath(tenant, workspace), { force: true });
+  if (driver.kind === "s3") {
+    // These two prefixes belong exclusively to this project. The remaining
+    // keys are the cleanup manifest, including blobs never added to the index.
+    await driver.removePrefix!(stagingPrefix(tenant, workspace));
+    await driver.removePrefix!(blobKey(tenant, workspace, ""));
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
