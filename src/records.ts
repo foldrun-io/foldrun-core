@@ -180,6 +180,8 @@ export interface RecordsPort {
   fileDelete(tenant: string, workspace: string, path: string): boolean;
 
   // ---- a workspace as a whole
+  /** Validate record routing before reserving a project for deletion or rename. */
+  checkWorkspaceLifecycle?(tenant: string, from: string, to: string | null): void;
   /** Every record of the workspace is gone (it was deleted). Safe to repeat. */
   workspaceDrop(tenant: string, workspace: string): void;
   /** The workspace was renamed: its runs and trigger log follow. The file
