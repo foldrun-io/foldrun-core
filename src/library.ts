@@ -299,12 +299,11 @@ export function libraryFileExists(tenant: string, kind: LibraryKind, rel: string
   }
 }
 
-export function writeLibraryFile(
-  tenant: string,
+export function validateLibraryFile(
+
   kind: LibraryKind,
   rel: string,
   content: string | Buffer,
-  meta: { by?: string; message?: string } = {},
 ) {
   // 512 KB: a folder tool's program is one file, and the gallery browser's is
   // past 256 KB. Still a file a person edits, not a store for data.
@@ -317,6 +316,14 @@ export function writeLibraryFile(
     const parsed = matter(content);
     assertCurrentToolPath(kind + "/" + norm, parsed.data, content);
   }
+  return norm;
+}
+
+export function writeLibraryFile(
+  tenant: string, kind: LibraryKind, rel: string, content: string | Buffer,
+  meta: { by?: string; message?: string } = {},
+) {
+  const norm = validateLibraryFile(kind, rel, content);
   persistLibraryFile(tenant, kind, norm, content, meta);
 }
 

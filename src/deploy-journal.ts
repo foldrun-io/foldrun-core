@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 
 interface Intent { remove: string[]; prune: string[]; write: string[]; generation: string }
 const intentDir = (dir: string) => path.join(path.dirname(dir), ".deploy-" + path.basename(dir));
+export const deployPending = (dir: string) => fs.existsSync(intentDir(dir));
 function sync(dir: string) {
   const fd = fs.openSync(dir, "r");
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
