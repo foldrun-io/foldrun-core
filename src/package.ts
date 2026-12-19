@@ -42,6 +42,7 @@ import {
   type DeployFile,
 } from "./store.ts";
 import { deployFile, fileBytes, isSkillAsset } from "./deploy-file.ts";
+import { SourceWriteAborted } from "./deploy-journal.ts";
 import { retiredScriptBlockers } from "./deploy.ts";
 import { readPlain } from "./safe-open.ts";
 import { revisionFile } from "./history.ts";
@@ -443,8 +444,13 @@ export function applyImport(
     const after = isSkillAsset(f.path) ? fileBytes(f) : Buffer.from(normalized(f.content));
     return { ...revisionFile(f.path, before, after), mode: isCode(f.path) ? 0o755 : undefined };
   });
-  const revision = changes.length ? writeSourceFiles(tenant, workspace, dir, changes, meta) : null;
-  return { ...plan, written: changes.map(c => c.path), revision };
+  try {
+    const revision = changes.length ? writeSourceFiles(tenant, workspace, dir, changes, { ...meta, rollbackWrites: true }) : null;
+    return { ...plan, written: changes.map(c => c.path), revision };
+  } catch (err) {
+    if (err instanceof SourceWriteAborted) throw new PackageError("Package writes aborted", 500, { cause: err.cause });
+    throw err;
+  }
 }
 
 /** Code is executable wherever it lives — writeWorkspaceFile's rule. */

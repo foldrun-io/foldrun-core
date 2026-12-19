@@ -598,7 +598,7 @@ export function saveWorkspace(
     restoredFrom: meta.restoredFrom,
     forceRevision: meta.forceRevision || !!meta.restoredFrom,
     commit: meta.commit ?? null,
-  } });
+  } }, keepPaths);
 
 
 
@@ -3303,7 +3303,7 @@ export interface ChangeMeta {
 export function writeSourceFiles(
   tenant: string, scope: string, dir: string,
   files: (RevisionFile & { mode?: number })[],
-  meta: ChangeMeta & { forceRevision?: boolean; sourceEntries?: ReadonlyMap<string, string | null> },
+  meta: ChangeMeta & { rollbackWrites?: boolean; forceRevision?: boolean; sourceEntries?: ReadonlyMap<string, string | null> },
   pruneUnder?: string,
 ) {
   for (const f of files) {
@@ -3345,7 +3345,7 @@ export function writeSourceFiles(
     path: path.relative(root, path.join(dir, f.path)), change: f.before === null ? "Creation" as const : "Update" as const, at,
   }));
   const revisionId = newRevisionId();
-  replaceSource(root, remove, prune, writes, { tenant, scope, files, bundleEdits,
+  replaceSource(root, remove, prune, writes, { tenant, scope, files, bundleEdits, rollbackWrites: meta.rollbackWrites,
     sourceEntries: meta.sourceEntries && [...meta.sourceEntries], meta: {
       operationId: randomBytes(12).toString("hex"), id: revisionId, commit: null,
       by: meta.by ?? "system", message: meta.message, forceRevision: meta.forceRevision,
@@ -3500,9 +3500,9 @@ export function renameWorkspaceFile(tenant: string, workspace: string, from: str
   assertLandsInside(dir, dst, to);
   if (asset && !fs.lstatSync(src).isFile()) throw new Error("a skill attachment must be a file");
   fs.mkdirSync(path.dirname(dst), { recursive: true });
-  const moved = deletionsUnder(workspaceDir(tenant, workspace), path.normalize(from).replaceAll("\\", "/"));
-  const fromNorm = path.normalize(from).replaceAll("\\", "/");
-  const toNorm = path.normalize(to).replaceAll("\\", "/");
+  const fromNorm = path.relative(dir, src);
+  const toNorm = path.relative(dir, dst);
+  const moved = deletionsUnder(dir, fromNorm);
   const files = [...moved, ...moved.map(f => ({
     path: toNorm + f.path.slice(fromNorm.length), before: null, after: f.before,
     ...(f.beforeEnc ? { enc: f.beforeEnc } : {}),
@@ -3534,7 +3534,7 @@ function deletionsUnder(dir: string, norm: string): RevisionFile[] {
  * written first, the original deleted after).
  */
 export function assertDeletable(tenant: string, workspace: string, rel: string): { norm: string; folder: boolean } {
-  const norm = path.normalize(rel).replaceAll("\\", "/");
+  const norm = path.normalize(rel).split(path.sep).join("/");
   if (norm.startsWith("..") || path.isAbsolute(norm)) throw new Error(`illegal path: ${rel}`);
   assertNameLengths(norm, rel);
   const dir = workspaceDir(tenant, workspace);

@@ -259,14 +259,13 @@ export function noteAccountFilesChanged(tenant: string): void {
 
 /** Write the entry down, atomically. A store that refuses leaves the entry in
  *  memory only (said once per failure), as the journal always was. */
-function persist(tenant: string, workspace: string, e: Entry, required = false): void {
+function persist(tenant: string, workspace: string, e: Entry): void {
   const store = entryStore();
   try {
     e.handle = store.put({ v: e.files.some((f) => f.enc) ? 2 : 1, tenant, workspace, id: e.id, files: e.files as JournalRecord["files"], by: e.by, message: e.message, at: e.at, fromOrganizationGit: e.fromOrganizationGit, forceRevision: e.forceRevision, restoredFrom: e.restoredFrom, baseRev: e.baseRev });
     e.store = store;
   } catch (err) {
     opsError("revisions.journal_not_persisted", err, { tenant, workspace, store: store.kind }, "warn");
-    if (required) throw err;
   }
 }
 
@@ -298,13 +297,13 @@ function journalChange(tenant: string, scope: string, files: RevisionFile[], met
     path: scope === "@library" && f.path !== "AGENTS.md" ? `library/${f.path}` : f.path, before: null, after: f.after,
     ...(f.enc ? { enc: f.enc } : {}), sourceEntry: meta.sourceEntries?.get(f.path),
   }));
-  enqueue(tenant, scope, { id: meta.operationId ?? crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, fromOrganizationGit: meta.fromOrganizationGit, forceRevision: meta.forceRevision, restoredFrom: meta.restoredFrom ?? restoring.get(k) }, !!meta.operationId);
+  enqueue(tenant, scope, { id: meta.operationId ?? crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, fromOrganizationGit: meta.fromOrganizationGit, forceRevision: meta.forceRevision, restoredFrom: meta.restoredFrom ?? restoring.get(k) });
 }
 
-function enqueue(tenant: string, scope: string, entry: Entry, required = false): void {
+function enqueue(tenant: string, scope: string, entry: Entry): void {
   const k = key(tenant, scope);
   const q = queues.get(k) ?? [];
-  persist(tenant, scope, entry, required);
+  persist(tenant, scope, entry);
   q.push(entry);
   if (q.length > MAX_QUEUED) {
     for (const old of q.splice(0, q.length - MAX_QUEUED)) forget(tenant, scope, old);
