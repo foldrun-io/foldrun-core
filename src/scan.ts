@@ -101,6 +101,8 @@ export interface ScanFinding {
 export interface ScanOptions {
   /** Which project files may carry authored ignore directives. */
   allowIgnores?: (path: string) => boolean;
+  /** Inspect all supplied text, including generated paths and long lines, with authored ignores. */
+  allText?: boolean;
   inventory?: ReadonlySet<string>;
   /** Set only when the caller has a complete project and storage listing. */
   projectPaths?: readonly string[];
@@ -2040,7 +2042,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     const why = "agents/openai.yaml is not text the runtime can read (it holds NUL bytes: UTF-16 or binary), so it is not read: only SKILL.md's own settings decide who starts this skill";
     push("skill/config", f.path, undefined, `skill/config ${why}`, why, "warn");
   }
-  const textFile = (f: ScanFile) => /^(?:agents\/[^/]+\/agent|(?:library\/)?tools\/[^/]+\/tool)\.md$/.test(f.path) || (options.untrusted ? !f.content.includes("\u0000") : isText(f));
+  const textFile = (f: ScanFile) => /^(?:agents\/[^/]+\/agent|(?:library\/)?tools\/[^/]+\/tool)\.md$/.test(f.path) || (options.untrusted || options.allText ? !f.content.includes("\u0000") : isText(f));
   for (const f of files) {
     const scanText = textFile(f);
     // A skill or tool can be named build or dist. Check its manifest even
@@ -2048,7 +2050,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     if (!scanText && (!manifestKind(f.path) || f.content.slice(0, 8000).includes("\u0000"))) continue;
     const lines = f.content.split(/\r?\n/);
     if (options.allowIgnores?.(f.path) !== false) ignoresByFile.set(f.path, readIgnores(f, lines, push));
-    if (scanText) scanSecrets(f, lines, push, options.untrusted);
+    if (scanText) scanSecrets(f, lines, push, options.untrusted || options.allText);
     if (RUNTIME_WRITTEN.test(f.path) && !options.untrusted) continue;
     // A Codex sidecar whose policy cannot be read leaves its skill open to
     // the model: said on the sidecar of a skill the runtime loads (FOL-799).
