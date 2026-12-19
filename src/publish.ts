@@ -111,6 +111,7 @@ export class PublishError extends Error {
 
 export interface PublishInput {
   /** A named history entry even when its authored files are identical. */
+  fromOrganizationGit?: boolean;
   forceRevision?: boolean;
   ws: WorkspaceRef;
   /** Idempotency key for THIS logical publish; the same on every retry. */
@@ -401,6 +402,7 @@ async function publishScope(deps: Deps, input: PublishInput, scope: Scope, chang
       base: head?.id ?? null,
       authored: side === "authored" ? id : EMPTY_MANIFEST_ID,
       state: side === "state" ? id : EMPTY_MANIFEST_ID,
+      fromOrganizationGit: input.fromOrganizationGit,
       opId,
       digest,
       by: input.by,

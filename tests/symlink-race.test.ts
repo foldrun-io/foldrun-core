@@ -249,22 +249,24 @@ for (const kind of ["symlink", "FIFO"] as const) {
     fs.mkdirSync(path.join(dir, "agents", "a"), { recursive: true });
     const f = path.join(dir, "agents", "a", "notes.pdf");
     fs.writeFileSync(f, "mine");
-    const root = tmp(t);
-    fs.writeFileSync(path.join(root, "secret.txt"), SECRET);
-    // the deploy has just checked the file (lstat) and makes the snapshot folder it copies into
-    const swap = kind === "FIFO" ? toFifo(f) : toLink(f, path.join(root, "secret.txt"));
-    const mk = fs.mkdirSync;
-    let done = false;
-    t.mock.method(fs, "mkdirSync", ((...a: Parameters<typeof fs.mkdirSync>) => {
-      const out = mk.apply(fs, a);
-      if (!done && String(a[0]).includes(`${path.sep}.keep-`)) {
-        done = true;
-        swap();
+    // Model stale walk metadata without relying on a particular temporary
+    // directory name. The first classification sees the original regular file.
+    const original = fs.lstatSync(f);
+    fs.unlinkSync(f);
+    if (kind === "FIFO") fifo(f);
+    else fs.symlinkSync("notes.txt", f);
+    const stat = fs.lstatSync;
+    let classified = false;
+    t.mock.method(fs, "lstatSync", ((file, opts) => {
+      if (!classified && file === f && opts?.throwIfNoEntry === false) {
+        classified = true;
+        return original;
       }
-      return out;
-    }) as typeof fs.mkdirSync);
+      return stat(file, opts);
+    }) as typeof fs.lstatSync);
     saveWorkspace(tenant, "desk", [{ path: "AGENTS.md", content: AGENTS }], { commit: null, by: "restore", keepUntracked: true });
-    assert.equal(fs.existsSync(f), false, "the swapped-in file was carried across the deploy");
+    assert.ok(classified);
+    assert.equal(stat(f, { throwIfNoEntry: false }), undefined);
   });
 }
 

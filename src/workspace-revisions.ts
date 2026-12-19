@@ -80,6 +80,7 @@ import { dropTenantOutputs, dropWorkspaceOutputs, moveWorkspaceOutputs, settleRu
  *  never came from a head. */
 const S = processState("workspace-revisions", () => ({
   backend: null as Deps | null,
+  localRevision: undefined as BackendOptions["localRevision"],
   gate: { journal: (): boolean => false, read: (): boolean => false },
   retention: null as (() => StateRetention) | null,
   orphanMarks: null as SweepMarks | null,
@@ -111,6 +112,7 @@ const S = processState("workspace-revisions", () => ({
  *  revisions; reads of file content from heads. Both default to off in a host
  *  that gives no answer, so registering a backend alone changes nothing. */
 export interface BackendOptions {
+  localRevision?: (tenant: string, scope: string, id: string, by: string) => void;
   journal?: () => boolean;
   read?: () => boolean;
   /** Where the journal's entries are written down (journal-store.ts). Unset:
@@ -140,6 +142,7 @@ export function setRevisionBackend(deps: Deps | null, opts: BackendOptions = {})
   // Every commit asks, inside the store's workspace lock, whether the folder is
   // still there: a delete or rename on another pod removes it under that lock.
   S.backend = deps ? { ...deps, workspaceExists: deps.workspaceExists ?? ((ws) => fs.existsSync(folderOf(ws.tenant, ws.workspace))) } : null;
+  S.localRevision = opts.localRevision;
   S.gate = { journal: opts.journal ?? (() => false), read: opts.read ?? (() => false) };
   S.primary = opts.journalStore ?? null;
   S.retention = opts.stateRetention ?? null;
@@ -206,6 +209,7 @@ const bytesOfEntry = (f: EntryFile): Buffer => Buffer.from(f.after ?? "", f.enc 
 /** Is this exactly the UTF-8 of some text? (What a history page can show.) */
 const isText = (b: Buffer): boolean => Buffer.from(b.toString("utf8"), "utf8").equals(b);
 interface Entry {
+  fromOrganizationGit?: boolean;
   forceRevision?: boolean;
   id: string;
   files: EntryFile[];
@@ -258,7 +262,7 @@ export function noteAccountFilesChanged(tenant: string): void {
 function persist(tenant: string, workspace: string, e: Entry): void {
   const store = entryStore();
   try {
-    e.handle = store.put({ v: e.files.some((f) => f.enc) ? 2 : 1, tenant, workspace, id: e.id, files: e.files as JournalRecord["files"], by: e.by, message: e.message, at: e.at, forceRevision: e.forceRevision, restoredFrom: e.restoredFrom, baseRev: e.baseRev });
+    e.handle = store.put({ v: e.files.some((f) => f.enc) ? 2 : 1, tenant, workspace, id: e.id, files: e.files as JournalRecord["files"], by: e.by, message: e.message, at: e.at, fromOrganizationGit: e.fromOrganizationGit, forceRevision: e.forceRevision, restoredFrom: e.restoredFrom, baseRev: e.baseRev });
     e.store = store;
   } catch (err) {
     opsError("revisions.journal_not_persisted", err, { tenant, workspace, store: store.kind }, "warn");
@@ -276,10 +280,11 @@ function forget(tenant: string, workspace: string, e: Entry): void {
 
 /** Called by history.recordRevision for every change set. Synchronous and
  *  cheap; the commit happens in the background (flushRevisions waits for it). */
-function journalChange(tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> }): void {
+function journalChange(tenant: string, scope: string, files: RevisionFile[], meta: { localId?: string; fromOrganizationGit?: boolean; operationId?: string; by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> }): void {
   if (!S.backend) return;
   const k = key(tenant, scope);
   if (!safe(S.gate.journal)) {
+    if (meta.localId && !meta.fromOrganizationGit) S.localRevision?.(tenant, scope, meta.localId, meta.by);
     verified.delete(k); // a change the head will not see: reconcile before trusting it again
     unjournalled.add(k);
     return;
@@ -289,10 +294,10 @@ function journalChange(tenant: string, scope: string, files: RevisionFile[], met
   // The account shelf's paths are `<kind>/<file>` in its own history and
   // `library/<kind>/<file>` in its revisions (its folder is the account's).
   const slim = files.map((f) => ({
-    path: scope === "@library" ? `library/${f.path}` : f.path, before: null, after: f.after,
+    path: scope === "@library" && f.path !== "AGENTS.md" ? `library/${f.path}` : f.path, before: null, after: f.after,
     ...(f.enc ? { enc: f.enc } : {}), sourceEntry: meta.sourceEntries?.get(f.path),
   }));
-  enqueue(tenant, scope, { id: crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, forceRevision: meta.forceRevision, restoredFrom: meta.restoredFrom ?? restoring.get(k) });
+  enqueue(tenant, scope, { id: meta.operationId ?? crypto.randomBytes(12).toString("hex"), files: slim, by: meta.by, message: meta.message, at: meta.at, fromOrganizationGit: meta.fromOrganizationGit, forceRevision: meta.forceRevision, restoredFrom: meta.restoredFrom ?? restoring.get(k) });
 }
 
 function enqueue(tenant: string, scope: string, entry: Entry): void {
@@ -1024,7 +1029,7 @@ export async function recoverJournal(opts: { minAgeMs?: number } = {}): Promise<
           }
           const e = store.read(tenant, workspace, handle);
           if ((e.v !== 1 && e.v !== 2) || !Array.isArray(e.files)) throw new Error("not a journal entry");
-          found.push({ id: e.id, files: e.files, by: e.by, message: e.message, at: e.at, forceRevision: e.forceRevision, restoredFrom: e.restoredFrom, baseRev: e.baseRev, store, handle });
+          found.push({ id: e.id, files: e.files, by: e.by, message: e.message, at: e.at, fromOrganizationGit: e.fromOrganizationGit, forceRevision: e.forceRevision, restoredFrom: e.restoredFrom, baseRev: e.baseRev, store, handle });
         } catch (err) {
           // a torn or foreign entry: set it aside, never replay it
           opsError("revisions.journal_file_unreadable", err, { tenant, workspace }, "warn");
@@ -1427,6 +1432,7 @@ async function commitEntry(deps: Deps, tenant: string, workspace: string, entry:
           opId: done.opId ?? opIdOf(prefix, entry.id),
           by: entry.by,
           message: entry.message,
+          fromOrganizationGit: entry.fromOrganizationGit,
           forceRevision: entry.forceRevision && !done.authored,
           changes: todo,
           trackSkillAssets,

@@ -864,3 +864,65 @@ test("deploy refuses retired script grants and loose files while skill helpers r
     assert.deepEqual(result.issues, issues);
   });
 });
+
+test("deploy rolls forward after each journal rename and keeps runtime files in place", async t => {
+  const { recoverDeploy } = await import("../src/deploy-journal.ts");
+  for (let stop = 1; stop <= 6; stop++) withData(root => {
+    saveWorkspace("acme", "desk", workspace({ "knowledge/old.md": "old" }));
+    const dir = path.join(root, "acme/workspaces/desk");
+    const runtime = ["runs/test.json", "state/seen.txt", "storage/large.bin"];
+    for (const rel of runtime) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), "runtime");
+    }
+    fs.truncateSync(path.join(dir, runtime[2]), 1024 ** 3);
+    const identity = () => runtime.map(rel => {
+      const file = path.join(dir, rel);
+      const st = fs.statSync(file);
+      const fd = fs.openSync(file, "r");
+      const head = Buffer.alloc(7), tail = Buffer.alloc(7);
+      try {
+        fs.readSync(fd, head, 0, 7, 0);
+        fs.readSync(fd, tail, 0, 7, st.size - 7);
+      } finally { fs.closeSync(fd); }
+      return [st.ino, st.size, st.mtimeMs, head, tail];
+    });
+    const source = (folder: string) => fs.readdirSync(folder, { recursive: true }).map(String).sort()
+      .filter(rel => !/^(runs|storage|state)(\/|$)/.test(rel) && fs.lstatSync(path.join(folder, rel)).isFile())
+      .map(rel => [rel, fs.readFileSync(path.join(folder, rel)).toString("base64")]);
+    saveWorkspace("acme", "reference", workspace({ "knowledge/new.md": "new" }));
+    const expected = source(path.join(root, "acme/workspaces/reference"));
+    const original = identity();
+    const rename = fs.renameSync;
+    let count = 0;
+    const replacement = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+      rename(from, to);
+      if (!String(from).includes(".deploy-desk")) return;
+      assert.deepEqual(identity(), original);
+      if (++count === stop) throw new Error("interrupted deploy");
+    });
+    const started = performance.now();
+    try {
+      assert.throws(() => saveWorkspace("acme", "desk", workspace({ "knowledge/new.md": "new" })), /interrupted deploy/);
+    } finally { replacement.mock.restore(); }
+    recoverDeploy(dir);
+    assert.deepEqual(identity(), original);
+    assert.deepEqual(source(dir), expected);
+    assert.equal(fs.existsSync(path.join(dir, "knowledge/old.md")), false);
+    assert.equal(fs.readFileSync(path.join(dir, "knowledge/new.md"), "utf8"), "new");
+    if (stop === 6) t.diagnostic(`1 GiB sparse storage, interrupted deploy and recovery: ${(performance.now() - started).toFixed(1)} ms`);
+  });
+});
+
+test("deploy preserves existing agent memory and its index even when the upload supplies replacements", () => {
+  withData(root => {
+    const files = workspace({});
+    saveWorkspace("acme", "desk", files);
+    const dir = path.join(root, "acme/workspaces/desk/agents/writer/memory");
+    fs.mkdirSync(dir, { recursive: true });
+    const originals = { "index.md": "agent index", "note.md": "---\ntype: Memory\n---\nA memory.", "note.txt": "agent note" };
+    for (const [name, bytes] of Object.entries(originals)) fs.writeFileSync(path.join(dir, name), bytes);
+    saveWorkspace("acme", "desk", [...files, { path: "agents/writer/memory/note.md", content: "incoming" }]);
+    for (const [name, bytes] of Object.entries(originals)) assert.equal(fs.readFileSync(path.join(dir, name), "utf8"), bytes);
+  });
+});

@@ -37,15 +37,15 @@ import {
   readWorkspaceFile,
   saveWorkspace,
   blankTemplateFiles,
-  syncBundleFor,
-  notifyWorkspaceChanged,
+  writeSourceFiles,
   workspaceDir,
   type DeployFile,
 } from "./store.ts";
-import { deployFile, fileBytes, isSkillAsset, SKILL_MEMBER } from "./deploy-file.ts";
+import { deployFile, fileBytes, isSkillAsset } from "./deploy-file.ts";
+import { SourceWriteAborted } from "./deploy-journal.ts";
 import { retiredScriptBlockers } from "./deploy.ts";
 import { readPlain } from "./safe-open.ts";
-import { recordRevision, revisionFile, type RevisionFile } from "./history.ts";
+import { revisionFile } from "./history.ts";
 import { libraryDir, libraryTools } from "./library.ts";
 import { discoverSkills } from "./runner.ts";
 import { listSecrets } from "./secrets.ts";
@@ -438,42 +438,19 @@ export function applyImport(
   // the single change it is. Never deletes: a file the package lacks stays.
   const dir = workspaceDir(tenant, workspace);
   const write = new Set([...plan.added, ...plan.overwritten]);
-  const changes: RevisionFile[] = [];
+  const changes = pkg.files.filter(f => write.has(f.path)).map(f => {
+    const abs = path.join(dir, f.path);
+    const before = fs.existsSync(abs) ? readPlain(abs, { root: dir, noParentLinks: true }) : null;
+    const after = isSkillAsset(f.path) ? fileBytes(f) : Buffer.from(normalized(f.content));
+    return { ...revisionFile(f.path, before, after), mode: isCode(f.path) ? 0o755 : undefined };
+  });
   try {
-    for (const f of pkg.files) {
-      if (!write.has(f.path)) continue;
-      const abs = path.join(dir, f.path);
-      const before = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      const after = isSkillAsset(f.path) ? fileBytes(f) : Buffer.from(normalized(f.content));
-      fs.writeFileSync(abs, after);
-      changes.push(revisionFile(f.path, before, after));
-      // Same rule as writeWorkspaceFile: code is executable wherever it lives.
-      if (isCode(f.path)) fs.chmodSync(abs, 0o755);
-    }
+    const revision = changes.length ? writeSourceFiles(tenant, workspace, dir, changes, { ...meta, rollbackWrites: true }) : null;
+    return { ...plan, written: changes.map(c => c.path), revision };
   } catch (err) {
-    // Put back what this import wrote; nothing reaches History.
-    for (const c of changes.reverse()) {
-      const abs = path.join(dir, c.path);
-      try {
-        if (c.before === null) fs.rmSync(abs, { force: true });
-        else fs.writeFileSync(abs, c.before, c.beforeEnc);
-      } catch {
-        // best effort — the error below is the one to report
-      }
-    }
-    throw new PackageError(`the import could not be written, and nothing was kept: ${err instanceof Error ? err.message : String(err)}`, 500, { cause: err });
+    if (err instanceof SourceWriteAborted) throw new PackageError("Package writes aborted", 500, { cause: err.cause });
+    throw err;
   }
-  for (const c of changes) {
-    if (SKILL_MEMBER.test(c.path)) continue;
-    const abs = path.join(dir, c.path);
-    syncBundleFor(abs, c.before === null ? "Creation" : "Update");
-    c.after = fs.readFileSync(abs, "utf8");
-    delete c.enc;
-  }
-  const rev = recordRevision(tenant, workspace, changes, meta);
-  if (changes.length) notifyWorkspaceChanged(tenant, workspace, "write");
-  return { ...plan, written: changes.map((c) => c.path), revision: rev?.id ?? null };
 }
 
 /** Code is executable wherever it lives — writeWorkspaceFile's rule. */

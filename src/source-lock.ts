@@ -1,3 +1,5 @@
+import { recoverDeploy, deployPending } from "./deploy-journal.ts";
+import { accountDir, workspaceDir, isSafeName } from "./store.ts";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { dataRoot } from "./paths.ts";
@@ -18,8 +20,18 @@ export function withSourceLock<T>(tenant: string, scope: string, run: () => Prom
   const port = records();
   const guarded = async () => {
     if (!opts.ownershipChange) await state.checkWrite?.(tenant, scope);
+    if (scope === "@library") recoverDeploy(accountDir(tenant));
+    else if (isSafeName(scope)) recoverDeploy(workspaceDir(tenant, scope));
     return run();
   };
   return port ? port.lock(key, guarded) :
     withFileLock(path.join(dataRoot(), tenant, ".locks", createHash("sha256").update(key).digest("hex")), guarded);
+}
+
+/** Common read doors ask only when an intent is visible. The writer may
+ * still own the lock, or the lock may be free after a process crash. */
+export async function recoverSourceIfNeeded(tenant: string, scope: string) {
+  if (scope !== "@library" && !isSafeName(scope)) return;
+  const dir = scope === "@library" ? accountDir(tenant) : workspaceDir(tenant, scope);
+  if (deployPending(dir)) await withSourceLock(tenant, scope, async () => {}, { ownershipChange: true });
 }

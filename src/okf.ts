@@ -684,8 +684,9 @@ export function stampBundle(
  * An agent's own pair is nested rather than a root, so it gets an index
  * without a version, which is what the spec permits.
  */
-export function syncWorkspaceBundles(root: string): void {
+export function syncWorkspaceBundles(root: string, { preserveMemory = false } = {}): void {
   const sync = (dir: string, kind: "knowledge" | "memory", isRoot: boolean) => {
+    if (preserveMemory && kind === "memory") return;
     if (!fs.existsSync(dir)) return;
     // An index for a bundle holding nothing is a file whose entire content is
     // "nothing here yet" — true, and noise in a repository. index.md is
