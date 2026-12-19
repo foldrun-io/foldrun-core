@@ -97,7 +97,7 @@ interface UploadTicket {
 
 type UploadTickets = Record<string, UploadTicket>;
 
-interface UploadEvent { id: string; path: string; by: string; arrivedAt: number; delivered: string[] }
+interface UploadEvent { id: string; path: string; by: string; arrivedAt: number; delivered: string[]; attempts?: number; nextAttempt?: number; stopped?: { at: string; reason: string } }
 const UPLOAD_EVENTS = "storage-upload-events";
 interface Index {
   events?: Record<string, UploadEvent>;
@@ -1336,16 +1336,20 @@ function uploadEvent(path: string, by: string, id: string = crypto.randomUUID())
   return { id, path, by, arrivedAt: Date.now(), delivered: [] };
 }
 
+export function uploadEvents(tenant: string, workspace: string): UploadEvent[] {
+  const docs = records(tenant, workspace)?.docs;
+  return docs ? docs.list(tenant, workspace, UPLOAD_EVENTS).map(row => row.data as UploadEvent)
+    : Object.values(readIndex(tenant, workspace, true).events ?? {});
+}
+
 export async function drainUploadEvents(tenant: string, workspace: string, id?: string) {
   const port = records(tenant, workspace);
-  const events = () => port?.docs
-    ? port.docs.list(tenant, workspace, UPLOAD_EVENTS).map(row => row.data as UploadEvent)
-    : Object.values(readIndex(tenant, workspace, true).events ?? {});
-  for (const pending of events()) {
-    if (id && pending.id !== id) continue;
+  const due = (event: UploadEvent) => !event.stopped && (event.nextAttempt ?? 0) <= Date.now();
+  for (const pending of uploadEvents(tenant, workspace)) {
+    if ((id && pending.id !== id) || !due(pending)) continue;
     const deliver = async () => {
-      const event = events().find(e => e.id === pending.id);
-      if (!event) return;
+      const event = uploadEvents(tenant, workspace).find(e => e.id === pending.id);
+      if (!event || !due(event)) return;
       const save = (done: boolean) => withFileStoreLock(tenant, workspace, async () => {
         if (port?.docs) {
           if (done) port.docs.drop(tenant, workspace, UPLOAD_EVENTS, event.id);
@@ -1359,9 +1363,17 @@ export async function drainUploadEvents(tenant: string, workspace: string, id?: 
         }
       });
       const { fireStorageTriggers } = await import("./triggers.ts");
-      await fireStorageTriggers(tenant, workspace, [event.path], event.by, {
-        ...event, ack: async flow => { event.delivered.push(flow); await save(false); },
-      });
+      try {
+        await fireStorageTriggers(tenant, workspace, [event.path], event.by, {
+          ...event, ack: async flow => { event.delivered.push(flow); await save(false); },
+        });
+      } catch (err) {
+        event.attempts = (event.attempts ?? 0) + 1;
+        if (event.attempts >= 5) event.stopped = { at: new Date().toISOString(), reason: err instanceof Error ? err.message : String(err) };
+        else event.nextAttempt = Date.now() + 60_000 * 2 ** (event.attempts - 1);
+        await save(false);
+        throw err;
+      }
       await save(true);
     };
     try {
