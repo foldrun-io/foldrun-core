@@ -8,7 +8,8 @@ import { opsLog } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { workspaceDir } from "./store.ts";
-import { installKeyMaterial } from "./secrets.ts";
+import { syncDirectory } from "./sync-directory.ts";
+import { installKeyMaterial, lockFileForProcess } from "./secrets.ts";
 import crypto from "node:crypto";
 import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import type { DocsPort } from "./records.ts";
@@ -45,10 +46,10 @@ function hooksFile(tenant: string, workspace: string) {
 
 function readHooks(tenant: string, workspace: string): Record<string, HookState> {
   const file = hooksFile(tenant, workspace);
-  if (!fs.existsSync(file)) return {};
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return {};
   }
 }
@@ -69,7 +70,6 @@ const DELIVERY_KIND = "hook-delivery";
 
 /** Invalidate a hook's URL and mint the next one. Returns the new path. */
 export function rotateWebhook(tenant: string, workspace: string, flow: string, kind: "webhook" | "email" = "webhook"): string {
-  const hooks = readHooks(tenant, workspace);
   const file = hooksFile(tenant, workspace);
   // Into a workspace that exists, never making one (30 Oct 2026): the mkdir
   // here turned a rotate under a mistyped name into a workspace holding only
@@ -79,13 +79,22 @@ export function rotateWebhook(tenant: string, workspace: string, flow: string, k
   const store = docStore(tenant, workspace);
   if (store) {
     // One statement moves the row past both its own value and the file's.
+    const hooks = readHooks(tenant, workspace);
     store.raise(tenant, workspace, HOOK_KIND, flow, "gen", (hooks[flow]?.gen ?? 0) + 1, { rotatedAt });
     return webhookPath(tenant, workspace, flow, kind);
   }
-  // On the file: still past whatever a row holds (hookGeneration reads both).
-  hooks[flow] = { gen: hookGeneration(tenant, workspace, flow) + 1, rotatedAt };
-  fs.writeFileSync(file, JSON.stringify(hooks, null, 2));
-  return webhookPath(tenant, workspace, flow, kind);
+  const release = lockFileForProcess(file);
+  const tmp = file + "." + crypto.randomUUID() + ".tmp";
+  try {
+    const hooks = readHooks(tenant, workspace);
+    const gen = hookGeneration(tenant, workspace, flow) + 1;
+    fs.writeFileSync(tmp, JSON.stringify({ ...hooks, [flow]: { gen, rotatedAt } }, null, 2), { flag: "wx", flush: true });
+    fs.renameSync(tmp, file);
+    syncDirectory(path.dirname(file));
+    return webhookPath(tenant, workspace, flow, kind, webhookToken(tenant, workspace, flow, gen));
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } finally { release(); }
+  }
 }
 
 function scopedIdentity(tenant: string, workspace: string, identity: string): string {
@@ -232,6 +241,7 @@ export function recordDelivery(tenant: string, workspace: string, delivery: Hook
       const tmp = `${file}.tmp`;
       fs.writeFileSync(tmp, lines.slice(-KEEP_DELIVERIES).join("\n") + "\n");
       fs.renameSync(tmp, file);
+    syncDirectory(path.dirname(file));
     }
   } catch {
     // compaction is best-effort; the append already landed

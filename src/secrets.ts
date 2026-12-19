@@ -21,7 +21,10 @@
 
 import { opsLog, withOpsReason } from "./ops-log.ts";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
+import { syncDirectory } from "./sync-directory.ts";
 import { dataRoot } from "./paths.ts";
 import { platform } from "./platform.ts";
 import { OAUTH_PRESETS } from "./oauth-presets.ts";
@@ -51,6 +54,7 @@ import { trimSlashes } from "./paths.ts";
 import { processState } from "./process-state.ts";
 import { SITE, siteCovers } from "./network.ts";
 
+const requireLockDriver = createRequire(import.meta.url);
 const keyFile = () => path.join(dataRoot(), ".secret-key");
 
 /** Which store a secret came from. */
@@ -78,9 +82,23 @@ export function installKeyMaterial(): string {
   }
   fs.mkdirSync(dataRoot(), { recursive: true });
   if (!fs.existsSync(keyFile())) {
-    fs.writeFileSync(keyFile(), crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
+    const candidate = path.join(dataRoot(), `.secret-key.${crypto.randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(candidate, crypto.randomBytes(32).toString("hex"), { flag: "wx", mode: 0o600, flush: true });
+      try {
+        fs.linkSync(candidate, keyFile());
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+      syncDirectory(dataRoot());
+    } finally {
+      fs.rmSync(candidate, { force: true });
+    }
   }
-  return fs.readFileSync(keyFile(), "utf8");
+  const winner = fs.readFileSync(keyFile(), "utf8");
+  // Existing installations used the complete file as their key, including a final newline.
+  if (!winner.length) throw new Error("Empty install key file");
+  return winner;
 }
 
 function masterKey(): Buffer {
@@ -359,15 +377,68 @@ export function readVaultFile(file: string): SecretsFile {
 // re-wrap ran in every pod at once through ONE shared temp name, so two pods
 // could interleave into it and rename a corrupt file into place.
 //
-// Now every change goes through mutateVaultFile: an exclusive lock file
-// (O_EXCL, which NFS 4.1 and EFS honour, so it holds across pods), the read
-// and the change under it, a temp file unique to this writer, and a rename —
-// atomic on the same filesystem, so a reader sees the old file or the new
-// one, never half. A lock older than LOCK_STALE_MS is a crashed holder.
-
-const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Native writers still take SQLite's lock. The tickets also exclude a writer
+// running an early Node 22 on the same volume, where SQLite is unavailable.
+function sqliteLockDriver(): typeof import("node:sqlite") | null {
+  const warn = process.emitWarning;
+  process.emitWarning = ((message: string | Error, ...args: unknown[]) => {
+    if (args[0] === "ExperimentalWarning" && /^SQLite is an experimental feature/i.test(String(message))) return;
+    Reflect.apply(warn, process, [message, ...args]);
+  }) as typeof warn;
+  try { return requireLockDriver("node:sqlite"); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ERR_UNKNOWN_BUILTIN_MODULE") return null;
+    throw err;
+  } finally { process.emitWarning = warn; }
+}
+
+// Bakery tickets have unique names. Reaping a dead PID can never unlink its
+// successor. An empty ticket is still choosing its number. Native writers
+// can ignore each other's tickets because SQLite serializes those writers.
+function writerTicket(lock: string, busy: string, native: boolean, owner?: fs.Stats): () => void {
+  const dir = lock + ".tickets";
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (owner) fs.chownSync(dir, owner.uid, owner.gid);
+  const host = Buffer.from(os.hostname()).toString("hex");
+  const name = [host, process.pid, native ? "sqlite" : "file", crypto.randomUUID()].join(".");
+  const mine = path.join(dir, name);
+  const fd = fs.openSync(mine, "wx", 0o600);
+  const release = () => fs.rmSync(mine, { force: true });
+  function peers() {
+    const found: { name: string; ticket: number; native: boolean }[] = [];
+    for (const other of fs.readdirSync(dir)) {
+      if (other === name) continue;
+      const [machine, pid, backend] = other.split(".");
+      const file = path.join(dir, other);
+      if (machine === host && Number(pid) > 0) {
+        try { process.kill(Number(pid), 0); }
+        catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ESRCH") { fs.rmSync(file, { force: true }); continue; }
+        }
+      }
+      try { found.push({ name: other, ticket: Number(fs.readFileSync(file, "utf8")), native: backend === "sqlite" }); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
+    }
+    return found;
+  }
+  try {
+    let ticket: number;
+    try {
+      if (owner) fs.fchownSync(fd, owner.uid, owner.gid);
+      ticket = 1 + peers().reduce((max, p) => Math.max(max, p.ticket), 0);
+      fs.writeSync(fd, String(ticket));
+    } finally { fs.closeSync(fd); }
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    while (peers().some(p => !(native && p.native) && (p.ticket < ticket || (p.ticket === ticket && p.name < name)))) {
+      if (Date.now() >= deadline) throw new Error(busy);
+      sleep(25);
+    }
+    return release;
+  } catch (err) { release(); throw err; }
+}
 
 /** Whether a vault scope can be read now: absent counts (nothing set), a
  *  file or store that fails to answer does not. read() answers such a vault
@@ -399,8 +470,55 @@ function readFile(file: string): SecretsFile {
 }
 
 function lockVault(file: string): () => void {
-  return lockFileExclusive(file, "the vault is busy — another change is being saved; try again");
+  return lockFileForProcess(file, "the vault is busy — another change is being saved; try again");
 }
+
+/**
+ * SQLite's rollback-mode exclusive transaction holds OS byte-range locks
+ * until the connection closes or the process dies. Keep the lock inode in
+ * place so all writers contend on the same inode, even after a long pause.
+ */
+export function lockFileForProcess(file: string, busy = `${path.basename(file)} is busy — another writer holds it; try again`): () => void {
+  const sqlite = sqliteLockDriver();
+  const root = dataRoot();
+  const relative = path.relative(root, file);
+  let lock = file + ".writer.sqlite";
+  let owner: fs.Stats | undefined;
+  if (relative && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
+    const dir = path.join(root, ".writer-locks");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    lock = path.join(dir, crypto.createHash("sha256").update(relative.split(path.sep).join("/")).digest("hex") + ".sqlite");
+    // An operator command run as root shares the lock with the data owner.
+    if (process.getuid?.() === 0) {
+      owner = fs.statSync(root);
+      fs.chownSync(dir, owner.uid, owner.gid);
+    }
+  }
+  const releaseTicket = writerTicket(lock, busy, !!sqlite, owner);
+  if (!sqlite) return releaseTicket;
+  let db: import("node:sqlite").DatabaseSync;
+  try { db = new sqlite.DatabaseSync(lock); }
+  catch (err) { releaseTicket(); throw err; }
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  try {
+    if (owner) fs.chownSync(lock, owner.uid, owner.gid);
+    for (;;) {
+      try {
+        db.exec("BEGIN EXCLUSIVE");
+        return () => { try { db.close(); } finally { releaseTicket(); } };
+      } catch (err) {
+        if ((err as { errcode?: number }).errcode !== 5) throw err;
+        if (Date.now() >= deadline) throw new Error(busy);
+        sleep(25);
+      }
+    }
+  } catch (err) {
+    try { db.close(); } finally { releaseTicket(); }
+    throw err;
+  }
+}
+
+const LOCK_STALE_MS = 30_000;
 
 /**
  * An exclusive lock on `file` for a read-change-write, across processes and
@@ -447,8 +565,13 @@ export function mutateVaultFile(file: string, change: (all: SecretsFile) => Secr
     const next = change(structuredClone(current));
     if (next === null) return current;
     const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { flag: "wx", mode: 0o600, flush: true });
+      fs.renameSync(tmp, file);
+      syncDirectory(path.dirname(file));
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
     return next;
   } finally {
     release();

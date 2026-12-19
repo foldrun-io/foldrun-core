@@ -121,3 +121,20 @@ test("hook tokens derive from real key material, made eagerly, and survive the f
     else process.env.FOLDRUN_SECRET_KEY = prevKey;
   }
 });
+
+test("an interrupted rotation preserves the previously published generations", t => {
+  withWorkspace(() => {
+    rotateWebhook("acme", "desk", "weekly");
+    const write = fs.writeFileSync;
+    t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
+      const [name] = args;
+      if (typeof name === "string" && path.basename(name).startsWith("hooks.json")) {
+        write(name, "{");
+        throw new Error("interrupted");
+      }
+      return write(...args);
+    });
+    assert.throws(() => rotateWebhook("acme", "desk", "daily"), /interrupted/);
+    assert.equal(hookGeneration("acme", "desk", "weekly"), 1);
+  });
+});

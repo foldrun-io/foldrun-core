@@ -467,3 +467,12 @@ test("old and new compute pool messages produce the same scoped refusal", () => 
     assert.deepEqual(renamed, legacy);
   }
 });
+
+test("exit 143 after a requested stop remains stopped on the run, step and index", () => {
+  const s = step({ events: [ev("error", "sandbox ended: Error (exit 143)")] });
+  const r = { ...run(s), stopRequested: true };
+  assert.equal(runFailure(r)?.kind, "stopped");
+  assert.equal(withStepFailures(r).steps[0].failure?.kind, "stopped");
+  assert.equal(runFailure(runFromSummary(summarizeRun(r)))?.kind, "stopped");
+  assert.notEqual(runFailure(run(s))?.kind, "stopped");
+});
