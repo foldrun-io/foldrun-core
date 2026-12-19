@@ -91,7 +91,7 @@ export interface RunOutputStore {
    *  one run, one workspace, or (no workspace) the whole account. */
   drop(scope: { tenant: string; workspace?: string; runId?: string; agent?: string }): Promise<RunOutputRecord[]>;
   /** A workspace was renamed: its records follow. What `to` held is replaced. */
-  move(tenant: string, from: string, to: string): Promise<void>;
+  move(tenant: string, from: string, to: string, prepared?: boolean): Promise<void>;
   /** The bytes this workspace's runs keep in the store, for the usage statement
    *  (synchronous like the rest of that code). Unset: counted as 0. */
   bytes?(tenant: string, workspace: string): number;
@@ -248,11 +248,11 @@ export function localRunOutputStore(root: string = path.join(dataRoot(), ".run-o
       const base = path.join(root, safeName(t, "tenant"), safeName(w, "workspace"));
       return allIn(base).reduce((n, r) => n + r.bytes, 0);
     },
-    async move(t, from, to) {
+    async move(t, from, to, prepared) {
       const a = path.join(root, safeName(t, "tenant"), safeName(from, "workspace"));
       const b = path.join(root, t, safeName(to, "workspace"));
       if (!fs.existsSync(a)) {
-        fs.rmSync(b, { recursive: true, force: true });
+        if (!prepared) fs.rmSync(b, { recursive: true, force: true });
         return;
       }
       // Each record is rewritten whole, in the file it was read from, BEFORE
@@ -744,11 +744,11 @@ export async function dropTenantOutputs(tenant: string): Promise<void> {
  *  exists: those records go first, and their pins with them (the database
  *  store does both in its move too; the file store did not — review, 12 Nov
  *  2026). */
-export async function moveWorkspaceOutputs(tenant: string, from: string, to: string): Promise<void> {
+export async function moveWorkspaceOutputs(tenant: string, from: string, to: string, prepared = false): Promise<void> {
   const b = OUT.backend;
   if (!b) return;
-  await releaseRecords(b, await b.store.drop({ tenant, workspace: to }));
-  await b.store.move(tenant, from, to);
+  if (!prepared) await releaseRecords(b, await b.store.drop({ tenant, workspace: to }));
+  await b.store.move(tenant, from, to, prepared);
 }
 
 /** What a workspace's runs hold in the store, in bytes: counted with the run

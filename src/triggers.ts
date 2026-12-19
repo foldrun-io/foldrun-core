@@ -171,13 +171,15 @@ export async function fireStorageTriggers(
   workspace: string,
   paths: string[],
   by: string,
+  event?: { id: string; arrivedAt: number; delivered: string[]; ack(flow: string): Promise<void> },
 ): Promise<string[]> {
   if (paths.length === 0) return [];
-  const arrivedAt = arrivalNow();
+  const arrivedAt = event?.arrivedAt ?? arrivalNow();
   let flows: FlowInfo[];
   try {
     flows = listFlows(tenant, workspace).filter((f) => f.trigger === "storage" && f.steps.length > 0);
-  } catch {
+  } catch (err) {
+    if (event) throw err;
     return [];
   }
   if (flows.length === 0) return [];
@@ -187,8 +189,11 @@ export async function fireStorageTriggers(
   // writer (a person's upload, a deploy) starts unattributed work.
   const payer = writer?.payer;
   const started: string[] = [];
+  const failures: unknown[] = [];
   for (const flow of flows) {
-    if (writerFlow === flow.name) continue;
+    if (writerFlow === flow.name || event?.delivered.includes(flow.name)) continue;
+    const id = event && "run-" + crypto.createHash("sha256").update(event.id + "/" + flow.name).digest("hex").slice(0, 32);
+    if (id && readRun(tenant, workspace, id)) { await event!.ack(flow.name); continue; }
     const hits = paths.filter((p) => underPrefix(p, flow.path));
     if (hits.length === 0) continue;
     try {
@@ -198,22 +203,27 @@ export async function fireStorageTriggers(
       const gate = await platform.admitTrigger(tenant, workspace, flow, { body, tag: "storage_event", fields: { by, paths: hits }, arrivedAt });
       if (!gate.admit) {
         opsLog("info", "trigger.storage_not_started", { tenant, workspace, flow: flow.name, reason: gate.reason });
+        await event?.ack(flow.name);
         continue;
       }
       try {
         // FOL-796: a new run, so its run.before hooks are asked (door storage).
         const run = await whileStartBusy(() => enqueueAutoStart(tenant, workspace, withTask(flow.steps, "storage_event", body), flow.name, flow.model, [
           "storage",
-        ], null, { ...(payer ? { payer } : {}), effortOverride: flow.effort ?? null, start: autoStart("storage", flow, body) }));
+        ], null, { ...(id && { id }), ...(payer ? { payer } : {}), effortOverride: flow.effort ?? null, start: autoStart("storage", flow, body) }));
         started.push(run.id);
+        await event?.ack(flow.name);
       } catch (err) {
         await platform.rollbackTrigger(tenant, workspace, flow, { reason: err instanceof Error ? err.message : String(err), code: refusalCode(err), ...(gate.window ? { window: gate.window } : {}) });
         throw err;
       }
     } catch (err) {
+      if (event && (err as { status?: number }).status !== 403) failures.push(err);
+      else if (event) await event.ack(flow.name);
       opsError("trigger.storage_failed", err, { tenant, workspace, flow: flow.name });
     }
   }
+  if (failures.length) throw failures[0];
   return started;
 }
 

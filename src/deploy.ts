@@ -955,6 +955,8 @@ export interface DeployOptions {
   /** Record the incoming commit even when it changes only another project in a monorepo. */
   fromOrganizationGit?: boolean;
   forceRevision?: boolean;
+  operationId?: string;
+  notice?: import("./deploy-events.ts").DeployNotice;
   /** A client that cannot read attachments cannot delete them by omission. */
   keepSkillAssets?: boolean;
   /** Only a snapshot known to include attachments can remove absent ones. */
@@ -1011,7 +1013,7 @@ export function deployWorkspace(
     }
   }
 
-  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, restoredFrom: opts.restoredFrom, keepUntracked: opts.keepUntracked, preserveRuntimeData: opts.preserveRuntimeData, fromOrganizationGit: opts.fromOrganizationGit, forceRevision: opts.forceRevision, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
+  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, restoredFrom: opts.restoredFrom, keepUntracked: opts.keepUntracked, preserveRuntimeData: opts.preserveRuntimeData, fromOrganizationGit: opts.fromOrganizationGit, forceRevision: opts.forceRevision, operationId: opts.operationId, notice: opts.notice, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
   const commit = opts.commit ?? null;
   if (commit) writeDeployedCommit(tenant, workspace, commit);
   return { ...plan, applied: true, commit, preserved }; // saveWorkspace told the platform

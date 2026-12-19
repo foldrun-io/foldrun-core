@@ -2,6 +2,8 @@
 //
 //   node --test tests/package.test.ts
 
+import { spawnSync } from "node:child_process";
+import { recoverDeploy } from "../src/deploy-journal.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -390,4 +392,27 @@ test("merging a skill journals exactly the normalized bytes on disk", () =>
     const written = fs.readFileSync(path.join(workspaceDir("acme", "merge"), rel), "utf8");
     assert.equal(written, "house rules\n");
     assert.equal(readRevisionLocal("acme", "merge", result.revision!, rel)!.files[0].after, written);
+  }));
+
+test("an interrupted multi-file package merge finishes from its existing journal", () =>
+  withData(() => {
+    desk();
+    saveWorkspace("acme", "merge", blankTemplateFiles("merge"));
+    const dir = workspaceDir("acme", "merge");
+    const crash = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import fs from "node:fs";
+      import { applyImport, packageOf, packageZip, readPackage } from ${JSON.stringify(new URL("../src/package.ts", import.meta.url).href)};
+      const pkg = readPackage(packageZip(packageOf("acme", "blog", "workspace")));
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (String(to).startsWith(${JSON.stringify(dir + "/agents/")})) process.exit(77);
+      };
+      applyImport("acme", "merge", pkg, { overwrite: true });
+    `], { encoding: "utf8" });
+    assert.equal(crash.status, 77, crash.stderr);
+    recoverDeploy(dir);
+    for (const rel of ["agents/writer/agent.md", "skills/house-style/SKILL.md", "tools/cms.md"]) {
+      assert.equal(readWorkspaceFile("acme", "merge", rel), readWorkspaceFile("acme", "blog", rel));
+    }
   }));

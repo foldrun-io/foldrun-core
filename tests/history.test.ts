@@ -303,3 +303,26 @@ test("keepUntracked keeps what an agent wrote, but never follows a link out of t
     // target copied in as a regular file.
     assert.equal(fs.existsSync(path.join(dir, "agents", "a", "link.txt")), false, "the link's target is not copied in");
   }));
+
+test("interrupted editor publication resumes after the snapshot and before the revision metadata", async (t) => {
+  const { writeSourceFiles } = await import("../src/store.ts");
+  const { recoverDeploy } = await import("../src/deploy-journal.ts");
+  withData(() => {
+    saveWorkspace("acme", "desk", [{ path: "AGENTS.md", content: AGENTS }]);
+    const dir = workspaceDir("acme", "desk");
+    const before = listRevisions("acme", "desk").length;
+    const rename = fs.renameSync;
+    const fault = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+      if (/\/\.history\/desk\/[^/]+\.json$/.test(String(args[1]))) throw new Error("before revision publication");
+      return rename(...args);
+    });
+    const edits = ["one", "two"].map(name => ({ path: "knowledge/" + name + ".md", before: null, after: name }));
+    assert.throws(() => writeSourceFiles("acme", "desk", dir, edits, { message: "two edits" }), /before revision publication/);
+    fault.mock.restore();
+    assert.equal(listRevisions("acme", "desk").length, before);
+    recoverDeploy(dir);
+    const revisions = listRevisions("acme", "desk");
+    assert.equal(revisions.length, before + 1);
+    for (const edit of edits) assert.equal(snapshotAt("acme", "desk", revisions[0].id)?.find(f => f.path === edit.path)?.content, edit.after);
+  });
+});

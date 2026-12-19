@@ -174,18 +174,22 @@ export interface RecordsPort {
   fileList(tenant: string, workspace: string): FileRecord[];
   /** Set by ports that commit the optional receipt in the same transaction as the file. */
   filePutCommitsDoc?: true;
-  filePut(tenant: string, workspace: string, record: FileRecord, doc?: { kind: string; key: string; data: unknown }): void;
+  /** Accepts an additional outbox document in the same transaction. */
+  filePutCommitsEvent?: true;
+  filePut(tenant: string, workspace: string, record: FileRecord, doc?: { kind: string; key: string; data: unknown }, event?: { kind: string; key: string; data: unknown }): void;
   fileDelete(tenant: string, workspace: string, path: string): boolean;
 
   // ---- a workspace as a whole
+  /** Validate record routing before reserving a project for deletion or rename. */
+  checkWorkspaceLifecycle?(tenant: string, from: string, to: string | null): void;
   /** Every record of the workspace is gone (it was deleted). Safe to repeat. */
   workspaceDrop(tenant: string, workspace: string): void;
   /** The workspace was renamed: its runs and trigger log follow. The file
    *  index does NOT — it moves with the bytes it names (fileMove), after they
    *  are copied, so a failed copy leaves index and bytes together. */
-  workspaceMove(tenant: string, from: string, to: string): void;
+  workspaceMove(tenant: string, from: string, to: string, prepared?: boolean): void;
   /** The storage file index follows the workspace's new name. */
-  fileMove(tenant: string, from: string, to: string): void;
+  fileMove(tenant: string, from: string, to: string, prepared?: boolean): void;
 
   /** True while this workspace's records are still FILES on this process: its
    *  boot import could not move them (records-import.ts), so every function

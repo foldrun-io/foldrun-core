@@ -258,3 +258,14 @@ test("without a backend nothing changes: the async forms are the plain ones", as
   assert.equal(fs.existsSync(workspaceDir(T, "plain2")), false);
   assert.ok(listRevisionsLocal);
 });
+
+test("replaying a prepared move preserves destination history after an old-name write", async () => {
+  await make("desk", { "memory/live.md": "survives" });
+  await renameWorkspaceAsync(T, "desk", "bench", true);
+  const before = await heads("bench");
+  await make("desk", { "state/late.json": "{}" });
+  await assert.rejects(renameWorkspaceAsync(T, "desk", "bench", true), { status: 409 });
+  assert.ok((await inner.revisions({ tenant: T, workspace: "bench" })).some(r => r.id === before.workspace!.id));
+  assert.ok((await heads("desk")).state, "the conflicting source history is retained for reconciliation");
+  assert.equal(await text("bench", "memory/live.md"), "survives\n");
+});

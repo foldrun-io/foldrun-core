@@ -4,13 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { syncWorkspaceBundles } from "./okf.ts";
 import { syncBundleFor } from "./store.ts";
-import { recordRevision, type RevisionFile } from "./history.ts";
+import { recordRevision, revisionFileChanged, type RevisionFile } from "./history.ts";
+import { stageDeployEvent, type DeployNotice } from "./deploy-events.ts";
+import { readPlain } from "./safe-open.ts";
 import { dataRoot } from "./paths.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 export class SourceWriteAborted extends Error {}
 
-export interface DeployRevision { rollbackWrites?: boolean; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
+export interface DeployRevision { notice?: DeployNotice; rollbackWrites?: boolean; reviewed?: (string | null)[]; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
 interface Intent { revision?: DeployRevision; createdDirectories?: string[]; preserve?: string[]; remove: string[]; prune: string[]; write: string[]; generation: string }
 const legacyDir = (dir: string) => path.join(path.dirname(dir), ".deploy-" + path.basename(dir));
 function intentDir(dir: string) {
@@ -57,6 +59,13 @@ function undoWrites(dir: string, journal: string, intent: Intent) {
     if (fs.existsSync(path.join(journal, String(index)))) continue;
     const file = inside(dir, rel);
     const backup = path.join(journal, "before-" + index);
+    if (intent.revision?.reviewed) {
+      const installed = fs.statSync(path.join(journal, "installed-" + index));
+      const current = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!current || current.dev !== installed.dev || current.ino !== installed.ino) continue;
+      const after = intent.revision.files[index];
+      if (!readPlain(file).equals(Buffer.from(after.after!, after.enc))) continue;
+    }
     if (fs.existsSync(backup)) fs.renameSync(backup, file);
     else if (fs.existsSync(path.join(journal, "new-" + index))) fs.rmSync(file, { force: true });
     if (fs.existsSync(path.dirname(file))) sync(path.dirname(file));
@@ -124,7 +133,19 @@ export function recoverDeploy(dir: string) {
       const staged = path.join(journal, String(index));
       if (fs.existsSync(staged)) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.renameSync(staged, file);
+        const expected = intent.revision?.reviewed?.[index];
+        if (expected === null) {
+          // Exclusive creation, including a restart after link but before unlink.
+          const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+          const pending = fs.statSync(staged);
+          if (!existing || existing.dev !== pending.dev || existing.ino !== pending.ino) fs.linkSync(staged, file);
+          fs.unlinkSync(staged);
+        } else {
+          if (expected !== undefined && (!fs.lstatSync(file).isFile() || createHash("sha256").update(readPlain(file)).digest("hex") !== expected)) {
+            throw new Error(rel + " changed since review");
+          }
+          fs.renameSync(staged, file);
+        }
       }
       for (let folder = path.dirname(file); folder !== path.dirname(dir); folder = path.dirname(folder)) dirty.add(folder);
     }
@@ -149,6 +170,10 @@ export function recoverDeploy(dir: string) {
     const { tenant, scope, files, meta, sourceEntries } = intent.revision;
     if (intent.revision.refreshBundles) syncWorkspaceBundles(dir, { preserveMemory: true });
     for (const edit of intent.revision.bundleEdits ?? []) syncBundleFor(inside(dir, edit.path), edit.change, new Date(edit.at));
+    if (intent.revision.notice) {
+      const unchanged = !meta.forceRevision && !files.some(revisionFileChanged);
+      stageDeployEvent(tenant, scope, meta.operationId, intent.revision.notice, unchanged);
+    }
     recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
   }
   const stamp = path.join(journal, "stamp");
@@ -174,6 +199,7 @@ export function replaceSource(dir: string, remove: string[], prune: string[], fi
       const absent = new Set<string>();
       for (const [index, rel] of intent.write.entries()) {
         const file = inside(dir, rel);
+        if (revision.reviewed) fs.linkSync(path.join(temp, String(index)), path.join(temp, "installed-" + index));
         if (fs.existsSync(file)) fs.linkSync(file, path.join(temp, "before-" + index));
         else {
           fs.writeFileSync(path.join(temp, "new-" + index), "");

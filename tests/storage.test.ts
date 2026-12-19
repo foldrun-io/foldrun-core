@@ -1095,3 +1095,121 @@ test("a registration the host could not judge keeps its object for a retry", asy
   const rec = await registerUpload(TENANT, WS, "r.bin", sha, 300, "user:me", { admit: async () => {} });
   assert.equal(rec.size, 300);
 });
+
+test("harvest retains an upload racing the run's final write", async () => {
+  await putFile(TENANT, WS, "draft.txt", Buffer.from("base"), "user:me");
+  await materializeFiles(TENANT, WS);
+  const changedFrom = storageBaseline(TENANT, WS);
+  const draft = path.join(workspaceDir(TENANT, WS), "storage", "draft.txt");
+  fs.unlinkSync(draft);
+  fs.writeFileSync(draft, "run");
+  const result = await harvestFiles(TENANT, WS, "run:one", { changedFrom, check: async () => {
+    await putFile(TENANT, WS, "draft.txt", Buffer.from("upload"), "user:me");
+    return null;
+  } });
+  assert.equal((await readFileBytes(TENANT, WS, "draft.txt"))?.toString(), "upload");
+  assert.equal(result.saved.length, 1);
+  assert.equal((await readFileBytes(TENANT, WS, result.saved[0]))?.toString(), "run");
+  assert.match(result.errors.join(" "), /draft.txt/);
+});
+
+test("daily project storage cleanup collects an aged blob from an interrupted upload", async (t) => {
+  const { sweepHeldInputs } = await import("../src/storage.ts");
+  const live = await putFile(TENANT, WS, "kept", Buffer.from("kept"), "user:me");
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    if (String(args[1]).endsWith("/index.json")) throw new Error("interrupted index publication");
+    return rename(...args);
+  });
+  await assert.rejects(putFile(TENANT, WS, "lost", uploadBody, "user:me"), /interrupted index/);
+  fault.mock.restore();
+  const orphan = blobPath(TENANT, WS, uploadSha);
+  const kept = blobPath(TENANT, WS, live.sha);
+  await sweepHeldInputs(TENANT, WS, () => true);
+  assert.ok(fs.existsSync(orphan));
+  for (const file of [orphan, kept]) fs.utimesSync(file, new Date(1), new Date(1));
+  await sweepHeldInputs(TENANT, WS, () => true);
+  assert.ok(!fs.existsSync(orphan));
+  assert.ok(fs.existsSync(kept));
+});
+
+test("bucket deletion retains a retryable cleanup when the object store refuses a delete", async (t) => {
+  const files = new Set<string>();
+  let refuse = true;
+  const env = { FOLDRUN_STORAGE_DRIVER: "s3", FOLDRUN_S3_ENDPOINT: "https://bucket.test", FOLDRUN_S3_BUCKET: "unit",
+    FOLDRUN_S3_PATH_STYLE: "true", FOLDRUN_S3_ACCESS_KEY_ID: "test", FOLDRUN_S3_SECRET_ACCESS_KEY: "test" };
+  for (const [k, value] of Object.entries(env)) {
+    const prior = process.env[k];
+    process.env[k] = value;
+    t.after(() => { if (prior === undefined) delete process.env[k]; else process.env[k] = prior; });
+  }
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    const key = url.pathname.slice("/unit/".length);
+    if (url.searchParams.has("list-type")) {
+      const prefix = url.searchParams.get("prefix")!;
+      return new Response("<ListBucketResult>" + [...files].filter(k => k.startsWith(prefix)).map(k => `<Contents><Key>${k}</Key></Contents>`).join("") + "</ListBucketResult>");
+    }
+    if (init.method === "PUT") files.add(key);
+    if (init.method === "DELETE") {
+      if (refuse) return new Response("", { status: 503 });
+      files.delete(key);
+    }
+    return new Response(null);
+  });
+  const file = await putFile(TENANT, WS, "report.txt", uploadBody, "run:fixture");
+  const key = blobKey(TENANT, WS, file.sha);
+  await assert.rejects(purgeWorkspaceStorage(TENANT, WS), /503/);
+  assert.equal(getFile(TENANT, WS, "report.txt"), null);
+  assert.ok(files.has(key));
+  refuse = false;
+  await purgeWorkspaceStorage(TENANT, WS);
+  assert.ok(!files.has(key));
+});
+
+test("a deletion during upload admission cannot resurrect the file index", async () => {
+  await assert.rejects(putFile(TENANT, WS, "late.txt", Buffer.from("late"), "user:test", {
+    admit: async () => {
+      if (!fs.existsSync(workspaceDir(TENANT, WS))) return;
+      await purgeWorkspaceStorage(TENANT, WS);
+      fs.rmSync(workspaceDir(TENANT, WS), { recursive: true, force: true });
+    },
+  }), { status: 404 });
+  assert.equal(getFile(TENANT, WS, "late.txt"), null);
+});
+
+test("harvest keeps run bytes when an upload takes an ancestor of their path", async () => {
+  const folder = path.join(workspaceDir(TENANT, WS), "storage", "draft");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "page.txt"), "run");
+  const result = await harvestFiles(TENANT, WS, "run:one", { changedFrom: {}, check: async () => {
+    await putFile(TENANT, WS, "draft", Buffer.from("upload"), "user:test");
+    return null;
+  } });
+  assert.equal(result.saved.length, 1);
+  assert.equal((await readFileBytes(TENANT, WS, result.saved[0]))?.toString(), "run");
+  assert.equal((await readFileBytes(TENANT, WS, "draft"))?.toString(), "upload");
+});
+
+test("another index writer can publish while a blob PUT is in flight", async t => {
+  const { withFileStoreLock } = await import("../src/storage.ts");
+  const env = { FOLDRUN_STORAGE_DRIVER: "s3", FOLDRUN_S3_ENDPOINT: "https://bucket.test", FOLDRUN_S3_BUCKET: "unit",
+    FOLDRUN_S3_PATH_STYLE: "true", FOLDRUN_S3_ACCESS_KEY_ID: "test", FOLDRUN_S3_SECRET_ACCESS_KEY: "test" };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    if (init.method === "PUT") { entered.resolve(); await release.promise; }
+    return new Response(null);
+  });
+  const upload = putFile(TENANT, WS, "upload", uploadBody, "run:fixture");
+  await entered.promise;
+  const writer = withFileStoreLock(TENANT, WS, async () => true);
+  try {
+    assert.equal(await Promise.race([writer, new Promise(r => setTimeout(() => r(false), 400))]), true);
+  } finally { release.resolve(); await Promise.all([upload, writer]); }
+});

@@ -160,7 +160,7 @@ import { libraryDir, libraryTools, libraryMemoryIndex } from "./library.ts";
 import { fingerprint, mergeRuntimes, parseRuntime, prepareRuntime, stepInstallEnv, type PreparedRuntime, type RuntimeSpec } from "./runtime.ts";
 import { buildInstallTool, INSTALL_TOOL } from "./install-tool.ts";
 import { dataRoot } from "./paths.ts";
-import { materializeFiles, harvestFiles, storageBaseline, getFile } from "./storage.ts";
+import { materializeFiles, harvestFiles, getFile } from "./storage.ts";
 import { readStorageBaseline, writeStorageBaseline } from "./step-state.ts";
 import { chooseExecutor, ensureImage } from "./container.ts";
 import { stampBundle } from "./okf.ts";
@@ -7849,11 +7849,11 @@ export function startFlowRun(
   tags: string[] = [],
   effortOverride?: string | null,
   startedBy: string | null = null,
-  opts: { test?: boolean; fresh?: boolean; policyFlow?: string; caps?: unknown } = {},
+  opts: { id?: string; test?: boolean; fresh?: boolean; policyFlow?: string; caps?: unknown } = {},
   /** A budget in USD at or below the configured ceiling. Omit to inherit it. */
   budget?: number | null,
 ): RunRecord {
-  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, { ...opts, effortOverride }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, budget, modelOverride);
+  const run = createFlowRun(tenant, workspace, steps, flowName, "running", tags, startedBy, { ...opts, effortOverride }, undefined, undefined, undefined, undefined, undefined, undefined, opts.id, undefined, undefined, undefined, budget, modelOverride);
   void driveRun(tenant, workspace, run, modelOverride, tags, { effortOverride });
   return run;
 }
@@ -7994,9 +7994,14 @@ export function finishBudgetStop(run: RunRecord): void {
   run.status = "failed";
 }
 
+async function harvestRunFiles(tenant: string, workspace: string, id: string) {
+  const changedFrom = await readStorageBaseline(workspaceDir(tenant, workspace), tenant, workspace, id);
+  return harvestFiles(tenant, workspace, `run:${id}`, { changedFrom: changedFrom ?? {}, maxFirst: true, ...savedFileCheck(id) });
+}
+
 async function harvestQuietly(tenant: string, workspace: string, run: RunRecord): Promise<void> {
   try {
-    const { marked } = await harvestFiles(tenant, workspace, `run:${run.id}`, { maxFirst: true, ...savedFileCheck(run.id) });
+    const { marked } = await harvestRunFiles(tenant, workspace, run.id);
     const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
     for (const line of markedLines(marked)) last?.events.push({ t: new Date().toISOString(), type: "error", text: line });
   } catch {
@@ -8615,7 +8620,8 @@ function driveRunInner(
         }
       }
       try {
-        const brought = await materializeFiles(tenant, workspace);
+        const baseline: Record<string, string> = {};
+        const brought = await materializeFiles(tenant, workspace, baseline);
         if (brought.length) {
           run.steps[0]?.events.push({
             t: new Date().toISOString(),
@@ -8623,7 +8629,7 @@ function driveRunInner(
             text: `files: ${brought.length} brought into the project`,
           });
         }
-        await writeStorageBaseline(runRoot, tenant, workspace, run.id, storageBaseline(tenant, workspace));
+        await writeStorageBaseline(runRoot, tenant, workspace, run.id, baseline);
       } catch (err) {
         // A file store that is down must not take the run with it: most flows
         // never touch storage/, and the ones that do will fail their own verify.
@@ -10905,12 +10911,7 @@ function driveRunInner(
           // table. On failure too: a failed run's half-written artifact is
           // usually the one worth looking at.
           try {
-            const { saved, errors, marked } = await harvestFiles(
-              tenant,
-              workspace,
-              `run:${run.id}`,
-              { maxFirst: true, ...savedFileCheck(run.id) },
-            );
+            const { saved, errors, marked } = await harvestRunFiles(tenant, workspace, run.id);
             const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
             for (const line of markedLines(marked)) last?.events.push({ t: new Date().toISOString(), type: "error", text: line });
             if (saved.length) {

@@ -48,6 +48,7 @@
 //   FOLDRUN_STORAGE_MAX_MB        per object, default 512
 //   FOLDRUN_STORAGE_QUOTA_MB      per workspace, default 5120
 
+import { processState } from "./process-state.ts";
 import { opsError } from "./ops-log.ts";
 import fs from "node:fs";
 import { BlobNotFound, BlobStoreError } from "./blob-types.ts";
@@ -96,7 +97,10 @@ interface UploadTicket {
 
 type UploadTickets = Record<string, UploadTicket>;
 
+interface UploadEvent { id: string; path: string; by: string; arrivedAt: number; delivered: string[]; attempts?: number; nextAttempt?: number; stopped?: { at: string; reason: string } }
+const UPLOAD_EVENTS = "storage-upload-events";
 interface Index {
+  events?: Record<string, UploadEvent>;
   uploads?: UploadTickets;
   version: 1;
   files: FileRecord[];
@@ -105,11 +109,14 @@ interface Index {
 /** A file and a folder can not share a name: `reports` and `reports/q1.csv`
  *  were both accepted, and the next run's mirror then failed on the second
  *  (EEXIST/ENOTDIR) — every run of the workspace, until someone deleted one. */
+function conflictingPath(files: Pick<FileRecord, "path">[], norm: string) {
+  return files.find(f => norm.startsWith(f.path + "/") || f.path.startsWith(norm + "/"))?.path;
+}
 function assertNoNameClash(files: Pick<FileRecord, "path">[], norm: string): void {
-  for (const f of files) {
-    if (f.path !== norm && norm.startsWith(`${f.path}/`)) throw new Error(`${norm}: "${f.path}" is already stored as a file — a file and a folder can not share a name`);
-    if (f.path !== norm && f.path.startsWith(`${norm}/`)) throw new Error(`${norm}: "${f.path}" is stored under that name as a folder — a file and a folder can not share a name`);
-  }
+  const clash = conflictingPath(files, norm);
+  if (!clash) return;
+  const reason = norm.startsWith(clash + "/") ? "is already stored as a file" : "is stored under that name as a folder";
+  throw new Error(`${norm}: "${clash}" ${reason} — a file and a folder can not share a name`);
 }
 
 // ---------- limits ----------
@@ -139,6 +146,13 @@ export function requireWorkspace(tenant: string, workspace: string): void {
   if (!fs.existsSync(workspaceDir(tenant, workspace))) {
     throw Object.assign(new Error(`project ${workspace} not found`), { status: 404 });
   }
+}
+
+const publication = processState("file-publication", () => ({
+  check: undefined as ((tenant: string, workspace: string) => void) | undefined,
+}));
+export function setFilePublicationGuard(check: (tenant: string, workspace: string) => void) {
+  publication.check = check;
 }
 
 // ---------- paths ----------
@@ -424,7 +438,33 @@ export async function sweepHeldInputs(tenant: string, workspace: string, alive: 
     if (alive(runId)) continue;
     if ((await releaseRunInputs(tenant, workspace, runId)) > 0) gone++;
   }
+  await drainUploadEvents(tenant, workspace);
+  await sweepCanonicalBlobs(tenant, workspace);
   return gone;
+}
+
+// The daily maintenance pass also reclaims a canonical PUT whose writer
+// stopped before publishing its index entry. Include private holds when
+// checking references, and fail closed on an unreadable index.
+async function sweepCanonicalBlobs(tenant: string, workspace: string) {
+  const driver = driverFor(tenant, workspace);
+  const { fsBlobStore, s3BlobStore } = await import("./blob-store.ts");
+  const bucket = driver.kind === "s3";
+  const store = bucket ? s3BlobStore(s3Config()!) : fsBlobStore(storeDir(tenant, workspace));
+  const prefix = bucket ? blobKey(tenant, workspace, "") : "blobs/";
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const live = new Set(readIndex(tenant, workspace, true).files.map(f => f.sha));
+  for await (const object of store.list!(prefix)) {
+    const sha = object.key.slice(prefix.length);
+    const modified = object.modifiedAt?.getTime();
+    if (!object.key.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(sha) || live.has(sha) || !modified || modified > cutoff) continue;
+    await withFileStoreLock(tenant, workspace, async () => {
+      if (readIndex(tenant, workspace, true).files.some(f => f.sha === sha)) return;
+      const current = await store.head(object.key);
+      const at = current?.modifiedAt?.getTime();
+      if (at && at <= cutoff) await driver.remove(blobKey(tenant, workspace, sha));
+    });
+  }
 }
 
 /**
@@ -509,7 +549,7 @@ export function readIndex(tenant: string, workspace: string, strict = false): In
   try {
     const raw = JSON.parse(fs.readFileSync(indexPath(tenant, workspace), "utf8")) as Index;
     if (!Array.isArray(raw?.files)) throw new Error("invalid project file index");
-    return { version: 1, files: raw.files, ...(raw.uploads && { uploads: raw.uploads }) };
+    return { version: 1, files: raw.files, ...(raw.events && { events: raw.events }), ...(raw.uploads && { uploads: raw.uploads }) };
   } catch (err) {
     if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return { version: 1, files: [] };
@@ -535,23 +575,32 @@ function writeIndex(tenant: string, workspace: string, index: Index) {
   const file = indexPath(tenant, workspace);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(index, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(index, null, 2), { flush: true });
   fs.renameSync(tmp, file);
+  const fd = fs.openSync(path.dirname(file), "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
 /** Save one record, where `index` is the index it was read from (the file
  *  store rewrites the whole file; the database upserts one row, which is why
  *  two writers of different paths never touch each other). */
-function indexPut(tenant: string, workspace: string, index: Index, record: FileRecord, uploads?: UploadTickets) {
+function indexPut(tenant: string, workspace: string, index: Index, record: FileRecord, uploads?: UploadTickets, event?: UploadEvent) {
   const port = records(tenant, workspace);
   if (port) {
     const doc = uploads && { kind: STORAGE_UPLOADS_DOC, key: workspace, data: uploads };
-    port.filePut(tenant, workspace, record, doc);
+    const eventDoc = event && { kind: UPLOAD_EVENTS, key: event.id, data: event };
+    // Older hosted ports accept one document alongside a file. Use that slot
+    // for ordinary uploads; signed registrations also need the ticket there.
+    port.filePut(tenant, workspace, record, doc ?? eventDoc, port.filePutCommitsEvent && doc ? eventDoc : undefined);
+    if (eventDoc && !port.filePutCommitsEvent && (doc || !port.filePutCommitsDoc)) {
+      port.docs?.put(tenant, workspace, eventDoc.kind, eventDoc.key, eventDoc.data);
+    }
     // Main's three-argument port saves just the file. Keep its verified stage
     // available for retry until the receipt has also been saved under the lock.
     if (uploads && !port.filePutCommitsDoc) saveTickets(tenant, workspace, index, uploads);
     return;
   }
+  if (event) (index.events ??= {})[event.id] = event;
   writeIndex(tenant, workspace, { ...index, ...(uploads && { uploads }), files: [...index.files.filter((f) => f.path !== record.path), record] });
 }
 
@@ -1171,37 +1220,16 @@ function lockFile(tenant: string, workspace: string) {
   return path.join(dataRoot(), tenant, STORAGE_DIR, `.${workspace}.lock`);
 }
 
-/**
- * Take over a lock whose holder died, without ever deleting a live one.
- *
- * Two processes can both see the same stale file. If each simply removed it,
- * the slower one would remove the FRESH lock the faster one had just created,
- * and both would run. So the file is moved aside with rename(2) — atomic, one
- * caller wins, the others get ENOENT — and what was moved is read back: if it
- * is not stale after all (we raced a new holder), it is put back with link(2),
- * which cannot overwrite a lock someone else took in between.
- */
+/** Only one reaper may decide that a lock is stale. Recheck after taking
+ * the reaper lock: a competing reaper may have removed the dead holder and
+ * a writer may already own the original name. A reaper which itself dies
+ * leaves a lock recoverable by exactly the same protocol. */
 async function clearStale(file: string): Promise<void> {
-  const aside = `${file}.stale.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  const release = await takeFileLock(file + ".reap");
   try {
-    fs.renameSync(file, aside);
-  } catch {
-    return; // another process got there first, or it was released
-  }
-  try {
-    if (Date.now() - fs.statSync(aside).mtimeMs <= LOCK_STALE_MS) {
-      try {
-        fs.linkSync(aside, file); // not stale: we moved a live lock; restore it
-      } catch {
-        // someone already took the free name; the live holder lost its file and
-        // will find out at release (token check). Rare, and not made worse.
-      }
-    }
-  } catch {
-    // vanished: nothing to restore
-  } finally {
-    fs.rmSync(aside, { force: true });
-  }
+    const current = fs.statSync(file, { throwIfNoEntry: false });
+    if (current && Date.now() - current.mtimeMs > LOCK_STALE_MS) fs.unlinkSync(file);
+  } finally { release(); }
 }
 
 async function takeFileLock(file: string): Promise<() => void> {
@@ -1304,6 +1332,57 @@ async function announceFiles(tenant: string, workspace: string, paths: string[],
   }
 }
 
+function uploadEvent(path: string, by: string, id: string = crypto.randomUUID()): UploadEvent {
+  return { id, path, by, arrivedAt: Date.now(), delivered: [] };
+}
+
+export function uploadEvents(tenant: string, workspace: string): UploadEvent[] {
+  const docs = records(tenant, workspace)?.docs;
+  return docs ? docs.list(tenant, workspace, UPLOAD_EVENTS).map(row => row.data as UploadEvent)
+    : Object.values(readIndex(tenant, workspace, true).events ?? {});
+}
+
+export async function drainUploadEvents(tenant: string, workspace: string, id?: string) {
+  const port = records(tenant, workspace);
+  const due = (event: UploadEvent) => !event.stopped && (event.nextAttempt ?? 0) <= Date.now();
+  for (const pending of uploadEvents(tenant, workspace)) {
+    if ((id && pending.id !== id) || !due(pending)) continue;
+    const deliver = async () => {
+      const event = uploadEvents(tenant, workspace).find(e => e.id === pending.id);
+      if (!event || !due(event)) return;
+      const save = (done: boolean) => withFileStoreLock(tenant, workspace, async () => {
+        if (port?.docs) {
+          if (done) port.docs.drop(tenant, workspace, UPLOAD_EVENTS, event.id);
+          else port.docs.put(tenant, workspace, UPLOAD_EVENTS, event.id, event);
+        } else {
+          const index = readIndex(tenant, workspace, true);
+          if (!index.events?.[event.id]) return;
+          if (done) delete index.events[event.id];
+          else index.events[event.id] = event;
+          writeIndex(tenant, workspace, index);
+        }
+      });
+      const { fireStorageTriggers } = await import("./triggers.ts");
+      try {
+        await fireStorageTriggers(tenant, workspace, [event.path], event.by, {
+          ...event, ack: async flow => { event.delivered.push(flow); await save(false); },
+        });
+      } catch (err) {
+        event.attempts = (event.attempts ?? 0) + 1;
+        if (event.attempts >= 5) event.stopped = { at: new Date().toISOString(), reason: err instanceof Error ? err.message : String(err) };
+        else event.nextAttempt = Date.now() + 60_000 * 2 ** (event.attempts - 1);
+        await save(false);
+        throw err;
+      }
+      await save(true);
+    };
+    try {
+      if (port) await port.lock("storage-event:" + pending.id, deliver);
+      else await withFileLock(path.join(storeDir(tenant, workspace), ".delivery-locks", pending.id), deliver);
+    } catch (err) { opsError("trigger.storage_failed", err, { tenant, workspace }); }
+  }
+}
+
 /** The host's say on what an upload adds to the project's store, in bytes
  *  (distinct blobs, as the quota counts them): asked after the limits, under
  *  the store's lock before anything is named. A throw refuses the upload with
@@ -1324,9 +1403,10 @@ export async function putFile(
   // A person's upload. A run's harvest writes through putFileQuietly, into a
   // workspace that was there when the run began.
   requireWorkspace(tenant, workspace);
-  const record = await putFileQuietly(tenant, workspace, rel, body, by, { ...(opts.admit ? { admit: opts.admit } : {}), ...(opts.mime ? { mime: opts.mime } : {}), ...(opts.filesApi ? { filesApi: true } : {}) });
+  const event = by.startsWith("run:") ? undefined : uploadEvent(assertFilePath(rel), by);
+  const record = await putFileQuietly(tenant, workspace, rel, body, by, { event, ...(opts.admit ? { admit: opts.admit } : {}), ...(opts.mime ? { mime: opts.mime } : {}), ...(opts.filesApi ? { filesApi: true } : {}) });
   // A run's copy-back announces once, for all its files, from harvestFiles.
-  if (!by.startsWith("run:")) await announceFiles(tenant, workspace, [record.path], by);
+  if (event) await drainUploadEvents(tenant, workspace, event.id);
   return record;
 }
 
@@ -1336,8 +1416,10 @@ async function putFileQuietly(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
+  opts: { event?: UploadEvent; baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
 ): Promise<FileRecord> {
+  const dir = workspaceDir(tenant, workspace);
+  const owner = fs.statSync(dir);
   const norm = assertNotReserved(assertFilePath(rel));
   if (!opts.filesApi) assertNotApiFiles(norm);
   const mime = typeOf(norm, opts.mime);
@@ -1349,7 +1431,7 @@ async function putFileQuietly(
   const key = blobKey(tenant, workspace, sha);
   // A cheap look before the bytes move; the check inside the lock is the one
   // that counts, this one only saves uploading what will be refused.
-  {
+  if (opts.baseline === undefined) {
     const seen = readIndex(tenant, workspace);
     assertNoNameClash(seen.files, norm);
     const before = seen.files.find((f) => f.path === norm);
@@ -1373,26 +1455,60 @@ async function putFileQuietly(
       }
     }
   }
-  // The upload happens outside the lock: it can be long, and a blob is
-  // immutable and named by its hash, so two writers uploading the same one are
-  // harmless. What the lock guards is the index, and the blob's presence while
-  // the index names it (see the confirm below).
-  await driver.put(key, body, mimeFor(norm));
+  function checkOwner() {
+    requireWorkspace(tenant, workspace);
+    publication.check?.(tenant, workspace);
+    const live = fs.statSync(dir);
+    if (owner.dev !== live.dev || owner.ino !== live.ino || owner.birthtimeMs !== live.birthtimeMs) {
+      throw Object.assign(new Error("Project changed during upload"), { status: 409 });
+    }
+  }
+  // A concurrent collection can unlink the canonical blob before publication.
+  // If so, repeat the PUT outside the lock.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    checkOwner();
+    await driver.put(key, body, mime);
+    const result = await withFileStoreLock(tenant, workspace, publish);
+    if (result) return result;
+  }
+  throw new Error("The uploaded blob could not be confirmed in storage");
 
-  return withFileStoreLock(tenant, workspace, async () => {
+  async function publish(): Promise<FileRecord | undefined> {
+    try { checkOwner(); }
+    catch (err) {
+      await collectLocked(tenant, workspace, sha);
+      throw err;
+    }
+    if (!await driver.has(key)) return;
     const index = readIndex(tenant, workspace);
-    assertNoNameClash(index.files, norm);
-    const previous = index.files.find((f) => f.path === norm);
+    let target = norm;
+    const current = index.files.find(f => f.path === norm);
+    if (opts.baseline !== undefined && current?.sha !== sha &&
+        ((current?.sha ?? null) !== opts.baseline || conflictingPath(index.files, norm))) {
+      // Derive a flat name so even a maximum-length original fits. Replays
+      // reuse their copy, and a user who claimed the name keeps their bytes.
+      const stem = "run-conflict-" + sha256(Buffer.from(JSON.stringify([by, norm, sha])));
+      for (let suffix = 0; ; suffix++) {
+        target = suffix ? stem + "-" + suffix : stem;
+        const occupied = index.files.find(f => f.path === target || f.path.startsWith(target + "/"));
+        if (!occupied || (occupied.path === target && occupied.by === by && occupied.sha === sha)) break;
+      }
+    }
+    assertNoNameClash(index.files, target);
+    const previous = index.files.find((f) => f.path === target);
     if (previous?.sha === sha) {
       // Same bytes, same name: nothing happened, unless this run has just
       // found a secret in them that the record does not say yet.
-      if (!opts.secret || previous.secret) return previous;
+      if (!opts.secret || previous.secret) {
+        if (opts.event) indexPut(tenant, workspace, index, previous, undefined, opts.event);
+        return previous;
+      }
       const marked = { ...previous, secret: opts.secret };
       indexPut(tenant, workspace, index, marked);
       return marked;
     }
 
-    const next = [...index.files.filter((f) => f.path !== norm), { sha, size: body.length }];
+    const next = [...index.files.filter((f) => f.path !== target), { sha, size: body.length }];
     const added = bytesOf(next) - bytesOf(index.files);
     const projected = usedBytes(tenant, workspace) + added;
     if (projected > quotaBytes() && added > 0) {
@@ -1410,14 +1526,8 @@ async function putFileQuietly(
         throw err;
       }
     }
-    // A delete or replace that ran between our upload and now may have
-    // collected this very blob (it was unreferenced then). We hold the bytes,
-    // so put them back before the index points at them. put is a no-op when
-    // the object is there.
-    if (!(await driver.has(key))) await driver.put(key, body, mime);
-
     const record: FileRecord = {
-      path: norm,
+      path: target,
       sha,
       size: body.length,
       mime,
@@ -1425,10 +1535,10 @@ async function putFileQuietly(
       by,
       ...(opts.secret ? { secret: opts.secret } : {}),
     };
-    indexPut(tenant, workspace, index, record);
+    indexPut(tenant, workspace, index, record, undefined, opts.event);
     if (previous) await collectLocked(tenant, workspace, previous.sha);
     return record;
-  });
+  }
 }
 
 // Both the bucket lifecycle and the ticket registry bound abandoned uploads.
@@ -1555,8 +1665,9 @@ async function retryCommittedUpload(driver: Driver, tenant: string, workspace: s
   if (!canonical || canonical.size !== size || canonical.size > maxBytes()) throw uploadChanged();
   const digest = await streamSha256((await driver.open(key)).getReader(), size);
   if (digest !== sha) throw uploadChanged();
-  return withFileStoreLock(tenant, workspace, async () => {
+  const record = await withFileStoreLock(tenant, workspace, async () => {
     requireWorkspace(tenant, workspace);
+    publication.check?.(tenant, workspace);
     const index = readIndex(tenant, workspace);
     const ticket = ticketFor(readTickets(tenant, workspace, index), id, norm, sha, size);
     const previous = index.files.find(f => f.path === norm);
@@ -1566,6 +1677,8 @@ async function retryCommittedUpload(driver: Driver, tenant: string, workspace: s
     await driver.remove(stagingPrefix(tenant, workspace) + id).catch(() => {});
     return previous;
   });
+  await drainUploadEvents(tenant, workspace, id);
+  return record;
 }
 
 /** Register a signed PUT by promoting its verified snapshot. Local registrations
@@ -1607,6 +1720,7 @@ export async function registerUpload(
     const digest = snapshot ? await streamSha256((await driver.open(snapshot)).getReader(), size) : local?.digest;
     const record = await withFileStoreLock(tenant, workspace, async () => {
       requireWorkspace(tenant, workspace);
+      publication.check?.(tenant, workspace);
       const index = readIndex(tenant, workspace);
       assertNoNameClash(index.files, norm);
       const previous = index.files.find((f) => f.path === norm);
@@ -1665,7 +1779,7 @@ export async function registerUpload(
       local?.confirm();
       if (snapshot) await driver.copy!(snapshot, key);
       if (ticket) ticket.consumed = true;
-      indexPut(tenant, workspace, index, record, uploads);
+      indexPut(tenant, workspace, index, record, uploads, uploadEvent(norm, by, attempt?.id));
       if (previous && previous.sha !== sha) await collectLocked(tenant, workspace, previous.sha);
       if (stage) await driver.remove(stage).catch(() => {});
       return record;
@@ -1673,7 +1787,7 @@ export async function registerUpload(
     // Keep a failed verification attached to this registration while the
     // finally block removes its snapshot.
     if (!record) return await retryCommittedUpload(driver, tenant, workspace, norm, sha, claimed, attempt!.id);
-    await announceFiles(tenant, workspace, [record.path], by);
+    await drainUploadEvents(tenant, workspace, attempt?.id);
     return record;
   } finally {
     await local?.close();
@@ -1853,6 +1967,7 @@ export async function uploadTicket(
   const driver = driverFor(tenant, workspace);
   return withFileStoreLock(tenant, workspace, async () => {
     requireWorkspace(tenant, workspace);
+    publication.check?.(tenant, workspace);
     const index = readIndex(tenant, workspace);
     // The limits, before a byte moves, and the length signed into the URL so
     // the bucket refuses any other (30 Oct 2026). registerUpload checks the
@@ -1899,13 +2014,10 @@ function storeDirOf(tenant: string, workspace: string): string | null {
 }
 
 /**
- * Drop everything a workspace stored: every object its index names, then the
- * index (30 Oct 2026). Called when a workspace is deleted — the store is kept
+ * Unpublish the file index, then drain the project-owned object prefixes (30 Oct 2026). Called when a workspace is deleted — the store is kept
  * by name beside the folder, so it used to outlive it: the files stayed
  * downloadable under the old name, public links kept serving them, and a new
- * workspace given the same name inherited them. Staged uploads must go before
- * the name is reused. Indexed blobs can be removed best effort because losing
- * the index makes them unreachable.
+ * workspace given the same name inherited them. Failed bucket deletions propagate so the project operation can retry.
  */
 export async function purgeWorkspaceStorage(tenant: string, workspace: string): Promise<void> {
   if (!fileStoreEnabled()) return;
@@ -1917,14 +2029,15 @@ async function purgeUnlocked(tenant: string, workspace: string): Promise<void> {
   const port = records(tenant, workspace);
   if (!dir) return;
   const driver = driverFor(tenant, workspace);
-  if (driver.kind !== "fs") {
-    // A workspace can have only an abandoned PUT, with no directory or rows.
-    await driver.removePrefix!(stagingPrefix(tenant, workspace));
-    const shas = new Set(readIndex(tenant, workspace).files.map((f) => f.sha));
-    for (const sha of shas) await driver.remove(blobKey(tenant, workspace, sha)).catch(() => {});
-  }
   port?.docs?.drop(tenant, workspace, STORAGE_UPLOADS_DOC, null);
   if (port) for (const f of port.fileList(tenant, workspace)) port.fileDelete(tenant, workspace, f.path);
+  fs.rmSync(indexPath(tenant, workspace), { force: true });
+  if (driver.kind === "s3") {
+    // These two prefixes belong exclusively to this project. The remaining
+    // keys are the cleanup manifest, including blobs never added to the index.
+    await driver.removePrefix!(stagingPrefix(tenant, workspace));
+    await driver.removePrefix!(blobKey(tenant, workspace, ""));
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -1942,16 +2055,16 @@ async function purgeUnlocked(tenant: string, workspace: string): Promise<void> {
  * Whatever a store under the new name held is dropped first: it belonged to a
  * workspace of that name that no longer exists, never to this one.
  */
-export async function moveWorkspaceStorage(tenant: string, from: string, to: string): Promise<void> {
+export async function moveWorkspaceStorage(tenant: string, from: string, to: string, prepared = false): Promise<void> {
   if (!fileStoreEnabled() || from === to) return;
   // Both names, in a fixed order: an upload to the NEW name must not land in a
   // store this call is about to replace, and two crossing renames must not
   // each hold one lock and wait for the other.
   const [first, second] = [from, to].sort();
-  return withFileStoreLock(tenant, first, () => withFileStoreLock(tenant, second, () => moveUnlocked(tenant, from, to)));
+  return withFileStoreLock(tenant, first, () => withFileStoreLock(tenant, second, () => moveUnlocked(tenant, from, to, prepared)));
 }
 
-async function moveUnlocked(tenant: string, from: string, to: string): Promise<void> {
+async function moveUnlocked(tenant: string, from: string, to: string, prepared: boolean): Promise<void> {
   const src = storeDirOf(tenant, from);
   const dest = storeDirOf(tenant, to);
   if (!src || !dest || src === dest) return;
@@ -1959,11 +2072,14 @@ async function moveUnlocked(tenant: string, from: string, to: string): Promise<v
   // Whatever a store under the new name held belonged to a workspace of that
   // name that no longer exists. (The file index has not moved yet: it moves
   // below, after the bytes, so rows under `to` are that stale store's.)
-  await purgeUnlocked(tenant, to);
+  if (!prepared) await purgeUnlocked(tenant, to);
   const driver = driverFor(tenant, from);
   if (driver.kind === "s3") await driver.removePrefix!(stagingPrefix(tenant, from));
   port?.docs?.drop(tenant, from, STORAGE_UPLOADS_DOC, null);
-  if (!fs.existsSync(src) && !(port && port.fileList(tenant, from).length)) return;
+  if (!fs.existsSync(src) && !(port && port.fileList(tenant, from).length)) {
+    if (prepared && driver.kind === "s3") await driver.removePrefix!(blobKey(tenant, from, ""));
+    return;
+  }
   const shas = driver.kind === "fs" ? [] : [...new Set(readIndex(tenant, from).files.map((f) => f.sha))];
   if (shas.length && !driver.copy) throw new Error(`the ${driver.kind} store cannot move files to a new project name`);
   for (const sha of shas) await driver.copy!(blobKey(tenant, from, sha), blobKey(tenant, to, sha));
@@ -1979,8 +2095,9 @@ async function moveUnlocked(tenant: string, from: string, to: string): Promise<v
     fs.renameSync(src, dest);
   }
   // The index follows the bytes, once they are all across.
-  port?.fileMove(tenant, from, to);
-  for (const sha of shas) await driver.remove(blobKey(tenant, from, sha)).catch(() => {});
+  port?.fileMove(tenant, from, to, prepared);
+  if (prepared && driver.kind === "s3") await driver.removePrefix!(blobKey(tenant, from, ""));
+  else for (const sha of shas) await driver.remove(blobKey(tenant, from, sha)).catch(() => {});
 }
 
 // ---------- the run mirror ----------
@@ -2000,7 +2117,7 @@ async function moveUnlocked(tenant: string, from: string, to: string): Promise<v
  * run is currently reading the file it is about to remove, and that bookkeeping
  * is worth writing when a workspace actually outgrows its quota, not before.
  */
-export async function materializeFiles(tenant: string, workspace: string): Promise<string[]> {
+export async function materializeFiles(tenant: string, workspace: string, baseline?: Record<string, string>): Promise<string[]> {
   if (!fileStoreEnabled()) return [];
   adoptLegacyFilesDir(workspaceDir(tenant, workspace));
   const root = path.join(workspaceDir(tenant, workspace), STORAGE_DIR);
@@ -2016,6 +2133,7 @@ export async function materializeFiles(tenant: string, workspace: string): Promi
     // A run's held inputs are staged into its own step, never mirrored; nor
     // are the Files API's objects (removed whole below).
     if (isReservedPath(record.path) || isApiFilesPath(record.path)) continue;
+    if (baseline) baseline[record.path] = record.sha;
     const target = path.join(root, record.path);
     try {
       const stat = fs.statSync(target);
@@ -2128,9 +2246,13 @@ export async function harvestFiles(
       // An edit by a run that does not hold the secret a mark names proves
       // nothing about it being gone: the mark stays.
       if (!why && previous?.secret && opts.knows && !opts.knows(previous.secret)) why = previous.secret;
-      await putFileQuietly(tenant, workspace, norm, bytes, by, { secret: why });
-      saved.push(norm);
-      if (why) marked.push({ path: norm, why });
+      const record = await putFileQuietly(tenant, workspace, norm, bytes, by, {
+        secret: why,
+        baseline: opts.changedFrom ? (Object.hasOwn(opts.changedFrom, norm) ? opts.changedFrom[norm] : null) : undefined,
+      });
+      saved.push(record.path);
+      if (record.path !== norm) errors.push(`${norm} changed during the run; saved run output as ${record.path}`);
+      if (why) marked.push({ path: record.path, why });
     } catch (err) {
       errors.push(`${rel}: ${err instanceof Error ? err.message : String(err)}`);
     }

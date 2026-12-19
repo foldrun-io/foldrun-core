@@ -47,7 +47,7 @@ export type PlatformHookEvent =
 
 export const PLATFORM_LIMITS = {
   /** A chain someone waits on (a decision, a deploy, a request), every hook together. */
-  budgetMs: START_LIMITS.budgetMs,
+  get budgetMs() { return START_LIMITS.budgetMs; },
   /** How often a hook the engine had no room for is asked again, and how long between. */
   busyRetries: 3,
   busyWaitMs: 100,

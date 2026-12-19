@@ -32,7 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { assertCurrentToolPath, retiredFlowPaths, retiredInlineMcpPaths } from "./retired-tool-path.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { moveLocalHistory, revisionFile, newRevisionId, readRevisionLocal, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
+import { dropLocalHistory, moveLocalHistory, revisionFile, newRevisionId, readRevisionLocal, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
 import { platform } from "./platform.ts";
@@ -486,6 +486,8 @@ export function saveWorkspace(
    *  commit, which becomes the revision's id. */
   meta: ChangeMeta & {
     commit?: string | null;
+    operationId?: string;
+    notice?: import("./deploy-events.ts").DeployNotice;
     /** Keep every file that is not editable source — what an agent wrote
      *  into its own folder at run time (a browser profile, a PDF it
      *  downloaded). A restore sets it: history holds source, so a file it
@@ -591,8 +593,8 @@ export function saveWorkspace(
   // Choose the revision id before publishing the intent so replay after
   // any rename records the same operation, including in a mirror pod.
   const id = meta.commit && !readRevisionLocal(tenant, workspace, meta.commit) ? meta.commit : newRevisionId();
-  replaceSource(dir, remove, prune.reverse(), writes, { tenant, scope: workspace, files: changes, refreshBundles: true, meta: {
-    id, operationId: randomBytes(12).toString("hex"), fromOrganizationGit: meta.fromOrganizationGit,
+  replaceSource(dir, remove, prune.reverse(), writes, { tenant, scope: workspace, files: changes, notice: meta.notice, refreshBundles: true, meta: {
+    id, operationId: meta.operationId ?? randomBytes(12).toString("hex"), fromOrganizationGit: meta.fromOrganizationGit,
     by: meta.by ?? (meta.commit ? "deploy" : "system"),
     message: meta.message ?? (meta.commit ? `deployed ${meta.commit.slice(0, 7)}` : undefined),
     restoredFrom: meta.restoredFrom,
@@ -3609,9 +3611,9 @@ export function deleteWorkspacePath(tenant: string, workspace: string, rel: stri
   workspaceChanged(tenant, workspace, "write");
 }
 
-export function deleteWorkspace(tenant: string, workspace: string) {
+export function deleteWorkspace(tenant: string, workspace: string, resuming = false) {
   const dir = workspaceDir(tenant, workspace);
-  if (!fs.existsSync(dir)) throw new Error(`project ${workspace} not found`);
+  if (!resuming && !fs.existsSync(dir)) throw new Error(`project ${workspace} not found`);
   // Its records in the database (runs, trigger log, file index) go BEFORE the
   // folder: if that throws, nothing was removed and the delete can be retried;
   // after the folder is gone a retry would answer "not found" with rows left.
@@ -3620,6 +3622,7 @@ export function deleteWorkspace(tenant: string, workspace: string) {
   // Its revision journal: queued changes must not commit (or replay at the
   // next boot) for a workspace that is gone (FOL-126 phase 4).
   workspaceGone(tenant, workspace);
+  dropLocalHistory(tenant, workspace);
   // Its file store too, kept by name beside the folder (storage.ts). Until
   // 30 Oct 2026 the store outlived the delete: its files stayed downloadable
   // and shared, and the next workspace given this name inherited them. The
@@ -3639,11 +3642,11 @@ export function deleteWorkspace(tenant: string, workspace: string) {
  * write made in between. A new workspace of the same name starts empty.
  * Where nothing records revisions this is deleteWorkspace.
  */
-export async function deleteWorkspaceAsync(tenant: string, workspace: string): Promise<void> {
+export async function deleteWorkspaceAsync(tenant: string, workspace: string, resuming = false): Promise<void> {
   const lc = workspaceLifecycle();
-  if (!lc) return deleteWorkspace(tenant, workspace);
-  if (!fs.existsSync(workspaceDir(tenant, workspace))) throw new Error(`project ${workspace} not found`);
-  await lc.drop(tenant, workspace, () => deleteWorkspace(tenant, workspace));
+  if (!lc) return deleteWorkspace(tenant, workspace, resuming);
+  if (!resuming && !fs.existsSync(workspaceDir(tenant, workspace))) throw new Error(`project ${workspace} not found`);
+  await lc.drop(tenant, workspace, () => deleteWorkspace(tenant, workspace, resuming));
 }
 
 /**
@@ -3670,28 +3673,28 @@ export function renameImpact(tenant: string, workspace: string): { webhookFlows:
  * Runs, state and secrets travel with it — they live inside the directory, so
  * there is nothing to migrate and nothing to lose.
  */
-export function renameWorkspace(tenant: string, from: string, to: string) {
+export function renameWorkspace(tenant: string, from: string, to: string, prepared = false) {
   assertSafeName(to, "workspace");
   if (from === to) return;
 
   const src = workspaceDir(tenant, from);
-  if (!fs.existsSync(src)) throw new Error(`project ${from} not found`);
+  if (!prepared && !fs.existsSync(src)) throw new Error(`project ${from} not found`);
 
   // Deliberately not workspaceDir(): that returns the *legacy* path when one
   // exists, and renaming into `projects/` would resurrect the old layout.
   const dest = singleWorkspace()
     ? (() => { throw new Error("cannot rename in single-project mode"); })()
     : path.join(dataRoot(), tenant, WORKSPACES, to);
-  if (fs.existsSync(dest)) throw new Error(`project ${to} already exists`);
+  if (fs.existsSync(dest) && (!prepared || fs.existsSync(src))) throw new Error(`project ${to} already exists`);
 
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.renameSync(src, dest);
+  if (!prepared || !fs.existsSync(dest)) fs.renameSync(src, dest);
   // Its runs and trigger log in the database follow the name; if they cannot,
   // the folder goes back, so the two never disagree about where the workspace is.
   try {
-    moveLocalHistory(tenant, from, to, () => records()?.workspaceMove(tenant, from, to));
+    moveLocalHistory(tenant, from, to, () => records()?.workspaceMove(tenant, from, to, prepared), prepared);
   } catch (err) {
-    fs.renameSync(dest, src);
+    if (!prepared) fs.renameSync(dest, src);
     throw err;
   }
   // Its queued revisions and its history follow the name (workspace-revisions.ts).
@@ -3700,7 +3703,14 @@ export function renameWorkspace(tenant: string, from: string, to: string) {
   const agentsMd = path.join(dest, "AGENTS.md");
   if (fs.existsSync(agentsMd)) {
     const raw = fs.readFileSync(agentsMd, "utf8");
-    fs.writeFileSync(agentsMd, raw.replace(/^name:.*$/m, `name: ${to}`));
+    const updated = raw.replace(/^name:.*$/m, `name: ${to}`);
+    if (updated !== raw) {
+      const tmp = path.join(dest, ".rename-" + randomBytes(12).toString("hex"));
+      try {
+        fs.writeFileSync(tmp, updated, { mode: fs.statSync(agentsMd).mode & 0o777, flag: "wx", flush: true });
+        fs.renameSync(tmp, agentsMd);
+      } finally { fs.rmSync(tmp, { force: true }); }
+    }
   }
 }
 
@@ -3711,16 +3721,16 @@ export function renameWorkspace(tenant: string, from: string, to: string) {
  * refuses the rename before anything moved. Where nothing records revisions
  * this is renameWorkspace.
  */
-export async function renameWorkspaceAsync(tenant: string, from: string, to: string): Promise<void> {
+export async function renameWorkspaceAsync(tenant: string, from: string, to: string, prepared = false): Promise<void> {
   const lc = workspaceLifecycle();
-  if (!lc || from === to) return renameWorkspace(tenant, from, to);
+  if (!lc || from === to) return renameWorkspace(tenant, from, to, prepared);
   assertSafeName(to, "workspace");
-  if (!fs.existsSync(workspaceDir(tenant, from))) throw new Error(`project ${from} not found`);
+  if (!prepared && !fs.existsSync(workspaceDir(tenant, from))) throw new Error(`project ${from} not found`);
   // The checks renameWorkspace makes, BEFORE the history moves: a name that is
   // taken must never have its history replaced by this one's.
   if (singleWorkspace()) return renameWorkspace(tenant, from, to); // throws
-  if (fs.existsSync(workspaceDir(tenant, to)) || fs.existsSync(path.join(dataRoot(), tenant, WORKSPACES, to))) throw new Error(`project ${to} already exists`);
-  await lc.move(tenant, from, to, () => renameWorkspace(tenant, from, to));
+  if (!prepared && (fs.existsSync(workspaceDir(tenant, to)) || fs.existsSync(path.join(dataRoot(), tenant, WORKSPACES, to)))) throw new Error(`project ${to} already exists`);
+  await lc.move(tenant, from, to, () => renameWorkspace(tenant, from, to, prepared), prepared);
 }
 
 /** Set a workspace's description, in AGENTS.md, without touching anything else.

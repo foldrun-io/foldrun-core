@@ -117,7 +117,7 @@ export function workspaceGone(tenant: string, workspace: string): void {
  */
 export interface WorkspaceLifecycle {
   drop(tenant: string, workspace: string, remove: () => void): Promise<void>;
-  move(tenant: string, from: string, to: string, rename: () => void): Promise<void>;
+  move(tenant: string, from: string, to: string, rename: () => void, prepared?: boolean): Promise<void>;
   moved(tenant: string, from: string, to: string): void;
 }
 export function registerWorkspaceLifecycle(l: WorkspaceLifecycle | null) {
@@ -159,6 +159,7 @@ export function revisionFile(path: string, before?: DeployFile | Buffer | null, 
 }
 
 export interface Revision {
+  operationId?: string;
   restoredFrom?: string;
   id: string;
   at: string;
@@ -172,6 +173,7 @@ export interface Revision {
 
 /** The index line: everything but the content. */
 export interface RevisionSummary {
+  operationId?: string;
   restoredFrom?: string;
   id: string;
   at: string;
@@ -191,10 +193,14 @@ const historyDir = (tenant: string, scope: string) => {
   return path.join(dataRoot(), tenant, ".history", scope);
 };
 
+export function dropLocalHistory(tenant: string, scope: string) {
+  fs.rmSync(historyDir(tenant, scope), { recursive: true, force: true });
+}
+
 /** Keep local snapshots with the workspace, including on installations without a revision backend. */
-export function moveLocalHistory(tenant: string, from: string, to: string, moveRecords: () => void) {
+export function moveLocalHistory(tenant: string, from: string, to: string, moveRecords: () => void, prepared = false) {
   const src = historyDir(tenant, from), dest = historyDir(tenant, to);
-  const old = fs.existsSync(dest) ? fs.mkdtempSync(path.join(path.dirname(dest), ".rename-")) : null;
+  const old = !prepared && fs.existsSync(dest) ? fs.mkdtempSync(path.join(path.dirname(dest), ".rename-")) : null;
   let moved = false;
   if (old) fs.renameSync(dest, path.join(old, "previous"));
   try {
@@ -225,6 +231,11 @@ export function newRevisionId(now = new Date()): string {
   return `r-${now.getTime().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+export function revisionFileChanged(f: RevisionFile): boolean {
+  if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
+  return !Buffer.from(f.before, f.beforeEnc).equals(Buffer.from(f.after, f.enc));
+}
+
 /**
  * Record one change set. Called by the writers, never by hand.
  *
@@ -238,10 +249,7 @@ export function recordRevision(
   files: RevisionFile[],
   meta: { operationId?: string; fromOrganizationGit?: boolean; by?: string; message?: string; id?: string; commit?: string | null; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> } = {},
 ): Revision | null {
-  const changed = meta.forceRevision ? files : files.filter((f) => {
-    if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
-    return !Buffer.from(f.before, f.beforeEnc).equals(Buffer.from(f.after, f.enc));
-  });
+  const changed = meta.forceRevision ? files : files.filter(revisionFileChanged);
   if (!changed.length && !meta.forceRevision) return null;
   if (!meta.forceRevision && meta.message?.startsWith(SKILL_HISTORY_PREFIX)) meta = { ...meta, message: "Edit: " + meta.message };
   const tag = { operationId: meta.operationId, fromOrganizationGit: meta.fromOrganizationGit, ...(meta.forceRevision && { forceRevision: true }), ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }), sourceEntries: meta.sourceEntries };
@@ -282,6 +290,7 @@ export function recordRevision(
   if (meta.commit) assertCommitId(meta.commit);
   const commitId = meta.commit && !fs.existsSync(path.join(dir, `${meta.commit}.json`)) ? meta.commit : null;
   const rev: Revision = {
+    operationId: meta.operationId,
     ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }),
     id: meta.id ?? commitId ?? newRevisionId(),
     at: new Date().toISOString(),
@@ -296,6 +305,7 @@ export function recordRevision(
   };
   assertSafeName(rev.id, "revision id");
   const line: RevisionSummary = {
+    operationId: rev.operationId,
     ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }),
     id: rev.id,
     at: rev.at,
@@ -602,7 +612,7 @@ function rebuildIndex(dir: string): RevisionSummary[] {
     try {
       const file = path.join(dir, f);
       const rev = JSON.parse(fs.readFileSync(file, "utf8")) as Revision;
-      rows.push({ ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }), id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: rev.commit, paths: rev.files.map((x) => x.path), written: fs.statSync(file).mtimeMs });
+      rows.push({ operationId: rev.operationId, ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }), id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: rev.commit, paths: rev.files.map((x) => x.path), written: fs.statSync(file).mtimeMs });
     } catch {
       // a revision half-written by a process that died: not one
     }

@@ -36,6 +36,7 @@ export interface IssueRun {
   /** Not a run: a scheduled fire that started none (FOL-72 step 7). Its
    *  `startedAt` is when it was due; its id is `missed-<when>`. */
   missed?: boolean;
+  operationAction?: string;
 }
 
 export interface IssueEvent {
@@ -175,6 +176,7 @@ function idOf(key: string): string {
 
 /** Which issue a run belongs to, or null when it is not a problem. */
 export function issueKeyOf(r: IssueRun): { id: string; kind: IssueKind; agent: string | null; cause: PlatformCause | null } | null {
+  if (r.operationAction) return { id: idOf("operation/" + r.id), kind: "platform", agent: null, cause: null };
   if (r.missed) return { id: idOf(`missed\u0000${r.workspace}\u0000${r.what}`), kind: "missed", agent: null, cause: null };
   if (r.outcome === "failed") {
     const cause = platformCause(r.failure?.reason);
@@ -321,11 +323,11 @@ export function foldIssues(
         : key.cause
         ? newest.failure ? `${newest.failure.agent}: ${newest.failure.reason}` : key.cause.label
         : newest.failure ? `${newest.failure.agent}: ${newest.failure.reason}` : newest.headline?.trim() || newest.outcome,
-      action: key.cause ? `Fix ${key.cause.fix}` : ACTION[key.kind as Exclude<IssueKind, "platform">],
+      action: newest.operationAction ?? (key.cause ? `Fix ${key.cause.fix}` : ACTION[key.kind as Exclude<IssueKind, "platform">]),
       firstSeen: occurred(shown[0]!),
       lastSeen: occurred(newest),
       count: shown.length,
-      runs: shown.slice(-20).reverse().map((r) => ({ workspace: r.workspace, id: r.id, at: occurred(r), ...(r.missed ? { missed: true } : {}) })),
+      runs: shown.filter(r => !r.operationAction).slice(-20).reverse().map((r) => ({ workspace: r.workspace, id: r.id, at: occurred(r), ...(r.missed ? { missed: true } : {}) })),
       recoveredAt: ok,
       acknowledged: ack?.action === "acknowledge" ? { at: ack.at, by: ack.by } : null,
       snoozedUntil: status === "snoozed" && snoozeEv?.until ? snoozeEv.until : null,

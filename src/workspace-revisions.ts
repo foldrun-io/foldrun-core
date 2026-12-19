@@ -36,7 +36,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
-import { registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
+import { listRevisionsLocal, registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
 import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, readWorkspaceFileSent, assertReadableSourcePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
 import { attachmentSent, restoreFile, isSkillAsset, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { dataRoot } from "./paths.ts";
@@ -713,7 +713,7 @@ function movedNow(tenant: string, from: string, to: string): void {
  * journal entries follow. If the folder cannot move, the history goes back. A
  * store that cannot be reached throws BEFORE `rename` runs.
  */
-export async function moveWorkspaceRevisions(tenant: string, from: string, to: string, rename?: () => void): Promise<void> {
+export async function moveWorkspaceRevisions(tenant: string, from: string, to: string, rename?: () => void, prepared = false): Promise<void> {
   const deps = S.backend;
   if (!deps || from === "@library" || to === "@library") {
     rename?.();
@@ -729,9 +729,12 @@ export async function moveWorkspaceRevisions(tenant: string, from: string, to: s
     await Promise.all(befores.map((b) => b?.catch(() => {})));
     // Nothing is queued for the new name (no folder has it); what a dead
     // process left for it is stale.
-    dropJournal(tenant, to);
-    await deps.revisions.move(tenant, from, to);
-    await moveWorkspaceOutputs(tenant, from, to).catch(async (err) => {
+    if (!prepared) dropJournal(tenant, to);
+    if (!prepared || await deps.revisions.head({ tenant, workspace: from }) || await deps.revisions.head({ tenant, workspace: from, scope: "state" })) {
+      await deps.revisions.move(tenant, from, to, prepared);
+    }
+    await moveWorkspaceOutputs(tenant, from, to, prepared).catch(async (err) => {
+      if (prepared) throw err;
       await deps.revisions.move(tenant, to, from).catch((e) => opsError("revisions.move_back_failed", e, { tenant, workspace: from, to }));
       throw err;
     });
@@ -739,6 +742,7 @@ export async function moveWorkspaceRevisions(tenant: string, from: string, to: s
       try {
         rename();
       } catch (err) {
+        if (prepared) throw err;
         await deps.revisions.move(tenant, to, from).catch((e) => opsError("revisions.move_back_failed", e, { tenant, workspace: from, to }));
         await moveWorkspaceOutputs(tenant, to, from).catch((e) => opsError("run_outputs.move_back_failed", e, { tenant, workspace: from, to }));
         throw err;
@@ -1471,6 +1475,12 @@ async function sidesDone(deps: Deps, ws: WorkspaceRef, id: string): Promise<{ au
     if ((a || s) && !out.opId) out.opId = ids[i];
   });
   return out;
+}
+
+/** Recover a domain operation from either its revision-store receipt or local history. */
+export async function sourceOperationCommitted(tenant: string, workspace: string, id: string) {
+  if (S.backend && (await sidesDone(S.backend, { tenant, workspace }, id)).authored) return true;
+  return listRevisionsLocal(tenant, workspace, { limit: Infinity }).some(row => row.operationId === id);
 }
 
 /** Bring the heads to the folder's content in one revision: the way in for a
