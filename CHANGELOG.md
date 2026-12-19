@@ -13,6 +13,35 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [84.0.0] — 2026-12-19
+
+### Breaking changes
+
+- `saveWorkspace` from `@foldrun/core` — parameter 4 changed
+- `writeSourceFiles` from `@foldrun/core` — parameter 5 changed
+- `recordRevision` from `@foldrun/core` — parameter 4 changed
+- `recordRevision` from `@foldrun/core/history` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `syncBundleFor` from `@foldrun/core`
+- `syncWorkspaceBundles` from `@foldrun/core`
+- `DeployOptions` from `@foldrun/core`
+
+### New in the public API
+
+- `workspaceEdit` from `@foldrun/core`
+- `journalSourceDeletion` from `@foldrun/core`
+- `validateLibraryFile` from `@foldrun/core`
+
+- Keep deploy state private and recover refused source writes ([c36ca27](https://github.com/foldrun-io/foldrun-core/commit/c36ca27))
+- Keep agent-owned memory and its index in place during deploy ([5a2e655](https://github.com/foldrun-io/foldrun-core/commit/5a2e655))
+- Recover source edits and their revisions from the same deploy intent ([62c4069](https://github.com/foldrun-io/foldrun-core/commit/62c4069))
+- Share library validation and recover interrupted deploys on source access ([d5d200d](https://github.com/foldrun-io/foldrun-core/commit/d5d200d))
+- Journal source replacement and preserve live runtime files in place ([395daa1](https://github.com/foldrun-io/foldrun-core/commit/395daa1))
+
 ## [83.0.0] — 2026-12-19
 
 ### Breaking changes
