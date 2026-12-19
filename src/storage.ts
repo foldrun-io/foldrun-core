@@ -585,7 +585,13 @@ function indexPut(tenant: string, workspace: string, index: Index, record: FileR
   const port = records(tenant, workspace);
   if (port) {
     const doc = uploads && { kind: STORAGE_UPLOADS_DOC, key: workspace, data: uploads };
-    port.filePut(tenant, workspace, record, doc, event && { kind: UPLOAD_EVENTS, key: event.id, data: event });
+    const eventDoc = event && { kind: UPLOAD_EVENTS, key: event.id, data: event };
+    // Older hosted ports accept one document alongside a file. Use that slot
+    // for ordinary uploads; signed registrations also need the ticket there.
+    port.filePut(tenant, workspace, record, doc ?? eventDoc, port.filePutCommitsEvent && doc ? eventDoc : undefined);
+    if (eventDoc && !port.filePutCommitsEvent && (doc || !port.filePutCommitsDoc)) {
+      port.docs?.put(tenant, workspace, eventDoc.kind, eventDoc.key, eventDoc.data);
+    }
     // Main's three-argument port saves just the file. Keep its verified stage
     // available for retry until the receipt has also been saved under the lock.
     if (uploads && !port.filePutCommitsDoc) saveTickets(tenant, workspace, index, uploads);

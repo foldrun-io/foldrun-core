@@ -174,6 +174,8 @@ export interface RecordsPort {
   fileList(tenant: string, workspace: string): FileRecord[];
   /** Set by ports that commit the optional receipt in the same transaction as the file. */
   filePutCommitsDoc?: true;
+  /** Accepts an additional outbox document in the same transaction. */
+  filePutCommitsEvent?: true;
   filePut(tenant: string, workspace: string, record: FileRecord, doc?: { kind: string; key: string; data: unknown }, event?: { kind: string; key: string; data: unknown }): void;
   fileDelete(tenant: string, workspace: string, path: string): boolean;
 
