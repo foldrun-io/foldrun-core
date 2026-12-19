@@ -1443,16 +1443,30 @@ async function putFileQuietly(
       }
     }
   }
-  // Deletion purges the same prefix under this lock. Publishing bytes outside
-  // it could recreate the prefix after cleanup had already finished.
-  return withFileStoreLock(tenant, workspace, async () => {
+  function checkOwner() {
     requireWorkspace(tenant, workspace);
     publication.check?.(tenant, workspace);
     const live = fs.statSync(dir);
     if (owner.dev !== live.dev || owner.ino !== live.ino || owner.birthtimeMs !== live.birthtimeMs) {
       throw Object.assign(new Error("Project changed during upload"), { status: 409 });
     }
+  }
+  // A concurrent collection can unlink the canonical blob before publication.
+  // If so, repeat the PUT outside the lock.
+  for (;;) {
+    checkOwner();
     await driver.put(key, body, mime);
+    const result = await withFileStoreLock(tenant, workspace, publish);
+    if (result) return result;
+  }
+
+  async function publish(): Promise<FileRecord | undefined> {
+    try { checkOwner(); }
+    catch (err) {
+      await collectLocked(tenant, workspace, sha);
+      throw err;
+    }
+    if (!await driver.has(key)) return;
     const index = readIndex(tenant, workspace);
     let target = norm;
     const current = index.files.find(f => f.path === norm);
@@ -1511,7 +1525,7 @@ async function putFileQuietly(
     indexPut(tenant, workspace, index, record, undefined, opts.event);
     if (previous) await collectLocked(tenant, workspace, previous.sha);
     return record;
-  });
+  }
 }
 
 // Both the bucket lifecycle and the ticket registry bound abandoned uploads.

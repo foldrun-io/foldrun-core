@@ -1190,3 +1190,26 @@ test("harvest keeps run bytes when an upload takes an ancestor of their path", a
   assert.equal((await readFileBytes(TENANT, WS, result.saved[0]))?.toString(), "run");
   assert.equal((await readFileBytes(TENANT, WS, "draft"))?.toString(), "upload");
 });
+
+test("another index writer can publish while a blob PUT is in flight", async t => {
+  const { withFileStoreLock } = await import("../src/storage.ts");
+  const env = { FOLDRUN_STORAGE_DRIVER: "s3", FOLDRUN_S3_ENDPOINT: "https://bucket.test", FOLDRUN_S3_BUCKET: "unit",
+    FOLDRUN_S3_PATH_STYLE: "true", FOLDRUN_S3_ACCESS_KEY_ID: "test", FOLDRUN_S3_SECRET_ACCESS_KEY: "test" };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    if (init.method === "PUT") { entered.resolve(); await release.promise; }
+    return new Response(null);
+  });
+  const upload = putFile(TENANT, WS, "upload", uploadBody, "run:fixture");
+  await entered.promise;
+  const writer = withFileStoreLock(TENANT, WS, async () => true);
+  try {
+    assert.equal(await Promise.race([writer, new Promise(r => setTimeout(() => r(false), 400))]), true);
+  } finally { release.resolve(); await Promise.all([upload, writer]); }
+});
