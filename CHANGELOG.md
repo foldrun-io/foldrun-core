@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.1.1] — 2026-12-19
+
+- fix(secrets): load SQLite with process.getBuiltinModule so the dashboard build keeps it ([b685851](https://github.com/foldrun-io/foldrun-core/commit/b685851))
+
 ## [86.1.0] — 2026-12-19
 
 ### New in the public API
