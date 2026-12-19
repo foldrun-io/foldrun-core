@@ -305,3 +305,14 @@ test("GNU and pax headers: only path and size are used, and both go through ever
   // Extended headers count against the whole: they cannot be a way around maxTotalBytes.
   refused(archive(raw("x", { type: "x", content: pax({ comment: "c".repeat(300) }) }), raw("c", { content: Buffer.from("x") })), /in all/, { maxFiles: 10, maxFileBytes: 1000, maxTotalBytes: 200, maxCompressedBytes: 100_000 });
 });
+
+test("a Git archive can identify its commit with a leading pax comment", () => {
+  const commit = "a".repeat(40);
+  const header = (fields: Record<string, string>) => raw("pax_global_header", { type: "g", content: pax(fields) });
+  const file = raw("project/AGENTS.md", { content: Buffer.from("# Project") });
+  const data = archive(header({ comment: commit }), file);
+  assert.deepEqual(unpackSnapshot(data, SNAPSHOT_LIMITS, commit).entries.map(e => e.path), ["project/AGENTS.md"]);
+  assert.throws(() => unpackSnapshot(data), SnapshotRefused);
+  assert.throws(() => unpackSnapshot(data, SNAPSHOT_LIMITS, "b".repeat(40)), SnapshotRefused);
+  assert.throws(() => unpackSnapshot(archive(header({ comment: commit, path: "other" }), file), SNAPSHOT_LIMITS, commit), SnapshotRefused);
+});

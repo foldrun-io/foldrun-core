@@ -269,7 +269,7 @@ function paxRecords(data: Buffer): { path?: string } {
  * SnapshotRefused naming the first thing wrong; nothing is written anywhere —
  * the caller gets the entries to store.
  */
-export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHOT_LIMITS): { entries: SnapshotEntry[]; sha256: string; bytes: number } {
+export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHOT_LIMITS, gitCommit?: string): { entries: SnapshotEntry[]; sha256: string; bytes: number } {
   if (archive.length > limits.maxCompressedBytes) throw new SnapshotRefused(`${archive.length} bytes compressed — the most is ${limits.maxCompressedBytes}`);
   let tar: Buffer;
   try {
@@ -329,6 +329,13 @@ export function unpackSnapshot(archive: Buffer, limits: SnapshotLimits = SNAPSHO
     const type = String.fromCharCode(h[156]!);
     const size0 = readOctal(h, 124, 12, "size");
     off += 512;
+    // git archive writes one global comment before the tree. Accept only that
+    // exact record for the requested commit, never global path or size rules.
+    if (type === "g" && off === 512 && gitCommit && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(gitCommit)) {
+      const record = Buffer.from(`${gitCommit.length + 12} comment=${gitCommit}\n`);
+      if (!takeData(size0, "the Git commit header").equals(record)) throw new SnapshotRefused("unexpected Git archive header");
+      continue;
+    }
     if (type === "x" || type === "L") {
       if (type === "x") {
         if (pending.pax) throw new SnapshotRefused("two pax headers for one entry");

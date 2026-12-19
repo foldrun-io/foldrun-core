@@ -855,7 +855,7 @@ export function runsInFlight(tenant: string, workspace: string): string[] {
 }
 
 /** What a deploy would do, without doing it. */
-export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: Pick<DeployOptions, "keepUntracked" | "trackSkillAssets" | "keepSkillAssets" | "restoredFrom"> = {}): DeployPlan {
+export function planDeploy(tenant: string, workspace: string, files: DeployFile[], opts: Pick<DeployOptions, "keepUntracked" | "preserveRuntimeData" | "trackSkillAssets" | "keepSkillAssets" | "restoredFrom"> = {}): DeployPlan {
   const dir = workspaceDir(tenant, workspace);
   const shipped = deployFilesByPath(files);
 
@@ -896,14 +896,14 @@ export function planDeploy(tenant: string, workspace: string, files: DeployFile[
   // keepUntracked (a restore): what is not editable source stays, as
   // saveWorkspace keeps it — see its meta.keepUntracked.
   const tracked = opts.keepUntracked ? new Set(listWorkspaceFiles(tenant, workspace, { skillAssets: opts.trackSkillAssets, retiredScripts: true }).filter((rel) => {
-    if (shipped.has(rel) || keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets)) return false;
+    if (shipped.has(rel) || keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets, opts.preserveRuntimeData)) return false;
     try {
       return trackedOnRestore(deployFile(rel, readPlain(path.join(dir, rel))), opts.trackSkillAssets);
     } catch {
       return false;
     }
   })) : null;
-  const preserved = [...present].filter((rel) => keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets) || (tracked && !shipped.has(rel) && !tracked.has(rel)));
+  const preserved = [...present].filter((rel) => keptOnDeploy(rel, shippedPaths, opts.keepSkillAssets, opts.preserveRuntimeData) || (tracked && !shipped.has(rel) && !tracked.has(rel)));
   const kept = new Set(preserved);
   const removed = [...present].filter((rel) => !shipped.has(rel) && !kept.has(rel));
   const problem = replacementProblem(shippedPaths, preserved, opts.keepSkillAssets);
@@ -950,6 +950,10 @@ export interface DeployOptions {
   /** Keep what is not editable source (planDeploy, saveWorkspace): a
    *  restore takes history's tree, and history tracks source only. */
   keepUntracked?: boolean;
+  /** A repository push may never remove runtime data, including non-markdown memory. */
+  preserveRuntimeData?: boolean;
+  /** Record the incoming commit even when it changes only another project in a monorepo. */
+  forceRevision?: boolean;
   /** A client that cannot read attachments cannot delete them by omission. */
   keepSkillAssets?: boolean;
   /** Only a snapshot known to include attachments can remove absent ones. */
@@ -1006,7 +1010,7 @@ export function deployWorkspace(
     }
   }
 
-  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, restoredFrom: opts.restoredFrom, keepUntracked: opts.keepUntracked, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
+  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, restoredFrom: opts.restoredFrom, keepUntracked: opts.keepUntracked, preserveRuntimeData: opts.preserveRuntimeData, forceRevision: opts.forceRevision, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
   const commit = opts.commit ?? null;
   if (commit) writeDeployedCommit(tenant, workspace, commit);
   return { ...plan, applied: true, commit, preserved }; // saveWorkspace told the platform
