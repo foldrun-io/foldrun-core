@@ -22,7 +22,8 @@
 import { opsLog, withOpsReason } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+import { syncDirectory } from "./sync-directory.ts";
 import { dataRoot } from "./paths.ts";
 import { platform } from "./platform.ts";
 import { OAUTH_PRESETS } from "./oauth-presets.ts";
@@ -52,6 +53,7 @@ import { trimSlashes } from "./paths.ts";
 import { processState } from "./process-state.ts";
 import { SITE, siteCovers } from "./network.ts";
 
+const requireLockDriver = createRequire(import.meta.url);
 const keyFile = () => path.join(dataRoot(), ".secret-key");
 
 /** Which store a secret came from. */
@@ -87,8 +89,7 @@ export function installKeyMaterial(): string {
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       }
-      const dir = fs.openSync(dataRoot(), "r");
-      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+      syncDirectory(dataRoot());
     } finally {
       fs.rmSync(candidate, { force: true });
     }
@@ -416,9 +417,25 @@ function lockVault(file: string): () => void {
  * place so all writers contend on the same inode, even after a long pause.
  */
 export function lockFileForProcess(file: string, busy = `${path.basename(file)} is busy — another writer holds it; try again`): () => void {
-  const db = new DatabaseSync(file + ".writer.sqlite");
+  const { DatabaseSync } = requireLockDriver("node:sqlite") as typeof import("node:sqlite");
+  const root = dataRoot();
+  const relative = path.relative(root, file);
+  let lock = file + ".writer.sqlite";
+  let owner: fs.Stats | undefined;
+  if (relative && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
+    const dir = path.join(root, ".writer-locks");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    lock = path.join(dir, crypto.createHash("sha256").update(relative.split(path.sep).join("/")).digest("hex") + ".sqlite");
+    // An operator command run as root shares the lock with the data owner.
+    if (process.getuid?.() === 0) {
+      owner = fs.statSync(root);
+      fs.chownSync(dir, owner.uid, owner.gid);
+    }
+  }
+  const db = new DatabaseSync(lock);
   const deadline = Date.now() + LOCK_WAIT_MS;
   try {
+    if (owner) fs.chownSync(lock, owner.uid, owner.gid);
     for (;;) {
       try {
         db.exec("BEGIN EXCLUSIVE");
@@ -482,8 +499,13 @@ export function mutateVaultFile(file: string, change: (all: SecretsFile) => Secr
     const next = change(structuredClone(current));
     if (next === null) return current;
     const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { flag: "wx", mode: 0o600, flush: true });
+      fs.renameSync(tmp, file);
+      syncDirectory(path.dirname(file));
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
     return next;
   } finally {
     release();

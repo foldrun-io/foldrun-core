@@ -20,3 +20,21 @@ test("a paused holder keeps its write lock after the stale interval", t => {
   }
   lockFileForProcess(file)();
 });
+
+test("killing the holder releases its lock for the next process", { timeout: 15000, skip: process.platform === "win32" }, async t => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vault-holder-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "vault.json");
+  const module = new URL("../src/secrets.ts", import.meta.url).href;
+  const script = `import { lockFileForProcess } from ${JSON.stringify(module)};
+    const release = lockFileForProcess(process.argv[1]); process.send("locked"); process.on("message", release);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, file], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  t.after(() => child.kill());
+  assert.deepEqual((await once(child, "message"))[0], "locked");
+  const exited = once(child, "exit");
+  child.kill("SIGKILL");
+  await exited;
+  lockFileForProcess(file)();
+});
