@@ -13,6 +13,34 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [83.0.0] — 2026-12-19
+
+### Breaking changes
+
+- `saveWorkspace` from `@foldrun/core` — parameter 4 changed
+- `planDeploy` from `@foldrun/core` — parameter 4 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `keptOnDeploy` from `@foldrun/core`
+- `DeployOptions` from `@foldrun/core`
+- `unpackSnapshot` from `@foldrun/core/snapshot-archive`
+
+### New in the public API
+
+- `isRuntimeDataPath` from `@foldrun/core`
+- `SnapshotLimitRefused` from `@foldrun/core/snapshot-archive`
+
+### feat
+
+- deploy on git push from linked GitHub and GitLab repositories ([5831857](https://github.com/foldrun-io/foldrun-core/commit/5831857))
+
+### fix
+
+- distinguish archive size refusals for repository callers ([2943ad0](https://github.com/foldrun-io/foldrun-core/commit/2943ad0))
+
 ## [82.4.0] — 2026-12-19
 
 ### Widened in the public API
