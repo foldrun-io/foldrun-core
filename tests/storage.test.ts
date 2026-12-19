@@ -1166,3 +1166,14 @@ test("bucket deletion retains a retryable cleanup when the object store refuses 
   await purgeWorkspaceStorage(TENANT, WS);
   assert.ok(!files.has(key));
 });
+
+test("a deletion during upload admission cannot resurrect the file index", async () => {
+  await assert.rejects(putFile(TENANT, WS, "late.txt", Buffer.from("late"), "user:test", {
+    admit: async () => {
+      if (!fs.existsSync(workspaceDir(TENANT, WS))) return;
+      await purgeWorkspaceStorage(TENANT, WS);
+      fs.rmSync(workspaceDir(TENANT, WS), { recursive: true, force: true });
+    },
+  }), { status: 404 });
+  assert.equal(getFile(TENANT, WS, "late.txt"), null);
+});

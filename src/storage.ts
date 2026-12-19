@@ -48,6 +48,7 @@
 //   FOLDRUN_STORAGE_MAX_MB        per object, default 512
 //   FOLDRUN_STORAGE_QUOTA_MB      per workspace, default 5120
 
+import { processState } from "./process-state.ts";
 import { opsError } from "./ops-log.ts";
 import fs from "node:fs";
 import { BlobNotFound, BlobStoreError } from "./blob-types.ts";
@@ -142,6 +143,13 @@ export function requireWorkspace(tenant: string, workspace: string): void {
   if (!fs.existsSync(workspaceDir(tenant, workspace))) {
     throw Object.assign(new Error(`project ${workspace} not found`), { status: 404 });
   }
+}
+
+const publication = processState("file-publication", () => ({
+  check: undefined as ((tenant: string, workspace: string) => void) | undefined,
+}));
+export function setFilePublicationGuard(check: (tenant: string, workspace: string) => void) {
+  publication.check = check;
 }
 
 // ---------- paths ----------
@@ -1410,6 +1418,8 @@ async function putFileQuietly(
   by: string,
   opts: { event?: UploadEvent; baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
 ): Promise<FileRecord> {
+  const dir = workspaceDir(tenant, workspace);
+  const owner = fs.statSync(dir);
   const norm = assertNotReserved(assertFilePath(rel));
   if (!opts.filesApi) assertNotApiFiles(norm);
   const mime = typeOf(norm, opts.mime);
@@ -1445,13 +1455,16 @@ async function putFileQuietly(
       }
     }
   }
-  // The upload happens outside the lock: it can be long, and a blob is
-  // immutable and named by its hash, so two writers uploading the same one are
-  // harmless. What the lock guards is the index, and the blob's presence while
-  // the index names it (see the confirm below).
-  await driver.put(key, body, mimeFor(norm));
-
+  // Deletion purges the same prefix under this lock. Publishing bytes outside
+  // it could recreate the prefix after cleanup had already finished.
   return withFileStoreLock(tenant, workspace, async () => {
+    requireWorkspace(tenant, workspace);
+    publication.check?.(tenant, workspace);
+    const live = fs.statSync(dir);
+    if (owner.dev !== live.dev || owner.ino !== live.ino || owner.birthtimeMs !== live.birthtimeMs) {
+      throw Object.assign(new Error("Project changed during upload"), { status: 409 });
+    }
+    await driver.put(key, body, mime);
     const index = readIndex(tenant, workspace);
     let target = norm;
     const current = index.files.find(f => f.path === norm);
@@ -1497,12 +1510,6 @@ async function putFileQuietly(
         throw err;
       }
     }
-    // A delete or replace that ran between our upload and now may have
-    // collected this very blob (it was unreferenced then). We hold the bytes,
-    // so put them back before the index points at them. put is a no-op when
-    // the object is there.
-    if (!(await driver.has(key))) await driver.put(key, body, mime);
-
     const record: FileRecord = {
       path: target,
       sha,
@@ -1644,6 +1651,7 @@ async function retryCommittedUpload(driver: Driver, tenant: string, workspace: s
   if (digest !== sha) throw uploadChanged();
   const record = await withFileStoreLock(tenant, workspace, async () => {
     requireWorkspace(tenant, workspace);
+    publication.check?.(tenant, workspace);
     const index = readIndex(tenant, workspace);
     const ticket = ticketFor(readTickets(tenant, workspace, index), id, norm, sha, size);
     const previous = index.files.find(f => f.path === norm);
@@ -1696,6 +1704,7 @@ export async function registerUpload(
     const digest = snapshot ? await streamSha256((await driver.open(snapshot)).getReader(), size) : local?.digest;
     const record = await withFileStoreLock(tenant, workspace, async () => {
       requireWorkspace(tenant, workspace);
+      publication.check?.(tenant, workspace);
       const index = readIndex(tenant, workspace);
       assertNoNameClash(index.files, norm);
       const previous = index.files.find((f) => f.path === norm);
@@ -1942,6 +1951,7 @@ export async function uploadTicket(
   const driver = driverFor(tenant, workspace);
   return withFileStoreLock(tenant, workspace, async () => {
     requireWorkspace(tenant, workspace);
+    publication.check?.(tenant, workspace);
     const index = readIndex(tenant, workspace);
     // The limits, before a byte moves, and the length signed into the URL so
     // the bucket refuses any other (30 Oct 2026). registerUpload checks the
@@ -1988,13 +1998,10 @@ function storeDirOf(tenant: string, workspace: string): string | null {
 }
 
 /**
- * Drop everything a workspace stored: every object its index names, then the
- * index (30 Oct 2026). Called when a workspace is deleted — the store is kept
+ * Unpublish the file index, then drain the project-owned object prefixes (30 Oct 2026). Called when a workspace is deleted — the store is kept
  * by name beside the folder, so it used to outlive it: the files stayed
  * downloadable under the old name, public links kept serving them, and a new
- * workspace given the same name inherited them. Staged uploads must go before
- * the name is reused. Indexed blobs can be removed best effort because losing
- * the index makes them unreachable.
+ * workspace given the same name inherited them. Failed bucket deletions propagate so the project operation can retry.
  */
 export async function purgeWorkspaceStorage(tenant: string, workspace: string): Promise<void> {
   if (!fileStoreEnabled()) return;
