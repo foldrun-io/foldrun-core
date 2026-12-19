@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.1.3] — 2026-12-19
+
+- fix(caps): a non-finite, negative or non-number cap never becomes a ceiling ([ca6d060](https://github.com/foldrun-io/foldrun-core/commit/ca6d060))
+
 ## [86.1.2] — 2026-12-19
 
 - fix(rename): an agent that has run can be renamed ([d60460b](https://github.com/foldrun-io/foldrun-core/commit/d60460b))
