@@ -1112,3 +1112,23 @@ test("harvest retains an upload racing the run's final write", async () => {
   assert.equal((await readFileBytes(TENANT, WS, result.saved[0]))?.toString(), "run");
   assert.match(result.errors.join(" "), /draft.txt/);
 });
+
+test("daily project storage cleanup collects an aged blob from an interrupted upload", async (t) => {
+  const { sweepHeldInputs } = await import("../src/storage.ts");
+  const live = await putFile(TENANT, WS, "kept", Buffer.from("kept"), "user:me");
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    if (String(args[1]).endsWith("/index.json")) throw new Error("interrupted index publication");
+    return rename(...args);
+  });
+  await assert.rejects(putFile(TENANT, WS, "lost", uploadBody, "user:me"), /interrupted index/);
+  fault.mock.restore();
+  const orphan = blobPath(TENANT, WS, uploadSha);
+  const kept = blobPath(TENANT, WS, live.sha);
+  await sweepHeldInputs(TENANT, WS, () => true);
+  assert.ok(fs.existsSync(orphan));
+  for (const file of [orphan, kept]) fs.utimesSync(file, new Date(1), new Date(1));
+  await sweepHeldInputs(TENANT, WS, () => true);
+  assert.ok(!fs.existsSync(orphan));
+  assert.ok(fs.existsSync(kept));
+});

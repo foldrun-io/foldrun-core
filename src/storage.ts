@@ -424,7 +424,32 @@ export async function sweepHeldInputs(tenant: string, workspace: string, alive: 
     if (alive(runId)) continue;
     if ((await releaseRunInputs(tenant, workspace, runId)) > 0) gone++;
   }
+  await sweepCanonicalBlobs(tenant, workspace);
   return gone;
+}
+
+// The daily maintenance pass also reclaims a canonical PUT whose writer
+// stopped before publishing its index entry. Include private holds when
+// checking references, and fail closed on an unreadable index.
+async function sweepCanonicalBlobs(tenant: string, workspace: string) {
+  const driver = driverFor(tenant, workspace);
+  const { fsBlobStore, s3BlobStore } = await import("./blob-store.ts");
+  const bucket = driver.kind === "s3";
+  const store = bucket ? s3BlobStore(s3Config()!) : fsBlobStore(storeDir(tenant, workspace));
+  const prefix = bucket ? blobKey(tenant, workspace, "") : "blobs/";
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const live = new Set(readIndex(tenant, workspace, true).files.map(f => f.sha));
+  for await (const object of store.list!(prefix)) {
+    const sha = object.key.slice(prefix.length);
+    const modified = object.modifiedAt?.getTime();
+    if (!object.key.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(sha) || live.has(sha) || !modified || modified > cutoff) continue;
+    await withFileStoreLock(tenant, workspace, async () => {
+      if (readIndex(tenant, workspace, true).files.some(f => f.sha === sha)) return;
+      const current = await store.head(object.key);
+      const at = current?.modifiedAt?.getTime();
+      if (at && at <= cutoff) await driver.remove(blobKey(tenant, workspace, sha));
+    });
+  }
 }
 
 /**
