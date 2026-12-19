@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.1.2] — 2026-12-19
+
+- fix(rename): an agent that has run can be renamed ([d60460b](https://github.com/foldrun-io/foldrun-core/commit/d60460b))
+
 ## [86.1.1] — 2026-12-19
 
 - fix(secrets): load SQLite with process.getBuiltinModule so the dashboard build keeps it ([b685851](https://github.com/foldrun-io/foldrun-core/commit/b685851))
