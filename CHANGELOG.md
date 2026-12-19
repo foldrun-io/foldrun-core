@@ -13,6 +13,74 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [85.0.0] — 2026-12-19
+
+### Breaking changes
+
+- `saveWorkspace` from `@foldrun/core` — parameter 4 changed
+- `startFlowRun` from `@foldrun/core` — parameter 9 changed
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+- `WorkspaceLifecycle` from `@foldrun/core` — move changed
+- `WorkspaceLifecycle` from `@foldrun/core/history` — move changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `deleteWorkspace` from `@foldrun/core`
+- `deleteWorkspaceAsync` from `@foldrun/core`
+- `renameWorkspace` from `@foldrun/core`
+- `renameWorkspaceAsync` from `@foldrun/core`
+- `enqueueAutoStart` from `@foldrun/core`
+- `Revision` from `@foldrun/core`
+- `RevisionSummary` from `@foldrun/core`
+- `moveLocalHistory` from `@foldrun/core`
+- `moveWorkspaceStorage` from `@foldrun/core`
+- `materializeFiles` from `@foldrun/core`
+- `retargetSecretWorkspaces` from `@foldrun/core`
+- `DeployOptions` from `@foldrun/core`
+- `Revision` from `@foldrun/core/history`
+- `RevisionSummary` from `@foldrun/core/history`
+- `moveLocalHistory` from `@foldrun/core/history`
+
+### New in the public API
+
+- `dropLocalHistory` from `@foldrun/core`
+- `revisionFileChanged` from `@foldrun/core`
+- `setFilePublicationGuard` from `@foldrun/core`
+- `uploadEvents` from `@foldrun/core`
+- `drainUploadEvents` from `@foldrun/core`
+- `dropLocalHistory` from `@foldrun/core/history`
+- `revisionFileChanged` from `@foldrun/core/history`
+
+- Exercise baseline protection when a run parks between steps ([7f62257](https://github.com/foldrun-io/foldrun-core/commit/7f62257))
+- Expose a read-only lifecycle routing preflight on records ports ([0f30d74](https://github.com/foldrun-io/foldrun-core/commit/0f30d74))
+- Bound publication retries when storage cannot confirm the uploaded blob ([26ae23a](https://github.com/foldrun-io/foldrun-core/commit/26ae23a))
+- Keep deploy notices durable before revision publication ([ea9a936](https://github.com/foldrun-io/foldrun-core/commit/ea9a936))
+- Protect transferred revisions and propagate prepared mode to records and file indexes ([426d7f0](https://github.com/foldrun-io/foldrun-core/commit/426d7f0))
+- Back off failed storage trigger deliveries and retain terminal issues ([9c2767d](https://github.com/foldrun-io/foldrun-core/commit/9c2767d))
+- Stage dated deploy notices and recognize a committed no-op ([42a190a](https://github.com/foldrun-io/foldrun-core/commit/42a190a))
+- Check secret retargeting before publishing a lifecycle intent ([3d0e59e](https://github.com/foldrun-io/foldrun-core/commit/3d0e59e))
+- Upload canonical bytes before acquiring the publication lock ([5705f3f](https://github.com/foldrun-io/foldrun-core/commit/5705f3f))
+- Use the materialized file baseline at park and final harvest ([6d8a450](https://github.com/foldrun-io/foldrun-core/commit/6d8a450))
+- Keep run outputs across concurrent file and directory name conflicts ([490ae1e](https://github.com/foldrun-io/foldrun-core/commit/490ae1e))
+- Resolve the shared hook budget after module initialization ([a76428c](https://github.com/foldrun-io/foldrun-core/commit/a76428c))
+- Serialize stale lock reclamation before replacing a dead holder ([f454bef](https://github.com/foldrun-io/foldrun-core/commit/f454bef))
+- Clean up failed notification acknowledgement writes ([9a84f3e](https://github.com/foldrun-io/foldrun-core/commit/9a84f3e))
+- Keep upload triggers compatible with earlier records ports ([c71ccea](https://github.com/foldrun-io/foldrun-core/commit/c71ccea))
+- Publish project name metadata atomically during rename ([ef50a72](https://github.com/foldrun-io/foldrun-core/commit/ef50a72))
+- Verify interrupted package merges recover through the existing source journal ([c009fe9](https://github.com/foldrun-io/foldrun-core/commit/c009fe9))
+- Fence upload publication against project cleanup and name reuse ([4bf4c0b](https://github.com/foldrun-io/foldrun-core/commit/4bf4c0b))
+- Sync file index publication and retry independent upload consumers ([e6440d5](https://github.com/foldrun-io/foldrun-core/commit/e6440d5))
+- Stage deploy notifications before publishing their revision ([5c0ace3](https://github.com/foldrun-io/foldrun-core/commit/5c0ace3))
+- Commit upload trigger events with files and retry pending deliveries ([9c1306b](https://github.com/foldrun-io/foldrun-core/commit/9c1306b))
+- Resume project source, storage and history transfers under reserved names ([147e9d7](https://github.com/foldrun-io/foldrun-core/commit/147e9d7))
+- Unpublish the storage index and retry outstanding bucket cleanup ([03c5fdc](https://github.com/foldrun-io/foldrun-core/commit/03c5fdc))
+- Retain queryable operation receipts with source revisions ([181f9b1](https://github.com/foldrun-io/foldrun-core/commit/181f9b1))
+- Recover reviewed skill imports with their source revision ([cda0999](https://github.com/foldrun-io/foldrun-core/commit/cda0999))
+- Sweep aged unreferenced project upload objects during daily maintenance ([153063f](https://github.com/foldrun-io/foldrun-core/commit/153063f))
+- Preserve concurrent uploads during run harvest ([1ab38c0](https://github.com/foldrun-io/foldrun-core/commit/1ab38c0))
+
 ## [84.0.1] — 2026-12-19
 
 ### fix
