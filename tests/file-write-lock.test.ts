@@ -1,4 +1,4 @@
-import { registerHooks } from "node:module";
+import Module from "node:module";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -41,11 +41,11 @@ test("killing the holder releases its lock for the next process", { timeout: 150
 });
 
 test("an installation without node:sqlite can lock and cannot evict a paused writer", t => {
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    if (specifier === "node:sqlite") throw Object.assign(Error("unknown builtin"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
-    return next(specifier, context);
-  } });
-  t.after(() => hooks.deregister());
+  const require = Module.prototype.require;
+  t.mock.method(Module.prototype, "require", function (this: NodeJS.Module, id: string) {
+    if (id === "node:sqlite") throw Object.assign(Error("unknown builtin"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
+    return require.call(this, id);
+  });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "writer-fallback-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, "vault");
@@ -55,4 +55,21 @@ test("an installation without node:sqlite can lock and cannot evict a paused wri
   try { assert.throws(() => lockFileForProcess(file), /busy/); }
   finally { release(); }
   lockFileForProcess(file)();
+});
+
+test("loading SQLite suppresses only its experimental notice", t => {
+  const require = Module.prototype.require;
+  const warnings: string[] = [];
+  t.mock.method(process, "emitWarning", (message: string) => warnings.push(message));
+  t.mock.method(Module.prototype, "require", function (this: NodeJS.Module, id: string) {
+    if (id === "node:sqlite") {
+      process.emitWarning("SQLite is an experimental feature and might change at any time", "ExperimentalWarning");
+      process.emitWarning("another module's notice", "ExperimentalWarning");
+    }
+    return require.call(this, id);
+  });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "writer-warning-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  lockFileForProcess(path.join(root, "state"))();
+  assert.deepEqual(warnings, ["another module's notice"]);
 });
