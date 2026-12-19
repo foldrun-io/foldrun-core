@@ -82,6 +82,7 @@ test("the classes: a small closed set, chosen from codes and status, not prose",
   assert.equal(c({ code: "ENOTFOUND" }), "network_error");
   assert.equal(c({ code: "ENOENT" }), "not_found");
   assert.equal(c({ status: 403 }), "policy_denied");
+  assert.equal(c({ name: "BillingRefusal", status: 402, code: "credits_empty" }), "policy_denied", "a billing refusal");
   assert.equal(c({}, "container OOMKilled"), "oom");
   assert.equal(c({}, "Claude Code process exited with code 1"), "model_error");
   assert.equal(c({ errorClass: "user_code_error" }), "user_code_error", "our own code may say");

@@ -309,7 +309,8 @@ function errorClassOf(err: unknown): ErrorClass {
     if (code === "ENOMEM" || code === "ERR_WORKER_OUT_OF_MEMORY" || code === "53200") return "oom";
     if (["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CONNECT", "08000", "08001", "08003", "08006"].includes(code)) return "network_error";
     if (code === "ENOENT" || code === "ENOTDIR" || status === 404) return "not_found";
-    if (code === "EACCES" || code === "EPERM" || status === 401 || status === 403 || status === 423) return "policy_denied";
+    // 402: a billing refusal (out of credits, no plan) is a rule saying no, not ours (staging, 19 Dec 2026).
+    if (code === "EACCES" || code === "EPERM" || status === 401 || status === 402 || status === 403 || status === 423) return "policy_denied";
     if (status === 408 || status === 504) return "timeout";
     const message = typeof e.message === "string" ? e.message.slice(0, 4000) : "";
     if (/\bOOMKilled\b|JavaScript heap out of memory/.test(message)) return "oom";
