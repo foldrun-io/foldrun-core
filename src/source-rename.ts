@@ -262,7 +262,14 @@ function planRename(
     checked(rel);
     checked(target);
     if (stat.isDirectory()) {
-      for (const child of fs.readdirSync(full).sort()) collect(rel + "/" + child);
+      for (const child of fs.readdirSync(full).sort()) {
+        // What runs made inside an agent's folder (outputs/, a dot folder) is
+        // not source: never checked or rewritten as source (the reference
+        // pass below skips it too); the folder rename carries it along.
+        // Without this an agent that had ever run could not be renamed.
+        if (child.startsWith(".") || /^(runs|state|storage|outputs)$/.test(child)) continue;
+        collect(rel + "/" + child);
+      }
       return;
     }
     if (!stat.isFile()) throw new Error(`illegal path: ${rel} is not a regular file`);
