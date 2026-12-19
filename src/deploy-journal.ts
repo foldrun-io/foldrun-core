@@ -170,8 +170,8 @@ export function recoverDeploy(dir: string) {
     const { tenant, scope, files, meta, sourceEntries } = intent.revision;
     if (intent.revision.refreshBundles) syncWorkspaceBundles(dir, { preserveMemory: true });
     for (const edit of intent.revision.bundleEdits ?? []) syncBundleFor(inside(dir, edit.path), edit.change, new Date(edit.at));
-    if (intent.revision.notice) stageDeployEvent(tenant, scope, meta.operationId, intent.revision.notice);
-    recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
+    const revision = recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
+    if (intent.revision.notice) stageDeployEvent(tenant, scope, meta.operationId, intent.revision.notice, revision === null);
   }
   const stamp = path.join(journal, "stamp");
   fs.writeFileSync(stamp, intent.generation, { flush: true });

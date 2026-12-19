@@ -17,6 +17,8 @@ export interface DeployNotice {
 }
 export interface DeployEvent extends DeployNotice {
   id: string;
+  createdAt?: number;
+  unchanged?: boolean;
   hooks: { name: string; code: string; timeoutSec: number }[];
   lines: string[];
   completed: string[];
@@ -57,9 +59,9 @@ export function saveDeployEvent(tenant: string, workspace: string, event: Deploy
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   }
 }
-export function stageDeployEvent(tenant: string, workspace: string, id: string, notice: DeployNotice) {
+export function stageDeployEvent(tenant: string, workspace: string, id: string, notice: DeployNotice, unchanged = false) {
   if (deployEvents(tenant, workspace).some(e => e.id === id)) return;
   const { hooks } = platformHooksFor({ tenant, workspace, on: "deploy.after" });
-  saveDeployEvent(tenant, workspace, { ...notice, id, completed: [], lines: [],
+  saveDeployEvent(tenant, workspace, { ...notice, id, createdAt: Date.now(), unchanged, completed: [], lines: [],
     hooks: hooks.map(({ name, code, timeoutSec }) => ({ name, code, timeoutSec })) });
 }
