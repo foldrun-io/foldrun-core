@@ -1177,3 +1177,16 @@ test("a deletion during upload admission cannot resurrect the file index", async
   }), { status: 404 });
   assert.equal(getFile(TENANT, WS, "late.txt"), null);
 });
+
+test("harvest keeps run bytes when an upload takes an ancestor of their path", async () => {
+  const folder = path.join(workspaceDir(TENANT, WS), "storage", "draft");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "page.txt"), "run");
+  const result = await harvestFiles(TENANT, WS, "run:one", { changedFrom: {}, check: async () => {
+    await putFile(TENANT, WS, "draft", Buffer.from("upload"), "user:test");
+    return null;
+  } });
+  assert.equal(result.saved.length, 1);
+  assert.equal((await readFileBytes(TENANT, WS, result.saved[0]))?.toString(), "run");
+  assert.equal((await readFileBytes(TENANT, WS, "draft"))?.toString(), "upload");
+});

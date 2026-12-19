@@ -109,11 +109,14 @@ interface Index {
 /** A file and a folder can not share a name: `reports` and `reports/q1.csv`
  *  were both accepted, and the next run's mirror then failed on the second
  *  (EEXIST/ENOTDIR) — every run of the workspace, until someone deleted one. */
+function conflictingPath(files: Pick<FileRecord, "path">[], norm: string) {
+  return files.find(f => norm.startsWith(f.path + "/") || f.path.startsWith(norm + "/"))?.path;
+}
 function assertNoNameClash(files: Pick<FileRecord, "path">[], norm: string): void {
-  for (const f of files) {
-    if (f.path !== norm && norm.startsWith(`${f.path}/`)) throw new Error(`${norm}: "${f.path}" is already stored as a file — a file and a folder can not share a name`);
-    if (f.path !== norm && f.path.startsWith(`${norm}/`)) throw new Error(`${norm}: "${f.path}" is stored under that name as a folder — a file and a folder can not share a name`);
-  }
+  const clash = conflictingPath(files, norm);
+  if (!clash) return;
+  const reason = norm.startsWith(clash + "/") ? "is already stored as a file" : "is stored under that name as a folder";
+  throw new Error(`${norm}: "${clash}" ${reason} — a file and a folder can not share a name`);
 }
 
 // ---------- limits ----------
@@ -1416,7 +1419,7 @@ async function putFileQuietly(
   const key = blobKey(tenant, workspace, sha);
   // A cheap look before the bytes move; the check inside the lock is the one
   // that counts, this one only saves uploading what will be refused.
-  {
+  if (opts.baseline === undefined) {
     const seen = readIndex(tenant, workspace);
     assertNoNameClash(seen.files, norm);
     const before = seen.files.find((f) => f.path === norm);
@@ -1453,7 +1456,8 @@ async function putFileQuietly(
     const index = readIndex(tenant, workspace);
     let target = norm;
     const current = index.files.find(f => f.path === norm);
-    if (opts.baseline !== undefined && (current?.sha ?? null) !== opts.baseline && current?.sha !== sha) {
+    if (opts.baseline !== undefined && current?.sha !== sha &&
+        ((current?.sha ?? null) !== opts.baseline || conflictingPath(index.files, norm))) {
       // Derive a flat name so even a maximum-length original fits. Replays
       // reuse their copy, and a user who claimed the name keeps their bytes.
       const stem = "run-conflict-" + sha256(Buffer.from(JSON.stringify([by, norm, sha])));
