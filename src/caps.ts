@@ -20,6 +20,14 @@ export function resolveCaps(layers: readonly CapLayer[], defaults: CapLayer["val
     for (const [key, requested] of Object.entries(values)) {
       if (requested === undefined) continue;
       const previous = ceilings.get(key);
+      // NaN, Infinity, a negative or a string compares false both ways: as a
+      // ceiling it would hide every tighter one after it, so it is never one,
+      // and after a ceiling it is a refused raise like null.
+      const usable = requested === null || (typeof requested === "number" && Number.isFinite(requested) && requested >= 0);
+      if (!usable) {
+        if (previous) raised.push({ key, requested: null, source, ceiling: previous.value, ceilingSource: previous.source });
+        continue;
+      }
       if (previous && (requested === null || requested > previous.value)) {
         raised.push({ key, requested, source, ceiling: previous.value, ceilingSource: previous.source });
       } else if (requested !== null && (!previous || requested < previous.value)) {
