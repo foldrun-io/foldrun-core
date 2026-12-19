@@ -1217,37 +1217,16 @@ function lockFile(tenant: string, workspace: string) {
   return path.join(dataRoot(), tenant, STORAGE_DIR, `.${workspace}.lock`);
 }
 
-/**
- * Take over a lock whose holder died, without ever deleting a live one.
- *
- * Two processes can both see the same stale file. If each simply removed it,
- * the slower one would remove the FRESH lock the faster one had just created,
- * and both would run. So the file is moved aside with rename(2) — atomic, one
- * caller wins, the others get ENOENT — and what was moved is read back: if it
- * is not stale after all (we raced a new holder), it is put back with link(2),
- * which cannot overwrite a lock someone else took in between.
- */
+/** Only one reaper may decide that a lock is stale. Recheck after taking
+ * the reaper lock: a competing reaper may have removed the dead holder and
+ * a writer may already own the original name. A reaper which itself dies
+ * leaves a lock recoverable by exactly the same protocol. */
 async function clearStale(file: string): Promise<void> {
-  const aside = `${file}.stale.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  const release = await takeFileLock(file + ".reap");
   try {
-    fs.renameSync(file, aside);
-  } catch {
-    return; // another process got there first, or it was released
-  }
-  try {
-    if (Date.now() - fs.statSync(aside).mtimeMs <= LOCK_STALE_MS) {
-      try {
-        fs.linkSync(aside, file); // not stale: we moved a live lock; restore it
-      } catch {
-        // someone already took the free name; the live holder lost its file and
-        // will find out at release (token check). Rare, and not made worse.
-      }
-    }
-  } catch {
-    // vanished: nothing to restore
-  } finally {
-    fs.rmSync(aside, { force: true });
-  }
+    const current = fs.statSync(file, { throwIfNoEntry: false });
+    if (current && Date.now() - current.mtimeMs > LOCK_STALE_MS) fs.unlinkSync(file);
+  } finally { release(); }
 }
 
 async function takeFileLock(file: string): Promise<() => void> {
