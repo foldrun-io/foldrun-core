@@ -1465,12 +1465,13 @@ async function putFileQuietly(
   }
   // A concurrent collection can unlink the canonical blob before publication.
   // If so, repeat the PUT outside the lock.
-  for (;;) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     checkOwner();
     await driver.put(key, body, mime);
     const result = await withFileStoreLock(tenant, workspace, publish);
     if (result) return result;
   }
+  throw new Error("The uploaded blob could not be confirmed in storage");
 
   async function publish(): Promise<FileRecord | undefined> {
     try { checkOwner(); }
