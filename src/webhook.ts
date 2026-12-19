@@ -8,7 +8,7 @@ import { opsLog } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { workspaceDir } from "./store.ts";
-import { installKeyMaterial, lockFileExclusive } from "./secrets.ts";
+import { installKeyMaterial, lockFileForProcess } from "./secrets.ts";
 import crypto from "node:crypto";
 import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import type { DocsPort } from "./records.ts";
@@ -82,7 +82,7 @@ export function rotateWebhook(tenant: string, workspace: string, flow: string, k
     store.raise(tenant, workspace, HOOK_KIND, flow, "gen", (hooks[flow]?.gen ?? 0) + 1, { rotatedAt });
     return webhookPath(tenant, workspace, flow, kind);
   }
-  const release = lockFileExclusive(file);
+  const release = lockFileForProcess(file);
   const tmp = file + "." + crypto.randomUUID() + ".tmp";
   try {
     const hooks = readHooks(tenant, workspace);

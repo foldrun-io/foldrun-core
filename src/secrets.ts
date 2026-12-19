@@ -407,7 +407,7 @@ function readFile(file: string): SecretsFile {
 }
 
 function lockVault(file: string): () => void {
-  return lockFileExclusive(file, "the vault is busy — another change is being saved; try again");
+  return lockFileForProcess(file, "the vault is busy — another change is being saved; try again");
 }
 
 /**
@@ -415,7 +415,7 @@ function lockVault(file: string): () => void {
  * until the connection closes or the process dies. Keep the lock inode in
  * place so all writers contend on the same inode, even after a long pause.
  */
-export function lockFileExclusive(file: string, busy = `${path.basename(file)} is busy — another writer holds it; try again`): () => void {
+export function lockFileForProcess(file: string, busy = `${path.basename(file)} is busy — another writer holds it; try again`): () => void {
   const db = new DatabaseSync(file + ".writer.sqlite");
   const deadline = Date.now() + LOCK_WAIT_MS;
   try {
@@ -432,6 +432,40 @@ export function lockFileExclusive(file: string, busy = `${path.basename(file)} i
   } catch (err) {
     db.close();
     throw err;
+  }
+}
+
+const LOCK_STALE_MS = 30_000;
+
+/**
+ * An exclusive lock on `file` for a read-change-write, across processes and
+ * pods: `<file>.lock` opened O_EXCL (NFS 4.1 and EFS honour it), taken over
+ * when older than LOCK_STALE_MS (a holder that died), waited for up to
+ * LOCK_WAIT_MS, then `busy` is thrown. Returns the release. The vault's,
+ * and any other small state file several runs write (a2a-tools' handles).
+ */
+export function lockFileExclusive(file: string, busy = `${path.basename(file)} is busy — another writer holds it; try again`): () => void {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, "wx", 0o600);
+      fs.writeSync(fd, `${process.pid}@${new Date().toISOString()}`);
+      fs.closeSync(fd);
+      return () => fs.rmSync(lock, { force: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
+          fs.rmSync(lock, { force: true }); // a holder that died; take it over
+          continue;
+        }
+      } catch {
+        continue; // released between the open and the stat
+      }
+      if (Date.now() > deadline) throw new Error(busy);
+      sleep(25);
+    }
   }
 }
 
