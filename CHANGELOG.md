@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.1.4] — 2026-12-19
+
+- fix(failure): no regex s flag (ES2017 typecheck) ([6ca4945](https://github.com/foldrun-io/foldrun-core/commit/6ca4945))
+- fix(ops-log): a 402 billing refusal is policy_denied, not platform_error ([b50eb7d](https://github.com/foldrun-io/foldrun-core/commit/b50eb7d))
+- fix(failure): a run: line its flow refuses is the customer's, not platform_error ([d125b67](https://github.com/foldrun-io/foldrun-core/commit/d125b67))
+
 ## [86.1.3] — 2026-12-19
 
 - fix(caps): a non-finite, negative or non-number cap never becomes a ceiling ([ca6d060](https://github.com/foldrun-io/foldrun-core/commit/ca6d060))
