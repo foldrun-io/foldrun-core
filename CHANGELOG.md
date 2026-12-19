@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.2.0] — 2026-12-19
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `ScanOptions` from `@foldrun/core/scan`
+
+- Allow repository secret checks to include all supplied text ([fdfa3f5](https://github.com/foldrun-io/foldrun-core/commit/fdfa3f5))
+
 ## [86.1.4] — 2026-12-19
 
 - fix(failure): no regex s flag (ES2017 typecheck) ([6ca4945](https://github.com/foldrun-io/foldrun-core/commit/6ca4945))
