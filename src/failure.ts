@@ -266,7 +266,7 @@ export const RUN_LENGTH_STOPPER = "the run length limit";
 /** A `run:` command that ran and failed: a non-zero exit or a signal. */
 const RUN_COMMAND_FAILED = /^run: the command (exited -?\d+|killed by (SIG[A-Z0-9]+))/;
 /** The refusal a run: line gets before its command starts, and why. */
-const RUN_NOT_RUN = /^run: (.+) — the command did not run$/s;
+const RUN_NOT_RUN = /^run: (.+) — the command did not run$/;
 /** The refusals that are the install's: no sandbox for a command here. */
 const NO_COMMAND_SANDBOX = /\bsandbox\b|executor does not say it runs commands/;
 
