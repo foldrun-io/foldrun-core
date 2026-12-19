@@ -22,7 +22,7 @@ import {
   assertSafeName,
   listWorkspaceFiles,
   readWorkspaceFile,
-  writeWorkspaceFile,
+  workspaceEdit, writeSourceFiles,
   workspaceDir,
   workspaceTools,
   listWorkspaces,
@@ -107,7 +107,7 @@ export function importAgent(
     .filter(f => f.rule === "tool/scripts-field");
   if (retired.length) throw new AgentImportError(retired.map(f => f.message).join("\n"), 409);
 
-  const written: string[] = [];
+  const changes: ReturnType<typeof workspaceEdit>["file"][] = [];
   const message = `import agents/${agent} from ${from}${name !== agent ? ` as ${name}` : ""}`;
   let front: Record<string, unknown> = {};
   const root = workspaceDir(tenant, from);
@@ -121,11 +121,11 @@ export function importAgent(
       if (name !== agent) content = content.replace(/^(---\r?\n(?:[\s\S]*?\r?\n)?)name:[^\n]*$/m, `$1name: ${name}`);
     }
     const dest = `agents/${name}/${rel}`;
-    writeWorkspaceFile(tenant, to, dest, content, { ...(opts.by ? { by: opts.by } : {}), message });
-    written.push(dest);
+    changes.push(workspaceEdit(tenant, to, dest, content).file);
   }
 
-  return { name, files: written, warnings: missingFor(tenant, to, name, front) };
+  writeSourceFiles(tenant, to, workspaceDir(tenant, to), changes, { by: opts.by, message });
+  return { name, files: changes.map(f => f.path), warnings: missingFor(tenant, to, name, front) };
 }
 
 /** What the imported agent names that the target workspace cannot provide. */

@@ -32,7 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { assertCurrentToolPath, retiredFlowPaths, retiredInlineMcpPaths } from "./retired-tool-path.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { moveLocalHistory, recordRevision, revisionFile, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
+import { moveLocalHistory, revisionFile, newRevisionId, readRevisionLocal, registerTreeReader, assertCommitId, workspaceGone, workspaceMoved, workspaceLifecycle, type RevisionFile } from "./history.ts";
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
 import { platform } from "./platform.ts";
@@ -78,7 +78,7 @@ import { actionProblems } from "./web-actions.ts";
 import { languageProblem } from "./language.ts";
 import { localeProblems } from "./locale.ts";
 import {
-  readBundle, syncIndex, appendLog, provenanceMarks, syncWorkspaceBundles,
+  readBundle, syncIndex, appendLog, provenanceMarks,
 } from "./okf.ts";
 import { KINDS } from "./kinds.ts";
 import { toolSort } from "./tool-sort.ts";
@@ -492,6 +492,7 @@ export function saveWorkspace(
      *  never tracked is not one a restore may take away. */
     keepUntracked?: boolean;
     preserveRuntimeData?: boolean;
+    fromOrganizationGit?: boolean;
     forceRevision?: boolean;
     restoredFrom?: string;
     trackSkillAssets?: boolean;
@@ -579,7 +580,6 @@ export function saveWorkspace(
     const rel = path.normalize(f.path);
     if (!keep.has(rel)) writes.set(rel, { bytes: fileBytes(f), executable: isScript(rel) });
   }
-  replaceSource(dir, remove, prune.reverse(), writes);
 
   const changes: RevisionFile[] = files.map((f) => {
     const rel = path.normalize(f.path).split(path.sep).join("/");
@@ -588,18 +588,19 @@ export function saveWorkspace(
   for (const [rel, content] of before) {
     if (!shipped.has(rel) && !keep.has(rel)) changes.push(revisionFile(rel, content));
   }
-  recordRevision(tenant, workspace, changes, {
+  // Choose the revision id before publishing the intent so replay after
+  // any rename records the same operation, including in a mirror pod.
+  const id = meta.commit && !readRevisionLocal(tenant, workspace, meta.commit) ? meta.commit : newRevisionId();
+  replaceSource(dir, remove, prune.reverse(), writes, { tenant, scope: workspace, files: changes, refreshBundles: true, meta: {
+    id, operationId: randomBytes(12).toString("hex"), fromOrganizationGit: meta.fromOrganizationGit,
     by: meta.by ?? (meta.commit ? "deploy" : "system"),
     message: meta.message ?? (meta.commit ? `deployed ${meta.commit.slice(0, 7)}` : undefined),
     restoredFrom: meta.restoredFrom,
     forceRevision: meta.forceRevision || !!meta.restoredFrom,
     commit: meta.commit ?? null,
-  });
+  } });
 
-  // The files are conformant concepts the moment they land; the bundles around
-  // them are not bundles until their index.md exists to carry okf_version. A
-  // deploy writes straight to disk, so nothing else would generate them.
-  syncWorkspaceBundles(dir);
+
 
   // Here, not in deployWorkspace: a workspace CREATED with files (the API's
   // create, the CLI's first deploy, a template) comes through this function
@@ -3309,54 +3310,49 @@ export function writeSourceFiles(
     if (path.normalize(f.path) !== f.path || path.isAbsolute(f.path) || f.path.split("/").includes("..")) throw new Error("invalid source path");
     assertLandsInside(dir, path.join(dir, f.path), f.path);
   }
-  const undo: (() => void)[] = [];
-  const mkdir = (folder: string) => {
-    const first = fs.mkdirSync(folder, { recursive: true });
-    if (first) undo.push(() => {
-      for (let p = folder; p.length >= first.length; p = path.dirname(p)) fs.rmdirSync(p);
-    });
-  };
-  try {
-    for (const f of files.filter(f => f.after === null)) {
-      const p = path.join(dir, f.path);
-      if (f.before === null) continue;
-      const mode = fs.statSync(p).mode & 0o777;
-      fs.unlinkSync(p);
-      undo.push(() => { fs.writeFileSync(p, f.before!, f.beforeEnc); fs.chmodSync(p, mode); });
+  const root = scope === "@library" ? accountDir(tenant) : workspaceDir(tenant, scope);
+  const remove: string[] = [];
+  const prune: string[] = [];
+  const writes = new Map<string, { bytes: Buffer; executable: boolean; mode: number }>();
+  for (const f of files) {
+    const target = path.join(dir, f.path);
+    if (f.after === null) {
+      if (f.before !== null) remove.push(path.relative(root, target));
+      continue;
     }
-    if (pruneUnder) {
-      const root = path.join(dir, pruneUnder);
-      const prune = (p: string) => {
-        const entries = fs.readdirSync(p, { withFileTypes: true });
-        for (const e of entries) if (e.isDirectory()) prune(path.join(p, e.name));
-        if (!fs.readdirSync(p).length) {
-          const mode = fs.statSync(p).mode & 0o777;
-          fs.rmdirSync(p);
-          undo.push(() => fs.mkdirSync(p, { mode }));
-        }
-      };
-      if (fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) prune(root);
-    }
-    for (const f of files) {
-      if (f.after === null) continue;
-      const p = path.join(dir, f.path);
-      mkdir(path.dirname(p));
-      const mode = f.before === null ? null : fs.statSync(p).mode & 0o777;
-      undo.push(() => {
-        if (mode === null) fs.rmSync(p, { force: true });
-        else { fs.writeFileSync(p, f.before!, f.beforeEnc); fs.chmodSync(p, mode); }
-      });
-      fs.writeFileSync(p, f.after, f.enc);
-      if (f.mode !== undefined) fs.chmodSync(p, f.mode);
-      const skill = scope === "@library" ? f.path.startsWith("skills/") : SKILL_MEMBER.test(f.path);
-      if (!pruneUnder && !skill) syncBundleFor(p, f.before === null ? "Creation" : "Update");
-    }
-    recordRevision(tenant, scope, files, meta);
-  } catch (err) {
-    for (const restore of undo.reverse()) restore();
-    throw err;
+    const dest = realLanding(target) ?? target;
+    const rel = path.relative(realLanding(root) ?? root, dest);
+    if (!rel || rel.startsWith("../") || path.isAbsolute(rel)) throw new Error("Source destination outside Project");
+    const st = fs.statSync(dest, { throwIfNoEntry: false });
+    if (st && !st.isFile()) throw new Error("Source file destination is not a regular file");
+    const mode = f.mode ?? (st ? st.mode & 0o777 : 0o644);
+    writes.set(rel, { bytes: Buffer.from(f.after, f.enc), executable: !!(mode & 0o111), mode });
   }
+  const issue = replacementProblem(new Set(writes.keys()), []);
+  if (issue) throw new Error(issue.message);
+  if (pruneUnder) {
+    const folder = path.join(dir, pruneUnder);
+    if (fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
+      for (const rel of entriesNoFollow(folder).reverse()) {
+        const sub = path.join(folder, rel);
+        if (fs.lstatSync(sub).isDirectory()) prune.push(path.relative(root, sub));
+      }
+      prune.push(path.relative(root, folder));
+    }
+  }
+  const at = new Date().toISOString();
+  const bundleEdits = pruneUnder ? [] : files.filter(f => f.after !== null && /(?:^|\/)(?:memory|knowledge)\//.test(f.path) && !(scope === "@library" ? f.path.startsWith("skills/") : SKILL_MEMBER.test(f.path))).map(f => ({
+    path: path.relative(root, path.join(dir, f.path)), change: f.before === null ? "Creation" as const : "Update" as const, at,
+  }));
+  const revisionId = newRevisionId();
+  replaceSource(root, remove, prune, writes, { tenant, scope, files, bundleEdits,
+    sourceEntries: meta.sourceEntries && [...meta.sourceEntries], meta: {
+      operationId: randomBytes(12).toString("hex"), id: revisionId, commit: null,
+      by: meta.by ?? "system", message: meta.message, forceRevision: meta.forceRevision,
+    },
+  });
   if (scope !== "@library") workspaceChanged(tenant, scope, "write");
+  return revisionId;
 }
 
 function assertCurrentDefinition(rel: string, content: string) {
@@ -3379,6 +3375,12 @@ export function writeWorkspaceFile(
   content: string | Buffer,
   meta: ChangeMeta = {},
 ) {
+  const { file, after } = workspaceEdit(tenant, workspace, rel, content);
+  writeSourceFiles(tenant, workspace, workspaceDir(tenant, workspace), [file], meta);
+  return after;
+}
+
+export function workspaceEdit(tenant: string, workspace: string, rel: string, content: string | Buffer) {
   // 512 KB: a folder tool's program is one file, and the gallery browser's is
   // past 256 KB. Still a file a person edits, not a store for data.
   if (typeof content === "string") {
@@ -3403,10 +3405,7 @@ export function writeWorkspaceFile(
   const norm = rel.replaceAll("\\", "/");
   const code = /(^|\/)scripts\//.test(norm) || (/^tools\//.test(norm) && !norm.endsWith(".md"));
   const after = typeof content === "string" ? Buffer.from(`${content.trimEnd()}\n`) : content;
-  writeSourceFiles(tenant, workspace, dir, [{
-    ...revisionFile(path.normalize(rel), before, after), mode: code ? 0o755 : undefined,
-  }], meta);
-  return after;
+  return { file: { ...revisionFile(path.normalize(rel), before, after), mode: code ? 0o755 : undefined }, after };
 }
 
 /** Tell the platform, and never let its listener fail a write. */
@@ -3422,7 +3421,7 @@ export { workspaceChanged as notifyWorkspaceChanged };
 // memory/ and knowledge/ are OKF bundles, so index.md has to stay current —
 // a generated index that drifts is the same class of bug as a memory index
 // naming files that don't exist.
-export function syncBundleFor(file: string, change?: "Creation" | "Update") {
+export function syncBundleFor(file: string, change?: "Creation" | "Update", at?: Date) {
   // Walk up to the bundle root — a concept may sit in a nested section.
   let dir = path.dirname(file);
   let hops = 0;
@@ -3440,7 +3439,7 @@ export function syncBundleFor(file: string, change?: "Creation" | "Update") {
   const isRoot = path.basename(path.resolve(dir, "..", "..")) !== "agents";
   syncIndex(dir, kind === "memory" ? "Memory" : "Knowledge", isRoot);
   if (change) {
-    appendLog(dir, path.relative(dir, file).split(path.sep).join("/"), change);
+    appendLog(dir, path.relative(dir, file).split(path.sep).join("/"), change, at);
   }
 }
 
@@ -3502,24 +3501,16 @@ export function renameWorkspaceFile(tenant: string, workspace: string, from: str
   if (asset && !fs.lstatSync(src).isFile()) throw new Error("a skill attachment must be a file");
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const moved = deletionsUnder(workspaceDir(tenant, workspace), path.normalize(from).replaceAll("\\", "/"));
-  fs.renameSync(src, dst);
-  // A rename is a deletion and a creation with the same bytes, which is
-  // exactly how git records one and what lets "where did this go" be answered.
+  const fromNorm = path.normalize(from).replaceAll("\\", "/");
   const toNorm = path.normalize(to).replaceAll("\\", "/");
-  recordRevision(
-    tenant,
-    workspace,
-    [
-      ...moved,
-      ...moved.map((f) => ({
-        path: f.path === path.normalize(from).replaceAll("\\", "/") ? toNorm : f.path.replace(path.normalize(from).replaceAll("\\", "/"), toNorm),
-        before: null,
-        after: f.before,
-        ...(f.beforeEnc ? { enc: f.beforeEnc } : {}),
-      })),
-    ],
-    { message: `renamed ${from} → ${to}`, ...meta },
-  );
+  const files = [...moved, ...moved.map(f => ({
+    path: toNorm + f.path.slice(fromNorm.length), before: null, after: f.before,
+    ...(f.beforeEnc ? { enc: f.beforeEnc } : {}),
+  }))];
+  replaceSource(dir, [], [], new Map(), { tenant, scope: workspace, files, move: { from: fromNorm, to: toNorm }, meta: {
+    operationId: randomBytes(12).toString("hex"), id: newRevisionId(), commit: null,
+    by: meta.by ?? "system", message: meta.message ?? `renamed ${from} → ${to}`,
+  } });
   if (!SKILL_MEMBER.test(path.normalize(from))) syncBundleFor(src);
   if (!SKILL_MEMBER.test(toNorm)) syncBundleFor(dst, "Update");
   workspaceChanged(tenant, workspace, "write");
@@ -3528,21 +3519,11 @@ export function renameWorkspaceFile(tenant: string, workspace: string, from: str
 /** Every file under a path, as revision entries recording deletion. */
 function deletionsUnder(dir: string, norm: string): RevisionFile[] {
   const abs = path.join(dir, norm);
-  if (!fs.existsSync(abs)) return [];
-  if (fs.statSync(abs).isFile()) {
-    return [revisionFile(norm, fs.readFileSync(abs))];
-  }
-  return fs
-    .readdirSync(abs, { recursive: true })
-    .map(String)
-    .filter((e) => {
-      try {
-        return fs.statSync(path.join(abs, e)).isFile();
-      } catch {
-        return false;
-      }
-    })
-    .map((e) => revisionFile(`${norm}/${e.split(path.sep).join("/")}`, fs.readFileSync(path.join(abs, e))));
+  const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+  if (!st) return [];
+  const paths = st.isDirectory() ? entriesNoFollow(abs).map(rel => path.join(norm, rel)) : [norm];
+  return paths.filter(rel => fs.lstatSync(path.join(dir, rel)).isFile())
+    .map(rel => revisionFile(rel, readPlain(path.join(dir, rel), { root: dir, noParentLinks: true })));
 }
 
 /**
@@ -3590,21 +3571,36 @@ export function assertDeletable(tenant: string, workspace: string, rel: string):
   return { norm, folder: false };
 }
 
+/** Delete the named entries without following links. A folder, its revision
+ * and the ordered removals are a single recoverable source operation. */
+export function journalSourceDeletion(tenant: string, scope: string, root: string, rel: string, meta: ChangeMeta) {
+  const absolute = path.join(root, rel);
+  const st = fs.lstatSync(absolute, { throwIfNoEntry: false });
+  if (!st) return;
+  const remove: string[] = [];
+  const prune: string[] = [];
+  const files: RevisionFile[] = [];
+  const paths = st.isDirectory() ? [rel, ...entriesNoFollow(absolute).map(p => path.join(rel, p))] : [rel];
+  for (const entry of paths) {
+    const full = path.join(root, entry);
+    const stat = fs.lstatSync(full);
+    if (stat.isDirectory()) prune.push(entry);
+    else {
+      remove.push(entry);
+      if (stat.isFile()) files.push(revisionFile(scope === "@library" ? entry.replace(/^library\//, "") : entry, readPlain(full, { root, noParentLinks: true })));
+    }
+  }
+  replaceSource(root, remove, prune.reverse(), new Map(), { tenant, scope, files, meta: {
+    operationId: randomBytes(12).toString("hex"), id: newRevisionId(), commit: null,
+    by: meta.by ?? "system", message: meta.message,
+  } });
+}
+
 export function deleteWorkspacePath(tenant: string, workspace: string, rel: string, meta: ChangeMeta = {}) {
   const { norm, folder } = assertDeletable(tenant, workspace, rel);
   const dir = workspaceDir(tenant, workspace);
-  if (folder) {
-    const gone = deletionsUnder(dir, norm);
-    fs.rmSync(path.join(dir, norm), { recursive: true, force: true });
-    recordRevision(tenant, workspace, gone, { message: `deleted ${norm}/`, ...meta });
-    return;
-  }
-  const p = path.join(dir, norm);
-  const gone = deletionsUnder(dir, norm);
-  fs.rmSync(p, { force: true });
-  recordRevision(tenant, workspace, gone, meta);
-  // A bundle's index must stop naming what is gone.
-  if (!SKILL_MEMBER.test(norm)) syncBundleFor(p);
+  journalSourceDeletion(tenant, workspace, dir, norm, folder ? { message: `deleted ${norm}/`, ...meta } : meta);
+  if (!folder && !SKILL_MEMBER.test(norm)) syncBundleFor(path.join(dir, norm));
   workspaceChanged(tenant, workspace, "write");
 }
 

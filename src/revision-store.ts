@@ -105,6 +105,7 @@ export class OpIdReused extends Error {
 }
 
 export interface CommitInput {
+  fromOrganizationGit?: boolean;
   /** The head the writer built on: the revision id, or null for the first. */
   base: string | null;
   authored: ManifestId;

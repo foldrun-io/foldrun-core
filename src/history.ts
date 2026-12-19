@@ -88,7 +88,7 @@ export function currentTree(tenant: string, scope: string): RevisionFile[] | nul
  */
 export const SKILL_HISTORY_PREFIX = "Skill release ";
 
-type Journal = (tenant: string, scope: string, files: RevisionFile[], meta: { by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> }) => void;
+type Journal = (tenant: string, scope: string, files: RevisionFile[], meta: { localId?: string; fromOrganizationGit?: boolean; operationId?: string; by: string; message: string; at: string; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> }) => void;
 export function registerJournal(fn: Journal | null) {
   REG.journal = fn;
 }
@@ -236,7 +236,7 @@ export function recordRevision(
   tenant: string,
   scope: string,
   files: RevisionFile[],
-  meta: { by?: string; message?: string; id?: string; commit?: string | null; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> } = {},
+  meta: { operationId?: string; fromOrganizationGit?: boolean; by?: string; message?: string; id?: string; commit?: string | null; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> } = {},
 ): Revision | null {
   const changed = meta.forceRevision ? files : files.filter((f) => {
     if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
@@ -244,7 +244,7 @@ export function recordRevision(
   });
   if (!changed.length && !meta.forceRevision) return null;
   if (!meta.forceRevision && meta.message?.startsWith(SKILL_HISTORY_PREFIX)) meta = { ...meta, message: "Edit: " + meta.message };
-  const tag = { ...(meta.forceRevision && { forceRevision: true }), ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }), sourceEntries: meta.sourceEntries };
+  const tag = { operationId: meta.operationId, fromOrganizationGit: meta.fromOrganizationGit, ...(meta.forceRevision && { forceRevision: true }), ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }), sourceEntries: meta.sourceEntries };
 
   // A pod whose folders are a copy of the heads (revisions.mirror): the
   // revisions store is the history, and this disk is a cache that goes with
@@ -257,7 +257,8 @@ export function recordRevision(
     const message = meta.message ?? describe(changed);
     try {
       REG.journal!(tenant, scope, changed, { by, message, at, ...tag });
-    } catch {
+    } catch (error) {
+      if (meta.operationId) throw error;
       // the revision store is not allowed to break a save; workspace-revisions logs and retries
     }
     return { id: meta.id ?? newRevisionId(), at, by, message, commit: meta.commit ?? null, files: changed.map((f) => ({ path: f.path, before: clip(f.before, f.beforeEnc), after: clip(f.after, f.enc) })) };
@@ -265,6 +266,13 @@ export function recordRevision(
 
   const dir = historyDir(tenant, scope);
   fs.mkdirSync(dir, { recursive: true });
+  if (meta.id) {
+    const existing = readRevisionLocal(tenant, scope, meta.id);
+    if (existing) {
+      REG.journal?.(tenant, scope, changed, { ...tag, localId: existing.id, by: existing.by, message: existing.message, at: existing.at });
+      return existing;
+    }
+  }
   // A commit is the revision's id only the first time it is recorded. A
   // second deploy of one commit (a CI re-run after a dashboard edit), or a
   // `commit` that names a revision already here, overwrote that revision's
@@ -301,13 +309,18 @@ export function recordRevision(
   // outside this call, such as a bundle's generated index.
   const captured = snapshot(tenant, scope, rev.id);
   if (!captured && meta.forceRevision) throw new Error("source snapshot unavailable");
-  fs.writeFileSync(path.join(dir, `${rev.id}.json`), JSON.stringify(rev));
+  const record = path.join(dir, rev.id + ".json");
+  const temp = record + "." + crypto.randomUUID() + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(rev), { flush: true });
+  fs.renameSync(temp, record);
+  syncDirectory(dir);
   // The revision file is authoritative. A missing index line is rebuilt on
   // read, so failure to append it must not roll back an already recorded edit.
   try { fs.appendFileSync(path.join(dir, "index.jsonl"), `${JSON.stringify(line)}\n`); } catch { /* rebuildIndex */ }
   try {
-    REG.journal?.(tenant, scope, changed, { ...tag, by: rev.by, message: rev.message, at: rev.at });
-  } catch {
+    REG.journal?.(tenant, scope, changed, { ...tag, localId: rev.id, by: rev.by, message: rev.message, at: rev.at });
+  } catch (error) {
+    if (meta.operationId) throw error;
     // the revision store is not allowed to break a save; workspace-revisions logs and retries
   }
   return rev;
@@ -328,6 +341,10 @@ const blobPath = (tenant: string, scope: string, sha: string) => path.join(histo
  *  that moment, including another writer's change that landed in between,
  *  part of one if it was mid-write (saves are not transactional across
  *  files, and never were). Reviewed with Codex, 17 Oct 2026. */
+function syncDirectory(dir: string) {
+  const fd = fs.openSync(dir, "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
 function snapshot(tenant: string, scope: string, id: string): boolean {
   const tree = readTree(tenant, scope);
   if (!tree) return false;
@@ -340,16 +357,18 @@ function snapshot(tenant: string, scope: string, id: string): boolean {
     if (!fs.existsSync(blob)) {
       fs.mkdirSync(path.dirname(blob), { recursive: true });
       const tmp = `${blob}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, bytes);
+      fs.writeFileSync(tmp, bytes, { flush: true });
       fs.renameSync(tmp, blob);
+      syncDirectory(path.dirname(blob));
     }
     files[f.path] = sha;
   }
   const file = treePath(tenant, scope, id);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ v: 2, trackSkillAssets: true, files }));
+  fs.writeFileSync(tmp, JSON.stringify({ v: 2, trackSkillAssets: true, files }), { flush: true });
   fs.renameSync(tmp, file);
+  syncDirectory(path.dirname(file));
   return true;
 }
 
@@ -441,7 +460,11 @@ export function ensureBaselineLocal(tenant: string, scope: string, by = "foldrun
     files: [],
   };
   if (!snapshot(tenant, scope, rev.id)) return null;
-  fs.writeFileSync(path.join(dir, `${rev.id}.json`), JSON.stringify(rev));
+  const record = path.join(dir, rev.id + ".json");
+  const temp = record + "." + crypto.randomUUID() + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(rev), { flush: true });
+  fs.renameSync(temp, record);
+  syncDirectory(dir);
   const line: RevisionSummary = { id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: null, paths: [] };
   fs.appendFileSync(path.join(dir, "index.jsonl"), `${JSON.stringify(line)}\n`);
   return rev.id;

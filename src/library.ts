@@ -25,7 +25,7 @@ import { toolSort, type ToolSort } from "./tool-sort.ts";
 import { KINDS } from "./kinds.ts";
 import { isUtf8 } from "node:buffer";
 import { attachmentSent, isSkillAsset, type SentFile } from "./deploy-file.ts";
-import { recordRevision, registerTreeReader, revisionFile, type RevisionFile } from "./history.ts";
+import { registerTreeReader, revisionFile, type RevisionFile } from "./history.ts";
 import {
   writeSourceFiles,
   assertSafeName,
@@ -39,7 +39,7 @@ import {
   accountDir,
   assertLandsInside,
   landsInside,
-  deleteWorkspacePath,
+  deleteWorkspacePath, journalSourceDeletion,
   assertDeletable,
   type ToolDef,
 } from "./store.ts";
@@ -356,23 +356,7 @@ export function deleteLibraryPath(
   const target = path.join(libraryDir(tenant, kind), norm);
   // The link itself may be removed; a linked folder above it may not be walked.
   assertLandsInside(libraryDir(tenant, kind), target, rel, false);
-  const gone: RevisionFile[] = [];
-  if (fs.existsSync(target)) {
-    const entries = fs.statSync(target).isFile()
-      ? [target]
-      : fs.readdirSync(target, { recursive: true }).map((e) => path.join(target, String(e)));
-    for (const e of entries) {
-      try {
-        if (fs.statSync(e).isFile() && landsInside(libraryDir(tenant, kind), e)) {
-          gone.push(revisionFile(`${kind}/${path.relative(libraryDir(tenant, kind), e).split(path.sep).join("/")}`, fs.readFileSync(e)));
-        }
-      } catch {
-        // skip
-      }
-    }
-  }
-  fs.rmSync(target, { recursive: true, force: true });
-  recordRevision(tenant, "@library", gone, { message: `deleted ${kind}/${norm}`, ...meta });
+  journalSourceDeletion(tenant, "@library", accountDir(tenant), `library/${kind}/${norm}`, { message: `deleted ${kind}/${norm}`, ...meta });
 }
 
 // ---------- consumed by the runner ----------

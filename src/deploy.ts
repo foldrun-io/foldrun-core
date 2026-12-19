@@ -953,6 +953,7 @@ export interface DeployOptions {
   /** A repository push may never remove runtime data, including non-markdown memory. */
   preserveRuntimeData?: boolean;
   /** Record the incoming commit even when it changes only another project in a monorepo. */
+  fromOrganizationGit?: boolean;
   forceRevision?: boolean;
   /** A client that cannot read attachments cannot delete them by omission. */
   keepSkillAssets?: boolean;
@@ -1010,7 +1011,7 @@ export function deployWorkspace(
     }
   }
 
-  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, restoredFrom: opts.restoredFrom, keepUntracked: opts.keepUntracked, preserveRuntimeData: opts.preserveRuntimeData, forceRevision: opts.forceRevision, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
+  const { preserved } = saveWorkspace(tenant, workspace, files, { commit: opts.commit ?? null, by: opts.by ?? "deploy", message: opts.message, restoredFrom: opts.restoredFrom, keepUntracked: opts.keepUntracked, preserveRuntimeData: opts.preserveRuntimeData, fromOrganizationGit: opts.fromOrganizationGit, forceRevision: opts.forceRevision, trackSkillAssets: opts.trackSkillAssets, keepSkillAssets: opts.keepSkillAssets });
   const commit = opts.commit ?? null;
   if (commit) writeDeployedCommit(tenant, workspace, commit);
   return { ...plan, applied: true, commit, preserved }; // saveWorkspace told the platform

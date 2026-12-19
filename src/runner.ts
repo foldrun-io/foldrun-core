@@ -7631,7 +7631,9 @@ export function buildFlowRun(
   /** FOL-729: RunRecord.modelOverride. Its own trailing argument. */
   modelOverride?: string | null,
 ): RunRecord {
-  const sourceGeneration = deployGeneration(workspaceDir(tenant, workspace));
+  const sourceGeneration = runSourceGeneration(tenant, workspace);
+  const flowGeneration = flowGenerations.get(steps);
+  if (flowGeneration !== undefined && flowGeneration !== sourceGeneration) throw new Error("Project source changed. Retry the run.");
   // Guard: a compaction run needs the database's checkpoints; refused before any record exists.
   if (conversation?.context?.compaction === true && !conversationSummariesSupported(tenant, workspace)) throw new Error(CONVERSATION_SUMMARIES_NEED_DATABASE);
   let effortOverride = opts.effortOverride;
@@ -7750,7 +7752,7 @@ export function buildFlowRun(
   if (customer) run.customer = customer;
   if (payer) run.payer = payer;
   if (sessionMessages?.length && run.context) run.sessionMessages = sessionMessages;
-  if (sourceGeneration !== deployGeneration(workspaceDir(tenant, workspace))) throw new Error("Project source changed. Retry the run.");
+  if (sourceGeneration !== runSourceGeneration(tenant, workspace)) throw new Error("Project source changed. Retry the run.");
   return run;
 }
 
@@ -11020,11 +11022,18 @@ function expandSubflows(
   return out;
 }
 
+const flowGenerations = new WeakMap<FlowStep[], string>();
+function runSourceGeneration(tenant: string, workspace: string) {
+  return deployGeneration(accountDir(tenant)) + "/" + deployGeneration(workspaceDir(tenant, workspace));
+}
 export function loadFlow(tenant: string, workspace: string, flowName: string) {
+  const generation = runSourceGeneration(tenant, workspace);
   const flow = readFlow(tenant, workspace, flowName);
   if (!flow) return null;
-  if (!flow.steps.some((s) => s.subflow)) return flow;
-  return { ...flow, steps: expandSubflows(tenant, workspace, flow.steps, [flowName]) };
+  const expanded = flow.steps.some(s => s.subflow) ? { ...flow, steps: expandSubflows(tenant, workspace, flow.steps, [flowName]) } : flow;
+  if (generation !== runSourceGeneration(tenant, workspace)) throw new Error("Project source changed. Retry the run.");
+  flowGenerations.set(expanded.steps, generation);
+  return expanded;
 }
 
 // ---------------------------------------------------------------- recovery
