@@ -1213,3 +1213,21 @@ test("another index writer can publish while a blob PUT is in flight", async t =
     assert.equal(await Promise.race([writer, new Promise(r => setTimeout(() => r(false), 400))]), true);
   } finally { release.resolve(); await Promise.all([upload, writer]); }
 });
+
+test("storage rename previews and commits a whole prefix while preserving the blobs and metadata", async () => {
+  const {renameStoragePath} = await import("../src/storage.ts");
+  await putFile(TENANT, WS, "old/a.txt", Buffer.from("alpha"), "user:a");
+  await putFile(TENANT, WS, "old/deep/b.txt", Buffer.from("beta"), "user:a");
+  const before = listStorage(TENANT, WS);
+  await materializeFiles(TENANT, WS);
+  const preview = await renameStoragePath(TENANT, WS, "old", "new", true);
+  assert.equal(preview.moves.length, 2);
+  assert.deepEqual(listStorage(TENANT, WS), before);
+  for (const target of ["old/deep", ".foldrun/cache", "../outside", "api-files/item"]) {
+    await assert.rejects(renameStoragePath(TENANT, WS, "old", target));
+  }
+  assert.deepEqual(await renameStoragePath(TENANT, WS, "old", "new"), preview);
+  assert.deepEqual(listStorage(TENANT, WS), before.map(f => ({...f,path:"new" + f.path.slice(3)})));
+  assert.ok(!fs.existsSync(path.join(workspaceDir(TENANT, WS), "storage/old/a.txt")));
+  for (const f of before) assert.ok(fs.existsSync(blobPath(TENANT, WS, f.sha)));
+});

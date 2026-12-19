@@ -11,7 +11,7 @@
 // it.
 
 import crypto from "node:crypto";
-import { readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord } from "./store.ts";
+import { readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readRunFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord } from "./store.ts";
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
@@ -225,7 +225,7 @@ export function checkApproveLink(
   // A flow that names its approvers is asking for a person; a link is a
   // possession. Only a link minted for one of the named approvers carries
   // enough of an identity to be checked against the list.
-  const flow = readFlow(tenant, workspace, run.policyFlow ?? run.flow);
+  const flow = readRunFlow(tenant, workspace, run, true);
   if (flow?.approvers?.length && !approver) {
     return {
       ok: false,
@@ -634,7 +634,7 @@ function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: A
       403,
     );
   }
-  const flow = readFlow(tenant, workspace, run.policyFlow ?? run.flow);
+  const flow = readRunFlow(tenant, workspace, run, true);
   if (!mayApprove(flow, d.actor)) {
     throw new ApprovalError(
       `this flow's approvers: list does not include you (${flow?.approvers?.join(", ")})`,

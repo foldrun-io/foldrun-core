@@ -39,6 +39,7 @@ export interface FieldSpec {
   pathValue?: "project-list" | "storage-list" | "project" | "file-assertion" | "rows" | "command";
   /** A scalar reference can also be written [[name]], a nested sequence in YAML. */
   linkedName?: boolean;
+  references?: SchemaKind;
   /** Known examples of a field that also accepts free text. */
   examples?: readonly string[];
   /** Another function validates this field in full and is the one place
@@ -154,17 +155,17 @@ const AGENT: FieldSpec[] = [
   { ...COMPUTE, help: "{vcpu, memory, disk} for this agent’s sandbox; only narrows the flow, project and organization limits" },
   { key: "media", type: "string", values: ["text", "as-is"], help: "what an image handed to it becomes: text (the default — read on foldrun's servers, no image tokens) or as-is (it looks at the image itself: UIs, charts, designs); recordings and documents are always read into text" },
   { key: "permissionMode", type: "string", values: ["plan"], help: "plan = read-only; no other mode changes anything here" },
-  { key: "tools", type: ["list", "string"], help: "the one grant list" },
+  { key: "tools", references: "tool", type: ["list", "string"], help: "the one grant list" },
   { key: "tool_search", type: "boolean", help: "SDK steps use Claude Code's ToolSearch when deferrable definitions reach 10% of context. The foldrun engine uses search for more than 20 deferrable tools. Scripts stay loaded. Set false to load all granted tools up front." },
   { key: "second_model", type: "string", help: "provider/model of ANOTHER provider than model:, who answers tools: [debate, review]; in foldrun code and in cloud runs, on foldrun's meter" },
-  { key: "disallowedTools", type: ["list", "string"], help: "subtract from what it would otherwise have" },
-  { key: "skills", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },
-  { key: "hooks", type: ["list", "string", "object"], help: "hook names — tool and agent hooks (tool.before, tool.after, agent.before, agent.after), and run.before hooks (on: run.before) asked before each direct run of this agent; failure.before, approval.*, secret.before and network.before hooks asked about this agent; a Claude Code hooks: object is read as none" },
+  { key: "disallowedTools", references: "tool", type: ["list", "string"], help: "subtract from what it would otherwise have" },
+  { key: "skills", references: "skill", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },
+  { key: "hooks", references: "hook", type: ["list", "string", "object"], help: "hook names — tool and agent hooks (tool.before, tool.after, agent.before, agent.after), and run.before hooks (on: run.before) asked before each direct run of this agent; failure.before, approval.*, secret.before and network.before hooks asked about this agent; a Claude Code hooks: object is read as none" },
   { key: "apis", type: "list", help: "an HTTP API as a tool" },
   { key: "mcpServers", type: "object", help: "MCP servers, name → {command | url, args, env, headers}" },
   { key: "remotes", type: "list", help: "outside A2A agents it may call — [{name, card: the https URL of its agent card, secret?: a vault NAME sent as a bearer token, description?}]" },
-  { key: "agents", type: ["list", "string"], help: "colleagues it may consult" },
-  { key: "subagents", type: ["list", "string"], help: "colleagues it may delegate to" },
+  { key: "agents", references: "agent", type: ["list", "string"], help: "colleagues it may consult" },
+  { key: "subagents", references: "agent", type: ["list", "string"], help: "colleagues it may delegate to" },
   { key: "sandbox", type: "string", values: ["own", "parent"], help: "when delegated to as a sub-agent: own = its own sandbox, tools, secrets and network; parent (default) = inside the delegating agent's" },
   { key: "secrets", type: ["list", "string"], help: "keys it spends itself" },
   { key: "budget", type: ["number", "string"], help: "USD per run" },
@@ -195,7 +196,7 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "web", type: "object", validated: true, help: "web.browse defaults" },
   { key: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "every agent's default network" },
   { key: "limits", type: "object", validated: true, help: "per-agent call ceilings" },
-  { key: "hooks", type: ["list", "string"], help: "hooks every agent here runs, and the runner's and platform's hooks asked for everything here: run.before, run.after, failure.before, approval.*, secret.before, network.before, notify.before, deploy.before and deploy.after (a deploy reads the copy already live)" },
+  { key: "hooks", references: "hook", type: ["list", "string"], help: "hooks every agent here runs, and the runner's and platform's hooks asked for everything here: run.before, run.after, failure.before, approval.*, secret.before, network.before, notify.before, deploy.before and deploy.after (a deploy reads the copy already live)" },
   { key: "timezone", type: "string", ...LOCALE, help: "default timezone" },
   { key: "language", type: "string", ...LOCALE, help: "default language" },
   { key: "region", type: "string", ...LOCALE, help: "default region" },
@@ -232,9 +233,9 @@ const FLOW: FieldSpec[] = [
   { key: "on", type: "string", values: ["completed", "failed", "blocked", "any"], validated: true, help: "trigger: flow — completed | failed | blocked | any" },
   { key: "signature", type: "string", values: ["github", "stripe", "slack", "hmac", "standard"], validated: true, help: "standard (the Standard Webhooks spec: webhook-id/-timestamp/-signature) | github | stripe | slack | hmac" },
   { key: "signing_secret", type: "string", help: "the NAME of the vault secret a webhook's signature is checked with — never the value" },
-  { key: "hooks", type: ["list", "string"], help: "run.before hooks (on: run.before) asked before each new run of this flow, at every door; run.after, failure.before, approval.*, secret.before, network.before and notify.before hooks for its runs; and, with trigger: webhook, webhook.before hooks (on: webhook.before) that answer at the door before any run: refuse, reply as the sender expects, or start" },
+  { key: "hooks", references: "hook", type: ["list", "string"], help: "run.before hooks (on: run.before) asked before each new run of this flow, at every door; run.after, failure.before, approval.*, secret.before, network.before and notify.before hooks for its runs; and, with trigger: webhook, webhook.before hooks (on: webhook.before) that answer at the door before any run: refuse, reply as the sender expects, or start" },
   { key: "delivery", type: "string", values: ["body", "file"], help: "trigger: webhook — body (the default) hands the first agent the body; file also hands it the whole request (method, URL, headers, exact bytes) at inputs/webhook.json, for a signature check of your own" },
-  { key: "after", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
+  { key: "after", references: "flow", type: ["string", "list"], help: "trigger: flow — the flow this one follows" },
   { key: "at", type: "string", help: "trigger: once — when" },
   { key: "url", type: "string", help: "trigger: watch — the page watched; trigger: websocket — the wss:// address the platform holds open (https:// with protocol: sse)" },
   { key: "every", type: ["string", "number"], help: "trigger: watch — how often" },
@@ -328,8 +329,8 @@ const SKILL: FieldSpec[] = [
 ];
 
 const EVAL: FieldSpec[] = [
-  { key: "agent", type: "string", help: "the agent it tests" },
-  { key: "flow", type: "string", help: "or the flow" },
+  { key: "agent", references: "agent", type: "string", help: "the agent it tests" },
+  { key: "flow", references: "flow", type: "string", help: "or the flow" },
   { ...MODEL, help: "the judge's model" },
   { key: "effort", type: "string", ...EFFORT, help: "the judge's effort" },
   { key: "trigger", type: "string", values: ["deploy", "manual", "runs"], help: "deploy (default) | manual | runs — runs: grade real finished runs of the agent or flow instead of running cases" },
@@ -469,11 +470,11 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "until", type: "string", validated: true, help: "with loop: the marker that ends it, alone on a line of this agent's result" },
   { key: "max_turns", type: "number", validated: true, help: "the most model turns before the agent is stopped" },
   { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, combined with inherited ceilings, key by key (`{web.search: 10}`)" },
-  { key: "on-fail", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
-  { key: "onfail", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
+  { key: "on-fail", references: "agent", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
+  { key: "onfail", references: "agent", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
   { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
   { key: "preview", pathValue: "storage-list", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
-  { key: "delegate", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
+  { key: "delegate", references: "agent", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
   { key: "inputs", pathValue: "project-list", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: project/… paths or globs, comma-separated, or none" },
   { key: "context", type: "string", values: ["all", "inputs"], validated: true, help: "inputs: hand the agent its instruction and inputs: only, not the earlier results" },
   { key: "reuse", type: "boolean", validated: true, help: "a read-only checker given exactly what an earlier run had takes that answer: nothing runs" },

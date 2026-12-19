@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
-import { parseFlow, readRun, type FlowStep } from "../src/store.ts";
+import { flowHasLiveRun, parseFlow, readRun, readRunFlow, renameWorkspaceFile, type FlowStep } from "../src/store.ts";
 import { deliverEvent, eventGatesFor } from "../src/approvals.ts";
 import { eventToken, approveToken, eventUrl } from "../src/webhook.ts";
 
@@ -72,12 +72,17 @@ test("tokens: the event family is distinct from the approval family, and the URL
   assert.match(eventUrl("acme", "desk", "r1"), /\/v1\/inbound\/event_[\w-]+$/);
 });
 
-test("a step parks on the event, and what is POSTed reaches it", async () => {
+test("a live run finishes under its recorded name after the webhook flow is renamed while parked", async () => {
   const w = workspace({ sender: "quote sent", chaser: "followed up" });
   try {
+    fs.writeFileSync(path.join(w.ws, "flows/quote.md"), "---\ntrigger: webhook\napprovers: [admins]\n---\n1. [[sender]]\n2. [[chaser]]\n   wait: event\n");
     const run = startFlowRun("acme", "desk", [step("sender", 1), step("chaser", 2, { waitFor: "event" })], "quote");
     await until(() => readRun("acme", "desk", run.id)?.status === "awaiting-approval");
+    renameWorkspaceFile("acme", "desk", "flows/quote.md", "flows/reply.md");
     const parked = readRun("acme", "desk", run.id)!;
+    assert.deepEqual(readRunFlow("acme","desk",parked,true)?.approvers, ["admins"]);
+    assert.equal(flowHasLiveRun("acme","desk","reply"),true);
+    assert.equal(flowHasLiveRun("acme","desk","quote"),false);
     const chaser = parked.steps.find((s) => s.agent === "chaser")!;
     assert.equal(chaser.status, "awaiting-approval");
     assert.ok(chaser.events.some((e) => /external event/.test(e.text) && /\/v1\/inbound\//.test(e.text)));
@@ -89,6 +94,7 @@ test("a step parks on the event, and what is POSTed reaches it", async () => {
     await until(() => ["completed", "failed"].includes(readRun("acme", "desk", run.id)?.status ?? ""), 20_000);
     const finished = readRun("acme", "desk", run.id);
     assert.equal(finished?.status, "completed");
+    assert.equal(finished.flow, "quote");
     const done = finished!.steps.find((s) => s.agent === "chaser")!;
     assert.equal(done.eventPayload, "Customer replied: yes, go ahead");
     assert.ok(done.approvedAt, "released is recorded as an approval");
