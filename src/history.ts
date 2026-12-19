@@ -231,6 +231,11 @@ export function newRevisionId(now = new Date()): string {
   return `r-${now.getTime().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+export function revisionFileChanged(f: RevisionFile): boolean {
+  if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
+  return !Buffer.from(f.before, f.beforeEnc).equals(Buffer.from(f.after, f.enc));
+}
+
 /**
  * Record one change set. Called by the writers, never by hand.
  *
@@ -244,10 +249,7 @@ export function recordRevision(
   files: RevisionFile[],
   meta: { operationId?: string; fromOrganizationGit?: boolean; by?: string; message?: string; id?: string; commit?: string | null; forceRevision?: boolean; restoredFrom?: string; sourceEntries?: ReadonlyMap<string, string | null> } = {},
 ): Revision | null {
-  const changed = meta.forceRevision ? files : files.filter((f) => {
-    if (f.before === null || f.after === null || f.beforeEnc === f.enc) return f.before !== f.after;
-    return !Buffer.from(f.before, f.beforeEnc).equals(Buffer.from(f.after, f.enc));
-  });
+  const changed = meta.forceRevision ? files : files.filter(revisionFileChanged);
   if (!changed.length && !meta.forceRevision) return null;
   if (!meta.forceRevision && meta.message?.startsWith(SKILL_HISTORY_PREFIX)) meta = { ...meta, message: "Edit: " + meta.message };
   const tag = { operationId: meta.operationId, fromOrganizationGit: meta.fromOrganizationGit, ...(meta.forceRevision && { forceRevision: true }), ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }), sourceEntries: meta.sourceEntries };

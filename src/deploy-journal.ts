@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { syncWorkspaceBundles } from "./okf.ts";
 import { syncBundleFor } from "./store.ts";
-import { recordRevision, type RevisionFile } from "./history.ts";
+import { recordRevision, revisionFileChanged, type RevisionFile } from "./history.ts";
 import { stageDeployEvent, type DeployNotice } from "./deploy-events.ts";
 import { readPlain } from "./safe-open.ts";
 import { dataRoot } from "./paths.ts";
@@ -170,8 +170,11 @@ export function recoverDeploy(dir: string) {
     const { tenant, scope, files, meta, sourceEntries } = intent.revision;
     if (intent.revision.refreshBundles) syncWorkspaceBundles(dir, { preserveMemory: true });
     for (const edit of intent.revision.bundleEdits ?? []) syncBundleFor(inside(dir, edit.path), edit.change, new Date(edit.at));
-    const revision = recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
-    if (intent.revision.notice) stageDeployEvent(tenant, scope, meta.operationId, intent.revision.notice, revision === null);
+    if (intent.revision.notice) {
+      const unchanged = !meta.forceRevision && !files.some(revisionFileChanged);
+      stageDeployEvent(tenant, scope, meta.operationId, intent.revision.notice, unchanged);
+    }
+    recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
   }
   const stamp = path.join(journal, "stamp");
   fs.writeFileSync(stamp, intent.generation, { flush: true });
