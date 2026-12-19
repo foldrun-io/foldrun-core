@@ -3703,7 +3703,14 @@ export function renameWorkspace(tenant: string, from: string, to: string, prepar
   const agentsMd = path.join(dest, "AGENTS.md");
   if (fs.existsSync(agentsMd)) {
     const raw = fs.readFileSync(agentsMd, "utf8");
-    fs.writeFileSync(agentsMd, raw.replace(/^name:.*$/m, `name: ${to}`));
+    const updated = raw.replace(/^name:.*$/m, `name: ${to}`);
+    if (updated !== raw) {
+      const tmp = path.join(dest, ".rename-" + randomBytes(12).toString("hex"));
+      try {
+        fs.writeFileSync(tmp, updated, { mode: fs.statSync(agentsMd).mode & 0o777, flag: "wx", flush: true });
+        fs.renameSync(tmp, agentsMd);
+      } finally { fs.rmSync(tmp, { force: true }); }
+    }
   }
 }
 
