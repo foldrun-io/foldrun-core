@@ -13,6 +13,28 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [82.4.0] — 2026-12-19
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunRecord` from `@foldrun/core`
+- `RunSummary` from `@foldrun/core`
+
+### New in the public API
+
+- `StoredSecret` from `@foldrun/core`
+- `isStoredProjectOAuth` from `@foldrun/core`
+- `rewrapProjectVault` from `@foldrun/core`
+- `setSecretInheritanceGuard` from `@foldrun/core`
+- `setOutboundNotificationGuard` from `@foldrun/core`
+- `configuredNotifications` from `@foldrun/core`
+
+### feat
+
+- move a project to another organization, slice 3 — the copy-and-cutover worker (behind projects.move_execution, off by default) (#527) ([656899a](https://github.com/foldrun-io/foldrun-core/commit/656899a))
+
 ## [82.3.0] — 2026-12-18
 
 ### feat
