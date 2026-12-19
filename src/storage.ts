@@ -564,8 +564,10 @@ function writeIndex(tenant: string, workspace: string, index: Index) {
   const file = indexPath(tenant, workspace);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(index, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(index, null, 2), { flush: true });
   fs.renameSync(tmp, file);
+  const fd = fs.openSync(path.dirname(file), "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
 /** Save one record, where `index` is the index it was read from (the file

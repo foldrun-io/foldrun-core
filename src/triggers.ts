@@ -189,6 +189,7 @@ export async function fireStorageTriggers(
   // writer (a person's upload, a deploy) starts unattributed work.
   const payer = writer?.payer;
   const started: string[] = [];
+  const failures: unknown[] = [];
   for (const flow of flows) {
     if (writerFlow === flow.name || event?.delivered.includes(flow.name)) continue;
     const id = event && "run-" + crypto.createHash("sha256").update(event.id + "/" + flow.name).digest("hex").slice(0, 32);
@@ -217,11 +218,12 @@ export async function fireStorageTriggers(
         throw err;
       }
     } catch (err) {
-      if (event && (err as { status?: number }).status !== 403) throw err;
-      if (event) await event.ack(flow.name);
+      if (event && (err as { status?: number }).status !== 403) failures.push(err);
+      else if (event) await event.ack(flow.name);
       opsError("trigger.storage_failed", err, { tenant, workspace, flow: flow.name });
     }
   }
+  if (failures.length) throw failures[0];
   return started;
 }
 
