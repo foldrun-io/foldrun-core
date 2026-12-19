@@ -50,6 +50,7 @@
       "./frontmatter-read",
       "./frontmatter-json-schema",
       "./project-vocabulary",
+      "./source-links",
       "./skill-fields",
       "./skill-import",
       "./model-names"
