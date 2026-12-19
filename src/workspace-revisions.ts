@@ -36,7 +36,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
-import { registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
+import { listRevisionsLocal, registerJournal, registerRevisionView, registerWorkspaceGone, registerWorkspaceLifecycle, type RevisionView, type RevisionFile, type RevisionSummary, type Revision as HistoryRevision } from "./history.ts";
 import { workspaceDir, accountDir, listTenants, listWorkspaces, readWorkspaceFile, readWorkspaceFileSent, assertReadableSourcePath, isPlatformPath, notifyWorkspaceChanged } from "./store.ts";
 import { attachmentSent, restoreFile, isSkillAsset, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { dataRoot } from "./paths.ts";
@@ -1471,6 +1471,12 @@ async function sidesDone(deps: Deps, ws: WorkspaceRef, id: string): Promise<{ au
     if ((a || s) && !out.opId) out.opId = ids[i];
   });
   return out;
+}
+
+/** Recover a domain operation from either its revision-store receipt or local history. */
+export async function sourceOperationCommitted(tenant: string, workspace: string, id: string) {
+  if (S.backend && (await sidesDone(S.backend, { tenant, workspace }, id)).authored) return true;
+  return listRevisionsLocal(tenant, workspace, { limit: Infinity }).some(row => row.operationId === id);
 }
 
 /** Bring the heads to the folder's content in one revision: the way in for a

@@ -159,6 +159,7 @@ export function revisionFile(path: string, before?: DeployFile | Buffer | null, 
 }
 
 export interface Revision {
+  operationId?: string;
   restoredFrom?: string;
   id: string;
   at: string;
@@ -172,6 +173,7 @@ export interface Revision {
 
 /** The index line: everything but the content. */
 export interface RevisionSummary {
+  operationId?: string;
   restoredFrom?: string;
   id: string;
   at: string;
@@ -282,6 +284,7 @@ export function recordRevision(
   if (meta.commit) assertCommitId(meta.commit);
   const commitId = meta.commit && !fs.existsSync(path.join(dir, `${meta.commit}.json`)) ? meta.commit : null;
   const rev: Revision = {
+    operationId: meta.operationId,
     ...(meta.restoredFrom && { restoredFrom: meta.restoredFrom }),
     id: meta.id ?? commitId ?? newRevisionId(),
     at: new Date().toISOString(),
@@ -296,6 +299,7 @@ export function recordRevision(
   };
   assertSafeName(rev.id, "revision id");
   const line: RevisionSummary = {
+    operationId: rev.operationId,
     ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }),
     id: rev.id,
     at: rev.at,
@@ -602,7 +606,7 @@ function rebuildIndex(dir: string): RevisionSummary[] {
     try {
       const file = path.join(dir, f);
       const rev = JSON.parse(fs.readFileSync(file, "utf8")) as Revision;
-      rows.push({ ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }), id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: rev.commit, paths: rev.files.map((x) => x.path), written: fs.statSync(file).mtimeMs });
+      rows.push({ operationId: rev.operationId, ...(rev.restoredFrom && { restoredFrom: rev.restoredFrom }), id: rev.id, at: rev.at, by: rev.by, message: rev.message, commit: rev.commit, paths: rev.files.map((x) => x.path), written: fs.statSync(file).mtimeMs });
     } catch {
       // a revision half-written by a process that died: not one
     }

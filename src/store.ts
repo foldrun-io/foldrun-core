@@ -486,6 +486,7 @@ export function saveWorkspace(
    *  commit, which becomes the revision's id. */
   meta: ChangeMeta & {
     commit?: string | null;
+    operationId?: string;
     /** Keep every file that is not editable source — what an agent wrote
      *  into its own folder at run time (a browser profile, a PDF it
      *  downloaded). A restore sets it: history holds source, so a file it
@@ -592,7 +593,7 @@ export function saveWorkspace(
   // any rename records the same operation, including in a mirror pod.
   const id = meta.commit && !readRevisionLocal(tenant, workspace, meta.commit) ? meta.commit : newRevisionId();
   replaceSource(dir, remove, prune.reverse(), writes, { tenant, scope: workspace, files: changes, refreshBundles: true, meta: {
-    id, operationId: randomBytes(12).toString("hex"), fromOrganizationGit: meta.fromOrganizationGit,
+    id, operationId: meta.operationId ?? randomBytes(12).toString("hex"), fromOrganizationGit: meta.fromOrganizationGit,
     by: meta.by ?? (meta.commit ? "deploy" : "system"),
     message: meta.message ?? (meta.commit ? `deployed ${meta.commit.slice(0, 7)}` : undefined),
     restoredFrom: meta.restoredFrom,
