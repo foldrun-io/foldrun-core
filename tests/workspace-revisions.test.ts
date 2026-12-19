@@ -83,6 +83,8 @@ test("every writer is journalled: save, delete and rename, in order", async () =
   await flushRevisions();
   const list = await listRevisionSummaries(T, W);
   assert.equal(list.length, 4);
+  assert.deepEqual(list[0].paths, ["memory/old.md"]);
+  assert.doesNotMatch(fs.readFileSync(path.join(workspaceDir(T, W), "memory/index.md"), "utf8"), /old\.md/);
   assert.deepEqual(list.map((r) => r.by).reverse(), ["user:a", "assistant", "user:a", "user:a"]);
   assert.equal(await text("memory/notes.md"), null);
   assert.equal(await text("memory/old.md"), null);

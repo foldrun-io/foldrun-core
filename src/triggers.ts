@@ -1,3 +1,4 @@
+import { recordedFlowName } from "./flow-identity.ts";
 // The ways a flow starts that are not a person, a clock or a bare POST.
 //
 // Four triggers live here, and they share one shape: something happened,
@@ -12,6 +13,7 @@
 // read that run's fields; it receives what the run concluded, as text, and
 // an agent reads it — the same rule as every other handoff in the format.
 
+import { withDeliveryFence } from "./flow-rename-state.ts";
 import { verifyStandard } from "./standard-webhooks.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
@@ -76,14 +78,15 @@ export function endingOf(run: RunRecord): "completed" | "failed" | "blocked" {
 export function chainedFlows(tenant: string, workspace: string, finished: RunRecord): FlowInfo[] {
   if (finished.status !== "completed" && finished.status !== "failed") return [];
   if (finished.flow.startsWith("adhoc:") || finished.flow.startsWith("eval:")) return [];
+  const current = recordedFlowName(tenant, workspace, finished);
   return listFlows(tenant, workspace).filter(
     (f) =>
       f.trigger === "flow" &&
-      f.after === finished.flow &&
+      f.after === current &&
       f.steps.length > 0 &&
       // A flow chained on itself is a loop with no bound — refused here and
       // by foldrun check, never started.
-      f.name !== finished.flow &&
+      f.name !== current &&
       (f.on === "any" || f.on === endingOf(finished)),
   );
 }
@@ -174,6 +177,10 @@ export async function fireStorageTriggers(
   event?: { id: string; arrivedAt: number; delivered: string[]; ack(flow: string): Promise<void> },
 ): Promise<string[]> {
   if (paths.length === 0) return [];
+  return withDeliveryFence(tenant, workspace, () => startStorageFlows(tenant, workspace, paths, by, event));
+}
+
+async function startStorageFlows(tenant: string, workspace: string, paths: string[], by: string, event?: { id: string; arrivedAt: number; delivered: string[]; ack(flow: string): Promise<void> }) {
   const arrivedAt = event?.arrivedAt ?? arrivalNow();
   let flows: FlowInfo[];
   try {
@@ -184,7 +191,7 @@ export async function fireStorageTriggers(
   }
   if (flows.length === 0) return [];
   const writer = by.startsWith("run:") ? readRun(tenant, workspace, by.slice(4)) : null;
-  const writerFlow = writer?.flow ?? null;
+  const writerFlow = writer && recordedFlowName(tenant, workspace, writer);
   // FOL-595: files a run wrote start runs its payer pays for; any other
   // writer (a person's upload, a deploy) starts unattributed work.
   const payer = writer?.payer;

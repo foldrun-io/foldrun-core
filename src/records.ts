@@ -126,7 +126,7 @@ export interface RecordsPort {
   /** Every run, whole, newest first. */
   runAll(tenant: string, workspace: string): RunRecord[];
   /** Up to `limit` of one flow's runs, whole, newest first. */
-  runRecent(tenant: string, workspace: string, flow: string, limit: number): RunRecord[];
+  runRecent(tenant: string, workspace: string, flow: string, limit: number, stableIdentity?: boolean): RunRecord[];
   /** Runs that started at or after `sinceMs`, whole, newest first. */
   runsSince(tenant: string, workspace: string, sinceMs: number): RunRecord[];
   /** FOL-162: a conversation's earlier turns — finished (completed or
@@ -177,6 +177,9 @@ export interface RecordsPort {
   /** Accepts an additional outbox document in the same transaction. */
   filePutCommitsEvent?: true;
   filePut(tenant: string, workspace: string, record: FileRecord, doc?: { kind: string; key: string; data: unknown }, event?: { kind: string; key: string; data: unknown }): void;
+  moveFlowState?(tenant: string, workspace: string, moves: import("./flow-rename-state.ts").FlowMove[]): void;
+  hasFlowCursor?(tenant: string, workspace: string, name: string): boolean;
+  fileRename?(tenant: string, workspace: string, moves: { from: string; to: string }[]): void;
   fileDelete(tenant: string, workspace: string, path: string): boolean;
 
   // ---- a workspace as a whole

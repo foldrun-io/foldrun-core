@@ -1869,6 +1869,65 @@ export async function openFile(
   return { record, size, body: await driver.open(key, range ?? undefined) };
 }
 
+/** Rename index keys together, retaining blob identity and all access metadata. */
+export async function renameStoragePath(tenant: string, workspace: string, source: string, destination: string, dryRun = false) {
+  const checked = (rel: string) => {
+    const norm = assertFilePath(rel);
+    assertNotApiFiles(assertNotReserved(norm.toLowerCase()));
+    return norm;
+  };
+  const from = checked(source);
+  const to = checked(destination);
+  const folded = to.toLowerCase();
+  if (folded === from.toLowerCase() || folded.startsWith(from.toLowerCase() + "/")) {
+    throw Object.assign(new Error("destination overlaps the source"), { status: 409 });
+  }
+  requireWorkspace(tenant, workspace);
+  return withFileStoreLock(tenant, workspace, async () => {
+    requireWorkspace(tenant, workspace);
+    const index = readIndex(tenant, workspace, true);
+    const moves = index.files.filter(f => f.path === from || f.path.startsWith(from + "/"))
+      .map(f => ({ from: f.path, to: checked(to + f.path.slice(from.length)) }));
+    if (!moves.length) throw Object.assign(new Error("no such storage path"), { status: 404 });
+    if (index.files.some(f => {
+      const key = f.path.toLowerCase();
+      return key === folded || key.startsWith(folded + "/") || folded.startsWith(key + "/");
+    })) throw Object.assign(new Error("destination already exists"), { status: 409 });
+    // The plain storage/ tree is a cache read by runs and legacy shares. Drop
+    // only old indexed files. If the process stops before the index commit,
+    // the old index can materialize them again from the same immutable blobs.
+    const mirrors: string[] = [];
+    const projectDir = workspaceDir(tenant, workspace);
+    for (const m of moves) {
+      for (const rel of [m.from, m.to]) {
+        let full = projectDir;
+        for (const part of [STORAGE_DIR, ...rel.split("/")]) {
+          full = path.join(full, part);
+          const stat = fs.lstatSync(full, {throwIfNoEntry:false});
+          if (!stat) break;
+          if (stat.isSymbolicLink()) throw new Error("illegal file path: storage mirror contains a symbolic link");
+          if (full === path.join(projectDir, STORAGE_DIR, rel)) {
+            if (rel === m.to || !stat.isFile()) throw Object.assign(new Error("storage mirror path already exists"), {status:409});
+            mirrors.push(full);
+          } else if (!stat.isDirectory()) throw Object.assign(new Error("storage mirror parent is a file"), {status:409});
+        }
+      }
+    }
+    if (!dryRun) {
+      const port = records(tenant, workspace);
+      for (const mirror of mirrors) fs.unlinkSync(mirror);
+      if (port) {
+        if (!port.fileRename) throw new Error("storage index does not support atomic rename");
+        port.fileRename(tenant, workspace, moves);
+      } else {
+        const paths = new Map(moves.map(m => [m.from, m.to]));
+        writeIndex(tenant, workspace, { ...index, files: index.files.map(f => ({ ...f, path: paths.get(f.path) ?? f.path })) });
+      }
+    }
+    return { moves };
+  });
+}
+
 export async function deleteFile(tenant: string, workspace: string, rel: string): Promise<boolean> {
   const norm = assertNotReserved(assertFilePath(rel));
   return withFileStoreLock(tenant, workspace, async () => {

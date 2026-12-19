@@ -1,5 +1,7 @@
 // The journal directory is private to the platform. Nothing in the deploy
 // payload can name it. A rename publishes the complete, fsynced intent.
+import { applyFlowMoves, withFlowRenameLocks, withRenameFence, type FlowMove } from "./flow-rename-state.ts";
+import { workspaceDir } from "./store.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { syncWorkspaceBundles } from "./okf.ts";
@@ -12,7 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 export class SourceWriteAborted extends Error {}
 
-export interface DeployRevision { notice?: DeployNotice; rollbackWrites?: boolean; reviewed?: (string | null)[]; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
+export interface DeployRevision { flowMoves?: FlowMove[]; database?: boolean; related?: {scope: string; files: RevisionFile[]}[]; notice?: DeployNotice; rollbackWrites?: boolean; reviewed?: (string | null)[]; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
 interface Intent { revision?: DeployRevision; createdDirectories?: string[]; preserve?: string[]; remove: string[]; prune: string[]; write: string[]; generation: string }
 const legacyDir = (dir: string) => path.join(path.dirname(dir), ".deploy-" + path.basename(dir));
 function intentDir(dir: string) {
@@ -94,6 +96,11 @@ export function recoverDeploy(dir: string) {
   }
   if (!fs.existsSync(journal)) return;
   const intent: Intent = JSON.parse(fs.readFileSync(path.join(journal, "intent"), "utf8"));
+  const apply = () => applyIntent(dir, journal, intent);
+  if (intent.revision?.flowMoves?.length) withRenameFence(intent.revision.tenant, intent.revision.scope, apply); else apply();
+}
+
+function applyIntent(dir: string, journal: string, intent: Intent) {
   if (fs.mkdirSync(dir, { recursive: true })) sync(path.dirname(dir));
   if (!fs.lstatSync(dir).isDirectory()) throw new Error("Project must be a directory");
   const dirty = new Set<string>([dir]);
@@ -105,7 +112,7 @@ export function recoverDeploy(dir: string) {
       fs.renameSync(from, to);
     } else if (!fs.lstatSync(to, { throwIfNoEntry: false })) throw new Error("Missing source rename");
     dirty.add(path.dirname(from));
-    dirty.add(path.dirname(to));
+    for (let parent = path.dirname(to); parent !== path.dirname(dir); parent = path.dirname(parent)) dirty.add(parent);
   }
   if (!fs.existsSync(path.join(journal, "removed"))) {
     for (const rel of intent.remove) {
@@ -168,11 +175,16 @@ export function recoverDeploy(dir: string) {
   for (const folder of dirty) if (fs.existsSync(folder)) sync(folder);
   if (intent.revision) {
     const { tenant, scope, files, meta, sourceEntries } = intent.revision;
+    if (intent.revision.flowMoves?.length)
+      applyFlowMoves(tenant, scope, intent.revision.flowMoves, !!intent.revision.database);
     if (intent.revision.refreshBundles) syncWorkspaceBundles(dir, { preserveMemory: true });
     for (const edit of intent.revision.bundleEdits ?? []) syncBundleFor(inside(dir, edit.path), edit.change, new Date(edit.at));
     if (intent.revision.notice) {
       const unchanged = !meta.forceRevision && !files.some(revisionFileChanged);
       stageDeployEvent(tenant, scope, meta.operationId, intent.revision.notice, unchanged);
+    }
+    for (const related of intent.revision.related ?? []) {
+      recordRevision(tenant, related.scope, related.files, {...meta, operationId: meta.operationId + "-" + related.scope});
     }
     recordRevision(tenant, scope, files, { ...meta, sourceEntries: sourceEntries && new Map(sourceEntries) });
   }
@@ -182,6 +194,37 @@ export function recoverDeploy(dir: string) {
   retireJournal(journal, intent);
 }
 
+// The scheduler reads the pointer under its lock before taking a snapshot.
+// Publish it before the project intent so even a crash before notification
+// invalidates catalogues on all workers sharing the source volume.
+const schedulerStamp = () => path.join(dataRoot(), ".deploy-journals", "flow-change");
+export function pendingFlowRename(dir: string): boolean {
+  try {
+    const intent: Intent = JSON.parse(fs.readFileSync(path.join(intentDir(dir), "intent"), "utf8"));
+    return !!intent.revision?.flowMoves?.length;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
+
+function schedulerChange() {
+  let raw: string;
+  try { raw = fs.readFileSync(schedulerStamp(), "utf8"); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return; throw err; }
+  const [tenant, workspace] = JSON.parse(raw) as [string, string, string];
+  return {raw, tenant, workspace, dir: workspaceDir(tenant, workspace)};
+}
+
+export async function recoverSchedulerChange(): Promise<string> {
+  const change = schedulerChange();
+  if (!change) return "";
+  if (pendingFlowRename(change.dir)) {
+    await withFlowRenameLocks(change.tenant, change.workspace, async () => recoverDeploy(change.dir));
+  }
+  return change.raw;
+}
+
 export function replaceSource(dir: string, remove: string[], prune: string[], files: Map<string, { bytes: Buffer; executable: boolean; mode?: number }>, revision?: DeployRevision, preserve?: string[]) {
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const journal = intentDir(dir);
@@ -189,7 +232,7 @@ export function replaceSource(dir: string, remove: string[], prune: string[], fi
   const temp = fs.mkdtempSync(journal + ".stage-");
   let published = false;
   try {
-    const intent: Intent = { remove, prune, preserve, write: [...files.keys()], generation: randomUUID(), revision };
+    const intent: Intent = { remove, prune, preserve, write: [...files.keys()], generation: revision?.flowMoves?.length ? revision.meta.operationId : randomUUID(), revision };
     for (const [index, entry] of [...files.values()].entries()) {
       const mode = entry.mode ?? (entry.executable ? 0o755 : 0o644);
       const fd = fs.openSync(path.join(temp, String(index)), "wx", mode);
@@ -212,6 +255,15 @@ export function replaceSource(dir: string, remove: string[], prune: string[], fi
     }
     fs.writeFileSync(path.join(temp, "intent"), JSON.stringify(intent), { flush: true });
     sync(temp);
+    if (revision?.flowMoves?.length) {
+      const previous = schedulerChange();
+      if (previous && pendingFlowRename(previous.dir)) recoverDeploy(previous.dir);
+      const stamp = schedulerStamp();
+      const stage = path.join(temp, "flow-change");
+      fs.writeFileSync(stage, JSON.stringify([revision.tenant, revision.scope, intent.generation]), {flush: true});
+      fs.renameSync(stage, stamp);
+      sync(path.dirname(stamp));
+    }
     fs.renameSync(temp, journal);
     published = true;
     sync(path.dirname(journal));

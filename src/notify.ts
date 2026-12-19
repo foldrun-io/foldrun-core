@@ -37,7 +37,7 @@ import { WEBHOOK_EVENT_NAMES } from "./webhook-events.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { readAgentsMd } from "./runner.ts";
-import { accountDir, workspaceDir, runCost, readFlow, readRun, runVerdict, type RunRecord } from "./store.ts";
+import { accountDir, workspaceDir, runCost, readRunFlow, readRun, runVerdict, type RunRecord } from "./store.ts";
 import { getSecret, secretSites, signingSecretShown, accountSecretUsableIn } from "./secrets.ts";
 import { siteCovers } from "./network.ts";
 import { publicUrl } from "./webhook.ts";
@@ -556,7 +556,7 @@ export function approvalLinks(
     }
     return null;
   }
-  const flow = readFlow(tenant, workspace, run.policyFlow ?? run.flow);
+  const flow = readRunFlow(tenant, workspace, run, true);
   const to = (recipient ?? "").trim().toLowerCase();
   const approver = to && flow?.approvers?.includes(to) ? to : null;
   const expiresAt = Date.now() + approveLinkTtlMs(flow);

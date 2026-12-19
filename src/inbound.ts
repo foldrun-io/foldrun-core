@@ -1,6 +1,7 @@
 // A stable, self-contained callback address. All workers can open it with the
 // shared install key. The type is authenticated too: a public card ID cannot
 // be repurposed as a webhook. No reverse lookup or scan of customer data.
+import { callbackFlow, callbackIdentity, hasIdentityScope } from "./flow-identity.ts";
 import { createCipheriv, createDecipheriv, createHmac } from "node:crypto";
 import { processState } from "./process-state.ts";
 import { installKeyMaterial } from "./secrets.ts";
@@ -28,6 +29,7 @@ export const inboundGeneration = (tenant: string, project: string) => state.gene
 
 export function inboundId(kind: InboundKind, tenant: string, workspace: string, name: string, token = ""): string {
   const generation = inboundGeneration(tenant, workspace);
+  if (kind !== "event") name = callbackIdentity(tenant, workspace, name);
   const body = Buffer.from(JSON.stringify([tenant, workspace, name, token, ...(generation ? [generation] : [])]));
   // A keyed nonce for this exact plaintext under a separate key per kind.
   // Re-reading a URL produces the same address. Rotation changes its token.
@@ -37,7 +39,7 @@ export function inboundId(kind: InboundKind, tenant: string, workspace: string, 
   return kind + "_" + Buffer.concat([nonce, encrypted, cipher.getAuthTag()]).toString("base64url");
 }
 
-export function openInboundId(id: string): InboundTarget | null {
+export function decodeInboundId(id: string): InboundTarget | null {
   if (id.length > 4096) return null;
   const match = /^(webhook|email|event|a2a)_([A-Za-z0-9_-]+)$/.exec(id);
   if (!match) return null;
@@ -49,8 +51,22 @@ export function openInboundId(id: string): InboundTarget | null {
   try {
     const plain = Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]);
     const [tenant, workspace, name, token, generation] = JSON.parse(plain.toString());
+    if (!hasIdentityScope(tenant, workspace)) return null;
     return { kind, tenant, workspace, name, token, ...(generation ? { generation } : {}) };
   } catch {
     return null;
   }
+}
+
+/** Resolve after acquiring the delivery fence, since a rename may have
+ * completed while a sender waited. Event addresses belong to a run. */
+export function resolveInboundTarget(target: InboundTarget): InboundTarget | null {
+  if (target.kind === "event") return target;
+  const name = callbackFlow(target.tenant, target.workspace, target.name);
+  return name === null ? null : {...target, name};
+}
+
+export function openInboundId(id: string): InboundTarget | null {
+  const target = decodeInboundId(id);
+  return target && resolveInboundTarget(target);
 }

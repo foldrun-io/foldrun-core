@@ -1,3 +1,4 @@
+import { runFlowIdentities } from "./flow-identity.ts";
 import { deployGeneration } from "./deploy-journal.ts";
 import type { FlowInfo } from "./store.ts";
 import { capRefusal, resolveCaps } from "./caps.ts";
@@ -91,6 +92,7 @@ import {
   parseMcpDef,
   type ToolDef,
   readFlow,
+  readRunFlow,
   markerPresent,
   normalizeUntilLine,
   whenRowsPath,
@@ -3260,7 +3262,7 @@ async function runStepBody(
   const workspaceRootForCaps = workspaceRootOf(agentDir);
   const workspaceNameForCaps = path.basename(workspaceRootForCaps);
   const runRecord = runId ? readRun(tenant, workspaceNameForCaps, runId) : null;
-  const flowCaps = runRecord && (runRecord.flowCaps ?? readFlow(tenant, workspaceNameForCaps, runRecord.policyFlow ?? runRecord.flow)?.caps);
+  const flowCaps = runRecord && (runRecord.flowCaps ?? readRunFlow(tenant, workspaceNameForCaps, runRecord, true)?.caps);
   const inheritedFlowCaps = runRecord?.inheritedFlowCaps ?? [];
   const teamCaps = readAgentsMd(accountDir(tenant))?.data;
   const projectCaps = readAgentsMd(workspaceRootForCaps)?.data;
@@ -6405,7 +6407,7 @@ async function runStepBody(
       const askTools = ask ? buildAskTool({ channel: null, timeoutSec: ask.timeoutSec, emit: push, local: terminalAsk, waits: personWaits, allowance }) : null;
       // A hook's ask, here: the terminal. A flow that names its approvers
       // asks for people foldrun can identify; a terminal carries no one.
-      const namesApprovers = Boolean(runRecord && readFlow(tenant, path.basename(workspaceRootOf(agentDir)), runRecord.flow)?.approvers?.length);
+      const namesApprovers = Boolean(runRecord && readRunFlow(tenant, path.basename(workspaceRootOf(agentDir)), runRecord, true)?.approvers?.length);
       const approve = hookAsk
         ? buildApprover({
             channel: null,
@@ -7660,6 +7662,7 @@ export function buildFlowRun(
   const run: RunRecord = {
     id: id ?? newRunId(),
     flow: flowName,
+    ...runFlowIdentities(tenant, workspace, flowName, opts.policyFlow),
     ...(opts.policyFlow ? { policyFlow: opts.policyFlow } : {}),
     ...(flow?.caps ? { flowCaps: flow.caps } : {}),
     ...(runCaps ? { runCaps } : {}),
@@ -8121,7 +8124,7 @@ function driveRunInner(
   // agent to the workspace, which is what it should do.
   let flowTimezone: string | null = null;
   try {
-    const current = readFlow(tenant, workspace, run.flow);
+    const current = readRunFlow(tenant, workspace, run);
     flowTimezone = current?.timezone ?? null;
     // A missing model is also a choice. Once driven, don't pick up a new
     // flow default just because this run was waiting at a gate.
@@ -8765,7 +8768,7 @@ function driveRunInner(
       // between groups, never mid-step: a step in flight is money already
       // committed, and stopping it half-way keeps the cost and loses the work.
       if (run.budgetUsd === undefined) {
-        run.budgetUsd = readFlow(tenant, workspace, run.flow)?.budget ?? null;
+        run.budgetUsd = readRunFlow(tenant, workspace, run)?.budget ?? null;
         if (run.budgetUsd !== null) run.budgetFrom = "flow";
         save();
       }
@@ -8778,7 +8781,7 @@ function driveRunInner(
       // compute: — the flow's run pool, stamped the same way: the cap a run
       // is held to is on its record (27 Oct 2026).
       if (run.compute === undefined) {
-        run.compute = readFlow(tenant, workspace, run.policyFlow ?? run.flow)?.compute ?? null;
+        run.compute = readRunFlow(tenant, workspace, run, true)?.compute ?? null;
         save();
       }
 
@@ -9368,7 +9371,7 @@ function driveRunInner(
           // two days from being asked however long the work before it took.
           // Only a gate that asks a PERSON gets one: an external event has
           // no one to chase.
-          const within = readFlow(tenant, workspace, run.policyFlow ?? run.flow)?.approveWithin ?? null;
+          const within = readRunFlow(tenant, workspace, run, true)?.approveWithin ?? null;
           // Always assigned, never only set: a run with two gates would
           // otherwise carry the FIRST gate's deadline into the second, and
           // a deadline already in the past expires a gate the moment it

@@ -595,7 +595,7 @@ test("rename moves a file, refuses to clobber, and stays inside the gate", () =>
     fs2.mkdirSync(path2.join(data, "default", "workspaces", "w", "flows"), { recursive: true });
     writeWorkspaceFile("default", "w", "flows/old.md", "---\nname: old\n---\n");
     renameWorkspaceFile("default", "w", "flows/old.md", "flows/new.md");
-    assert.match(readWorkspaceFile("default", "w", "flows/new.md"), /name: old/);
+    assert.match(readWorkspaceFile("default", "w", "flows/new.md"), /name: new/);
     assert.throws(() => readWorkspaceFile("default", "w", "flows/old.md"));
     // an existing target is someone's work, not a landing site
     writeWorkspaceFile("default", "w", "flows/other.md", "---\nname: other\n---\n");

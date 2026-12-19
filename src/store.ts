@@ -1,3 +1,6 @@
+import { callbackIdentity, recordedFlowName } from "./flow-identity.ts";
+import { planBundleFiles, type RenameWrite } from "./rename-bundles.ts";
+import { planWorkspaceRename } from "./source-rename.ts";
 import { configCapLayer, MAX_TURNS_CAP } from "./config-caps.ts";
 // Filesystem storage. Three real directories, one per scope — the nesting IS
 // the scope model, so "nearest wins" is literally walking up the tree:
@@ -91,7 +94,7 @@ import { trimChars, trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
 import type { RunContext, RunInput, ConversationRecord, SessionMessage } from "./conversation.ts";
 import type { RunInputFile } from "./storage.ts";
 import { attachmentSent, deployFile, encodingProblem, fileBytes, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
-import { replaceSource, recoverDeploy } from "./deploy-journal.ts";
+import { replaceSource, recoverDeploy, pendingFlowRename, deployGeneration } from "./deploy-journal.ts";
 import { readPlain, UnsafeFileError } from "./safe-open.ts";
 
 // Where workspaces live. The hosted app keeps many under data/; the CLI runs
@@ -2560,8 +2563,9 @@ export function mayApprove(
 
 /** A live run of this flow — the fact overlap: decisions are made on. */
 export function flowHasLiveRun(tenant: string, workspace: string, flowName: string): boolean {
+  const id = callbackIdentity(tenant, workspace, flowName);
   return listRunSummaries(tenant, workspace).some(
-    (r) => r.flow === flowName && (r.status === "running" || r.status === "queued" || r.status === "awaiting-approval"),
+    (r) => (r.flowIdentity ?? r.flow) === id && (r.status === "running" || r.status === "queued" || r.status === "awaiting-approval"),
   );
 }
 
@@ -2894,6 +2898,15 @@ export function readFlow(tenant: string, workspace: string, flowName: string): F
     if (flow.name === flowName) return flowOwner(tenant, workspace)(flow);
   }
   return null;
+}
+
+export function readRunFlow(tenant: string, workspace: string, run: RunRecord, policy = false) {
+  const dir = workspaceDir(tenant, workspace);
+  const generation = deployGeneration(dir);
+  const name = recordedFlowName(tenant, workspace, run, policy);
+  const flow = name === null ? null : readFlow(tenant, workspace, name);
+  if (deployGeneration(dir) !== generation) throw Object.assign(new Error("Project source changed. Retry shortly."), {status: 503});
+  return flow;
 }
 
 export interface WorkspaceSummary {
@@ -3477,6 +3490,7 @@ export function anchoredReason(rel: string): string | null {
   if (base === "SKILL.md") {
     return "SKILL.md names its skill — to rename the skill, rename its folder";
   }
+  if (base === "hook.md") return "hook.md names its hook — to rename the hook, rename its folder";
   if (base === "tool.md") {
     return "tool.md names its tool — to rename the tool, rename its folder";
   }
@@ -3486,51 +3500,12 @@ export function anchoredReason(rel: string): string | null {
   return null;
 }
 
-export function renameWorkspaceFile(tenant: string, workspace: string, from: string, to: string, meta: ChangeMeta = {}) {
-  // Refuse with the reason before any path validation: "not an editable
-  // path" is true of AGENTS.md too, and the generic sentence buries the
-  // specific one worth reading.
-  // Read as the paths the rename will use: `./AGENTS.md` is AGENTS.md
-  // (1 Nov 2026 — the raw spelling slipped past this and still moved it).
-  const why = anchoredReason(path.normalize(from)) ?? anchoredReason(path.normalize(to));
-  if (why) throw new Error(why);
+export function renameWorkspaceFile(tenant: string, workspace: string, from: string, to: string, meta: ChangeMeta & {updateReferences?: boolean} = {}) {
   const dir = workspaceDir(tenant, workspace);
-  const asset = isSkillAsset(from);
-  if (asset !== isSkillAsset(to)) throw new Error("a skill attachment can only be renamed to another attachment path");
-  const src = path.join(dir, asset ? from : assertReadableSourcePath(from));
-  const dst = path.join(dir, asset ? to : assertEditablePath(to));
-  if (!fs.existsSync(src)) throw new Error(`${from} does not exist`);
-  if (fs.existsSync(dst)) throw new Error(`${to} already exists`);
-  // The link itself may be moved; what is moved must not come from, or go
-  // to, outside the workspace through a linked folder.
-  assertLandsInside(dir, src, from, false);
-  assertLandsInside(dir, dst, to);
-  if (asset && !fs.lstatSync(src).isFile()) throw new Error("a skill attachment must be a file");
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  const fromNorm = path.relative(dir, src);
-  const toNorm = path.relative(dir, dst);
-  const moved = deletionsUnder(dir, fromNorm);
-  const files = [...moved, ...moved.map(f => ({
-    path: toNorm + f.path.slice(fromNorm.length), before: null, after: f.before,
-    ...(f.beforeEnc ? { enc: f.beforeEnc } : {}),
-  }))];
-  replaceSource(dir, [], [], new Map(), { tenant, scope: workspace, files, move: { from: fromNorm, to: toNorm }, meta: {
-    operationId: randomBytes(12).toString("hex"), id: newRevisionId(), commit: null,
-    by: meta.by ?? "system", message: meta.message ?? `renamed ${from} → ${to}`,
-  } });
-  if (!SKILL_MEMBER.test(path.normalize(from))) syncBundleFor(src);
-  if (!SKILL_MEMBER.test(toNorm)) syncBundleFor(dst, "Update");
-  workspaceChanged(tenant, workspace, "write");
-}
-
-/** Every file under a path, as revision entries recording deletion. */
-function deletionsUnder(dir: string, norm: string): RevisionFile[] {
-  const abs = path.join(dir, norm);
-  const st = fs.lstatSync(abs, { throwIfNoEntry: false });
-  if (!st) return [];
-  const paths = st.isDirectory() ? entriesNoFollow(abs).map(rel => path.join(norm, rel)) : [norm];
-  return paths.filter(rel => fs.lstatSync(path.join(dir, rel)).isFile())
-    .map(rel => revisionFile(rel, readPlain(path.join(dir, rel), { root: dir, noParentLinks: true })));
+  if (pendingFlowRename(dir)) recoverDeploy(dir);
+  const plan = planWorkspaceRename(tenant, workspace, from, to, meta.updateReferences);
+  plan.commit(meta);
+  return {moves: plan.moves, changed: plan.changed};
 }
 
 /**
@@ -3597,7 +3572,9 @@ export function journalSourceDeletion(tenant: string, scope: string, root: strin
       if (stat.isFile()) files.push(revisionFile(scope === "@library" ? entry.replace(/^library\//, "") : entry, readPlain(full, { root, noParentLinks: true })));
     }
   }
-  replaceSource(root, remove, prune.reverse(), new Map(), { tenant, scope, files, meta: {
+  const writes = new Map<string, RenameWrite>();
+  if (scope !== "@library") planBundleFiles(root, rel, null, files, writes, path => path);
+  replaceSource(root, remove, prune.reverse(), writes, { tenant, scope, files, meta: {
     operationId: randomBytes(12).toString("hex"), id: newRevisionId(), commit: null,
     by: meta.by ?? "system", message: meta.message,
   } });
@@ -3607,7 +3584,6 @@ export function deleteWorkspacePath(tenant: string, workspace: string, rel: stri
   const { norm, folder } = assertDeletable(tenant, workspace, rel);
   const dir = workspaceDir(tenant, workspace);
   journalSourceDeletion(tenant, workspace, dir, norm, folder ? { message: `deleted ${norm}/`, ...meta } : meta);
-  if (!folder && !SKILL_MEMBER.test(norm)) syncBundleFor(path.join(dir, norm));
   workspaceChanged(tenant, workspace, "write");
 }
 
@@ -4682,6 +4658,8 @@ export interface RefusedOutput {
 }
 
 export interface RunRecord {
+  flowIdentity?: string;
+  policyFlowIdentity?: string;
   /** A platform refused to fund a step (FOL-713 B3b): nothing new starts —
    *  no next group, rescue, retry or fan-out copy — and the run fails with
    *  this text once the steps already started finish. */
@@ -5647,6 +5625,7 @@ export interface RunSummaryStep {
 
 /** What a list knows about one run. */
 export interface RunSummary {
+  flowIdentity?: string;
   id: string;
   flow: string;
   status: RunRecord["status"];
@@ -5727,6 +5706,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
   return {
     id: run.id,
     flow: run.flow,
+    ...(run.flowIdentity ? {flowIdentity: run.flowIdentity} : {}),
     status: run.status,
     summary: run.summary ?? null,
     startedAt: run.startedAt,
