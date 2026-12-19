@@ -271,3 +271,16 @@ test("a rename waits for the active tick and deliveries before switching names",
   await Promise.all([delivery, queued]);
   assert.deepEqual(fs.readdirSync(path.join(desk, "flows")), ["end.md"]);
 });
+
+test("an agent that has run renames: its run outputs move with its folder, never checked as source", () => {
+  write("agents/writer/agent.md", "---\nname: writer\n---\n");
+  write("agents/writer/outputs/draft.md", "a run's draft\n");
+  write("flows/publish.md", "1. [[writer]] — draft it\n");
+  const preview = plan("agents/writer", "agents/author");
+  assert.deepEqual(preview.moves.map((m: { from: string }) => m.from), ["agents/writer/agent.md"]);
+  preview.commit();
+  assert.ok(fs.existsSync(path.join(desk, "agents/author/agent.md")));
+  assert.equal(read("flows/publish.md"), "1. [[author]] — draft it\n");
+  assert.equal(read("agents/author/outputs/draft.md"), "a run's draft\n");
+  assert.equal(fs.existsSync(path.join(desk, "agents/writer")), false);
+});
