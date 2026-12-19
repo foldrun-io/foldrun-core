@@ -23,7 +23,6 @@ import { opsLog, withOpsReason } from "./ops-log.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { syncDirectory } from "./sync-directory.ts";
 import { dataRoot } from "./paths.ts";
 import { platform } from "./platform.ts";
@@ -54,7 +53,6 @@ import { trimSlashes } from "./paths.ts";
 import { processState } from "./process-state.ts";
 import { SITE, siteCovers } from "./network.ts";
 
-const requireLockDriver = createRequire(import.meta.url);
 const keyFile = () => path.join(dataRoot(), ".secret-key");
 
 /** Which store a secret came from. */
@@ -388,11 +386,12 @@ function sqliteLockDriver(): typeof import("node:sqlite") | null {
     if (args[0] === "ExperimentalWarning" && /^SQLite is an experimental feature/i.test(String(message))) return;
     Reflect.apply(warn, process, [message, ...args]);
   }) as typeof warn;
-  try { return requireLockDriver("node:sqlite"); }
-  catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ERR_UNKNOWN_BUILTIN_MODULE") return null;
-    throw err;
-  } finally { process.emitWarning = warn; }
+  // process.getBuiltinModule, not require: a bundler (the dashboard's
+  // Turbopack build) replaces require("node:sqlite") with a throw, and every
+  // vault write and queue tick failed in the built server. It answers
+  // undefined where the module does not exist (an early Node 22).
+  try { return (process.getBuiltinModule?.("node:sqlite") as typeof import("node:sqlite") | undefined) ?? null; }
+  finally { process.emitWarning = warn; }
 }
 
 // Bakery tickets have unique names. Reaping a dead PID can never unlink its
