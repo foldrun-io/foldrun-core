@@ -1,3 +1,4 @@
+import { registerHooks } from "node:module";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -36,5 +37,22 @@ test("killing the holder releases its lock for the next process", { timeout: 150
   const exited = once(child, "exit");
   child.kill("SIGKILL");
   await exited;
+  lockFileForProcess(file)();
+});
+
+test("an installation without node:sqlite can lock and cannot evict a paused writer", t => {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier === "node:sqlite") throw Object.assign(Error("unknown builtin"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
+    return next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "writer-fallback-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "vault");
+  const release = lockFileForProcess(file);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => (now += 60_000));
+  try { assert.throws(() => lockFileForProcess(file), /busy/); }
+  finally { release(); }
   lockFileForProcess(file)();
 });

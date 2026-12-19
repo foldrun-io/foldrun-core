@@ -21,6 +21,7 @@
 
 import { opsLog, withOpsReason } from "./ops-log.ts";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { syncDirectory } from "./sync-directory.ts";
@@ -379,6 +380,66 @@ export function readVaultFile(file: string): SecretsFile {
 const LOCK_WAIT_MS = 10_000;
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// Native writers still take SQLite's lock. The tickets also exclude a writer
+// running an early Node 22 on the same volume, where SQLite is unavailable.
+function sqliteLockDriver(): typeof import("node:sqlite") | null {
+  const warn = process.emitWarning;
+  process.emitWarning = ((message: string | Error, ...args: unknown[]) => {
+    if (args[0] === "ExperimentalWarning" && /^SQLite is an experimental feature/i.test(String(message))) return;
+    Reflect.apply(warn, process, [message, ...args]);
+  }) as typeof warn;
+  try { return requireLockDriver("node:sqlite"); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ERR_UNKNOWN_BUILTIN_MODULE") return null;
+    throw err;
+  } finally { process.emitWarning = warn; }
+}
+
+// Bakery tickets have unique names. Reaping a dead PID can never unlink its
+// successor. An empty ticket is still choosing its number. Native writers
+// can ignore each other's tickets because SQLite serializes those writers.
+function writerTicket(lock: string, busy: string, native: boolean, owner?: fs.Stats): () => void {
+  const dir = lock + ".tickets";
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (owner) fs.chownSync(dir, owner.uid, owner.gid);
+  const host = Buffer.from(os.hostname()).toString("hex");
+  const name = [host, process.pid, native ? "sqlite" : "file", crypto.randomUUID()].join(".");
+  const mine = path.join(dir, name);
+  const fd = fs.openSync(mine, "wx", 0o600);
+  const release = () => fs.rmSync(mine, { force: true });
+  function peers() {
+    const found: { name: string; ticket: number; native: boolean }[] = [];
+    for (const other of fs.readdirSync(dir)) {
+      if (other === name) continue;
+      const [machine, pid, backend] = other.split(".");
+      const file = path.join(dir, other);
+      if (machine === host && Number(pid) > 0) {
+        try { process.kill(Number(pid), 0); }
+        catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ESRCH") { fs.rmSync(file, { force: true }); continue; }
+        }
+      }
+      try { found.push({ name: other, ticket: Number(fs.readFileSync(file, "utf8")), native: backend === "sqlite" }); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
+    }
+    return found;
+  }
+  try {
+    let ticket: number;
+    try {
+      if (owner) fs.fchownSync(fd, owner.uid, owner.gid);
+      ticket = 1 + peers().reduce((max, p) => Math.max(max, p.ticket), 0);
+      fs.writeSync(fd, String(ticket));
+    } finally { fs.closeSync(fd); }
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    while (peers().some(p => !(native && p.native) && (p.ticket < ticket || (p.ticket === ticket && p.name < name)))) {
+      if (Date.now() >= deadline) throw new Error(busy);
+      sleep(25);
+    }
+    return release;
+  } catch (err) { release(); throw err; }
+}
+
 /** Whether a vault scope can be read now: absent counts (nothing set), a
  *  file or store that fails to answer does not. read() answers such a vault
  *  as empty, which a recheck would take for secrets removed (Codex). */
@@ -418,7 +479,7 @@ function lockVault(file: string): () => void {
  * place so all writers contend on the same inode, even after a long pause.
  */
 export function lockFileForProcess(file: string, busy = `${path.basename(file)} is busy — another writer holds it; try again`): () => void {
-  const { DatabaseSync } = requireLockDriver("node:sqlite") as typeof import("node:sqlite");
+  const sqlite = sqliteLockDriver();
   const root = dataRoot();
   const relative = path.relative(root, file);
   let lock = file + ".writer.sqlite";
@@ -433,14 +494,18 @@ export function lockFileForProcess(file: string, busy = `${path.basename(file)} 
       fs.chownSync(dir, owner.uid, owner.gid);
     }
   }
-  const db = new DatabaseSync(lock);
+  const releaseTicket = writerTicket(lock, busy, !!sqlite, owner);
+  if (!sqlite) return releaseTicket;
+  let db: import("node:sqlite").DatabaseSync;
+  try { db = new sqlite.DatabaseSync(lock); }
+  catch (err) { releaseTicket(); throw err; }
   const deadline = Date.now() + LOCK_WAIT_MS;
   try {
     if (owner) fs.chownSync(lock, owner.uid, owner.gid);
     for (;;) {
       try {
         db.exec("BEGIN EXCLUSIVE");
-        return () => db.close();
+        return () => { try { db.close(); } finally { releaseTicket(); } };
       } catch (err) {
         if ((err as { errcode?: number }).errcode !== 5) throw err;
         if (Date.now() >= deadline) throw new Error(busy);
@@ -448,7 +513,7 @@ export function lockFileForProcess(file: string, busy = `${path.basename(file)} 
       }
     }
   } catch (err) {
-    db.close();
+    try { db.close(); } finally { releaseTicket(); }
     throw err;
   }
 }
