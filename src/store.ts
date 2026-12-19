@@ -3087,6 +3087,11 @@ const ACCOUNT_SEALED: Record<string, string> = {
 export function accountFileSealed(rel: string): string | null {
   const norm = rel.replaceAll("\\", "/");
   if (/(^|\/)secrets\.json\.[^/]+$/.test(norm)) return "the vault's lock or a save in flight — never served.";
+  // The billing files' locks and in-flight copies (ledger.jsonl.sqlite, a
+  // temp copy of the whole ledger, billing.json.crossing.sqlite, …): the
+  // same contents or bookkeeping, so the same seal.
+  const billing = /^(ledger\.jsonl|billing\.json|reservations\.json|stripe-cycle)[.-][^/]+$/.exec(norm);
+  if (billing) return ACCOUNT_SEALED[billing[1]] ?? "billing bookkeeping — never served.";
   if (Object.hasOwn(ACCOUNT_SEALED, norm)) return ACCOUNT_SEALED[norm];
   // What a move into the database leaves behind: billing.json.imported-<date>,
   // ledger.jsonl.imported-<date> (FOL-595: its lines name who paid) and the
