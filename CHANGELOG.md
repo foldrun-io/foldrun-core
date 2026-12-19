@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [84.0.1] — 2026-12-19
+
+### fix
+
+- seal the billing files' locks and in-flight copies ([6a80501](https://github.com/foldrun-io/foldrun-core/commit/6a80501))
+
 ## [84.0.0] — 2026-12-19
 
 ### Breaking changes
