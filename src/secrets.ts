@@ -95,7 +95,8 @@ export function installKeyMaterial(): string {
     }
   }
   const winner = fs.readFileSync(keyFile(), "utf8");
-  if (!/^[0-9a-f]{64}$/.test(winner) || winner.length !== 64) throw new Error("Invalid install key file");
+  // Existing installations used the complete file as their key, including a final newline.
+  if (!winner.length) throw new Error("Empty install key file");
   return winner;
 }
 
