@@ -356,6 +356,8 @@ An agent held to its list still searches the web through the proxy's search door
 at \`none\` or \`defaults: false\` write it out — \`web: {actions: [search, fetch]}\` —
 because a query's words leave (\`foldrun docs network\`).
 
+For paid help on a shared cloud page, grant \`tools: [web, ask]\`, browse with \`live: true\`, then call \`ask_person\` with \`browser: true\`. Never ask for credentials in an answer. Inspect the page after handback or \`outcome_unknown\` before repeating an action. Browse can raise the whole step’s default memory to 2 GiB before caps.
+
 ## Talking to a deployed project
 
 The CLI is local except for \`deploy\`. To inspect or drive a project running
@@ -387,6 +389,8 @@ All of it, \`/v1/projects/<project>\` unless noted:
 | \`/runs/<id>/rerun\` | POST | again, or from a chosen agent |
 | \`/runs/<id>/approve\` | POST | release a run waiting on a human |
 | \`/runs/<id>/answer\` | POST | answer a question an agent is asking mid-run (\`tools: [ask]\`) |
+| \`/runs/<id>/live/control\` | GET POST | inspect, take, renew or release a shared browser (personal sign-in) |
+| \`/runs/<id>/live/input\` | POST | send one batch for the current frame as the holder |
 | \`/runs/<id>/message\` | POST | tell a running agent something; \`step\` (its place in the flow) picks one of a parallel group |
 | \`/sessions/<context>/messages\` | GET POST | message another conversation of the project; it waits until that session's person includes it in a turn (\`messages\` on a run) |
 | \`/flows\` · \`/flows/<f>\` | GET POST · POST DELETE PATCH | list, create, edit |
