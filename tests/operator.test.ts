@@ -703,3 +703,207 @@ test("a session's message in a running turn is that session's data, never the pe
   assert.match(ctx2, /from="Ana&quot; x=&quot;y"/, "a name cannot close the tag");
   assert.match(ctx2, /in foldrun's cloud/);
 });
+
+test("live control excludes agent operations and completion, and overlapping paid waits count once", async () => {
+  const { browserGate } = await import("../src/script-tools.ts");
+  const step = {} as StepRecord;
+  let now = 0;
+  const event = (ev: OperatorEvent) => applyOperatorEvent(step, ev, new Date(now).toISOString());
+  const gate = browserGate(held => event({ kind: "browser_wait", held }));
+  gate.enter();
+  assert.equal(gate.take(), false);
+  gate.leave();
+  assert.ok(gate.take());
+  assert.match(gate.enter()!, /A person is driving/);
+  now = 2000; event({ kind: "asked", id: "q", question: "Ready?" });
+  let done = false;
+  const result = gate.finish().then(() => { done = true; });
+  await Promise.resolve(); assert.equal(done, false);
+  now = 5000; gate.release(); await result;
+  now = 8000; event({ kind: "unanswered", id: "q" });
+  assert.equal(step.waitedSec, 8);
+  assert.equal(paidWaitLeftSec(step, 10), 2);
+  assert.equal(gate.take(), false);
+});
+
+test("only a successful inspection clears the handback interlock", async () => {
+  const { browserGate } = await import("../src/script-tools.ts");
+  const gate = browserGate(() => {});
+  assert.ok(gate.take());
+  gate.release();
+  for (let i = 0; i < 2; i++) assert.match(gate.enter()!, /Inspect/);
+  assert.equal(gate.enter(true), undefined);
+  assert.match(gate.enter()!, /Inspect/);
+  gate.leave(false);
+  assert.match(gate.enter()!, /Inspect/);
+  assert.equal(gate.enter(true), undefined);
+  gate.leave(true);
+  assert.equal(gate.enter(), undefined);
+  gate.leave();
+});
+
+test("an unconfirmed revoke keeps the browser closed to the agent until live=end", async () => {
+  const { browserGate } = await import("../src/script-tools.ts");
+  const gate = browserGate(() => {});
+  assert.ok(gate.take("shop"));
+  gate.release(true);
+  assert.match(gate.enter(true, "shop")!, /not confirmed.*live=end session=shop/);
+  assert.match(gate.enter(false, "other")!, /not confirmed/);
+  assert.equal(gate.enter(false, "shop", true), undefined);
+  gate.leave(false, "shop", false);
+  assert.match(gate.enter(true, "shop")!, /not confirmed/);
+  assert.equal(gate.enter(false, "shop", true), undefined);
+  gate.leave(false, "shop", true);
+  assert.equal(gate.enter(), undefined);
+  gate.leave();
+});
+
+test("exhausted browser time leaves the ordinary question slots and allowance available", async () => {
+  let now = 0, posts = 0;
+  const waits = new PersonWaits(() => now);
+  waits.start(); now = 5000; waits.end();
+  const tool = buildAskTool({ timeoutSec: 30, waitLeftSec: 20, browserWaitSec: 5, waits, now: () => now,
+    emit() {}, channel: {
+      async ask() { posts++; return { id: "q" }; }, async poll() { return { answer: "yes", by: "me" }; }, async inbox() { return []; },
+    } });
+  for (let i = 0; i <= ASK_PER_STEP; i++) assert.equal(textOf(await tool.call({ question: "Help?", browser: true }) as never), NO_ANSWER);
+  assert.equal(posts, 0);
+  await tool.call({ question: "Ready?" });
+  assert.equal(posts, 1);
+});
+
+test("container browser gate ends at the shortest paid deadline and unblocks finish", async t => {
+  const { paidBrowserGate } = await import("../src/script-tools.ts");
+  const { sharedPaidWait, PersonWaits, stepWaitAllowanceSec } = await import("../src/operator.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  for (const [ask, hook, browser] of [[2, 5, 8], [8, 2, 5], [5, 8, 2]] as const) {
+    const input = { ask: { timeoutSec: 10, waitLeftSec: ask }, hookAsk: { timeoutSec: 10, waitLeftSec: hook }, browserWaitSec: browser };
+    const waits = new PersonWaits(), paid = sharedPaidWait(input), events: boolean[] = [];
+    const gate = paidBrowserGate(waits, paid, browser, held => events.push(held));
+    assert.equal(gate.take(), true);
+    const finished = gate.finish();
+    t.mock.timers.tick(1999);
+    assert.equal(waits.waiting, true);
+    t.mock.timers.tick(1);
+    await finished;
+    gate.release();
+    assert.deepEqual(events, [true, false]);
+    assert.equal(waits.waiting, false);
+    assert.equal(waits.waitedMs(), 2000);
+    assert.equal(paidBrowserGate(waits, paid, browser, () => {}).take(), false);
+  }
+  assert.equal(stepWaitAllowanceSec({ browserWaitSec: 300 }), 300);
+  assert.equal(stepWaitAllowanceSec({ browserWaitSec: 300, hookAsk: { timeoutSec: 60, waitLeftSec: 350 } }), 350);
+});
+
+test("browser help shares paid seconds, carries the original deadline and never turns expiry into approval", async () => {
+  let now = 1000;
+  const waits = new PersonWaits(() => now);
+  const step: Pick<StepRecord, "questions" | "waitedSec"> = {};
+  const page = { sessionId: "live-1", generation: 2, deadlineAt: new Date(4000).toISOString() };
+  const channel: OperatorChannel = {
+    async ask(_q, _o, _s, deadline) {
+      assert.equal(deadline, 6000);
+      return { id: "q_1", browser: page };
+    },
+    async poll(_, ms) { assert.equal(ms, 3000); now += ms; return null; },
+    async inbox() { return []; },
+  };
+  const opts = { timeoutSec: 30, waitLeftSec: 5, waits, now: () => now, channel,
+    emit: (_: string, _t: string, e?: { operator?: OperatorEvent }) => {
+      if (e?.operator) applyOperatorEvent(step, e.operator, new Date(now).toISOString());
+    } };
+  const args = { question: "Choose a date", browser: true };
+  assert.match(textOf(await buildAskTool(opts).call(args) as never), /ask and web browse/);
+  const out = await buildAskTool({ ...opts, browserWaitSec: 300 }).call(args);
+  assert.equal(textOf(out as never), NO_ANSWER);
+  assert.deepEqual(step.questions?.[0].browser, page);
+  assert.equal(step.questions?.[0].unanswered, true);
+  assert.equal(step.questions?.[0].decision, undefined);
+  assert.equal(waits.waitedMs(), 3000);
+  assert.equal(paidWaitLeftSec(step, 5), 2);
+  const ev = { kind: "asked", id: "q", question: "?", browser: page };
+  assert.ok(isOperatorEvent(ev));
+  assert.ok(!isOperatorEvent({ ...ev, approval: { tool: "Bash", hooks: ["check"] } }));
+  assert.ok(!isOperatorEvent({ ...ev, browser: { ...page, token: "unexpected" } }));
+});
+
+test("a shortened browser deadline already elapsed at POST completion is closed without a notice", async () => {
+  const events: OperatorEvent[] = [], closed: string[] = [];
+  const tool = buildAskTool({ timeoutSec: 10, browserWaitSec: 5, now: () => 5000,
+    emit: (_, __, extra) => { if (extra?.operator) events.push(extra.operator); },
+    channel: {
+      async ask() { return { id: "late", browser: { sessionId: "tab", generation: 1, deadlineAt: new Date(5000).toISOString() } }; },
+      async close(id) { closed.push(id); }, async poll() { throw Error("expired"); }, async inbox() { return []; },
+    } });
+  for (let i = 0; i <= ASK_PER_STEP; i++) await tool.call({ question: "Help?", browser: true });
+  assert.ok(events.every(e => e.kind === "browser_wait"));
+  assert.deepEqual(closed, Array(ASK_PER_STEP + 1).fill("late"));
+});
+
+test("expiry waits for owner release and only the handed-back profile can clear inspection", async t => {
+  const { paidBrowserGate } = await import("../src/script-tools.ts");
+  const { PaidWait } = await import("../src/operator.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const events: boolean[] = [];
+  let revoked = false;
+  const step = {} as StepRecord;
+  const gate = paidBrowserGate(new PersonWaits(), new PaidWait(10), 1, held => {
+    events.push(held);
+    applyOperatorEvent(step, { kind: "browser_wait", held }, new Date().toISOString());
+  });
+  assert.ok(gate.take("checkout", () => { revoked = true; }));
+  t.mock.timers.tick(1000);
+  assert.ok(revoked);
+  assert.deepEqual(events, [true, false]);
+  t.mock.timers.tick(5000);
+  assert.match(gate.enter(true, "checkout")!, /driving/);
+  gate.release();
+  assert.equal(paidWaitLeftSec(step, 10), 9);
+  assert.deepEqual(events, [true, false]);
+  assert.match(gate.enter(true, "other")!, /checkout/);
+  assert.equal(gate.enter(true, "checkout"), undefined);
+  gate.leave(false, "checkout");
+  assert.match(gate.enter()!, /Inspect/);
+  assert.equal(gate.enter(true, "checkout"), undefined);
+  gate.leave(true, "checkout");
+  assert.equal(gate.enter(), undefined);
+  gate.leave();
+});
+
+test("short refused browser posts still consume the retry allowance", async () => {
+  let now = 0;
+  const step = {} as StepRecord;
+  const tool = buildAskTool({ timeoutSec: 10, browserWaitSec: 5, now: () => now,
+    emit: (_, __, extra) => {
+      if (extra?.operator) applyOperatorEvent(step, extra.operator, new Date(now).toISOString());
+    },
+    channel: {
+      async ask() { now += 40; throw Error("refused"); }, async poll() { return null; }, async inbox() { return []; },
+    } });
+  for (let i = 0; i < 25; i++) await tool.call({ question: "Help?", browser: true });
+  assert.equal(paidWaitLeftSec(step, 5), 4);
+});
+
+test("failed browser posts spend paid time once across retries without opening a question", async () => {
+  let now = 0;
+  const step = {} as StepRecord;
+  const tool = buildAskTool({ timeoutSec: 10, browserWaitSec: 5, now: () => now, waits: new PersonWaits(() => now),
+    emit: (_, __, extra) => {
+      if (extra?.operator) {
+        assert.ok(isOperatorEvent(extra.operator));
+        applyOperatorEvent(step, extra.operator, new Date(now).toISOString());
+      }
+    },
+    channel: {
+      async ask() { now += 1000; throw Error("offline"); }, async poll() { return null; }, async inbox() { return []; },
+    } });
+  applyOperatorEvent(step, { kind: "browser_wait", held: true }, new Date(now).toISOString());
+  for (let i = 0; i < 3; i++) await tool.call({ question: "Help?", browser: true });
+  assert.equal(step.waitedSec, 3);
+  assert.equal(step.questions, undefined);
+  now += 1000;
+  applyOperatorEvent(step, { kind: "browser_wait", held: false }, new Date(now).toISOString());
+  assert.equal(paidWaitLeftSec(step, 5), 1);
+  assert.equal(step.browserWaitAt, undefined);
+});

@@ -19,7 +19,7 @@
 // executeStep the server would — one implementation, two homes.
 
 import { driverBrowserEvent, type BrowserEvent } from "./browser-events.ts";
-import { askAllowanceSec } from "./operator.ts";
+import { stepWaitAllowanceSec } from "./operator.ts";
 import { setLongTimeout } from "./long-timeout.ts";
 import type { PlacementKind, RefusedOutput, RoomLevel } from "./store.ts";
 import type { PeerInfo } from "./operator.ts";
@@ -60,6 +60,7 @@ import { openPlain, readPlain, readPlainText, UnsafeFileError } from "./safe-ope
 /** What crosses the boundary. Everything in here is values — pre-resolved
  *  secrets in headers, assembled prompt, serializable MCP configs. */
 export interface ContainerStepInput {
+  browserWaitSec?: number;
   agentRel: string; // "agents/<name>" inside the workspace
   /** run: (FOL-667) — run this command in place of the model; its stdin and input files beside it. */
   command?: string;
@@ -1055,13 +1056,16 @@ try {
   // Runtime state (venvs, npm prefixes) lands in the agent user's real home
   // — writable, inside the container, gone with it.
   process.env.FOLDRUN_DATA = "/home/agent/.foldrun";
+  const controlFile = "/opt/runner/job/live-control.json";
+  const control = fs.existsSync(controlFile) ? JSON.parse(fs.readFileSync(controlFile, "utf8")) : null;
+  if (control) fs.unlinkSync(controlFile);
   const { executeStep } = await import("@foldrun/core/step-exec");
   const { buildApiTools } = await import("@foldrun/core/api-tools");
   const { buildA2ATools } = await import("@foldrun/core/a2a-tools");
-  const { buildScriptTools } = await import("@foldrun/core/script-tools");
+  const { buildScriptTools, paidBrowserGate, serveBrowserGate } = await import("@foldrun/core/script-tools");
   const { buildConsultTools } = await import("@foldrun/core/agent-tools");
   const { buildSearchTools, buildHistoryTools, buildDeskTools } = await import("@foldrun/core/context-tools");
-  const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits, PaidWait } = await import("@foldrun/core/operator");
+  const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits, sharedPaidWait } = await import("@foldrun/core/operator");
   const { buildApprover } = await import("@foldrun/core/hook-ask");
   const { buildDelegateTools } = await import("@foldrun/core/delegate-tools");
   const { buildTextTools } = await import("@foldrun/core/text-tool");
@@ -1147,6 +1151,14 @@ try {
         emit,
       })
     : { server: null, drainLog: () => [] };
+  const personWaits = new PersonWaits();
+  const allowance = sharedPaidWait(input);
+  const browserWaitSec = Math.min(control?.waitSec ?? 0, input.browserWaitSec ?? 0);
+  const gate = control && paidBrowserGate(personWaits, allowance, browserWaitSec, held => {
+    emit("info", held ? "A person is driving" : "Browser control ended", { operator: { kind: "browser_wait", held } });
+  });
+  // Only the live owner connects. No bootstrap in the tool environment or arguments.
+  const bridge = gate && await serveBrowserGate(gate, control).catch(() => null);
   const script = buildScriptTools(
     agentDir,
     input.scripts,
@@ -1159,6 +1171,7 @@ try {
       browser.kind === "browser.launch" ? "browser.launch " + browser.engine + " " + browser.version + (browser.fallbackReason ? " (fallback: " + browser.fallbackReason + ")" : "") :
       browser.kind === "browser.memory" ? "browser.memory " + browser.percent + "%" :
       browser.kind + " " + browser.phase + (browser.edge ? " " + browser.edge : "") + " " + browser.ms + "ms", { browser }),
+    gate,
   );
   // The translator, when the provider speaks Chat Completions: a loopback
   // server for the length of this step. Its env replaces the endpoint the
@@ -1176,13 +1189,7 @@ try {
   // A person in the loop, over the proxy this step's lease already names:
   // ask_person when tools: [ask], and the run's inbox after every tool call.
   const channel = httpChannel(env.FOLDRUN_EGRESS);
-  // A wait for the person's answer stops the step's timeout: clock (FOL-654).
-  const personWaits = new PersonWaits();
-  // One paid allowance for every wait of this try: ask_person's questions and
-  // tool.before hooks' asks draw on the same minutes (FOL-167).
-  const waitLeft = input.ask?.waitLeftSec ?? input.hookAsk?.waitLeftSec;
-  const allowance = new PaidWait(typeof waitLeft === "number" ? waitLeft : undefined);
-  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
+  const ask = input.ask ? buildAskTool({ channel, browserWaitSec: bridge ? browserWaitSec : undefined, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
   const approve = input.hookAsk ? buildApprover({ channel, timeoutSec: input.hookAsk.timeoutSec, allowance, emit, waits: personWaits }) : undefined;
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;
@@ -1303,6 +1310,8 @@ try {
     memoryWatchdog: true,
     emit,
   });
+  if (gate) await gate.finish();
+  bridge?.close();
   for (const line of api.drainLog()) emit("info", "api: " + line);
   for (const line of a2a.drainLog()) emit("info", "a2a: " + line);
   for (const line of script.drainLog()) emit("info", "script: " + line);
@@ -2782,7 +2791,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       // Only when the step set a `timeout:` — no platform default. A step
       // that names no limit runs until it finishes.
       // Room for the paid waiting the step has left: its waits stop its timeout: clock (FOL-654).
-      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + askAllowanceSec(args.input.ask ?? args.input.hookAsk) + 60) * 1000 : null;
+      const backstopMs = args.input.timeoutSec ? (args.input.timeoutSec + stepWaitAllowanceSec(args.input) + 60) * 1000 : null;
       const backstop = backstopMs
         ? setLongTimeout(() => {
             args.emit("error", `container exceeded its ${Math.round(backstopMs / 1000)}s backstop — killed`);

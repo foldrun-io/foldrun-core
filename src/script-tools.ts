@@ -1,6 +1,10 @@
 // Execute the programs declared by folder tools. Arguments become --name value pairs.
+import type { PaidWait, PersonWaits } from "./operator.ts";
 import { browseTrail, browserPressure, isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
 import { browseActionNames } from "./browser-pod.ts";
+import net from "node:net";
+import { createInterface } from "node:readline";
+import { once } from "node:events";
 import path from "node:path";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -502,6 +506,116 @@ export function scriptArgShape(args: Record<string, string>): Record<string, z.Z
   return shape;
 }
 
+// The driver and the live owner use one synchronous interlock. A refused
+// operation is never retained for execution after a handback.
+export function browserGate(wait: (held: boolean) => void | false) {
+  let active = 0, finishing = false, changed: string | undefined, lost: string | undefined, holding = "live";
+  let revoke: (() => void) | undefined;
+  let release: (() => void) | undefined, settled = Promise.resolve();
+  return {
+    onControl(owner: { onControl: () => void }) { owner.onControl(); },
+    busy: () => active > 0 || (finishing && !release),
+    enter(inspect = false, session = "live", end = false) {
+      // A revoke the owner never confirmed: it may still drive this browser.
+      if (lost && !(end && session === lost)) return `The handback of live session ${lost} was not confirmed, so a person may still be driving it. Close it with live=end session=${lost} before using the browser again.`;
+      if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
+      // Closing the browser is always safe; acting on it needs an inspection.
+      if (changed && !(end && session === changed) && (!inspect || session !== changed)) return `A person drove the browser. Inspect the changed page with live=true session=${changed} before acting.`;
+      active++;
+    },
+    leave(inspected = false, session = "live", ended = false) {
+      active--;
+      if (inspected && changed === session) changed = undefined;
+      if (ended && lost === session) lost = undefined;
+      if (ended && changed === session) changed = undefined;
+    },
+    take(session = "live", onExpiry?: () => void) {
+      if (active || finishing || release || (changed && changed !== session) || wait(true) === false) return false;
+      revoke = onExpiry;
+      holding = session;
+      settled = new Promise(resolve => { release = () => { changed = session; resolve(); }; });
+      return true;
+    },
+    expire() {
+      if (!revoke) return this.release();
+      // Keep the interlock until the owner detaches and acknowledges
+      // through the same release as an explicit handback.
+      revoke();
+    },
+    release(unconfirmed = false) {
+      if (!release) return;
+      wait(false);
+      release(); release = revoke = undefined;
+      if (unconfirmed) lost = holding;
+    },
+    finish() { finishing = true; return settled; },
+  };
+}
+
+/** Enforce the local paid deadline even if the controller never hands back.
+ * PersonWaits counts the union of previous browser, question and hook waits. */
+export function paidBrowserGate(waits: PersonWaits, allowance: PaidWait, browserSec: number, report: (held: boolean) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stopClock = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = undefined;
+    allowance.end();
+    waits.end();
+    report(false);
+  };
+  const gate = browserGate(held => {
+    if (held) {
+      const left = browserSec - waits.waitedMs() / 1000;
+      if (!(left > 0 && allowance.leftNow() > 0)) return false;
+      const { deadline } = allowance.begin(left);
+      waits.start();
+      timer = setTimeout(() => { stopClock(); gate.expire(); }, Math.max(0, deadline - Date.now()));
+      report(true);
+    } else stopClock();
+  });
+  return gate;
+}
+
+// The driver and the persistent browser are separate processes. Keep the
+// gate in the driver so take races synchronously with tool entry and finish.
+export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, control: { bootstrap: string; pod: string },
+  socket = "/opt/runner/job/live-control.sock") {
+  const server = net.createServer(conn => {
+    conn.on("error", () => {});
+    let taken = false, revoked = false;
+    const release = (unconfirmed = false) => {
+      if (taken) gate.release(unconfirmed);
+      taken = false;
+      conn.setTimeout(0);
+    };
+    // The socket closing after a revoke the owner never confirmed is not a handback.
+    conn.once("close", () => release(revoked));
+    const lines = createInterface({ input: conn });
+    lines.on("error", () => conn.destroy());
+    lines.on("line", action => {
+      const take = /^take ([A-Za-z0-9._-]{1,64})$/.exec(action);
+      if (take && !taken) taken = gate.take(take[1], () => {
+        revoked = true;
+        conn.write('"revoke"\n');
+        conn.setTimeout(5000, () => conn.destroy());
+      });
+      else if (action === "release" && taken) release();
+      else return conn.destroy();
+      conn.write(JSON.stringify(taken) + "\n");
+    });
+    gate.onControl({ onControl() {
+      server.close(); // one bootstrap per pod
+      conn.write(JSON.stringify(control) + "\n");
+    } });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+  fs.chmodSync(socket, 0o600);
+  server.unref();
+  return server;
+}
+
 export function buildScriptTools(
   agentDir: string,
   scripts: ScriptSpec[],
@@ -513,6 +627,7 @@ export function buildScriptTools(
    *  long output kept in a file and previewed (tool-output.ts). */
   readable: () => boolean = () => false,
   report?: BrowserReporter,
+  gate?: ReturnType<typeof browserGate>,
 ): ScriptToolResult {
   if (scripts.length === 0) {
     return { server: null, toolNames: [], promptLines: [], drainLog: () => [] };
@@ -537,8 +652,16 @@ export function buildScriptTools(
         const values = Object.fromEntries(
           Object.entries(args ?? {}).map(([k, v]) => [k, v === undefined ? "" : String(v)]),
         );
+        const browserCall = spec.name === "web" && values.action?.trim().toLowerCase() === "browse";
+        // An explicit read of the live page is safe immediately after handback.
+        const inspect = /^(true|1)$/i.test(values.live || env.FOLDRUN_BROWSER_LIVE || "") &&
+          Object.entries(values).every(([k, v]) => !v || ["action", "live", "session"].includes(k));
+        const session = values.session || "live";
+        const ending = /^end$/i.test(values.live || "");
+        const denied = browserCall && gate?.enter(inspect, session, ending);
+        if (denied) return { content: [{ type: "text" as const, text: denied }], isError: true };
         const bounded = boundedWeb(spec, values, exec);
-        const browse = sample && bounded && values.action?.trim().toLowerCase() === "browse";
+        const browse = sample && bounded && browserCall;
         let result;
         try {
           if (browse) {
@@ -550,11 +673,11 @@ export function buildScriptTools(
             (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity);
           if (browse && result.code === 0) {
             const live = (values.live || env.FOLDRUN_BROWSER_LIVE || "").toLowerCase();
-            const key = values.session || "live";
-            if (live === "end") sessions.delete(key);
-            else if (live === "true" || live === "1") sessions.add(key);
+            if (live === "end") sessions.delete(session);
+            else if (live === "true" || live === "1") sessions.add(session);
           }
         } finally {
+          if (browserCall) gate?.leave(inspect && result?.code === 0, session, ending && result?.code === 0);
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
             sampling = undefined;

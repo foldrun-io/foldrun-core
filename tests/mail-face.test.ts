@@ -168,3 +168,32 @@ test("FOL-539: a brand with its own mail account sends the install's mail on its
   const r = await sendMail({ tenant: "ca-team", mail: { key: "re_cloudagent", from: "CloudAgent <hi@cloudagent.ir>" }, to: many, category: "invites", subject: "join", text: "body\n" });
   assert.equal(r.ok, false);
 });
+
+test("browser help sends one paid-wait notice on the correct brand without the site's details", async t => {
+  const fs = await import("node:fs");
+  const { notifyQuestion } = await import("../src/runner.ts");
+  t.mock.method(Date, "now", () => Date.parse("2026-12-21T00:00:00.000Z"));
+  const cap = captureResend();
+  t.after(cap.restore);
+  t.after(() => resetPlatform());
+  const root = fs.mkdtempSync("/tmp/browser-mail-");
+  const saved = { ...process.env };
+  t.after(() => { process.env = saved; fs.rmSync(root, { recursive: true }); });
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_RESEND_API_KEY = install.key;
+  registerPlatform({ mailFace: async tenant => tenant === "ca" ? cloudagent : null, mailPreference: async () => true });
+  for (const tenant of ["ca", "international"]) {
+    const dir = `${root}/${tenant}/workspaces/desk`;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(`${dir}/AGENTS.md`, "---\nnotify: {email: ed@example.test, events: [asking]}\n---\n");
+    for (const deadlineAt of ["2026-12-21T00:00:00.000Z", "2026-12-21T00:05:00.000Z"])
+      await notifyQuestion(tenant, "desk", "run-x", "agent", "site.invalid", ["secret"], undefined, { step: 1, deadlineAt });
+  }
+  assert.equal(cap.sent.length, 2);
+  assert.match(cap.sent[0].text, /dash\.cloudagent\.ir/);
+  assert.match(cap.sent[1].text, /dash\.foldrun\.io/);
+  for (const m of cap.sent) {
+    assert.match(m.text, /billing.*00:05:00.*#step-2/);
+    assert.doesNotMatch(m.text, /site\.invalid|secret/);
+  }
+});

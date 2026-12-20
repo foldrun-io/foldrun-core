@@ -3013,7 +3013,7 @@ export function recordAttempt(
 
 /** A question an agent asked mid-step goes where approvals go (the
  *  workspace's notify:, `awaiting-approval` events), with the way to answer. */
-async function notifyQuestion(tenant: string, workspace: string, runId: string, agent: string, question: string, options?: string[], approval?: { id: string; tool: string; hooks: string[] }): Promise<void> {
+export async function notifyQuestion(tenant: string, workspace: string, runId: string, agent: string, question: string, options?: string[], approval?: { id: string; tool: string; hooks: string[] }, browser?: { step: number; deadlineAt: string }): Promise<void> {
   // The team's own address and CLI word (platform.mailFace: CloudAgent's for
   // a CloudAgent team). Unreadable: the run's page and no command, never foldrun's.
   const read = await readMailFace(tenant);
@@ -3034,6 +3034,16 @@ async function notifyQuestion(tenant: string, workspace: string, runId: string, 
       face: unread ? "unread" : face,
       extra: { reason: "hook-approval", gate: approval.id, approval: { tool: approval.tool, hooks: approval.hooks, agent } },
     }).catch(() => false);
+    return;
+  }
+  if (browser) {
+    // The pod log can reach us late, including on reattachment.
+    if (!(Date.parse(browser.deadlineAt) > Date.now())) return;
+    // No agent-supplied question, options, site or live identifiers leave the run.
+    await sendPlainNotification(tenant, workspace, {
+      event: "awaiting-approval", headline: `Step ${browser.step + 1} needs you in the browser`, runId,
+      detail: `The sandbox keeps billing at its normal rate while it waits until ${browser.deadlineAt}. Open ${where}#step-${browser.step + 1}. Never put passwords or codes in your answer.`,
+    }, { asking: true, face: unread ? "unread" : face, extra: { reason: "question", browser: true, ...browser } }).catch(() => false);
     return;
   }
   const answer = unread ? "" : `, or \`${face?.cli ?? "foldrun"} answer ${runId} "…"\``;
@@ -3440,12 +3450,13 @@ async function runStepBody(
     // A person in the loop: the question, its answer, a message delivered —
     // onto the step, so the run page, the API and history show them.
     if (extra?.operator) {
+      const op = extra.operator;
+      const replay = op.kind === "asked" && op.browser && step.questions?.some(q => q.id === op.id);
       applyOperatorEvent(step, extra.operator, t);
       // A terminal approval (local-…) was never posted anywhere: the person
       // is at the terminal already, and no link or --gate could reach it.
-      if (extra.operator.kind === "asked" && runId && !testRun && !(extra.operator.approval && extra.operator.id.startsWith("local-"))) {
-        const op = extra.operator;
-        void notifyQuestion(tenant, path.basename(path.resolve(agentDir, "..", "..")), runId, step.agent, op.question, op.options, op.approval ? { id: op.id, ...op.approval } : undefined);
+      if (op.kind === "asked" && !replay && runId && !testRun && !(op.approval && op.id.startsWith("local-"))) {
+        void notifyQuestion(tenant, path.basename(path.resolve(agentDir, "..", "..")), runId, step.agent, op.question, op.options, op.approval ? { id: op.id, ...op.approval } : undefined, op.browser ? { step: stepIndex ?? 0, deadlineAt: op.browser.deadlineAt } : undefined);
       }
     }
     save();
@@ -5054,6 +5065,7 @@ async function runStepBody(
       // secret.before only when no secret's value is in the sandbox.
       const guardNet = !!grant.hooks && (!!grant.hooks.network?.length || !!grant.hooks.broken);
       const guardSecret = !!grant.hooks && (!!grant.hooks.secret?.length || !!grant.hooks.broken);
+      if (mayBrowse && ask) grant.browserAskSec = ask.timeoutSec;
       const lease = await platform.egress.lease({
         tenant,
         runId: runId ?? "adhoc",
@@ -5815,6 +5827,7 @@ async function runStepBody(
           return stand;
         }
         firstGo = false;
+        const goId = a.resume ? undefined : newAttemptId();
         // A fresh go is on the supply its args carry (a retry after a
         // re-attached fallback is back on the primary); a re-attach keeps it.
         if (!a.resume) {
@@ -5834,6 +5847,12 @@ async function runStepBody(
             const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
             goesNotStarted.add(stand);
             return stand;
+          }
+          // Register before the final gate. A viewer outage disables only the cast.
+          if (mayBrowse && goId && lease?.liveAttempt) {
+            try { await lease.liveAttempt(goId); }
+            catch { a = { ...a, env: { ...a.env, FOLDRUN_BROWSER_LIVE_VIEW: "0" } }; }
+            if (runRefused(runId)) await lease.liveAttempt(null).catch(() => {});
           }
           // Funded — but a sibling's funding may have been refused while this
           // go waited for its answer: the run-wide gate again, after the last
@@ -5857,10 +5876,16 @@ async function runStepBody(
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
         if (launchCeiling !== undefined) a = { ...a, input: { ...a.input, budgetUsd: modelGoBudget() } };
+        if (mayBrowse && platform.setting("FOLDRUN_RUNNER_BROWSER_TAKEOVER") === "1") {
+          const configured = Number(platform.setting("FOLDRUN_RUNNER_BROWSER_WAIT_SEC") ?? 300);
+          const left = (Number.isFinite(configured) && configured >= 0 ? configured : 0) - (step.waitedSec ?? 0);
+          const browserWaitSec = Math.max(0, Math.min(left, paidWaitLeftSec(step, timeout), a.input.ask?.timeoutSec ?? Infinity, a.input.hookAsk?.timeoutSec ?? Infinity));
+          const input = { ...a.input, browserWaitSec };
+          a = { ...a, input };
+        }
         if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
         if (a.input.hookAsk) a = { ...a, input: { ...a.input, hookAsk: { ...a.input.hookAsk, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
         // Last in the environment: no declared secret stands in for it.
-        const goId = a.resume ? undefined : newAttemptId();
         if (goId) a = { ...a, env: { ...a.env, [ATTEMPT_ID_ENV]: goId } };
         sandboxGoId = goId;
         lastArgs = a;
@@ -5970,6 +5995,7 @@ async function runStepBody(
             } else step.goes = (step.goes ?? []).filter((g) => g !== goRow);
           }
           sandboxGoId = undefined;
+          if (mayBrowse && goId && !out?.deferred) await lease?.liveAttempt?.(null).catch(() => {});
           // That sandbox is over, whatever comes next (a retry on another
           // supply, a re-run on full, backoff): its questions are closed now,
           // not when the whole step is (FOL-655). A step sent back for room

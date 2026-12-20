@@ -3919,7 +3919,14 @@ export interface CapturedCall {
 }
 
 /** A question an agent asked a person while its step ran (tools: [ask]). */
+export interface BrowserAsk {
+  sessionId: string;
+  generation: number;
+  deadlineAt: string;
+}
+
 export interface StepQuestion {
+  browser?: BrowserAsk;
   id: string;
   question: string;
   options?: string[];
@@ -4550,6 +4557,9 @@ export interface StepRecord {
    *  answers with its sandbox held (FOL-654): what its paid waiting
    *  allowance (its timeout:, or 30 min) has used. */
   waitedSec?: number;
+  browserWaitAt?: string;
+  /** Browser request posts and a takeover can overlap. */
+  browserWaitCount?: number;
   /** The last moment `waitedSec` counted to: overlapping questions count once. */
   waitMark?: string;
   /** When the running attempt started, and how many events the step had

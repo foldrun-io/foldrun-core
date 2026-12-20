@@ -100,12 +100,15 @@ export function hostOf(url: string): string | null {
 /** Which workload a lease is for — the runner's word, never the pod's: what
  *  an identity token's subject is built from (oidc-issuer.ts). */
 export interface LeaseWho {
+  attempt?: string;
   workspace: string;
   agent: string;
   flow?: string;
 }
 
 export interface EgressGrant {
+  /** Only a step granted both ask and browse can request a person on its live page. */
+  browserAskSec?: number;
   /** Secret name → the hosts that secret may be substituted for. */
   /** `https`: bound to sites in the vault — filled over TLS only, never into
    *  a plain http:// request (FOL-677). */
@@ -206,6 +209,8 @@ export interface EgressLease {
    *  lease URL first), so a store that is not this process's memory has
    *  to be told when the grant is complete. Call before every attempt. */
   commit(): Promise<void>;
+  /** Bind live viewing only for the lifetime of this sandbox go. */
+  liveAttempt?(id: string | null): Promise<void>;
   /** One line per request, for the run trace. Drained by the runner. A
    *  line may carry a test-mode effect beside its text — what the proxy
    *  refused or redirected on a test lease — for the run page to list. */
