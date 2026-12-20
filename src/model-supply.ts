@@ -15,7 +15,7 @@
 
 import { resolveDeferredTools } from "./deferred-tools.ts";
 import { providerPreset, type WireFormat } from "./providers.ts";
-import { CLAUDE_FAMILIES, PROVIDER_NAME_ALIASES, type ClaudeFamily } from "./model-names.ts";
+import { CLAUDE_FAMILIES, PROVIDER_NAME_ALIASES, claudeFamily, modelWordProblem, resolveModel, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
 
 export type SupplyProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "moonshot" | "zai" | "qwen" | "minimax" | "mimo" | "bedrock";
@@ -293,23 +293,16 @@ export function providerOfModel(model: string): { provider: SupplyProviderName; 
   return { provider: MODEL_FAMILY_PROVIDERS.get(model.toLowerCase()) ?? prefixProvider(model) ?? "anthropic", model };
 }
 
-/**
- * The provider a step's `model:` asks for by name, on foldrun's models
- * (23 Nov 2026: `/model` picks any model behind foldrun's proxy, and a
- * cloud step runs it as the gateway would). Only a name that says so: a
- * `provider/model`, or a bare name with another provider's family or prefix
- * (`ergo`, `deepseek-chat`, `gpt-5`). Null for a tier word (the account's provider
- * serves it), a bare Claude id or an unknown name (sent as written, as
- * before), and a `foo/bar` whose provider is unknown.
- */
+/** An explicit provider, catalogue family or recognized model prefix. Tier
+ *  words and unknown names leave the account's provider in charge. */
 export function namedSupplyModel(value: unknown): { provider: SupplyProviderName; model: string } | null {
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string" || modelWordProblem(value)) return null;
   const raw = value.trim();
-  if (!raw || !/^[A-Za-z0-9][\w.:/-]{0,199}$/.test(raw)) return null;
   if (raw.includes("/")) {
     const r = providerOfModel(raw);
     return r && r.model ? r : null;
   }
+  if (claudeFamily(raw) || /^claude-/i.test(raw)) return { provider: "anthropic", model: resolveModel(raw) };
   const named = providerOfModel(raw);
   return named && named.provider !== "anthropic" ? named : null;
 }

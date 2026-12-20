@@ -10,8 +10,8 @@ import { checkFiles, isSourcePath, libraryOutwardTools } from "./deploy.ts";
 import { findingFingerprint, scanFiles } from "./scan.ts";
 import type { ScanFinding, ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
-import { SUPPLY_TITLES, effortRunsAs, namedSupplyModel, supplyFamilyModels } from "./model-supply.ts";
-import { claudeFamily, isLatestFamily, parseProvider, resolveModel } from "./store.ts";
+import { SUPPLY_TITLES, effortRunsAs, namedSupplyModel } from "./model-supply.ts";
+import { parseProvider, resolveModel } from "./store.ts";
 
 import path from "node:path";
 import { fileStoreEnabled, listStorage } from "./storage.ts";
@@ -113,14 +113,11 @@ function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions
     return {};
   }
   if (!answer || answer.kind !== "foldrun") return {};
-  const { provider, tiers } = answer;
-  const families = supplyFamilyModels(tiers);
+  const { provider } = answer;
   return {
     effortRunsAs: (model, effort) => {
       const named = namedSupplyModel(model);
-      const family = isLatestFamily(model) ? claudeFamily(model) : null;
-      const id = named?.model ?? (family ? families[family] : resolveModel(model));
-      if (!id) return null; // a Claude family the provider does not remap: Claude takes every level
+      const id = named?.model ?? resolveModel(model);
       const routedProvider = named?.provider ?? provider;
       const runs = effortRunsAs(routedProvider, id, effort);
       return runs ? { effort: runs, model: id, on: `foldrun's models (${SUPPLY_TITLES[routedProvider]})` } : null;

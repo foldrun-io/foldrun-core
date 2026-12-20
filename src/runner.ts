@@ -100,7 +100,6 @@ import {
   resolveModel,
   inheritedModelSetting,
   isLatestFamily,
-  claudeFamily,
   retiredModelWord,
   retiredModelMessage,
   DEFAULT_MODEL,
@@ -1098,11 +1097,7 @@ function subagentModel(value: unknown, name: string, parentProvider: string | nu
     push("info", `subagents: "${name}" — its ${retiredModelMessage(raw)}; it runs on ${retiredModelWord(raw)}`);
     return subagentModel(retiredModelWord(raw), name, parentProvider, push);
   }
-  // A bare Claude id, or a pinned family (`opus-5.5`), is Anthropic's too
-  // here: under a parent moved to another provider it cannot run as written
-  // (Codex review, round 2).
-  const pinned = claudeFamily(raw) && !isLatestFamily(raw) ? resolveModel(raw) : null;
-  const named = parentProvider ? (namedSupplyModel(raw) ?? (/^claude-/i.test(raw) || pinned ? { provider: "anthropic" as const, model: pinned ?? raw } : null)) : null;
+  const named = parentProvider ? namedSupplyModel(raw) : null;
   if (!named) return resolveModel(value);
   if (named.provider === parentProvider) return named.model;
   push("info", `subagents: "${name}" names ${String(value).trim()}, another provider than this agent runs on — inside this agent it runs on this agent's model; give it sandbox: own to run on its own`);
@@ -1958,14 +1953,14 @@ export function agentContext(
   // runs on by default, as the gateway routes the same name — one
   // subscription, every model behind foldrun's proxy. The platform answers
   // for that provider on the same terms; refused, the step fails with why.
-  // Tier words and bare Claude ids stay on the account's provider.
+  // Tier words and the implicit model stay on the account's provider.
   // Asked for the account's own provider too (the answer then carries the
   // named model's output ceiling), and when the account's own provider is
   // refused now (another may still be had) — never past a provider: block
   // the account wrote (Codex review).
-  const selected = typeof stepModel === "function" ? stepModel(front) : stepModel;
+  const selected = typeof stepModel === "function" ? stepModel(front) : stepModel ?? front.model;
   const named = !writtenBlock && (supply.kind !== "none" || platform.platformKeyAllowed(tenant))
-    ? namedSupplyModel(selected ?? front.model)
+    ? namedSupplyModel(selected)
     : null;
   if (named && platform.modelSupply) {
     supply = platform.modelSupply(tenant, { provider: named.provider, model: named.model });
@@ -2020,7 +2015,10 @@ export function agentContext(
         baseUrl: spec.baseUrl,
         token: resolved,
         auth: spec.auth,
-        models: spec.models,
+        // The gateway resolves an explicitly selected Claude family to its latest id.
+        models: modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && supply.door && isLatestFamily(modelRoute.model)
+          ? { ...spec.models, [modelRoute.model.toLowerCase()]: modelRoute.model.toLowerCase() }
+          : spec.models,
         headers,
       });
       const preset = providerPreset(spec.name);
@@ -3473,7 +3471,8 @@ async function runStepBody(
     step.model = choice.value;
     step.modelSource = choice.source;
     if (!step.sandbox && step.retryModels && n === 1) step.models = [choice.value, ...step.retryModels];
-    if (step.sandbox && step.effortSource) return step.model;
+    const routingModel = choice.source === "default" ? undefined : choice.value;
+    if (step.sandbox && step.effortSource) return routingModel;
     const retry = n > 1 && step.retryEffort;
     const request = step.requestEffort;
     // Without an effort source, a live legacy sandbox used flow before agent.
@@ -3488,7 +3487,7 @@ async function runStepBody(
       : inheritedModelSetting("effort", workspaceRootForCaps, tenant);
     step.requestedEffort = chosen?.value;
     step.effortSource = chosen?.source ?? "default";
-    return step.model;
+    return routingModel;
   };
 
   // The test seam: FOLDRUN_STUB_STEP=1 completes the step from a canned
@@ -4028,7 +4027,9 @@ async function runStepBody(
     const modelSource = step.modelSource;
     // A model named outright goes to foldrun's door by its door name (one
     // door, 23 Nov 2026: the door routes `provider/model`).
-    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model);
+    // A run's foldrun/<tier> uses its account provider's tier mapping.
+    const tier = supply.kind === "foldrun" && /^foldrun\/(fast|default|max)$/i.exec(step.model ?? "");
+    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(tier ? tier[1] : step.model);
     const rawEffort = step.requestedEffort ?? (reattaching ? step.effort : undefined);
     const effortSource = step.effortSource;
     const requestedEffort = resolveEffort(rawEffort);

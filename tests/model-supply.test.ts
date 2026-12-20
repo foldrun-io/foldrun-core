@@ -15,6 +15,7 @@ import { buildFlowRun, driveRun, loadFlow, startFlowRun, waitForRun } from "../s
 import { registerPlatform, platform } from "../src/platform.ts";
 import { setSecret } from "../src/secrets.ts";
 import { ACCOUNT_MODEL_SECRETS } from "../src/model-credential.ts";
+import { wireModelOf } from "../src/model-names.ts";
 import { billedTokenCost, readRun, runMeter, writeRun, type RunRecord, type StepRecord } from "../src/store.ts";
 import type { SupplyAnswer } from "../src/model-supply.ts";
 import { supplyProviderOfToken, supplyToken, supplyViaOfToken } from "../src/model-supply.ts";
@@ -511,19 +512,39 @@ test("a model named outright runs on its own provider of foldrun's models (23 No
   );
 });
 
-test("a bare name with another provider's prefix routes too; a Claude family and a bare Claude id stay on the account's provider", async () => {
-  for (const [model, provider, sent] of [["gpt-5", "openai", "openai/gpt-5"], ["sonnet", "anthropic", "sonnet"], ["claude-opus-5-5", "anthropic", "claude-opus-5-5"], ["anthropic/claude-opus-5-5", "anthropic", "claude-opus-5-5"]] as const) {
+test("named models select their own provider for the step and its lease", async () => {
+  for (const [model, provider, id] of [
+    ["gpt-5", "openai", "gpt-5"],
+    ...["fable", "opus", "sonnet", "haiku", "claude-opus-5-5", "sonnet[1m]"].map(model => [model, "anthropic", model] as const),
+    ["opus-5.5", "anthropic", "claude-opus-5-5"],
+    ["anthropic/claude-opus-5-5", "anthropic", "claude-opus-5-5"],
+    ["ergo", "bedrock", "ergo"],
+  ] as const) {
     const asked: unknown[] = [];
     await withAccount(
-      { supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentModel: model, asked, supplyFor: (w) => ({ kind: "foldrun", provider: w.provider as "openai", tiers: {} }) },
+      { supply: { kind: "foldrun", provider: "deepseek", tiers: { default: "deepseek-chat" } }, agentModel: model, asked, supplyFor: () => ({ kind: "foldrun", provider, tiers: { default: "old-tier-id" } }) },
       async (c) => {
         const done = await run();
-        assert.equal(done.status, "completed", `${model}: ${events(done.steps[0])}`);
-        assert.equal(done.steps[0].supplyProvider, provider, model);
-        assert.equal(sentModel(c), sent, model);
-        assert.equal(asked.length, model.includes("/") || provider !== "anthropic" ? 1 : 0, `${model}: the platform is asked for a model named outright (its ceiling), never for a Claude family or a bare Claude id`);
+        assert.equal(done.status, "completed", events(done.steps[0]));
+        assert.deepEqual(asked, [{ provider, model: id }]);
+        assert.equal(done.steps[0].supplyProvider, provider);
+        assert.deepEqual(c.grants[0].secrets.FOLDRUN_MODEL_KEY.supply, { provider });
+        assert.equal(wireModelOf(sentModel(c), c.calls[0].env), provider === "anthropic" ? id : `${provider}/${id}`);
       },
     );
+  }
+});
+
+test("tier words and an implicit model keep the account provider", async () => {
+  for (const agentModel of [undefined, "fast", "default", "max", "foldrun/fast", "foldrun/default", "foldrun/max"]) {
+    const asked: unknown[] = [];
+    await withAccount({ agentModel, asked, supply: { kind: "foldrun", provider: "openai", tiers: { fast: "gpt-fast", default: "gpt-default", max: "gpt-max" } } }, async (c) => {
+      const done = await run();
+      assert.equal(done.status, "completed", events(done.steps[0]));
+      assert.equal(wireModelOf(sentModel(c), c.calls[0].env), `openai/gpt-${agentModel?.replace("foldrun/", "") ?? "default"}`);
+      assert.deepEqual(asked, []);
+      assert.equal(done.steps[0].supplyProvider, "openai", agentModel);
+    });
   }
 });
 
