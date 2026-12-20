@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.4.0] — 2026-12-20
+
+- feat(agent-compute): revertAgentCompute, the way back past row 12 ([4ba6c75](https://github.com/foldrun-io/foldrun-core/commit/4ba6c75))
+
 ## [86.3.0] — 2026-12-19
 
 ### New in the public API
