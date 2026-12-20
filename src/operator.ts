@@ -1005,7 +1005,7 @@ function addWaited(step: { waitedSec?: number; waitMark?: string; browserWaitAt?
   // (waitMark), so two questions open together count their overlap once.
   const from = Math.max(Date.parse(q.askedAt), step.waitMark ? Date.parse(step.waitMark) : -Infinity);
   const ms = Date.parse(at) - from;
-  if (Number.isFinite(ms) && ms > 0) step.waitedSec = Math.round(((step.waitedSec ?? 0) + ms / 1000) * 10) / 10;
+  if (Number.isFinite(ms) && ms > 0) step.waitedSec = (Math.round((step.waitedSec ?? 0) * 1000) + ms) / 1000;
   if (!step.waitMark || Date.parse(at) > Date.parse(step.waitMark)) step.waitMark = at;
 }
 

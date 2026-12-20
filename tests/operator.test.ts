@@ -847,12 +847,19 @@ test("expiry waits for owner release and only the handed-back profile can clear 
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const events: boolean[] = [];
   let revoked = false;
-  const gate = paidBrowserGate(new PersonWaits(), new PaidWait(1), 1, held => events.push(held));
+  const step = {} as StepRecord;
+  const gate = paidBrowserGate(new PersonWaits(), new PaidWait(10), 1, held => {
+    events.push(held);
+    applyOperatorEvent(step, { kind: "browser_wait", held }, new Date().toISOString());
+  });
   assert.ok(gate.take("checkout", () => { revoked = true; }));
   t.mock.timers.tick(1000);
   assert.ok(revoked);
+  assert.deepEqual(events, [true, false]);
+  t.mock.timers.tick(5000);
   assert.match(gate.enter(true, "checkout")!, /driving/);
   gate.release();
+  assert.equal(paidWaitLeftSec(step, 10), 9);
   assert.deepEqual(events, [true, false]);
   assert.match(gate.enter(true, "other")!, /checkout/);
   assert.equal(gate.enter(true, "checkout"), undefined);
@@ -862,6 +869,20 @@ test("expiry waits for owner release and only the handed-back profile can clear 
   gate.leave(true, "checkout");
   assert.equal(gate.enter(), undefined);
   gate.leave();
+});
+
+test("short refused browser posts still consume the retry allowance", async () => {
+  let now = 0;
+  const step = {} as StepRecord;
+  const tool = buildAskTool({ timeoutSec: 10, browserWaitSec: 5, now: () => now,
+    emit: (_, __, extra) => {
+      if (extra?.operator) applyOperatorEvent(step, extra.operator, new Date(now).toISOString());
+    },
+    channel: {
+      async ask() { now += 40; throw Error("refused"); }, async poll() { return null; }, async inbox() { return []; },
+    } });
+  for (let i = 0; i < 25; i++) await tool.call({ question: "Help?", browser: true });
+  assert.equal(paidWaitLeftSec(step, 5), 4);
 });
 
 test("failed browser posts spend paid time once across retries without opening a question", async () => {

@@ -562,6 +562,7 @@ export function paidBrowserGate(waits: PersonWaits, allowance: PaidWait, browser
     timer = undefined;
     allowance.end();
     waits.end();
+    report(false);
   };
   const gate = browserGate(held => {
     if (held) {
@@ -570,8 +571,8 @@ export function paidBrowserGate(waits: PersonWaits, allowance: PaidWait, browser
       const { deadline } = allowance.begin(left);
       waits.start();
       timer = setTimeout(() => { stopClock(); gate.expire(); }, Math.max(0, deadline - Date.now()));
+      report(true);
     } else stopClock();
-    report(held);
   });
   return gate;
 }
