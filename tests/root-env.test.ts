@@ -21,9 +21,11 @@ const envOf = (file: string) =>
     fs.readFileSync(file, "utf8").split("\0").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
   );
 /** A program that writes its environment NUL-separated (values may hold
- *  newlines) — node's own, so no PATH lookup is involved. */
+ *  newlines) — node's own, so no PATH lookup is involved. Written aside and
+ *  renamed: a test that waits for the file to appear never reads it half
+ *  written (a loaded machine did, 20 Dec 2026). */
 const dumpEnv = (to: string) =>
-  `${process.execPath} -e 'require("fs").writeFileSync(process.argv[1], Object.entries(process.env).map(([k,v])=>k+"="+v).join("\\0")+"\\0")' ${to}`;
+  `${process.execPath} -e 'const fs=require("fs"),t=process.argv[1];fs.writeFileSync(t+".part", Object.entries(process.env).map(([k,v])=>k+"="+v).join("\\0")+"\\0");fs.renameSync(t+".part",t)' ${to}`;
 
 test("stepEnvShell writes what a shell sources back exactly, and rootEnvShell only the proxy", () => {
   const dir = tmp("envsh-");
