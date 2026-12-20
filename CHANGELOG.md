@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.4.2] — 2026-12-20
+
+- fix(converse): leave out cache points Bedrock refuses for Ergo and Kimi ([a6a5a79](https://github.com/foldrun-io/foldrun-core/commit/a6a5a79))
+
 ## [86.4.1] — 2026-12-20
 
 - test(root-env): the env dump appears whole, so a loaded machine never reads it half written ([9d4f3be](https://github.com/foldrun-io/foldrun-core/commit/9d4f3be))
