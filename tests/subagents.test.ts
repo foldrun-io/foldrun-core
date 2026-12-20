@@ -308,14 +308,18 @@ test("buildSubagentSpecs: a child naming a model of foldrun's models runs on the
   try {
     agent("lead", "tools: [read]\nsubagents: [same, other, claude]\n");
     agent("claude", "description: Pinned to Claude\ntools: [read]\nmodel: claude-opus-5-5\n");
+    agent("legacy", "description: Stored tier\nmodel: fast\n");
+    agent("family", "description: Explicit Claude family\nmodel: haiku\n");
     agent("same", "description: Same provider\ntools: [read]\nmodel: deepseek/deepseek-chat\n");
     agent("other", "description: Another provider\ntools: [read]\nmodel: kimi/kimi-k2\n");
     const build = (parentProvider: string | null) => {
       const lines: string[] = [];
-      const specs = buildSubagentSpecs({ names: ["same", "other", "claude"], self: "lead", workspaceRoot: ws, tenant: "default", parentAllowed: ["Read"], push: (type, text) => lines.push(`${type}: ${text}`), parentProvider });
+      const specs = buildSubagentSpecs({ names: ["same", "other", "claude", "legacy", "family"], self: "lead", workspaceRoot: ws, tenant: "default", parentAllowed: ["Read"], push: (type, text) => lines.push(`${type}: ${text}`), parentProvider });
       return { model: (n: string) => specs.find((s) => s.name === n)!.model, lines };
     };
     const onDeepseek = build("deepseek");
+    assert.equal(onDeepseek.model("legacy"), "haiku");
+    assert.equal(onDeepseek.model("family"), "inherit");
     assert.equal(onDeepseek.model("same"), "deepseek-chat");
     assert.equal(onDeepseek.model("other"), "inherit");
     assert.ok(onDeepseek.lines.some((l) => /"other" names kimi\/kimi-k2, another provider .* sandbox: own/.test(l)));
