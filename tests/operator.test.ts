@@ -758,6 +758,62 @@ test("an unconfirmed revoke keeps the browser closed to the agent until live=end
   gate.leave();
 });
 
+test("the control socket gives the grant only to a connection that sends the step's token", async t => {
+  const { browserGate, serveBrowserGate } = await import("../src/script-tools.ts");
+  const { createConnection } = await import("node:net");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const dir = mkdtempSync("/tmp/live-gate-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = browserGate(() => {});
+  const server = await serveBrowserGate(gate, { bootstrap: "grant", pod: "p" }, dir + "/s.sock", "a".repeat(64));
+  t.after(() => server.close());
+  const talk = async (...lines: string[]) => {
+    const conn = createConnection(dir + "/s.sock");
+    let got = "";
+    conn.on("data", d => { got += d; });
+    await new Promise(r => conn.once("connect", r));
+    for (const line of lines) conn.write(line + "\n");
+    await Promise.race([new Promise(r => conn.once("close", r)), new Promise(r => setTimeout(r, 300))]);
+    conn.destroy();
+    return got;
+  };
+  // The agent's own tools run as the same user and can reach the path.
+  assert.equal(await talk(), "");
+  assert.equal(await talk("take live"), "");
+  assert.equal(await talk("auth " + "b".repeat(64), "take live"), "");
+  assert.equal(gate.busy(), false);
+  assert.ok(!gate.enter());
+  gate.leave();
+  assert.match(await talk("auth " + "a".repeat(64)), /"bootstrap":"grant"/);
+});
+
+test("two owners accepted before either authenticated: only the first to authenticate gets the grant (FOL-822)", async t => {
+  const { browserGate, serveBrowserGate } = await import("../src/script-tools.ts");
+  const { createConnection } = await import("node:net");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const dir = mkdtempSync("/tmp/live-gate-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const server = await serveBrowserGate(browserGate(() => {}), { bootstrap: "grant", pod: "p" }, dir + "/s.sock", "a".repeat(64));
+  t.after(() => server.close());
+  const open = async () => {
+    const conn = createConnection(dir + "/s.sock");
+    const out = { got: "", closed: false };
+    conn.on("data", d => { out.got += d; });
+    conn.on("close", () => { out.closed = true; });
+    await new Promise(r => conn.once("connect", r));
+    return { conn, out };
+  };
+  // Both accepted before either speaks: server.close() would not stop the second.
+  const a = await open(), b = await open();
+  a.conn.write("auth " + "a".repeat(64) + "\n");
+  b.conn.write("auth " + "a".repeat(64) + "\n");
+  // Each settles when it has the grant line or is closed; bounded at 5 s.
+  const settled = (o: { got: string; closed: boolean }) => o.closed || o.got.includes("\n");
+  for (let i = 0; i < 100 && !(settled(a.out) && settled(b.out)); i++) await new Promise(r => setTimeout(r, 50));
+  a.conn.destroy(); b.conn.destroy();
+  assert.equal([a.out.got, b.out.got].filter(g => /"bootstrap":"grant"/.test(g)).length, 1);
+});
+
 test("exhausted browser time leaves the ordinary question slots and allowance available", async () => {
   let now = 0, posts = 0;
   const waits = new PersonWaits(() => now);

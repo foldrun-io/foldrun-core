@@ -3,6 +3,7 @@ import type { PaidWait, PersonWaits } from "./operator.ts";
 import { browseTrail, browserPressure, isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
 import { browseActionNames } from "./browser-pod.ts";
 import net from "node:net";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
 import path from "node:path";
@@ -188,6 +189,8 @@ export function runScript(
   signal?: AbortSignal,
   report?: BrowserReporter,
   remainingMs = Infinity,
+  /** The live control token (serveBrowserGate): stdin of a gallery web browse call only. */
+  liveToken?: string,
 ): Promise<{ code: number | null; out: string }> {
   const started = performance.now();
   const budget = boundedWeb(spec, values, exec) ? webBudget(values, Math.min(timeoutFor(spec) ?? Infinity, remainingMs)) : null;
@@ -301,6 +304,8 @@ export function runScript(
       terminate(`web browse during ${phase}: ${cause}${limit}${unknown}.`);
     }) : undefined;
     if (trail) env.FOLDRUN_BROWSE_EVENTS = "1";
+    const token = trail && liveToken;
+    if (token) env.FOLDRUN_LIVE_TOKEN_STDIN = "1";
     const child = spawn(cmd, args, {
       cwd,
       env: workspaceLinkEnv({ ...hostSafeEnv(), ...env }, cwd),
@@ -311,6 +316,8 @@ export function runScript(
       detached: ownGroup,
     });
     if (trail) child.stdio[3]?.on("data", trail.read);
+    // A pipe here is a socket pair, which /proc/<pid>/fd cannot reopen.
+    if (token) child.stdin?.on("error", () => {}).end(token + "\n");
     // A stopped step stops its script: the call's stop kills it (its group
     // when it has one). A container run's script is not followed — as on
     // the SDK path before.
@@ -579,11 +586,21 @@ export function paidBrowserGate(waits: PersonWaits, allowance: PaidWait, browser
 
 // The driver and the persistent browser are separate processes. Keep the
 // gate in the driver so take races synchronously with tool entry and finish.
+export const liveControlToken = () => randomBytes(32).toString("hex");
+
+// The agent's tools run as the same user, so the path alone proves nothing:
+// a connection first sends the step's token, which only a gallery web browse
+// call is given, on its stdin (runScript).
 export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, control: { bootstrap: string; pod: string },
-  socket = "/opt/runner/job/live-control.sock") {
+  socket = "/opt/runner/job/live-control.sock", token: string) {
+  const expected = Buffer.from("auth " + token);
+  // One bootstrap per pod, across connections: two owners accepted before
+  // either authenticated must not both receive it (server.close() keeps
+  // connections it already accepted).
+  let delivered = false;
   const server = net.createServer(conn => {
     conn.on("error", () => {});
-    let taken = false, revoked = false;
+    let taken = false, revoked = false, authed = false;
     const release = (unconfirmed = false) => {
       if (taken) gate.release(unconfirmed);
       taken = false;
@@ -594,6 +611,15 @@ export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, con
     const lines = createInterface({ input: conn });
     lines.on("error", () => conn.destroy());
     lines.on("line", action => {
+      if (!authed) {
+        const got = Buffer.from(action);
+        if (!token || delivered || got.length !== expected.length || !timingSafeEqual(got, expected)) return conn.destroy();
+        authed = delivered = true;
+        return gate.onControl({ onControl() {
+          server.close(); // one bootstrap per pod
+          conn.write(JSON.stringify(control) + "\n");
+        } });
+      }
       const take = /^take ([A-Za-z0-9._-]{1,64})$/.exec(action);
       if (take && !taken) taken = gate.take(take[1], () => {
         revoked = true;
@@ -604,10 +630,6 @@ export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, con
       else return conn.destroy();
       conn.write(JSON.stringify(taken) + "\n");
     });
-    gate.onControl({ onControl() {
-      server.close(); // one bootstrap per pod
-      conn.write(JSON.stringify(control) + "\n");
-    } });
   });
   server.listen(socket);
   await once(server, "listening");
@@ -628,6 +650,7 @@ export function buildScriptTools(
   readable: () => boolean = () => false,
   report?: BrowserReporter,
   gate?: ReturnType<typeof browserGate>,
+  liveToken?: string,
 ): ScriptToolResult {
   if (scripts.length === 0) {
     return { server: null, toolNames: [], promptLines: [], drainLog: () => [] };
@@ -670,7 +693,7 @@ export function buildScriptTools(
             sampling ??= setInterval(sample, 2000).unref();
           }
           result = await runScript(agentDir, spec, values, env, libraryTools, interpreters, exec,
-            (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity);
+            (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity, liveToken);
           if (browse && result.code === 0) {
             const live = (values.live || env.FOLDRUN_BROWSER_LIVE || "").toLowerCase();
             if (live === "end") sessions.delete(session);

@@ -124,6 +124,18 @@ test("a user web script and both kinds of site traversal keep the script clock",
   assert.deepEqual(events, []);
 });
 
+test("only a gallery web browse call reads the live control token, on stdin", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "web-token-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, "run.mjs"), 'import fs from "node:fs"; console.log(process.env.FOLDRUN_LIVE_TOKEN ?? "", process.env.FOLDRUN_LIVE_TOKEN_STDIN ?? "", JSON.stringify(process.env.FOLDRUN_LIVE_TOKEN_STDIN ? fs.readFileSync(0, "utf8") : ""))');
+  const spec = { name: "web", run: "run.mjs", args: {}, description: "", timeout: 10 };
+  const run = (values: Record<string, string>, galleryWeb?: true) =>
+    runScript(dir, { ...spec, galleryWeb }, values, {}, "", {}, null, undefined, () => {}, 60_000, "c".repeat(64));
+  assert.deepEqual(await run({ action: "browse" }, true), { code: 0, out: ` 1 "${"c".repeat(64)}\\n"\n` });
+  assert.deepEqual(await run({ action: "fetch" }, true), { code: 0, out: '  ""\n' });
+  assert.deepEqual(await run({ action: "browse" }), { code: 0, out: '  ""\n' });
+});
+
 test("Docker dispatch ignores the web budget and does not pass event or budget variables", async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "web-docker-"));
   const oldPath = process.env.PATH;
