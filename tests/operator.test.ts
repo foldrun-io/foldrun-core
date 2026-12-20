@@ -758,6 +758,35 @@ test("an unconfirmed revoke keeps the browser closed to the agent until live=end
   gate.leave();
 });
 
+test("the control socket gives the grant only to a connection that sends the step's token", async t => {
+  const { browserGate, serveBrowserGate } = await import("../src/script-tools.ts");
+  const { createConnection } = await import("node:net");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const dir = mkdtempSync("/tmp/live-gate-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = browserGate(() => {});
+  const server = await serveBrowserGate(gate, { bootstrap: "grant", pod: "p" }, dir + "/s.sock", "a".repeat(64));
+  t.after(() => server.close());
+  const talk = async (...lines: string[]) => {
+    const conn = createConnection(dir + "/s.sock");
+    let got = "";
+    conn.on("data", d => { got += d; });
+    await new Promise(r => conn.once("connect", r));
+    for (const line of lines) conn.write(line + "\n");
+    await Promise.race([new Promise(r => conn.once("close", r)), new Promise(r => setTimeout(r, 300))]);
+    conn.destroy();
+    return got;
+  };
+  // The agent's own tools run as the same user and can reach the path.
+  assert.equal(await talk(), "");
+  assert.equal(await talk("take live"), "");
+  assert.equal(await talk("auth " + "b".repeat(64), "take live"), "");
+  assert.equal(gate.busy(), false);
+  assert.ok(!gate.enter());
+  gate.leave();
+  assert.match(await talk("auth " + "a".repeat(64)), /"bootstrap":"grant"/);
+});
+
 test("exhausted browser time leaves the ordinary question slots and allowance available", async () => {
   let now = 0, posts = 0;
   const waits = new PersonWaits(() => now);
