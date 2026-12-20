@@ -70,6 +70,76 @@ test("retry: waits with backoff, and an OOM-killed attempt comes back one size u
   });
 });
 
+function grantWeb(ws: string, args = "{ action: which, actions: steps, live: session }") {
+  fs.mkdirSync(path.join(ws, "tools/web"), { recursive: true });
+  fs.writeFileSync(path.join(ws, "tools/web/tool.md"), `---\ntransport: script\nname: web\nrun: run.mjs\nargs: ${args}\n---\n`);
+  fs.writeFileSync(path.join(ws, "tools/web/run.mjs"), "");
+  fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ntools: [web]\n---\nWork.");
+}
+
+test("a custom web script keeps the ordinary memory preset and gets no browser telemetry", async t => {
+  const old = process.env.FOLDRUN_RUNNER_MEMORY;
+  t.after(() => { if (old === undefined) delete process.env.FOLDRUN_RUNNER_MEMORY; else process.env.FOLDRUN_RUNNER_MEMORY = old; });
+  process.env.FOLDRUN_RUNNER_MEMORY = "1Gi";
+  const seen: RunInContainerArgs[] = [];
+  await withFake(async args => {
+    seen.push(args);
+    return { status: "failed", reason: "OOMKilled", result: null, costUsd: null };
+  }, false, async ws => {
+    grantWeb(ws, "{ action: which }");
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(seen[0].input.scripts[0].name, "web");
+    assert.equal(seen[0].limits?.memory, "1Gi");
+    assert.equal(seen[0].env.FOLDRUN_STEP_MEMORY_BYTES, undefined);
+    assert.ok(!done!.steps[0].events.some(e => e.browser));
+  });
+});
+
+test("reattaching counts only the current sandbox's OOM and uses its original reservation", async () => {
+  for (const mode of ["reason only", "persisted", "replayed", "legacy checkpoint"]) {
+    await withFake(async args => {
+      args.checkpoint?.("pod-abc", 2);
+      if (mode === "replayed") args.emit("error", "OOMKilled", { browser: { kind: "browser.oom", limitBytes: 123 } });
+      return { status: "failed", reason: "OOMKilled", result: null, costUsd: null };
+    }, true, async ws => {
+      grantWeb(ws);
+      const run = createFlowRun("acme", "desk", [step()], "f", "running");
+      const s = run.steps[0];
+      s.status = "running";
+      s.attempts = 1;
+      s.holding = { cpus: 1, memGiB: 4, diskGiB: 12 };
+      const since = new Date().toISOString();
+      // Two goes can share a timestamp. Only old checkpoints need the clock.
+      const legacy = mode === "legacy checkpoint";
+      s.events.push({ t: legacy ? new Date(0).toISOString() : since, type: "error", text: "earlier sandbox", browser: { kind: "browser.oom", limitBytes: 1 } });
+      s.sandbox = { kind: "fake", ref: "pod-abc", consumed: 2, since, eventsFrom: legacy ? undefined : s.events.length };
+      if (mode !== "reason only") s.events.push({ t: since, type: "error", text: "OOMKilled", browser: { kind: "browser.oom", limitBytes: 456 } });
+      writeRun("acme", "desk", run);
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const events = readRun("acme", "desk", run.id)!.steps[0].events;
+      assert.deepEqual(events.flatMap(e => e.browser?.kind === "browser.oom" ? [e.browser.limitBytes] : []),
+        [1, mode === "reason only" ? 4 * 2 ** 30 : 456], mode);
+    });
+  }
+});
+
+test("a browsing step records one confirmed OOM per sandbox, including executors that only return the reason", async () => {
+  let calls = 0;
+  await withFake(async args => {
+    if (++calls === 2) args.emit("error", "OOMKilled", { browser: { kind: "browser.oom", limitBytes: 123 } });
+    return { status: "failed", reason: "OOMKilled (exit 137)", result: null, costUsd: null };
+  }, false, async ws => {
+    grantWeb(ws);
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const limits = done!.steps[0].events.flatMap(e => e.browser?.kind === "browser.oom" ? [e.browser.limitBytes] : []);
+    assert.equal(limits.length, 2);
+    assert.ok(limits[0]! > 0);
+    assert.equal(limits[1], 123);
+  });
+});
+
 test("compute reaches the sandbox and the bill, and an OOM retry retains explicit limits", async () => {
   const seen: RunInContainerArgs["limits"][] = [];
   const heldDuring: unknown[] = [];
