@@ -4550,6 +4550,7 @@ export interface StepRecord {
    *  answers with its sandbox held (FOL-654): what its paid waiting
    *  allowance (its timeout:, or 30 min) has used. */
   waitedSec?: number;
+  browserWaitAt?: string;
   /** The last moment `waitedSec` counted to: overlapping questions count once. */
   waitMark?: string;
   /** When the running attempt started, and how many events the step had

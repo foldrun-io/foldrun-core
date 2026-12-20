@@ -49,6 +49,7 @@ export { ASK_DEFAULT_SEC, ASK_MAX_SEC, askTimeoutSec, parseDuration, UNTIMED_WAI
 
 /** What a trace event carries when a person was involved. */
 export type OperatorEvent =
+  | { kind: "browser_wait"; held: boolean }
   | { kind: "asked"; id: string; question: string; options?: string[]; approval?: ApprovalAsk }
   | { kind: "answered"; id: string; answer: string; by?: string | null; decision?: "approve" | "reject" }
   | { kind: "unanswered"; id: string }
@@ -225,6 +226,22 @@ export function paidWaitLeftSec(step: { waitedSec?: number }, stepTimeoutSec: nu
 export function askAllowanceSec(ask: { timeoutSec: number; waitLeftSec?: number } | null | undefined): number {
   if (!ask || !(ask.timeoutSec > 0)) return 0;
   return typeof ask.waitLeftSec === "number" ? Math.max(0, ask.waitLeftSec) : ask.timeoutSec * ASK_PER_STEP;
+}
+
+type WaitInput = {
+  ask?: { timeoutSec: number; waitLeftSec?: number } | null;
+  hookAsk?: { timeoutSec: number; waitLeftSec?: number } | null;
+  browserWaitSec?: number;
+};
+
+/** Outer worker/pod wall clock. Concurrent waits share the same paid seconds. */
+export function stepWaitAllowanceSec(input: WaitInput): number {
+  return Math.max(askAllowanceSec(input.ask), askAllowanceSec(input.hookAsk), input.browserWaitSec ?? 0);
+}
+
+/** A shorter browser cap must not reduce the time left to ask a question. */
+export function sharedPaidWait(input: WaitInput): PaidWait {
+  return new PaidWait(Math.min(input.ask?.waitLeftSec ?? Infinity, input.hookAsk?.waitLeftSec ?? Infinity));
 }
 
 /**
@@ -891,11 +908,23 @@ const escapeAttr = (v: string) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;
 /** Fold one operator event into the step's record. Pure; the runner calls
  *  it as events arrive, whichever sandbox sent them. */
 export function applyOperatorEvent(
-  step: { questions?: StepQuestion[]; messages?: StepMessage[]; waitedSec?: number; waitMark?: string },
+  step: { questions?: StepQuestion[]; messages?: StepMessage[]; waitedSec?: number; waitMark?: string; browserWaitAt?: string },
   ev: OperatorEvent,
   at: string,
 ): void {
+  if (ev.kind === "browser_wait") {
+    if (ev.held) {
+      const q = step.questions?.find(q => q.answer === undefined && !q.unanswered);
+      if (q) addWaited(step, q, at);
+      step.browserWaitAt ??= at;
+    } else if (step.browserWaitAt) {
+      addWaited(step, { askedAt: step.browserWaitAt }, at);
+      delete step.browserWaitAt;
+    }
+    return;
+  }
   if (ev.kind === "asked") {
+    if (step.browserWaitAt) addWaited(step, { askedAt: step.browserWaitAt }, at);
     const qs = (step.questions ??= []);
     // Questions already open: their waiting so far is counted up to now, so
     // the stretch before this one opened is not lost (FOL-654, Codex).
@@ -935,7 +964,7 @@ export function applyOperatorEvent(
 /** A question's wait is over: its length, by the worker's own clock (the
  *  times it recorded the question and its end), is added to the step's paid
  *  waiting used (FOL-654). On the record, so retries and restarts see it. */
-function addWaited(step: { waitedSec?: number; waitMark?: string }, q: StepQuestion, at: string): void {
+function addWaited(step: { waitedSec?: number; waitMark?: string; browserWaitAt?: string }, q: Pick<StepQuestion, "askedAt">, at: string): void {
   // Counted from the last moment already counted while questions were open
   // (waitMark), so two questions open together count their overlap once.
   const from = Math.max(Date.parse(q.askedAt), step.waitMark ? Date.parse(step.waitMark) : -Infinity);
@@ -947,7 +976,8 @@ function addWaited(step: { waitedSec?: number; waitMark?: string }, q: StepQuest
 /** The attempt that asked is over (FOL-655): every question it left without
  *  an answer is marked unanswered, so the record stops offering a box for a
  *  step that can no longer read it. Returns their ids, for the live line. */
-export function closeOpenQuestions(step: { questions?: StepQuestion[]; waitedSec?: number; waitMark?: string }, at = new Date().toISOString()): string[] {
+export function closeOpenQuestions(step: { questions?: StepQuestion[]; waitedSec?: number; waitMark?: string; browserWaitAt?: string }, at = new Date().toISOString()): string[] {
+  if (step.browserWaitAt) applyOperatorEvent(step, { kind: "browser_wait", held: false }, at);
   const ids: string[] = [];
   for (const q of step.questions ?? []) {
     if (q.answer === undefined && !q.unanswered) {
@@ -971,6 +1001,7 @@ export function isOperatorEvent(v: unknown): v is OperatorEvent {
   const str = (x: unknown, max: number) => typeof x === "string" && x.length <= max;
   const id = str(o.id, 64);
   switch (o.kind) {
+    case "browser_wait": return typeof o.held === "boolean" && Object.keys(o).length === 2;
     case "asked":
       return id && str(o.question, QUESTION_MAX) &&
         (o.options === undefined || (Array.isArray(o.options) && o.options.length <= OPTIONS_MAX && o.options.every((x) => str(x, OPTION_MAX)))) &&

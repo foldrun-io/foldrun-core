@@ -703,3 +703,49 @@ test("a session's message in a running turn is that session's data, never the pe
   assert.match(ctx2, /from="Ana&quot; x=&quot;y"/, "a name cannot close the tag");
   assert.match(ctx2, /in foldrun's cloud/);
 });
+
+test("live control excludes agent operations and completion, and overlapping paid waits count once", async () => {
+  const { browserGate } = await import("../src/script-tools.ts");
+  const step = {} as StepRecord;
+  let now = 0;
+  const event = (ev: OperatorEvent) => applyOperatorEvent(step, ev, new Date(now).toISOString());
+  const gate = browserGate(held => event({ kind: "browser_wait", held }));
+  gate.enter();
+  assert.equal(gate.take(), false);
+  gate.leave();
+  assert.ok(gate.take());
+  assert.match(gate.enter()!, /A person is driving/);
+  now = 2000; event({ kind: "asked", id: "q", question: "Ready?" });
+  let done = false;
+  const result = gate.finish().then(() => { done = true; });
+  await Promise.resolve(); assert.equal(done, false);
+  now = 5000; gate.release(); await result;
+  now = 8000; event({ kind: "unanswered", id: "q" });
+  assert.equal(step.waitedSec, 8);
+  assert.equal(paidWaitLeftSec(step, 10), 2);
+  assert.equal(gate.take(), false);
+});
+
+test("container browser gate ends at the shortest paid deadline and unblocks finish", async t => {
+  const { paidBrowserGate } = await import("../src/script-tools.ts");
+  const { sharedPaidWait, PersonWaits, stepWaitAllowanceSec } = await import("../src/operator.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  for (const [ask, hook, browser] of [[2, 5, 8], [8, 2, 5], [5, 8, 2]] as const) {
+    const input = { ask: { timeoutSec: 10, waitLeftSec: ask }, hookAsk: { timeoutSec: 10, waitLeftSec: hook }, browserWaitSec: browser };
+    const waits = new PersonWaits(), paid = sharedPaidWait(input), events: boolean[] = [];
+    const gate = paidBrowserGate(waits, paid, browser, held => events.push(held));
+    assert.equal(gate.take(), true);
+    const finished = gate.finish();
+    t.mock.timers.tick(1999);
+    assert.equal(waits.waiting, true);
+    t.mock.timers.tick(1);
+    await finished;
+    gate.release();
+    assert.deepEqual(events, [true, false]);
+    assert.equal(waits.waiting, false);
+    assert.equal(waits.waitedMs(), 2000);
+    assert.equal(paidBrowserGate(waits, paid, browser, () => {}).take(), false);
+  }
+  assert.equal(stepWaitAllowanceSec({ browserWaitSec: 300 }), 300);
+  assert.equal(stepWaitAllowanceSec({ browserWaitSec: 300, hookAsk: { timeoutSec: 60, waitLeftSec: 350 } }), 350);
+});
