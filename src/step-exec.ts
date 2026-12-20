@@ -181,6 +181,8 @@ export interface ExecOptions {
   /** The child environment: process env + secrets + provider. */
   env: Record<string, string | undefined>;
   timeoutSec?: number;
+  /** Give tools the same clock as the running attempt, after setup. */
+  setStepClock?: (remainingMs: () => number) => void;
   /** Time spent waiting for a person's answer (ask_person) stops this
    *  step's `timeout:` clock (FOL-654): the same object the ask tool holds. */
   personWaits?: PersonWaits;
@@ -299,6 +301,7 @@ export type QueryFn = (args: { prompt: string; options: Record<string, unknown> 
 
 /** The pairing fields on a tool event — see RunEvent in store.ts. */
 export type EventExtra = {
+  browser?: import("./browser-events.ts").BrowserEvent;
   /** run: (FOL-667) — the command was handed to the shell: it may have acted, so nothing re-runs it unasked. */
   commandStarted?: true;
   /** run: — set by foldrun's own refusal before the shell started (never by anything the command printed). */
@@ -1267,6 +1270,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // a step the same tracker, and an earlier attempt's wait is not this one's.
   const waitedBefore = waits?.waitedMs() ?? 0;
   const workedMs = () => Date.now() - startedAt - ((waits?.waitedMs() ?? 0) - waitedBefore);
+  const remainingMs = () => opts.timeoutSec ? opts.timeoutSec * 1000 - workedMs() : Infinity;
+  opts.setStepClock?.(remainingMs);
   let timeoutTimer: NodeJS.Timeout | null = null;
   const armTimeout = () => {
     if (timeoutTimer) clearTimeout(timeoutTimer);
@@ -1274,11 +1279,11 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     if (!opts.timeoutSec || waits?.waiting) return;
     timeoutTimer = setTimeout(() => {
       if (waits?.waiting) return;
-      if (workedMs() < opts.timeoutSec! * 1000) return armTimeout();
+      if (remainingMs() > 0) return armTimeout();
       endWith("timeout");
       // Capped at what setTimeout can wait (a longer delay fires at once);
       // the check above re-arms it for the rest.
-    }, Math.min(MAX_TIMER_MS, Math.max(0, opts.timeoutSec * 1000 - workedMs())));
+    }, Math.min(MAX_TIMER_MS, Math.max(0, remainingMs())));
   };
   armTimeout();
   const offWaits = waits?.on((waiting) => (waiting ? (timeoutTimer && clearTimeout(timeoutTimer), (timeoutTimer = null)) : armTimeout()));

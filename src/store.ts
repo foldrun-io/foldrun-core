@@ -3814,6 +3814,7 @@ export function flowPatternTemplate(pattern: FlowPattern, name: string, agents: 
 }
 
 export interface RunEvent {
+  browser?: import("./browser-events.ts").BrowserEvent;
   t: string;
   type: "text" | "tool" | "error" | "info";
   text: string;

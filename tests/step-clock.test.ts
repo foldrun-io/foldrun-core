@@ -14,6 +14,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { executeStep, type ExecOptions, type QueryFn } from "../src/step-exec.ts";
+import { PersonWaits } from "../src/operator.ts";
+import { buildScriptTools } from "../src/script-tools.ts";
 
 /** A model loop that emits one text turn and then hangs — a tool call that
  *  never returns — until it is interrupted or aborted. */
@@ -68,6 +70,26 @@ function withAgent(body: (agentDir: string) => Promise<void>) {
   fs.mkdirSync(agentDir, { recursive: true });
   return body(agentDir).finally(() => fs.rmSync(root, { recursive: true, force: true }));
 }
+
+test("web uses this attempt's work clock, excluding setup and waits for a person", t =>
+  withAgent(async (agentDir) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+    const waits = new PersonWaits();
+    const built = buildScriptTools(agentDir, [{ name: "web", run: "web.mjs", description: "", args: {} }], {});
+    fs.writeFileSync(path.join(agentDir, "web.mjs"), "console.log(process.env.FOLDRUN_WEB_BUDGET_MS)");
+    const { handler } = (built.server as unknown as { instance: { _registeredTools: { web: { handler: (a: object, e: object) => Promise<unknown> } } } }).instance._registeredTools.web;
+    waits.start(); t.mock.timers.tick(60_000); waits.end();
+    t.mock.timers.tick(30_000);
+    let response;
+    const query: QueryFn = () => Object.assign((async function* () {
+      t.mock.timers.tick(1000);
+      waits.start(); t.mock.timers.tick(5000); waits.end();
+      response = await handler({ action: "browse" }, {});
+      yield { type: "result", subtype: "success", total_cost_usd: 0 };
+    })(), { interrupt: async () => {} });
+    await executeStep(opts(agentDir, { timeoutSec: 10, personWaits: waits, setStepClock: built.setStepClock }, []), query);
+    assert.match(JSON.stringify(response), /7200/); // 80% of the remaining nine seconds
+  }));
 
 test("a step hanging in a tool call is ended at its timeout, and says so", () =>
   withAgent(async (agentDir) => {

@@ -159,10 +159,27 @@ export function removedAgentCompute(authored: Record<string, unknown>) {
   return { keys, replacement, message: `${keys.map(key => `${key}:`).join(" and ")} removed from agents — replace with \`${computeLine(replacement)}\`` };
 }
 
+export function webActionAllowed(scripts: { name: string }[], env: Record<string, string>, ...actions: string[]): boolean {
+  if (!scripts.some((s) => s.name === "web")) return false;
+  const allowed = env.FOLDRUN_WEB_ACTIONS?.split(",").map((a) => a.trim());
+  return actions.some((a) => !allowed || allowed.includes(a));
+}
+
+/** Does this step grant a browser? `web` with its browse action allowed. */
+export function grantsBrowsing(scripts: { name: string }[], env: Record<string, string>): boolean {
+  return webActionAllowed(scripts, env, "browse");
+}
+
 /** Fill omitted dimensions from the baseline, then apply all sandbox ceilings. */
-export function resolveAgentCompute(size: Size, agent: ComputeAsk, ceilings: readonly CapLayer[]): StepLimits {
+export function resolveAgentCompute(size: Size, agent: ComputeAsk, ceilings: readonly CapLayer[], browsing = false): StepLimits {
+  const base = computeOfClass(size);
+  if (browsing && agent.memGiB === undefined) {
+    const browse = presetGiB(platform.setting("FOLDRUN_RUNNER_MEMORY_BROWSE") ?? "2Gi");
+    if (!Number.isFinite(browse) || browse <= 0) throw new Error("invalid browse memory preset");
+    base.memGiB = Math.max(base.memGiB, browse);
+  }
   const { values } = resolveCaps([
-    { source: "sandbox", values: { ...computeOfClass(size), ...agent } },
+    { source: "sandbox", values: { ...base, ...agent } },
     ...ceilings,
   ]);
   return { cpus: String(values.vcpu), memory: inGiB(values.memGiB), disk: inGiB(values.diskGiB) };

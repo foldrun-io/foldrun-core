@@ -37,7 +37,7 @@ import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
 import { retiredScriptPath, runStepInContainer, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
 import { readCompute, anyMemoryMi } from "./resources.ts";
-import { computeFields, computeLine, computeOfClass, removedAgentCompute, resolveAgentCompute } from "./step-limits.ts";
+import { computeFields, computeLine, computeOfClass, removedAgentCompute, resolveAgentCompute, grantsBrowsing } from "./step-limits.ts";
 import { hostSafeEnv, platformApiUrl } from "./host-env.ts";
 import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvName, declaredEnv, OWN_KEYS_OFF } from "./model-credential.ts";
 import { isProxyEnvName } from "./env-names.ts";
@@ -3713,8 +3713,10 @@ async function runStepBody(
       { source: "size ceiling", values: maxSize ? { ...computeOfClass(maxSize) } : {} },
       { source: "plan or install", values: { ...await platform.sandboxComputeCaps?.(tenant) } },
     ];
+    const commandStep = step.run !== undefined;
+    const mayBrowse = !commandStep && grantsBrowsing(scriptSpecs, clockEnv);
     const baseline = SIZES[Math.min(sizeCap(step.sizeUp ?? "large")!, classCeiling ?? SIZES.length) - 1];
-    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps);
+    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, mayBrowse);
     const small = computeOfClass("small");
     const heavy = computeOfClass("heavy");
     const fits = (cap: ReturnType<typeof computeOfClass>) => Number(limits.cpus) <= cap.vcpu &&
@@ -3724,7 +3726,7 @@ async function runStepBody(
     const size: SizeClass = fits(small) ? "small" : hasHeavyRoom ? "heavy" : baseline;
     // Retry presets can raise only omitted dimensions. Record whether the
     // next preset would actually have more memory or disk before suggesting it.
-    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps);
+    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps, mayBrowse);
     if (anyMemoryMi(retry.memory) <= anyMemoryMi(limits.memory) && anyMemoryMi(retry.disk) <= anyMemoryMi(limits.disk)) {
       step.sizeCeiling = size;
     }
@@ -3892,7 +3894,6 @@ async function runStepBody(
     // run: (FOL-667) — a command step calls no model, so no model supply is asked for or refused below. It runs
     // only where a step gets a sandbox of its own: on this machine a step has none, and a command here would have
     // the person's files and network.
-    const commandStep = step.run !== undefined;
     if (commandStep) {
       // The parser's own rules, read again here: a flow started straight from parsed steps (the CLI's local run)
       // never went through check.
@@ -4932,8 +4933,7 @@ async function runStepBody(
       // and the door on the grant. Only where the install lists the vendor.
       // Only for a step that may browse: a step whose web block only fetches
       // or searches keeps its vendor calls as they were (Codex review).
-      const mayBrowse = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
-      const vendorDoor = mayBrowse && !commandStep ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
+      const vendorDoor = mayBrowse ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
       if (vendorDoor) {
         const key = clockEnv.FOLDRUN_BROWSER_SECRET;
         if (key && key in liveSecrets) {
@@ -5085,8 +5085,7 @@ async function runStepBody(
       // its list where the executor walls the step's network, refused when
       // it names a vendor that list cannot hold, else as before phase 3
       // (browse-egress.ts browseVerdict, FOL-110).
-      const browses = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
-      const browse = browses && lease?.proxy
+      const browse = mayBrowse && lease?.proxy
         ? browseVerdict({
             // FOL-695: a run held to its hosts browses as an enforced list does.
             // network.before: every connection goes through the proxy, so a
@@ -5100,7 +5099,7 @@ async function runStepBody(
             door: !!grant.vendorDoor,
           })
         : null;
-      if (lease && runHosts && browses && browse?.kind !== "hosted") {
+      if (lease && runHosts && mayBrowse && browse?.kind !== "hosted") {
         push("error", "browse: refused before it connected — this run was started with its own hosts, and only foldrun's own browser inside this agent's sandbox is held to them. Drop browse: <vendor> from the agent's web: block, or start the run without allowedHosts.");
         await lease.release();
         step.status = "failed";
@@ -5121,7 +5120,7 @@ async function runStepBody(
           ? "this install has no egress proxy to ask them on its traffic"
           : guardNet && !walls
             ? "network.before needs a sandbox whose only way out is the egress proxy, and this install cannot wall one"
-            : guardNet && browses && browse?.kind !== "hosted" && browse?.kind !== "vendor"
+            : guardNet && mayBrowse && browse?.kind !== "hosted" && browse?.kind !== "vendor"
               ? "network.before needs its browser to go through the egress proxy, and this browser reaches sites directly (foldrun's own browser runs inside the walled sandbox: drop browse: <vendor> from the agent's web: block)"
               : null;
         if (why) {
@@ -5180,7 +5179,7 @@ async function runStepBody(
       // credential as launch options instead (FOLDRUN_BROWSER_CONFINED).
       // Every other browsing step is open by default, and its bound secrets
       // materialise as they did before the door.
-      const forward = lease?.proxy && (!browses || browse?.kind === "hosted" || browse?.kind === "vendor") ? lease : null;
+      const forward = lease?.proxy && (!mayBrowse || browse?.kind === "hosted" || browse?.kind === "vendor") ? lease : null;
       // A browsing step on an install with the door says whether it is held
       // to its list, and which tier its browser falls in (browse-egress.ts).
       push("info", browse ? browseNetworkLine(network, clockEnv.FOLDRUN_BROWSER_VENDOR, { hosted: browse.kind === "hosted", vendorDoor: browse.kind === "vendor" }) : networkLine(network, forward ? forward.enforce === true || !!runHosts : null));
@@ -5241,7 +5240,7 @@ async function runStepBody(
         ...scriptSpecs.filter((sc) => sc.secrets !== "proxied").map((sc) => sc.name),
         // web proxies its keys — unless it may browse: a remote browser's key
         // goes into a websocket, and cookie and login secrets into the page.
-        ...(scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse")) ? ["web (browse)"] : []),
+        ...(mayBrowse ? ["web (browse)"] : []),
         ...(allowed.includes("Bash") ? ["bash"] : []),
       ];
       const declared = Object.keys(liveSecrets);
@@ -5658,6 +5657,7 @@ async function runStepBody(
             FOLDRUN_WORKSPACE: path.basename(workspaceRoot),
             ...(testRun ? testModeEnv() : {}),
             ...sandboxEnvSecrets,
+            ...(mayBrowse ? { FOLDRUN_STEP_MEMORY_BYTES: String(Math.round(held.memGiB * 2 ** 30)) } : {}),
           }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
         ),
         emit: pushWatching,
@@ -6493,6 +6493,7 @@ async function runStepBody(
           })
         : null;
       const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>, budgetUsd: number | null, attemptSubagents: SubagentSpec[], consultTools: ReturnType<typeof buildConsultTools>) => executeStep({
+        setStepClock: scriptTools.setStepClock,
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,

@@ -72,7 +72,9 @@ const readOr: Read = (file) => {
  * inactive_file, v1 usage less total_inactive_file. Null when no limit is found, or that cgroup's memory.stat cannot
  * say how much is cache: counting cache as used would stop commands the kernel would have made room for.
  */
-export function cgroupMemory(read: Read = readOr): { used: number; limit: number } | null {
+// Observation can report raw usage even where memory.stat is unavailable.
+// Only the working set is ever used to stop commands.
+export function cgroupMemory(read: Read = readOr, measure: "working" | "raw" = "working"): { used: number; limit: number } | null {
   const v2 = read("/sys/fs/cgroup/cgroup.controllers") !== null;
   const base = v2 ? "/sys/fs/cgroup" : "/sys/fs/cgroup/memory";
   // Every level with a limit is read, and the one nearest its own limit is the one that counts (Codex: a 2 GiB
@@ -86,8 +88,8 @@ export function cgroupMemory(read: Read = readOr): { used: number; limit: number
     // Unreadable is no sample, never zero (Codex): a level that cannot say is skipped, an ancestor may still.
     if (!usageRaw) continue;
     const usage = Number(usageRaw);
-    const inactive = new RegExp(`^${v2 ? "inactive_file" : "total_inactive_file"} (\\d+)$`, "m").exec(read(`${dir}/memory.stat`) ?? "")?.[1];
-    if (!(usage >= 0) || inactive === undefined) continue;
+    const inactive = measure === "raw" ? "0" : new RegExp(`^${v2 ? "inactive_file" : "total_inactive_file"} (\\d+)$`, "m").exec(read(`${dir}/memory.stat`) ?? "")?.[1];
+    if (!Number.isSafeInteger(usage) || usage < 0 || inactive === undefined) continue;
     const used = Math.max(0, usage - Number(inactive));
     if (!best || used / limit > best.used / best.limit) best = { used, limit };
   }
