@@ -1544,6 +1544,9 @@ export function webWarnings(front: Record<string, unknown>, opts: { chrome?: str
   const w = drift(engine, read.settings.user_agent, "web.browse.user_agent");
   if (w) out.push(w);
   for (const [name, id] of Object.entries(read.settings.identities ?? {})) {
+    // An identity pinned to its own build is not judged against the default one.
+    const pinned = id.version ?? (id.engine ? undefined : read.settings.version);
+    if (pinned && !/^(?:stable|latest)$/.test(pinned)) continue;
     const iw = drift(id.engine ?? engine, id.user_agent, `web.browse.identities.${name}.user_agent`);
     if (iw) out.push(iw);
   }
