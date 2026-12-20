@@ -13,6 +13,19 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [86.5.0] — 2026-12-20
+
+### New in the public API
+
+- `canRunCommand` from `@foldrun/core`
+- `canRunCommand` from `@foldrun/core/tool-names`
+- `stepFingerprintText` from `@foldrun/core/scan`
+
+- fix(check): fingerprint run-without-bash by step content; compute eligibility once (review) ([3f78cb8](https://github.com/foldrun-io/foldrun-core/commit/3f78cb8))
+- fix(check): run-without-bash names explicit denials, skips unreadable YAML (review) ([4227761](https://github.com/foldrun-io/foldrun-core/commit/4227761))
+- fix(check): run-without-bash covers headerless agents and names an explicit denial (review) ([a42b5e9](https://github.com/foldrun-io/foldrun-core/commit/a42b5e9))
+- feat(check): warn when a flow's run: step names an agent without Bash ([6fc654e](https://github.com/foldrun-io/foldrun-core/commit/6fc654e))
+
 ## [86.4.2] — 2026-12-20
 
 - fix(converse): leave out cache points Bedrock refuses for Ergo and Kimi ([a6a5a79](https://github.com/foldrun-io/foldrun-core/commit/a6a5a79))
