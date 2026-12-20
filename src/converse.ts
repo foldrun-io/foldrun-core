@@ -67,9 +67,18 @@ function mediaBlock(b: Json, notes: string[]): Json | null {
  */
 export function toConverse(req: Json): Json {
   req = resolveDeferredTools(req);
-  const out: Json = { model: String(req.model ?? "") };
+  const model = String(req.model ?? "");
+  const out: Json = { model };
+  const ergo = /^(?:[a-z0-9-]+\.)?amazon\.ergo(?:[-.:]|$)/.test(model);
+  const kimi = /^(?:[a-z0-9-]+\.)?moonshotai\.kimi(?:[-.:]|$)/.test(model);
   let points = 0;
-  const point = (): Json | null => (points < CONVERSE_MAX_CACHE_POINTS ? (points++, { cachePoint: { type: "default" } }) : null);
+  function addCachePoint(blocks: Json[]) {
+    const previous = blocks[blocks.length - 1];
+    if (!previous || kimi || points >= CONVERSE_MAX_CACHE_POINTS) return;
+    if (ergo && (previous.toolSpec || previous.toolResult)) return;
+    blocks.push({ cachePoint: { type: "default" } });
+    points++;
+  }
 
   const system: Json[] = [];
   if (typeof req.system === "string") {
@@ -77,10 +86,7 @@ export function toConverse(req: Json): Json {
   } else if (Array.isArray(req.system)) {
     for (const b of req.system as Json[]) {
       if (b?.type === "text" && typeof b.text === "string" && b.text) system.push({ text: b.text });
-      if (hasCacheMark(b)) {
-        const p = point();
-        if (p && system.length) system.push(p);
-      }
+      if (hasCacheMark(b)) addCachePoint(system);
     }
   }
 
@@ -94,10 +100,7 @@ export function toConverse(req: Json): Json {
         inputSchema: { json: t.input_schema ?? { type: "object", properties: {} } },
       },
     });
-    if (hasCacheMark(t)) {
-      const p = point();
-      if (p) tools.push(p);
-    }
+    if (hasCacheMark(t)) addCachePoint(tools);
   }
 
   const messages: Json[] = [];
@@ -146,10 +149,7 @@ export function toConverse(req: Json): Json {
         if (mb) content.push(mb);
       }
       // thinking / redacted_thinking of an earlier turn: not sent back.
-      if (hasCacheMark(b) && content.length) {
-        const p = point();
-        if (p) content.push(p);
-      }
+      if (hasCacheMark(b)) addCachePoint(content);
     }
     for (const n of notes) content.push({ text: n });
     // Converse wants a text block beside a document (Codex review).
@@ -160,10 +160,7 @@ export function toConverse(req: Json): Json {
   // after the last message's content (Codex review).
   if (req.cache_control && messages.length) {
     const last = messages[messages.length - 1].content as Json[];
-    if (!last.length || !last[last.length - 1].cachePoint) {
-      const p = point();
-      if (p) last.push(p);
-    }
+    if (!last[last.length - 1]?.cachePoint) addCachePoint(last);
   }
   out.messages = messages;
   if (system.length) out.system = system;
