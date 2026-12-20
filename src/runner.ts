@@ -3677,9 +3677,10 @@ async function runStepBody(
       supply,
       modelRoute,
     } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox),
-      browser => push(browser.kind === "browse.phase" || browser.kind === "browser.memory" ? "info" : "error",
+      browser => push(browser.kind === "browse.phase" || browser.kind === "browser.memory" || browser.kind === "browser.launch" ? "info" : "error",
         browser.kind === "browser.memory" ? `browser.memory ${browser.percent}%` :
         browser.kind === "browser.oom" ? browser.kind :
+        browser.kind === "browser.launch" ? `browser.launch ${browser.engine} ${browser.version}${browser.fallbackReason ? ` (asked for ${browser.requestedEngine}: ${browser.fallbackReason})` : ""}` :
         `${browser.kind} ${browser.phase}${"edge" in browser ? " " + browser.edge : ""} ${browser.ms}ms`, { browser }));
     disposeScripts = scriptTools.dispose;
     closeApiTools = apiTools.close;

@@ -16,7 +16,7 @@ import {
   BROWSE_WRITE_ACTIONS, RERAN_ON_FULL, browseActionNames, browserPodLine, classifyCall, describeWrites,
   paidWebActions, parseBrowserPod, podAt, podLossDecision, podTriesLine, readPodEvents, slimBrowseBlocker,
 } from "../src/browser-pod.ts";
-import { WEB_BROWSE_ACTIONS } from "../src/providers.ts";
+import { browseSettingsEnv, readBrowseSettings, WEB_BROWSE_ACTIONS } from "../src/providers.ts";
 import { executeStep, type QueryFn } from "../src/step-exec.ts";
 import { parseDriverLine, type RunInContainerArgs, type ContainerStepOutcome } from "../src/run-container.ts";
 import { startFlowRun, waitForRun, recordAttempt } from "../src/runner.ts";
@@ -110,6 +110,15 @@ test("what the step start can see needs a browser in the step", () => {
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "lightpanda" })!, /lightpanda runs in the agent's sandbox/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "obscura" })!, /obscura/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_LIVE: "1" })!, /live/);
+  assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_VERSION: "beta" })!, /pinned/);
+  const named = readBrowseSettings({ identities: { version: { locale: "en-US" } } });
+  assert.equal(named.error, undefined);
+  assert.equal(slimBrowseBlocker(browseSettingsEnv(named.settings)), null);
+  const pinned = readBrowseSettings({ identities: { desk: { version: 153 } } });
+  assert.equal(pinned.error, undefined);
+  assert.equal(pinned.settings.identities?.desk.version, "153");
+  assert.match(slimBrowseBlocker(browseSettingsEnv(pinned.settings))!, /pinned/);
+  assert.match(readBrowseSettings({ identities: { desk: { version: "1..2" } } }).error!, /identities\.desk\.version/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_EXTENSIONS: "ext" })!, /extensions/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_VENDOR: "browserbase" })!, /browserbase/);
 });

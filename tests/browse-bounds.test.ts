@@ -219,3 +219,15 @@ test("only successful live transitions keep or release the memory sampler", asyn
   built.dispose!();
   assert.equal(active(), 0);
 });
+
+test("browser.launch crosses fd 3 and the driver with only validated launch details", () => {
+  const events: BrowserEvent[] = [];
+  const trail = browseTrail(e => events.push(e));
+  const launch = { kind: "browser.launch", engine: "chromium", requestedEngine: "chrome", version: "153.0.2.1", fallbackReason: "missing" };
+  for (const e of [{ ...launch, url: "private" }, { ...launch, version: "private" }, { ...launch, fallbackReason: "private" }, { ...launch, engine: "chrome" }]) {
+    trail.read(Buffer.from(JSON.stringify(e) + "\n"));
+  }
+  assert.deepEqual(events.slice(1), [launch]);
+  const record = { e: "event", type: "info", text: "", browser: launch };
+  assert.deepEqual(parseDriverRecord(JSON.stringify(record)), record);
+});
