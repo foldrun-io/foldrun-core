@@ -5796,6 +5796,7 @@ async function runStepBody(
           return stand;
         }
         firstGo = false;
+        const goId = a.resume ? undefined : newAttemptId();
         // A fresh go is on the supply its args carry (a retry after a
         // re-attached fallback is back on the primary); a re-attach keeps it.
         if (!a.resume) {
@@ -5815,6 +5816,12 @@ async function runStepBody(
             const stand = { ...lastOut, timing: null, sideCostUsd: 0 };
             goesNotStarted.add(stand);
             return stand;
+          }
+          // Register before the final gate. A viewer outage disables only the cast.
+          if (mayBrowse && goId && lease?.liveAttempt) {
+            try { await lease.liveAttempt(goId); }
+            catch { a = { ...a, env: { ...a.env, FOLDRUN_BROWSER_LIVE_VIEW: "0" } }; }
+            if (runRefused(runId)) await lease.liveAttempt(null).catch(() => {});
           }
           // Funded — but a sibling's funding may have been refused while this
           // go waited for its answer: the run-wide gate again, after the last
@@ -5841,7 +5848,6 @@ async function runStepBody(
         if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
         if (a.input.hookAsk) a = { ...a, input: { ...a.input, hookAsk: { ...a.input.hookAsk, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
         // Last in the environment: no declared secret stands in for it.
-        const goId = a.resume ? undefined : newAttemptId();
         if (goId) a = { ...a, env: { ...a.env, [ATTEMPT_ID_ENV]: goId } };
         sandboxGoId = goId;
         lastArgs = a;
@@ -5939,6 +5945,7 @@ async function runStepBody(
             } else step.goes = (step.goes ?? []).filter((g) => g !== goRow);
           }
           sandboxGoId = undefined;
+          if (mayBrowse && goId && !out?.deferred) await lease?.liveAttempt?.(null).catch(() => {});
           // That sandbox is over, whatever comes next (a retry on another
           // supply, a re-run on full, backoff): its questions are closed now,
           // not when the whole step is (FOL-655). A step sent back for room

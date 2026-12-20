@@ -1523,3 +1523,50 @@ test("explicit model and effort return on attempt one after a retry and loop", a
     ]);
   });
 });
+
+for (const retry of [false, true]) test(`funding refused during live registration prevents the ${retry ? "retry" : "first launch"} and clears the attempt`, async () => {
+  let ran = 0;
+  const registrations: (string | null)[] = [];
+  const registering = Promise.withResolvers<void>();
+  const refused = Promise.withResolvers<void>();
+  await withHooks(async a => {
+    ran++;
+    a.emit("error", "API Error: 529 Overloaded");
+    return bad(2);
+  }, () => null, async () => {
+    const before = { egress: platform.egress, stepAdmit: platform.stepAdmit };
+    const ws = workspaceDir("acme", "desk");
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ndescription: browses\ntools: [web]\n---\nWork.");
+    fs.mkdirSync(path.join(ws, "tools/web"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "tools/web/tool.md"), "---\ntransport: script\nname: web\nrun: run.mjs\ndescription: web\nargs:\n  action: which\n---\n");
+    fs.writeFileSync(path.join(ws, "tools/web/run.mjs"), "");
+    registerPlatform({
+      egress: { lease: async () => ({
+        url: "http://egress.test/e/tok", commit: async () => {}, drainLog: async () => [], release: async () => {},
+        liveAttempt: async id => {
+          registrations.push(id);
+          if (id && ran === Number(retry)) {
+            registering.resolve();
+            await refused.promise;
+          }
+        },
+      }) },
+      stepAdmit: async a => {
+        if (a.step !== 1 || a.resume) return null;
+        await registering.promise;
+        setImmediate(refused.resolve);
+        return "no credit";
+      },
+    });
+    try {
+      const run = startFlowRun("acme", "desk", [step(), step({ agent: "fixer" })], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 10_000);
+      assert.equal(done?.billingRefused, "no credit");
+      assert.equal(ran, Number(retry));
+      assert.deepEqual(registrations.map(Boolean), retry ? [true, false, true, false] : [true, false]);
+      if (retry) assert.equal(executionMeter(done!, done!.steps[0].executionId!).tokenCostUsd, 2);
+    } finally {
+      registerPlatform(before);
+    }
+  });
+});
