@@ -13,6 +13,20 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [87.0.0] — 2026-12-20
+
+### Breaking changes
+
+- `ScanOptions` from `@foldrun/core/scan` — effortRunsAs changed
+
+- test(models): drop the sonnet[1m] case with its engine change ([93b3cba](https://github.com/foldrun-io/foldrun-core/commit/93b3cba))
+- revert(models): leave sonnet[1m] engine handling as on main (out of scope) ([f37fc84](https://github.com/foldrun-io/foldrun-core/commit/f37fc84))
+- fix(models): sonnet[1m] on direct supply; keep the public effort-check callback (review) ([2e49370](https://github.com/foldrun-io/foldrun-core/commit/2e49370))
+- fix(models): keep the change to Claude-name routing; drop run tier handling; no alias redaction (review) ([6811374](https://github.com/foldrun-io/foldrun-core/commit/6811374))
+- fix(models): qualified tiers checked and trimmed everywhere; explicit Claude family on direct supply (review) ([92c2c7c](https://github.com/foldrun-io/foldrun-core/commit/92c2c7c))
+- fix(models): keep tiers, implicit models and subagent tiers on the default provider (review) ([bafbf82](https://github.com/foldrun-io/foldrun-core/commit/bafbf82))
+- fix(models): a Claude name runs on Anthropic, not the organization's default provider ([6c61df6](https://github.com/foldrun-io/foldrun-core/commit/6c61df6))
+
 ## [86.5.0] — 2026-12-20
 
 ### New in the public API
