@@ -71,7 +71,7 @@ import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } fr
 import { ASK_TOOL, PEER_TOOLS, PaidWait, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
 import { sendPlainNotification } from "./notify.ts";
 import { readMailFace } from "./mail.ts";
-import { TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames } from "./tool-names.ts";
+import { canRunCommand, TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import {
   type PlacementKind,
@@ -3893,7 +3893,7 @@ async function runStepBody(
       const writtenRule = written ?? runStepProblems(step as unknown as FlowStep)[0]?.replace(/^(?:run|retry): — /, "");
       const why = writtenRule
         ? writtenRule
-        : !allowed.includes("Bash")
+        : !canRunCommand(allowed)
           ? "this agent may not use Bash (its tools:, disallowedTools: or permissionMode: plan), and a run: line runs with the agent's own rights"
         : step.verify !== undefined && /^\s*judge:/i.test(step.verify)
           ? "verify: judge: is a model call; a run: line checks its work with contains:, matches:, file: or a shell command"

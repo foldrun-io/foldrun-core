@@ -36,6 +36,7 @@ import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-sc
 import { CallCounter, callKeysFor, REFUSALS_BEFORE_STOP, type Limits } from "./limits.ts";
 import { classifyCall, podAt, readPodEvents, type BrowserPodOutcome, type CallKind, type ClassifyContext } from "./browser-pod.ts";
 import { toolGrants } from "./mcp-specs.ts";
+import { canRunCommand } from "./tool-names.ts";
 import { toolTitle, validDisplay } from "./tool-titles.ts";
 
 /** The most memory files one call may change while memory.before hooks are on: each is asked about, in turn. */
@@ -817,7 +818,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     };
     if (opts.commandInSandbox !== true) return refuse("a run: line runs only inside its sandbox, and this executor is not in one");
-    if (!opts.allowed.includes("Bash")) return refuse("this agent may not use Bash (its tools: or disallowedTools:), and a run: line runs with the agent's own rights");
+    if (!canRunCommand(opts.allowed)) return refuse("this agent may not use Bash (its tools: or disallowedTools:), and a run: line runs with the agent's own rights");
     let command = opts.command;
     const first = checkBashInput({ command });
     if (!first.ok) return refuse(first.reason ?? "the shell check refused it");

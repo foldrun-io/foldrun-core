@@ -234,6 +234,11 @@ export function grantedBuiltinNames(front: { tools?: unknown; disallowedTools?: 
   });
 }
 
+/** A run: step needs Bash in the agent's effective tool grants. */
+export function canRunCommand(allowed: readonly string[]): boolean {
+  return allowed.includes("Bash");
+}
+
 /** Everything a run may call after `disallowedTools:`, expanded: SDK tools
  *  by name (write → Read Write Edit Glob Grep, less what is denied), platform
  *  groups by name, project tools as `[[name]]` so a built-in of the same name

@@ -52,7 +52,7 @@ import { namedSupplyModel } from "./model-supply.ts";
 import { FRONTMATTER } from "./frontmatter-fields.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
-import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
+import { canRunCommand, grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
@@ -335,6 +335,13 @@ export const SCAN_RULES: readonly ScanRule[] = [
     level: "warn",
     title: "A field foldrun no longer reads",
     help: "Delete `max_output_tokens:`. Move a flow line's model or effort to the agent, the flow's top or the retry mapping. Replace an agent's size: and resources: with the compute: line named in the finding.",
+  },
+  {
+    id: "flow/run-without-bash",
+    category: "config",
+    level: "warn",
+    title: "A run: step names an agent that cannot use Bash",
+    help: "Give the agent `code` in tools:, or run the command as an agent that has it.",
   },
   {
     id: "config/agent-setting-wins",
@@ -2351,6 +2358,13 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     const warned = new Set<string>();
     for (const step of info.steps) {
       if (step.subflow) continue;
+      if (step.run !== undefined) {
+        const agent = settings.get(`agents/${step.agent}/agent.md`);
+        if (agent && !canRunCommand([...grantedToolSet(agent)])) {
+          push("flow/run-without-bash", fl.file, step.line, `step ${step.group} [[${step.agent}]]`,
+            `Flow ${info.name}, step ${step.group} [[${step.agent}]] has a run: command, but the agent cannot use Bash. Give the agent \`code\` in tools:, or run the command as an agent that has it.`);
+        }
+      }
       for (const name of [step.run === undefined ? step.agent : undefined, step.onFail, ...(step.delegate ?? [])]) {
         if (!name || warned.has(name)) continue;
         const agent = settings.get(`agents/${name}/agent.md`);
