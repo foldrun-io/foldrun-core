@@ -1168,6 +1168,7 @@ try {
     null,
     keepIn.readable,
     (browser) => emit(browser.kind === "browser.crash" || browser.kind === "browse.timeout" ? "error" : "info",
+      browser.kind === "browser.launch" ? "browser.launch " + browser.engine + " " + browser.version + (browser.fallbackReason ? " (fallback: " + browser.fallbackReason + ")" : "") :
       browser.kind === "browser.memory" ? "browser.memory " + browser.percent + "%" :
       browser.kind + " " + browser.phase + (browser.edge ? " " + browser.edge : "") + " " + browser.ms + "ms", { browser }),
     gate,

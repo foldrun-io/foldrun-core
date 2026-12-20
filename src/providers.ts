@@ -578,9 +578,8 @@ export interface BrowseSettings {
   headless?: boolean;
   /** Which build of the engine to run: a Chrome release channel
    *  (`stable`/`beta`/`dev`) or a label naming a binary installed in the
-   *  image (`/opt/browser/<engine>/<version>/`). Unset is the pinned
-   *  default. Resolved in the tool, which falls back to the default and
-   *  says so when the named build is not installed. */
+   *  image (`/opt/browser/<engine>/<version>/`). Cloud calls require
+   *  the named build when set. */
   version?: string;
   /** true keeps the browser and its open page alive between this agent's
    *  calls in a step, so a multi-step form can be driven one step per call.
@@ -639,8 +638,7 @@ export const WEB_BROWSE_ACTIONS = [
 // are engine names; "chrome" and "safari" are what everyone else calls those
 // browsers, and a file should read the way the room talks. Both spellings are
 // accepted forever: agents written before this keep working, and the engine
-// names remain the truth underneath (chrome here is the open-source Chromium
-// build, not the branded Chrome; safari is WebKit, Safari's engine).
+// names remain the truth underneath (safari is WebKit, Safari's engine).
 const BROWSE_ENGINE_ALIASES: Record<string, "chrome" | "chromium" | "firefox" | "webkit" | "lightpanda" | "obscura"> = {
   // `chrome` is the branded Google Chrome (Playwright channel "chrome"), where
   // the image has it; `chromium` is the open-source build. Same engine, a
@@ -658,7 +656,7 @@ const BROWSE_ENGINE_ALIASES: Record<string, "chrome" | "chromium" | "firefox" | 
   // raster PDF), light like Lightpanda; no request interception.
   obscura: "obscura",
 };
-// Six engines, chromium the default. The list a refusal prints, so a person
+// Six engines, chrome by default in the cloud. The list a refusal prints, so a person
 // sees every spelling that works (webkit is safari's engine name and is
 // accepted too, as an alias, not a seventh browser).
 export const BROWSE_ENGINES = ["chromium", "chrome", "firefox", "safari", "lightpanda", "obscura"] as const;
@@ -720,8 +718,13 @@ function browseList(v: unknown): string[] | null {
 }
 // What one identity may carry: the block's own settings, and the call
 // arguments that describe who the browser is rather than what one call does.
-const IDENTITY_KEYS = ["engine", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "proxy", "headers", "geolocation", "permissions", "color_scheme", "block"] as const;
+const IDENTITY_KEYS = ["engine", "version", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "proxy", "headers", "geolocation", "permissions", "color_scheme", "block"] as const;
 const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
+
+function browseVersion(v: unknown): string | undefined {
+  const label = typeof v === "string" || typeof v === "number" ? String(v).trim() : "";
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(label) && !label.includes("..") ? label : undefined;
+}
 
 /** One named identity, checked the way the block is: text values, an
  *  engine that exists, secrets by NAME, a cookie with its domain. */
@@ -733,6 +736,12 @@ function readIdentity(name: string, raw: unknown): { identity?: Record<string, s
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!(IDENTITY_KEYS as readonly string[]).includes(k)) return { error: `${where}.${k} is not an identity setting — they are ${IDENTITY_KEYS.join(", ")}.` };
     if (v === undefined || v === null || v === "") continue;
+    if (k === "version") {
+      const version = browseVersion(v);
+      if (!version) return { error: `${where}.version: ${JSON.stringify(v)} — a plain label like stable, beta, dev, or a build name.` };
+      out.version = version;
+      continue;
+    }
     if (k === "headers") {
       if (!v || typeof v !== "object" || Array.isArray(v)) return { error: `${where}.headers must be a map of header to value.` };
       out.headers = JSON.stringify(v);
@@ -998,8 +1007,8 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
       continue;
     }
     if (k === "version") {
-      const val = String(v).trim();
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(val)) return { settings, rest: left(rest), error: `web.browse.version: ${JSON.stringify(v)} — a plain label like stable, beta, dev, or a build name (letters, digits, dot, dash, underscore).` };
+      const val = browseVersion(v);
+      if (!val) return { settings, rest: left(rest), error: `web.browse.version: ${JSON.stringify(v)} — a plain label like stable, beta, dev, or a build name (letters, digits, dot, dash, underscore).` };
       settings.version = val;
       continue;
     }
@@ -1523,7 +1532,7 @@ export function webWarnings(front: Record<string, unknown>, opts: { chrome?: str
   }
   const read = readBrowseSettings(browse);
   if (read.error) return out;
-  const engine = read.settings.engine ?? "chromium";
+  const engine = read.settings.engine ?? (opts.chrome && !read.settings.extensions && !read.rest ? "chrome" : "chromium");
   // Only an engine that IS Chrome sends Chrome's client hints; a Chrome UA on
   // Firefox is a different (deliberate) disguise this does not judge. Each
   // engine against its own version: chromium is Playwright's build (1.63's is
@@ -1535,6 +1544,9 @@ export function webWarnings(front: Record<string, unknown>, opts: { chrome?: str
   const w = drift(engine, read.settings.user_agent, "web.browse.user_agent");
   if (w) out.push(w);
   for (const [name, id] of Object.entries(read.settings.identities ?? {})) {
+    // An identity pinned to its own build is not judged against the default one.
+    const pinned = id.version ?? (id.engine ? undefined : read.settings.version);
+    if (pinned && !/^(?:stable|latest)$/.test(pinned)) continue;
     const iw = drift(id.engine ?? engine, id.user_agent, `web.browse.identities.${name}.user_agent`);
     if (iw) out.push(iw);
   }

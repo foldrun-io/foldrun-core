@@ -32,6 +32,7 @@ import {
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, runBudgetOverride, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { toolOwners, DEFAULT_STEP_LIMITS, readLimits } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
+import { isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
 import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
@@ -1518,6 +1519,7 @@ export function agentContext(
   bare = false,
   localEnv: Record<string, string> = {},
   reattaching = false,
+  reportBrowser?: BrowserReporter,
 ) {
   // agentDir is <data>/<tenant>/projects/<workspace>/agents/<agent>, so the
   // workspace a secret should resolve against is two levels up.
@@ -2208,6 +2210,7 @@ export function agentContext(
     runtime.interpreters,
     exec,
     keepIn.readable,
+    reportBrowser,
   );
   // Dynamic: the date moves daily, and would otherwise invalidate every
   // layer behind it once a day.
@@ -3328,6 +3331,7 @@ async function runStepBody(
   let fileDir: string | null = null;
   let localHome: string | undefined;
   let localEnv: Record<string, string> = {};
+  let disposeScripts: (() => void) | undefined;
   /** tools: [symbols] in process: its servers' folder goes with the step (finally). */
   let disposeSymbols: (() => void) | null = null;
   /** A WebSocket tool's socket ends with the step, however it ended (FOL-681). */
@@ -3683,7 +3687,13 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox));
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox),
+      browser => push(browser.kind === "browse.phase" || browser.kind === "browser.memory" || browser.kind === "browser.launch" ? "info" : "error",
+        browser.kind === "browser.memory" ? `browser.memory ${browser.percent}%` :
+        browser.kind === "browser.oom" ? browser.kind :
+        browser.kind === "browser.launch" ? `browser.launch ${browser.engine} ${browser.version}${browser.fallbackReason ? ` (asked for ${browser.requestedEngine}: ${browser.fallbackReason})` : ""}` :
+        `${browser.kind} ${browser.phase}${"edge" in browser ? " " + browser.edge : ""} ${browser.ms}ms`, { browser }));
+    disposeScripts = scriptTools.dispose;
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this agent holds no tools — it only writes the summary");
@@ -3725,9 +3735,12 @@ async function runStepBody(
       { source: "plan or install", values: { ...await platform.sandboxComputeCaps?.(tenant) } },
     ];
     const commandStep = step.run !== undefined;
+    // Network policy treats any tool named web as browsing (unchanged); the
+    // browser memory preset and telemetry are only for the gallery's own web tool.
     const mayBrowse = !commandStep && grantsBrowsing(scriptSpecs, clockEnv);
+    const galleryBrowse = mayBrowse && scriptSpecs.some(isGalleryWeb);
     const baseline = SIZES[Math.min(sizeCap(step.sizeUp ?? "large")!, classCeiling ?? SIZES.length) - 1];
-    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, mayBrowse);
+    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, galleryBrowse);
     const small = computeOfClass("small");
     const heavy = computeOfClass("heavy");
     const fits = (cap: ReturnType<typeof computeOfClass>) => Number(limits.cpus) <= cap.vcpu &&
@@ -3737,7 +3750,7 @@ async function runStepBody(
     const size: SizeClass = fits(small) ? "small" : hasHeavyRoom ? "heavy" : baseline;
     // Retry presets can raise only omitted dimensions. Record whether the
     // next preset would actually have more memory or disk before suggesting it.
-    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps, mayBrowse);
+    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps, galleryBrowse);
     if (anyMemoryMi(retry.memory) <= anyMemoryMi(limits.memory) && anyMemoryMi(retry.disk) <= anyMemoryMi(limits.disk)) {
       step.sizeCeiling = size;
     }
@@ -4358,7 +4371,12 @@ async function runStepBody(
     // there. Kept apart from `lastRefusal` — that one decides whether to
     // fall back, this one is what a person reads afterwards.
     let refusalWhy = "";
+    let reportedBrowserOom = false;
     const pushWatching: typeof push = (type, text, extra) => {
+      if (extra?.browser?.kind === "browser.oom") {
+        if (reportedBrowserOom) return;
+        reportedBrowserOom = true;
+      }
       // A command step's errors are its command's own words (its stderr may say "Connection refused" or quote an
       // API error): never a model refusal or a cut connection, so nothing runs it again by itself (FOL-667).
       if (!commandStep && type === "error" && isProviderRefusal(text)) lastRefusal = text;
@@ -5669,7 +5687,7 @@ async function runStepBody(
             FOLDRUN_WORKSPACE: path.basename(workspaceRoot),
             ...(testRun ? testModeEnv() : {}),
             ...sandboxEnvSecrets,
-            ...(mayBrowse ? { FOLDRUN_STEP_MEMORY_BYTES: String(Math.round(held.memGiB * 2 ** 30)) } : {}),
+            ...(galleryBrowse ? { FOLDRUN_STEP_MEMORY_BYTES: String(Math.round(held.memGiB * 2 ** 30)) } : {}),
           }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
         ),
         emit: pushWatching,
@@ -5712,7 +5730,8 @@ async function runStepBody(
         checkpoint: (ref: string, consumed: number, cursor?: "line" | "seq") => {
           // Another sandbox than the one on the record (not a re-attach to it, which also checkpoints at 0).
           const fresh = step.sandbox?.ref !== ref;
-          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), ...(cursor ? { cursor } : {}) };
+          const eventsFrom = fresh ? step.events.length : step.sandbox?.eventsFrom;
+          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), eventsFrom, ...(cursor ? { cursor } : {}) };
           // With the sandbox, the id it was started with: what a driver that
           // inherits this run keeps when it re-attaches.
           if (sandboxGoId) step.attemptId = sandboxGoId;
@@ -5904,7 +5923,19 @@ async function runStepBody(
             step.placementWait = null;
             save();
           }
+          // Copy-out may have been interrupted after the executor reported the
+          // OOM. Older checkpoints have only the sandbox start time.
+          const resumed = a.resume && step.sandbox;
+          reportedBrowserOom = !!resumed && step.events.some((e, i) => e.browser?.kind === "browser.oom" &&
+            (resumed.eventsFrom === undefined ? e.t >= resumed.since : i >= resumed.eventsFrom));
           out = await runIsolated(a);
+          // Kubernetes normally reports this before copy-out. An executor
+          // can also confirm the OOM solely through its returned reason.
+          if (galleryBrowse && !reportedBrowserOom && out.status === "failed" &&
+              /^OOMKilled(?: \(exit \d+\))?$/.test(out.reason ?? "")) {
+            push("error", `sandbox ended: ${out.reason} — the sandbox ran out of memory`,
+              { browser: { kind: "browser.oom", limitBytes: Math.round(sandboxHeld.memGiB * 2 ** 30) } });
+          }
           // The executor is done with its sandbox: no wait for a machine goes into the outcome's save (Codex r5).
           step.placementWait = null;
           // Its bytes, now: whatever this go leads to next (a retry in a
@@ -6785,6 +6816,7 @@ async function runStepBody(
     step.status = "failed";
     push("error", err instanceof Error ? err.message : String(err));
   } finally {
+    disposeScripts?.();
     // The delegate door's service, when the step ended by throwing before
     // its lease was released: its jobs are settled, not left hanging.
     if (serving) {

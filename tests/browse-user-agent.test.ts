@@ -67,10 +67,12 @@ test("the deploy reports them, with the image's Chrome from FOLDRUN_RUNNER_ENGIN
   }
 });
 
-test("engine chromium (the default) is compared with the image's Chromium, never Google Chrome's", () => {
+test("explicit chromium is compared with the image's Chromium, never Google Chrome's", () => {
   // Playwright 1.63's Chromium is 153 while Chrome stable is 154: a UA pinned
   // to Chrome/153 on chromium matches the browser that sends it.
-  const front = { web: { browse: { user_agent: UA153 } } };
+  const front = { web: { browse: { engine: "chromium", user_agent: UA153 } } };
+  const implicit = { web: { browse: { user_agent: UA153 } } };
+  assert.match(webWarnings(implicit, { chrome: "154.0.8037.58", chromium: "153.0.8010.12" })[0], /Chrome is 154/);
   assert.deepEqual(webWarnings(front, { chrome: "154.0.8037.58", chromium: "153.0.8010.12" }), [], "matches Chromium");
   assert.deepEqual(webWarnings(front, { chrome: "154.0.8037.58" }), [], "Chromium's version unknown: nothing compared");
   const w = webWarnings(front, { chrome: "153.0.8010.1", chromium: "154.0.8037.58" });
