@@ -10,6 +10,11 @@ test("a family, a pinned version, a full id or provider/model is a model name", 
   }
 });
 
+test("only the three qualified foldrun tiers are accepted", () => {
+  for (const tier of ["fast", "default", "max"]) assert.equal(modelWordProblem(`foldrun/${tier}`), null);
+  assert.match(modelWordProblem("foldrun/other")!, /names no provider/);
+});
+
 test("empty, several words, markup or a retired tier word is refused with the names to use", () => {
   assert.match(modelWordProblem("")!, /names a model — fable, opus, sonnet or haiku/);
   assert.match(modelWordProblem(undefined)!, /names a model/);

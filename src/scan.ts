@@ -47,7 +47,7 @@ import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, parseProvider, resolveEffort, REMOVED_OUTPUT_FIELD, type FlowStep } from "./store.ts";
 import { isPresetRef } from "./catalog.ts";
-import { claudeFamily, retiredModelWord, settingWord } from "./model-names.ts";
+import { claudeFamily, qualifiedSupplyTier, retiredModelWord, settingWord } from "./model-names.ts";
 import { namedSupplyModel } from "./model-supply.ts";
 import { FRONTMATTER } from "./frontmatter-fields.ts";
 import { reservedEnvName } from "./env-names.ts";
@@ -2148,7 +2148,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     if (schema) {
       for (const { key, modelName } of FRONTMATTER[schema]) {
         const model = modelName ? settingWord(data[key])?.trim() : undefined;
-        if (!model || retiredModelWord(model) || claudeFamily(model) || namedSupplyModel(model) || isPresetRef(model)) continue;
+        if (!model || retiredModelWord(model) || qualifiedSupplyTier(model) || claudeFamily(model) || namedSupplyModel(model) || isPresetRef(model)) continue;
         // An endpoint chosen in frontmatter has its own model catalog.
         const provider = schema === "agent" ? data.provider ?? workspaceProvider : workspaceProvider;
         if (schema !== "eval" && parseProvider(provider)?.baseUrl) continue;

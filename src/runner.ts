@@ -66,6 +66,7 @@ import type { DelegationResult, OperatorEvent } from "./operator.ts";
 import type { StepDelegation } from "./store.ts";
 import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-tool.ts";
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
+import { TIER_DEFAULTS } from "./engine-common.ts";
 import { providerOfName, settingWord } from "./model-names.ts";
 import { SYMBOLS_SERVER, SYMBOLS_TOOL, buildSymbolsTools, symbolsPromptLine } from "./symbols-tool.ts";
 import { ASK_TOOL, PEER_TOOLS, PaidWait, PersonWaits, applyOperatorEvent, closeOpenQuestions, askPromptLine, paidWaitLeftSec, retried, askTimeoutSec, buildAskTool, buildPeerTools, inboxReader, localPeerBus, peersPromptLine, sessionTurnPromptLine, type PeerInfo } from "./operator.ts";
@@ -2012,10 +2013,12 @@ export function agentContext(
       const headers = safeHeaders(Object.fromEntries(
         Object.entries(spec.headers).map(([k, v]) => [k, substitute(v)]),
       ), providerWarnings);
-      // The gateway resolves an explicitly selected Claude family to its latest id.
-      const models = modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && supply.door && isLatestFamily(modelRoute.model)
-        ? { ...spec.models, [modelRoute.model.toLowerCase()]: modelRoute.model.toLowerCase() }
-        : spec.models;
+      const models = { ...spec.models };
+      const family = modelRoute?.model.toLowerCase();
+      if (modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && isLatestFamily(family)) {
+        // The door resolves the family itself. A direct endpoint needs its latest id.
+        models[family] = supply.door ? family : TIER_DEFAULTS[family];
+      }
       providerEnv = providerEnvFor({
         baseUrl: spec.baseUrl,
         token: resolved,
@@ -4032,7 +4035,13 @@ async function runStepBody(
     // A run's foldrun/<tier> uses its account provider's tier mapping.
     const tier = supply.kind === "foldrun" ? qualifiedSupplyTier(step.model) : undefined;
     const tierId = supply.kind === "foldrun" && tier ? supply.tiers[tier] : undefined;
-    let model = resolveModel(tier ?? step.model);
+    if (!commandStep && supply.kind === "foldrun" && tier && !tierId) {
+      push("error", `foldrun/${tier} has no model mapped for ${SUPPLY_TITLES[supply.provider]}`);
+      step.status = "failed";
+      save();
+      return;
+    }
+    let model = resolveModel(step.model);
     if (supply.kind === "foldrun") {
       const id = modelRoute?.model ?? tierId;
       if (id) model = supply.door ? supplyModelName(supply.provider, id) : id;

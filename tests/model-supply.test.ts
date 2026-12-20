@@ -564,6 +564,39 @@ test("foldrun/fast selects the fast tier even when haiku has its own mapping", a
   }
 });
 
+test("an unmapped qualified tier fails before launch on empty and partial maps", async () => {
+  for (const noDoor of [false, true]) {
+    for (const tiers of [{}, { default: "other-id", haiku: "family-id" }]) {
+      await withAccount({ agentModel: "foldrun/fast", noDoor, supply: { kind: "foldrun", provider: "deepseek", tiers } }, async (c) => {
+        const done = await run();
+        assert.equal(done.status, "failed");
+        assert.match(events(done.steps[0]), /foldrun\/fast has no model mapped for DeepSeek/);
+        assert.equal(c.calls.length, 0);
+      });
+    }
+  }
+});
+
+test("a quoted qualified tier with surrounding spaces uses the direct provider's mapping", async () => {
+  await withAccount({ agentModel: '" foldrun/FAST "', noDoor: true, supply: { kind: "foldrun", provider: "deepseek", tiers: { fast: "fast-id" } } }, async (c) => {
+    const done = await run();
+    assert.equal(done.status, "completed", events(done.steps[0]));
+    assert.equal(sentModel(c), "fast-id");
+  });
+});
+
+test("direct Anthropic supply uses the latest explicit family and keeps the implicit default mapped", async () => {
+  const { engineModel, TIER_DEFAULTS } = await import("../src/engine-common.ts");
+  const supply: SupplyAnswer = { kind: "foldrun", provider: "anthropic", tiers: { default: "other-model" } };
+  for (const agentModel of ["sonnet", undefined]) {
+    await withAccount({ agentModel, noDoor: true, supply, supplyFor: () => supply }, async (c) => {
+      const done = await run();
+      assert.equal(done.status, "completed", events(done.steps[0]));
+      assert.equal(engineModel(sentModel(c), c.calls[0].env), agentModel ? TIER_DEFAULTS.sonnet : "other-model");
+    });
+  }
+});
+
 test("a named provider that cannot be had now fails the step with why — never quietly on the account's own provider", async () => {
   await withAccount(
     { supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentModel: "kimi/kimi-k2", supplyFor: () => ({ kind: "refused", reason: "moonshot is not available on this platform right now" }) },
