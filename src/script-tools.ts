@@ -509,21 +509,30 @@ export function scriptArgShape(args: Record<string, string>): Record<string, z.Z
 // The driver and the live owner use one synchronous interlock. A refused
 // operation is never retained for execution after a handback.
 export function browserGate(wait: (held: boolean) => void | false) {
-  let active = 0, finishing = false, changed: string | undefined;
+  let active = 0, finishing = false, changed: string | undefined, lost: string | undefined, holding = "live";
   let revoke: (() => void) | undefined;
   let release: (() => void) | undefined, settled = Promise.resolve();
   return {
     onControl(owner: { onControl: () => void }) { owner.onControl(); },
     busy: () => active > 0 || (finishing && !release),
-    enter(inspect = false, session = "live") {
+    enter(inspect = false, session = "live", end = false) {
+      // A revoke the owner never confirmed: it may still drive this browser.
+      if (lost && !(end && session === lost)) return `The handback of live session ${lost} was not confirmed, so a person may still be driving it. Close it with live=end session=${lost} before using the browser again.`;
       if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
-      if (changed && (!inspect || session !== changed)) return `A person drove the browser. Inspect the changed page with live=true session=${changed} before acting.`;
+      // Closing the browser is always safe; acting on it needs an inspection.
+      if (changed && !(end && session === changed) && (!inspect || session !== changed)) return `A person drove the browser. Inspect the changed page with live=true session=${changed} before acting.`;
       active++;
     },
-    leave(inspected = false, session = "live") { active--; if (inspected && changed === session) changed = undefined; },
+    leave(inspected = false, session = "live", ended = false) {
+      active--;
+      if (inspected && changed === session) changed = undefined;
+      if (ended && lost === session) lost = undefined;
+      if (ended && changed === session) changed = undefined;
+    },
     take(session = "live", onExpiry?: () => void) {
       if (active || finishing || release || (changed && changed !== session) || wait(true) === false) return false;
       revoke = onExpiry;
+      holding = session;
       settled = new Promise(resolve => { release = () => { changed = session; resolve(); }; });
       return true;
     },
@@ -533,10 +542,11 @@ export function browserGate(wait: (held: boolean) => void | false) {
       // through the same release as an explicit handback.
       revoke();
     },
-    release() {
+    release(unconfirmed = false) {
       if (!release) return;
       wait(false);
       release(); release = revoke = undefined;
+      if (unconfirmed) lost = holding;
     },
     finish() { finishing = true; return settled; },
   };
@@ -572,18 +582,20 @@ export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, con
   socket = "/opt/runner/job/live-control.sock") {
   const server = net.createServer(conn => {
     conn.on("error", () => {});
-    let taken = false;
-    const release = () => {
-      if (taken) gate.release();
+    let taken = false, revoked = false;
+    const release = (unconfirmed = false) => {
+      if (taken) gate.release(unconfirmed);
       taken = false;
       conn.setTimeout(0);
     };
-    conn.once("close", release);
+    // The socket closing after a revoke the owner never confirmed is not a handback.
+    conn.once("close", () => release(revoked));
     const lines = createInterface({ input: conn });
     lines.on("error", () => conn.destroy());
     lines.on("line", action => {
       const take = /^take ([A-Za-z0-9._-]{1,64})$/.exec(action);
       if (take && !taken) taken = gate.take(take[1], () => {
+        revoked = true;
         conn.write('"revoke"\n');
         conn.setTimeout(5000, () => conn.destroy());
       });
@@ -644,7 +656,8 @@ export function buildScriptTools(
         const inspect = /^(true|1)$/i.test(values.live || env.FOLDRUN_BROWSER_LIVE || "") &&
           Object.entries(values).every(([k, v]) => !v || ["action", "live", "session"].includes(k));
         const session = values.session || "live";
-        const denied = browserCall && gate?.enter(inspect, session);
+        const ending = /^end$/i.test(values.live || "");
+        const denied = browserCall && gate?.enter(inspect, session, ending);
         if (denied) return { content: [{ type: "text" as const, text: denied }], isError: true };
         const bounded = boundedWeb(spec, values, exec);
         const browse = sample && bounded && browserCall;
@@ -663,7 +676,7 @@ export function buildScriptTools(
             else if (live === "true" || live === "1") sessions.add(session);
           }
         } finally {
-          if (browserCall) gate?.leave(inspect && result?.code === 0, session);
+          if (browserCall) gate?.leave(inspect && result?.code === 0, session, ending && result?.code === 0);
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
             sampling = undefined;

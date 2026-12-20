@@ -742,6 +742,22 @@ test("only a successful inspection clears the handback interlock", async () => {
   gate.leave();
 });
 
+test("an unconfirmed revoke keeps the browser closed to the agent until live=end", async () => {
+  const { browserGate } = await import("../src/script-tools.ts");
+  const gate = browserGate(() => {});
+  assert.ok(gate.take("shop"));
+  gate.release(true);
+  assert.match(gate.enter(true, "shop")!, /not confirmed.*live=end session=shop/);
+  assert.match(gate.enter(false, "other")!, /not confirmed/);
+  assert.equal(gate.enter(false, "shop", true), undefined);
+  gate.leave(false, "shop", false);
+  assert.match(gate.enter(true, "shop")!, /not confirmed/);
+  assert.equal(gate.enter(false, "shop", true), undefined);
+  gate.leave(false, "shop", true);
+  assert.equal(gate.enter(), undefined);
+  gate.leave();
+});
+
 test("exhausted browser time leaves the ordinary question slots and allowance available", async () => {
   let now = 0, posts = 0;
   const waits = new PersonWaits(() => now);
