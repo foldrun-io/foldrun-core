@@ -556,7 +556,7 @@ test("tier words and an implicit model keep the account provider", async () => {
 test("direct Anthropic supply uses the latest explicit family and keeps the implicit default mapped", async () => {
   const { engineModel, TIER_DEFAULTS } = await import("../src/engine-common.ts");
   const supply: SupplyAnswer = { kind: "foldrun", provider: "anthropic", tiers: { default: "other-model" } };
-  for (const agentModel of ["sonnet", undefined]) {
+  for (const agentModel of ["sonnet", "sonnet[1m]", undefined]) {
     await withAccount({ agentModel, noDoor: true, supply, supplyFor: () => supply }, async (c) => {
       const done = await run();
       assert.equal(done.status, "completed", events(done.steps[0]));

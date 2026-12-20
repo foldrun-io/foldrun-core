@@ -47,7 +47,7 @@ import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
 import { parseFlow, parseProvider, resolveEffort, REMOVED_OUTPUT_FIELD, type FlowStep } from "./store.ts";
 import { isPresetRef } from "./catalog.ts";
-import { claudeFamily, retiredModelWord, settingWord } from "./model-names.ts";
+import { DEFAULT_MODEL, claudeFamily, retiredModelWord, settingWord } from "./model-names.ts";
 import { namedSupplyModel } from "./model-supply.ts";
 import { FRONTMATTER } from "./frontmatter-fields.ts";
 import { reservedEnvName } from "./env-names.ts";
@@ -121,8 +121,9 @@ export interface ScanOptions {
   accountCapsFile?: string;
   /** What an effort level runs at on the model this account's steps run on
    *  (a `model:` word or id, an effort word), and where — or null when that
-   *  is not known here (the CLI, offline: it knows no account's choice). */
-  effortRunsAs?: (model: string | undefined, effort: string) => { effort: string; model: string; on: string } | null;
+   *  is not known here (the CLI, offline: it knows no account's choice).
+   *  implicitModel is true when the scanner supplied DEFAULT_MODEL. */
+  effortRunsAs?: (model: string, effort: string, implicitModel: boolean) => { effort: string; model: string; on: string } | null;
   /** May this account's files name their own model endpoint (`provider:`)?
    *  False where a platform admin turned own keys off (models.byok): each
    *  one is config/own-model-key, an error, so the deploy is refused.
@@ -1919,7 +1920,7 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
  */
 function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], defaults: { model?: string; effort?: string }, runsAs: NonNullable<ScanOptions["effortRunsAs"]>, push: Push): void {
   const say = (file: string, line: number | undefined, effort: string, model: string | undefined, whence: string) => {
-    const r = runsAs(model, effort);
+    const r = runsAs(model ?? DEFAULT_MODEL, effort, model === undefined);
     if (!r || r.effort === effort) return;
     push(
       "config/effort-fitted",

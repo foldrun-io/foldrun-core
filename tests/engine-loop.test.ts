@@ -148,6 +148,22 @@ function both(name: string, fn: (on: On) => unknown) {
   }
 }
 
+test("a long-context Claude alias sends a wire model and preserves the requested betas", async (t) => {
+  const post = t.mock.method(globalThis, "fetch", async () => new Response(
+    'data: {"type":"message_start","message":{"id":"test"}}\n\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\ndata: {"type":"message_stop"}\n\n',
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  const options = {
+    model: "sonnet[1m]", tools: [],
+    env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-5", ANTHROPIC_CUSTOM_HEADERS: "Anthropic-Beta: other-beta" },
+  };
+  for await (const _ of foldrunQuery({ prompt: "go", options })) void _;
+  assert.equal(post.mock.callCount(), 1);
+  const [, init] = post.mock.calls[0].arguments;
+  assert.equal(JSON.parse(String(init?.body)).model, "claude-sonnet-5-5");
+  assert.equal(new Headers(init?.headers).get("anthropic-beta"), "other-beta,context-1m-2025-08-07");
+});
+
 test("no environment variable chooses the engine or drops the shell's sandbox — a secret's name is the tenant's to pick", () => {
   // A step's environment carries its secrets under names the tenant chose,
   // so a switch read from it would be the tenant's to throw. The choice is

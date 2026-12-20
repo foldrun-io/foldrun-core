@@ -117,8 +117,8 @@ function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions
   const { provider, tiers } = answer;
   const families = supplyFamilyModels(tiers);
   return {
-    effortRunsAs: (model, effort) => {
-      const named = namedSupplyModel(model);
+    effortRunsAs: (model, effort, implicitModel) => {
+      const named = implicitModel ? null : namedSupplyModel(model);
       const family = resolveModel(model);
       const mapped = isLatestFamily(family) ? families[family] : undefined;
       const id = named?.model ?? mapped ?? family;

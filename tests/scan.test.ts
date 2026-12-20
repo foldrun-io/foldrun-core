@@ -324,8 +324,9 @@ test("config/effort-fitted: an effort the account's model lacks is warned with w
   const { effortRunsAs } = await import("../src/model-supply.ts");
   // The account runs on foldrun's models, Gemini: default → gemini-3.8-flash.
   const tiers: Record<string, string> = { fast: "gemini-3.5-flash-lite", default: "gemini-3.8-flash", max: "gemini-4-argon" };
-  const gemini = (model = "default", effort: string) => {
-    const id = tiers[model] ?? model;
+  const gemini = (model: string, effort: string, implicitModel: boolean) => {
+    if (implicitModel) assert.equal(model.toLowerCase(), "sonnet");
+    const id = tiers[implicitModel ? "default" : model] ?? model;
     const runs = effortRunsAs("gemini", id, effort);
     return runs ? { effort: runs, model: id, on: "foldrun's models (Google Gemini)" } : null;
   };
