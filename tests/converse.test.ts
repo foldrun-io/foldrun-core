@@ -68,7 +68,7 @@ test("toConverse: messages, tools, tool results, cache points, inference config"
     messages: [
       { role: "user", content: "read a.txt" },
       { role: "assistant", content: [{ type: "thinking", thinking: "x", signature: "s" }, { type: "text", text: "ok" }, { type: "tool_use", id: "t1", name: "Read", input: { path: "a.txt" } }] },
-      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "hello" }] }, { type: "text", text: "and?", cache_control: { type: "ephemeral" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", cache_control: { type: "ephemeral" }, content: [{ type: "text", text: "hello" }] }, { type: "text", text: "and?", cache_control: { type: "ephemeral" } }] },
     ],
   });
   assert.equal(out.model, "us.amazon.ergo-1.0");
@@ -76,12 +76,39 @@ test("toConverse: messages, tools, tool results, cache points, inference config"
   assert.deepEqual(out.inferenceConfig, { maxTokens: 1000, temperature: 0.2, stopSequences: ["END"] });
   assert.equal(converseMaxTokens(out), 1000);
   const tc = out.toolConfig as { tools: unknown[]; toolChoice: unknown };
-  assert.deepEqual(tc.tools, [{ toolSpec: { name: "Read", description: "read a file", inputSchema: { json: { type: "object", properties: { path: { type: "string" } } } } } }, { cachePoint: { type: "default" } }]);
+  assert.deepEqual(tc.tools, [{ toolSpec: { name: "Read", description: "read a file", inputSchema: { json: { type: "object", properties: { path: { type: "string" } } } } } }]);
   assert.deepEqual(tc.toolChoice, { auto: {} });
   const msgs = out.messages as { role: string; content: Record<string, unknown>[] }[];
   assert.deepEqual(msgs.map((m) => m.role), ["user", "assistant", "user"]);
   assert.deepEqual(msgs[1].content, [{ text: "ok" }, { toolUse: { toolUseId: "t1", name: "Read", input: { path: "a.txt" } } }], "an earlier turn's thinking is not sent back");
   assert.deepEqual(msgs[2].content, [{ toolResult: { toolUseId: "t1", content: [{ text: "hello" }], status: "success" } }, { text: "and?" }, { cachePoint: { type: "default" } }]);
+});
+
+test("toConverse: model family governs explicit and automatic cache points", () => {
+  const cache_control = { type: "ephemeral" };
+  const text = { type: "text", text: "hi", cache_control };
+  const result = { type: "tool_result", tool_use_id: "t", content: "ok" };
+  const request = {
+    system: [text],
+    tools: [{ name: "Read", cache_control }],
+    messages: [{ role: "user", content: [text, result] }],
+    cache_control,
+  };
+  const point = { cachePoint: { type: "default" } };
+  const outputText = { text: "hi" };
+  const outputResult = { toolResult: { toolUseId: "t", content: [{ text: "ok" }], status: "success" } };
+  for (const prefix of ["", "us.", "global."]) {
+    for (const family of ["amazon.ergo-1.0", "moonshotai.kimi-k3", "other.model"]) {
+      const model = prefix + family;
+      const out = toConverse({ ...request, model });
+      const textPoints = family === "moonshotai.kimi-k3" ? [] : [point];
+      const otherPoints = family === "other.model" ? [point] : [];
+      assert.deepEqual(out.system, [outputText, ...textPoints], model);
+      const tools = (out.toolConfig as { tools: unknown[] }).tools;
+      assert.deepEqual(tools, [{ toolSpec: { name: "Read", inputSchema: { json: { type: "object", properties: {} } } } }, ...otherPoints], model);
+      assert.deepEqual(out.messages, [{ role: "user", content: [outputText, ...textPoints, outputResult, ...otherPoints] }], model);
+    }
+  }
 });
 
 test("toConverse: at most four cache points; tool_choice none offers no tools; turns of one role merge", () => {
