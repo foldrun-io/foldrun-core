@@ -5845,6 +5845,12 @@ async function runStepBody(
         // Each sandbox go is told the step's paid waiting left now (FOL-654):
         // what earlier goes and attempts waited is on the record.
         if (launchCeiling !== undefined) a = { ...a, input: { ...a.input, budgetUsd: modelGoBudget() } };
+        if (mayBrowse && platform.setting("FOLDRUN_RUNNER_BROWSER_TAKEOVER") === "1") {
+          const left = Number(platform.setting("FOLDRUN_RUNNER_BROWSER_WAIT_SEC") ?? 300) - (step.waitedSec ?? 0);
+          const browserWaitSec = Math.max(0, Math.min(left, paidWaitLeftSec(step, timeout), a.input.ask?.timeoutSec ?? Infinity, a.input.hookAsk?.timeoutSec ?? Infinity));
+          const input = { ...a.input, browserWaitSec };
+          a = { ...a, input };
+        }
         if (a.input.ask) a = { ...a, input: { ...a.input, ask: { ...a.input.ask, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
         if (a.input.hookAsk) a = { ...a, input: { ...a.input, hookAsk: { ...a.input.hookAsk, waitLeftSec: paidWaitLeftSec(step, timeout) } } };
         // Last in the environment: no declared secret stands in for it.

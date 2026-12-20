@@ -1,4 +1,5 @@
 // Execute the programs declared by folder tools. Arguments become --name value pairs.
+import type { PaidWait, PersonWaits } from "./operator.ts";
 import { browseTrail, browserPressure, type BrowserReporter } from "./browser-events.ts";
 import { browseActionNames } from "./browser-pod.ts";
 import path from "node:path";
@@ -496,6 +497,53 @@ export function scriptArgShape(args: Record<string, string>): Record<string, z.Z
   return shape;
 }
 
+// The driver and the live owner use one synchronous interlock. A refused
+// operation is never retained for execution after a handback.
+export function browserGate(wait: (held: boolean) => void | false) {
+  let active = 0, finishing = false, changed = false;
+  let release: (() => void) | undefined, settled = Promise.resolve();
+  return {
+    busy: () => active > 0 || (finishing && !release),
+    enter() {
+      if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
+      if (changed) { changed = false; return "A person drove the browser. Inspect the changed page before acting."; }
+      active++;
+    },
+    leave() { active--; },
+    take() {
+      if (active || finishing || release || wait(true) === false) return false;
+      settled = new Promise(resolve => { release = resolve; });
+      return true;
+    },
+    release() {
+      if (!release) return;
+      wait(false); changed = true; release(); release = undefined;
+    },
+    finish() { finishing = true; return settled; },
+  };
+}
+
+/** Enforce the local paid deadline even if the controller never hands back.
+ * PersonWaits counts the union of previous browser, question and hook waits. */
+export function paidBrowserGate(waits: PersonWaits, allowance: PaidWait, browserSec: number, report: (held: boolean) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gate = browserGate(held => {
+    if (held) {
+      const left = browserSec - waits.waitedMs() / 1000;
+      if (!(left > 0 && allowance.leftNow() > 0)) return false;
+      const { deadline } = allowance.begin(left);
+      waits.start();
+      timer = setTimeout(() => gate.release(), Math.max(0, deadline - Date.now()));
+    } else {
+      clearTimeout(timer);
+      allowance.end();
+      waits.end();
+    }
+    report(held);
+  });
+  return gate;
+}
+
 export function buildScriptTools(
   agentDir: string,
   scripts: ScriptSpec[],
@@ -507,6 +555,7 @@ export function buildScriptTools(
    *  long output kept in a file and previewed (tool-output.ts). */
   readable: () => boolean = () => false,
   report?: BrowserReporter,
+  gate?: ReturnType<typeof browserGate>,
 ): ScriptToolResult {
   if (scripts.length === 0) {
     return { server: null, toolNames: [], promptLines: [], drainLog: () => [] };
@@ -531,7 +580,10 @@ export function buildScriptTools(
         const values = Object.fromEntries(
           Object.entries(args ?? {}).map(([k, v]) => [k, v === undefined ? "" : String(v)]),
         );
-        const browse = sample && spec.name === "web" && values.action?.trim().toLowerCase() === "browse";
+        const browserCall = spec.name === "web" && values.action?.trim().toLowerCase() === "browse";
+        const denied = browserCall && gate?.enter();
+        if (denied) return { content: [{ type: "text" as const, text: denied }], isError: true };
+        const browse = sample && browserCall;
         let result;
         try {
           if (browse) {
@@ -548,6 +600,7 @@ export function buildScriptTools(
             else if (live === "true" || live === "1") sessions.add(key);
           }
         } finally {
+          if (browserCall) gate?.leave();
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
             sampling = undefined;
