@@ -52,7 +52,7 @@ import { namedSupplyModel } from "./model-supply.ts";
 import { FRONTMATTER } from "./frontmatter-fields.ts";
 import { reservedEnvName } from "./env-names.ts";
 import { ASK_DEFAULT_SEC, askTimeoutSec, paidWaitAllowanceSec } from "./ask-timeout.ts";
-import { grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
+import { canRunCommand, grantedBuiltinNames, grantedToolSet, exactPlatformDenials, toolDenials } from "./tool-names.ts";
 import { graphqlListReader, graphqlToolProblems, isGraphqlTool } from "./graphql-tools.ts";
 import { isWebsocketTool, websocketToolProblems } from "./websocket-spec.ts";
 import { grpcToolProblems, isGrpcTool } from "./grpc-tools.ts";
@@ -335,6 +335,13 @@ export const SCAN_RULES: readonly ScanRule[] = [
     level: "warn",
     title: "A field foldrun no longer reads",
     help: "Delete `max_output_tokens:`. Move a flow line's model or effort to the agent, the flow's top or the retry mapping. Replace an agent's size: and resources: with the compute: line named in the finding.",
+  },
+  {
+    id: "flow/run-without-bash",
+    category: "config",
+    level: "warn",
+    title: "A run: step names an agent that cannot use Bash",
+    help: "A run: command needs Bash. Check tools:, disallowedTools: and permissionMode:, or run the command as another agent that can use Bash.",
   },
   {
     id: "config/agent-setting-wins",
@@ -803,6 +810,11 @@ export function ruleDocsUrl(id: string): string {
  *  a baseline must survive a paragraph added above the finding. */
 export function findingFingerprint(rule: string, file: string, text: string): string {
   return crypto.createHash("sha256").update(`${rule}\0${file}\0${text.trim().replace(/\s+/g, " ")}`).digest("hex").slice(0, 16);
+}
+
+/** Step content for a baseline, independent of the step's position and group number. */
+export function stepFingerprintText(lines: string[], start: number, next?: number): string {
+  return lines.slice(start - 1, next === undefined ? undefined : next - 1).join("\n").replace(/^\s*\d+\.?/, "");
 }
 
 // ── secrets ────────────────────────────────────────────────────────────────
@@ -2346,11 +2358,40 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   }
   scanAskWaits(agents, flows, push);
   const settings = new Map(agents.map(a => [a.file, a.data]));
+  const checkRunBash = enabled("flow/run-without-bash");
+  const bashAdvice = new Map<string, string | null>();
+  const adviceForAgent = (path: string) => {
+    const cached = bashAdvice.get(path);
+    if (cached !== undefined) return cached;
+    const file = byPath.get(path);
+    const agent = settings.get(path) ?? (file && !opensFrontmatter(file.content) ? {} : undefined);
+    let advice = null;
+    if (agent && !canRunCommand([...grantedToolSet(agent)])) {
+      if (agent.permissionMode === "plan") {
+        advice = "Its permissionMode: plan prevents Bash commands. Run the command as another agent that can use Bash.";
+      } else if (toolDenials(agent.disallowedTools).sdk.has("Bash")) {
+        advice = "Its disallowedTools: setting denies Bash. Run the command as another agent that can use Bash.";
+      } else {
+        advice = "Give the agent `code` in tools:, or run the command as another agent that can use Bash.";
+      }
+    }
+    bashAdvice.set(path, advice);
+    return advice;
+  };
   for (const fl of flows) {
     const { info } = fl;
     const warned = new Set<string>();
-    for (const step of info.steps) {
+    for (const [index, step] of info.steps.entries()) {
       if (step.subflow) continue;
+      if (checkRunBash && step.run !== undefined) {
+        const advice = adviceForAgent(`agents/${step.agent}/agent.md`);
+        if (advice) {
+          const text = step.line === undefined ? `[[${step.agent}]] run: ${step.run}`
+            : stepFingerprintText(fl.lines, step.line, info.steps[index + 1]?.line);
+          push("flow/run-without-bash", fl.file, step.line, text,
+            `Flow ${info.name}, step ${step.group} [[${step.agent}]] has a run: command, but the agent cannot use Bash. ${advice}`);
+        }
+      }
       for (const name of [step.run === undefined ? step.agent : undefined, step.onFail, ...(step.delegate ?? [])]) {
         if (!name || warned.has(name)) continue;
         const agent = settings.get(`agents/${name}/agent.md`);

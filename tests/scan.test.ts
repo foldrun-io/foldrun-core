@@ -35,6 +35,94 @@ const STRIPE = ["sk", "live", rand(28)].join("_");
 const agent = (front: string, body = "You do the work.") => `---\n${front}\n---\n\n${body}\n`;
 const rules = (fs: ReturnType<typeof scanFiles>) => fs.map((f) => f.rule);
 
+test("flow/run-without-bash checks each command step against the named agent's effective tools", () => {
+  const flow = {
+    path: "flows/post-due.md",
+    content: "1. [[poster]]\n   run: node post.js\n2. [[poster]] — review the post\n3. [[poster]]\n   run: node finish.js\n4. [[missing]]\n   run: true",
+  };
+  for (const [front, warns] of [
+    ["tools: [web, read, write]", true],
+    ["tools: [code]\ndisallowedTools: [Bash]", true],
+    ["tools: [Bash]\ndisallowedTools: [code]", true],
+    ["tools: [code]\npermissionMode: plan", true],
+    ['tools: ["[[code]]"]', true],
+    ["tools: [{code: ask}]", true],
+    ["tools: [code]", false],
+    ["tools: Read, Bash", false],
+    ["tools: [bash]", false],
+  ] as const) {
+    const files = [flow, { path: "agents/poster/agent.md", content: agent(front) }];
+    const findings = checkFiles(files).filter(f => f.rule === "flow/run-without-bash");
+    assert.deepEqual(findings.map(f => [f.level, f.file, f.line]), warns
+      ? [["warn", flow.path, 1], ["warn", flow.path, 4]] : [], front);
+    for (const [i, finding] of findings.entries()) {
+      assert.ok(finding.message.includes(`Flow post-due, step ${i ? 3 : 1} [[poster]]`));
+      assert.match(finding.message, /run the command as another agent that can use Bash/i);
+    }
+  }
+});
+
+test("a command baseline survives renumbering and leaves a new parallel command visible", () => {
+  const scan = (content: string) => checkFiles([
+    { path: "flows/post-due.md", content },
+    { path: "agents/poster/agent.md", content: agent("tools: [read]") },
+  ]).filter(f => f.rule === "flow/run-without-bash");
+  const baseline = makeBaseline(scan("1. [[poster]]\n   run: node post.js"));
+  const { baselined, kept } = applyBaseline(scan(
+    "2. [[poster]]\n   run: node post.js\n2. [[poster]]\n   run: node finish.js",
+  ), baseline);
+  assert.equal(baselined, 1);
+  assert.deepEqual(kept.map(f => f.line), [3]);
+});
+
+test("command eligibility follows the rule filter and the agent settings for each scan", () => {
+  const rule = "flow/run-without-bash";
+  const files = ["one", "two"].map(name => ({
+    path: `flows/${name}.md`, content: "1. [[poster]]\n   run: date",
+  }));
+  const scan = (tools: string, only: string[]) => scanFiles([
+    ...files, { path: "agents/poster/agent.md", content: agent(`tools: [${tools}]`) },
+  ], { only }).filter(f => f.rule === rule);
+  assert.deepEqual(scan("read", ["secret"]), []);
+  assert.deepEqual(scan("read", [rule]).map(f => f.file).sort(), files.map(f => f.path));
+  assert.deepEqual(scan("code", [rule]), []);
+});
+
+test("flow/run-without-bash warns for a prose-only agent and skips a missing agent", () => {
+  const findings = checkFiles([
+    { path: "flows/post-due.md", content: "1. [[poster]]\n   run: date\n2. [[missing]]\n   run: date" },
+    { path: "agents/poster/agent.md", content: "Post the update." },
+  ]).filter(f => f.rule === "flow/run-without-bash");
+  assert.deepEqual(findings.map(f => f.line), [1]);
+  assert.match(findings[0]!.message, /Give the agent `code` in tools:/);
+});
+
+test("flow/run-without-bash skips agents with unreadable frontmatter", () => {
+  const findings = checkFiles([
+    { path: "flows/post-due.md", content: "1. [[poster]]\n   run: date" },
+    { path: "agents/poster/agent.md", content: agent("tools: [code]\ndescription: [") },
+  ]);
+  assert.ok(!rules(findings).includes("flow/run-without-bash"));
+});
+
+test("flow/run-without-bash explains a denial even when Bash is also ungranted", () => {
+  for (const [tools, setting, reason] of [
+    ["read", "disallowedTools: [Bash]", /disallowedTools: setting denies Bash/],
+    ["read", "disallowedTools: [code]", /disallowedTools: setting denies Bash/],
+    ["code", "disallowedTools: [Bash]", /disallowedTools: setting denies Bash/],
+    ["code", "permissionMode: plan", /permissionMode: plan prevents Bash/],
+  ] as const) {
+    const findings = checkFiles([
+      { path: "flows/post-due.md", content: "1. [[poster]]\n   run: date" },
+      { path: "agents/poster/agent.md", content: agent(`tools: [${tools}]\n${setting}`) },
+    ]).filter(f => f.rule === "flow/run-without-bash");
+    assert.equal(findings.length, 1);
+    assert.match(findings[0]!.message, reason);
+    assert.match(findings[0]!.message, /another agent that can use Bash/);
+    assert.doesNotMatch(findings[0]!.message, /Give the agent `code`/);
+  }
+});
+
 test("wrong-type flow settings are reported even when the agent sets both", () => {
   const files = [
     { path: "agents/a/agent.md", content: agent("name: a\nmodel: opus\neffort: high") },
