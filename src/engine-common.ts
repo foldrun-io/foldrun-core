@@ -9,7 +9,7 @@ import path from "node:path";
 import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
 import { checkMcpSpecs, grantedServer, toolGrants, type McpSpec } from "./mcp-specs.ts";
 import { COMPACTION_DEFAULTS, MIN_CONTEXT_WINDOW, compactionFor } from "./engine-compact.ts";
-import { resolveModel, familyRemap, isLatestFamily } from "./model-names.ts";
+import { resolveModel, familyRemap } from "./model-names.ts";
 
 export const DEFAULT_MAX_TOKENS = 16_000;
 
@@ -42,14 +42,8 @@ export const TIER_DEFAULTS: Record<string, string> = {
   opus: "claude-opus-5-5",
 };
 
-function longContextModel(written: string): string | undefined {
-  if (!/\[1m\]$/i.test(written)) return undefined;
-  const base = written.slice(0, -4);
-  return isLatestFamily(base) || /^claude-/i.test(base) ? base : undefined;
-}
-
 export function engineModel(written: string, env: Record<string, string | undefined>): string {
-  const model = resolveModel(longContextModel(written) ?? written);
+  const model = resolveModel(written);
   return familyRemap(model, env) ?? (Object.hasOwn(TIER_DEFAULTS, model) ? TIER_DEFAULTS[model] : undefined) ?? model;
 }
 
@@ -127,7 +121,6 @@ export interface LoopOptions {
    *  { name: "koder", title: "koder from foldrun.io" }; else foldrun-engine. Never another product's name. */
   mcpClient?: { name: string; version: string; title?: string };
   model: string;
-  longContext: boolean;
   systemPrompt: string;
   /** Text sent after the system prompt's cache point: what changes from one session to the next (a session's own id),
    *  so the tools and the system prompt before it stay one cached prefix every session shares (4 Dec 2026). */
@@ -366,7 +359,6 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     // A set remap wins even when it names the family itself; the
     // runtime's default only when it is unset.
     model,
-    longContext: longContextModel(written) !== undefined,
     systemPrompt: typeof options.systemPrompt === "string" ? options.systemPrompt : "",
     ...(typeof options.systemTail === "string" && options.systemTail ? { systemTail: options.systemTail } : {}),
     // Bash says the limits it keeps here (Codex): the model plans its commands from the description.

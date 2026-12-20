@@ -67,7 +67,7 @@ const API_VERSION = "2023-06-01";
 const MODEL_TRIES = 4;
 const RETRY_AFTER_CAP_MS = 30_000;
 
-function requestHeaders({ env, userAgent, longContext }: LoopOptions): Record<string, string> {
+function requestHeaders(env: Record<string, string | undefined>, userAgent: string): Record<string, string> {
   // Who is calling, as the caller names itself (LoopOptions.userAgent: the
   // CLI passes `foldrun-cli/<version>`), else foldrun's engine — never the
   // runtime's own default.
@@ -80,11 +80,6 @@ function requestHeaders({ env, userAgent, longContext }: LoopOptions): Record<st
     // The caller's name is the option's alone: a custom header does not
     // replace it (Codex, 23 Nov 2026), so the claude-… refusal holds.
     if (at > 0 && name !== "user-agent") headers[name] = line.slice(at + 1).trim();
-  }
-  if (longContext) {
-    const betas = new Set((headers["anthropic-beta"] ?? "").split(",").map(s => s.trim()).filter(Boolean));
-    betas.add("context-1m-2025-08-07");
-    headers["anthropic-beta"] = [...betas].join(",");
   }
   return headers;
 }
@@ -256,7 +251,7 @@ async function openStream(o: LoopOptions, body: Json, signal: AbortSignal): Prom
   for (let attempt = 1; attempt <= MODEL_TRIES; attempt++) {
     let res: Response | null = null;
     try {
-      res = await fetch(`${base}/v1/messages`, { method: "POST", headers: requestHeaders(o), body: JSON.stringify(body), signal });
+      res = await fetch(`${base}/v1/messages`, { method: "POST", headers: requestHeaders(o.env, o.userAgent), body: JSON.stringify(body), signal });
     } catch (err) {
       if (signal.aborted) throw err;
       lastError = `the model endpoint could not be reached: ${(err as Error).message}`;

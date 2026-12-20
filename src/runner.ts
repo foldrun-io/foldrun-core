@@ -2015,7 +2015,7 @@ export function agentContext(
         Object.entries(spec.headers).map(([k, v]) => [k, substitute(v)]),
       ), providerWarnings);
       const models = { ...spec.models };
-      const family = modelRoute?.model.toLowerCase().replace(/\[1m\]$/, "");
+      const family = modelRoute?.model.toLowerCase();
       if (modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && isLatestFamily(family)) {
         // The door resolves the family itself. A direct endpoint needs its latest id.
         models[family] = supply.door ? family : TIER_DEFAULTS[family];
