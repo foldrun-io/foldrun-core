@@ -25,7 +25,7 @@ import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-contai
 type Captured = { calls: RunInContainerArgs[]; grants: EgressGrant[]; leases: Record<string, unknown>[] };
 
 async function withAccount(
-  opts: { supply: SupplyAnswer; platformKey?: boolean; operatorDoor?: boolean; firstRefused?: boolean; noDoor?: boolean; lease?: boolean; agentProvider?: string; ownKeys?: boolean; agentModel?: string; wsFront?: string; supplyFor?: (want: { provider: string; model?: string }) => SupplyAnswer; asked?: unknown[] },
+  opts: { result?: string; supply: SupplyAnswer; platformKey?: boolean; operatorDoor?: boolean; firstRefused?: boolean; noDoor?: boolean; lease?: boolean; agentProvider?: string; ownKeys?: boolean; agentModel?: string; wsFront?: string; supplyFor?: (want: { provider: string; model?: string }) => SupplyAnswer; asked?: unknown[] },
   body: (c: Captured) => Promise<void>,
 ) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-supply-"));
@@ -40,7 +40,7 @@ async function withAccount(
       args.emit("error", "API Error: 402 credit balance is too low");
       return { status: "failed", result: "", costUsd: 0 };
     }
-    return { status: "completed", result: "done", costUsd: 0.25 };
+    return { status: "completed", result: opts.result ?? "done", costUsd: 0.25 };
   };
   const lease = async (args: { grant: EgressGrant }): Promise<EgressLease | null> => {
     if (opts.lease === false) return null;
@@ -522,7 +522,7 @@ test("named models select their own provider for the step and its lease", async 
   ] as const) {
     const asked: unknown[] = [];
     await withAccount(
-      { supply: { kind: "foldrun", provider: "deepseek", tiers: { default: "deepseek-chat" } }, agentModel: model, asked, supplyFor: () => ({ kind: "foldrun", provider, tiers: { default: "old-tier-id" } }) },
+      { result: "A sonnet", supply: { kind: "foldrun", provider: "deepseek", tiers: { default: "deepseek-chat" } }, agentModel: model, asked, supplyFor: () => ({ kind: "foldrun", provider, tiers: { default: "old-tier-id" } }) },
       async (c) => {
         const done = await run();
         assert.equal(done.status, "completed", events(done.steps[0]));
@@ -532,9 +532,8 @@ test("named models select their own provider for the step and its lease", async 
         const wire = wireModelOf(sentModel(c), c.calls[0].env);
         assert.equal(wire, provider === "anthropic" ? id : `${provider}/${id}`);
         if (model === "sonnet") {
-          // The journal redacts each occurrence of the effective environment value.
-          const label = "[redacted:ANTHROPIC_DEFAULT_SONNET_MODEL]";
-          assert.ok(done.steps[0].events.some(e => e.text.startsWith("provider:") && e.text.includes(`${label}→${label}`)), events(done.steps[0]));
+          assert.equal(done.steps[0].result, "A sonnet");
+          assert.ok(done.steps[0].events.some(e => e.text.startsWith("provider:") && e.text.includes("sonnet→sonnet")), events(done.steps[0]));
         }
       },
     );
@@ -542,47 +541,16 @@ test("named models select their own provider for the step and its lease", async 
 });
 
 test("tier words and an implicit model keep the account provider", async () => {
-  for (const agentModel of [undefined, "fast", "default", "max", "foldrun/fast", "foldrun/default", "foldrun/max"]) {
+  for (const agentModel of [undefined, "fast", "default", "max"]) {
     const asked: unknown[] = [];
     await withAccount({ agentModel, asked, supply: { kind: "foldrun", provider: "openai", tiers: { fast: "gpt-fast", default: "gpt-default", max: "gpt-max" } } }, async (c) => {
       const done = await run();
       assert.equal(done.status, "completed", events(done.steps[0]));
-      assert.equal(wireModelOf(sentModel(c), c.calls[0].env), `openai/gpt-${agentModel?.replace("foldrun/", "") ?? "default"}`);
+      assert.equal(wireModelOf(sentModel(c), c.calls[0].env), `openai/gpt-${agentModel ?? "default"}`);
       assert.deepEqual(asked, []);
       assert.equal(done.steps[0].supplyProvider, "openai", agentModel);
     });
   }
-});
-
-test("foldrun/fast selects the fast tier even when haiku has its own mapping", async () => {
-  for (const noDoor of [false, true]) {
-    await withAccount({ agentModel: "foldrun/fast", noDoor, supply: { kind: "foldrun", provider: "deepseek", tiers: { fast: "fast-id", haiku: "family-id" } } }, async (c) => {
-      const done = await run();
-      assert.equal(done.status, "completed", events(done.steps[0]));
-      assert.equal(wireModelOf(sentModel(c), c.calls[0].env), noDoor ? "fast-id" : "deepseek/fast-id");
-    });
-  }
-});
-
-test("an unmapped qualified tier fails before launch on empty and partial maps", async () => {
-  for (const noDoor of [false, true]) {
-    for (const tiers of [{}, { default: "other-id", haiku: "family-id" }]) {
-      await withAccount({ agentModel: "foldrun/fast", noDoor, supply: { kind: "foldrun", provider: "deepseek", tiers } }, async (c) => {
-        const done = await run();
-        assert.equal(done.status, "failed");
-        assert.match(events(done.steps[0]), /foldrun\/fast has no model mapped for DeepSeek/);
-        assert.equal(c.calls.length, 0);
-      });
-    }
-  }
-});
-
-test("a quoted qualified tier with surrounding spaces uses the direct provider's mapping", async () => {
-  await withAccount({ agentModel: '" foldrun/FAST "', noDoor: true, supply: { kind: "foldrun", provider: "deepseek", tiers: { fast: "fast-id" } } }, async (c) => {
-    const done = await run();
-    assert.equal(done.status, "completed", events(done.steps[0]));
-    assert.equal(sentModel(c), "fast-id");
-  });
 });
 
 test("direct Anthropic supply uses the latest explicit family and keeps the implicit default mapped", async () => {

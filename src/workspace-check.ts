@@ -10,7 +10,7 @@ import { checkFiles, isSourcePath, libraryOutwardTools } from "./deploy.ts";
 import { findingFingerprint, scanFiles } from "./scan.ts";
 import type { ScanFinding, ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
-import { SUPPLY_TITLES, effortRunsAs, namedSupplyModel, qualifiedSupplyTier, supplyFamilyModels } from "./model-supply.ts";
+import { SUPPLY_TITLES, effortRunsAs, namedSupplyModel, supplyFamilyModels } from "./model-supply.ts";
 import { isLatestFamily } from "./model-names.ts";
 import { parseProvider, resolveModel } from "./store.ts";
 
@@ -119,10 +119,9 @@ function effortCheck(tenant: string, accountProvider: unknown): Pick<ScanOptions
   return {
     effortRunsAs: (model, effort) => {
       const named = namedSupplyModel(model);
-      const tier = qualifiedSupplyTier(model);
-      const family = resolveModel(tier ?? model);
+      const family = resolveModel(model);
       const mapped = isLatestFamily(family) ? families[family] : undefined;
-      const id = named?.model ?? (tier && tiers[tier]) ?? mapped ?? family;
+      const id = named?.model ?? mapped ?? family;
       const routedProvider = named?.provider ?? provider;
       const runs = effortRunsAs(routedProvider, id, effort);
       return runs ? { effort: runs, model: id, on: `foldrun's models (${SUPPLY_TITLES[routedProvider]})` } : null;

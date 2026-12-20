@@ -45,7 +45,7 @@ import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { skillEffort, SKILL_EFFORT_TOKEN } from "./engine-loop.ts";
-import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, qualifiedSupplyTier, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
+import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { doorSentence, explainRefusal, modelErrorForPerson, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
@@ -101,6 +101,7 @@ import {
   resolveModel,
   inheritedModelSetting,
   isLatestFamily,
+  FAMILY_ENV_NAMES,
   retiredModelWord,
   retiredModelMessage,
   DEFAULT_MODEL,
@@ -3772,7 +3773,9 @@ async function runStepBody(
     // own credentials are not made live — no token endpoint is asked.
     const remoteLive = runHosts ? {} : await materializeSecrets(remoteSecretEnv, { tenant, workspace: path.basename(workspaceRootOf(agentDir)) });
     const remoteValue = (name: string): string | undefined => remoteLive[name] ?? liveSecrets[name];
-    redactions = redactionsFor({ ...liveSecrets, ...remoteLive, ...providerSecrets, ...providerEnv });
+    const routingVariables = Object.values(FAMILY_ENV_NAMES);
+    const redactedProviderEnv = Object.fromEntries(Object.entries(providerEnv).filter(([name]) => !routingVariables.includes(name)));
+    redactions = redactionsFor({ ...liveSecrets, ...remoteLive, ...providerSecrets, ...redactedProviderEnv });
     // What a published file is checked against (FOL-782): the credentials,
     // not the provider's address or model ids, which a report may name.
     // Each source on its own, so two values under one name are both kept.
@@ -4032,20 +4035,7 @@ async function runStepBody(
     const modelSource = step.modelSource;
     // A model named outright goes to foldrun's door by its door name (one
     // door, 23 Nov 2026: the door routes `provider/model`).
-    // A run's foldrun/<tier> uses its account provider's tier mapping.
-    const tier = supply.kind === "foldrun" ? qualifiedSupplyTier(step.model) : undefined;
-    const tierId = supply.kind === "foldrun" && tier ? supply.tiers[tier] : undefined;
-    if (!commandStep && supply.kind === "foldrun" && tier && !tierId) {
-      push("error", `foldrun/${tier} has no model mapped for ${SUPPLY_TITLES[supply.provider]}`);
-      step.status = "failed";
-      save();
-      return;
-    }
-    let model = resolveModel(step.model);
-    if (supply.kind === "foldrun") {
-      const id = modelRoute?.model ?? tierId;
-      if (id) model = supply.door ? supplyModelName(supply.provider, id) : id;
-    }
+    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(step.model);
     const rawEffort = step.requestedEffort ?? (reattaching ? step.effort : undefined);
     const effortSource = step.effortSource;
     const requestedEffort = resolveEffort(rawEffort);

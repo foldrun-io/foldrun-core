@@ -15,7 +15,6 @@
 
 import { resolveDeferredTools } from "./deferred-tools.ts";
 import { providerPreset, type WireFormat } from "./providers.ts";
-export { qualifiedSupplyTier } from "./model-names.ts";
 import { CLAUDE_FAMILIES, PROVIDER_NAME_ALIASES, claudeFamily, modelWordProblem, resolveModel, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
 

@@ -16,14 +16,6 @@ export { EFFORT_LEVELS } from "./frontmatter-fields.ts";
 // synonyms) are gone, no alias: `foldrun check` names the family to write
 // instead, and a step that still says one is refused before it runs.
 
-/** The account tier explicitly requested by a foldrun/<tier> name. */
-export function qualifiedSupplyTier(model?: string): "fast" | "default" | "max" | undefined {
-  const word = model?.trim().toLowerCase();
-  if (word === "foldrun/fast") return "fast";
-  if (word === "foldrun/default") return "default";
-  if (word === "foldrun/max") return "max";
-}
-
 /** The Claude families, newest-largest first. */
 export const CLAUDE_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
 export type ClaudeFamily = (typeof CLAUDE_FAMILIES)[number];
@@ -130,7 +122,6 @@ export function modelWordProblem(value: unknown): string | null {
   const names = "fable, opus, sonnet or haiku (the latest of each), a pinned version such as opus-5.5, a full model id, or provider/model";
   if (typeof value !== "string" || !value.trim()) return `model: names a model — ${names}`;
   const word = value.trim();
-  if (qualifiedSupplyTier(word)) return null;
   if (retiredModelWord(word)) return retiredModelMessage(word);
   // The grammar namedSupplyModel routes by (model-supply.ts), so a name
   // accepted here is one the runner sends where it says; `[1m]` only on a

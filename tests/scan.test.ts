@@ -679,13 +679,6 @@ test("unknown model names warn in runtime model fields and do not block a deploy
   assert.deepEqual(deployIssues([{ path: "agents/a/agent.md", content: "---\nname: a\ndescription: Work.\nmodel: banana\n---\nWork.\n" }]), []);
 });
 
-test("Checks recognizes only supported foldrun tiers", () => {
-  for (const tier of ["fast", "default", "max", "other"]) {
-    const findings = scanFiles([{ path: "agents/a/agent.md", content: `---\nmodel: foldrun/${tier}\n---\n` }], { only: ["config/unknown-model"] });
-    assert.equal(findings.length, tier === "other" ? 1 : 0, tier);
-  }
-});
-
 test("unknown-model diagnostics and exports never echo a key pasted into model", () => {
   const findings = checkFiles([{
     path: "agents/a/agent.md",
