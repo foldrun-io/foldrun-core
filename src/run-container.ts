@@ -1153,7 +1153,8 @@ try {
     : { server: null, drainLog: () => [] };
   const personWaits = new PersonWaits();
   const allowance = sharedPaidWait(input);
-  const gate = control && paidBrowserGate(personWaits, allowance, Math.min(control.waitSec, input.browserWaitSec ?? 0), held => {
+  const browserWaitSec = Math.min(control?.waitSec ?? 0, input.browserWaitSec ?? 0);
+  const gate = control && paidBrowserGate(personWaits, allowance, browserWaitSec, held => {
     emit("info", held ? "A person is driving" : "Browser control ended", { operator: { kind: "browser_wait", held } });
   });
   // Only the live owner connects. No bootstrap in the tool environment or arguments.
@@ -1187,7 +1188,7 @@ try {
   // A person in the loop, over the proxy this step's lease already names:
   // ask_person when tools: [ask], and the run's inbox after every tool call.
   const channel = httpChannel(env.FOLDRUN_EGRESS);
-  const ask = input.ask ? buildAskTool({ channel, browserWaitSec: bridge ? input.browserWaitSec : undefined, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
+  const ask = input.ask ? buildAskTool({ channel, browserWaitSec: bridge ? browserWaitSec : undefined, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
   const approve = input.hookAsk ? buildApprover({ channel, timeoutSec: input.hookAsk.timeoutSec, allowance, emit, waits: personWaits }) : undefined;
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;

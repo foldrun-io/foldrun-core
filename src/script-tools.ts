@@ -510,10 +510,10 @@ export function browserGate(wait: (held: boolean) => void | false) {
     busy: () => active > 0 || (finishing && !release),
     enter(inspect = false) {
       if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
-      if (changed) { changed = false; if (!inspect) return "A person drove the browser. Inspect the changed page before acting."; }
+      if (changed && !inspect) return "A person drove the browser. Inspect the changed page before acting.";
       active++;
     },
-    leave() { active--; },
+    leave(inspected = false) { active--; if (inspected) changed = false; },
     take() {
       if (active || finishing || release || wait(true) === false) return false;
       settled = new Promise(resolve => { release = resolve; });
@@ -635,7 +635,7 @@ export function buildScriptTools(
             else if (live === "true" || live === "1") sessions.add(key);
           }
         } finally {
-          if (browserCall) gate?.leave();
+          if (browserCall) gate?.leave(inspect && result?.code === 0);
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
             sampling = undefined;

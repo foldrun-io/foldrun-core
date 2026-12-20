@@ -726,6 +726,36 @@ test("live control excludes agent operations and completion, and overlapping pai
   assert.equal(gate.take(), false);
 });
 
+test("only a successful inspection clears the handback interlock", async () => {
+  const { browserGate } = await import("../src/script-tools.ts");
+  const gate = browserGate(() => {});
+  assert.ok(gate.take());
+  gate.release();
+  for (let i = 0; i < 2; i++) assert.match(gate.enter()!, /Inspect/);
+  assert.equal(gate.enter(true), undefined);
+  assert.match(gate.enter()!, /Inspect/);
+  gate.leave(false);
+  assert.match(gate.enter()!, /Inspect/);
+  assert.equal(gate.enter(true), undefined);
+  gate.leave(true);
+  assert.equal(gate.enter(), undefined);
+  gate.leave();
+});
+
+test("exhausted browser time leaves the ordinary question slots and allowance available", async () => {
+  let now = 0, posts = 0;
+  const waits = new PersonWaits(() => now);
+  waits.start(); now = 5000; waits.end();
+  const tool = buildAskTool({ timeoutSec: 30, waitLeftSec: 20, browserWaitSec: 5, waits, now: () => now,
+    emit() {}, channel: {
+      async ask() { posts++; return { id: "q" }; }, async poll() { return { answer: "yes", by: "me" }; }, async inbox() { return []; },
+    } });
+  for (let i = 0; i <= ASK_PER_STEP; i++) assert.equal(textOf(await tool.call({ question: "Help?", browser: true }) as never), NO_ANSWER);
+  assert.equal(posts, 0);
+  await tool.call({ question: "Ready?" });
+  assert.equal(posts, 1);
+});
+
 test("container browser gate ends at the shortest paid deadline and unblocks finish", async t => {
   const { paidBrowserGate } = await import("../src/script-tools.ts");
   const { sharedPaidWait, PersonWaits, stepWaitAllowanceSec } = await import("../src/operator.ts");

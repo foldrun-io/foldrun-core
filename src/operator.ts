@@ -622,10 +622,11 @@ export function buildAskTool(opts: {
       const opts2 = (options ?? []).map((o) => String(o).trim().slice(0, OPTION_MAX)).filter(Boolean).slice(0, OPTIONS_MAX);
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
       if (!q) return { ...text("ask_person needs a question."), isError: true };
-      if (browser && (!opts.channel || !opts.browserWaitSec)) return { ...text("Browser help requires ask and web browse grants and one eligible live cloud browser on this attempt."), isError: true };
+      if (browser && (!opts.channel || opts.browserWaitSec === undefined)) return { ...text("Browser help requires ask and web browse grants and one eligible live cloud browser on this attempt."), isError: true };
       // The step's paid waiting is used up: no new wait starts, and the
       // answer is the ordinary "nobody answered" (FOL-654).
-      if (leftNow() <= 0) {
+      const limit = browser ? Math.min(opts.timeoutSec, opts.browserWaitSec! - (opts.waits?.waitedMs() ?? 0) / 1000) : opts.timeoutSec;
+      if (leftNow() <= 0 || (browser && !(limit > 0))) {
         opts.emit("info", "not asked — this agent has no paid waiting left for an answer (its waits share its time limit, or 30 min without one)");
         return text(NO_ANSWER);
       }
@@ -636,7 +637,7 @@ export function buildAskTool(opts: {
       const cancelled = (extra as { signal?: AbortSignal } | undefined)?.signal;
       // The wait's one deadline, set before the question is even posted: its
       // own timeout, or the allowance's end, whichever comes first.
-      let { startedAt: waitStarted, deadline } = allowance.begin(browser ? Math.min(opts.timeoutSec, Math.max(0, opts.browserWaitSec! - (opts.waits?.waitedMs() ?? 0) / 1000)) : opts.timeoutSec);
+      let { startedAt: waitStarted, deadline } = allowance.begin(limit);
       const waitSec = Math.max(0, (deadline - waitStarted) / 1000);
       const sayWaiting = () =>
         opts.emit("info", `Waiting for your answer — the sandbox keeps billing; up to ${Math.max(1, Math.ceil(Math.max(0, browser ? deadline - now() : leftNow()) / 60_000))} min of paid waiting left for this agent`);

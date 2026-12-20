@@ -5858,7 +5858,8 @@ async function runStepBody(
         // what earlier goes and attempts waited is on the record.
         if (launchCeiling !== undefined) a = { ...a, input: { ...a.input, budgetUsd: modelGoBudget() } };
         if (mayBrowse && platform.setting("FOLDRUN_RUNNER_BROWSER_TAKEOVER") === "1") {
-          const left = Number(platform.setting("FOLDRUN_RUNNER_BROWSER_WAIT_SEC") ?? 300) - (step.waitedSec ?? 0);
+          const configured = Number(platform.setting("FOLDRUN_RUNNER_BROWSER_WAIT_SEC") ?? 300);
+          const left = (Number.isFinite(configured) && configured >= 0 ? configured : 0) - (step.waitedSec ?? 0);
           const browserWaitSec = Math.max(0, Math.min(left, paidWaitLeftSec(step, timeout), a.input.ask?.timeoutSec ?? Infinity, a.input.hookAsk?.timeoutSec ?? Infinity));
           const input = { ...a.input, browserWaitSec };
           a = { ...a, input };

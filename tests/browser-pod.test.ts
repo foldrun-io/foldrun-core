@@ -338,6 +338,23 @@ const AGENT = { "agents/worker/agent.md": "---\nname: worker\ndescription: brows
 const step = (extra: Partial<FlowStep> = {}): FlowStep => ({ agent: "worker", instruction: "look", group: 1, optional: false, ...extra });
 const slim = { variant: "slim" as const, why: "browses through the account's browser pod", pod: true };
 
+test("runner: an invalid browser wait disables takeover without poisoning the timeout backstop", async t => {
+  const { stepWaitAllowanceSec } = await import("../src/operator.ts");
+  const setting = platform.setting;
+  t.mock.method(platform, "setting", (name: string) => name === "FOLDRUN_RUNNER_BROWSER_TAKEOVER" ? "1" :
+    name === "FOLDRUN_RUNNER_BROWSER_WAIT_SEC" ? "invalid" : setting(name));
+  const inputs: RunInContainerArgs["input"][] = [];
+  await withFake(async ({ input }) => {
+    inputs.push(input);
+    return { status: "completed", result: "ok", costUsd: 0 };
+  }, { ...AGENT, "tools/web/tool.md": "---\nname: web\ntransport: script\nrun: run.mjs\n---\n", "tools/web/run.mjs": "" }, async () => {
+    const run = startFlowRun("acme", "desk", [step({ timeout: 60 })], "f");
+    await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(inputs[0]?.browserWaitSec, 0);
+    assert.equal(stepWaitAllowanceSec({ ...inputs[0], ask: { timeoutSec: 10, waitLeftSec: 30 } }), 30);
+  });
+});
+
 test("runner: pod lost after reads only — the step runs again from the start on the full image, and the run says so", async () => {
   const inputs: RunInContainerArgs["input"][] = [];
   const fake: Fake = async (args) => {
