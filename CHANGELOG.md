@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [88.1.1] — 2026-12-20
+
+- test(live): wait for both owners' outcomes, not a fixed delay ([4a93066](https://github.com/foldrun-io/foldrun-core/commit/4a93066))
+- fix(live): one bootstrap per pod across connections (FOL-822) ([10a21dc](https://github.com/foldrun-io/foldrun-core/commit/10a21dc))
+- fix(live): socket needs step token ([d8b01d5](https://github.com/foldrun-io/foldrun-core/commit/d8b01d5))
+
+### test
+
+- live control socket token ([54c4867](https://github.com/foldrun-io/foldrun-core/commit/54c4867))
+
 ## [88.1.0] — 2026-12-20
 
 ### Widened in the public API
