@@ -1062,7 +1062,7 @@ try {
   const { executeStep } = await import("@foldrun/core/step-exec");
   const { buildApiTools } = await import("@foldrun/core/api-tools");
   const { buildA2ATools } = await import("@foldrun/core/a2a-tools");
-  const { buildScriptTools, paidBrowserGate, serveBrowserGate } = await import("@foldrun/core/script-tools");
+  const { buildScriptTools, liveControlToken, paidBrowserGate, serveBrowserGate } = await import("@foldrun/core/script-tools");
   const { buildConsultTools } = await import("@foldrun/core/agent-tools");
   const { buildSearchTools, buildHistoryTools, buildDeskTools } = await import("@foldrun/core/context-tools");
   const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits, sharedPaidWait } = await import("@foldrun/core/operator");
@@ -1157,8 +1157,9 @@ try {
   const gate = control && paidBrowserGate(personWaits, allowance, browserWaitSec, held => {
     emit("info", held ? "A person is driving" : "Browser control ended", { operator: { kind: "browser_wait", held } });
   });
-  // Only the live owner connects. No bootstrap in the tool environment or arguments.
-  const bridge = gate && await serveBrowserGate(gate, control).catch(() => null);
+  // Only the live owner connects. No bootstrap or token in the tool environment or arguments.
+  const liveToken = gate ? liveControlToken() : undefined;
+  const bridge = gate && await serveBrowserGate(gate, control, undefined, liveToken).catch(() => null);
   const script = buildScriptTools(
     agentDir,
     input.scripts,
@@ -1172,6 +1173,7 @@ try {
       browser.kind === "browser.memory" ? "browser.memory " + browser.percent + "%" :
       browser.kind + " " + browser.phase + (browser.edge ? " " + browser.edge : "") + " " + browser.ms + "ms", { browser }),
     gate,
+    bridge ? liveToken : undefined,
   );
   // The translator, when the provider speaks Chat Completions: a loopback
   // server for the length of this step. Its env replaces the endpoint the
