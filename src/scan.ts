@@ -2360,12 +2360,13 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
       if (step.subflow) continue;
       if (step.run !== undefined) {
         const path = `agents/${step.agent}/agent.md`;
-        const agent = settings.get(path) ?? {};
-        if (byPath.has(path) && !canRunCommand([...grantedToolSet(agent)])) {
+        const file = byPath.get(path);
+        const agent = settings.get(path) ?? (file && !opensFrontmatter(file.content) ? {} : undefined);
+        if (agent && !canRunCommand([...grantedToolSet(agent)])) {
           let advice = "Give the agent `code` in tools:, or run the command as another agent that can use Bash.";
           if (agent.permissionMode === "plan") {
             advice = "Its permissionMode: plan prevents Bash commands. Run the command as another agent that can use Bash.";
-          } else if (canRunCommand([...grantedToolSet({ tools: agent.tools })])) {
+          } else if (toolDenials(agent.disallowedTools).sdk.has("Bash")) {
             advice = "Its disallowedTools: setting denies Bash. Run the command as another agent that can use Bash.";
           }
           push("flow/run-without-bash", fl.file, step.line, `step ${step.group} [[${step.agent}]]`,

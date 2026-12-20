@@ -71,14 +71,24 @@ test("flow/run-without-bash warns for a prose-only agent and skips a missing age
   assert.match(findings[0]!.message, /Give the agent `code` in tools:/);
 });
 
-test("flow/run-without-bash explains what blocks an agent that declares code", () => {
-  for (const [setting, reason] of [
-    ["disallowedTools: [Bash]", /disallowedTools: setting denies Bash/],
-    ["permissionMode: plan", /permissionMode: plan prevents Bash/],
+test("flow/run-without-bash skips agents with unreadable frontmatter", () => {
+  const findings = checkFiles([
+    { path: "flows/post-due.md", content: "1. [[poster]]\n   run: date" },
+    { path: "agents/poster/agent.md", content: agent("tools: [code]\ndescription: [") },
+  ]);
+  assert.ok(!rules(findings).includes("flow/run-without-bash"));
+});
+
+test("flow/run-without-bash explains a denial even when Bash is also ungranted", () => {
+  for (const [tools, setting, reason] of [
+    ["read", "disallowedTools: [Bash]", /disallowedTools: setting denies Bash/],
+    ["read", "disallowedTools: [code]", /disallowedTools: setting denies Bash/],
+    ["code", "disallowedTools: [Bash]", /disallowedTools: setting denies Bash/],
+    ["code", "permissionMode: plan", /permissionMode: plan prevents Bash/],
   ] as const) {
     const findings = checkFiles([
       { path: "flows/post-due.md", content: "1. [[poster]]\n   run: date" },
-      { path: "agents/poster/agent.md", content: agent(`tools: [code]\n${setting}`) },
+      { path: "agents/poster/agent.md", content: agent(`tools: [${tools}]\n${setting}`) },
     ]).filter(f => f.rule === "flow/run-without-bash");
     assert.equal(findings.length, 1);
     assert.match(findings[0]!.message, reason);
