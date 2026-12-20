@@ -32,6 +32,7 @@ import {
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, runBudgetOverride, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { toolOwners, DEFAULT_STEP_LIMITS, readLimits } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
+import { isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
 import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
@@ -1518,6 +1519,7 @@ export function agentContext(
   bare = false,
   localEnv: Record<string, string> = {},
   reattaching = false,
+  reportBrowser?: BrowserReporter,
 ) {
   // agentDir is <data>/<tenant>/projects/<workspace>/agents/<agent>, so the
   // workspace a secret should resolve against is two levels up.
@@ -2208,6 +2210,7 @@ export function agentContext(
     runtime.interpreters,
     exec,
     keepIn.readable,
+    reportBrowser,
   );
   // Dynamic: the date moves daily, and would otherwise invalidate every
   // layer behind it once a day.
@@ -3318,6 +3321,7 @@ async function runStepBody(
   let fileDir: string | null = null;
   let localHome: string | undefined;
   let localEnv: Record<string, string> = {};
+  let disposeScripts: (() => void) | undefined;
   /** tools: [symbols] in process: its servers' folder goes with the step (finally). */
   let disposeSymbols: (() => void) | null = null;
   /** A WebSocket tool's socket ends with the step, however it ended (FOL-681). */
@@ -3672,7 +3676,12 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox));
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox),
+      browser => push(browser.kind === "browse.phase" || browser.kind === "browser.memory" ? "info" : "error",
+        browser.kind === "browser.memory" ? `browser.memory ${browser.percent}%` :
+        browser.kind === "browser.oom" ? browser.kind :
+        `${browser.kind} ${browser.phase}${"edge" in browser ? " " + browser.edge : ""} ${browser.ms}ms`, { browser }));
+    disposeScripts = scriptTools.dispose;
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this agent holds no tools — it only writes the summary");
@@ -5879,7 +5888,16 @@ async function runStepBody(
             step.placementWait = null;
             save();
           }
+          const from = step.events.length;
           out = await runIsolated(a);
+          // Kubernetes normally reports this before copy-out. An executor
+          // can also confirm the OOM solely through its returned reason.
+          if (mayBrowse && scriptSpecs.some(isGalleryWeb) && out.status === "failed" &&
+              /^OOMKilled(?: \(exit \d+\))?$/.test(out.reason ?? "") &&
+              !step.events.slice(from).some(e => e.browser?.kind === "browser.oom")) {
+            push("error", `sandbox ended: ${out.reason} — the sandbox ran out of memory`,
+              { browser: { kind: "browser.oom", limitBytes: Math.round(held.memGiB * 2 ** 30) } });
+          }
           // The executor is done with its sandbox: no wait for a machine goes into the outcome's save (Codex r5).
           step.placementWait = null;
           // Its bytes, now: whatever this go leads to next (a retry in a
@@ -6759,6 +6777,7 @@ async function runStepBody(
     step.status = "failed";
     push("error", err instanceof Error ? err.message : String(err));
   } finally {
+    disposeScripts?.();
     // The delegate door's service, when the step ended by throwing before
     // its lease was released: its jobs are settled, not left hanging.
     if (serving) {

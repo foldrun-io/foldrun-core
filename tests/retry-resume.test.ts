@@ -70,6 +70,25 @@ test("retry: waits with backoff, and an OOM-killed attempt comes back one size u
   });
 });
 
+test("a browsing step records one confirmed OOM per sandbox, including executors that only return the reason", async () => {
+  let calls = 0;
+  await withFake(async args => {
+    if (++calls === 2) args.emit("error", "OOMKilled", { browser: { kind: "browser.oom", limitBytes: 123 } });
+    return { status: "failed", reason: "OOMKilled (exit 137)", result: null, costUsd: null };
+  }, false, async ws => {
+    fs.mkdirSync(path.join(ws, "tools/web"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "tools/web/tool.md"), "---\ntransport: script\nname: web\nrun: run.mjs\nargs: { action: which, actions: steps, live: session }\n---\n");
+    fs.writeFileSync(path.join(ws, "tools/web/run.mjs"), "");
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ntools: [web]\n---\nWork.");
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const limits = done!.steps[0].events.flatMap(e => e.browser?.kind === "browser.oom" ? [e.browser.limitBytes] : []);
+    assert.equal(limits.length, 2);
+    assert.ok(limits[0]! > 0);
+    assert.equal(limits[1], 123);
+  });
+});
+
 test("compute reaches the sandbox and the bill, and an OOM retry retains explicit limits", async () => {
   const seen: RunInContainerArgs["limits"][] = [];
   const heldDuring: unknown[] = [];

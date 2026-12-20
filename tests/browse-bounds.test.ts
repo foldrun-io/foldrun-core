@@ -6,7 +6,7 @@ import path from "node:path";
 import { browserPressure, browseTrail, type BrowserEvent } from "../src/browser-events.ts";
 import { cgroupMemory } from "../src/step-watchdog.ts";
 import { parseDriverRecord } from "../src/run-container.ts";
-import { buildScriptTools, runScript, webBudget } from "../src/script-tools.ts";
+import { buildScriptTools, parseScripts, runScript, webBudget } from "../src/script-tools.ts";
 import { grantsBrowsing, resolveAgentCompute } from "../src/step-limits.ts";
 
 test("browse raises only omitted memory, before ceilings and on retries", (t) => {
@@ -92,7 +92,6 @@ test("the web watchdog survives a blocked child and gives waits the outer budget
     const { work, hard } = webBudget({ action: "browse" }, ms);
     assert.ok(work < hard && hard <= ms * 0.9);
   }
-  for (const mode of ["map", "crawl"]) assert.equal(webBudget({ action: "browse", mode }, Infinity).work, 570_000);
   assert.equal(webBudget({ action: "browse", actions: '[{"wait":130000}]' }, Infinity).work, 570_000);
   assert.equal(webBudget({ action: "browse", actions: '[{"extract":"tr","fields":{"wait":"td.duration"}}]' }, Infinity).work, 300_000);
   assert.equal(webBudget({ action: "browse", actions: '[{"if":"#ok","then":[{"w\\u0061it":100}]}]' }, Infinity).work, 570_000);
@@ -100,15 +99,43 @@ test("the web watchdog survives a blocked child and gives waits the outer budget
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(path.join(dir, "hang.mjs"), 'process.on("SIGTERM", () => {}); for (;;) {}');
   const events: BrowserEvent[] = [];
-  const result = await runScript(dir, { name: "web", run: "hang.mjs", args: {}, description: "", timeout: 0.4 },
+  const result = await runScript(dir, { name: "web", galleryWeb: true, run: "hang.mjs", args: {}, description: "", timeout: 0.4 },
     { action: "browse" }, {}, "", {}, null, undefined, e => events.push(e));
   assert.equal(result.code, 1);
   assert.match(result.out, /timed out during setup/);
   assert.equal(events.filter(e => e.kind === "browse.timeout").length, 1);
+});
+
+test("a user web script and both kinds of site traversal keep the script clock", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "web-scope-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [spec] = parseScripts([{ name: "web", run: "run.mjs", args: { action: "which" }, timeout: 3 }]);
+  assert.equal(parseScripts([{ ...spec, run: "workspace/tools/web/run.mjs" }])[0].galleryWeb, undefined);
+  writeFileSync(path.join(dir, spec.run), 'console.log(process.env.FOLDRUN_WEB_BUDGET_MS, process.env.FOLDRUN_BROWSE_EVENTS)');
+  const events: BrowserEvent[] = [];
+  const run = (values: Record<string, string>, galleryWeb?: true) =>
+    runScript(dir, { ...spec, galleryWeb }, values, {}, "", {}, null, undefined, e => events.push(e), 0);
+  const unchanged = { code: 0, out: "undefined undefined\n" };
+  assert.deepEqual(await run({ action: "browse" }), unchanged);
+  for (const mode of ["map", "crawl"]) {
+    assert.deepEqual(await run({ action: mode }, true), unchanged);
+    assert.deepEqual(await run({ action: "browse", mode }, true), unchanged);
+  }
+  assert.deepEqual(events, []);
+});
+
+test("Docker dispatch ignores the web budget and does not pass event or budget variables", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "web-docker-"));
+  const oldPath = process.env.PATH;
+  t.after(() => { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(path.join(dir, "run.mjs"), "");
+  writeFileSync(path.join(dir, "docker"), '#!/bin/sh\necho "$@" >&2\nexit 1\n', { mode: 0o755 });
+  process.env.PATH = dir + path.delimiter + oldPath;
   const docker = { executor: "docker", image: "unused", mounts: {}, network: false } as const;
-  const short = await runScript(dir, { name: "web", run: "hang.mjs", args: {}, description: "", timeout: 10 },
-    { action: "browse" }, {}, "", {}, docker);
-  assert.deepEqual(short, { code: 1, out: "web timed out during setup" });
+  const result = await runScript(dir, { name: "web", galleryWeb: true, run: "run.mjs", args: {}, description: "", timeout: 10 },
+    { action: "browse" }, {}, "", {}, docker, undefined, () => assert.fail("unexpected event"), 0);
+  assert.match(result.out, /container create failed: create .*unused/);
+  assert.doesNotMatch(result.out, /FOLDRUN_WEB_BUDGET_MS|FOLDRUN_BROWSE_EVENTS/);
 });
 
 test("interactive web forwards Ctrl-C and a timeout stops descendants that ignore TERM", { skip: process.platform === "win32" }, async t => {
@@ -120,7 +147,7 @@ test("interactive web forwards Ctrl-C and a timeout stops descendants that ignor
     else Reflect.deleteProperty(process.stdout, "isTTY");
     rmSync(dir, { recursive: true, force: true });
   });
-  const run = (code: string) => runScript(dir, { name: "web", run: "", code, args: {}, description: "", timeout: 1 },
+  const run = (code: string) => runScript(dir, { name: "web", galleryWeb: true, run: "", code, args: {}, description: "", timeout: 1 },
     { action: "browse" }, {}, "", {}, null);
   const before = process.listenerCount("SIGINT");
   const host = t.mock.fn();
@@ -152,7 +179,7 @@ test("a fatal fd 3 event stops the script even if it ignores SIGTERM", async (t)
     fs.writeSync(3, '{"phase":"actions","kind":"browser.crash","acted":true}\\n');
     setInterval(() => {}, 1000);
   `);
-  const result = await runScript(dir, { name: "web", run: "fatal.mjs", args: {}, description: "", timeout: 10 },
+  const result = await runScript(dir, { name: "web", galleryWeb: true, run: "fatal.mjs", args: {}, description: "", timeout: 10 },
     { action: "browse" }, {}, "", {}, null);
   const pid = Number(readFileSync(path.join(dir, "pid"), "utf8"));
   assert.match(result.out, /browser crashed.*outcome_unknown/);
@@ -166,7 +193,7 @@ test("only successful live transitions keep or release the memory sampler", asyn
   const clears = t.mock.method(globalThis, "clearInterval");
   const file = path.join(dir, "web.mjs");
   let fail = false;
-  const built = buildScriptTools(dir, [{ name: "web", run: "web.mjs", args: {}, description: "" }],
+  const built = buildScriptTools(dir, [{ name: "web", galleryWeb: true, run: "web.mjs", args: {}, description: "" }],
     {}, "", {}, null, undefined, () => {});
   built.setStepClock!(() => { if (fail) throw Error("setup"); return 10_000; });
   const { handler } = (built.server as unknown as { instance: { _registeredTools: { web: { handler: (a: object, e: object) => Promise<unknown> } } } }).instance._registeredTools.web;
@@ -186,5 +213,9 @@ test("only successful live transitions keep or release the memory sampler", asyn
   assert.equal(active(), 1);
   writeFileSync(file, "");
   await call("end");
+  assert.equal(active(), 0);
+  await call("true");
+  assert.equal(active(), 1);
+  built.dispose!();
   assert.equal(active(), 0);
 });

@@ -75,7 +75,7 @@ test("web uses this attempt's work clock, excluding setup and waits for a person
   withAgent(async (agentDir) => {
     t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
     const waits = new PersonWaits();
-    const built = buildScriptTools(agentDir, [{ name: "web", run: "web.mjs", description: "", args: {} }], {});
+    const built = buildScriptTools(agentDir, [{ name: "web", galleryWeb: true, run: "web.mjs", description: "", args: {} }], {});
     fs.writeFileSync(path.join(agentDir, "web.mjs"), "console.log(process.env.FOLDRUN_WEB_BUDGET_MS)");
     const { handler } = (built.server as unknown as { instance: { _registeredTools: { web: { handler: (a: object, e: object) => Promise<unknown> } } } }).instance._registeredTools.web;
     waits.start(); t.mock.timers.tick(60_000); waits.end();

@@ -1,5 +1,5 @@
 // Execute the programs declared by folder tools. Arguments become --name value pairs.
-import { browseTrail, browserPressure, type BrowserReporter } from "./browser-events.ts";
+import { browseTrail, browserPressure, isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
 import { browseActionNames } from "./browser-pod.ts";
 import path from "node:path";
 import fs from "node:fs";
@@ -26,6 +26,8 @@ const MAX_OUTPUT = RESULT_KEEP_CHARS;
 
 export interface ScriptSpec {
   name: string;
+  /** The gallery wrapper opts into the web budget and fd 3 protocol. */
+  galleryWeb?: true;
   /** Path relative to the agent dir — or empty when `code` carries the
    *  script inline. Exactly one of the two is the program. */
   run: string;
@@ -87,6 +89,10 @@ export function parseScripts(raw: unknown): ScriptSpec[] {
     out.push({
       name: name.replace(/[^a-zA-Z0-9_]/g, "_"),
       run: run ?? "",
+      // The gallery ships the same dispatcher on the shelf and in installed
+      // copies. A tool named web can also be someone's own run.mjs.
+      ...(name === "web" && /^(?:account|organization|workspace|project)\/tools\/web\/run\.mjs$/.test(run ?? "") &&
+        "action" in args && "actions" in args && "live" in args ? { galleryWeb: true } : {}),
       ...(code ? { code, codeExt: typeof e.codeExt === "string" ? e.codeExt : ".mjs" } : {}),
       description: typeof e.description === "string" ? e.description : "",
       ...(typeof e.guide === "string" && e.guide.trim() ? { guide: e.guide } : {}),
@@ -146,13 +152,21 @@ function containerInterpreter(abs: string): string {
   return INTERPRETER_BY_EXT[path.extname(abs).toLowerCase()] ?? abs;
 }
 
+// Site traversals save their frontier on their own clocks. Leave them
+// and Docker under the declared script timeout.
+function boundedWeb(spec: ScriptSpec, values: Record<string, string>, exec: ExecutionContext | null) {
+  if (exec?.executor === "docker" || !isGalleryWeb(spec)) return false;
+  const action = values.action?.trim().toLowerCase();
+  return action !== "crawl" && action !== "map" &&
+    !(action === "browse" && (values.mode === "crawl" || values.mode === "map"));
+}
+
 // The parent clock covers routing, service queueing, probes and cleanup too.
-// Explicit waits and site traversals keep the declared long-call allowance.
 export function webBudget(values: Record<string, string>, outerMs: number) {
   const total = Math.max(0, Math.min(600_000, outerMs));
   const margin = Math.min(30_000, total / 5);
   const browse = values.action?.trim().toLowerCase() === "browse";
-  const long = !browse || ["map", "crawl"].includes(values.mode) || browseActionNames(values.actions).includes("wait");
+  const long = !browse || browseActionNames(values.actions).includes("wait");
   const work = Math.floor(Math.min(long ? Infinity : 300_000, total - margin));
   // Reserve at least half the margin for termination and returning the result.
   return { work, hard: work + Math.min(3000, Math.floor(margin / 2)), browse };
@@ -172,7 +186,7 @@ export function runScript(
   remainingMs = Infinity,
 ): Promise<{ code: number | null; out: string }> {
   const started = performance.now();
-  const budget = spec.name === "web" ? webBudget(values, Math.min(timeoutFor(spec) ?? Infinity, remainingMs)) : null;
+  const budget = boundedWeb(spec, values, exec) ? webBudget(values, Math.min(timeoutFor(spec) ?? Infinity, remainingMs)) : null;
   if (budget && budget.work <= 0) return Promise.resolve({ code: 1, out: "web timed out during setup" });
   if (budget) env = { ...env, FOLDRUN_WEB_BUDGET_MS: String(budget.work) };
   // An inline-code tool has no file yet: write it inside the agent's own
@@ -250,15 +264,6 @@ export function runScript(
       ].filter(Boolean) as string[];
       // Drop the host interpreter that commandFor prepended, if any.
       if (argv[1] === argv[0]) argv.splice(1, 1);
-      // Docker times only start -a. Reserve ten seconds for create, staging,
-      // copy-out and removal, keeping the script's own cleanup margin.
-      let timeoutMs = timeoutFor(spec);
-      if (budget) {
-        const reserve = 10_000 + Math.ceil(performance.now() - started);
-        if (budget.work <= reserve) return resolve({ code: 1, out: "web timed out during setup" });
-        env.FOLDRUN_WEB_BUDGET_MS = String(budget.work - reserve);
-        timeoutMs = budget.hard - reserve;
-      }
       runInContainer({
         agentDir: path.resolve(cwd),
         readOnly: exec.mounts,
@@ -266,7 +271,7 @@ export function runScript(
         image: exec.image,
         argv,
         env,
-        timeoutMs,
+        timeoutMs: timeoutFor(spec),
         network: exec.network,
         maxOutput: MAX_OUTPUT,
       }).then(resolve, (err) =>
@@ -425,6 +430,7 @@ export interface ExecutionContext {
 }
 
 export interface ScriptToolResult {
+  dispose?: () => void;
   setStepClock?: (remainingMs: () => number) => void;
   server: ReturnType<typeof createSdkMcpServer> | null;
   toolNames: string[];
@@ -531,7 +537,8 @@ export function buildScriptTools(
         const values = Object.fromEntries(
           Object.entries(args ?? {}).map(([k, v]) => [k, v === undefined ? "" : String(v)]),
         );
-        const browse = sample && spec.name === "web" && values.action?.trim().toLowerCase() === "browse";
+        const bounded = boundedWeb(spec, values, exec);
+        const browse = sample && bounded && values.action?.trim().toLowerCase() === "browse";
         let result;
         try {
           if (browse) {
@@ -540,7 +547,7 @@ export function buildScriptTools(
             sampling ??= setInterval(sample, 2000).unref();
           }
           result = await runScript(agentDir, spec, values, env, libraryTools, interpreters, exec,
-            (extra as { signal?: AbortSignal } | undefined)?.signal, report, spec.name === "web" ? remainingMs() : Infinity);
+            (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity);
           if (browse && result.code === 0) {
             const live = (values.live || env.FOLDRUN_BROWSER_LIVE || "").toLowerCase();
             const key = values.session || "live";
@@ -576,6 +583,7 @@ export function buildScriptTools(
   });
 
   return {
+    dispose: () => clearInterval(sampling),
     setStepClock: clock => { remainingMs = clock; },
     server: createSdkMcpServer({ name: "foldrun_scripts", version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: scripts.map((s) => `mcp__foldrun_scripts__${s.name}`),

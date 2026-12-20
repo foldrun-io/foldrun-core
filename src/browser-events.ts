@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { cgroupMemory } from "./step-watchdog.ts";
 
+export function isGalleryWeb(spec: { name: string; galleryWeb?: boolean }): boolean {
+  return spec.name === "web" && spec.galleryWeb === true;
+}
+
 const phases = ["setup", "service", "launch", "attach", "live", "navigate", "actions", "output", "cleanup"] as const;
 export type BrowsePhase = typeof phases[number];
 type Timed = { callId: string; phase: BrowsePhase; ms: number };
