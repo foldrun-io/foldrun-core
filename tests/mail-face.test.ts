@@ -172,6 +172,7 @@ test("FOL-539: a brand with its own mail account sends the install's mail on its
 test("browser help sends one paid-wait notice on the correct brand without the site's details", async t => {
   const fs = await import("node:fs");
   const { notifyQuestion } = await import("../src/runner.ts");
+  t.mock.method(Date, "now", () => Date.parse("2026-12-21T00:00:00.000Z"));
   const cap = captureResend();
   t.after(cap.restore);
   t.after(() => resetPlatform());
@@ -185,7 +186,8 @@ test("browser help sends one paid-wait notice on the correct brand without the s
     const dir = `${root}/${tenant}/workspaces/desk`;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(`${dir}/AGENTS.md`, "---\nnotify: {email: ed@example.test, events: [asking]}\n---\n");
-    await notifyQuestion(tenant, "desk", "run-x", "agent", "site.invalid", ["secret"], undefined, { step: 1, deadlineAt: "2026-12-21T00:05:00.000Z" });
+    for (const deadlineAt of ["2026-12-21T00:00:00.000Z", "2026-12-21T00:05:00.000Z"])
+      await notifyQuestion(tenant, "desk", "run-x", "agent", "site.invalid", ["secret"], undefined, { step: 1, deadlineAt });
   }
   assert.equal(cap.sent.length, 2);
   assert.match(cap.sent[0].text, /dash\.cloudagent\.ir/);

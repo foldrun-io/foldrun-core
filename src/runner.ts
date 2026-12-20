@@ -3034,6 +3034,8 @@ export async function notifyQuestion(tenant: string, workspace: string, runId: s
     return;
   }
   if (browser) {
+    // The pod log can reach us late, including on reattachment.
+    if (!(Date.parse(browser.deadlineAt) > Date.now())) return;
     // No agent-supplied question, options, site or live identifiers leave the run.
     await sendPlainNotification(tenant, workspace, {
       event: "awaiting-approval", headline: `Step ${browser.step + 1} needs you in the browser`, runId,
