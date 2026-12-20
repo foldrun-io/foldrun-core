@@ -508,9 +508,9 @@ export function browserGate(wait: (held: boolean) => void | false) {
   return {
     onControl(owner: { onControl: () => void }) { owner.onControl(); },
     busy: () => active > 0 || (finishing && !release),
-    enter() {
+    enter(inspect = false) {
       if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
-      if (changed) { changed = false; return "A person drove the browser. Inspect the changed page before acting."; }
+      if (changed) { changed = false; if (!inspect) return "A person drove the browser. Inspect the changed page before acting."; }
       active++;
     },
     leave() { active--; },
@@ -613,7 +613,10 @@ export function buildScriptTools(
           Object.entries(args ?? {}).map(([k, v]) => [k, v === undefined ? "" : String(v)]),
         );
         const browserCall = spec.name === "web" && values.action?.trim().toLowerCase() === "browse";
-        const denied = browserCall && gate?.enter();
+        // An explicit read of the live page is safe immediately after handback.
+        const inspect = /^(true|1)$/i.test(values.live || env.FOLDRUN_BROWSER_LIVE || "") &&
+          Object.entries(values).every(([k, v]) => !v || ["action", "live", "session"].includes(k));
+        const denied = browserCall && gate?.enter(inspect);
         if (denied) return { content: [{ type: "text" as const, text: denied }], isError: true };
         const browse = sample && browserCall;
         let result;

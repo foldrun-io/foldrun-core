@@ -790,7 +790,7 @@ test("a shortened browser deadline already elapsed at POST completion is closed 
       async ask() { return { id: "late", browser: { sessionId: "tab", generation: 1, deadlineAt: new Date(5000).toISOString() } }; },
       async close(id) { closed.push(id); }, async poll() { throw Error("expired"); }, async inbox() { return []; },
     } });
-  await tool.call({ question: "Help?", browser: true });
+  for (let i = 0; i <= ASK_PER_STEP; i++) await tool.call({ question: "Help?", browser: true });
   assert.deepEqual(events, []);
-  assert.deepEqual(closed, ["late"]);
+  assert.deepEqual(closed, Array(ASK_PER_STEP + 1).fill("late"));
 });

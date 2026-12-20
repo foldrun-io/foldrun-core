@@ -685,6 +685,8 @@ export function buildAskTool(opts: {
           expiryTimer = setLongTimeout(() => expiry.abort(), Math.max(1, deadline - now()));
         }
       } catch (err) {
+        // A refused browser opening never used a question slot at the proxy.
+        if (browser) asked--;
         // The allowance ran out (or the ask was cancelled) while posting: the
         // ordinary no-answer; a question that did land is closed with the
         // attempt (FOL-654, Codex).
