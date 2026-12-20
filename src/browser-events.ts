@@ -4,7 +4,30 @@ import { cgroupMemory } from "./step-watchdog.ts";
 const phases = ["setup", "service", "launch", "attach", "live", "navigate", "actions", "output", "cleanup"] as const;
 export type BrowsePhase = typeof phases[number];
 type Timed = { callId: string; phase: BrowsePhase; ms: number };
+const engines = ["chrome", "chromium", "firefox", "webkit", "lightpanda", "obscura"] as const;
+export const fallbackReasons = ["architecture", "missing", "incompatible", "extensions", "webmcp"] as const;
+type Engine = typeof engines[number];
+export type BrowserLaunch = {
+  kind: "browser.launch"; requestedEngine: Engine; engine: Engine; version: string;
+  fallbackReason?: typeof fallbackReasons[number];
+};
+
+export function browserLaunch(raw: unknown): BrowserLaunch | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const r = raw as Record<string, unknown>;
+  const engine = engines.find(e => e === r.engine);
+  const requestedEngine = engines.find(e => e === r.requestedEngine);
+  const version = r.version;
+  if (r.kind !== "browser.launch" || !engine || !requestedEngine || typeof version !== "string" ||
+      !/^(?:unknown|[0-9]{1,6}(?:\.[0-9]{1,6}){0,4})$/.test(version)) return;
+  const event = { kind: r.kind, requestedEngine, engine, version } as const;
+  if (engine === requestedEngine && r.fallbackReason === undefined) return event;
+  const fallbackReason = fallbackReasons.find(reason => reason === r.fallbackReason);
+  if (requestedEngine === "chrome" && engine === "chromium" && fallbackReason) return { ...event, fallbackReason };
+}
+
 export type BrowserEvent =
+  | BrowserLaunch
   | (Timed & { kind: "browse.phase"; edge: "start" | "end" })
   | (Timed & { kind: "browser.crash" | "browse.timeout" })
   | { kind: "browser.memory"; percent: 80 | 90 | 95; usedBytes: number; limitBytes: number }
@@ -18,6 +41,7 @@ const phaseOf = (v: unknown) => phases.find(p => p === v);
 export function driverBrowserEvent(raw: unknown): BrowserEvent | undefined {
   if (!raw || typeof raw !== "object") return;
   const { kind, phase, callId, ms, edge, percent, usedBytes, limitBytes } = raw as Record<string, unknown>;
+  if (kind === "browser.launch") return browserLaunch(raw);
   if (kind === "browser.memory" && (percent === 80 || percent === 90 || percent === 95) &&
       integer(usedBytes) && integer(limitBytes) && limitBytes > 0) return { kind, percent, usedBytes, limitBytes };
   const name = phaseOf(phase);
@@ -74,6 +98,11 @@ export function browseTrail(report: BrowserReporter, fatal?: (kind: "browser.cra
         if (line.length > 256) continue;
         let msg;
         try { msg = JSON.parse(line); } catch { continue; }
+        if (msg?.kind === "browser.launch") {
+          const launch = browserLaunch(msg);
+          if (launch && ++changes <= 48) report(launch);
+          continue;
+        }
         const next = phaseOf(msg?.phase);
         if (!next) continue;
         // Limit routine transitions, never the terminal record or its phase.

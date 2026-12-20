@@ -298,6 +298,7 @@ export function slimBrowseBlocker(env: Record<string, string | undefined>): stri
   if (env.FOLDRUN_BROWSER_LIVE === "1") return "web.browse live: sessions run in the agent's sandbox";
   const engine = (env.FOLDRUN_BROWSER_ENGINE ?? "").trim().toLowerCase();
   if (engine === "lightpanda" || engine === "obscura") return `engine ${engine} runs in the agent's sandbox`;
+  if (env.FOLDRUN_BROWSER_VERSION || /"version"\s*:/.test(env.FOLDRUN_BROWSER_IDENTITIES ?? "")) return "pinned builds are resolved in the agent's sandbox";
   if (env.FOLDRUN_BROWSER_EXTENSIONS) return "extensions load into a browser in the agent's sandbox";
   return null;
 }

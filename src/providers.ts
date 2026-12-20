@@ -578,9 +578,8 @@ export interface BrowseSettings {
   headless?: boolean;
   /** Which build of the engine to run: a Chrome release channel
    *  (`stable`/`beta`/`dev`) or a label naming a binary installed in the
-   *  image (`/opt/browser/<engine>/<version>/`). Unset is the pinned
-   *  default. Resolved in the tool, which falls back to the default and
-   *  says so when the named build is not installed. */
+   *  image (`/opt/browser/<engine>/<version>/`). Cloud calls require
+   *  the named build when set. */
   version?: string;
   /** true keeps the browser and its open page alive between this agent's
    *  calls in a step, so a multi-step form can be driven one step per call.
@@ -639,8 +638,7 @@ export const WEB_BROWSE_ACTIONS = [
 // are engine names; "chrome" and "safari" are what everyone else calls those
 // browsers, and a file should read the way the room talks. Both spellings are
 // accepted forever: agents written before this keep working, and the engine
-// names remain the truth underneath (chrome here is the open-source Chromium
-// build, not the branded Chrome; safari is WebKit, Safari's engine).
+// names remain the truth underneath (safari is WebKit, Safari's engine).
 const BROWSE_ENGINE_ALIASES: Record<string, "chrome" | "chromium" | "firefox" | "webkit" | "lightpanda" | "obscura"> = {
   // `chrome` is the branded Google Chrome (Playwright channel "chrome"), where
   // the image has it; `chromium` is the open-source build. Same engine, a
@@ -658,7 +656,7 @@ const BROWSE_ENGINE_ALIASES: Record<string, "chrome" | "chromium" | "firefox" | 
   // raster PDF), light like Lightpanda; no request interception.
   obscura: "obscura",
 };
-// Six engines, chromium the default. The list a refusal prints, so a person
+// Six engines, chrome by default in the cloud. The list a refusal prints, so a person
 // sees every spelling that works (webkit is safari's engine name and is
 // accepted too, as an alias, not a seventh browser).
 export const BROWSE_ENGINES = ["chromium", "chrome", "firefox", "safari", "lightpanda", "obscura"] as const;
@@ -1523,7 +1521,7 @@ export function webWarnings(front: Record<string, unknown>, opts: { chrome?: str
   }
   const read = readBrowseSettings(browse);
   if (read.error) return out;
-  const engine = read.settings.engine ?? "chromium";
+  const engine = read.settings.engine ?? (opts.chrome && !read.settings.extensions && !read.rest ? "chrome" : "chromium");
   // Only an engine that IS Chrome sends Chrome's client hints; a Chrome UA on
   // Firefox is a different (deliberate) disguise this does not judge. Each
   // engine against its own version: chromium is Playwright's build (1.63's is

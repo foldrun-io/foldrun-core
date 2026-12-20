@@ -110,6 +110,8 @@ test("what the step start can see needs a browser in the step", () => {
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "lightpanda" })!, /lightpanda runs in the agent's sandbox/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_ENGINE: "obscura" })!, /obscura/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_LIVE: "1" })!, /live/);
+  assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_VERSION: "beta" })!, /pinned/);
+  assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_IDENTITIES: '{"desk":{"version":"153"}}' })!, /pinned/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_EXTENSIONS: "ext" })!, /extensions/);
   assert.match(slimBrowseBlocker({ FOLDRUN_BROWSER_VENDOR: "browserbase" })!, /browserbase/);
 });
