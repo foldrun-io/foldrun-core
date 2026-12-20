@@ -341,7 +341,7 @@ export const SCAN_RULES: readonly ScanRule[] = [
     category: "config",
     level: "warn",
     title: "A run: step names an agent that cannot use Bash",
-    help: "Give the agent `code` in tools:, or run the command as an agent that has it.",
+    help: "A run: command needs Bash. Check tools:, disallowedTools: and permissionMode:, or run the command as another agent that can use Bash.",
   },
   {
     id: "config/agent-setting-wins",
@@ -2359,10 +2359,17 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
     for (const step of info.steps) {
       if (step.subflow) continue;
       if (step.run !== undefined) {
-        const agent = settings.get(`agents/${step.agent}/agent.md`);
-        if (agent && !canRunCommand([...grantedToolSet(agent)])) {
+        const path = `agents/${step.agent}/agent.md`;
+        const agent = settings.get(path) ?? {};
+        if (byPath.has(path) && !canRunCommand([...grantedToolSet(agent)])) {
+          let advice = "Give the agent `code` in tools:, or run the command as another agent that can use Bash.";
+          if (agent.permissionMode === "plan") {
+            advice = "Its permissionMode: plan prevents Bash commands. Run the command as another agent that can use Bash.";
+          } else if (canRunCommand([...grantedToolSet({ tools: agent.tools })])) {
+            advice = "Its disallowedTools: setting denies Bash. Run the command as another agent that can use Bash.";
+          }
           push("flow/run-without-bash", fl.file, step.line, `step ${step.group} [[${step.agent}]]`,
-            `Flow ${info.name}, step ${step.group} [[${step.agent}]] has a run: command, but the agent cannot use Bash. Give the agent \`code\` in tools:, or run the command as an agent that has it.`);
+            `Flow ${info.name}, step ${step.group} [[${step.agent}]] has a run: command, but the agent cannot use Bash. ${advice}`);
         }
       }
       for (const name of [step.run === undefined ? step.agent : undefined, step.onFail, ...(step.delegate ?? [])]) {
