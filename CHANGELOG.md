@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [88.0.0] — 2026-12-20
+
+### Breaking changes
+
+- `StepRecord` from `@foldrun/core` — sandbox changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunEvent` from `@foldrun/core`
+- `agentContext` from `@foldrun/core`
+
+- fix(browse): network policy keeps any web tool; memory preset and OOM telemetry for the gallery web tool only (FOL-820) ([31ec9a0](https://github.com/foldrun-io/foldrun-core/commit/31ec9a0))
+- fix(browse): review round 5 — gallery web only for memory, OOM dedupe, crawl and Browserbase kept, docs (FOL-820) ([5bd48a0](https://github.com/foldrun-io/foldrun-core/commit/5bd48a0))
+- fix(browse): review round 4 — Docker and crawl as on main, gallery web only, browser.oom, NotFound kept (FOL-820) ([31c1f1a](https://github.com/foldrun-io/foldrun-core/commit/31c1f1a))
+- fix(browse): a browse call never hangs; browsing steps get browser memory; browser trail events (FOL-820) ([dafe7c3](https://github.com/foldrun-io/foldrun-core/commit/dafe7c3))
+
 ## [87.0.0] — 2026-12-20
 
 ### Breaking changes
