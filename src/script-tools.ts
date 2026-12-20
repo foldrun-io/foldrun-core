@@ -2,6 +2,9 @@
 import type { PaidWait, PersonWaits } from "./operator.ts";
 import { browseTrail, browserPressure, type BrowserReporter } from "./browser-events.ts";
 import { browseActionNames } from "./browser-pod.ts";
+import net from "node:net";
+import { createInterface } from "node:readline";
+import { once } from "node:events";
 import path from "node:path";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -503,6 +506,7 @@ export function browserGate(wait: (held: boolean) => void | false) {
   let active = 0, finishing = false, changed = false;
   let release: (() => void) | undefined, settled = Promise.resolve();
   return {
+    onControl(owner: { onControl: () => void }) { owner.onControl(); },
     busy: () => active > 0 || (finishing && !release),
     enter() {
       if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
@@ -542,6 +546,34 @@ export function paidBrowserGate(waits: PersonWaits, allowance: PaidWait, browser
     report(held);
   });
   return gate;
+}
+
+// The driver and the persistent browser are separate processes. Keep the
+// gate in the driver so take races synchronously with tool entry and finish.
+export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, control: { bootstrap: string; pod: string },
+  socket = "/opt/runner/job/live-control.sock") {
+  const server = net.createServer(conn => {
+    conn.on("error", () => {});
+    let taken = false;
+    conn.once("close", () => { if (taken) gate.release(); });
+    const lines = createInterface({ input: conn });
+    lines.on("error", () => conn.destroy());
+    lines.on("line", action => {
+      if (action === "take" && !taken) taken = gate.take();
+      else if (action === "release" && taken) { gate.release(); taken = false; }
+      else return conn.destroy();
+      conn.write(JSON.stringify(taken) + "\n");
+    });
+    gate.onControl({ onControl() {
+      server.close(); // one bootstrap per pod
+      conn.write(JSON.stringify(control) + "\n");
+    } });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+  fs.chmodSync(socket, 0o600);
+  server.unref();
+  return server;
 }
 
 export function buildScriptTools(

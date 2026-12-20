@@ -1062,7 +1062,7 @@ try {
   const { executeStep } = await import("@foldrun/core/step-exec");
   const { buildApiTools } = await import("@foldrun/core/api-tools");
   const { buildA2ATools } = await import("@foldrun/core/a2a-tools");
-  const { buildScriptTools, paidBrowserGate } = await import("@foldrun/core/script-tools");
+  const { buildScriptTools, paidBrowserGate, serveBrowserGate } = await import("@foldrun/core/script-tools");
   const { buildConsultTools } = await import("@foldrun/core/agent-tools");
   const { buildSearchTools, buildHistoryTools, buildDeskTools } = await import("@foldrun/core/context-tools");
   const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits, sharedPaidWait } = await import("@foldrun/core/operator");
@@ -1156,8 +1156,8 @@ try {
   const gate = control && paidBrowserGate(personWaits, allowance, Math.min(control.waitSec, input.browserWaitSec ?? 0), held => {
     emit("info", held ? "A person is driving" : "Browser control ended", { operator: { kind: "browser_wait", held } });
   });
-  // TODO(FOL-822 integration): slice A’s browser owner invokes gate.onControl after publishing its first frame.
-  if (gate) gate.onControl = owner => owner.onControl(gate, control);
+  // Only the live owner connects. No bootstrap in the tool environment or arguments.
+  const bridge = gate && await serveBrowserGate(gate, control).catch(() => null);
   const script = buildScriptTools(
     agentDir,
     input.scripts,
@@ -1187,7 +1187,7 @@ try {
   // A person in the loop, over the proxy this step's lease already names:
   // ask_person when tools: [ask], and the run's inbox after every tool call.
   const channel = httpChannel(env.FOLDRUN_EGRESS);
-  const ask = input.ask ? buildAskTool({ channel, browserWaitSec: input.browserWaitSec, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
+  const ask = input.ask ? buildAskTool({ channel, browserWaitSec: bridge ? input.browserWaitSec : undefined, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
   const approve = input.hookAsk ? buildApprover({ channel, timeoutSec: input.hookAsk.timeoutSec, allowance, emit, waits: personWaits }) : undefined;
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;
@@ -1309,6 +1309,7 @@ try {
     emit,
   });
   if (gate) await gate.finish();
+  bridge?.close();
   for (const line of api.drainLog()) emit("info", "api: " + line);
   for (const line of a2a.drainLog()) emit("info", "a2a: " + line);
   for (const line of script.drainLog()) emit("info", "script: " + line);

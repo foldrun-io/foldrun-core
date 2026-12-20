@@ -754,7 +754,7 @@ test("browser help shares paid seconds, carries the original deadline and never 
   let now = 1000;
   const waits = new PersonWaits(() => now);
   const step: Pick<StepRecord, "questions" | "waitedSec"> = {};
-  const page = { session: "live-1", generation: 2, deadlineAt: new Date(4000).toISOString() };
+  const page = { sessionId: "live-1", generation: 2, deadlineAt: new Date(4000).toISOString() };
   const channel: OperatorChannel = {
     async ask(_q, _o, _s, deadline) {
       assert.equal(deadline, 6000);
@@ -780,4 +780,17 @@ test("browser help shares paid seconds, carries the original deadline and never 
   assert.ok(isOperatorEvent(ev));
   assert.ok(!isOperatorEvent({ ...ev, approval: { tool: "Bash", hooks: ["check"] } }));
   assert.ok(!isOperatorEvent({ ...ev, browser: { ...page, token: "unexpected" } }));
+});
+
+test("a shortened browser deadline already elapsed at POST completion is closed without a notice", async () => {
+  const events: OperatorEvent[] = [], closed: string[] = [];
+  const tool = buildAskTool({ timeoutSec: 10, browserWaitSec: 5, now: () => 5000,
+    emit: (_, __, extra) => { if (extra?.operator) events.push(extra.operator); },
+    channel: {
+      async ask() { return { id: "late", browser: { sessionId: "tab", generation: 1, deadlineAt: new Date(5000).toISOString() } }; },
+      async close(id) { closed.push(id); }, async poll() { throw Error("expired"); }, async inbox() { return []; },
+    } });
+  await tool.call({ question: "Help?", browser: true });
+  assert.deepEqual(events, []);
+  assert.deepEqual(closed, ["late"]);
 });

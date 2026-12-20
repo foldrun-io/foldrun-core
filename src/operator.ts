@@ -575,7 +575,7 @@ type Emit = (type: "text" | "tool" | "info" | "error", text: string, extra?: Eve
 
 function isBrowserAsk(v: unknown): v is BrowserAsk {
   const b = v as BrowserAsk;
-  return !!b && typeof b.session === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(b.session)
+  return !!b && typeof b.sessionId === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(b.sessionId)
     && Number.isSafeInteger(b.generation) && b.generation > 0 && typeof b.deadlineAt === "string"
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(b.deadlineAt) && Number.isFinite(Date.parse(b.deadlineAt))
     && Object.keys(b).length === 3;
@@ -636,7 +636,7 @@ export function buildAskTool(opts: {
       const cancelled = (extra as { signal?: AbortSignal } | undefined)?.signal;
       // The wait's one deadline, set before the question is even posted: its
       // own timeout, or the allowance's end, whichever comes first.
-      let { startedAt: waitStarted, deadline } = allowance.begin(browser ? Math.min(opts.timeoutSec, opts.browserWaitSec!) : opts.timeoutSec);
+      let { startedAt: waitStarted, deadline } = allowance.begin(browser ? Math.min(opts.timeoutSec, Math.max(0, opts.browserWaitSec! - (opts.waits?.waitedMs() ?? 0) / 1000)) : opts.timeoutSec);
       const waitSec = Math.max(0, (deadline - waitStarted) / 1000);
       const sayWaiting = () =>
         opts.emit("info", `Waiting for your answer — the sandbox keeps billing; up to ${Math.max(1, Math.ceil(Math.max(0, browser ? deadline - now() : leftNow()) / 60_000))} min of paid waiting left for this agent`);
@@ -676,7 +676,7 @@ export function buildAskTool(opts: {
         id = posted.id;
         if (browser) {
           page = posted.browser;
-          if (!isBrowserAsk(page) || Date.parse(page.deadlineAt) > deadline) {
+          if (!isBrowserAsk(page) || Date.parse(page.deadlineAt) <= now() || Date.parse(page.deadlineAt) > deadline) {
             void opts.channel.close?.(id).catch(() => {});
             throw new Error("No eligible live browser on this attempt");
           }

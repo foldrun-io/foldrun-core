@@ -3920,7 +3920,7 @@ export interface CapturedCall {
 
 /** A question an agent asked a person while its step ran (tools: [ask]). */
 export interface BrowserAsk {
-  session: string;
+  sessionId: string;
   generation: number;
   deadlineAt: string;
 }
