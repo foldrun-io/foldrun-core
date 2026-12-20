@@ -594,6 +594,10 @@ export const liveControlToken = () => randomBytes(32).toString("hex");
 export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, control: { bootstrap: string; pod: string },
   socket = "/opt/runner/job/live-control.sock", token: string) {
   const expected = Buffer.from("auth " + token);
+  // One bootstrap per pod, across connections: two owners accepted before
+  // either authenticated must not both receive it (server.close() keeps
+  // connections it already accepted).
+  let delivered = false;
   const server = net.createServer(conn => {
     conn.on("error", () => {});
     let taken = false, revoked = false, authed = false;
@@ -609,8 +613,8 @@ export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, con
     lines.on("line", action => {
       if (!authed) {
         const got = Buffer.from(action);
-        if (!token || got.length !== expected.length || !timingSafeEqual(got, expected)) return conn.destroy();
-        authed = true;
+        if (!token || delivered || got.length !== expected.length || !timingSafeEqual(got, expected)) return conn.destroy();
+        authed = delivered = true;
         return gate.onControl({ onControl() {
           server.close(); // one bootstrap per pod
           conn.write(JSON.stringify(control) + "\n");

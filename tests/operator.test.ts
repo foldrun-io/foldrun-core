@@ -787,6 +787,31 @@ test("the control socket gives the grant only to a connection that sends the ste
   assert.match(await talk("auth " + "a".repeat(64)), /"bootstrap":"grant"/);
 });
 
+test("two owners accepted before either authenticated: only the first to authenticate gets the grant (FOL-822)", async t => {
+  const { browserGate, serveBrowserGate } = await import("../src/script-tools.ts");
+  const { createConnection } = await import("node:net");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const dir = mkdtempSync("/tmp/live-gate-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const server = await serveBrowserGate(browserGate(() => {}), { bootstrap: "grant", pod: "p" }, dir + "/s.sock", "a".repeat(64));
+  t.after(() => server.close());
+  const open = async () => {
+    const conn = createConnection(dir + "/s.sock");
+    const out = { got: "", closed: false };
+    conn.on("data", d => { out.got += d; });
+    conn.on("close", () => { out.closed = true; });
+    await new Promise(r => conn.once("connect", r));
+    return { conn, out };
+  };
+  // Both accepted before either speaks: server.close() would not stop the second.
+  const a = await open(), b = await open();
+  a.conn.write("auth " + "a".repeat(64) + "\n");
+  b.conn.write("auth " + "a".repeat(64) + "\n");
+  await new Promise(r => setTimeout(r, 300));
+  a.conn.destroy(); b.conn.destroy();
+  assert.equal([a.out.got, b.out.got].filter(g => /"bootstrap":"grant"/.test(g)).length, 1);
+});
+
 test("exhausted browser time leaves the ordinary question slots and allowance available", async () => {
   let now = 0, posts = 0;
   const waits = new PersonWaits(() => now);
