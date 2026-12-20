@@ -106,6 +106,8 @@ export interface LeaseWho {
 }
 
 export interface EgressGrant {
+  /** Only a step granted both ask and browse can request a person on its live page. */
+  browserAskSec?: number;
   /** Secret name → the hosts that secret may be substituted for. */
   /** `https`: bound to sites in the vault — filled over TLS only, never into
    *  a plain http:// request (FOL-677). */

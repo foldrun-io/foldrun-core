@@ -3010,7 +3010,7 @@ export function recordAttempt(
 
 /** A question an agent asked mid-step goes where approvals go (the
  *  workspace's notify:, `awaiting-approval` events), with the way to answer. */
-async function notifyQuestion(tenant: string, workspace: string, runId: string, agent: string, question: string, options?: string[], approval?: { id: string; tool: string; hooks: string[] }): Promise<void> {
+export async function notifyQuestion(tenant: string, workspace: string, runId: string, agent: string, question: string, options?: string[], approval?: { id: string; tool: string; hooks: string[] }, browser?: { step: number; deadlineAt: string }): Promise<void> {
   // The team's own address and CLI word (platform.mailFace: CloudAgent's for
   // a CloudAgent team). Unreadable: the run's page and no command, never foldrun's.
   const read = await readMailFace(tenant);
@@ -3031,6 +3031,14 @@ async function notifyQuestion(tenant: string, workspace: string, runId: string, 
       face: unread ? "unread" : face,
       extra: { reason: "hook-approval", gate: approval.id, approval: { tool: approval.tool, hooks: approval.hooks, agent } },
     }).catch(() => false);
+    return;
+  }
+  if (browser) {
+    // No agent-supplied question, options, site or live identifiers leave the run.
+    await sendPlainNotification(tenant, workspace, {
+      event: "awaiting-approval", headline: `Step ${browser.step + 1} needs you in the browser`, runId,
+      detail: `The sandbox keeps billing at its normal rate while it waits until ${browser.deadlineAt}. Open ${where}#step-${browser.step + 1}. Never put passwords or codes in your answer.`,
+    }, { asking: true, face: unread ? "unread" : face, extra: { reason: "question", browser: true, ...browser } }).catch(() => false);
     return;
   }
   const answer = unread ? "" : `, or \`${face?.cli ?? "foldrun"} answer ${runId} "…"\``;
@@ -3436,12 +3444,13 @@ async function runStepBody(
     // A person in the loop: the question, its answer, a message delivered —
     // onto the step, so the run page, the API and history show them.
     if (extra?.operator) {
+      const op = extra.operator;
+      const replay = op.kind === "asked" && op.browser && step.questions?.some(q => q.id === op.id);
       applyOperatorEvent(step, extra.operator, t);
       // A terminal approval (local-…) was never posted anywhere: the person
       // is at the terminal already, and no link or --gate could reach it.
-      if (extra.operator.kind === "asked" && runId && !testRun && !(extra.operator.approval && extra.operator.id.startsWith("local-"))) {
-        const op = extra.operator;
-        void notifyQuestion(tenant, path.basename(path.resolve(agentDir, "..", "..")), runId, step.agent, op.question, op.options, op.approval ? { id: op.id, ...op.approval } : undefined);
+      if (op.kind === "asked" && !replay && runId && !testRun && !(op.approval && op.id.startsWith("local-"))) {
+        void notifyQuestion(tenant, path.basename(path.resolve(agentDir, "..", "..")), runId, step.agent, op.question, op.options, op.approval ? { id: op.id, ...op.approval } : undefined, op.browser ? { step: stepIndex ?? 0, deadlineAt: op.browser.deadlineAt } : undefined);
       }
     }
     save();
@@ -5036,6 +5045,7 @@ async function runStepBody(
       // secret.before only when no secret's value is in the sandbox.
       const guardNet = !!grant.hooks && (!!grant.hooks.network?.length || !!grant.hooks.broken);
       const guardSecret = !!grant.hooks && (!!grant.hooks.secret?.length || !!grant.hooks.broken);
+      if (mayBrowse && ask) grant.browserAskSec = ask.timeoutSec;
       const lease = await platform.egress.lease({
         tenant,
         runId: runId ?? "adhoc",
