@@ -3723,7 +3723,7 @@ async function runStepBody(
       { source: "plan or install", values: { ...await platform.sandboxComputeCaps?.(tenant) } },
     ];
     const commandStep = step.run !== undefined;
-    const mayBrowse = !commandStep && grantsBrowsing(scriptSpecs, clockEnv);
+    const mayBrowse = !commandStep && scriptSpecs.some(isGalleryWeb) && grantsBrowsing(scriptSpecs, clockEnv);
     const baseline = SIZES[Math.min(sizeCap(step.sizeUp ?? "large")!, classCeiling ?? SIZES.length) - 1];
     const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, mayBrowse);
     const small = computeOfClass("small");
@@ -4356,7 +4356,12 @@ async function runStepBody(
     // there. Kept apart from `lastRefusal` — that one decides whether to
     // fall back, this one is what a person reads afterwards.
     let refusalWhy = "";
+    let reportedBrowserOom = false;
     const pushWatching: typeof push = (type, text, extra) => {
+      if (extra?.browser?.kind === "browser.oom") {
+        if (reportedBrowserOom) return;
+        reportedBrowserOom = true;
+      }
       // A command step's errors are its command's own words (its stderr may say "Connection refused" or quote an
       // API error): never a model refusal or a cut connection, so nothing runs it again by itself (FOL-667).
       if (!commandStep && type === "error" && isProviderRefusal(text)) lastRefusal = text;
@@ -5709,7 +5714,8 @@ async function runStepBody(
         checkpoint: (ref: string, consumed: number, cursor?: "line" | "seq") => {
           // Another sandbox than the one on the record (not a re-attach to it, which also checkpoints at 0).
           const fresh = step.sandbox?.ref !== ref;
-          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), ...(cursor ? { cursor } : {}) };
+          const eventsFrom = fresh ? step.events.length : step.sandbox?.eventsFrom;
+          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), eventsFrom, ...(cursor ? { cursor } : {}) };
           // With the sandbox, the id it was started with: what a driver that
           // inherits this run keeps when it re-attaches.
           if (sandboxGoId) step.attemptId = sandboxGoId;
@@ -5888,15 +5894,18 @@ async function runStepBody(
             step.placementWait = null;
             save();
           }
-          const from = step.events.length;
+          // Copy-out may have been interrupted after the executor reported the
+          // OOM. Older checkpoints have only the sandbox start time.
+          const resumed = a.resume && step.sandbox;
+          reportedBrowserOom = !!resumed && step.events.some((e, i) => e.browser?.kind === "browser.oom" &&
+            (resumed.eventsFrom === undefined ? e.t >= resumed.since : i >= resumed.eventsFrom));
           out = await runIsolated(a);
           // Kubernetes normally reports this before copy-out. An executor
           // can also confirm the OOM solely through its returned reason.
-          if (mayBrowse && scriptSpecs.some(isGalleryWeb) && out.status === "failed" &&
-              /^OOMKilled(?: \(exit \d+\))?$/.test(out.reason ?? "") &&
-              !step.events.slice(from).some(e => e.browser?.kind === "browser.oom")) {
+          if (mayBrowse && !reportedBrowserOom && out.status === "failed" &&
+              /^OOMKilled(?: \(exit \d+\))?$/.test(out.reason ?? "")) {
             push("error", `sandbox ended: ${out.reason} — the sandbox ran out of memory`,
-              { browser: { kind: "browser.oom", limitBytes: Math.round(held.memGiB * 2 ** 30) } });
+              { browser: { kind: "browser.oom", limitBytes: Math.round(sandboxHeld.memGiB * 2 ** 30) } });
           }
           // The executor is done with its sandbox: no wait for a machine goes into the outcome's save (Codex r5).
           step.placementWait = null;
