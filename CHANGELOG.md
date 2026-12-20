@@ -13,6 +13,35 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [88.1.0] — 2026-12-20
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepQuestion` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `BrowserAsk` from `@foldrun/core`
+- `notifyQuestion` from `@foldrun/core`
+
+- fix(live): stop paid waiting at expiry and retain millisecond waits (FOL-822) ([92da529](https://github.com/foldrun-io/foldrun-core/commit/92da529))
+- fix(live): an unconfirmed revoke keeps the browser closed to the agent until live=end (FOL-822) ([e9e4dbb](https://github.com/foldrun-io/foldrun-core/commit/e9e4dbb))
+- fix(live): synchronize deadline handback and account for browser request time (FOL-822) ([5ad3c79](https://github.com/foldrun-io/foldrun-core/commit/5ad3c79))
+- Suppress expired browser notifications on delayed sandbox events (FOL-822) ([04173c4](https://github.com/foldrun-io/foldrun-core/commit/04173c4))
+- Preserve question slots on refusal and admit inspection after handback (FOL-822) ([db37b0e](https://github.com/foldrun-io/foldrun-core/commit/db37b0e))
+- Connect the live owner to the driver’s paid wait gate and reject expired asks (FOL-822) ([b186a5d](https://github.com/foldrun-io/foldrun-core/commit/b186a5d))
+- wip(fol-822e): slice as built and fixed by Codex (FOL-822) ([bb18c9b](https://github.com/foldrun-io/foldrun-core/commit/bb18c9b))
+- wip(fol-822d): slice as built and fixed by Codex (FOL-822) ([1c1b1ae](https://github.com/foldrun-io/foldrun-core/commit/1c1b1ae))
+- wip(fol-822b): slice as built and fixed by Codex (FOL-822) ([94561cc](https://github.com/foldrun-io/foldrun-core/commit/94561cc))
+- wip(fol-822a): slice as built and fixed by Codex (FOL-822) ([e64762e](https://github.com/foldrun-io/foldrun-core/commit/e64762e))
+
+### fix
+
+- require successful inspection and bound browser waits (FOL-822) ([e0c58c3](https://github.com/foldrun-io/foldrun-core/commit/e0c58c3))
+
 ## [88.0.1] — 2026-12-20
 
 - fix(browse): no user-agent drift warning for an identity pinned to its own build (FOL-821) ([68dc864](https://github.com/foldrun-io/foldrun-core/commit/68dc864))
