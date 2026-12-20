@@ -32,12 +32,13 @@ import {
 import { budgetGateOpen, budgetReached, effectiveBudget, newBudgetGateId, runBudgetSpent, runBudgetOverride, budgetPauseText, creditsRate, toCents, usd } from "./run-budget.ts";
 import { toolOwners, DEFAULT_STEP_LIMITS, readLimits } from "./limits.ts";
 import { resolveAgentPath } from "./confine.ts";
+import { isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
 import { browserPodLine, podLossDecision, RERAN_ON_FULL, type BrowserPodOutcome } from "./browser-pod.ts";
 import { SEARCH_NAME } from "./tool-search.ts";
 import { eventUrl } from "./webhook.ts";
 import { retiredScriptPath, runStepInContainer, memoryGiB, heldCores, killRunSandboxes, classDisk, runnerImageRef, runnerImageTag, type StepTiming } from "./run-container.ts";
 import { readCompute, anyMemoryMi } from "./resources.ts";
-import { computeFields, computeLine, computeOfClass, removedAgentCompute, resolveAgentCompute } from "./step-limits.ts";
+import { computeFields, computeLine, computeOfClass, removedAgentCompute, resolveAgentCompute, grantsBrowsing } from "./step-limits.ts";
 import { hostSafeEnv, platformApiUrl } from "./host-env.ts";
 import { resolveModelCredential, credentialLine, accountModelBlock, isModelEnvName, declaredEnv, OWN_KEYS_OFF } from "./model-credential.ts";
 import { isProxyEnvName } from "./env-names.ts";
@@ -1518,6 +1519,7 @@ export function agentContext(
   bare = false,
   localEnv: Record<string, string> = {},
   reattaching = false,
+  reportBrowser?: BrowserReporter,
 ) {
   // agentDir is <data>/<tenant>/projects/<workspace>/agents/<agent>, so the
   // workspace a secret should resolve against is two levels up.
@@ -2208,6 +2210,7 @@ export function agentContext(
     runtime.interpreters,
     exec,
     keepIn.readable,
+    reportBrowser,
   );
   // Dynamic: the date moves daily, and would otherwise invalidate every
   // layer behind it once a day.
@@ -3318,6 +3321,7 @@ async function runStepBody(
   let fileDir: string | null = null;
   let localHome: string | undefined;
   let localEnv: Record<string, string> = {};
+  let disposeScripts: (() => void) | undefined;
   /** tools: [symbols] in process: its servers' folder goes with the step (finally). */
   let disposeSymbols: (() => void) | null = null;
   /** A WebSocket tool's socket ends with the step, however it ended (FOL-681). */
@@ -3672,7 +3676,12 @@ async function runStepBody(
       outward,
       supply,
       modelRoute,
-    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox));
+    } = agentContext(agentDir, tenant, tags, { runId, agent: step.agent, attempt }, flowTimezone, false, selectSettings, bareStep, localEnv, Boolean(step.sandbox),
+      browser => push(browser.kind === "browse.phase" || browser.kind === "browser.memory" ? "info" : "error",
+        browser.kind === "browser.memory" ? `browser.memory ${browser.percent}%` :
+        browser.kind === "browser.oom" ? browser.kind :
+        `${browser.kind} ${browser.phase}${"edge" in browser ? " " + browser.edge : ""} ${browser.ms}ms`, { browser }));
+    disposeScripts = scriptTools.dispose;
     closeApiTools = apiTools.close;
     apiTools.setTestRun?.(testRun);
     if (bareStep) push("info", "compaction: this agent holds no tools — it only writes the summary");
@@ -3713,8 +3722,13 @@ async function runStepBody(
       { source: "size ceiling", values: maxSize ? { ...computeOfClass(maxSize) } : {} },
       { source: "plan or install", values: { ...await platform.sandboxComputeCaps?.(tenant) } },
     ];
+    const commandStep = step.run !== undefined;
+    // Network policy treats any tool named web as browsing (unchanged); the
+    // browser memory preset and telemetry are only for the gallery's own web tool.
+    const mayBrowse = !commandStep && grantsBrowsing(scriptSpecs, clockEnv);
+    const galleryBrowse = mayBrowse && scriptSpecs.some(isGalleryWeb);
     const baseline = SIZES[Math.min(sizeCap(step.sizeUp ?? "large")!, classCeiling ?? SIZES.length) - 1];
-    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps);
+    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, galleryBrowse);
     const small = computeOfClass("small");
     const heavy = computeOfClass("heavy");
     const fits = (cap: ReturnType<typeof computeOfClass>) => Number(limits.cpus) <= cap.vcpu &&
@@ -3724,7 +3738,7 @@ async function runStepBody(
     const size: SizeClass = fits(small) ? "small" : hasHeavyRoom ? "heavy" : baseline;
     // Retry presets can raise only omitted dimensions. Record whether the
     // next preset would actually have more memory or disk before suggesting it.
-    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps);
+    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps, galleryBrowse);
     if (anyMemoryMi(retry.memory) <= anyMemoryMi(limits.memory) && anyMemoryMi(retry.disk) <= anyMemoryMi(limits.disk)) {
       step.sizeCeiling = size;
     }
@@ -3892,7 +3906,6 @@ async function runStepBody(
     // run: (FOL-667) — a command step calls no model, so no model supply is asked for or refused below. It runs
     // only where a step gets a sandbox of its own: on this machine a step has none, and a command here would have
     // the person's files and network.
-    const commandStep = step.run !== undefined;
     if (commandStep) {
       // The parser's own rules, read again here: a flow started straight from parsed steps (the CLI's local run)
       // never went through check.
@@ -4346,7 +4359,12 @@ async function runStepBody(
     // there. Kept apart from `lastRefusal` — that one decides whether to
     // fall back, this one is what a person reads afterwards.
     let refusalWhy = "";
+    let reportedBrowserOom = false;
     const pushWatching: typeof push = (type, text, extra) => {
+      if (extra?.browser?.kind === "browser.oom") {
+        if (reportedBrowserOom) return;
+        reportedBrowserOom = true;
+      }
       // A command step's errors are its command's own words (its stderr may say "Connection refused" or quote an
       // API error): never a model refusal or a cut connection, so nothing runs it again by itself (FOL-667).
       if (!commandStep && type === "error" && isProviderRefusal(text)) lastRefusal = text;
@@ -4932,8 +4950,7 @@ async function runStepBody(
       // and the door on the grant. Only where the install lists the vendor.
       // Only for a step that may browse: a step whose web block only fetches
       // or searches keeps its vendor calls as they were (Codex review).
-      const mayBrowse = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
-      const vendorDoor = mayBrowse && !commandStep ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
+      const vendorDoor = mayBrowse ? vendorDoorFor(clockEnv.FOLDRUN_BROWSER_VENDOR) : null;
       if (vendorDoor) {
         const key = clockEnv.FOLDRUN_BROWSER_SECRET;
         if (key && key in liveSecrets) {
@@ -5085,8 +5102,7 @@ async function runStepBody(
       // its list where the executor walls the step's network, refused when
       // it names a vendor that list cannot hold, else as before phase 3
       // (browse-egress.ts browseVerdict, FOL-110).
-      const browses = !commandStep && scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse"));
-      const browse = browses && lease?.proxy
+      const browse = mayBrowse && lease?.proxy
         ? browseVerdict({
             // FOL-695: a run held to its hosts browses as an enforced list does.
             // network.before: every connection goes through the proxy, so a
@@ -5100,7 +5116,7 @@ async function runStepBody(
             door: !!grant.vendorDoor,
           })
         : null;
-      if (lease && runHosts && browses && browse?.kind !== "hosted") {
+      if (lease && runHosts && mayBrowse && browse?.kind !== "hosted") {
         push("error", "browse: refused before it connected — this run was started with its own hosts, and only foldrun's own browser inside this agent's sandbox is held to them. Drop browse: <vendor> from the agent's web: block, or start the run without allowedHosts.");
         await lease.release();
         step.status = "failed";
@@ -5121,7 +5137,7 @@ async function runStepBody(
           ? "this install has no egress proxy to ask them on its traffic"
           : guardNet && !walls
             ? "network.before needs a sandbox whose only way out is the egress proxy, and this install cannot wall one"
-            : guardNet && browses && browse?.kind !== "hosted" && browse?.kind !== "vendor"
+            : guardNet && mayBrowse && browse?.kind !== "hosted" && browse?.kind !== "vendor"
               ? "network.before needs its browser to go through the egress proxy, and this browser reaches sites directly (foldrun's own browser runs inside the walled sandbox: drop browse: <vendor> from the agent's web: block)"
               : null;
         if (why) {
@@ -5180,7 +5196,7 @@ async function runStepBody(
       // credential as launch options instead (FOLDRUN_BROWSER_CONFINED).
       // Every other browsing step is open by default, and its bound secrets
       // materialise as they did before the door.
-      const forward = lease?.proxy && (!browses || browse?.kind === "hosted" || browse?.kind === "vendor") ? lease : null;
+      const forward = lease?.proxy && (!mayBrowse || browse?.kind === "hosted" || browse?.kind === "vendor") ? lease : null;
       // A browsing step on an install with the door says whether it is held
       // to its list, and which tier its browser falls in (browse-egress.ts).
       push("info", browse ? browseNetworkLine(network, clockEnv.FOLDRUN_BROWSER_VENDOR, { hosted: browse.kind === "hosted", vendorDoor: browse.kind === "vendor" }) : networkLine(network, forward ? forward.enforce === true || !!runHosts : null));
@@ -5241,7 +5257,7 @@ async function runStepBody(
         ...scriptSpecs.filter((sc) => sc.secrets !== "proxied").map((sc) => sc.name),
         // web proxies its keys — unless it may browse: a remote browser's key
         // goes into a websocket, and cookie and login secrets into the page.
-        ...(scriptSpecs.some((sc) => sc.name === "web") && (!web.actions || web.actions.includes("browse")) ? ["web (browse)"] : []),
+        ...(mayBrowse ? ["web (browse)"] : []),
         ...(allowed.includes("Bash") ? ["bash"] : []),
       ];
       const declared = Object.keys(liveSecrets);
@@ -5658,6 +5674,7 @@ async function runStepBody(
             FOLDRUN_WORKSPACE: path.basename(workspaceRoot),
             ...(testRun ? testModeEnv() : {}),
             ...sandboxEnvSecrets,
+            ...(galleryBrowse ? { FOLDRUN_STEP_MEMORY_BYTES: String(Math.round(held.memGiB * 2 ** 30)) } : {}),
           }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
         ),
         emit: pushWatching,
@@ -5700,7 +5717,8 @@ async function runStepBody(
         checkpoint: (ref: string, consumed: number, cursor?: "line" | "seq") => {
           // Another sandbox than the one on the record (not a re-attach to it, which also checkpoints at 0).
           const fresh = step.sandbox?.ref !== ref;
-          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), ...(cursor ? { cursor } : {}) };
+          const eventsFrom = fresh ? step.events.length : step.sandbox?.eventsFrom;
+          step.sandbox = { kind: isolation!, ref, consumed, since: step.sandbox?.since ?? new Date().toISOString(), eventsFrom, ...(cursor ? { cursor } : {}) };
           // With the sandbox, the id it was started with: what a driver that
           // inherits this run keeps when it re-attaches.
           if (sandboxGoId) step.attemptId = sandboxGoId;
@@ -5879,7 +5897,19 @@ async function runStepBody(
             step.placementWait = null;
             save();
           }
+          // Copy-out may have been interrupted after the executor reported the
+          // OOM. Older checkpoints have only the sandbox start time.
+          const resumed = a.resume && step.sandbox;
+          reportedBrowserOom = !!resumed && step.events.some((e, i) => e.browser?.kind === "browser.oom" &&
+            (resumed.eventsFrom === undefined ? e.t >= resumed.since : i >= resumed.eventsFrom));
           out = await runIsolated(a);
+          // Kubernetes normally reports this before copy-out. An executor
+          // can also confirm the OOM solely through its returned reason.
+          if (galleryBrowse && !reportedBrowserOom && out.status === "failed" &&
+              /^OOMKilled(?: \(exit \d+\))?$/.test(out.reason ?? "")) {
+            push("error", `sandbox ended: ${out.reason} — the sandbox ran out of memory`,
+              { browser: { kind: "browser.oom", limitBytes: Math.round(sandboxHeld.memGiB * 2 ** 30) } });
+          }
           // The executor is done with its sandbox: no wait for a machine goes into the outcome's save (Codex r5).
           step.placementWait = null;
           // Its bytes, now: whatever this go leads to next (a retry in a
@@ -6493,6 +6523,7 @@ async function runStepBody(
           })
         : null;
       const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>, budgetUsd: number | null, attemptSubagents: SubagentSpec[], consultTools: ReturnType<typeof buildConsultTools>) => executeStep({
+        setStepClock: scriptTools.setStepClock,
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,
@@ -6758,6 +6789,7 @@ async function runStepBody(
     step.status = "failed";
     push("error", err instanceof Error ? err.message : String(err));
   } finally {
+    disposeScripts?.();
     // The delegate door's service, when the step ended by throwing before
     // its lease was released: its jobs are settled, not left hanging.
     if (serving) {

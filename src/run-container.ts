@@ -18,6 +18,7 @@
 // The runner image bundles @foldrun/core itself, so the driver runs the same
 // executeStep the server would — one implementation, two homes.
 
+import { driverBrowserEvent, type BrowserEvent } from "./browser-events.ts";
 import { askAllowanceSec } from "./operator.ts";
 import { setLongTimeout } from "./long-timeout.ts";
 import type { PlacementKind, RefusedOutput, RoomLevel } from "./store.ts";
@@ -1154,6 +1155,9 @@ try {
     runtime.interpreters,
     null,
     keepIn.readable,
+    (browser) => emit(browser.kind === "browser.crash" || browser.kind === "browse.timeout" ? "error" : "info",
+      browser.kind === "browser.memory" ? "browser.memory " + browser.percent + "%" :
+      browser.kind + " " + browser.phase + (browser.edge ? " " + browser.edge : "") + " " + browser.ms + "ms", { browser }),
   );
   // The translator, when the provider speaks Chat Completions: a loopback
   // server for the length of this step. Its env replaces the endpoint the
@@ -1263,6 +1267,7 @@ try {
     ...(input.subagents?.length ? { subagents: input.subagents } : {}),
     env,
     timeoutSec: input.timeoutSec,
+    setStepClock: script.setStepClock,
     personWaits,
     ...(approve && input.hookAsk ? { approve, approvalWaitSec: input.hookAsk.timeoutSec } : {}),
     budgetUsd: input.budgetUsd,
@@ -2009,7 +2014,7 @@ export function parseDriverLine(
   line: string,
   /** The step's declared remotes: a2a_send's display names one of these or none. */
   declared: DisplayDeclared = {},
-): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true } | { e: "done" } & ContainerStepOutcome | null {
+): { e: "event"; type: "text" | "tool" | "info" | "error"; text: string; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true; browser?: BrowserEvent } | { e: "done" } & ContainerStepOutcome | null {
   const out = parseDriverRecord(line, declared);
   if (out) delete (out as { n?: number }).n;
   return out;
@@ -2026,12 +2031,13 @@ export function driverSeqOf(n: unknown): number | undefined {
 export function parseDriverRecord(
   line: string,
   declared: DisplayDeclared = {},
-): ({ e: "event"; type: "text" | "tool" | "info" | "error"; text: string; n?: number; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true }) | ({ e: "done"; n?: number } & ContainerStepOutcome) | null {
+): ({ e: "event"; type: "text" | "tool" | "info" | "error"; text: string; n?: number; call?: string; ms?: number; err?: boolean; bytes?: number; commandStarted?: true; commandNotRun?: true; exitCode?: number | null; exitSignal?: string; operator?: OperatorEvent; subagent?: string; check?: boolean; hook?: HookRecord; io?: CallIo; turn?: ModelCall; inCall?: string; display?: { id: string; variant: string; params: Record<string, string> }; responding?: true; browser?: BrowserEvent }) | ({ e: "done"; n?: number } & ContainerStepOutcome) | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith("{")) return null;
   try {
     const parsed = JSON.parse(trimmed);
     if (parsed.e === "event" && typeof parsed.text === "string") {
+      const browser = driverBrowserEvent(parsed.browser);
       return {
         e: "event",
         type: parsed.type,
@@ -2049,6 +2055,7 @@ export function parseDriverRecord(
         ...(typeof parsed.inCall === "string" && parsed.inCall.length <= 128 ? { inCall: parsed.inCall } : {}),
         ...(validDisplay(parsed.display, declared) ? { display: validDisplay(parsed.display, declared)! } : {}),
         ...(modelCallOf(parsed.turn) ? { turn: modelCallOf(parsed.turn)! } : {}),
+        ...(browser ? { browser } : {}),
         ...(parsed.responding === true ? { responding: true as const } : {}),
         // run: (FOL-667) — the command was handed to the shell, and how it ended.
         ...(parsed.commandStarted === true ? { commandStarted: true as const } : {}),

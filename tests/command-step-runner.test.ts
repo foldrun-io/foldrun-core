@@ -282,6 +282,7 @@ test("a command step's input names no tools but Bash, and no scripts", async () 
     await waitForRun("acme", "desk", run.id, 20_000);
     assert.deepEqual(seen[0]!.input.allowed, ["Bash"]);
     assert.deepEqual(seen[0]!.input.scripts, []);
+    assert.equal(seen[0]!.env.FOLDRUN_STEP_MEMORY_BYTES, undefined, "the command does not get the agent's browser");
   });
 });
 

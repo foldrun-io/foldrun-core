@@ -1,4 +1,6 @@
 // Execute the programs declared by folder tools. Arguments become --name value pairs.
+import { browseTrail, browserPressure, isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
+import { browseActionNames } from "./browser-pod.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -12,7 +14,7 @@ import { previewOrKeep, RESULT_KEEP_CHARS } from "./tool-output.ts";
 import { toolSites } from "./network.ts";
 import { INTERPRETER_BY_EXT } from "./tool-sort.ts";
 
-// A script's only clock is the `timeout:` its own tool.md declares. There
+// Outside the web tool a script's only clock is the `timeout:` its own tool.md declares. There
 // was a two-minute default and a ten-minute cap here; both were the
 // platform's opinion about how long a person's script may take, and the
 // deploy watcher had to be taught to call its tool four times to outlast the
@@ -24,6 +26,8 @@ const MAX_OUTPUT = RESULT_KEEP_CHARS;
 
 export interface ScriptSpec {
   name: string;
+  /** The gallery wrapper opts into the web budget and fd 3 protocol. */
+  galleryWeb?: true;
   /** Path relative to the agent dir — or empty when `code` carries the
    *  script inline. Exactly one of the two is the program. */
   run: string;
@@ -85,6 +89,10 @@ export function parseScripts(raw: unknown): ScriptSpec[] {
     out.push({
       name: name.replace(/[^a-zA-Z0-9_]/g, "_"),
       run: run ?? "",
+      // The gallery ships the same dispatcher on the shelf and in installed
+      // copies. A tool named web can also be someone's own run.mjs.
+      ...(name === "web" && /^(?:account|organization|workspace|project)\/tools\/web\/run\.mjs$/.test(run ?? "") &&
+        "action" in args && "actions" in args && "live" in args ? { galleryWeb: true } : {}),
       ...(code ? { code, codeExt: typeof e.codeExt === "string" ? e.codeExt : ".mjs" } : {}),
       description: typeof e.description === "string" ? e.description : "",
       ...(typeof e.guide === "string" && e.guide.trim() ? { guide: e.guide } : {}),
@@ -144,6 +152,26 @@ function containerInterpreter(abs: string): string {
   return INTERPRETER_BY_EXT[path.extname(abs).toLowerCase()] ?? abs;
 }
 
+// Site traversals save their frontier on their own clocks. Leave them
+// and Docker under the declared script timeout.
+function boundedWeb(spec: ScriptSpec, values: Record<string, string>, exec: ExecutionContext | null) {
+  if (exec?.executor === "docker" || !isGalleryWeb(spec)) return false;
+  const action = values.action?.trim().toLowerCase();
+  return action !== "crawl" && action !== "map" &&
+    !(action === "browse" && (values.mode === "crawl" || values.mode === "map"));
+}
+
+// The parent clock covers routing, service queueing, probes and cleanup too.
+export function webBudget(values: Record<string, string>, outerMs: number) {
+  const total = Math.max(0, Math.min(600_000, outerMs));
+  const margin = Math.min(30_000, total / 5);
+  const browse = values.action?.trim().toLowerCase() === "browse";
+  const long = !browse || browseActionNames(values.actions).includes("wait");
+  const work = Math.floor(Math.min(long ? Infinity : 300_000, total - margin));
+  // Reserve at least half the margin for termination and returning the result.
+  return { work, hard: work + Math.min(3000, Math.floor(margin / 2)), browse };
+}
+
 export function runScript(
   cwd: string,
   spec: ScriptSpec,
@@ -154,7 +182,13 @@ export function runScript(
   exec: ExecutionContext | null,
   /** A stop for the call (the MCP request's): the script ends with it. */
   signal?: AbortSignal,
+  report?: BrowserReporter,
+  remainingMs = Infinity,
 ): Promise<{ code: number | null; out: string }> {
+  const started = performance.now();
+  const budget = boundedWeb(spec, values, exec) ? webBudget(values, Math.min(timeoutFor(spec) ?? Infinity, remainingMs)) : null;
+  if (budget && budget.work <= 0) return Promise.resolve({ code: 1, out: "web timed out during setup" });
+  if (budget) env = { ...env, FOLDRUN_WEB_BUDGET_MS: String(budget.work) };
   // An inline-code tool has no file yet: write it inside the agent's own
   // directory — already an allowed root — and run it like any other script.
   // Materialised per call rather than per build, so an edit to the tool's
@@ -251,28 +285,77 @@ export function runScript(
     // base and gets what the agent declared, by name — see host-env.ts.
     // In a run container `env` already carries the container's whole
     // environment, which is the boundary, so nothing is lost there.
-    const ownGroup = process.platform !== "win32" && !process.stdout.isTTY && !process.stdin.isTTY;
+    const terminal = process.stdout.isTTY || process.stdin.isTTY;
+    const ownGroup = process.platform !== "win32" && (!!budget || !terminal);
+    // A fatal record wins even when output has been truncated, or an exit
+    // handler or a descendant holds the pipes open.
+    const trail = budget?.browse ? browseTrail(report ?? (() => {}), (kind, phase, acted) => {
+      const bytes = Number(env.FOLDRUN_STEP_MEMORY_BYTES);
+      const limit = bytes > 0 ? ` (step limit ${bytes / 2 ** 30} GiB)` : "";
+      const cause = kind === "browser.crash" ? "the browser crashed or ran out of memory" : "the call timed out";
+      const unknown = acted ? ". outcome_unknown: an action may have succeeded. Inspect the page before repeating it" : "";
+      terminate(`web browse during ${phase}: ${cause}${limit}${unknown}.`);
+    }) : undefined;
+    if (trail) env.FOLDRUN_BROWSE_EVENTS = "1";
     const child = spawn(cmd, args, {
       cwd,
       env: workspaceLinkEnv({ ...hostSafeEnv(), ...env }, cwd),
-      timeout: timeoutFor(spec),
-      // Unattended (no terminal: the platform, a schedule), a script leads
-      // its own process group, so a stop ends what it started too — a
-      // leftover child could otherwise write over a retry's output. At a
-      // terminal it stays in this process's group, so Ctrl-C reaches it.
+      timeout: budget ? undefined : timeoutFor(spec),
+      stdio: trail ? ["pipe", "pipe", "pipe", "pipe"] : "pipe",
+      // Web needs group cleanup even at a terminal. Other interactive
+      // scripts stay in the foreground group for Ctrl-C as before.
       detached: ownGroup,
     });
+    if (trail) child.stdio[3]?.on("data", trail.read);
     // A stopped step stops its script: the call's stop kills it (its group
     // when it has one). A container run's script is not followed — as on
     // the SDK path before.
-    const stop = () => {
-      stopped = true;
+    const kill = (sig: NodeJS.Signals) => {
       try {
-        if (ownGroup && child.pid) process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
+        if (ownGroup && child.pid) process.kill(-child.pid, sig);
+        else child.kill(sig);
       } catch { /* already gone */ }
     };
+    if (terminal && ownGroup) {
+      // Forward Ctrl-C before any host handler can exit. With no host
+      // handler, restore the default interrupt after the last forwarder.
+      const interrupt = () => {
+        kill("SIGINT");
+        if (!process.listenerCount("SIGINT")) process.kill(process.pid, "SIGINT");
+      };
+      process.prependOnceListener("SIGINT", interrupt);
+      child.once("close", () => process.off("SIGINT", interrupt));
+    }
+    const stop = () => { stopped = true; kill("SIGKILL"); };
     let stopped = false;
+    let failure: string | undefined;
+    let cleanup: NodeJS.Timeout | undefined;
+    const graceMs = budget ? Math.min(250, Math.floor(budget.work / 20)) : 250;
+    const terminate = (message: string) => {
+      if (failure) return;
+      failure = message;
+      if (watchdog) clearTimeout(watchdog);
+      kill("SIGTERM");
+      // Allow exit handlers to run, but never wait indefinitely for a
+      // descendant holding a pipe. Stop the group before allowing a retry.
+      cleanup = setTimeout(() => {
+        kill("SIGKILL");
+        for (const stream of child.stdio) stream?.destroy();
+        signal?.removeEventListener("abort", stop);
+        // Normally close follows the kill. Bound that wait too.
+        cleanup = setTimeout(() => resolve({ code: 1, out: message }), graceMs);
+      }, graceMs);
+    };
+    const watchdog = budget && setTimeout(() => {
+      trail?.finish("browse.timeout");
+      terminate(trail
+        ? `web browse timed out during ${trail.phase}. outcome_unknown: an action may have succeeded. Inspect the page before repeating it.`
+        : "web timed out");
+    }, Math.max(1, budget.hard - (performance.now() - started)));
+    child.once("close", () => {
+      if (watchdog) clearTimeout(watchdog);
+      trail?.finish();
+    });
     if (signal?.aborted) stop();
     else signal?.addEventListener("abort", stop, { once: true });
     child.on("close", () => signal?.removeEventListener("abort", stop));
@@ -280,10 +363,15 @@ export function runScript(
     const append = (chunk: Buffer) => {
       if (out.length < MAX_OUTPUT) out += chunk.toString();
     };
-    child.stdout.on("data", append);
-    child.stderr.on("data", append);
+    child.stdout!.on("data", append);
+    child.stderr!.on("data", append);
     child.on("error", (err) => resolve({ code: null, out: `failed to start: ${err.message}` }));
-    child.on("close", (code) =>
+    child.on("close", (code) => {
+      if (failure) {
+        clearTimeout(cleanup);
+        if (ownGroup) kill("SIGKILL"); // a descendant may have closed its pipes
+        return resolve({ code: 1, out: failure });
+      }
       resolve({
         code,
         out:
@@ -291,8 +379,8 @@ export function runScript(
           (out.length > MAX_OUTPUT
             ? `${out.slice(0, MAX_OUTPUT)}\n…[truncated]`
             : out || "(no output)"),
-      }),
-    );
+      });
+    });
   });
 }
 
@@ -342,6 +430,8 @@ export interface ExecutionContext {
 }
 
 export interface ScriptToolResult {
+  dispose?: () => void;
+  setStepClock?: (remainingMs: () => number) => void;
   server: ReturnType<typeof createSdkMcpServer> | null;
   toolNames: string[];
   promptLines: string[];
@@ -422,12 +512,18 @@ export function buildScriptTools(
   /** Whether the agent can read files back (Read or Grep): only then is a
    *  long output kept in a file and previewed (tool-output.ts). */
   readable: () => boolean = () => false,
+  report?: BrowserReporter,
 ): ScriptToolResult {
   if (scripts.length === 0) {
     return { server: null, toolNames: [], promptLines: [], drainLog: () => [] };
   }
   const log: string[] = [];
 
+  let remainingMs = () => Infinity;
+  const sample = report && browserPressure(report);
+  let sampling: NodeJS.Timeout | undefined;
+  let browsing = 0;
+  const sessions = new Set<string>();
   const tools = scripts.map((spec) => {
     const shape = scriptArgShape(spec.args);
     return tool(
@@ -441,7 +537,30 @@ export function buildScriptTools(
         const values = Object.fromEntries(
           Object.entries(args ?? {}).map(([k, v]) => [k, v === undefined ? "" : String(v)]),
         );
-        const { code, out } = await runScript(agentDir, spec, values, env, libraryTools, interpreters, exec, (extra as { signal?: AbortSignal } | undefined)?.signal);
+        const bounded = boundedWeb(spec, values, exec);
+        const browse = sample && bounded && values.action?.trim().toLowerCase() === "browse";
+        let result;
+        try {
+          if (browse) {
+            browsing++;
+            sample();
+            sampling ??= setInterval(sample, 2000).unref();
+          }
+          result = await runScript(agentDir, spec, values, env, libraryTools, interpreters, exec,
+            (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity);
+          if (browse && result.code === 0) {
+            const live = (values.live || env.FOLDRUN_BROWSER_LIVE || "").toLowerCase();
+            const key = values.session || "live";
+            if (live === "end") sessions.delete(key);
+            else if (live === "true" || live === "1") sessions.add(key);
+          }
+        } finally {
+          if (browse && !--browsing && !sessions.size) {
+            clearInterval(sampling);
+            sampling = undefined;
+          }
+        }
+        const { code, out } = result;
         // The arguments, on the record. Without them a run says a script was
         // called and not what it was asked to do — and for a script that
         // writes to someone else's system, "it ran" is not an account of what
@@ -464,6 +583,8 @@ export function buildScriptTools(
   });
 
   return {
+    dispose: () => clearInterval(sampling),
+    setStepClock: clock => { remainingMs = clock; },
     server: createSdkMcpServer({ name: "foldrun_scripts", version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: scripts.map((s) => `mcp__foldrun_scripts__${s.name}`),
     promptLines: scripts.map(
