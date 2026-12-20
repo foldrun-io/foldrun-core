@@ -807,7 +807,9 @@ test("two owners accepted before either authenticated: only the first to authent
   const a = await open(), b = await open();
   a.conn.write("auth " + "a".repeat(64) + "\n");
   b.conn.write("auth " + "a".repeat(64) + "\n");
-  await new Promise(r => setTimeout(r, 300));
+  // Each settles when it has the grant line or is closed; bounded at 5 s.
+  const settled = (o: { got: string; closed: boolean }) => o.closed || o.got.includes("\n");
+  for (let i = 0; i < 100 && !(settled(a.out) && settled(b.out)); i++) await new Promise(r => setTimeout(r, 50));
   a.conn.destroy(); b.conn.destroy();
   assert.equal([a.out.got, b.out.got].filter(g => /"bootstrap":"grant"/.test(g)).length, 1);
 });
