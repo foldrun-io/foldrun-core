@@ -718,8 +718,13 @@ function browseList(v: unknown): string[] | null {
 }
 // What one identity may carry: the block's own settings, and the call
 // arguments that describe who the browser is rather than what one call does.
-const IDENTITY_KEYS = ["engine", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "proxy", "headers", "geolocation", "permissions", "color_scheme", "block"] as const;
+const IDENTITY_KEYS = ["engine", "version", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "proxy", "headers", "geolocation", "permissions", "color_scheme", "block"] as const;
 const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
+
+function browseVersion(v: unknown): string | undefined {
+  const label = typeof v === "string" || typeof v === "number" ? String(v).trim() : "";
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(label) && !label.includes("..") ? label : undefined;
+}
 
 /** One named identity, checked the way the block is: text values, an
  *  engine that exists, secrets by NAME, a cookie with its domain. */
@@ -731,6 +736,12 @@ function readIdentity(name: string, raw: unknown): { identity?: Record<string, s
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!(IDENTITY_KEYS as readonly string[]).includes(k)) return { error: `${where}.${k} is not an identity setting — they are ${IDENTITY_KEYS.join(", ")}.` };
     if (v === undefined || v === null || v === "") continue;
+    if (k === "version") {
+      const version = browseVersion(v);
+      if (!version) return { error: `${where}.version: ${JSON.stringify(v)} — a plain label like stable, beta, dev, or a build name.` };
+      out.version = version;
+      continue;
+    }
     if (k === "headers") {
       if (!v || typeof v !== "object" || Array.isArray(v)) return { error: `${where}.headers must be a map of header to value.` };
       out.headers = JSON.stringify(v);
@@ -996,8 +1007,8 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
       continue;
     }
     if (k === "version") {
-      const val = String(v).trim();
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(val)) return { settings, rest: left(rest), error: `web.browse.version: ${JSON.stringify(v)} — a plain label like stable, beta, dev, or a build name (letters, digits, dot, dash, underscore).` };
+      const val = browseVersion(v);
+      if (!val) return { settings, rest: left(rest), error: `web.browse.version: ${JSON.stringify(v)} — a plain label like stable, beta, dev, or a build name (letters, digits, dot, dash, underscore).` };
       settings.version = val;
       continue;
     }
