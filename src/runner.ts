@@ -3723,9 +3723,12 @@ async function runStepBody(
       { source: "plan or install", values: { ...await platform.sandboxComputeCaps?.(tenant) } },
     ];
     const commandStep = step.run !== undefined;
-    const mayBrowse = !commandStep && scriptSpecs.some(isGalleryWeb) && grantsBrowsing(scriptSpecs, clockEnv);
+    // Network policy treats any tool named web as browsing (unchanged); the
+    // browser memory preset and telemetry are only for the gallery's own web tool.
+    const mayBrowse = !commandStep && grantsBrowsing(scriptSpecs, clockEnv);
+    const galleryBrowse = mayBrowse && scriptSpecs.some(isGalleryWeb);
     const baseline = SIZES[Math.min(sizeCap(step.sizeUp ?? "large")!, classCeiling ?? SIZES.length) - 1];
-    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, mayBrowse);
+    const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, galleryBrowse);
     const small = computeOfClass("small");
     const heavy = computeOfClass("heavy");
     const fits = (cap: ReturnType<typeof computeOfClass>) => Number(limits.cpus) <= cap.vcpu &&
@@ -3735,7 +3738,7 @@ async function runStepBody(
     const size: SizeClass = fits(small) ? "small" : hasHeavyRoom ? "heavy" : baseline;
     // Retry presets can raise only omitted dimensions. Record whether the
     // next preset would actually have more memory or disk before suggesting it.
-    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps, mayBrowse);
+    const retry = resolveAgentCompute(maxSize ?? "heavy", agentCompute, computeCaps, galleryBrowse);
     if (anyMemoryMi(retry.memory) <= anyMemoryMi(limits.memory) && anyMemoryMi(retry.disk) <= anyMemoryMi(limits.disk)) {
       step.sizeCeiling = size;
     }
@@ -5671,7 +5674,7 @@ async function runStepBody(
             FOLDRUN_WORKSPACE: path.basename(workspaceRoot),
             ...(testRun ? testModeEnv() : {}),
             ...sandboxEnvSecrets,
-            ...(mayBrowse ? { FOLDRUN_STEP_MEMORY_BYTES: String(Math.round(held.memGiB * 2 ** 30)) } : {}),
+            ...(galleryBrowse ? { FOLDRUN_STEP_MEMORY_BYTES: String(Math.round(held.memGiB * 2 ** 30)) } : {}),
           }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
         ),
         emit: pushWatching,
@@ -5902,7 +5905,7 @@ async function runStepBody(
           out = await runIsolated(a);
           // Kubernetes normally reports this before copy-out. An executor
           // can also confirm the OOM solely through its returned reason.
-          if (mayBrowse && !reportedBrowserOom && out.status === "failed" &&
+          if (galleryBrowse && !reportedBrowserOom && out.status === "failed" &&
               /^OOMKilled(?: \(exit \d+\))?$/.test(out.reason ?? "")) {
             push("error", `sandbox ended: ${out.reason} — the sandbox ran out of memory`,
               { browser: { kind: "browser.oom", limitBytes: Math.round(sandboxHeld.memGiB * 2 ** 30) } });
