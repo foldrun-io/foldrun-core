@@ -13,6 +13,13 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [88.0.1] — 2026-12-20
+
+- fix(browse): no user-agent drift warning for an identity pinned to its own build (FOL-821) ([68dc864](https://github.com/foldrun-io/foldrun-core/commit/68dc864))
+- fix(browse): review round — engine overrides, identity pins, slim recovery, WebMCP live, labels, docs (FOL-821) ([fc2229f](https://github.com/foldrun-io/foldrun-core/commit/fc2229f))
+- fix(browse): browser.launch on the step trail (FOL-821) ([181ea7b](https://github.com/foldrun-io/foldrun-core/commit/181ea7b))
+- wip(fol-821): slice as built and fixed by Codex (FOL-821) ([90bfcab](https://github.com/foldrun-io/foldrun-core/commit/90bfcab))
+
 ## [88.0.0] — 2026-12-20
 
 ### Breaking changes
