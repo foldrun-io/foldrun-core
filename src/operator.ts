@@ -672,6 +672,8 @@ export function buildAskTool(opts: {
       }
       let id: string;
       let page: BrowserAsk | undefined;
+      // The POST itself spends paid time, even if no question opens.
+      if (browser) opts.emit("info", "Requesting browser help", { operator: { kind: "browser_wait", held: true } });
       try {
         const posted = await opts.channel.ask(q, opts2.length ? opts2 : undefined, pollSignal, browser ? deadline : undefined);
         id = posted.id;
@@ -696,6 +698,8 @@ export function buildAskTool(opts: {
           return text(NO_ANSWER);
         }
         return { ...text(`Could not ask: ${err instanceof Error ? err.message : String(err)}. ${NO_ANSWER}`), isError: true };
+      } finally {
+        if (browser) opts.emit("info", "Browser request finished", { operator: { kind: "browser_wait", held: false } });
       }
       opts.emit("info", `asked a person: ${q}`, { operator: { kind: "asked", id, question: q, ...(page ? { browser: page } : {}), ...(opts2.length ? { options: opts2 } : {}) } });
       sayWaiting();
@@ -935,7 +939,7 @@ const escapeAttr = (v: string) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;
 /** Fold one operator event into the step's record. Pure; the runner calls
  *  it as events arrive, whichever sandbox sent them. */
 export function applyOperatorEvent(
-  step: { questions?: StepQuestion[]; messages?: StepMessage[]; waitedSec?: number; waitMark?: string; browserWaitAt?: string },
+  step: { questions?: StepQuestion[]; messages?: StepMessage[]; waitedSec?: number; waitMark?: string; browserWaitAt?: string; browserWaitCount?: number },
   ev: OperatorEvent,
   at: string,
 ): void {
@@ -943,10 +947,15 @@ export function applyOperatorEvent(
     if (ev.held) {
       const q = step.questions?.find(q => q.answer === undefined && !q.unanswered);
       if (q) addWaited(step, q, at);
+      step.browserWaitCount = (step.browserWaitCount ?? 0) + 1;
       step.browserWaitAt ??= at;
     } else if (step.browserWaitAt) {
       addWaited(step, { askedAt: step.browserWaitAt }, at);
-      delete step.browserWaitAt;
+      if (step.browserWaitCount && step.browserWaitCount > 1) step.browserWaitCount--;
+      else {
+        delete step.browserWaitAt;
+        delete step.browserWaitCount;
+      }
     }
     return;
   }
@@ -1003,7 +1012,8 @@ function addWaited(step: { waitedSec?: number; waitMark?: string; browserWaitAt?
 /** The attempt that asked is over (FOL-655): every question it left without
  *  an answer is marked unanswered, so the record stops offering a box for a
  *  step that can no longer read it. Returns their ids, for the live line. */
-export function closeOpenQuestions(step: { questions?: StepQuestion[]; waitedSec?: number; waitMark?: string; browserWaitAt?: string }, at = new Date().toISOString()): string[] {
+export function closeOpenQuestions(step: { questions?: StepQuestion[]; waitedSec?: number; waitMark?: string; browserWaitAt?: string; browserWaitCount?: number }, at = new Date().toISOString()): string[] {
+  delete step.browserWaitCount;
   if (step.browserWaitAt) applyOperatorEvent(step, { kind: "browser_wait", held: false }, at);
   const ids: string[] = [];
   for (const q of step.questions ?? []) {

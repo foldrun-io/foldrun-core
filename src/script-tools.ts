@@ -509,25 +509,34 @@ export function scriptArgShape(args: Record<string, string>): Record<string, z.Z
 // The driver and the live owner use one synchronous interlock. A refused
 // operation is never retained for execution after a handback.
 export function browserGate(wait: (held: boolean) => void | false) {
-  let active = 0, finishing = false, changed = false;
+  let active = 0, finishing = false, changed: string | undefined;
+  let revoke: (() => void) | undefined;
   let release: (() => void) | undefined, settled = Promise.resolve();
   return {
     onControl(owner: { onControl: () => void }) { owner.onControl(); },
     busy: () => active > 0 || (finishing && !release),
-    enter(inspect = false) {
+    enter(inspect = false, session = "live") {
       if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
-      if (changed && !inspect) return "A person drove the browser. Inspect the changed page before acting.";
+      if (changed && (!inspect || session !== changed)) return `A person drove the browser. Inspect the changed page with live=true session=${changed} before acting.`;
       active++;
     },
-    leave(inspected = false) { active--; if (inspected) changed = false; },
-    take() {
-      if (active || finishing || release || wait(true) === false) return false;
-      settled = new Promise(resolve => { release = resolve; });
+    leave(inspected = false, session = "live") { active--; if (inspected && changed === session) changed = undefined; },
+    take(session = "live", onExpiry?: () => void) {
+      if (active || finishing || release || (changed && changed !== session) || wait(true) === false) return false;
+      revoke = onExpiry;
+      settled = new Promise(resolve => { release = () => { changed = session; resolve(); }; });
       return true;
+    },
+    expire() {
+      if (!revoke) return this.release();
+      // Keep the interlock until the owner detaches and acknowledges
+      // through the same release as an explicit handback.
+      revoke();
     },
     release() {
       if (!release) return;
-      wait(false); changed = true; release(); release = undefined;
+      wait(false);
+      release(); release = revoke = undefined;
     },
     finish() { finishing = true; return settled; },
   };
@@ -537,18 +546,21 @@ export function browserGate(wait: (held: boolean) => void | false) {
  * PersonWaits counts the union of previous browser, question and hook waits. */
 export function paidBrowserGate(waits: PersonWaits, allowance: PaidWait, browserSec: number, report: (held: boolean) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const stopClock = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = undefined;
+    allowance.end();
+    waits.end();
+  };
   const gate = browserGate(held => {
     if (held) {
       const left = browserSec - waits.waitedMs() / 1000;
       if (!(left > 0 && allowance.leftNow() > 0)) return false;
       const { deadline } = allowance.begin(left);
       waits.start();
-      timer = setTimeout(() => gate.release(), Math.max(0, deadline - Date.now()));
-    } else {
-      clearTimeout(timer);
-      allowance.end();
-      waits.end();
-    }
+      timer = setTimeout(() => { stopClock(); gate.expire(); }, Math.max(0, deadline - Date.now()));
+    } else stopClock();
     report(held);
   });
   return gate;
@@ -561,12 +573,21 @@ export async function serveBrowserGate(gate: ReturnType<typeof browserGate>, con
   const server = net.createServer(conn => {
     conn.on("error", () => {});
     let taken = false;
-    conn.once("close", () => { if (taken) gate.release(); });
+    const release = () => {
+      if (taken) gate.release();
+      taken = false;
+      conn.setTimeout(0);
+    };
+    conn.once("close", release);
     const lines = createInterface({ input: conn });
     lines.on("error", () => conn.destroy());
     lines.on("line", action => {
-      if (action === "take" && !taken) taken = gate.take();
-      else if (action === "release" && taken) { gate.release(); taken = false; }
+      const take = /^take ([A-Za-z0-9._-]{1,64})$/.exec(action);
+      if (take && !taken) taken = gate.take(take[1], () => {
+        conn.write('"revoke"\n');
+        conn.setTimeout(5000, () => conn.destroy());
+      });
+      else if (action === "release" && taken) release();
       else return conn.destroy();
       conn.write(JSON.stringify(taken) + "\n");
     });
@@ -622,7 +643,8 @@ export function buildScriptTools(
         // An explicit read of the live page is safe immediately after handback.
         const inspect = /^(true|1)$/i.test(values.live || env.FOLDRUN_BROWSER_LIVE || "") &&
           Object.entries(values).every(([k, v]) => !v || ["action", "live", "session"].includes(k));
-        const denied = browserCall && gate?.enter(inspect);
+        const session = values.session || "live";
+        const denied = browserCall && gate?.enter(inspect, session);
         if (denied) return { content: [{ type: "text" as const, text: denied }], isError: true };
         const bounded = boundedWeb(spec, values, exec);
         const browse = sample && bounded && browserCall;
@@ -637,12 +659,11 @@ export function buildScriptTools(
             (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity);
           if (browse && result.code === 0) {
             const live = (values.live || env.FOLDRUN_BROWSER_LIVE || "").toLowerCase();
-            const key = values.session || "live";
-            if (live === "end") sessions.delete(key);
-            else if (live === "true" || live === "1") sessions.add(key);
+            if (live === "end") sessions.delete(session);
+            else if (live === "true" || live === "1") sessions.add(session);
           }
         } finally {
-          if (browserCall) gate?.leave(inspect && result?.code === 0);
+          if (browserCall) gate?.leave(inspect && result?.code === 0, session);
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
             sampling = undefined;

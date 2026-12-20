@@ -4558,6 +4558,8 @@ export interface StepRecord {
    *  allowance (its timeout:, or 30 min) has used. */
   waitedSec?: number;
   browserWaitAt?: string;
+  /** Browser request posts and a takeover can overlap. */
+  browserWaitCount?: number;
   /** The last moment `waitedSec` counted to: overlapping questions count once. */
   waitMark?: string;
   /** When the running attempt started, and how many events the step had

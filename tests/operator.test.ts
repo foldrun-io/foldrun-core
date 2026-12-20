@@ -821,6 +821,52 @@ test("a shortened browser deadline already elapsed at POST completion is closed 
       async close(id) { closed.push(id); }, async poll() { throw Error("expired"); }, async inbox() { return []; },
     } });
   for (let i = 0; i <= ASK_PER_STEP; i++) await tool.call({ question: "Help?", browser: true });
-  assert.deepEqual(events, []);
+  assert.ok(events.every(e => e.kind === "browser_wait"));
   assert.deepEqual(closed, Array(ASK_PER_STEP + 1).fill("late"));
+});
+
+test("expiry waits for owner release and only the handed-back profile can clear inspection", async t => {
+  const { paidBrowserGate } = await import("../src/script-tools.ts");
+  const { PaidWait } = await import("../src/operator.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const events: boolean[] = [];
+  let revoked = false;
+  const gate = paidBrowserGate(new PersonWaits(), new PaidWait(1), 1, held => events.push(held));
+  assert.ok(gate.take("checkout", () => { revoked = true; }));
+  t.mock.timers.tick(1000);
+  assert.ok(revoked);
+  assert.match(gate.enter(true, "checkout")!, /driving/);
+  gate.release();
+  assert.deepEqual(events, [true, false]);
+  assert.match(gate.enter(true, "other")!, /checkout/);
+  assert.equal(gate.enter(true, "checkout"), undefined);
+  gate.leave(false, "checkout");
+  assert.match(gate.enter()!, /Inspect/);
+  assert.equal(gate.enter(true, "checkout"), undefined);
+  gate.leave(true, "checkout");
+  assert.equal(gate.enter(), undefined);
+  gate.leave();
+});
+
+test("failed browser posts spend paid time once across retries without opening a question", async () => {
+  let now = 0;
+  const step = {} as StepRecord;
+  const tool = buildAskTool({ timeoutSec: 10, browserWaitSec: 5, now: () => now, waits: new PersonWaits(() => now),
+    emit: (_, __, extra) => {
+      if (extra?.operator) {
+        assert.ok(isOperatorEvent(extra.operator));
+        applyOperatorEvent(step, extra.operator, new Date(now).toISOString());
+      }
+    },
+    channel: {
+      async ask() { now += 1000; throw Error("offline"); }, async poll() { return null; }, async inbox() { return []; },
+    } });
+  applyOperatorEvent(step, { kind: "browser_wait", held: true }, new Date(now).toISOString());
+  for (let i = 0; i < 3; i++) await tool.call({ question: "Help?", browser: true });
+  assert.equal(step.waitedSec, 3);
+  assert.equal(step.questions, undefined);
+  now += 1000;
+  applyOperatorEvent(step, { kind: "browser_wait", held: false }, new Date(now).toISOString());
+  assert.equal(paidWaitLeftSec(step, 5), 1);
+  assert.equal(step.browserWaitAt, undefined);
 });
