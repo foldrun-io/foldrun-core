@@ -529,7 +529,13 @@ test("named models select their own provider for the step and its lease", async 
         assert.deepEqual(asked, [{ provider, model: id }]);
         assert.equal(done.steps[0].supplyProvider, provider);
         assert.deepEqual(c.grants[0].secrets.FOLDRUN_MODEL_KEY.supply, { provider });
-        assert.equal(wireModelOf(sentModel(c), c.calls[0].env), provider === "anthropic" ? id : `${provider}/${id}`);
+        const wire = wireModelOf(sentModel(c), c.calls[0].env);
+        assert.equal(wire, provider === "anthropic" ? id : `${provider}/${id}`);
+        if (model === "sonnet") {
+          // The journal redacts each occurrence of the effective environment value.
+          const label = "[redacted:ANTHROPIC_DEFAULT_SONNET_MODEL]";
+          assert.ok(done.steps[0].events.some(e => e.text.startsWith("provider:") && e.text.includes(`${label}→${label}`)), events(done.steps[0]));
+        }
       },
     );
   }
@@ -544,6 +550,16 @@ test("tier words and an implicit model keep the account provider", async () => {
       assert.equal(wireModelOf(sentModel(c), c.calls[0].env), `openai/gpt-${agentModel?.replace("foldrun/", "") ?? "default"}`);
       assert.deepEqual(asked, []);
       assert.equal(done.steps[0].supplyProvider, "openai", agentModel);
+    });
+  }
+});
+
+test("foldrun/fast selects the fast tier even when haiku has its own mapping", async () => {
+  for (const noDoor of [false, true]) {
+    await withAccount({ agentModel: "foldrun/fast", noDoor, supply: { kind: "foldrun", provider: "deepseek", tiers: { fast: "fast-id", haiku: "family-id" } } }, async (c) => {
+      const done = await run();
+      assert.equal(done.status, "completed", events(done.steps[0]));
+      assert.equal(wireModelOf(sentModel(c), c.calls[0].env), noDoor ? "fast-id" : "deepseek/fast-id");
     });
   }
 });

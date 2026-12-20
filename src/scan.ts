@@ -45,7 +45,7 @@ import { readCodexSkillYaml, codexSkillYamlProblem } from "./skill-fields.ts";
 import { parseRemotes } from "./a2a-remotes.ts";
 import { isA2aPublished } from "./a2a-publish.ts";
 import { a2aTree, flowSecretCode, type A2aTree } from "./a2a-reach.ts";
-import { parseFlow, parseProvider, resolveEffort, REMOVED_OUTPUT_FIELD, DEFAULT_MODEL, type FlowStep } from "./store.ts";
+import { parseFlow, parseProvider, resolveEffort, REMOVED_OUTPUT_FIELD, type FlowStep } from "./store.ts";
 import { isPresetRef } from "./catalog.ts";
 import { claudeFamily, retiredModelWord, settingWord } from "./model-names.ts";
 import { namedSupplyModel } from "./model-supply.ts";
@@ -122,7 +122,7 @@ export interface ScanOptions {
   /** What an effort level runs at on the model this account's steps run on
    *  (a `model:` word or id, an effort word), and where — or null when that
    *  is not known here (the CLI, offline: it knows no account's choice). */
-  effortRunsAs?: (model: string, effort: string) => { effort: string; model: string; on: string } | null;
+  effortRunsAs?: (model: string | undefined, effort: string) => { effort: string; model: string; on: string } | null;
   /** May this account's files name their own model endpoint (`provider:`)?
    *  False where a platform admin turned own keys off (models.byok): each
    *  one is config/own-model-key, an error, so the deploy is refused.
@@ -1917,8 +1917,8 @@ function scanAskWaits(agents: AgentFacts[], flows: FlowFacts[], push: Push): voi
  * the account changes provider. Agents' own effort, a flow's default and a
  * retry's overrides, each on the model it would run with.
  */
-function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], defaults: { model: string; effort?: string }, runsAs: NonNullable<ScanOptions["effortRunsAs"]>, push: Push): void {
-  const say = (file: string, line: number | undefined, effort: string, model: string, whence: string) => {
+function scanEfforts(agents: AgentFacts[], flows: FlowFacts[], defaults: { model?: string; effort?: string }, runsAs: NonNullable<ScanOptions["effortRunsAs"]>, push: Push): void {
+  const say = (file: string, line: number | undefined, effort: string, model: string | undefined, whence: string) => {
     const r = runsAs(model, effort);
     if (!r || r.effort === effort) return;
     push(
@@ -2366,7 +2366,7 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   }
   if (options.effortRunsAs && !ownWorkspaceProvider) {
     scanEfforts(agents, flows, {
-      model: settingWord(projectFront?.model) ?? settingWord(options.accountCaps?.model) ?? DEFAULT_MODEL,
+      model: settingWord(projectFront?.model) ?? settingWord(options.accountCaps?.model),
       effort: settingWord(projectFront?.effort) ?? settingWord(options.accountCaps?.effort),
     }, options.effortRunsAs, push);
   }

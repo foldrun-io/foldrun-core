@@ -45,7 +45,7 @@ import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { skillEffort, SKILL_EFFORT_TOKEN } from "./engine-loop.ts";
-import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
+import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, qualifiedSupplyTier, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { doorSentence, explainRefusal, modelErrorForPerson, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
@@ -1093,9 +1093,10 @@ function subagentModel(value: unknown, name: string, parentProvider: string | nu
   if (!value) return "inherit";
   const raw = String(value).trim();
   // A retired tier word (FOL-753) still stored runs on its family, said so.
-  if (retiredModelWord(raw)) {
-    push("info", `subagents: "${name}" — its ${retiredModelMessage(raw)}; it runs on ${retiredModelWord(raw)}`);
-    return subagentModel(retiredModelWord(raw), name, parentProvider, push);
+  const retired = retiredModelWord(raw);
+  if (retired) {
+    push("info", `subagents: "${name}" — its ${retiredModelMessage(raw)}; it runs on ${retired}`);
+    return retired;
   }
   const named = parentProvider ? namedSupplyModel(raw) : null;
   if (!named) return resolveModel(value);
@@ -2011,14 +2012,15 @@ export function agentContext(
       const headers = safeHeaders(Object.fromEntries(
         Object.entries(spec.headers).map(([k, v]) => [k, substitute(v)]),
       ), providerWarnings);
+      // The gateway resolves an explicitly selected Claude family to its latest id.
+      const models = modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && supply.door && isLatestFamily(modelRoute.model)
+        ? { ...spec.models, [modelRoute.model.toLowerCase()]: modelRoute.model.toLowerCase() }
+        : spec.models;
       providerEnv = providerEnvFor({
         baseUrl: spec.baseUrl,
         token: resolved,
         auth: spec.auth,
-        // The gateway resolves an explicitly selected Claude family to its latest id.
-        models: modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && supply.door && isLatestFamily(modelRoute.model)
-          ? { ...spec.models, [modelRoute.model.toLowerCase()]: modelRoute.model.toLowerCase() }
-          : spec.models,
+        models,
         headers,
       });
       const preset = providerPreset(spec.name);
@@ -2038,7 +2040,7 @@ export function agentContext(
       });
       // What the run is actually pointed at, in one line: the endpoint, the
       // tiers this gateway renames, and whether the credential landed.
-      const remapped = Object.entries(spec.models).map(([tier, id]) => `${tier}→${id}`);
+      const remapped = Object.entries(models).map(([tier, id]) => `${tier}→${id}`);
       providerLabel = (spec.name ? `${spec.name} ` : "") + spec.baseUrl + (translator ? " via translator" : "");
       if (remapped.length) providerLabel += ` (${remapped.join(", ")})`;
       // An unresolved ${SECRET} would silently fall back to Anthropic's
@@ -4028,8 +4030,13 @@ async function runStepBody(
     // A model named outright goes to foldrun's door by its door name (one
     // door, 23 Nov 2026: the door routes `provider/model`).
     // A run's foldrun/<tier> uses its account provider's tier mapping.
-    const tier = supply.kind === "foldrun" && /^foldrun\/(fast|default|max)$/i.exec(step.model ?? "");
-    const model = modelRoute ? (supply.kind === "foldrun" && supply.door ? supplyModelName(modelRoute.provider, modelRoute.model) : modelRoute.model) : resolveModel(tier ? tier[1] : step.model);
+    const tier = supply.kind === "foldrun" ? qualifiedSupplyTier(step.model) : undefined;
+    const tierId = supply.kind === "foldrun" && tier ? supply.tiers[tier] : undefined;
+    let model = resolveModel(tier ?? step.model);
+    if (supply.kind === "foldrun") {
+      const id = modelRoute?.model ?? tierId;
+      if (id) model = supply.door ? supplyModelName(supply.provider, id) : id;
+    }
     const rawEffort = step.requestedEffort ?? (reattaching ? step.effort : undefined);
     const effortSource = step.effortSource;
     const requestedEffort = resolveEffort(rawEffort);

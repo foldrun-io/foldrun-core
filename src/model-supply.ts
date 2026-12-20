@@ -462,6 +462,14 @@ export function supplyModelId(name: string): string {
  *  (`fable=claude-fable-5-2`), which wins over its tier (FOL-753). */
 export type SupplyTiers = Partial<Record<"fast" | "default" | "max" | ClaudeFamily, string>>;
 
+/** The account tier explicitly requested by a foldrun/<tier> name. */
+export function qualifiedSupplyTier(model?: string): "fast" | "default" | "max" | undefined {
+  const word = model?.toLowerCase();
+  if (word === "foldrun/fast") return "fast";
+  if (word === "foldrun/default") return "default";
+  if (word === "foldrun/max") return "max";
+}
+
 /** Which tier each Claude family's alias runs on at a provider when the map
  *  names no id of the family's own: `fable` and `opus` its largest,
  *  `sonnet` its middle, `haiku` its smallest (FOL-753). */

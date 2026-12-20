@@ -324,7 +324,7 @@ test("config/effort-fitted: an effort the account's model lacks is warned with w
   const { effortRunsAs } = await import("../src/model-supply.ts");
   // The account runs on foldrun's models, Gemini: default → gemini-3.8-flash.
   const tiers: Record<string, string> = { fast: "gemini-3.5-flash-lite", default: "gemini-3.8-flash", max: "gemini-4-argon" };
-  const gemini = (model: string, effort: string) => {
+  const gemini = (model = "default", effort: string) => {
     const id = tiers[model] ?? model;
     const runs = effortRunsAs("gemini", id, effort);
     return runs ? { effort: runs, model: id, on: "foldrun's models (Google Gemini)" } : null;
@@ -548,7 +548,7 @@ test("check reports fitted retry effort on a flow without frontmatter", () => {
   const found = scanFiles([
     { path: "agents/a/agent.md", content: "---\nname: a\n---\nGo.\n" },
     { path: "flows/f.md", content: "1. [[a]]\n   retry: {times: 1, effort: max}\n" },
-  ], { effortRunsAs: (model, effort) => effort === "max" ? { effort: "high", model, on: "Gemini" } : null });
+  ], { effortRunsAs: (model = "sonnet", effort) => effort === "max" ? { effort: "high", model, on: "Gemini" } : null });
   const warning = found.find(f => f.rule === "config/effort-fitted");
   assert.deepEqual([warning?.file, warning?.line, warning?.level], ["flows/f.md", 2, "warn"]);
   assert.match(warning!.message, /effort: max \(retry of a\) runs as high/);
@@ -569,7 +569,7 @@ test("check points fitted retry effort at the retry option even when a schema ha
     "",
   ].join("\r\n");
   const found = scanFiles([{ path: "flows/f.md", content }], {
-    effortRunsAs: (model, effort) => effort === "max" ? { effort: "high", model, on: "Haiku" } : null,
+    effortRunsAs: (model = "sonnet", effort) => effort === "max" ? { effort: "high", model, on: "Haiku" } : null,
   });
   const warnings = found.filter((f) => f.rule === "config/effort-fitted");
   assert.deepEqual(warnings.map((f) => f.line), [5]);
@@ -612,7 +612,7 @@ test("effort checks use the project and organization defaults on initial attempt
   ];
   const check = (project: string) => scanFiles([{ ...files[0], content: project }, ...files.slice(1)], {
     accountCaps: { model: "fable", effort: "xhigh" },
-    effortRunsAs: (model, effort) => model !== "sonnet" && effort !== "low" ? { effort: "low", model, on: "test provider" } : null,
+    effortRunsAs: (model = "sonnet", effort) => model !== "sonnet" && effort !== "low" ? { effort: "low", model, on: "test provider" } : null,
   }).filter(f => f.rule === "config/effort-fitted");
 
   const projectModel = check(files[0].content);
@@ -625,6 +625,19 @@ test("effort checks use the project and organization defaults on initial attempt
   assert.match(projectEffort[0].message, /medium .*\(fable\)/);
   assert.match(projectEffort[1].message, /max .*\(fable\)/);
   assert.match(projectEffort[2].message, /medium .*\(haiku\)/);
+});
+
+test("Checks fits an implicit model on the account provider and an explicit sonnet on Anthropic", (t) => {
+  registerPlatform({ modelSupply: () => ({ kind: "foldrun", provider: "deepseek", tiers: { default: "deepseek-chat" } }) });
+  t.after(resetPlatform);
+  const files = [
+    { path: "agents/a/agent.md", content: agent("name: a\neffort: medium") },
+    { path: "agents/b/agent.md", content: agent("name: b\nmodel: sonnet\neffort: medium") },
+  ];
+  const warnings = checkProjectFiles("effort-test", "desk", files, new Set(files.map(f => f.path)))
+    .filter(f => f.rule === "config/effort-fitted");
+  assert.deepEqual(warnings.map(f => f.file), ["agents/a/agent.md"]);
+  assert.match(warnings[0].message, /medium runs as high .*DeepSeek.*deepseek-chat/);
 });
 
 test("Checks fits inherited effort on the named provider instead of the account's default provider", (t) => {
