@@ -62,6 +62,32 @@ test("flow/run-without-bash checks each command step against the named agent's e
   }
 });
 
+test("a command baseline survives renumbering and leaves a new parallel command visible", () => {
+  const scan = (content: string) => checkFiles([
+    { path: "flows/post-due.md", content },
+    { path: "agents/poster/agent.md", content: agent("tools: [read]") },
+  ]).filter(f => f.rule === "flow/run-without-bash");
+  const baseline = makeBaseline(scan("1. [[poster]]\n   run: node post.js"));
+  const { baselined, kept } = applyBaseline(scan(
+    "2. [[poster]]\n   run: node post.js\n2. [[poster]]\n   run: node finish.js",
+  ), baseline);
+  assert.equal(baselined, 1);
+  assert.deepEqual(kept.map(f => f.line), [3]);
+});
+
+test("command eligibility follows the rule filter and the agent settings for each scan", () => {
+  const rule = "flow/run-without-bash";
+  const files = ["one", "two"].map(name => ({
+    path: `flows/${name}.md`, content: "1. [[poster]]\n   run: date",
+  }));
+  const scan = (tools: string, only: string[]) => scanFiles([
+    ...files, { path: "agents/poster/agent.md", content: agent(`tools: [${tools}]`) },
+  ], { only }).filter(f => f.rule === rule);
+  assert.deepEqual(scan("read", ["secret"]), []);
+  assert.deepEqual(scan("read", [rule]).map(f => f.file).sort(), files.map(f => f.path));
+  assert.deepEqual(scan("code", [rule]), []);
+});
+
 test("flow/run-without-bash warns for a prose-only agent and skips a missing agent", () => {
   const findings = checkFiles([
     { path: "flows/post-due.md", content: "1. [[poster]]\n   run: date\n2. [[missing]]\n   run: date" },

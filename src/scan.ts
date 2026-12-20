@@ -812,6 +812,11 @@ export function findingFingerprint(rule: string, file: string, text: string): st
   return crypto.createHash("sha256").update(`${rule}\0${file}\0${text.trim().replace(/\s+/g, " ")}`).digest("hex").slice(0, 16);
 }
 
+/** Step content for a baseline, independent of the step's position and group number. */
+export function stepFingerprintText(lines: string[], start: number, next?: number): string {
+  return lines.slice(start - 1, next === undefined ? undefined : next - 1).join("\n").replace(/^\s*\d+\.?/, "");
+}
+
 // ── secrets ────────────────────────────────────────────────────────────────
 
 // Even four empty strings encrypt to 41 bytes with the nonce and tag (55 base64url characters).
@@ -2353,23 +2358,37 @@ export function scanFiles(files: ScanFile[], options: ScanOptions = {}): ScanFin
   }
   scanAskWaits(agents, flows, push);
   const settings = new Map(agents.map(a => [a.file, a.data]));
+  const checkRunBash = enabled("flow/run-without-bash");
+  const bashAdvice = new Map<string, string | null>();
+  const adviceForAgent = (path: string) => {
+    const cached = bashAdvice.get(path);
+    if (cached !== undefined) return cached;
+    const file = byPath.get(path);
+    const agent = settings.get(path) ?? (file && !opensFrontmatter(file.content) ? {} : undefined);
+    let advice = null;
+    if (agent && !canRunCommand([...grantedToolSet(agent)])) {
+      if (agent.permissionMode === "plan") {
+        advice = "Its permissionMode: plan prevents Bash commands. Run the command as another agent that can use Bash.";
+      } else if (toolDenials(agent.disallowedTools).sdk.has("Bash")) {
+        advice = "Its disallowedTools: setting denies Bash. Run the command as another agent that can use Bash.";
+      } else {
+        advice = "Give the agent `code` in tools:, or run the command as another agent that can use Bash.";
+      }
+    }
+    bashAdvice.set(path, advice);
+    return advice;
+  };
   for (const fl of flows) {
     const { info } = fl;
     const warned = new Set<string>();
-    for (const step of info.steps) {
+    for (const [index, step] of info.steps.entries()) {
       if (step.subflow) continue;
-      if (step.run !== undefined) {
-        const path = `agents/${step.agent}/agent.md`;
-        const file = byPath.get(path);
-        const agent = settings.get(path) ?? (file && !opensFrontmatter(file.content) ? {} : undefined);
-        if (agent && !canRunCommand([...grantedToolSet(agent)])) {
-          let advice = "Give the agent `code` in tools:, or run the command as another agent that can use Bash.";
-          if (agent.permissionMode === "plan") {
-            advice = "Its permissionMode: plan prevents Bash commands. Run the command as another agent that can use Bash.";
-          } else if (toolDenials(agent.disallowedTools).sdk.has("Bash")) {
-            advice = "Its disallowedTools: setting denies Bash. Run the command as another agent that can use Bash.";
-          }
-          push("flow/run-without-bash", fl.file, step.line, `step ${step.group} [[${step.agent}]]`,
+      if (checkRunBash && step.run !== undefined) {
+        const advice = adviceForAgent(`agents/${step.agent}/agent.md`);
+        if (advice) {
+          const text = step.line === undefined ? `[[${step.agent}]] run: ${step.run}`
+            : stepFingerprintText(fl.lines, step.line, info.steps[index + 1]?.line);
+          push("flow/run-without-bash", fl.file, step.line, text,
             `Flow ${info.name}, step ${step.group} [[${step.agent}]] has a run: command, but the agent cannot use Bash. ${advice}`);
         }
       }

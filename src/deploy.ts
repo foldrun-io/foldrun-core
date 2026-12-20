@@ -61,7 +61,7 @@ import { actionProblems } from "./web-actions.ts";
 import { languageProblem } from "./language.ts";
 import { localeProblems } from "./locale.ts";
 import { entriesNoFollow } from "./paths.ts";
-import { filterIgnored, findingFingerprint, manifestRequiredProblems, ruleForWhere, scanFiles, scanRule, STRICT_FRONTMATTER_PATH, type ScanFinding, type ScanOptions } from "./scan.ts";
+import { filterIgnored, findingFingerprint, manifestRequiredProblems, ruleForWhere, scanFiles, scanRule, stepFingerprintText, STRICT_FRONTMATTER_PATH, type ScanFinding, type ScanOptions } from "./scan.ts";
 import { platform } from "./platform.ts";
 import { isRunHook } from "./hooks.ts";
 
@@ -574,7 +574,7 @@ function structuralWarnings(files: DeployFile[], extraOutward: Iterable<string> 
         const next = w.step === null ? undefined : flow.steps[w.step + 1]?.line;
         // Renumbering or moving the step does not change its identity.
         const stepText = start === undefined ? undefined
-          : lines.slice(start - 1, next === undefined ? undefined : next - 1).join("\n").replace(/^\s*\d+\.?/, "");
+          : stepFingerprintText(lines, start, next);
         out.push({ where, message: w.message, kind: w.kind, level: w.level ?? (w.kind === "spelling" ? "info" : "warn"), stepText });
       } else if (w.kind === "outward" || w.kind === "gate-conflict") {
         out.push({ where, message: w.message, kind: w.kind });
