@@ -1187,7 +1187,7 @@ try {
   // A person in the loop, over the proxy this step's lease already names:
   // ask_person when tools: [ask], and the run's inbox after every tool call.
   const channel = httpChannel(env.FOLDRUN_EGRESS);
-  const ask = input.ask ? buildAskTool({ channel, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
+  const ask = input.ask ? buildAskTool({ channel, browserWaitSec: input.browserWaitSec, timeoutSec: input.ask.timeoutSec, emit, waits: personWaits, allowance }) : { server: null };
   const approve = input.hookAsk ? buildApprover({ channel, timeoutSec: input.hookAsk.timeoutSec, allowance, emit, waits: personWaits }) : undefined;
   const peers = input.peers ? buildPeerTools({ channel, self: input.peers.self, siblings: input.peers.siblings, emit }) : { server: null };
   const inbox = channel ? inboxReader(channel, emit) : undefined;

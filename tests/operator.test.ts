@@ -749,3 +749,35 @@ test("container browser gate ends at the shortest paid deadline and unblocks fin
   assert.equal(stepWaitAllowanceSec({ browserWaitSec: 300 }), 300);
   assert.equal(stepWaitAllowanceSec({ browserWaitSec: 300, hookAsk: { timeoutSec: 60, waitLeftSec: 350 } }), 350);
 });
+
+test("browser help shares paid seconds, carries the original deadline and never turns expiry into approval", async () => {
+  let now = 1000;
+  const waits = new PersonWaits(() => now);
+  const step: Pick<StepRecord, "questions" | "waitedSec"> = {};
+  const page = { session: "live-1", generation: 2, deadlineAt: new Date(4000).toISOString() };
+  const channel: OperatorChannel = {
+    async ask(_q, _o, _s, deadline) {
+      assert.equal(deadline, 6000);
+      return { id: "q_1", browser: page };
+    },
+    async poll(_, ms) { assert.equal(ms, 3000); now += ms; return null; },
+    async inbox() { return []; },
+  };
+  const opts = { timeoutSec: 30, waitLeftSec: 5, waits, now: () => now, channel,
+    emit: (_: string, _t: string, e?: { operator?: OperatorEvent }) => {
+      if (e?.operator) applyOperatorEvent(step, e.operator, new Date(now).toISOString());
+    } };
+  const args = { question: "Choose a date", browser: true };
+  assert.match(textOf(await buildAskTool(opts).call(args) as never), /ask and web browse/);
+  const out = await buildAskTool({ ...opts, browserWaitSec: 300 }).call(args);
+  assert.equal(textOf(out as never), NO_ANSWER);
+  assert.deepEqual(step.questions?.[0].browser, page);
+  assert.equal(step.questions?.[0].unanswered, true);
+  assert.equal(step.questions?.[0].decision, undefined);
+  assert.equal(waits.waitedMs(), 3000);
+  assert.equal(paidWaitLeftSec(step, 5), 2);
+  const ev = { kind: "asked", id: "q", question: "?", browser: page };
+  assert.ok(isOperatorEvent(ev));
+  assert.ok(!isOperatorEvent({ ...ev, approval: { tool: "Bash", hooks: ["check"] } }));
+  assert.ok(!isOperatorEvent({ ...ev, browser: { ...page, token: "unexpected" } }));
+});
