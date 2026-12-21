@@ -2522,7 +2522,7 @@ export function agentContext(
     allowed: finalAllowed,
     // Whole-server grants and the SDK's automatic ToolSearch must still
     // respect explicit denials when the step assembles its final tool list.
-    disallowedTools: denied.filter((name) => name.startsWith("mcp__") || name === "ToolSearch" || name === "tool_search"),
+    disallowedTools: denied.filter((name) => name.startsWith("mcp__") || name === "ToolSearch" || name === "tool_search" || name === "MultiEdit" || name === "BashJob"),
     disabled,
     unknownTools,
     shadowed,

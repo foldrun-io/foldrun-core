@@ -63,7 +63,7 @@ function repeatKey(toolName: string, input: Record<string, unknown> | undefined)
 const BUILTIN_GROUP: Record<string, string> = {
   Read: "read", Glob: "read", Grep: "read",
   Write: "write", Edit: "write", MultiEdit: "write", NotebookEdit: "write",
-  Bash: "code",
+  Bash: "code", BashJob: "code",
 };
 
 /** Retired spellings an author may still write as a key. */
@@ -303,7 +303,7 @@ export function limitKeyProblems(
     // A group grants its members' keys, and `write` holds Read too.
     if (n === "write") return [n, "read", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep"];
     if (n === "read") return [n, "Read", "Glob", "Grep"];
-    if (n === "code") return [n, "Bash"];
+    if (n === "code") return [n, "Bash", "BashJob"];
     if (BUILTIN_GROUP[g]) return [n, BUILTIN_GROUP[g]];
     return [n];
   }).map(normKey));

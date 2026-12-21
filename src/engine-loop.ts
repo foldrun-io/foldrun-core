@@ -47,7 +47,7 @@ export { ENGINE_TOOLS } from "./engine-tools.ts";
 export { globMatcher, globProblem } from "./engine-tools.ts";
 // What the canReadOpened option is shown of a file as it was opened (FOL-504).
 export type { OpenedIdentity } from "./engine-tools.ts";
-import { ToolSearch, SEARCH_THRESHOLD, SEARCH_NAME, SEARCH_DESCRIPTION, SEARCH_SCHEMA } from "./tool-search.ts";
+import { deferredCore, ToolSearch, SEARCH_THRESHOLD, SEARCH_NAME, SEARCH_DESCRIPTION, SEARCH_SCHEMA } from "./tool-search.ts";
 import type { McpConnection } from "./engine-mcp.ts";
 import { SUPPLY_PROVIDERS, namedSupplyModel, effortRunsAs } from "./model-supply.ts";
 import { providerPreset } from "./providers.ts";
@@ -454,7 +454,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       .filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => ({ type: "text", text: t.slice(0, 20_000) }));
   };
-  const ctx: ToolContext = { cwd: o.cwd, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.canReadOpened ? { canReadOpened: o.canReadOpened } : {}), ...(o.jobs ? { jobs: o.jobs } : {}), ...(o.commandLimits ? { commandLimits: o.commandLimits } : {}), ...(o.keepOutputDir ? (() => {
+  const ctx: ToolContext = { cwd: o.cwd, workspaceRoot: o.workspaceRoot, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.canReadOpened ? { canReadOpened: o.canReadOpened } : {}), ...(o.jobs ? { jobs: o.jobs } : {}), ...(o.commandLimits ? { commandLimits: o.commandLimits } : {}), ...(o.keepOutputDir ? (() => {
     // Each kept file is checked against the walls and the host's rules before a result points at it (readBack).
     const keep = keepOutputFor(o.keepOutputDir!, o.cwd);
     return keep ? { keepOutput: keep } : {};
@@ -516,9 +516,11 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
   const clients = byName;
   const loaded: Json[] = [];
   if (searchEnabled && !byName.has(SEARCH_NAME)) {
-    const index = new ToolSearch([...(o.serverTools ?? []), ...o.tools], Object.keys(o.mcpServers));
-    if (index.hidden.size > SEARCH_THRESHOLD) {
+    const index = new ToolSearch([...(o.serverTools ?? []), ...o.tools], Object.keys(o.mcpServers), SEARCH_THRESHOLD);
+    if (index.hidden.size) {
       search = index;
+      const extras = [...index.hidden.keys()].filter(name => deferredCore.has(name));
+      if (extras.length) o.systemPrompt = [o.systemPrompt, `Use tool_search to load these tools by name when needed: ${extras.join(", ")}.`].filter(Boolean).join("\n\n");
       const find: EngineTool = { name: SEARCH_NAME, description: SEARCH_DESCRIPTION, input_schema: SEARCH_SCHEMA, readOnly: true, run: (input) => index.run(input) };
       o.tools = [...o.tools.filter((t) => !index.hidden.has(t.name)), find];
       byName = new Map(o.tools.map((t) => [t.name, t]));
@@ -785,6 +787,9 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       if (turn.malformed.has(id)) return { block, tool, decision: { input: {}, refusal: `the arguments for ${name} were not valid JSON — send the call again` } };
       return { block, tool, decision: await decide(o, name, id, (block.input ?? {}) as Json, sessionId, signal) };
     };
+    // Share this turn's remaining room across simultaneous reads, using
+    // the same four characters per token estimate as compaction.
+    ctx.largeReadChars = Math.max(0, Math.floor((o.readBudgetTokens - contextNow()) * 4 / calls.length) - 256);
     const execute = async (p: Planned): Promise<{ outcome: ToolOutcome; context: string[] }> => {
       if (p.decision.refusal || !p.tool) return { outcome: { text: p.decision.refusal ?? "refused", isError: true }, context: [] };
       let outcome: ToolOutcome;
@@ -807,11 +812,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       const file = p.decision.input.file_path;
       if (!outcome.isError && typeof file === "string") {
         if (p.tool.name === "Read") filesRead.add(file);
-        else if (p.tool.name === "Write" || p.tool.name === "Edit") filesChanged.add(file);
-      }
-      // Edit's edits (FOL-294): every file it changed.
-      if (!outcome.isError && p.tool.name === "Edit" && Array.isArray(p.decision.input.edits)) {
-        for (const e of p.decision.input.edits as { file_path?: unknown }[]) if (typeof e?.file_path === "string") filesChanged.add(e.file_path);
+        else if (p.tool.name === "Write" || p.tool.name === "Edit" || p.tool.name === "MultiEdit") filesChanged.add(file);
       }
       const context = await after(o, p.tool.name, String(p.block.id), p.decision.input, outcome, sessionId, signal);
       return { outcome, context };

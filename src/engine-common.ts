@@ -5,6 +5,7 @@
 // limit or confinement check differently. Internal: not part of
 // @foldrun/core's public API.
 
+import { engineToolsWithCompanions } from "./tool-search.ts";
 import path from "node:path";
 import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
 import { checkMcpSpecs, grantedServer, toolGrants, type McpSpec } from "./mcp-specs.ts";
@@ -94,6 +95,8 @@ export interface LoopOptions {
    *  foldrun_web_browse_20251125 use the name web_browse. */
   serverTools?: { type: string; name: string; [k: string]: unknown }[];
   readable?: (file: string) => boolean;
+  /** Trusted boundary for links followed by Glob. */
+  workspaceRoot?: string;
   /** The caller's own rule, asked about a file as it was opened, before its bytes are used; false refuses it
    *  (FOL-504; ToolContext.canReadOpened). Absent: nothing more is asked. */
   canReadOpened?: (file: string, st: import("./engine-tools.ts").OpenedIdentity, pass: object) => boolean;
@@ -150,6 +153,8 @@ export interface LoopOptions {
   /** MCP tools the step was granted by name, with the server each names:
    *  each must be offered by that server once connected, or the step is refused. */
   mcpGranted: { name: string; server: string }[];
+  /** Context available before subtracting the conversation, even with compaction off. */
+  readBudgetTokens: number;
   /** Compaction (engine-compact.ts): the model's context window, and false
    *  when the caller turned it off (`compaction: false`). */
   compaction: { contextWindow: number; reserveTokens: number; keepRecentTokens: number } | false;
@@ -275,7 +280,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   // web, apis, scripts, a2a, ask…) comes from its server, connected when the
   // loop starts; its server must be one of the step's.
   const mcpGranted = listed.filter((n) => n.startsWith("mcp__"));
-  const names = listed.filter((n) => !n.startsWith("mcp__"));
+  const names = engineToolsWithCompanions(listed.filter((n) => !n.startsWith("mcp__")), Array.isArray(options.disallowedTools) ? options.disallowedTools.map(String) : []);
   const unsupported = names.filter((n) => !ENGINE_TOOLS[n]);
   if (unsupported.length) {
     throw new Error(`the ${engine} engine has no tool named ${unsupported.join(", ")} yet — it has ${Object.keys(ENGINE_TOOLS).join(", ")}. Run this agent on the default engine.`);
@@ -312,7 +317,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
   // to `env` would hand every command the model's key.
   if (localSandbox && !(options.shellEnv && typeof options.shellEnv === "object")) throw new Error("localSandbox: give shellEnv, the environment commands run with");
   // Never read from `env`: that is where a tenant's secrets live.
-  if (names.includes("Bash") && !localSandbox && sandbox?.enabled !== false && options.engineHostShell !== true) {
+  if ((names.includes("Bash") || names.includes("BashJob")) && !localSandbox && sandbox?.enabled !== false && options.engineHostShell !== true) {
     throw new Error(`the ${engine} engine has no OS sandbox for the shell on this host — run the agent in a container.`);
   }
   const written = String(options.model ?? "").trim();
@@ -335,8 +340,12 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     if (ENGINE_TOOLS[tool.name] || extra.some((x) => x.name === tool.name)) throw new Error(`extraTools: ${tool.name} is already a tool`);
     extra.push({ name: tool.name, description: String(tool.description ?? ""), input_schema: tool.input_schema as Record<string, unknown>, readOnly: tool.readOnly === true, ...(tool.sideBySide === true ? { sideBySide: true } : {}), run: tool.run });
   }
+  const window = compactionFor(
+    typeof options.contextWindow === "number" && Number.isFinite(options.contextWindow) && options.contextWindow >= MIN_CONTEXT_WINDOW ? Math.floor(options.contextWindow) : COMPACTION_DEFAULTS.contextWindow,
+  );
   return {
     cwd: String(options.cwd ?? process.cwd()),
+    ...(typeof options.workspaceRoot === "string" ? { workspaceRoot: options.workspaceRoot } : {}),
     env,
     shellEnv: options.shellEnv && typeof options.shellEnv === "object" ? (options.shellEnv as Record<string, string | undefined>) : env,
     localSandbox,
@@ -379,9 +388,8 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     steer: typeof options.steer === "function" ? (options.steer as () => unknown[]) : null,
     thinkingDisplay: options.thinkingDisplay === "summarized" ? "summarized" : null,
     effort: typeof options.effort === "string" && EFFORT_WORDS.includes(options.effort) ? options.effort : null,
-    compaction: options.compaction === false ? false : compactionFor(
-      typeof options.contextWindow === "number" && Number.isFinite(options.contextWindow) && options.contextWindow >= MIN_CONTEXT_WINDOW ? Math.floor(options.contextWindow) : COMPACTION_DEFAULTS.contextWindow,
-    ),
+    readBudgetTokens: window.contextWindow - window.reserveTokens,
+    compaction: options.compaction === false ? false : window,
   };
 }
 

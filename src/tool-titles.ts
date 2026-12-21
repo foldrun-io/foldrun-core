@@ -39,7 +39,7 @@ export const TOOL_TITLES: readonly ToolRow[] = [
   { id: "write", grant: "write", names: ["Write"], title: "Write", hue: "change", place: false },
   { id: "edit", grant: "write", names: ["Edit", "MultiEdit", "NotebookEdit"], title: "Edit", hue: "change", place: false },
   // code_run (FOL-303): a command in a fresh cloud sandbox, the gateway's server tool.
-  { id: "run", grant: "code", names: ["Bash", "bash", "bash_outside", "foldrun_code", "code_run"], title: "Run", hue: "run", place: true },
+  { id: "run", grant: "code", names: ["Bash", "BashJob", "bash", "bash_outside", "foldrun_code", "code_run"], title: "Run", hue: "run", place: true },
   { id: "cloud_jobs", grant: "", names: ["cloud_jobs"], title: "Run", hue: "run", place: "cloud" },
   { id: "install", grant: "install", names: ["install", "mcp__foldrun_install__install"], title: "Install", hue: "run", place: true },
   { id: "symbols", grant: "symbols", names: ["Symbols", "symbols", "mcp__foldrun_symbols__symbols"], title: "Find symbol", hue: "read", place: false },
@@ -355,7 +355,7 @@ export function toolPlace(name: unknown, input: Record<string, unknown> | null |
     return local || w === "here" ? "outside sandbox" : w === "cloud" ? "cloud" : where.web === "here" ? "outside sandbox" : "cloud";
   }
   if (n === "web_search" || n === "web_fetch" || n === "WebSearch" || n === "WebFetch") return "outside sandbox";
-  if (["Bash", "bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Symbols", "install"].includes(n)) {
+  if (["Bash", "BashJob", "bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Symbols", "install"].includes(n)) {
     return where.sandboxed === false ? "outside sandbox" : "sandbox";
   }
   return "";

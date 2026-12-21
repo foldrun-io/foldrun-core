@@ -1,9 +1,5 @@
 /**
- * The syntax guard on Edit and Write (FOL-292): the text a change would leave is parsed before it is written, and a
- * change that would turn a file that parses into one that does not is refused, the file left as it was. The model sees
- * where and why, and fixes its edit — the guard SWE-agent measured (15% → 18% resolved), syntax only here: undefined
- * names and type errors come with the language-server layer (FOL-297).
- *
+ * Syntax diagnostics for Write, Edit and MultiEdit are advisory.
  * Checkers read the text on stdin and execute nothing of it:
  * - JSON in this process (files that allow comments — tsconfig, .vscode, *.jsonc — are left alone);
  * - JavaScript with this process's own node (`--check`), its environment cleared, in a neutral folder, in the grammar
@@ -325,13 +321,9 @@ export async function checkText(file: string, text: string, o: CheckOptions): Pr
   return { kind: "unchecked", why: "the checker failed" };
 }
 
-export type Guard = { refuse: string } | { note: string | null };
+export type Guard = { note: string | null };
 
-/**
- * Whether a change may be written: refused only when it turns a file that parses (or a new file) into one that does
- * not — a file already broken may be repaired step by step, though a parser names only its first error (Codex).
- * Each check has its own deadline (FOL-715).
- */
+/** Distinguish a new syntax error from an existing one. Each check has its own deadline. */
 export async function guardChange(
   file: string,
   /** What is there now (null: a new file), or how to read it — asked only when the change does not parse (Codex);
@@ -354,9 +346,5 @@ export async function guardChange(
     if (was.kind === "unchecked") return { note: `syntax not checked against the file as it was: ${was.why}` };
     if (was.kind !== "ok") return { note: `it still does not parse: ${now.errors[0]}` };
   }
-  return {
-    refuse:
-      `${before === null ? "not written" : "not applied"} — ${file} would ${before === null ? "not parse" : "stop parsing"}: ${now.errors.slice(0, 3).join("; ")}. ` +
-      `The file is ${before === null ? "not created" : "unchanged"}. Fix the change; if the file is meant not to parse (a test fixture), send it again with allow_syntax_errors: true.`,
-  };
+  return { note: `Syntax warning: ${file} does not parse: ${now.errors.slice(0, 3).join("; ")}` };
 }
