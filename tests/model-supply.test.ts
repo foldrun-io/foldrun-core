@@ -888,3 +888,31 @@ test("a pinned Bedrock judge gets a model-door lease for its own provider", asyn
     registerPlatform({ modelSupply: before });
   }
 });
+
+test("implicit judges keep account supply and explicit judges use the chosen wire format", async () => {
+  const { parseEval } = await import("../src/evals.ts");
+  const { accountModelEnv } = await import("../src/model-env.ts");
+  for (const noDoor of [true, false]) {
+    const asked: unknown[] = [];
+    await withAccount({ asked, noDoor, supply: { kind: "foldrun", provider: "openai", tiers: {} },
+      supplyFor: () => ({ kind: "foldrun", provider: noDoor ? "deepseek" : "bedrock", tiers: {} }) }, async () => {
+      const judge = (line: string) => accountModelEnv("acme", "desk", () => ({}),
+        parseEval("judge.md", `---\nagent: worker\n${line}\n---\n`).judgePin);
+      assert.equal(judge("").supply, "foldrun");
+      assert.deepEqual(asked, []);
+      assert.equal(judge(noDoor ? "model: deepseek/deepseek-chat" : "model: ergo").wireModel,
+        noDoor ? "deepseek-chat" : "bedrock/ergo");
+    });
+  }
+});
+
+test("operator permission does not override a stored judge key", async () => {
+  const { accountModelEnv } = await import("../src/model-env.ts");
+  const asked: unknown[] = [];
+  await withAccount({ asked, platformKey: true, supply: { kind: "none" } }, async () => {
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "customer-key");
+    assert.equal(accountModelEnv("acme", "desk", () => ({}), "ergo").supply, "provider");
+    assert.deepEqual(asked, []);
+  });
+});

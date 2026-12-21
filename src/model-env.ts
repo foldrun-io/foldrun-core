@@ -13,7 +13,7 @@ import { platform, hostUrlProblem } from "./platform.ts";
 import { accountModelBlock, OWN_KEYS_OFF } from "./model-credential.ts";
 import { providerPreset } from "./providers.ts";
 import { startTranslator, translatorSpecFor, type TranslatorSpec } from "./translator.ts";
-import { namedSupplyModel, operatorDoorEnv, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
+import { supplyModelName, namedSupplyModel, operatorDoorEnv, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
 import { MODEL_KEY_NAME, grantModelKey, hostOf, type EgressGrant } from "./egress.ts";
 
 /** Refused for want of a usable key; `status` is what an HTTP layer answers. */
@@ -59,6 +59,7 @@ export function accountModelEnv(
   format: string;
   translator: TranslatorSpec | null;
   tenant?: string;
+  wireModel?: string;
 } {
   const writtenBlock =
     (readAgentsMd(workspaceDir(tenant, workspace))?.data?.provider as Record<string, unknown> | undefined) ??
@@ -75,7 +76,8 @@ export function accountModelEnv(
   let supply: SupplyAnswer = written ? { kind: "none" } : platform.modelSupply?.(tenant) ?? { kind: "none" };
   // A judge pin can name a different provider than the project default.
   // Resolve it before minting the lease. Written and stored BYOK stay local.
-  const named = !written && (supply.kind !== "none" || platform.platformKeyAllowed(tenant)) ? namedSupplyModel(model) : null;
+  const raw = written ?? (ownKeys && supply.kind === "none" ? accountModelBlock((name) => getSecret(tenant, name)?.value ?? null) : undefined);
+  const named = !raw && (supply.kind !== "none" || platform.platformKeyAllowed(tenant)) ? namedSupplyModel(model) : null;
   if (named && platform.modelSupply) supply = platform.modelSupply(tenant, named);
   if (supply.kind === "refused") throw new ModelKeyError(`foldrun's models: ${supply.reason}`, 403);
   if (supply.kind === "foldrun") {
@@ -84,6 +86,7 @@ export function accountModelEnv(
     return {
       env: providerEnvFor({ baseUrl: s.baseUrl!, token: s.token, auth: s.auth, models: s.models, headers: {} }),
       supply: "foldrun",
+      wireModel: named && supply.door ? supplyModelName(named.provider, named.model) : named?.model,
       format: s.format,
       translator: translatorSpecFor({
         format: s.format,
@@ -98,7 +101,6 @@ export function accountModelEnv(
       tenant,
     };
   }
-  const raw = written ?? (ownKeys ? accountModelBlock((name) => getSecret(tenant, name)?.value ?? null) : undefined);
   const spec = parseProvider(raw);
   if (!spec?.baseUrl) {
     if (!platform.platformKeyAllowed(tenant)) throw new ModelKeyError(noModelKeyMessage(platform.ownModelKeys?.(tenant) ?? true));
