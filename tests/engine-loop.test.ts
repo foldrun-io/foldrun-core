@@ -1314,6 +1314,16 @@ both("a summary that does not come back whole is not used: the turn goes on as i
   assert.equal(r.requests.at(-1)!.body.messages[0].content[0].text, "do the task");
 });
 
+both("compaction: false still budgets large reads against the configured window", async ({ step }) => {
+  const r = await step([
+    { content: [use("t1", "Read", { file_path: "big.txt", allow_large: true })], usage: { input_tokens: 24_000 } },
+    { content: [say("done")] },
+  ], { files: { "big.txt": BIG }, contextWindow: 32_768, compaction: false } as never);
+  const result = r.requests[1].body.messages[2].content[0].content;
+  assert.match(result, /^1\tx/);
+  assert.ok(result.length <= (32_768 - 8_192 - 24_000) * 4);
+});
+
 both("compaction: false leaves the conversation whole", async ({ step }) => {
   const r = await step([
     { content: [use("t1", "Read", { file_path: "big.txt" })], usage: { input_tokens: 30_000 } },

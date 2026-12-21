@@ -58,7 +58,7 @@ export function describeCall(tool: string, input: Record<string, unknown>): stri
     const how = input.run_in_background === true ? " (in the background, until stopped or the agent finishes)" : typeof input.timeout === "number" ? ` (at most ${Math.round(input.timeout / 1000)} s)` : "";
     text = `run: ${str("command")}${how}`;
   }
-  else if (tool === "Bash") {
+  else if (tool === "BashJob") {
     // A call on a background job (FOL-293): which job, and what it does to it.
     const { job, ...rest } = input;
     let more = "";
@@ -66,12 +66,11 @@ export function describeCall(tool: string, input: Record<string, unknown>): stri
     text = `background job ${typeof job === "string" || typeof job === "number" ? String(job) : "?"}: ${more}`;
   }
   else if (tool === "Write") text = `write ${str("file_path")} (${Buffer.byteLength(str("content"))} bytes)`;
-  else if (tool === "Edit" && Array.isArray(input.edits)) {
-    // One change across files (FOL-294): every entry, so the decision covers what it says.
+  else if (tool === "MultiEdit" && Array.isArray(input.edits)) {
     const edits = input.edits as Record<string, unknown>[];
     const one = (e: Record<string, unknown>) => {
       const s = (k: string) => (typeof e?.[k] === "string" ? (e[k] as string) : "");
-      return `  ${s("file_path")}: replace${e?.replace_all === true ? " every" : ""} ${JSON.stringify(cut(s("old_string"), 120))} with ${JSON.stringify(cut(s("new_string"), 120))}`;
+      return `  replace${e?.replace_all === true ? " every" : ""} ${JSON.stringify(cut(s("old_string"), 120))} with ${JSON.stringify(cut(s("new_string"), 120))}`;
     };
     const lines: string[] = [];
     let used = 0;
@@ -82,7 +81,7 @@ export function describeCall(tool: string, input: Record<string, unknown>): stri
       used += l.length + 1;
     }
     const left = edits.length - lines.length;
-    text = `edit ${edits.length} change${edits.length === 1 ? "" : "s"}:\n${lines.join("\n")}${left ? `\n  …and ${left} more not shown` : ""}`;
+    text = `edit ${str("file_path")} (${edits.length} change${edits.length === 1 ? "" : "s"}):\n${lines.join("\n")}${left ? `\n  …and ${left} more not shown` : ""}`;
   } else if (tool === "Edit") text = `edit ${str("file_path")}: replace${input.replace_all === true ? " every" : ""} ${JSON.stringify(cut(str("old_string"), 200))} with ${JSON.stringify(cut(str("new_string"), 200))}`;
   else if (tool === "Read") text = `read ${str("file_path")}`;
   else {

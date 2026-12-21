@@ -19,7 +19,7 @@ const names = (body: any) => body.tools.map((t: any) => t.name);
 const core = [
   "mcp__foldrun_install__install", "mcp__foldrun_delegate__delegate_editor", "mcp__foldrun_agents__consult_writer",
   "mcp__foldrun_search__search_files", "mcp__foldrun_history__recall_runs", "mcp__foldrun_history__read_run",
-  "mcp__foldrun_desks__recall_desk_runs", "mcp__foldrun_desks__read_desk_run", "mcp__foldrun_symbols__symbols",
+  "mcp__foldrun_desks__recall_desk_runs", "mcp__foldrun_desks__read_desk_run",
   "mcp__foldrun_ask__ask_person", "mcp__foldrun_peers__peers_list", "mcp__foldrun_scripts__web", "mcp__foldrun_a2a__a2a_send",
   "mcp__foldrun_scripts__send",
   ...Array.from({ length: 11 }, (_, i) => `mcp__foldrun_agents__consult_colleague_${i}`),
@@ -109,7 +109,7 @@ test("21 ungranted sales__eu tools neither trigger search nor appear in results 
   assert.deepEqual(names(bodies[3]), ["Read", granted]);
 });
 
-test("25 core tools including scripts stay loaded with 20 or 21 customer tools and never count toward search", async (t) => {
+test("24 core tools including scripts stay loaded with 20 or 21 customer tools and never count toward search", async (t) => {
   const bodies = model(t, ["done", "done", "done"]);
   const extraTools = core.map((name) => ({ name, input_schema: { type: "object" }, run: async () => ({ text: "ok" }) }));
   async function run(count: number, toolSearch?: boolean) {
@@ -121,7 +121,7 @@ test("25 core tools including scripts stay loaded with 20 or 21 customer tools a
   await run(20, false);
   await run(21);
   assert.equal(bodies.raw[0], bodies.raw[1]);
-  assert.equal(names(bodies[0]).length, 45);
+  assert.equal(names(bodies[0]).length, 44);
   assert.ok(!names(bodies[0]).includes(find));
   assert.deepEqual(names(bodies[2]), [...core, find]);
 });
@@ -189,9 +189,19 @@ test("MCP server, description, nested argument, exact name and limits on a large
   assert.deepEqual(await hits("nowhere"), []);
 });
 
-test("only customer sources and rare platform tools are searchable", () => {
+test("engine companions and Symbols load on demand even with a small tool set", async t => {
+  const bodies = model(t, [[call(find, { query: "MultiEdit" }), call(find, { query: "BashJob" }, "b"), call(find, { query: "Symbols" }, "s")], "done"]);
+  for await (const _ of foldrunQuery({ prompt: "go", options: {
+    model: "example", tools: ["Edit", "Bash", "Symbols"], engineHostShell: true,
+  } })) { /* drain */ }
+  assert.deepEqual(names(bodies[0]), ["Edit", "Bash", find]);
+  assert.deepEqual(names(bodies[1]), ["Edit", "Bash", find, "MultiEdit", "BashJob", "Symbols"]);
+});
+
+test("customer sources, engine extras and rare platform tools are searchable", () => {
   for (const n of [...core, "Read", "Edit", "Write", "Bash", "web_search", "web_fetch"]) assert.equal(deferred(n), false, n);
   for (const n of [
+    "MultiEdit", "BashJob", "Symbols", "mcp__foldrun_symbols__symbols",
     "mcp__foldrun_crm", "mcp__foldrun_crm__find", "mcp__foldrun_new__tool",
     target, "mcp__shop__web", "mcp__foldrun_apis__gh_listIssues",
     "mcp__foldrun_second__debate", "mcp__foldrun_second__review", "mcp__foldrun_text__extract_text", "mcp__foldrun_code__code_run",
@@ -418,4 +428,27 @@ test("mixed server and client matches survive history, compaction and resume in 
   await run([...boundary.conversation, second.find((m) => m.type === "assistant").message]);
   assert.deepEqual(bodies[5].tools, bodies[2].tools);
   assert.equal(JSON.stringify(bodies[5].messages).includes("loadedTools"), false);
+});
+
+test("a small step can discover and run MultiEdit and BashJob under the original grants", async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-companions-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const agentDir = path.join(root, "agents", "a");
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(path.join(agentDir, "a.txt"), "first");
+  const bodies = model(t, [
+    [call(find, { query: "MultiEdit" }, "m"), call(find, { query: "BashJob" }, "b")],
+    [call("MultiEdit", { file_path: "a.txt", edits: [{ old_string: "first", new_string: "last" }] }, "e"),
+      call("Bash", { command: "echo ready", run_in_background: true }, "start")],
+    [call("BashJob", { job: "b1", action: "wait", timeout: 1000 }, "wait")],
+    "done",
+  ]);
+  const result = await executeStep({
+    engine: "foldrun", agentDir, workspaceRoot: root, libraryRoot: "/nonexistent",
+    allowed: ["Edit", "Bash"], sandboxBash: false, mcpNames: [], mcpServers: {},
+    model: "example", prompt: "go", systemPrompt: "", env: { PATH: process.env.PATH }, emit: () => {}, maxTurns: 5,
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(fs.readFileSync(path.join(agentDir, "a.txt"), "utf8"), "last");
+  assert.match(JSON.stringify(bodies[3].messages.at(-1)), /job b1 has ended/);
 });

@@ -156,7 +156,7 @@ export function classifyCall(tool: string, input: Record<string, unknown> | unde
     const file = raw.startsWith("/workspace/") ? raw.slice("/workspace/".length) : raw.split("/").slice(-3).join("/");
     return write(file ? `${file} (${tool})` : `a file (${tool})`);
   }
-  if (tool === "Bash") return write("a shell command");
+  if (tool === "Bash" || tool === "BashJob") return write("a shell command");
   const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (!mcp) return write(tool); // unknown: a write until shown otherwise
   const owner = ctx.mcpServers && grantedServer(tool, ctx.mcpServers);

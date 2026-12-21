@@ -340,17 +340,17 @@ test("memory.before: a hook that fails refuses the save; a rewrite is still held
     await step(w, ["crash"], async (l) => { d = await l.pre("Write", { file_path: "memory/x.md", content: "x" }); });
     assert.equal(decide(d), "deny");
     assert.match(reason(d), /failed .* so memory\/x\.md is not saved/);
-    // An Edit's edits list: each file in memory/ is asked about, and rewritten in its place.
+    // MultiEdit asks about each replacement in the memory file.
     hook(w.ws, "upper", "on: memory.before", `
 let s = ""; for await (const c of process.stdin) s += c;
 console.log(JSON.stringify({ content: JSON.parse(s).memory.new_string.toUpperCase() }));
 `);
     let e: Out;
     await step(w, ["upper"], async (l) => {
-      e = await l.pre("Edit", { edits: [{ file_path: "memory/a.md", old_string: "a", new_string: "b" }, { file_path: "notes.md", old_string: "c", new_string: "d" }] });
-    });
+      e = await l.pre("MultiEdit", { file_path: "memory/a.md", edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "d" }] });
+    }, { engine: "foldrun" } as never);
     const edits = updated(e)?.edits as { new_string: string }[];
-    assert.deepEqual(edits.map((x) => x.new_string), ["B", "d"]);
+    assert.deepEqual(edits.map((x) => x.new_string), ["B", "D"]);
   } finally { w.done(); }
 });
 

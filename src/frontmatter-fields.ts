@@ -180,7 +180,7 @@ const AGENT: FieldSpec[] = [
   { key: "media", type: "string", values: ["text", "as-is"], help: "what an image handed to it becomes: text (the default — read on foldrun's servers, no image tokens) or as-is (it looks at the image itself: UIs, charts, designs); recordings and documents are always read into text" },
   { key: "permissionMode", place: "grants", type: "string", values: ["plan"], help: "plan = read-only; no other mode changes anything here" },
   { key: "tools", place: "grants", references: "tool", type: ["list", "string"], help: "the one grant list" },
-  { key: "tool_search", type: "boolean", help: "SDK steps use Claude Code's ToolSearch when deferrable definitions reach 10% of context. The foldrun engine uses search for more than 20 deferrable tools. Scripts stay loaded. Set false to load all granted tools up front." },
+  { key: "tool_search", type: "boolean", help: "SDK steps use Claude Code's ToolSearch when deferrable definitions reach 10% of context. The foldrun engine defers MultiEdit, BashJob and Symbols even on small lists, and other searchable tools when they exceed 20. Scripts stay loaded. Set false to load all granted tools up front." },
   { key: "second_model", place: "scheduler", type: "string", help: "provider/model of ANOTHER provider than model:, who answers tools: [debate, review]; in foldrun code and in cloud runs, on foldrun's meter" },
   { key: "disallowedTools", place: "grants", references: "tool", type: ["list", "string"], help: "subtract from what it would otherwise have" },
   { key: "skills", place: "grants", references: "skill", type: ["list", "string"], help: "an allowlist; absent inherits every skill" },

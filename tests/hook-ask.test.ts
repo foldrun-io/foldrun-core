@@ -421,14 +421,14 @@ test("describeCall / approvalQuestion / notApprovedReason", () => {
 
 // ------------------------------------------------- after Codex's review
 
-test("describeCall: a batch Edit shows every change across files, and says when some are not shown", () => {
-  const small = describeCall("Edit", { edits: [
-    { file_path: "a.ts", old_string: "foo", new_string: "bar" },
-    { file_path: "b.ts", old_string: "x", new_string: "y", replace_all: true },
+test("describeCall: MultiEdit shows the file and every change, and says when some are not shown", () => {
+  const small = describeCall("MultiEdit", { file_path: "a.ts", edits: [
+    { old_string: "foo", new_string: "bar" },
+    { old_string: "x", new_string: "y", replace_all: true },
   ] });
-  assert.equal(small, `edit 2 changes:\n  a.ts: replace "foo" with "bar"\n  b.ts: replace every "x" with "y"`);
-  const many = describeCall("Edit", { edits: Array.from({ length: 40 }, (_, i) => ({ file_path: `src/file-${i}.ts`, old_string: "a".repeat(100), new_string: "b".repeat(100) })) });
-  assert.match(many, /^edit 40 changes:\n/);
+  assert.equal(small, `edit a.ts (2 changes):\n  replace "foo" with "bar"\n  replace every "x" with "y"`);
+  const many = describeCall("MultiEdit", { file_path: "a.ts", edits: Array.from({ length: 40 }, () => ({ old_string: "a".repeat(100), new_string: "b".repeat(100) })) });
+  assert.match(many, /^edit a.ts \(40 changes\):\n/);
   assert.match(many, /…and \d+ more not shown$/);
   assert.ok(many.length <= 1_200);
 });
@@ -475,8 +475,8 @@ test("an approved Read is checked again after the wait: a path turned into a lin
 });
 
 test("describeCall: a Bash call on a background job says which job and what it sends", () => {
-  assert.equal(describeCall("Bash", { job: "j1", stdin: "yes\n" }), `background job j1: {"stdin":"yes\\n"}`);
-  assert.equal(describeCall("Bash", { job: 3, kill: true }), `background job 3: {"kill":true}`);
+  assert.equal(describeCall("BashJob", { job: "j1", action: "input", stdin: "yes\n" }), `background job j1: {"action":"input","stdin":"yes\\n"}`);
+  assert.equal(describeCall("BashJob", { job: "b3", action: "stop" }), `background job b3: {"action":"stop"}`);
 });
 
 test("buildApprover at a terminal: an answer that lands past the paid deadline is not taken", async () => {

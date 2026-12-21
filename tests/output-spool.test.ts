@@ -149,8 +149,8 @@ test("Bash in the background: the dropped part points at the kept files", async 
   const ctx = ctxFor(dir);
   const start = await ENGINE_TOOLS.Bash.run({ command: "sleep 0.3; seq 1 60000", run_in_background: true }, ctx);
   const id = /job (b\d+)/.exec(start.text)![1];
-  let r = await ENGINE_TOOLS.Bash.run({ job: id, wait: 10_000 }, ctx);
-  for (let i = 0; i < 20 && !/has ended/.test(r.text); i++) r = await ENGINE_TOOLS.Bash.run({ job: id, wait: 1000 }, ctx);
+  let r = await ENGINE_TOOLS.BashJob.run({ job: id, action: "wait", timeout: 10_000 }, ctx);
+  for (let i = 0; i < 20 && !/has ended/.test(r.text); i++) r = await ENGINE_TOOLS.BashJob.run({ job: id, action: "wait", timeout: 1000 }, ctx);
   // The notice of what was not shown is the one that points at the files.
   assert.match(r.text, /\[\d+ characters it printed before this are not shown here — its whole output — \d+ lines, \d+ characters — is in `\.cache\/results\/bash-b\d+-/);
   assert.doesNotMatch(r.text, /were dropped — the job keeps only its latest output/);

@@ -187,10 +187,10 @@ test("inside the walls: the syntax guard reads the grammar and checks Python the
     const f = path.join(proj, "m.js");
     fs.writeFileSync(f, "export const a = 1;\n");
     await ENGINE_TOOLS.Read!.run({ file_path: f }, ctx);
-    // `with` parses as a script but not as a module: refused because the package says module (read inside the walls).
+    // `with` parses as a script but not as a module: warn because the package says module (read inside the walls).
     const w = await ENGINE_TOOLS.Write!.run({ file_path: f, content: "with ({}) {}\n" }, ctx);
-    assert.equal(w.isError, true, w.text);
-    assert.match(w.text, /would stop parsing/);
+    assert.equal(w.isError, undefined, w.text);
+    assert.match(w.text, /Syntax warning/);
     // A dependency under node_modules is outside the project's package scope, as node reads it.
     fs.mkdirSync(path.join(proj, "node_modules", "dep"), { recursive: true });
     const dep = await ENGINE_TOOLS.Write!.run({ file_path: path.join(proj, "node_modules", "dep", "index.js"), content: "with ({}) {}\n" }, ctx);
@@ -200,7 +200,7 @@ test("inside the walls: the syntax guard reads the grammar and checks Python the
     if (systemPython()) {
       const p = path.join(proj, "x.py");
       const r = await ENGINE_TOOLS.Write!.run({ file_path: p, content: "def (:\n" }, ctx);
-      assert.equal(r.isError, true, r.text);
+      assert.equal(r.isError, undefined, r.text);
       assert.match(r.text, /SyntaxError/);
       const ok = await ENGINE_TOOLS.Write!.run({ file_path: p, content: "x = 1\n" }, ctx);
       assert.equal(ok.isError, undefined, ok.text);
@@ -1613,10 +1613,10 @@ test("inside the walls: a refused write is told from the sandbox's record; a ref
     // A background job is told too, once.
     const bg = await bash("echo x > .git/hooks/post-merge; sleep 0.2", { run_in_background: true });
     const id = /job (\w+)/.exec(bg.text)![1]!;
-    const read = await ENGINE_TOOLS.Bash!.run({ job: id, wait: 5000 }, ctx);
+    const read = await ENGINE_TOOLS.BashJob!.run({ job: id, action: "wait", timeout: 5000 }, ctx);
     const said = `${bg.text}\n${read.text}`;
     assert.match(said, /refused writing .*post-merge: git hooks/);
-    const again = await ENGINE_TOOLS.Bash!.run({ job: id }, ctx);
+    const again = await ENGINE_TOOLS.BashJob!.run({ job: id, action: "wait" }, ctx);
     assert.doesNotMatch(again.text, /post-merge/);
     // Another handle on the same walls cannot read this one's record.
     const other = await openLocalSandbox({ cwd: proj, sites: [] });

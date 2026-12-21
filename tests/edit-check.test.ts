@@ -1,4 +1,4 @@
-// The syntax guard on Edit and Write (FOL-292): a change that would make a file that parses stop parsing is refused.
+// Syntax diagnostics are advisory. Stale files and cancellation still block writes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -21,21 +21,21 @@ const read = (ctx: ToolContext, file: string) => ENGINE_TOOLS.Read!.run({ file_p
 const edit = (ctx: ToolContext, i: Record<string, unknown>) => ENGINE_TOOLS.Edit!.run(i, ctx);
 const write = (ctx: ToolContext, i: Record<string, unknown>) => ENGINE_TOOLS.Write!.run(i, ctx);
 
-test("an edit that would break a JSON file that parses is refused; the file and what was read are unchanged", async () => {
+test("an edit that breaks JSON warns, updates read state and permits a repair", async () => {
   const { dir, ctx, done } = setup();
   try {
     const f = path.join(dir, "data.json");
     fs.writeFileSync(f, '{"a": 1, "b": 2}\n');
     await read(ctx, f);
-    const seen = ctx.reads.get(f);
+
     const r = await edit(ctx, { file_path: f, old_string: '1, "b"', new_string: '1 "b"' });
-    assert.equal(r.isError, true);
-    assert.match(r.text, /not applied — .*data\.json would stop parsing/);
-    assert.match(r.text, /allow_syntax_errors/);
-    assert.equal(fs.readFileSync(f, "utf8"), '{"a": 1, "b": 2}\n', "bytes unchanged");
-    assert.equal(ctx.reads.get(f), seen, "read state unchanged");
+    assert.equal(r.isError, undefined);
+    assert.match(r.text, /Syntax warning: .*data\.json does not parse/);
+
+    assert.equal(fs.readFileSync(f, "utf8"), '{"a": 1 "b": 2}\n');
+    assert.equal(ctx.reads.get(f), fs.statSync(f).mtimeMs);
     // A good edit goes through, with nothing added.
-    const ok = await edit(ctx, { file_path: f, old_string: '"b": 2', new_string: '"b": 3' });
+    const ok = await edit(ctx, { file_path: f, old_string: '1 "b"', new_string: '1, "b"' });
     assert.equal(ok.isError, undefined);
     assert.equal(ok.text.split("\n").length, 1);
   } finally {
@@ -58,29 +58,27 @@ test("a file that already does not parse may be repaired step by step", async ()
   }
 });
 
-test("a new file that does not parse is not created, unless it is meant to be (allow_syntax_errors)", async () => {
+test("Write creates a broken fixture with a syntax warning", async () => {
   const { dir, ctx, done } = setup();
   try {
     const f = path.join(dir, "fixture.json");
     const r = await write(ctx, { file_path: f, content: "{broken" });
-    assert.equal(r.isError, true);
-    assert.match(r.text, /not written — .* would not parse.*not created/);
-    assert.equal(fs.existsSync(f), false);
-    const ok = await write(ctx, { file_path: f, content: "{broken", allow_syntax_errors: true });
-    assert.equal(ok.isError, undefined, ok.text);
+    assert.equal(r.isError, undefined);
+    assert.match(r.text, /Syntax warning: .*does not parse/);
+
     assert.equal(fs.readFileSync(f, "utf8"), "{broken");
   } finally {
     done();
   }
 });
 
-test("JavaScript is checked in the grammar it loads in: export refused in a CommonJS package, allowed in a module one", { skip: !jsChecked && "no node to check JavaScript with" }, async () => {
+test("JavaScript is checked in the grammar it loads in: export warns in a CommonJS package, allowed in a module one", { skip: !jsChecked && "no node to check JavaScript with" }, async () => {
   const { dir, ctx, done } = setup();
   try {
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "commonjs" }));
     const f = path.join(dir, "a.js");
     const r = await write(ctx, { file_path: f, content: "export const x = 1;\n" });
-    assert.equal(r.isError, true, r.text);
+    assert.equal(r.isError, undefined, r.text);
     assert.match(r.text, /SyntaxError/);
     fs.mkdirSync(path.join(dir, "esm"));
     fs.writeFileSync(path.join(dir, "esm", "package.json"), JSON.stringify({ type: "module" }));
@@ -94,7 +92,8 @@ test("JavaScript is checked in the grammar it loads in: export refused in a Comm
     assert.equal(e.isError, undefined, e.text);
     assert.equal(jsMode(path.join(dir, "plain", "a.js")), "either");
     const eb = await write(ctx, { file_path: path.join(dir, "plain", "b.js"), content: "export const = 1;\n" });
-    assert.equal(eb.isError, true, "broken in both grammars is still refused");
+    assert.equal(eb.isError, undefined);
+    assert.match(eb.text, /Syntax warning/);
     // A package.json that is not a plain file, or that the walls deny, decides nothing.
     assert.equal(jsMode(path.join(dir, "esm", "a.js"), true), "either", "inside the walls no package.json is read");
     // node's package scope stops at node_modules: a dependency without a package.json of its own is not the project's module.
@@ -123,14 +122,14 @@ test("JavaScript is checked in the grammar it loads in: export refused in a Comm
   }
 });
 
-test("an edit that empties a JSON file is refused; Edit does not bring back a file removed while it was checked", async () => {
+test("an edit that empties a JSON file warns; Edit does not bring back a file removed while it was checked", async () => {
   const { dir, ctx, done } = setup();
   try {
     const f = path.join(dir, "e.json");
     fs.writeFileSync(f, "{}\n");
     await read(ctx, f);
     const r = await edit(ctx, { file_path: f, old_string: "{}", new_string: "  " });
-    assert.equal(r.isError, true, r.text);
+    assert.equal(r.isError, undefined, r.text);
     const g = path.join(dir, "g.js");
     fs.writeFileSync(g, "const a = 1;\n");
     await read(ctx, g);
@@ -170,8 +169,8 @@ test("a file whose text is the word 'unreadable' is compared like any other (Cod
     fs.writeFileSync(f, "unreadable\n");
     await read(ctx, f);
     const r = await write(ctx, { file_path: f, content: "const = ;\n" });
-    assert.equal(r.isError, true, r.text);
-    assert.match(r.text, /would stop parsing/);
+    assert.equal(r.isError, undefined, r.text);
+    assert.match(r.text, /Syntax warning/);
   } finally {
     done();
   }
@@ -194,7 +193,7 @@ test("FOL-715: a slow first check leaves the old text its own time, and an old t
     return text === "b" ? { code: 1, out: "SyntaxError: bad", timedOut: false } : { code: 0, out: "", timedOut: false };
   };
   const g = await guardChange("x.cjs", "a", "b", { programs: false, runNode: slowThenFine(200) }, 300);
-  assert.ok("refuse" in g, JSON.stringify(g));
+  assert.match(g.note ?? "", /Syntax warning/);
   // The old text's check runs out of time too: not checked, never "still does not parse".
   let n = 0;
   const firstFailsThenHangs = async (_p: string, _a: string[], _t: string, ms: number) =>
@@ -259,7 +258,7 @@ test("Python is checked only where programs run unasked, with a system python3, 
     fs.writeFileSync(f, "def f():\n    return 1\n");
     await read(ctx, f);
     const r = await edit(ctx, { file_path: f, old_string: "def f():\n    return 1\n", new_string: "return 1\n" });
-    assert.equal(r.isError, true, r.text);
+    assert.equal(r.isError, undefined, r.text);
     assert.match(r.text, /'return' outside function \(checked with Python 3\.\d+\)/);
     const ok = await edit(ctx, { file_path: f, old_string: "return 1", new_string: "return 2" });
     assert.equal(ok.isError, undefined, ok.text);
@@ -307,7 +306,8 @@ test("the check never runs the file: a Bun macro import in it is not executed, o
     assert.notEqual(r.text, undefined);
     if (jsChecked) {
       const bad = await write(ctx, { file_path: path.join(dir, "b.mjs"), content: "return 1;\n" });
-      assert.equal(bad.isError, true, "a top-level return is no module (node's own check)");
+      assert.equal(bad.isError, undefined);
+      assert.match(bad.text, /Syntax warning/);
     }
   } finally {
     done();

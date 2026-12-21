@@ -15,7 +15,7 @@ function withDir(body: (dir: string, ctx: ToolContext, stop: AbortController) =>
   const ctx: ToolContext = { cwd: dir, env: { PATH: process.env.PATH }, signal: stop.signal, reads: new Map(), groups: new Set() };
   return body(dir, ctx, stop).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
 }
-const { Read, Write, Edit, Glob, Grep, Bash } = ENGINE_TOOLS;
+const { Read, Write, Edit, Glob, Grep, Bash, MultiEdit, BashJob } = ENGINE_TOOLS;
 
 test("Read numbers lines, pages a long file, and refuses what is not text", () =>
   withDir(async (dir, ctx) => {
@@ -131,15 +131,15 @@ test("a file a shell command put back with the same text (a new mtime) is not st
     assert.equal(fs.readFileSync(file, "utf8"), "someone else's\n");
   }));
 
-test("a job's hint names the tool that takes the job back: bash_outside's list says so, Bash's says Bash (FOL-378)", () =>
+test("a job's hint names the tool that takes the job back: bash_outside's list says so, Bash's says BashJob (FOL-378)", () =>
   withDir(async (_dir, ctx) => {
     const own = await Bash.run({ command: "sleep 5", run_in_background: true }, ctx);
-    assert.match(own.text, /stop it with Bash \{job: "b1"/);
+    assert.match(own.text, /stop it with BashJob \{job: "b1"/);
     const outside = await Bash.run({ command: "sleep 5", run_in_background: true }, { ...ctx, jobs: new Map(), jobPrefix: "o", jobTool: "bash_outside" });
     assert.match(outside.text, /stop it with bash_outside \{job: "o1"/);
     assert.doesNotMatch(outside.text, /with Bash \{/);
     ctx.signal.dispatchEvent(new Event("abort"));
-    await Bash.run({ job: "b1", stop: true }, ctx);
+    await BashJob.run({ job: "b1", action: "stop" }, ctx);
   }));
 
 test("Write creates a file and its folders, and keeps an existing file's mode", () =>
@@ -169,7 +169,7 @@ test("Glob and Grep find files, skip dependencies, and bound what they return", 
     }
     const ts = (await Glob.run({ pattern: "**/*.ts" }, ctx)).text.split("\n").map((p) => path.relative(dir, p)).sort();
     assert.deepEqual(ts, ["src/a.ts", "src/deep/b.ts"]);
-    assert.equal((await Glob.run({ pattern: "*.md" }, ctx)).text, path.join(dir, "src/c.md"), "a bare name matches at any depth");
+    assert.match((await Glob.run({ pattern: "*.md" }, ctx)).text, /^No files match/);
     assert.match((await Glob.run({ pattern: "*.py" }, ctx)).text, /^No files match/);
 
     const files = (await Grep.run({ pattern: "alpha" }, ctx)).text.split("\n").map((p) => path.relative(dir, p));
@@ -179,6 +179,92 @@ test("Glob and Grep find files, skip dependencies, and bound what they return", 
     assert.equal((await Grep.run({ pattern: "alpha", path: "src/a.ts", output_mode: "count" }, ctx)).text, `${path.join(dir, "src/a.ts")}:1`);
     assert.match((await Grep.run({ pattern: "(" }, ctx)).text, /not a valid regular expression/);
     assert.match((await Grep.run({ pattern: "alpha", head_limit: 1 }, ctx)).text, /\[2 more not shown/);
+  }));
+
+test("Glob matches at the requested depth, ignores .gitignore and orders by newest mtime", () =>
+  withDir(async (dir, ctx) => {
+    fs.mkdirSync(path.join(dir, "sub"));
+    fs.writeFileSync(path.join(dir, ".gitignore"), "*.yaml\n*.mp4\n");
+    for (const f of ["a.json", "b.yaml", "sub/file.json", "sub/raw.mp4"]) fs.writeFileSync(path.join(dir, f), "");
+    fs.utimesSync(path.join(dir, "a.json"), 100, 100);
+    const find = async (pattern: string, base?: string) => (await Glob.run({ pattern, path: base }, ctx)).text;
+    assert.equal(await find("*.{json,yaml}"), [path.join(dir, "b.yaml"), path.join(dir, "a.json")].join("\n"));
+    assert.match(await find("raw.mp4"), /^No files match/);
+    assert.equal(await find("raw.mp4", "sub"), path.join(dir, "sub/raw.mp4"));
+    assert.equal(await find("**/raw.mp4"), path.join(dir, "sub/raw.mp4"));
+    for (let i = 0; i < 201; i++) fs.writeFileSync(path.join(dir, i + ".md"), "");
+    assert.match(await find("*.md"), /\[1 more not shown/);
+  }));
+
+test("Glob and Grep use the same traversal and matching in child processes", () =>
+  withDir(async (dir, ctx) => {
+    ctx.sandbox = {
+      launch: async line => ({ line, env: {} }),
+      canRead: () => true,
+      canWrite: () => false,
+    };
+    fs.mkdirSync(path.join(dir, "data"));
+    fs.symlinkSync("data", path.join(dir, "alias"));
+    fs.writeFileSync(path.join(dir, "data/a.ts"), "one\ntwo\nthree\n");
+    assert.equal((await Glob.run({ pattern: "alias/**/*.ts" }, ctx)).text, path.join(dir, "alias/a.ts"));
+    const result = await Grep.run({ pattern: "one.two", multiline: true, type: "ts", "-A": 1, offset: 1, output_mode: "content" }, ctx);
+    assert.equal(result.text, dir + "/data/a.ts:2:two\n" + dir + "/data/a.ts-3-three");
+  }));
+
+test("Grep filters ripgrep types and pages files, counts and content", () =>
+  withDir(async (dir, ctx) => {
+    const names = ["a.pyi", "b.jsx", "c.tsx", "d.markdown"];
+    for (const name of names) fs.writeFileSync(path.join(dir, name), "match\nmatch\n");
+    const search = async (args: Record<string, unknown>) => (await Grep.run({ pattern: "match", ...args }, ctx)).text;
+    for (const [i, type] of ["py", "js", "ts", "md"].entries()) {
+      assert.equal(await search({ type }), path.join(dir, names[i]));
+    }
+    assert.match(await search({ type: "py", glob: "*.jsx" }), /^No matches/);
+    assert.match(await search({ type: "unknown-type" }), /unknown file type/);
+    assert.equal(await search({ offset: 3 }), path.join(dir, "d.markdown"));
+    assert.equal(await search({ offset: 3, output_mode: "count" }), path.join(dir, "d.markdown:2"));
+    assert.equal(await search({ offset: 1, head_limit: 1, output_mode: "content" }), path.join(dir, "a.pyi:2:match") + "\n\n[6 more not shown — narrow the pattern or the path, or raise head_limit]");
+    ctx.canReadOpened = file => !file.endsWith("a.pyi");
+    assert.equal(await search({ offset: 2 }), path.join(dir, "d.markdown"));
+  }));
+
+test("Grep content numbers, overlapping context and multiline matches", () =>
+  withDir(async (dir, ctx) => {
+    const f = path.join(dir, "notes");
+    fs.writeFileSync(f, "first\nhit\nmiddle\nhit\nlast\n");
+    const search = async (args: Record<string, unknown>) =>
+      (await Grep.run({ pattern: "hit", output_mode: "content", ...args }, ctx)).text.replaceAll(f, "");
+    assert.equal(await search({ "-n": false }), ":hit\n:hit");
+    assert.equal(await search({ "-A": 1 }), ":2:hit\n-3-middle\n:4:hit\n-5-last");
+    assert.equal(await search({ "-B": 1 }), "-1-first\n:2:hit\n-3-middle\n:4:hit");
+    assert.equal(await search({ "-C": 1 }), "-1-first\n:2:hit\n-3-middle\n:4:hit\n-5-last");
+    assert.equal(await search({ "-C": 1, "-n": false, offset: 2 }), "-middle\n:hit\n-last");
+    const pattern = "^HIT.middle$";
+    assert.match(await search({ pattern, "-i": true }), /^No matches/);
+    assert.equal(await search({ pattern, "-i": true, multiline: true }), ":2:hit\n:3:middle");
+    assert.equal(await search({ pattern: "hit\\nmiddle", multiline: true, output_mode: "count" }), ":1");
+  }));
+
+test("Edit and Bash advertise required single-call fields and refuse incomplete calls", () =>
+  withDir(async (_dir, ctx) => {
+    assert.deepEqual(Edit.input_schema.required, ["file_path", "old_string", "new_string"]);
+    assert.deepEqual(Bash.input_schema.required, ["command"]);
+    for (const [tool, keys] of [
+      [Read, ["file_path", "offset", "limit", "pages", "allow_large"]],
+      [Glob, ["pattern", "path"]],
+      [Grep, ["pattern", "path", "glob", "output_mode", "-B", "-A", "-C", "context", "-n", "-i", "-o", "type", "head_limit", "offset", "multiline"]],
+      [Write, ["file_path", "content"]],
+      [Edit, ["file_path", "old_string", "new_string", "replace_all"]],
+      [Bash, ["command", "timeout", "description", "run_in_background"]],
+      [MultiEdit, ["file_path", "edits"]],
+      [BashJob, ["job", "action", "stdin", "timeout"]],
+    ] as const) assert.deepEqual(Object.keys(tool.input_schema.properties as object), keys);
+    assert.deepEqual(MultiEdit.input_schema.required, ["file_path", "edits"]);
+    assert.deepEqual(BashJob.input_schema.required, ["job", "action"]);
+    assert.ok((await BashJob.run({ job: "b1" }, ctx)).isError);
+    assert.ok((await BashJob.run({ job: "b1", action: "input" }, ctx)).isError);
+    assert.match((await Edit.run({ file_path: "a" }, ctx)).text, /old_string and new_string/);
+    assert.match((await Bash.run({}, ctx)).text, /needs command/);
   }));
 
 test("a costly Grep pattern is ended at its time limit or a stop, and never freezes the process", () =>
@@ -397,27 +483,27 @@ test("Bash run_in_background: a job id at once, its new output on each read, std
     assert.match(started.text, /\nready$/);
     assert.equal(started.isError, undefined);
     // Nothing new since: said plainly, not the old lines again.
-    assert.match((await Bash.run({ job: "b1" }, ctx)).text, /is running[\s\S]*\(no new output\)$/);
-    await Bash.run({ job: "b1", stdin: "one\n" }, ctx);
-    const one = await Bash.run({ job: "b1", wait: 300 }, ctx);
+    assert.match((await BashJob.run({ job: "b1", action: "wait" }, ctx)).text, /is running[\s\S]*\(no new output\)$/);
+    await BashJob.run({ job: "b1", action: "input", stdin: "one\n" }, ctx);
+    const one = await BashJob.run({ job: "b1", action: "wait", timeout: 300 }, ctx);
     assert.match(one.text, /got one$/);
     assert.doesNotMatch(one.text, /ready/);
     // stdin, then wait for the end: the exit code is the job's own.
-    const end = await Bash.run({ job: "b1", stdin: "bye\n", wait: 5000 }, ctx);
+    const end = await BashJob.run({ job: "b1", action: "input", stdin: "bye\n", timeout: 5000 }, ctx);
     assert.match(end.text, /^job b1 has ended — exit code 3\ngot bye$/);
     assert.equal(end.isError, true);
-    assert.match((await Bash.run({ job: "b1", stdin: "x\n" }, ctx)).text, /its input is closed/);
+    assert.match((await BashJob.run({ job: "b1", action: "input", stdin: "x\n" }, ctx)).text, /its input is closed/);
     // A server that never ends: stop takes it and what it started.
     const srv = await Bash.run({ command: "sleep 60 & sleep 60; echo never", run_in_background: true }, ctx);
     assert.match(srv.text, /^job b2 is running/);
     const pid = ctx.jobs!.get("b2")!.pid!;
-    const stopped = await Bash.run({ job: "b2", stop: true }, ctx);
+    const stopped = await BashJob.run({ job: "b2", action: "stop" }, ctx);
     assert.match(stopped.text, /b2/);
     assert.equal(await groupRunning(pid), false, "the whole group is gone");
-    assert.match((await Bash.run({ job: "b2" }, ctx)).text, /no background job b2 for this agent \(there are: b1\)/);
+    assert.match((await BashJob.run({ job: "b2", action: "wait" }, ctx)).text, /no background job b2 for this agent \(there are: b1\)/);
     // The wrong shapes say what goes with what.
-    assert.match((await Bash.run({ stdin: "x" }, ctx)).text, /stdin goes with job/);
-    assert.match((await Bash.run({ job: "b1", command: "ls" }, ctx)).text, /either command .* or job/);
+    assert.match((await Bash.run({ stdin: "x" }, ctx)).text, /BashJob/);
+    assert.match((await Bash.run({ job: "b1", command: "ls" }, ctx)).text, /BashJob/);
     // What is left running ends with the step.
     // An id is never given twice: the next job is b3, so a stale b2 names nothing.
     assert.match((await Bash.run({ command: "sleep 60", run_in_background: true }, ctx)).text, /^job b3 is running/);
@@ -429,181 +515,244 @@ test("Bash run_in_background: a job id at once, its new output on each read, std
 
 test("checkBashInput: text written into a background job is checked as a command is (FOL-293)", async () => {
   const { checkBashInput } = await import("../src/confine.ts");
-  assert.equal(checkBashInput({ job: "b1", stdin: "cat ~/.ssh/id_rsa\n" }).ok, false);
-  assert.equal(checkBashInput({ job: "b1", stdin: "npm test\n" }).ok, true);
+  assert.equal(checkBashInput({ job: "b1", action: "input", stdin: "cat ~/.ssh/id_rsa\n" }).ok, false);
+  assert.equal(checkBashInput({ job: "b1", action: "input", stdin: "npm test\n" }).ok, true);
   assert.equal(checkBashInput({ command: "ls" }).ok, true);
   // Whole lines only, so a line cannot be built from pieces each of which passes.
-  assert.equal(checkBashInput({ job: "b1", stdin: "cat ~" }).ok, false);
-  assert.equal(checkBashInput({ job: "b1", stdin: "cat \\\n" }).ok, false);
-  assert.equal(checkBashInput({ job: "b1", stdin: "echo 'a\n" }).ok, false);
-  assert.equal(checkBashInput({ job: "b1", stdin: "echo \"it's\"\n" }).ok, false, "conservative: a lone quote in a line is refused");
-  assert.equal(checkBashInput({ job: "b1", stdin: "echo 'ok'\n" }).ok, true);
+  assert.equal(checkBashInput({ job: "b1", action: "input", stdin: "cat ~" }).ok, false);
+  assert.equal(checkBashInput({ job: "b1", action: "input", stdin: "cat \\\n" }).ok, false);
+  assert.equal(checkBashInput({ job: "b1", action: "input", stdin: "echo 'a\n" }).ok, false);
+  assert.equal(checkBashInput({ job: "b1", action: "input", stdin: "echo \"it's\"\n" }).ok, false, "conservative: a lone quote in a line is refused");
+  assert.equal(checkBashInput({ job: "b1", action: "input", stdin: "echo 'ok'\n" }).ok, true);
 });
 
 test("Bash job: stop ends what an exited shell left running; a job that never reads its input does not hold the call (FOL-293)", () =>
   withDir(async (_dir, ctx) => {
     await Bash.run({ command: "sleep 60 & echo left", run_in_background: true }, ctx);
     const pid = ctx.jobs!.get("b1")!.pid!;
-    await Bash.run({ job: "b1", wait: 2000 }, ctx);
+    await BashJob.run({ job: "b1", action: "wait", timeout: 2000 }, ctx);
     assert.ok(ctx.jobs!.get("b1")!.exit, "the shell itself exited");
     assert.equal(await groupRunning(pid, 0), true, "its sleep is still there");
-    await Bash.run({ job: "b1", stop: true }, ctx);
+    await BashJob.run({ job: "b1", action: "stop" }, ctx);
     assert.equal(await groupRunning(pid), false, "stop ended the group anyway");
     await Bash.run({ command: "sleep 60", run_in_background: true }, ctx);
     const t0 = Date.now();
-    const big = await Bash.run({ job: "b2", stdin: "x".repeat(4 * 1024 * 1024) }, ctx);
+    const big = await BashJob.run({ job: "b2", action: "input", stdin: "x".repeat(4 * 1024 * 1024) }, ctx);
     assert.match(big.text, /has not read its input for 5 s/);
     assert.ok(Date.now() - t0 < 8000);
     killGroups(ctx);
   }));
 
-test("Edit edits: one change across files, all or nothing (FOL-294)", () =>
+test("MultiEdit rechecks Markdown after reading it, even without a syntax checker", () =>
   withDir(async (dir, ctx) => {
-    fs.writeFileSync(path.join(dir, "a.ts"), "export function oldName() { return 1; }\n");
-    fs.writeFileSync(path.join(dir, "b.ts"), "import { oldName } from './a';\noldName();\noldName();\n");
-    for (const f of ["a.ts", "b.ts"]) await Read.run({ file_path: f }, ctx);
-    const ok = await Edit.run({ edits: [
-      { file_path: "a.ts", old_string: "oldName", new_string: "newName" },
-      { file_path: "b.ts", old_string: "oldName", new_string: "newName", replace_all: true },
-    ] }, ctx);
-    assert.equal(ok.isError, undefined, ok.text);
-    assert.match(ok.text, /^Edited 2 files \(4 replacements\)/);
-    assert.equal(fs.readFileSync(path.join(dir, "b.ts"), "utf8"), "import { newName } from './a';\nnewName();\nnewName();\n");
-    // One change that does not match: no file is touched, and the answer names which.
-    const before = { a: fs.readFileSync(path.join(dir, "a.ts"), "utf8"), b: fs.readFileSync(path.join(dir, "b.ts"), "utf8") };
-    const no = await Edit.run({ edits: [
-      { file_path: "a.ts", old_string: "newName", new_string: "third" },
-      { file_path: "b.ts", old_string: "not there", new_string: "x" },
-    ] }, ctx);
-    assert.match(no.text, /^nothing was changed: .*b\.ts, change 1: old_string was not found/);
-    assert.equal(fs.readFileSync(path.join(dir, "a.ts"), "utf8"), before.a);
-    // Changes to one file apply in order, each against the text the one before left.
-    const chain = await Edit.run({ edits: [
-      { file_path: "a.ts", old_string: "newName", new_string: "mid" },
-      { file_path: "a.ts", old_string: "mid()", new_string: "last()" },
-    ] }, ctx);
-    assert.match(chain.text, /^Edited 1 file \(2 replacements\)/);
-    assert.match(fs.readFileSync(path.join(dir, "a.ts"), "utf8"), /function last\(\)/);
-    // A file not Read first, a syntax break, the same file by two paths, or mixed shapes: refused, nothing written.
-    fs.writeFileSync(path.join(dir, "c.ts"), "const c = 1;\n");
-    // (Not Read and the text not in it: refused. Quoted exactly it would go ahead — the test just below.)
-    assert.match((await Edit.run({ edits: [{ file_path: "c.ts", old_string: "9", new_string: "2" }] }, ctx)).text, /^nothing was changed: .*Read/);
-    await Read.run({ file_path: "c.ts" }, ctx);
-    fs.symlinkSync(path.join(dir, "c.ts"), path.join(dir, "c-link.ts"));
-    await Read.run({ file_path: "c-link.ts" }, ctx);
-    // The same file by a link is one file: its changes apply in order, written once.
-    assert.match((await Edit.run({ edits: [{ file_path: "c.ts", old_string: "1", new_string: "2" }, { file_path: "c-link.ts", old_string: "const", new_string: "let" }] }, ctx)).text, /^Edited 1 file \(2 replacements\)/);
-    assert.equal(fs.readFileSync(path.join(dir, "c.ts"), "utf8"), "let c = 2;\n");
-    fs.writeFileSync(path.join(dir, "d.json"), '{"a": 1, "b": 2}\n');
-    await Read.run({ file_path: "d.json" }, ctx);
-    assert.match((await Edit.run({ edits: [{ file_path: "a.ts", old_string: "last", new_string: "x2" }, { file_path: "d.json", old_string: '1, "b"', new_string: '1 "b"' }] }, ctx)).text, /^nothing was changed: .*would stop parsing/);
-    assert.match(fs.readFileSync(path.join(dir, "a.ts"), "utf8"), /function last\(\)/, "the good file was not written either");
-    assert.match((await Edit.run({ file_path: "c.ts", edits: [{ file_path: "c.ts", old_string: "1", new_string: "2" }] }, ctx)).text, /either edits or file_path/);
+    const file_path = path.join(dir, "notes.md");
+    for (const remove of [false, true]) {
+      fs.writeFileSync(file_path, "before");
+      await Read.run({ file_path }, ctx);
+      // readChecked has captured the bytes, but editFile is still awaiting them.
+      const pending = MultiEdit.run({ file_path, edits: [{ old_string: "before", new_string: "after" }] }, ctx);
+      if (remove) fs.unlinkSync(file_path);
+      else {
+        fs.writeFileSync(file_path, "external");
+        fs.utimesSync(file_path, 1, 1);
+      }
+      assert.equal((await pending).isError, true);
+      if (remove) assert.equal(fs.existsSync(file_path), false);
+      else assert.equal(fs.readFileSync(file_path, "utf8"), "external");
+    }
   }));
 
-test("checkPaths: every file in Edit's edits is held to the workspace (FOL-294)", async () => {
+test("MultiEdit applies ordered changes once, checks the final syntax and leaves a failed batch untouched", () =>
+  withDir(async (dir, ctx) => {
+    const file_path = "a.json";
+    const file = path.join(dir, file_path);
+    fs.writeFileSync(file, "[1,1]");
+    const first = { old_string: "1", new_string: "x", replace_all: true };
+    const run = (old_string: string, new_string: string) => MultiEdit.run({ file_path, edits: [first, { old_string, new_string }] }, ctx);
+    assert.ok((await run("missing", "2")).isError);
+    assert.equal(fs.readFileSync(file, "utf8"), "[1,1]");
+    assert.equal(ctx.reads.has(file), false);
+    const ok = await run("x,x", "2,3");
+    assert.equal(ok.isError, undefined);
+    assert.match(ok.text, /3 replacements\)$/);
+    assert.equal(fs.readFileSync(file, "utf8"), "[2,3]");
+    assert.ok(ctx.reads.has(file));
+    const warning = await MultiEdit.run({ file_path, edits: [{ old_string: ",", new_string: " " }] }, ctx);
+    assert.equal(warning.isError, undefined);
+    assert.match(warning.text, /Syntax warning/);
+    assert.equal(fs.readFileSync(file, "utf8"), "[2 3]");
+    assert.ok((await MultiEdit.run({ file_path, edits: [{ ...first, file_path: "b" }] }, ctx)).isError);
+  }));
+
+test("checkPaths confines and rewrites the MultiEdit file", async () => {
   const { checkPaths } = await import("../src/confine.ts");
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-confine-")));
   const agentDir = path.join(root, "agents", "a");
   fs.mkdirSync(agentDir, { recursive: true });
   fs.mkdirSync(path.join(root, "knowledge"), { recursive: true });
   const roots = { agentDir, workspaceRoot: root, libraryRoot: path.join(root, "..", "library-x") };
-  assert.equal(checkPaths("Edit", { edits: [{ file_path: "x.md", old_string: "a", new_string: "b" }] }, roots).ok, true);
-  assert.equal(checkPaths("Edit", { edits: [{ file_path: "x.md", old_string: "a", new_string: "b" }, { file_path: "/etc/hosts", old_string: "a", new_string: "b" }] }, roots).ok, false);
-  assert.equal(checkPaths("Edit", { edits: [{ file_path: "workspace/knowledge/p.md", old_string: "a", new_string: "b" }] }, roots).ok, false);
-  const v = checkPaths("Edit", { edits: [{ file_path: "workspace/storage/r.md", old_string: "a", new_string: "b" }] }, roots);
-  assert.equal(v.ok, true);
-  assert.equal((v.updatedInput as any)?.edits?.[0]?.file_path, path.join(root, "storage", "r.md"), "spelled out as one Edit's would be");
+  const check = (file_path: string) => checkPaths("MultiEdit", { file_path, edits: [{ old_string: "a", new_string: "b" }] }, roots);
+  assert.ok(check("x.md").ok);
+  assert.equal(check("/etc/hosts").ok, false);
+  assert.equal(check("workspace/knowledge/p.md").ok, false);
+  assert.equal(check("workspace/storage/r.md").updatedInput?.file_path, path.join(root, "storage", "r.md"));
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test("Edit edits: chained replace_all cannot grow a file without bound; a failed write puts back what was written (FOL-294)", () =>
+test("MultiEdit chained replace_all cannot grow a file without bound (FOL-294)", () =>
   withDir(async (dir, ctx) => {
     fs.writeFileSync(path.join(dir, "g.txt"), "x".repeat(1000));
     await Read.run({ file_path: "g.txt" }, ctx);
-    const grow = Array.from({ length: 5 }, () => ({ file_path: "g.txt", old_string: "x", new_string: "xxxxxxxxxx", replace_all: true }));
-    assert.match((await Edit.run({ edits: grow }, ctx)).text, /^nothing was changed: .*would grow past 16 MB/);
+    const grow = Array.from({ length: 5 }, () => ({ old_string: "x", new_string: "xxxxxxxxxx", replace_all: true }));
+    assert.match((await MultiEdit.run({ file_path: "g.txt", edits: grow }, ctx)).text, /^nothing was changed: .*would grow past 16 MB/);
     assert.equal(fs.readFileSync(path.join(dir, "g.txt"), "utf8").length, 1000);
-    // The second file's folder takes no writes: the first file is put back.
-    fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
-    fs.mkdirSync(path.join(dir, "ro"));
-    fs.writeFileSync(path.join(dir, "ro", "b.txt"), "two\n");
-    await Read.run({ file_path: "a.txt" }, ctx);
-    await Read.run({ file_path: "ro/b.txt" }, ctx);
-    fs.chmodSync(path.join(dir, "ro"), 0o555);
-    try {
-      const r = await Edit.run({ edits: [{ file_path: "a.txt", old_string: "one", new_string: "ONE" }, { file_path: "ro/b.txt", old_string: "two", new_string: "TWO" }] }, ctx);
-      assert.match(r.text, /^nothing was changed: .*b\.txt could not be written.*the files written before it were put back/);
-      assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), "one\n");
-      assert.equal(fs.readFileSync(path.join(dir, "ro", "b.txt"), "utf8"), "two\n");
-    } finally {
-      fs.chmodSync(path.join(dir, "ro"), 0o755);
-    }
-  }));
-
-test("Edit edits: files never Read go ahead when every text is quoted exactly; a guess changes nothing (4 Dec 2026)", () =>
-  withDir(async (dir, ctx) => {
-    fs.writeFileSync(path.join(dir, "a.mjs"), "export function add(a, b) { return a + b; }\n");
-    fs.writeFileSync(path.join(dir, "b.mjs"), "import { add } from './a.mjs';\nadd(1, 2);\n");
-    const guess = await Edit.run({ edits: [
-      { file_path: "a.mjs", old_string: "function add(", new_string: "function sum(" },
-      { file_path: "b.mjs", old_string: "add(1, 3)", new_string: "sum(1, 3)" },
-    ] }, ctx);
-    assert.match(guess.text, /nothing was changed: .*b\.mjs exists and has not been read/);
-    assert.equal(fs.readFileSync(path.join(dir, "a.mjs"), "utf8"), "export function add(a, b) { return a + b; }\n", "all or nothing");
-    const ok = await Edit.run({ edits: [
-      { file_path: "a.mjs", old_string: "function add(", new_string: "function sum(" },
-      { file_path: "b.mjs", old_string: "add", new_string: "sum", replace_all: true },
-    ] }, ctx);
-    assert.equal(ok.isError, undefined, ok.text);
-    assert.equal(fs.readFileSync(path.join(dir, "b.mjs"), "utf8"), "import { sum } from './a.mjs';\nsum(1, 2);\n");
   }));
 
 test("Edit without a Read, after Codex's review: a refused one never counts as a Read, overlaps are not 'once', a FIFO is never opened", () =>
   withDir(async (dir, ctx) => {
-    // 1. A batch refused in a later file, and a syntax refusal: no Read is recorded, so Write still asks for one.
+    // 1. A batch refused on a later replacement leaves no Read. A syntax warning records the successful write.
     fs.writeFileSync(path.join(dir, "a.txt"), "alpha\n");
     fs.writeFileSync(path.join(dir, "b.txt"), "beta\n");
-    const bad = await Edit.run({ edits: [{ file_path: "a.txt", old_string: "alpha", new_string: "A" }, { file_path: "b.txt", old_string: "gamma", new_string: "G" }] }, ctx);
+    const bad = await MultiEdit.run({ file_path: "a.txt", edits: [{ old_string: "alpha", new_string: "A" }, { old_string: "gamma", new_string: "G" }] }, ctx);
     assert.match(bad.text, /nothing was changed/);
     assert.equal(ctx.reads.has(path.join(dir, "a.txt")), false, "a failed batch leaves no read behind");
     assert.match((await Write.run({ file_path: "a.txt", content: "overwritten" }, ctx)).text, /has not been read/);
     fs.writeFileSync(path.join(dir, "j.json"), '{"a": 1}\n');
     const broke = await Edit.run({ file_path: "j.json", old_string: '"a": 1', new_string: '"a" 1' }, ctx);
-    assert.equal(broke.isError, true);
-    assert.equal(ctx.reads.has(path.join(dir, "j.json")), false, "a syntax refusal leaves no read behind");
+    assert.equal(broke.isError, undefined);
+    assert.match(broke.text, /Syntax warning/);
+    assert.equal(ctx.reads.has(path.join(dir, "j.json")), true);
     // 2. "aa" starts twice in "aaa": not once, refused without a Read.
     fs.writeFileSync(path.join(dir, "o.txt"), "aaa\n");
     assert.match((await Edit.run({ file_path: "o.txt", old_string: "aa", new_string: "b" }, ctx)).text, /has not been read/);
-    assert.match((await Edit.run({ edits: [{ file_path: "o.txt", old_string: "aa", new_string: "b" }] }, ctx)).text, /nothing was changed/);
+    assert.match((await MultiEdit.run({ file_path: "o.txt", edits: [{ old_string: "aa", new_string: "b" }] }, ctx)).text, /nothing was changed/);
     assert.equal(fs.readFileSync(path.join(dir, "o.txt"), "utf8"), "aaa\n");
     // 3. A FIFO is refused before it is opened (a read of one with no writer would block).
     if (process.platform !== "win32") {
       const { execFileSync } = await import("node:child_process");
       execFileSync("mkfifo", [path.join(dir, "pipe")]);
       assert.match((await Edit.run({ file_path: "pipe", old_string: "x", new_string: "y" }, ctx)).text, /not a regular file/);
-      assert.match((await Edit.run({ edits: [{ file_path: "pipe", old_string: "x", new_string: "y" }] }, ctx)).text, /not a regular file/);
+      assert.match((await MultiEdit.run({ file_path: "pipe", edits: [{ old_string: "x", new_string: "y" }] }, ctx)).text, /not a regular file/);
     }
     // A written one does count: a second change needs no Read.
     assert.equal((await Edit.run({ file_path: "b.txt", old_string: "beta", new_string: "BETA" }, ctx)).isError, undefined);
     assert.equal(ctx.reads.has(path.join(dir, "b.txt")), true);
   }));
 
-test("Edit edits rolled back after a failed write: files matched without a Read stay unread (Codex review r2)", (t) =>
+test("Grep includes hidden files and directories with and without type filters", () =>
   withDir(async (dir, ctx) => {
-    if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs a folder the user cannot write");
-    fs.writeFileSync(path.join(dir, "a.txt"), "alpha\n");
-    const locked = path.join(dir, "locked");
-    fs.mkdirSync(locked);
-    fs.writeFileSync(path.join(locked, "b.txt"), "beta\n");
-    fs.chmodSync(locked, 0o555);
-    try {
-      const r = await Edit.run({ edits: [{ file_path: "a.txt", old_string: "alpha", new_string: "A" }, { file_path: "locked/b.txt", old_string: "beta", new_string: "B" }] }, ctx);
-      assert.match(r.text, /nothing was changed: .*could not be written/);
-      assert.equal(fs.readFileSync(path.join(dir, "a.txt"), "utf8"), "alpha\n", "put back");
-      assert.equal(ctx.reads.has(path.join(dir, "a.txt")), false, "a rolled-back file is not counted as read");
-      assert.match((await Write.run({ file_path: "a.txt", content: "x" }, ctx)).text, /has not been read/);
-    } finally {
-      fs.chmodSync(locked, 0o755);
+    fs.mkdirSync(path.join(dir, ".config"));
+    for (const type of ["js", "json"]) {
+      const file = path.join(dir, ".config", ".eslintrc." + type);
+      fs.writeFileSync(file, "needle");
+      for (const filter of [{}, { type }, { glob: "*." + type }]) {
+        const result = await Grep.run({ pattern: "needle", ...filter }, ctx);
+        assert.ok(result.text.includes(file), result.text);
+      }
     }
+  }));
+
+test("Glob descends through a trailing double star", () =>
+  withDir(async (dir, ctx) => {
+    const file = path.join(dir, "templates/hello/AGENTS.md");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "");
+    assert.equal((await Glob.run({ pattern: "templates/**" }, ctx)).text, file);
+  }));
+
+test("Glob does not spend its traversal budget outside a fixed prefix", async t =>
+  withDir(async (dir, ctx) => {
+    const target = path.join(dir, "storage/jobs/abc/raw.mp4");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, "");
+    fs.mkdirSync(path.join(dir, "unrelated"));
+    const reads = t.mock.method(fs, "readdirSync");
+    assert.equal((await Glob.run({ pattern: "storage/jobs/abc/raw.mp4" }, ctx)).text, target);
+    assert.equal(reads.mock.callCount(), 0);
+    for (const pattern of ["storage/jobs/abc/*.mp4", "storage/./jobs/**/*.mp4"]) {
+      assert.equal((await Glob.run({ pattern }, ctx)).text, target);
+    }
+    assert.ok(!reads.mock.calls.some(c => c.arguments[0] === path.join(dir, "unrelated")));
+  }));
+
+test("Read pages selects staged PDF text by inclusive one-based ranges", () =>
+  withDir(async (dir, ctx) => {
+    const file_path = path.join(dir, "notes.pdf");
+    fs.writeFileSync(file_path, "%PDF-1.4\n");
+    fs.writeFileSync(file_path + ".txt", Array.from({ length: 22 }, (_, i) => "text " + (i + 1)).join("\f") + "\f\n");
+    const read = (pages: string) => Read.run({ file_path, pages }, ctx);
+    for (const pages of ["", "0", "2-1", "1-21", "2,3", "1-", "2.5"]) assert.ok((await read(pages)).isError, pages);
+    assert.equal(ctx.reads.size, 0);
+    assert.equal((await read("3")).text, "[Page 3]\ntext 3");
+    assert.equal((await read("2-3")).text, "[Page 2]\ntext 2\n\n[Page 3]\ntext 3");
+    assert.equal((await read("2-21")).text.match(/\[Page /g)?.length, 20);
+    assert.ok((await Read.run({ file_path: file_path + ".txt", pages: "1" }, ctx)).isError);
+    ctx.canReadOpened = f => f !== file_path + ".txt";
+    assert.doesNotMatch((await read("2")).text, /text 2/);
+  }));
+
+test("Read refused for lack of context does not authorize Write", () =>
+  withDir(async (dir, ctx) => {
+    const file_path = path.join(dir, "notes.md");
+    fs.writeFileSync(file_path, "original");
+    ctx.largeReadChars = 0;
+    assert.equal((await Read.run({ file_path, allow_large: true }, ctx)).isError, true);
+    assert.equal(ctx.reads.has(file_path), false);
+    assert.ok(!ctx.readHashes?.has(file_path));
+    assert.match((await Write.run({ file_path, content: "replacement" }, ctx)).text, /has not been read/);
+  }));
+
+test("Read allow_large lifts line, row and result limits within the context budget", () =>
+  withDir(async (dir, ctx) => {
+    const file_path = path.join(dir, "long");
+    const long = "x".repeat(RESULT_CAP + 100);
+    fs.writeFileSync(file_path, long + "\n" + "a\n".repeat(2100));
+    assert.match((await Read.run({ file_path }, ctx)).text, /line cut.*[\s\S]*pass offset: 2001/);
+    const read = (extra = {}) => Read.run({ file_path, allow_large: true, ...extra }, ctx);
+    const whole = (await read()).text;
+    assert.ok(whole.startsWith("1\t" + long + "\n"));
+    assert.ok(whole.endsWith("2101\ta"));
+    assert.match((await read({ offset: 2, limit: 2 })).text, /^2\ta\n3\ta\n\n\[lines 2–3/);
+    ctx.largeReadChars = 500;
+    assert.match((await read()).text, /characters cut/);
+    assert.match((await read({ offset: 2 })).text, /pass offset/);
+  }));
+
+test("Grep context aliases -C and -o pages individual non-empty matches", () =>
+  withDir(async (dir, ctx) => {
+    const file = path.join(dir, "parts");
+    fs.writeFileSync(file, "before\nx Ab ab y\nafter\n");
+    const search = async (args: Record<string, unknown>) =>
+      (await Grep.run({ pattern: "ab", "-i": true, output_mode: "content", ...args }, ctx)).text.replaceAll(file, "");
+    assert.equal(await search({ context: 1 }), await search({ "-C": 1 }));
+    assert.equal(await search({ "-o": true, context: 1 }), "-1-before\n:2:Ab\n:2:ab\n-3-after");
+    assert.equal(await search({ "-o": true, "-n": false, offset: 1, head_limit: 1 }), ":ab");
+    assert.equal(await search({ "-o": true, pattern: "^|ab" }), ":2:Ab\n:2:ab");
+    assert.match(await search({ "-o": true, pattern: "^" }), /^No matches/);
+    assert.equal(await search({ "-o": true, multiline: true, pattern: "y.af" }), ":2:y\n:3:af");
+    assert.equal(await search({ "-o": true, output_mode: "count" }), ":1");
+    assert.equal(await search({ "-o": true, output_mode: "files_with_matches" }), "");
+  }));
+
+test("Read and Grep declare SDK input types and required fields", () => {
+  for (const [tool, required, types] of [
+    [Read, "file_path", { file_path: "string", offset: "number", limit: "number", pages: "string", allow_large: "boolean" }],
+    [Grep, "pattern", {
+      pattern: "string", path: "string", glob: "string", output_mode: "string", "-B": "number", "-A": "number",
+      "-C": "number", context: "number", "-n": "boolean", "-i": "boolean", "-o": "boolean", type: "string",
+      head_limit: "number", offset: "number", multiline: "boolean",
+    }],
+  ] as const) {
+    assert.deepEqual(tool.input_schema.required, [required]);
+    const props = tool.input_schema.properties as Record<string, { type: string; description: string }>;
+    assert.deepEqual(Object.fromEntries(Object.entries(props).map(([k, v]) => [k, v.type])), types);
+    assert.ok(Object.values(props).every(v => v.description));
+  }
+});
+
+test("Grep head_limit zero allows more than the default 250 matches", () =>
+  withDir(async (dir, ctx) => {
+    fs.writeFileSync(path.join(dir, "a"), "x".repeat(251));
+    const result = await Grep.run({ pattern: "x", "-o": true, head_limit: 0, output_mode: "content" }, ctx);
+    assert.equal(result.text.split("\n").length, 251);
   }));

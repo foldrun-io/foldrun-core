@@ -26,12 +26,22 @@ const alwaysLoaded = [
   "foldrun_scripts", "foldrun_agents", "foldrun_search", "foldrun_history", "foldrun_desks",
   "foldrun_ask", "foldrun_peers", "foldrun_symbols", "foldrun_delegate", "foldrun_a2a", "foldrun_install",
 ];
+// Companion tools inherit their parent's grant only in the foldrun engine.
+export function engineToolsWithCompanions(names: string[], denied: string[] = []): string[] {
+  const tools = new Set(names.filter(name => !denied.includes(name)));
+  if (tools.has("Edit") && !denied.includes("MultiEdit")) tools.add("MultiEdit");
+  if (tools.has("Bash") && !denied.includes("BashJob")) tools.add("BashJob");
+  return [...tools];
+}
+
+export const deferredCore = new Set(["MultiEdit", "BashJob", "Symbols", "symbols", "mcp__foldrun_symbols__symbols"]);
 const searchable = new Set([
   "debate", "review", "foldrun_debate", "foldrun_review", "extract", "extract_text", "foldrun_extract",
   "browse", "web_browse", "foldrun_web_browse", "docs", "docs_read", "code_run", "foldrun_code",
 ]);
 
 export function deferred(name: string, servers: string[] = []): boolean {
+  if (deferredCore.has(name)) return true;
   if (!name.startsWith("mcp__")) return searchable.has(name);
   // A host may also supply platform tools directly, without an MCP connection.
   const owner = grantedServer(name, servers) ?? grantedServer(name, alwaysLoaded);
@@ -69,8 +79,10 @@ export class ToolSearch {
   private indexed?: Promise<void>;
   private pending: { matches?: string[] }[] = [];
 
-  constructor(tools: Definition[], servers: string[] = []) {
-    this.hidden = new Map(tools.filter((t) => deferred(t.name, servers)).map((t) => [t.name, t]));
+  constructor(tools: Definition[], servers: string[] = [], threshold = 0) {
+    const candidates = tools.filter(t => deferred(t.name, servers));
+    const optional = candidates.filter(t => !deferredCore.has(t.name)).length;
+    this.hidden = new Map(candidates.filter(t => optional > threshold || deferredCore.has(t.name)).map(t => [t.name, t]));
   }
 
   // Built once, only on the first search. Yield between chunks even on a

@@ -528,7 +528,7 @@ effort: low                 # how hard to think about it
 compute: {memory: 4Gi}       # sandbox memory cap
 media: text                 # text | as-is — an image handed to it: read into text (no image tokens) or looked at itself
 tools: [web, read, ask, peers, text, my-folder-tool]  # built-ins and your own tools/, one list; \`ask\` lets it ask you mid-run (its sandbox is charged while it waits: a question known before it starts goes in the flow as \`ask:\`), \`peers\` lets it message the agents running beside it, \`text\` reads images, PDFs, office files and recordings as text, \`docs\` reads a library's current docs, \`video\` renders Remotion video
-tool_search: true           # load rarely used tools on demand when the tool list is large — false loads all granted tools up front
+tool_search: true           # load deferred tools on demand — false loads all granted tools up front
 second_model: openai/gpt-5.5  # with tools: [debate, review]: another provider's model argues an idea or reviews code, in foldrun code and cloud runs; only what the agent sends it leaves
 disallowedTools: [Bash]     # subtract from what it would otherwise have
 skills: [house-style]       # from skills/, the library, or the platform's gallery (modern-website, xlsx, pdf, data-analysis, … — \`foldrun gallery\` lists them; by name only)

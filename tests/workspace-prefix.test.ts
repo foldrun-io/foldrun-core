@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { checkPaths, linkWorkspace, resolveAgentPath } from "../src/confine.ts";
+import { ENGINE_TOOLS } from "../src/engine-tools.ts";
 import { executeStep, checkVerify, type QueryFn } from "../src/step-exec.ts";
 import { startFlowRun, waitForRun, readSchemaFile, resolveDocLinks } from "../src/runner.ts";
 import { parseFlow, type FlowStep } from "../src/store.ts";
@@ -43,14 +44,23 @@ test("resolveAgentPath: workspace/ from the root, anything else from the agent f
   assert.equal(resolveAgentPath(ws, agentDir, "project/storage/x.txt"), path.join(ws, "storage/x.txt"));
 });
 
-test("Glob: a workspace/ or climbing pattern is split into path + pattern", () => {
+test("Glob moves only a leading workspace alias into the search path", async () => {
   const { ws, agentDir } = workspace();
   const roots = { agentDir, workspaceRoot: ws, libraryRoot: path.join(ws, "..", "lib-none") };
-  for (const pattern of ["project/storage/*.txt", "workspace/storage/*.txt", "../../storage/*.txt"]) {
+  for (const prefix of ["project", "workspace"]) {
+    const pattern = "storage/./**/{a,b}*.txt";
+    const v = checkPaths("Glob", { pattern: `${prefix}/${pattern}` }, roots);
+    assert.ok(v.ok);
+    assert.deepEqual(v.updatedInput, { path: ws, pattern });
+    const file = path.join(ws, "storage/a.txt");
+    fs.writeFileSync(file, "a");
+    const ctx = { cwd: agentDir, workspaceRoot: ws, env: {}, signal: new AbortController().signal, reads: new Map(), groups: new Set<number>() };
+    assert.equal((await ENGINE_TOOLS.Glob.run(v.updatedInput!, ctx)).text, file);
+  }
+  for (const pattern of ["../../storage/*.txt", path.join(ws, "storage/*.txt")]) {
     const v = checkPaths("Glob", { pattern }, roots);
-    assert.ok(v.ok, pattern);
-    assert.equal(v.updatedInput?.path, path.join(ws, "storage"), pattern);
-    assert.equal(v.updatedInput?.pattern, "*.txt", pattern);
+    assert.ok(v.ok);
+    assert.deepEqual(v.updatedInput, { path: path.join(ws, "storage"), pattern: "*.txt" });
   }
   // A path given explicitly is the author's; the pattern then stays as is.
   const kept = checkPaths("Glob", { pattern: "*.txt", path: "workspace/storage" }, roots);
@@ -60,6 +70,101 @@ test("Glob: a workspace/ or climbing pattern is split into path + pattern", () =
   assert.equal(checkPaths("Read", { file_path: "workspace/state/cursor.json" }, roots).updatedInput?.file_path, path.join(ws, "state/cursor.json"));
   assert.equal(checkPaths("Write", { file_path: "workspace/storage/new.csv" }, roots).updatedInput?.file_path, path.join(ws, "storage/new.csv"));
 });
+
+test("Glob resolves symlinks in the search path with an explicit absolute pattern", () => {
+  const { ws, agentDir } = workspace();
+  const roots = { agentDir, workspaceRoot: ws, libraryRoot: path.join(ws, "library") };
+  const alias = path.join(agentDir, "shared");
+  fs.symlinkSync(ws, alias, "dir");
+  const pattern = path.join(ws, "storage/*.txt");
+  for (const base of ["shared/storage", "project/storage", path.join(agentDir, "workspace/storage")]) {
+    const v = checkPaths("Glob", { path: base, pattern }, roots);
+    assert.ok(v.ok, v.reason);
+    assert.deepEqual(v.updatedInput, { path: path.join(ws, "storage"), pattern });
+  }
+});
+
+test("Glob follows in-workspace storage links at depth and skips cycles and outside targets", async (t) => {
+  const { ws, agentDir } = workspace();
+  const external = fs.mkdtempSync(path.join(os.tmpdir(), "ws-external-"));
+  t.after(() => {
+    fs.rmSync(ws, { recursive: true, force: true });
+    fs.rmSync(external, { recursive: true, force: true });
+  });
+  const media = path.join(ws, "media");
+  fs.mkdirSync(media);
+  fs.writeFileSync(path.join(media, "raw.mp4"), Buffer.alloc(4 * 1024 * 1024));
+  fs.writeFileSync(path.join(external, "raw.mp4"), "");
+  fs.symlinkSync(media, path.join(ws, "storage/jobs"));
+  fs.symlinkSync(ws, path.join(media, "cycle"));
+  fs.symlinkSync(external, path.join(ws, "storage/outside"));
+  fs.symlinkSync(path.join(external, "raw.mp4"), path.join(media, "escaped.mp4"));
+  const roots = { agentDir, workspaceRoot: ws, libraryRoot: path.join(ws, "library") };
+  const ctx = { cwd: agentDir, workspaceRoot: ws, env: {}, signal: new AbortController().signal, reads: new Map(), groups: new Set<number>() };
+  for (const prefix of ["project", "workspace"]) {
+    for (const input of [{ pattern: prefix + "/storage/**/*.mp4" }, { path: prefix + "/storage", pattern: "**/*.mp4" }]) {
+      const v = checkPaths("Glob", input, roots);
+      assert.ok(v.ok, v.reason);
+      assert.equal((await ENGINE_TOOLS.Glob.run(v.updatedInput ?? input, ctx)).text, path.join(ws, "storage/jobs/raw.mp4"));
+    }
+  }
+});
+
+for (const linked of [true, false]) {
+  test(`Glob and Read find unindexed binary storage from agents/x (step links: ${linked})`, async (t) => {
+    const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ws-media-")));
+    t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+    const agentDir = path.join(ws, "agents/x");
+    const dir = path.join(ws, "storage/jobs/abc");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "raw.mp4");
+    fs.writeFileSync(file, Buffer.alloc(4 * 1024 * 1024));
+    if (linked) {
+      const links = linkWorkspace(agentDir, ws);
+      t.after(links.release);
+      assert.equal(links.note, null);
+    }
+    const roots = { agentDir, workspaceRoot: ws, libraryRoot: path.join(ws, "library") };
+    const ctx = { cwd: agentDir, env: {}, signal: new AbortController().signal, reads: new Map(), groups: new Set<number>() };
+    for (const prefix of ["workspace", "project"]) {
+      const base = `${prefix}/storage/jobs/abc`;
+      // The SDK may already have made the pattern absolute through a step link.
+      const absolute = { path: dir, pattern: path.join(agentDir, base, "*.mp4") };
+      const checked = checkPaths("Glob", absolute, roots);
+      assert.ok(checked.ok, checked.reason);
+      assert.deepEqual(checked.updatedInput ?? absolute, linked ? absolute : { path: dir, pattern: path.join(dir, "*.mp4") });
+      for (const pattern of ["raw.*", "**/raw.*", "raw.mp4"]) {
+        for (const input of [{ path: base, pattern }, { pattern: `${base}/${pattern}` }]) {
+          const verdict = checkPaths("Glob", input, roots);
+          assert.ok(verdict.ok, verdict.reason);
+          const args = verdict.updatedInput ?? input;
+          assert.deepEqual(args, "path" in input
+            ? { path: dir, pattern }
+            : { path: ws, pattern: `storage/jobs/abc/${pattern}` });
+          assert.equal((await ENGINE_TOOLS.Glob.run(args, ctx)).text, file);
+        }
+      }
+      const input = { file_path: `${base}/raw.mp4` };
+      const verdict = checkPaths("Read", input, roots);
+      assert.ok(verdict.ok, verdict.reason);
+      const result = await ENGINE_TOOLS.Read.run(verdict.updatedInput ?? input, ctx);
+      assert.match(result.text, /is not a text file/);
+    }
+    fs.mkdirSync(path.join(dir, "archive"));
+    fs.renameSync(file, path.join(dir, "archive/raw.mp4"));
+    for (const input of [
+      { pattern: "workspace/storage/jobs/abc/raw.mp4" },
+      { path: "workspace/storage/jobs/abc", pattern: "*.mp4" },
+    ]) {
+      const verdict = checkPaths("Glob", input, roots);
+      assert.ok(verdict.ok, verdict.reason);
+      const args = verdict.updatedInput ?? input;
+      if (input.path) assert.deepEqual(args, { path: dir, pattern: "*.mp4" });
+      assert.match((await ENGINE_TOOLS.Glob.run(args, ctx)).text, /^No files match/);
+    }
+  });
+}
 
 test("linkWorkspace: a shell reaches workspace/, the last holder removes the link", () => {
   const { ws, agentDir } = workspace();

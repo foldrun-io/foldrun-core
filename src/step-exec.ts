@@ -17,7 +17,7 @@ import { openPlain } from "./safe-open.ts";
 import os from "node:os";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { SEARCH_NAME } from "./tool-search.ts";
+import { engineToolsWithCompanions, SEARCH_NAME } from "./tool-search.ts";
 import { supportsToolReferences } from "./model-supply.ts";
 import { foldrunQuery, type Engine } from "./engine-loop.ts";
 import type { HookInput, McpServerConfig, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -579,7 +579,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       : sdkSearch || server.type === "sdk" ? server : { ...server, alwaysLoad: true },
   ]));
   const withSearch = (tools: string[]) => tools.includes("ToolSearch") ? tools : [...tools, "ToolSearch"];
-  const allowed = sdkSearch ? withSearch(opts.allowed) : opts.allowed;
+  const allowed = runQuery === foldrunQuery || opts.engine === "foldrun"
+    ? engineToolsWithCompanions(opts.allowed, opts.disallowedTools)
+    : sdkSearch ? withSearch(opts.allowed) : opts.allowed;
   const subagents = opts.subagents?.length ? opts.subagents.map((s) => {
     if (!sdkSearch || s.toolSearch === false || s.disallowedTools.includes("ToolSearch") || !s.tools.some((name) => name.startsWith("mcp__"))) return s;
     return { ...s, tools: withSearch(s.tools) };
@@ -725,12 +727,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     const main = memoryLabel(input.file_path ?? input.notebook_path);
     if (tool === "Write" && main) out.push({ path: main, text: { content: String(input.content ?? "") }, set: (i, c) => ({ ...i, content: c }) });
     else if (tool === "NotebookEdit" && main) out.push({ path: main, text: { new_source: String(input.new_source ?? "") }, set: (i, c) => ({ ...i, new_source: c }) });
-    else if ((tool === "Edit" || tool === "MultiEdit") && Array.isArray(input.edits)) {
+    else if (tool === "MultiEdit" && main && Array.isArray(input.edits)) {
       (input.edits as unknown[]).forEach((e, n) => {
         const o = (e && typeof e === "object" ? e : {}) as Record<string, unknown>;
-        const at = tool === "MultiEdit" ? main : memoryLabel(o.file_path);
-        if (!at) return;
-        out.push({ path: at, text: { old_string: String(o.old_string ?? ""), new_string: String(o.new_string ?? "") }, set: (i, c) => ({ ...i, edits: (i.edits as unknown[]).map((x, k) => (k === n ? { ...(x as Record<string, unknown>), new_string: c } : x)) }) });
+        out.push({ path: main, text: { old_string: String(o.old_string ?? ""), new_string: String(o.new_string ?? "") }, set: (i, c) => ({ ...i, edits: (i.edits as unknown[]).map((x, k) => (k === n ? { ...(x as Record<string, unknown>), new_string: c } : x)) }) });
       });
     } else if (tool === "Edit" && main) out.push({ path: main, text: { old_string: String(input.old_string ?? ""), new_string: String(input.new_string ?? "") }, set: (i, c) => ({ ...i, new_string: c }) });
     return out;
@@ -887,6 +887,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     prompt,
     options: {
       cwd: agentDir,
+      workspaceRoot,
       abortController: abort,
       model: opts.model,
       // Omitted, not passed as undefined-with-a-default: an unset effort
@@ -1056,7 +1057,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
               // approved call (FOL-167) is answered "allow" too, so it is
               // checked the same way, rewritten or not.
               const finalCheck = (final: Record<string, unknown>, what: string): { ok: true; input: Record<string, unknown> } | { ok: false; why: string } => {
-                const again = hookInput.tool_name === "Bash"
+                const again = hookInput.tool_name === "Bash" || hookInput.tool_name === "BashJob"
                   ? checkBashInput(final)
                   : isFilesystemTool(hookInput.tool_name)
                     ? checkPaths(hookInput.tool_name, final, { agentDir, workspaceRoot, libraryRoot, configWrites: opts.configWrites })
@@ -1232,7 +1233,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           };
         }
         const verdict =
-          toolName === "Bash"
+          toolName === "Bash" || toolName === "BashJob"
             ? checkBashInput(input as Record<string, unknown>)
             : isFilesystemTool(toolName)
               ? checkPaths(toolName, input, { agentDir, workspaceRoot, libraryRoot, configWrites: opts.configWrites })

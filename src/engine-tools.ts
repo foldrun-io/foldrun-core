@@ -2,15 +2,14 @@
 //
 // Six tools under the names every hook, `limits:` key, `disallowedTools:`
 // entry and run record already matches on: Read, Write, Edit, Glob, Grep,
-// Bash. The inputs keep the field names confine.ts checks (`file_path`,
+// Bash. MultiEdit, BashJob and Symbols load through tool_search. The inputs keep the field names confine.ts checks (`file_path`,
 // `path`, `pattern`, `glob`, `command`), so a call is confined by the same
 // code whichever engine runs it.
 //
 // What these tools promise, because a model cannot see what it broke:
 //
-// - Edit and Write never touch a file the model has not read in this
-//   session, nor one that changed on disk since it read it. The refusal says
-//   which, and the model reads again.
+// - Write requires a Read before overwriting. Edits can also quote exact
+//   text without a Read. A change since the last Read blocks either tool.
 // - Edit replaces exact text. No match, or more than one without
 //   `replace_all`, is a refusal that names the count — never a guess.
 // - A write lands whole or not at all: a temporary file beside the target,
@@ -20,6 +19,9 @@
 // Nothing here decides whether a call is allowed. That is the loop's job,
 // before the tool runs (the PreToolUse hook and canUseTool from step-exec).
 
+import { isWithin } from "./confine.ts";
+import { sniff, INPUT_TEXT_LIMITS } from "./input-text.ts";
+import { grepType } from "./grep-types.ts";
 import { StringDecoder } from "node:string_decoder";
 import { Spool, type KeepOutput } from "./output-spool.ts";
 import fs from "node:fs";
@@ -32,6 +34,8 @@ import { symbols } from "./lsp.ts";
 import { CHECK_MAX_BYTES, CHECK_MS, CHECK_MS_WALLED, checkerFor, guardChange, readBounded, type CheckOptions } from "./edit-check.ts";
 
 export interface ToolContext {
+  /** Estimated share of the remaining context for an allow_large text read. */
+  largeReadChars?: number;
   /** Relative paths resolve here: the agent's directory. */
   cwd: string;
   /** The step's environment — what a shell command runs with. */
@@ -62,7 +66,7 @@ export interface ToolContext {
   /** The letter a job id starts with (default "b"): a second list of jobs — foldrun code's outside the sandbox —
    *  names its own so neither is mistaken for the other. */
   jobPrefix?: string;
-  /** The tool that takes a job id back (default "Bash"): the one that started it. foldrun code's outside jobs are
+  /** The tool that takes a job id back (default "BashJob"). foldrun code's outside jobs are
    *  started by bash_outside, and Bash does not know them (FOL-378). */
   jobTool?: string;
   /** This call's output as a foreground command prints it (FOL-625); set per call by the loop. */
@@ -76,6 +80,8 @@ export interface ToolContext {
   /** The client's own rule for what may be read (foldrun code: the folder and the ones added), over the walls':
    *  Symbols shows no location it refuses. */
   readable?: (file: string) => boolean;
+  /** Trusted boundary for links followed by Glob. */
+  workspaceRoot?: string;
   /** The caller's own rule, asked about the file as it was opened, before its bytes are used; false refuses it
    *  (FOL-504). A path checked before the call can be swapped before the open (a hard link to a protected file):
    *  this sees what was actually read. Read, Edit and Symbols ask it of the descriptor they read; Grep leaves out
@@ -170,11 +176,6 @@ function checkOptions(ctx: ToolContext): Omit<CheckOptions, "ms"> {
   };
 }
 
-const ALLOW_SYNTAX_ERRORS = {
-  type: "boolean",
-  description: "Write it even though it would not parse (a test fixture meant to be invalid). Default false: a change that would break a file's syntax is refused, the file left as it was.",
-};
-
 /** A file's contents, read through the descriptor that was checked: inside
  *  the walls, the open file must be the very file now at the path the rules
  *  allow (same device and inode), so a path swapped between the check and
@@ -265,12 +266,19 @@ function refusedOpened(file: string): string {
 
 /** Run a short helper inside the walls with nothing of the step's
  *  environment: its stdout as bytes, the last line of its stderr. */
-async function runInside(ctx: ToolContext, script: string, input: string, ms = 60_000): Promise<{ code: number | null; out: Buffer; err: string }> {
+async function runInside(ctx: ToolContext, script: string, input: string | Buffer, ms = 60_000, maxOutput = Infinity): Promise<{ code: number | null; out: Buffer; err: string }> {
   // A plain PATH inside for the helper's own commands (mkdir, mv…): what
   // they reach is the walls' business, not the PATH's.
-  const { line, env } = await ctx.sandbox!.launch(script, { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
+  const base = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
+  const { line, env } = await ctx.sandbox!.launch(script, base);
+  return runHelper(ctx, LAUNCHER, ["-c", line], env, input, ms, maxOutput);
+}
+
+function runHelper(ctx: ToolContext, program: string, args: string[], env: NodeJS.ProcessEnv, input: string | Buffer,
+  ms: number, maxOutput: number): Promise<{ code: number | null; out: Buffer; err: string }> {
+  if (ctx.signal.aborted) return Promise.resolve({ code: null, out: Buffer.alloc(0), err: "stopped" });
   return new Promise((resolve) => {
-    const child = spawn(LAUNCHER, ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const child = spawn(program, args, { cwd: ctx.cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true });
     const chunks: Buffer[] = [];
     let err = "";
     let done = false;
@@ -297,7 +305,14 @@ async function runInside(ctx: ToolContext, script: string, input: string, ms = 6
       end(null, `ran past ${ms / 1000} s`);
     }, ms);
     ctx.signal.addEventListener("abort", stop, { once: true });
-    child.stdout!.on("data", (c: Buffer) => chunks.push(c));
+    let bytes = 0;
+    child.stdout!.on("data", (c: Buffer) => {
+      if ((bytes += c.length) <= maxOutput) chunks.push(c);
+      else {
+        kill();
+        end(null, "too much extracted text, request fewer pages");
+      }
+    });
     child.stderr!.on("data", (c: Buffer) => {
       if (err.length < 4000) err += c.toString("utf8");
     });
@@ -531,19 +546,56 @@ async function headOf(ctx: ToolContext, file: string, n: number): Promise<Buffer
   }
 }
 
+/** Staging writes extracted text beside an input. Only form feeds identify
+ *  pages reliably. Otherwise give Poppler the already checked bytes on stdin. */
+async function pdfText(ctx: ToolContext, file: string, bytes: Buffer, pages: unknown): Promise<ToolOutcome> {
+  const range = typeof pages === "string" ? /^(\d+)(?:-(\d+))?$/.exec(pages.trim()) : null;
+  const first = Number(range?.[1]), last = Number(range?.[2] ?? first);
+  if (!range || first < 1 || last < first || last > 2147483647 || last - first >= 20)
+    return fail('Use a PDF page or range such as "3" or "1-5", starting at 1, maximum 20 pages per request');
+  const side = file + ".txt";
+  let selected: string[] = [];
+  if ((!ctx.readable || ctx.readable(side)) && !walled(ctx, side, false)) {
+    try {
+      const st = fs.lstatSync(side);
+      if (st.isFile() && st.size <= INPUT_TEXT_LIMITS.fileBytes && st.mtimeMs >= fs.statSync(file).mtimeMs) {
+        const text = await readChecked(ctx, side, st.size + 1);
+        if (Buffer.isBuffer(text) && text.length === st.size && text.includes(12) && !looksBinary(text))
+          selected = text.toString().replace(/\f[ \r\n]*$/, "").split("\f").slice(first - 1, last);
+      }
+    } catch { /* no staged text */ }
+  }
+  if (!selected.length) {
+    const bin = ["/usr/bin/pdftotext", "/opt/homebrew/bin/pdftotext", "/usr/local/bin/pdftotext"].find(f => fs.existsSync(f));
+    if (!bin) return fail("PDF page extraction needs pdftotext (Poppler) or staged text with page breaks");
+    const args = ["-enc", "UTF-8", "-f", String(first), "-l", String(last), "-", "-"];
+    const maxOutput = 8 * 1024 * 1024;
+    const result = ctx.sandbox
+      ? await runInside(ctx, `exec ${bin} ${args.join(" ")}`, bytes, 30_000, maxOutput)
+      : await runHelper(ctx, bin, args, {}, bytes, 30_000, maxOutput);
+    if (result.code !== 0) return fail(`Cannot read PDF pages: ${result.err}`);
+    selected = result.out.toString().replace(/\f$/, "").split("\f");
+  }
+  const text = selected.map((part, i) => `[Page ${first + i}]\n${part.trim() || "(no extractable text)"}`).join("\n\n");
+  return { text: capped(text) };
+}
+
 const read: EngineTool = {
   name: "Read",
   description:
-    "Read a text file. Returns its lines numbered as `<line>\\t<text>`. " +
+    "Read a text file or select PDF pages. Returns its lines numbered as `<line>\\t<text>`. " +
     "An image (PNG, JPEG, GIF, WebP — a screenshot, a design, a chart) is shown to you as the image, where the model takes images. " +
-    `At most ${READ_LINES} lines per call: pass offset (first line, from 1) and limit for the rest of a long file. ` +
-    "A file must be read before Edit or Write may change it.",
+    `By default, at most ${READ_LINES} lines per call: pass offset (first line, from 1) and limit for the rest of a long file. ` +
+    "Read before overwriting an existing file with Write.",
   input_schema: {
     type: "object",
+    additionalProperties: false,
     properties: {
-      file_path: { type: "string", description: "The file, absolute or relative to the working directory" },
-      offset: { type: "integer", description: "The first line to return, from 1" },
-      limit: { type: "integer", description: "How many lines to return" },
+      file_path: { type: "string", description: "The absolute path to the file to read" },
+      offset: { type: "number", description: "Line number to start from (1-based). Only provide for files too large to read at once." },
+      limit: { type: "number", description: "Number of lines to read. Only provide for files too large to read at once." },
+      pages: { type: "string", description: 'Page range for PDF files only, e.g. "1-5", "3", "10-20". Maximum 20 pages per request.' },
+      allow_large: { type: "boolean", description: "Read a text file or line range over the usual limits, up to what fits in context. Use only when you need all of it or the user requested it. Otherwise search or use offset and limit." },
     },
     required: ["file_path"],
   },
@@ -569,6 +621,15 @@ const read: EngineTool = {
     }
     const buf = await readChecked(ctx, file);
     if (typeof buf === "string") return fail(buf);
+    if (sniff(buf) === "pdf") {
+      const result = await pdfText(ctx, file, buf, input.pages === undefined ? "1-20" : input.pages);
+      if (!result.isError) {
+        ctx.reads.set(file, stat.mtimeMs);
+        ctx.readHashes?.delete(file);
+      }
+      return result;
+    }
+    if (input.pages !== undefined) return fail("pages applies only to PDF files");
     // An image, shown as one (FOL-295): screenshots and designs for models that take images.
     const image = imageMediaType(buf);
     if (image) {
@@ -584,6 +645,9 @@ const read: EngineTool = {
       return { text: said, parts: [{ type: "text", text: said }, { type: "image", data: buf.toString("base64"), mediaType: image }] };
     }
     if (looksBinary(buf)) return fail(`${file} is not a text file`);
+    const large = input.allow_large === true;
+    const cap = large ? (ctx.largeReadChars ?? 4 * RESULT_CAP) : RESULT_CAP;
+    if (cap < 128) return fail("Too little context remains for a large read. Use offset and limit.");
     ctx.reads.set(file, stat.mtimeMs);
     (ctx.readHashes ??= new Map()).set(file, contentHash(buf));
     const text = buf.toString("utf8");
@@ -591,23 +655,24 @@ const read: EngineTool = {
     const lines = text.split("\n");
     if (lines[lines.length - 1] === "") lines.pop();
     const offset = Math.max(1, Number.isInteger(input.offset) ? (input.offset as number) : 1);
-    const limit = Math.max(1, Math.min(READ_LINES, Number.isInteger(input.limit) ? (input.limit as number) : READ_LINES));
+    const maxLines = large ? lines.length : READ_LINES;
+    const limit = Math.max(1, Math.min(maxLines, Number.isInteger(input.limit) ? (input.limit as number) : maxLines));
     if (offset > lines.length) return fail(`${file} has ${lines.length} lines; offset ${offset} is past the end`);
-    const slice = lines.slice(offset - 1, offset - 1 + limit);
+    const count = Math.min(limit, lines.length - offset + 1);
     // Whole lines up to the result's limit, never a cut in the middle: the
     // note's "pass offset" then names the first line not shown, exactly.
     const shown: string[] = [];
     let size = 0;
-    for (let i = 0; i < slice.length; i++) {
-      const l = slice[i];
-      const row = `${offset + i}\t${l.length > READ_LINE_CHARS ? `${l.slice(0, READ_LINE_CHARS)} [… line cut]` : l}`;
-      if (shown.length && size + row.length + 1 > RESULT_CAP) break;
+    for (let i = 0; i < count; i++) {
+      const l = lines[offset - 1 + i];
+      const row = `${offset + i}\t${!large && l.length > READ_LINE_CHARS ? `${l.slice(0, READ_LINE_CHARS)} [… line cut]` : l}`;
+      if (shown.length && size + row.length + 1 > cap) break;
       shown.push(row);
       size += row.length + 1;
     }
     const last = offset - 1 + shown.length;
     const more = last < lines.length ? `\n\n[lines ${offset}–${last} of ${lines.length}; pass offset: ${last + 1} for more]` : "";
-    return { text: capped(shown.join("\n")) + more };
+    return { text: capped(shown.join("\n"), cap) + more };
   },
 };
 
@@ -615,13 +680,13 @@ const write: EngineTool = {
   name: "Write",
   description:
     "Write a whole file, creating it and its folders if needed. Replaces what is there: an existing file must have been Read first. " +
-    "To change part of a file, use Edit.",
+    "To change part of a file, use Edit. Syntax errors are warnings.",
   input_schema: {
     type: "object",
+    additionalProperties: false,
     properties: {
       file_path: { type: "string", description: "The file, absolute or relative to the working directory" },
       content: { type: "string", description: "The file's whole new content" },
-      allow_syntax_errors: ALLOW_SYNTAX_ERRORS,
     },
     required: ["file_path", "content"],
   },
@@ -641,9 +706,8 @@ const write: EngineTool = {
     const stale = staleReason(ctx, file);
     if (stale) return fail(stale);
     const existed = fs.existsSync(file);
-    // The syntax guard (FOL-292): a file that parses is not replaced by one that does not.
     let note: string | null = null;
-    if (input.allow_syntax_errors !== true && checkerFor(file)) {
+    if (checkerFor(file)) {
       // What is there, read only if the new content does not parse, and only up to the size checked (Codex).
       const beforeOf = async (): Promise<string | null | { unreadable: true }> => {
         if (!existed) return null;
@@ -654,7 +718,6 @@ const write: EngineTool = {
         return r.code !== 0 || r.out.length > CHECK_MAX_BYTES ? no : r.out.toString("utf8");
       };
       const g = await guardChange(file, beforeOf, content, checkOptions(ctx), checkMs(ctx));
-      if ("refuse" in g) return fail(g.refuse);
       note = g.note;
       // While it was checked: stopped, or the file came, went or changed — nothing is written (Codex).
       if (ctx.signal.aborted) return fail(`${file} was not written: the agent was stopped`);
@@ -721,13 +784,15 @@ async function readUnread(ctx: ToolContext, file: string): Promise<Buffer | stri
   }
 }
 
-/** At most this many replacements in one Edit `edits` list (FOL-294). */
+/** At most this many replacements in one MultiEdit list (FOL-294). */
 export const EDITS_MAX = 50;
 /** The most text one file may become through an `edits` list: chained replace_all must not grow without bound (Codex). */
 export const EDIT_TEXT_MAX = 16 * 1024 * 1024;
 
+type Replacement = { old_string: string; new_string: string; replace_all?: boolean };
+
 /** One file's replacements, worked out before anything is written: the new text, or why not. */
-function applyEdits(file: string, before: string, list: { old_string: string; new_string: string; replace_all?: boolean }[], strict = false): { after: string; count: number } | { problem: string } {
+function applyEdits(file: string, before: string, list: Replacement[], strict = false): { after: string; count: number } | { problem: string } {
   let text = before;
   let count = 0;
   for (const [i, e] of list.entries()) {
@@ -748,203 +813,103 @@ function applyEdits(file: string, before: string, list: { old_string: string; ne
   return { after: text, count };
 }
 
-/**
- * Edit's `edits` (FOL-294): replacements across files, all or nothing. Every file is read, checked as Read and
- * unchanged since, and every replacement matched, before anything is written; the syntax guard sees each file's
- * final text; a write that fails puts back the files already written.
- */
-async function editMany(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
-  const raw = input.edits;
-  if (!Array.isArray(raw) || !raw.length) return fail("edits is a list of {file_path, old_string, new_string, replace_all?}");
-  if (raw.length > EDITS_MAX) return fail(`edits holds at most ${EDITS_MAX} changes — split it`);
-  for (const k of ["file_path", "old_string", "new_string", "replace_all"]) if (input[k] !== undefined) return fail(`give either edits or ${k} (one change), not both`);
-  /** Per file, in the order first named, its changes in order. */
-  const byFile = new Map<string, { old_string: string; new_string: string; replace_all?: boolean }[]>();
-  for (const [i, e] of raw.entries()) {
-    const o = (e && typeof e === "object" ? e : {}) as Record<string, unknown>;
-    const given = str(o, "file_path");
-    const from = str(o, "old_string");
-    const to = str(o, "new_string");
-    if (!given || from === null || to === null) return fail(`edits[${i}] needs file_path, old_string and new_string`);
-    const file = abs(ctx, given);
-    const list = byFile.get(file) ?? [];
-    list.push({ old_string: from, new_string: to, ...(o.replace_all === true ? { replace_all: true } : {}) });
-    byFile.set(file, list);
-  }
-  // One file named by two paths (a link) would be written twice from the same old text: refused (FOL-294).
-  const reals = new Map<string, string>();
-  for (const file of byFile.keys()) {
-    let r = file;
-    try {
-      r = fs.realpathSync(file);
-    } catch {
-      /* missing: said below */
+const multiEdit: EngineTool = {
+  name: "MultiEdit",
+  description: `Apply up to ${EDITS_MAX} exact replacements in one file in order. Each sees the preceding changes. If any fails, nothing is written. Syntax errors are warnings.`,
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["file_path", "edits"],
+    properties: {
+      file_path: { type: "string" },
+      edits: {
+        type: "array", minItems: 1, maxItems: EDITS_MAX,
+        items: {
+          type: "object", additionalProperties: false,
+          properties: {
+            old_string: { type: "string" },
+            new_string: { type: "string" },
+            replace_all: { type: "boolean" },
+          },
+          required: ["old_string", "new_string"],
+        },
+      },
+    },
+  },
+  readOnly: false,
+  async run(input, ctx) {
+    const given = str(input, "file_path");
+    const raw = input.edits;
+    if (!given || !Array.isArray(raw) || !raw.length) return fail("MultiEdit needs file_path and a nonempty edits list");
+    if (raw.length > EDITS_MAX) return fail(`edits holds at most ${EDITS_MAX} changes — split it`);
+    const list: Replacement[] = [];
+    for (const [i, e] of raw.entries()) {
+      if (!e || typeof e.old_string !== "string" || typeof e.new_string !== "string" || e.file_path !== undefined)
+        return fail(`edits[${i}] needs old_string and new_string; give file_path once at the top level`);
+      list.push({ old_string: e.old_string, new_string: e.new_string, replace_all: e.replace_all === true });
     }
-    const other = reals.get(r);
-    if (other) return fail(`nothing was changed: ${other} and ${file} are the same file — name it one way`);
-    reals.set(r, file);
-  }
-  const plan: { file: string; before: string; after: string; count: number }[] = [];
-  /** Files matched without a Read, and their mtime then: kept here, never in ctx.reads until written. */
-  const matched = new Map<string, number>();
-  const freshness = (file: string) => (matched.has(file) ? changedSince(file, matched.get(file)!) : fs.existsSync(file) ? staleReason(ctx, file) : `${file} was removed`);
-  for (const [file, list] of byFile) {
-    const no = walled(ctx, file, true);
-    if (no) return fail(`nothing was changed: ${no.text}`);
-    if (!fs.existsSync(file)) return fail(`nothing was changed: ${file} does not exist — use Write to create it`);
-    if (fs.statSync(file).isDirectory()) return fail(`nothing was changed: ${file} is a directory`);
-    // Never Read but every text quoted exactly: as the single Edit (4 Dec 2026). A text that does not match: the old
-    // refusal. Counted as read only once written (Codex review: a failed batch must not let a later Write through).
-    const unread = ctx.reads.get(file) === undefined;
-    const stale = unread ? null : staleReason(ctx, file);
-    if (stale) return fail(`nothing was changed: ${stale}`);
-    const seenAt = mtimeOf(file);
-    if (seenAt === null) return fail(`nothing was changed: ${file} was removed`);
-    const buf = unread ? await readUnread(ctx, file) : await readChecked(ctx, file);
-    if (typeof buf === "string") return fail(`nothing was changed: ${buf}`);
-    if (looksBinary(buf)) return fail(`nothing was changed: ${file} is not a text file`);
-    const before = buf.toString("utf8");
-    const r = applyEdits(file, before, list, unread);
-    if (unread && ("problem" in r || changedSince(file, seenAt))) return fail(`nothing was changed: ${file} exists and has not been read in this session — Read it first, then change it`);
-    if ("problem" in r) return fail(`nothing was changed: ${r.problem}`);
-    if (unread) matched.set(file, seenAt);
-    plan.push({ file, before, after: r.after, count: r.count });
-  }
-  const notes: string[] = [];
-  if (input.allow_syntax_errors !== true) {
-    for (const p of plan) {
-      if (!checkerFor(p.file)) continue;
-      const g = await guardChange(p.file, p.before, p.after, checkOptions(ctx), checkMs(ctx));
-      if ("refuse" in g) return fail(`nothing was changed: ${g.refuse}`);
-      if (g.note) notes.push(g.note);
-      if (ctx.signal.aborted) return fail("nothing was changed: the agent was stopped");
-    }
-    // The checks took time: each file is still as it was read.
-    for (const p of plan) {
-      const again = fs.existsSync(p.file) ? freshness(p.file) : `${p.file} was removed while the change was checked`;
-      if (again) return fail(`nothing was changed: ${again}`);
-    }
-  }
-  const done: typeof plan = [];
-  /** Files matched without a Read, with the mtime of this call's own write: counted as read once all are written. */
-  const written = new Map<string, number>();
-  /** Put back what this call wrote — a file only while it holds this call's text, never over a change since (Codex).
-   *  A change landing between that read and the write back is the window every Edit has between its stale check
-   *  and its write; nothing here locks a file against other programs. */
-  const undo = async (list: typeof plan): Promise<string[]> => {
-    const left: string[] = [];
-    for (const d of list) {
-      let now: string | null = null;
-      try {
-        now = fs.readFileSync(d.file, "utf8");
-      } catch {
-        /* gone: nothing of ours to take back */
-      }
-      if (now === null || now === d.before) continue;
-      if (now !== d.after) {
-        left.push(`${d.file} (changed by something else since — left as it is)`);
-        continue;
-      }
-      try {
-        if (ctx.sandbox) await writeInside(d.file, d.before, ctx);
-        else writeWhole(d.file, d.before);
-        if (matched.has(d.file)) ctx.reads.delete(d.file);
-        else (ctx.reads.set(d.file, fs.statSync(d.file).mtimeMs), ctx.readHashes?.delete(d.file));
-      } catch {
-        left.push(`${d.file} (could not be put back — it holds the new text)`);
-      }
-    }
-    return left;
-  };
-  for (const p of plan) {
-    // Each file just before its write: one changed meanwhile is not written over (Codex).
-    const moved = freshness(p.file);
-    if (moved) {
-      const left = await undo(done);
-      return fail(`nothing was changed: ${moved}${left.length ? `; and ${left.join(", ")}` : done.length ? "; the files written before it were put back" : ""}`);
-    }
-    try {
-      if (ctx.sandbox) await writeInside(p.file, p.after, ctx);
-      else writeWhole(p.file, p.after);
-      done.push(p);
-      // Files matched without a Read count as read only once the whole batch is written (below), never after a rollback.
-      // Its own write's mtime, taken now: a later stat could be another program's change (Codex review r3).
-      // One stat, inside this try: a failed one takes the rollback, as before.
-      const writtenAt = fs.statSync(p.file).mtimeMs;
-      if (matched.has(p.file)) written.set(p.file, writtenAt);
-      else (ctx.reads.set(p.file, writtenAt), ctx.readHashes?.delete(p.file));
-    } catch (err) {
-      // All or nothing: what was written goes back — this file too, if its write landed before the error.
-      const left = await undo([...done, p]);
-      return fail(`nothing was changed: ${p.file} could not be written (${err instanceof Error ? err.message : String(err)})${left.length ? `; and ${left.join(", ")}` : done.length ? "; the files written before it were put back" : ""}`);
-    }
-  }
-  for (const [file, at] of written) (ctx.reads.set(file, at), ctx.readHashes?.delete(file));
-  const total = plan.reduce((n, p) => n + p.count, 0);
-  return { text: `Edited ${plan.length} file${plan.length === 1 ? "" : "s"} (${total} replacement${total === 1 ? "" : "s"}): ${plan.map((p) => p.file).join(", ")}${notes.length ? `\n${notes.join("\n")}` : ""}` };
-}
+    return editFile(abs(ctx, given), ctx, list, true);
+  },
+};
 
 const edit: EngineTool = {
   name: "Edit",
   description:
-    "Replace exact text in a file. Read it first unless you have its exact text already (from a command's output, say): old_string must match the file character for character, " +
-    "whitespace and line breaks included, and must occur exactly once — add surrounding lines to make it unique, " +
-    "or pass replace_all to change every occurrence. Nothing is changed when it does not match. " +
-    "For one change made across several files (a rename, a signature and its callers), pass edits: a list of " +
-    "{file_path, old_string, new_string, replace_all?} applied in order, all or nothing — each file Read first, or its texts quoted exactly.",
+    "Replace exact text in a file. Read it first unless you have its exact text already. Include whitespace and line breaks. " +
+    "Match once or pass replace_all. Syntax errors are warnings. For multiple changes in one file, find MultiEdit with tool_search.",
   input_schema: {
     type: "object",
+    additionalProperties: false,
+    required: ["file_path", "old_string", "new_string"],
     properties: {
       file_path: { type: "string", description: "The file, absolute or relative to the working directory" },
       old_string: { type: "string", description: "The exact text to replace" },
       new_string: { type: "string", description: "What replaces it" },
       replace_all: { type: "boolean", description: "Replace every occurrence (default false)" },
-      edits: {
-        type: "array",
-        description: `Instead of the four above: up to ${EDITS_MAX} changes across files, all applied or none`,
-        items: {
-          type: "object",
-          properties: {
-            file_path: { type: "string" },
-            old_string: { type: "string" },
-            new_string: { type: "string" },
-            replace_all: { type: "boolean" },
-          },
-          required: ["file_path", "old_string", "new_string"],
-        },
-      },
-      allow_syntax_errors: ALLOW_SYNTAX_ERRORS,
     },
   },
   readOnly: false,
   async run(input, ctx) {
-    if (input.edits !== undefined) return editMany(input, ctx);
     const given = str(input, "file_path");
     const from = str(input, "old_string");
     const to = str(input, "new_string");
     if (!given || from === null || to === null) return fail("Edit needs file_path, old_string and new_string");
-    const file = abs(ctx, given);
-    const no = walled(ctx, file, true);
-    if (no) return no;
-    if (!fs.existsSync(file)) return fail(`${file} does not exist — use Write to create it`);
-    if (fs.statSync(file).isDirectory()) return fail(`${file} is a directory`);
-    // Never Read, but the text to replace is quoted exactly (the model saw the file another way, as `cat` in a
-    // command — measured 4 Dec 2026: the first Edit of a task refused for it, a Read and a whole round trip more):
-    // the edit stands on that text, once. Not found or not once, the old refusal. Changed since a Read: refused.
-    const unread = ctx.reads.get(file) === undefined;
-    const stale = unread ? null : staleReason(ctx, file);
-    if (stale) return fail(stale);
-    if (!from) return fail("old_string is empty — give the exact text to replace, or use Write for a whole file");
-    if (from === to) return fail("old_string and new_string are the same — nothing to change");
-    const seenAt = mtimeOf(file);
-    if (seenAt === null) return fail(`${file} was removed`);
-    const buf = unread ? await readUnread(ctx, file) : await readChecked(ctx, file);
-    if (typeof buf === "string") return fail(buf);
-    if (looksBinary(buf)) return fail(`${file} is not a text file`);
-    const before = buf.toString("utf8");
-    const count = occurrences(before, from);
+    if (input.edits !== undefined) return fail("Use MultiEdit for a list of edits");
+    return editFile(abs(ctx, given), ctx, [{ old_string: from, new_string: to, replace_all: input.replace_all === true }], false);
+  },
+};
+
+async function editFile(file: string, ctx: ToolContext, list: Replacement[], batch: boolean): Promise<ToolOutcome> {
+  const { old_string: from, new_string: to, replace_all: all } = list[0];
+  const no = walled(ctx, file, true);
+  if (no) return no;
+  if (!fs.existsSync(file)) return fail(`${file} does not exist — use Write to create it`);
+  if (fs.statSync(file).isDirectory()) return fail(`${file} is a directory`);
+  // Never Read, but the text to replace is quoted exactly (the model saw the file another way, as `cat` in a
+  // command — measured 4 Dec 2026: the first Edit of a task refused for it, a Read and a whole round trip more):
+  // the edit stands on that text, once. Not found or not once, the old refusal. Changed since a Read: refused.
+  const unread = ctx.reads.get(file) === undefined;
+  const stale = unread ? null : staleReason(ctx, file);
+  if (stale) return fail(stale);
+  if (!from) return fail("old_string is empty — give the exact text to replace, or use Write for a whole file");
+  if (from === to) return fail("old_string and new_string are the same — nothing to change");
+  const seenAt = mtimeOf(file);
+  if (seenAt === null) return fail(`${file} was removed`);
+  const buf = unread ? await readUnread(ctx, file) : await readChecked(ctx, file);
+  if (typeof buf === "string") return fail(buf);
+  if (looksBinary(buf)) return fail(`${file} is not a text file`);
+  const before = buf.toString("utf8");
+  let count: number;
+  let after: string;
+  if (batch) {
+    const result = applyEdits(file, before, list, unread);
+    if (unread && ("problem" in result || changedSince(file, seenAt))) return fail(`nothing was changed: ${file} exists and has not been read in this session — Read it first, then change it`);
+    if ("problem" in result) return fail(`nothing was changed: ${result.problem}`);
+    ({ count, after } = result);
+  } else {
+    count = occurrences(before, from);
     // Counted as read only once written (Codex review: a refused Edit must not let a later Write through).
-    if (unread && (count === 0 || (input.replace_all !== true && !onceExactly(before, from)) || changedSince(file, seenAt)))
+    if (unread && (count === 0 || (!all && !onceExactly(before, from)) || changedSince(file, seenAt)))
       return fail(`${file} exists and has not been read in this session — Read it first, then change it`);
     if (count === 0) {
       const hint = before.includes("\r\n") && !from.includes("\r\n") && occurrences(before.replace(/\r\n/g, "\n"), from) > 0
@@ -952,35 +917,32 @@ const edit: EngineTool = {
         : "";
       return fail(`old_string was not found in ${file} — nothing was changed.${hint} Read the file and copy the text exactly.`);
     }
-    const all = input.replace_all === true;
     if (count > 1 && !all) {
       return fail(`old_string occurs ${count} times in ${file} — nothing was changed. Add surrounding lines so it matches once, or pass replace_all: true.`);
     }
     // split/join and slice, never String.replace: `$&` in new_string is text.
     const at = before.indexOf(from);
-    const after = all ? before.split(from).join(to) : before.slice(0, at) + to + before.slice(at + from.length);
-    // The syntax guard (FOL-292): an edit that would make a file that parses stop parsing is refused.
-    let note: string | null = null;
-    if (input.allow_syntax_errors !== true && checkerFor(file)) {
-      const g = await guardChange(file, before, after, checkOptions(ctx), checkMs(ctx));
-      if ("refuse" in g) return fail(g.refuse);
-      note = g.note;
-      if (ctx.signal.aborted) return fail(`${file} was not changed: the agent was stopped`);
-      if (!fs.existsSync(file)) return fail(`${file} was not changed: it was removed while the change was checked`);
-      const again = unread ? changedSince(file, seenAt) : staleReason(ctx, file);
-      if (again) return fail(again);
-    }
-    try {
-      if (ctx.sandbox) await writeInside(file, after, ctx);
-      else writeWhole(file, after);
-    } catch (err) {
-      return fail(`${file} was not changed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    ctx.reads.set(file, fs.statSync(file).mtimeMs);
-    ctx.readHashes?.delete(file);
-    return { text: `Edited ${file} (${all ? count : 1} replacement${(all ? count : 1) === 1 ? "" : "s"})${note ? `\n${note}` : ""}` };
-  },
-};
+    after = all ? before.split(from).join(to) : before.slice(0, at) + to + before.slice(at + from.length);
+  }
+  let note: string | null = null;
+  if (checkerFor(file)) {
+    const g = await guardChange(file, before, after, checkOptions(ctx), checkMs(ctx));
+    note = g.note;
+    if (ctx.signal.aborted) return fail(`${file} was not changed: the agent was stopped`);
+  }
+  if (!fs.existsSync(file)) return fail(`${file} was not changed: it was removed while the change was checked`);
+  const again = unread ? changedSince(file, seenAt) : staleReason(ctx, file);
+  if (again) return fail(again);
+  try {
+    if (ctx.sandbox) await writeInside(file, after, ctx);
+    else writeWhole(file, after);
+  } catch (err) {
+    return fail(`${file} was not changed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  ctx.reads.set(file, fs.statSync(file).mtimeMs);
+  ctx.readHashes?.delete(file);
+  return { text: `Edited ${file} (${count} replacement${count === 1 ? "" : "s"})${note ? `\n${note}` : ""}` };
+}
 
 /** A glob as a regular expression over a `/`-separated relative path:
  *  `**` any folders, `*` within one name, `?` one character, `{a,b}`. */
@@ -1106,75 +1068,98 @@ export function globProblem(glob: string): string | null {
   return expandBraces(glob) ? null : `the glob's braces make more than ${GLOB_ALTERNATIVES} patterns — name fewer`;
 }
 
-/** Every file under `root`, as paths relative to it. Bounded. */
-// The listing half of Glob and Grep, as a node program inside the walls:
-// there the OS, not a check made before, decides which folders it may list.
-const WALK_CHILD = `
-const fs = process.getBuiltinModule("node:fs");
-const path = process.getBuiltinModule("node:path");
-const w = JSON.parse(fs.readFileSync(0, "utf8"));
-const skip = new Set(w.skip);
-const files = [];
-const stack = [""];
-let dirs = 0;
-let cut = false;
-outer: while (stack.length) {
-  if (++dirs > w.maxDirs) { cut = true; break; }
-  const rel = stack.pop();
-  let entries;
-  try { entries = fs.readdirSync(path.join(w.root, rel), { withFileTypes: true }); } catch { continue; }
-  for (const e of entries) {
-    const child = rel ? rel + "/" + e.name : e.name;
-    if (e.isDirectory()) { if (!skip.has(e.name)) stack.push(child); }
-    else if (e.isFile()) { files.push(child); if (files.length >= w.maxFiles) { cut = true; break outer; } }
-  }
-}
-process.stdout.write(JSON.stringify({ files, cut }));
-`;
+type WalkOptions = {
+  root: string;
+  boundary?: string;
+  prefix?: string[];
+  maxDepth?: number;
+  skip: string[];
+  maxDirs: number;
+  maxFiles: number;
+};
+type Listing = { files: string[]; cut: boolean };
 
-/** walk(), inside the walls when there are walls; what the rules deny is
- *  left out again here, as a second net. */
-async function walkAny(root: string, ctx: ToolContext): Promise<{ files: string[]; cut: boolean } | ToolOutcome> {
-  if (!ctx.sandbox) return walk(root);
-  const r = await runInside(ctx, `exec ${shq(process.execPath)} -e ${shq(WALK_CHILD)}`, JSON.stringify({ root, skip: [...SKIP_DIRS], maxDirs: WALK_DIRS, maxFiles: WALK_FILES }));
-  if (r.code !== 0) return fail(`the folder could not be listed: ${r.err}`);
-  let got: { files: string[]; cut: boolean };
-  try {
-    got = JSON.parse(r.out.toString("utf8")) as { files: string[]; cut: boolean };
-  } catch {
-    return fail("the folder listing gave no readable answer");
-  }
-  return { files: got.files.filter((rel) => ctx.sandbox!.canRead(path.join(root, rel))), cut: got.cut };
-}
-
-function walk(root: string, ctx?: ToolContext): { files: string[]; cut: boolean } {
-  // Inside the walls, a folder or file the session may not read is neither
-  // entered nor listed: a search from the home folder skips ~/.ssh.
-  const hidden = ctx?.sandbox ? (rel: string) => !ctx.sandbox!.canRead(path.join(root, rel)) : () => false;
+// Self-contained so the sandbox runs the same traversal inside its walls.
+// Keep logical paths for matching. Only ancestors count as cycles, since
+// two different aliases of the same directory can match different globs.
+function walk(w: WalkOptions): Listing {
+  const fs = process.getBuiltinModule("node:fs");
+  const path = process.getBuiltinModule("node:path");
+  type Dir = { rel: string; real: string; depth: number; parent?: Dir };
   const files: string[] = [];
-  const stack = [""];
+  const stack: Dir[] = [{ rel: "", real: w.root, depth: 0 }];
   let dirs = 0;
   while (stack.length) {
-    if (++dirs > WALK_DIRS) return { files, cut: true };
-    const rel = stack.pop()!;
-    let entries: fs.Dirent[];
+    if (++dirs > w.maxDirs) return { files, cut: true };
+    const dir = stack.pop()!;
+    // Descend only through literal components, keeping the same link and cycle checks.
+    const fixed = w.prefix?.[dir.depth];
+    if (fixed === ".." || fixed === "" || fixed?.includes(path.sep)) continue;
+    let entries;
     try {
-      entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
+      entries = fixed === undefined
+        ? fs.readdirSync(dir.real, { withFileTypes: true })
+        : [{ name: fixed, stat: fs.lstatSync(path.join(dir.real, fixed)) }];
     } catch {
       continue;
     }
-    for (const e of entries) {
-      const child = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name) && !hidden(child)) stack.push(child);
-      } else if (e.isFile()) {
-        if (hidden(child)) continue;
-        files.push(child);
-        if (files.length >= WALK_FILES) return { files, cut: true };
+    next: for (const entry of entries) {
+      const rel = dir.rel ? dir.rel + "/" + entry.name : entry.name;
+      let real = path.join(dir.real, entry.name);
+      let kind: fs.Dirent | fs.Stats = "stat" in entry ? entry.stat : entry;
+      if (kind.isSymbolicLink()) {
+        if (!w.boundary) continue; // Grep never follows links during a walk.
+        try {
+          real = fs.realpathSync(real);
+          const relative = path.relative(w.boundary, real);
+          if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) continue;
+          kind = fs.statSync(real);
+        } catch {
+          continue;
+        }
+      }
+      if (kind.isDirectory()) {
+        if (dir.depth + 1 === w.maxDepth || w.skip.includes(entry.name)) continue;
+        for (let ancestor: Dir | undefined = dir; ancestor; ancestor = ancestor.parent) {
+          if (ancestor.real === real) continue next;
+        }
+        stack.push({ rel, real, depth: dir.depth + 1, parent: dir });
+      } else if (kind.isFile()) {
+        files.push(rel);
+        if (files.length >= w.maxFiles) return { files, cut: true };
       }
     }
   }
   return { files, cut: false };
+}
+
+const WALK_CHILD = `
+const w = JSON.parse(process.getBuiltinModule("node:fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify((${walk.toString()})(w)));
+`;
+
+async function walkAny(root: string, ctx: ToolContext, pattern?: string): Promise<Listing | ToolOutcome> {
+  const options: WalkOptions = {
+    root, skip: [...SKIP_DIRS], maxDirs: WALK_DIRS, maxFiles: WALK_FILES,
+  };
+  if (pattern !== undefined) {
+    const parts = pattern.split("/");
+    const wild = parts.findIndex(part => /[*?{]/.test(part));
+    options.prefix = wild < 0 ? parts : parts.slice(0, wild);
+    if (wild < 0 || (wild === parts.length - 1 && !parts[wild].includes("**"))) options.maxDepth = parts.length;
+    const workspace = fs.realpathSync(ctx.workspaceRoot ?? ctx.cwd);
+    options.boundary = isWithin(workspace, root) ? workspace : root;
+  }
+  if (!ctx.sandbox) return walk(options);
+  const r = await runInside(ctx, `exec ${shq(process.execPath)} -e ${shq(WALK_CHILD)}`, JSON.stringify(options));
+  if (r.code !== 0) return fail(`the folder could not be listed: ${r.err}`);
+  let got: Listing;
+  try {
+    got = JSON.parse(r.out.toString("utf8")) as Listing;
+  } catch {
+    return fail("the folder listing gave no readable answer");
+  }
+  return { files: got.files.filter((rel) => ctx.sandbox!.canRead(path.join(root, rel))), cut: got.cut };
 }
 
 function searchRoot(input: Record<string, unknown>, ctx: ToolContext): { root: string } | ToolOutcome {
@@ -1189,10 +1174,11 @@ function searchRoot(input: Record<string, unknown>, ctx: ToolContext): { root: s
 const glob: EngineTool = {
   name: "Glob",
   description:
-    "Find files by name pattern, such as `**/*.ts` or `src/**/*.test.js`. Returns matching paths, newest first. " +
+    "Find files by name pattern, such as `**/*.ts` or `src/**/*.test.js`. Patterns are relative to path. Use **/ to search at depth. Returns matching paths, newest first. " +
     "Skips .git and node_modules.",
   input_schema: {
     type: "object",
+    additionalProperties: false,
     properties: {
       pattern: { type: "string", description: "The glob, relative to path" },
       path: { type: "string", description: "The folder to search; the working directory when absent" },
@@ -1205,34 +1191,19 @@ const glob: EngineTool = {
     if (!pattern) return fail("Glob needs pattern");
     const tooWild = globProblem(pattern);
     if (tooWild) return fail(tooWild);
-    const where = searchRoot(input, ctx);
+    // Direct engine calls can also use the step's physical project links.
+    const alias = !str(input, "path") && /^(workspace|project)\//.exec(pattern);
+    const relative = (alias ? pattern.slice(alias[0].length) : pattern).split("/").filter(part => part !== ".").join("/");
+    const where = searchRoot(alias ? { path: ctx.workspaceRoot ?? alias[1] } : input, ctx);
     if ("text" in where) return where;
-    // The folders a pattern names before its first wildcard are where to
-    // look, not something to match: `workspace/storage/*.md` searches
-    // workspace/storage. The walk follows no links, and `workspace` is one
-    // (confine.ts#linkWorkspace), so the root is resolved through it here.
-    const segs = pattern.replace(/^\.\//, "").split("/");
-    const wild = segs.findIndex((seg) => /[*?{]/.test(seg));
-    const fixed = wild < 0 ? segs.slice(0, -1) : segs.slice(0, wild);
-    const rest = segs.slice(fixed.length).join("/");
-    if (fixed.length) {
-      const deeper = path.join(where.root, ...fixed);
-      // The deny first, the same answer whether or not the path is there.
-      const denied = walled(ctx, deeper, false);
-      if (denied) return denied;
-      if (!fs.existsSync(deeper)) return { text: `No files match ${pattern}` };
-      where.root = fs.realpathSync(deeper);
-      const no = walled(ctx, where.root, false);
-      if (no) return no;
-    }
-    const re = { test: globMatcher(rest) };
-    // A pattern with no folder in it matches at any depth, as people expect of `*.md`.
-    const anyDepth = !pattern.includes("/");
-    const listed = await walkAny(where.root, ctx);
+    const denied = walled(ctx, where.root, false);
+    if (denied) return denied;
+    const matches = globMatcher(relative);
+    const listed = await walkAny(where.root, ctx, relative);
     if ("text" in listed) return listed;
     const { files, cut } = listed;
     const hits = files
-      .filter((f) => re.test(anyDepth ? path.posix.basename(f) : f))
+      .filter(matches)
       .map((f) => {
         const full = path.join(where.root, f);
         let m = 0;
@@ -1247,7 +1218,7 @@ const glob: EngineTool = {
     if (!hits.length) return { text: `No files match ${pattern}${cut ? ` (search stopped at ${WALK_FILES} files)` : ""}` };
     const shown = hits.slice(0, GLOB_RESULTS).map((h) => h.full).join("\n");
     const more = hits.length > GLOB_RESULTS ? `\n\n[${hits.length - GLOB_RESULTS} more not shown — narrow the pattern]` : "";
-    return { text: shown + more };
+    return { text: shown + more + (cut ? "\n\n[Search stopped at the traversal limit — narrow the path]" : "") };
   },
 };
 
@@ -1256,7 +1227,7 @@ const glob: EngineTool = {
 const MATCH_WORKER = `
 const { parentPort, workerData: w } = process.getBuiltinModule("node:worker_threads");
 const fs = process.getBuiltinModule("node:fs");
-const re = new RegExp(w.pattern, w.flags);
+const re = new RegExp(w.pattern, w.only && !w.flags.includes("g") ? w.flags + "g" : w.flags);
 const out = [];
 const from = [];
 let total = 0;
@@ -1277,26 +1248,77 @@ for (const full of w.files) {
     continue;
   }
   if (buf.subarray(0, 8192).includes(0)) continue;
-  const lines = buf.toString("utf8").split("\\n");
+  const text = buf.toString("utf8");
+  const lines = text.split("\\n");
+  if (lines.at(-1) === "") lines.pop();
   let inFile = 0;
-  for (let i = 0; i < lines.length; i++) {
-    if (!re.test(lines[i])) continue;
-    inFile++;
-    if (w.mode === "content" && out.length < w.limit) {
-      out.push(full + ":" + (i + 1) + ":" + (lines[i].length > 500 ? lines[i].slice(0, 500) + " [… line cut]" : lines[i]));
-      from.push(full);
+  const emit = (i, part) => {
+    seen[full].n++;
+    if (total++ < (w.offset ?? 0) || out.length >= w.limit) return;
+    from.push(full);
+    if (w.mode === "files_with_matches") return out.push(full);
+    if (w.mode === "count") return out.push(full + ":" + inFile);
+    const sep = part !== undefined ? ":" : "-";
+    const number = w.numbers === false ? "" : (i + 1) + sep;
+    const row = part ?? lines[i];
+    out.push(full + sep + number + (row.length > 500 ? row.slice(0, 500) + " [… line cut]" : row));
+  };
+  // Delay trailing context until the next match so a matching line is
+  // never printed as context, even when the two windows overlap.
+  let next = 0, after = 0;
+  const contextUntil = end => {
+    while (next < end) emit(next++);
+  };
+  const hit = (i, part) => {
+    if (w.mode !== "content") return;
+    if (i >= next) {
+      contextUntil(Math.min(i, after));
+      next = Math.max(next, i - (w.before ?? 0));
+      contextUntil(i);
+      next = i + 1;
+    } else if (!w.only) return;
+    emit(i, part);
+    after = Math.min(lines.length, next + (w.after ?? 0));
+  };
+  if (w.multiline) {
+    let line = 0, start = 0;
+    for (const match of text.matchAll(re)) {
+      if (w.only && !match[0]) continue;
+      while (line < lines.length && start + lines[line].length < match.index) {
+        start += lines[line++].length + 1;
+      }
+      if (line === lines.length) break;
+      inFile++;
+      const end = match.index + match[0].length;
+      do {
+        const boundary = start + lines[line].length;
+        hit(line, w.only ? text.slice(Math.max(start, match.index), Math.min(boundary, end)) : lines[line]);
+        if (boundary + 1 >= end || line + 1 >= lines.length) break;
+        start = boundary + 1;
+        line++;
+      } while (true);
+    }
+  } else {
+    for (let i = 0; i < lines.length; i++) {
+      if (w.only) {
+        for (const match of lines[i].matchAll(re)) {
+          if (match[0]) hit(i, match[0]);
+        }
+      } else if (re.test(lines[i])) {
+        inFile++;
+        hit(i, lines[i]);
+      }
     }
   }
-  if (!inFile) continue;
-  seen[full].n = w.mode === "content" ? inFile : 1;
-  total += w.mode === "content" ? inFile : 1;
-  if (w.mode === "files_with_matches" && out.length < w.limit) (out.push(full), from.push(full));
-  if (w.mode === "count" && out.length < w.limit) (out.push(full + ":" + inFile), from.push(full));
+  if (w.mode === "content") contextUntil(after);
+  else if (inFile) emit(0);
 }
 parentPort.postMessage({ out, from, total, seen });
 `;
 
-type MatchJob = { pattern: string; flags: string; files: string[]; mode: string; limit: number; maxBytes: number };
+type MatchJob = { pattern: string; flags: string; files: string[]; mode: string; limit: number; maxBytes: number;
+  offset?: number; before?: number; after?: number; numbers?: boolean; multiline?: boolean; only?: boolean;
+};
 /** A file the search read: `id` is dev:ino, and dev, ino, nlink are the fstat of the descriptor read, as strings
  *  (they cross a worker or process boundary); `n` is what it added to the total. */
 type MatchSeen = { id: string; dev: string; ino: string; nlink: string; n: number };
@@ -1353,16 +1375,26 @@ const grep: EngineTool = {
   description:
     "Search file contents with a regular expression. output_mode: `files_with_matches` (default) lists files, " +
     "`content` shows matching lines as `path:line:text`, `count` gives matches per file. " +
-    "`glob` limits which files are searched. Skips .git, node_modules and binary files.",
+    "`glob` limits which files are searched. Includes hidden files. Skips .git, node_modules and binary files.",
   input_schema: {
     type: "object",
+    additionalProperties: false,
     properties: {
-      pattern: { type: "string", description: "The regular expression (JavaScript syntax)" },
-      path: { type: "string", description: "The file or folder to search; the working directory when absent" },
-      glob: { type: "string", description: "Only files matching this glob, such as `*.ts`" },
-      output_mode: { type: "string", enum: ["files_with_matches", "content", "count"] },
-      "-i": { type: "boolean", description: "Ignore case" },
-      head_limit: { type: "integer", description: "The most results to return" },
+      pattern: { type: "string", description: "Regular expression to search for in file contents (JavaScript syntax)" },
+      path: { type: "string", description: "File or directory to search. Defaults to the current working directory." },
+      glob: { type: "string", description: "Glob pattern to filter files, e.g. *.js or *.{ts,tsx}" },
+      output_mode: { type: "string", enum: ["content", "files_with_matches", "count"], description: "Show matching lines (content), file paths (files_with_matches, default), or counts per file (count). All support head_limit." },
+      "-B": { type: "number", description: "Number of lines before each match in content mode only" },
+      "-A": { type: "number", description: "Number of lines after each match in content mode only" },
+      "-C": { type: "number", description: "Alias for context" },
+      context: { type: "number", description: "Number of lines before and after each match in content mode only" },
+      "-n": { type: "boolean", description: "Show line numbers in content mode only (default true)" },
+      "-i": { type: "boolean", description: "Case insensitive search" },
+      "-o": { type: "boolean", description: "Print only non-empty matched parts, one match per output line, in content mode only (default false)" },
+      type: { type: "string", description: "Ripgrep file type to search, e.g. js, py, rust, go, java" },
+      head_limit: { type: "number", description: "Limit output lines, file paths or count entries across all modes (default 250, 0 for no row limit within the result budget)" },
+      offset: { type: "number", description: "Skip this many lines or entries before head_limit in all modes (default 0)" },
+      multiline: { type: "boolean", description: "Allow matches across lines, including . matching newlines (default false)" },
     },
     required: ["pattern"],
   },
@@ -1370,16 +1402,28 @@ const grep: EngineTool = {
   async run(input, ctx) {
     const pattern = str(input, "pattern");
     if (!pattern) return fail("Grep needs pattern");
+    const multiline = input.multiline === true;
     let re: RegExp;
     try {
-      re = new RegExp(pattern, input["-i"] === true ? "i" : "");
+      re = new RegExp(pattern, (input["-i"] === true ? "i" : "") + (multiline ? "gms" : ""));
     } catch (err) {
       return fail(`pattern is not a valid regular expression: ${(err as Error).message}`);
     }
     const where = searchRoot(input, ctx);
     if ("text" in where) return where;
     const mode = str(input, "output_mode") ?? "files_with_matches";
-    const limit = Math.max(1, Math.min(GREP_RESULTS, Number.isInteger(input.head_limit) ? (input.head_limit as number) : GREP_RESULTS));
+    const nonnegative = (key: string, fallback = 0) =>
+      Number.isSafeInteger(input[key]) && Number(input[key]) >= 0 ? Number(input[key]) : fallback;
+    // Even with no requested row limit, no more than RESULT_CAP rows
+    // can fit in a bounded tool response.
+    const limit = Math.min(RESULT_CAP, nonnegative("head_limit", GREP_RESULTS) || RESULT_CAP);
+    const offset = nonnegative("offset");
+    const context = nonnegative("context", nonnegative("-C"));
+    const before = nonnegative("-B", context);
+    const after = nonnegative("-A", context);
+    const type = str(input, "type");
+    const patterns = type ? grepType(type) : undefined;
+    if (type && !patterns) return fail(`unknown file type: ${type}`);
     const filter = str(input, "glob");
     const tooWild = filter ? globProblem(filter) : null;
     if (tooWild) return fail(tooWild);
@@ -1395,13 +1439,15 @@ const grep: EngineTool = {
       // A file named outright is tested by its own name: it has no path
       // under a search root to match against.
       if (filterRe && !filterRe.test(single || filterAnyDepth ? path.basename(full) : rel)) continue;
+      // A literal sentinel keeps matchesGlob from treating a leading dot specially.
+      if (patterns && !patterns.some(pattern => path.matchesGlob("_" + path.basename(full), "_" + pattern))) continue;
       chosen.push(full);
     }
     const deadline = Date.now() + GREP_MS;
     let out: string[] = [];
     let total = 0;
     for (let files = chosen; ; ) {
-      const job = { pattern, flags: re.flags, files, mode, limit, maxBytes: SEARCH_FILE_BYTES };
+      const job = { pattern, flags: re.flags, files, mode, limit, offset, before, after, multiline, only: mode === "content" && input["-o"] === true, numbers: input["-n"] !== false, maxBytes: SEARCH_FILE_BYTES };
       const ms = Math.max(1, deadline - Date.now());
       const found = ctx.sandbox ? await matchInside(job, ctx, ms) : await matchInWorker(job, ctx.signal, ms);
       if ("stopped" in found) return fail("the search was stopped");
@@ -1444,7 +1490,7 @@ const grep: EngineTool = {
       // (Codex): search again without the refused files — each round leaves
       // out at least one, so it ends. Only then: a complete answer is never
       // searched for twice, nor lost to the deadline on a second pass.
-      if (out.length >= limit && kept.length < Math.min(limit, accepted)) {
+      if ((offset && accepted !== total) || (out.length >= limit && kept.length < Math.min(limit, accepted))) {
         files = files.filter((f) => !bad.has(f));
         continue;
       }
@@ -1453,8 +1499,8 @@ const grep: EngineTool = {
       break;
     }
     if (!out.length) return { text: `No matches for ${pattern}${cut ? ` (search stopped at ${WALK_FILES} files)` : ""}` };
-    // Whole rows from both ends up to the result's limit (the last matches stay reachable: Grep has no offset); the
-    // rows between are counted, with what head_limit left out.
+    // Count only rows remaining after the requested offset.
+    total -= offset;
     const all = out.join("\n");
     if (all.length <= RESULT_CAP) {
       const more = total > out.length ? `\n\n[${total - out.length} more not shown — narrow the pattern or the path, or raise head_limit]` : "";
@@ -1581,7 +1627,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   const jobs = (ctx.jobs ??= new Map());
   // A finished job the model has read to the end makes room for a new one.
   for (const [id, j] of jobs) if (j.exit && j.read >= j.base + j.out.length && jobs.size >= BG_JOBS_MAX) jobs.delete(id);
-  if (jobs.size >= BG_JOBS_MAX) return fail(`${BG_JOBS_MAX} background jobs are already kept for this agent — stop one (${ctx.jobTool ?? "Bash"} with job and stop: true) first`);
+  if (jobs.size >= BG_JOBS_MAX) return fail(`${BG_JOBS_MAX} background jobs are already kept for this agent — stop one (${ctx.jobTool ?? "BashJob"} with job and action: "stop") first`);
   if (ctx.signal.aborted) return fail("the agent was stopped before the command ran");
   const n = (jobSeq.get(jobs) ?? 0) + 1;
   jobSeq.set(jobs, n);
@@ -1636,7 +1682,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   await waitJob(job, BG_FIRST_MS, ctx.signal);
   const news = jobNews(job, ctx);
   return {
-    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with ${ctx.jobTool ?? "Bash"} {job: "${id}", stdin?, wait?, stop?}; it ends when the agent finishes.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
+    text: `${jobState(job)} — started in the background. Read its new output, write to its input, wait or stop it with ${ctx.jobTool ?? "BashJob"} {job: "${id}", action: "wait" | "input" | "stop", stdin?, timeout?}; it ends when the agent finishes.${news ? `\n${news}` : ""}${await withNote(job, ctx)}`,
     ...(job.exit && job.exit.code !== 0 ? { isError: true } : {}),
   };
 }
@@ -1661,14 +1707,34 @@ function waitJob(job: BgJob, ms: number, signal: AbortSignal, untilExit = false)
   });
 }
 
+const bashJob: EngineTool = {
+  name: "BashJob",
+  description: "Read new output from a background Bash job. Wait up to timeout milliseconds (default 0 to poll), send input, or stop the process group.",
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["job", "action"],
+    properties: {
+      job: { type: "string", description: "Job id returned by Bash" },
+      action: { type: "string", enum: ["wait", "stop", "input"] },
+      stdin: { type: "string", description: "Text for input, including any trailing newline" },
+      timeout: { type: "integer", minimum: 0, description: "Milliseconds to wait for exit after input or when waiting" },
+    },
+  },
+  readOnly: false,
+  run: onJob,
+};
+
 /** A call naming a background job: write its input, wait, stop it, and give what it printed since the last read. */
 async function onJob(input: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
-  const id = str(input, "job")!;
+  const id = str(input, "job");
+  if (!id || !["wait", "stop", "input"].includes(str(input, "action") ?? "")) return fail("BashJob needs job and action (wait, stop or input)");
+  if (input.action === "input" ? typeof input.stdin !== "string" : input.stdin !== undefined) return fail("Supply stdin only for action input, as text");
+  if (input.timeout !== undefined && (!Number.isInteger(input.timeout) || Number(input.timeout) < 0)) return fail("timeout is a nonnegative whole number of milliseconds");
   const job = ctx.jobs?.get(id);
   if (!job) return fail(`no background job ${id} for this agent${ctx.jobs?.size ? ` (there are: ${[...ctx.jobs.keys()].join(", ")})` : ""}`);
-  if (input.command !== undefined) return fail("give either command (a new command) or job (one already running), not both");
+  if (input.command !== undefined) return fail("Use Bash to start a command");
   const stdin = typeof input.stdin === "string" ? input.stdin : null;
-  if (input.stdin !== undefined && stdin === null) return fail("stdin is text to write to the job's input");
   if (stdin !== null) {
     if (!job.stdin || job.exit) return fail(`${jobState(job)} — its input is closed`);
     if (job.stdin.writableLength > BG_STDIN_PENDING_MAX) return fail(`${jobState(job)} — over 1 MB written to it is still unread; wait for it to read, or stop it`);
@@ -1687,15 +1753,14 @@ async function onJob(input: Record<string, unknown>, ctx: ToolContext): Promise<
     if (took === "error") return fail(`${jobState(job)} — it did not take the input`);
     if (took === "slow") return fail(`${jobState(job)} — it has not read its input for ${BG_WRITE_MS / 1000} s (the text waits in its input until it does)`);
   }
-  if (input.stop === true) {
+  if (input.action === "stop") {
     endJob(job, ctx);
     if (!job.exit) await waitJob(job, KILL_GRACE_MS + 500, ctx.signal, true);
     const news = jobNews(job, ctx);
     ctx.jobs!.delete(id);
     return { text: `${job.exit ? `${jobState(job)}; stopped` : `job ${id} was sent SIGTERM then SIGKILL`}${news ? `\n${news}` : ""}${await withNote(job, ctx)}` };
   }
-  const ms = input.wait === undefined ? 0 : Number.isInteger(input.wait) ? Math.max(0, Math.min(commandMaxMs(ctx), input.wait as number)) : -1;
-  if (ms < 0) return fail("wait is milliseconds, a whole number");
+  const ms = Math.min(commandMaxMs(ctx), Number(input.timeout ?? 0));
   // Waits for the end, not the next line: "wait 30 s for the tests" means until they finish or 30 s pass.
   if (ms) await waitJob(job, ms, ctx.signal, true);
   const news = jobNews(job, ctx);
@@ -1772,7 +1837,7 @@ function bashDescription(limits?: import("./command-limits.ts").CommandLimits): 
     `Stops after timeout milliseconds (default ${Math.min(BASH_DEFAULT_MS, max)}, at most ${max}). ` +
     "Each call is a new shell: a `cd` or a variable does not carry to the next. Use Read, Edit, Glob and Grep for files rather than cat, sed, find and grep. " +
     (background
-      ? "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then call Bash with that job alone to read what it printed since, write to its input (stdin), wait for it to finish (wait, ms) or stop it and everything it started (stop: true). Background jobs end when the agent finishes. "
+      ? "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then use tool_search to load BashJob to poll, wait, send input or stop it. Background jobs end when the agent finishes. "
       : "Background commands are switched off here: run_in_background is refused, so run each command in the foreground with a timeout that fits it, and split one that would take longer than the most allowed. ") +
     "When koder's sandbox keeps a record of a command, lines starting [sandbox] after its output list the refusals the sandbox filed under that command (a line the command printed that starts so is shown as [sandbox?])."
   );
@@ -1788,26 +1853,20 @@ const bash: EngineTool = {
   description: bashDescription(),
   input_schema: {
     type: "object",
+    additionalProperties: false,
+    required: ["command"],
     properties: {
       command: { type: "string", description: "The command line" },
       timeout: { type: "integer", description: "Milliseconds before the command is stopped (not for a background job)" },
       description: { type: "string", description: "What the command does, in a few words" },
       run_in_background: { type: "boolean", description: "Start it and answer at once with a job id, leaving it running" },
-      job: { type: "string", description: "A background job's id, instead of command: read its new output, and with stdin, wait or stop act on it" },
-      stdin: { type: "string", description: "With job: text written to its input (add \\n for Enter)" },
-      wait: { type: "integer", description: "With job: wait up to this many milliseconds for it to finish" },
-      stop: { type: "boolean", description: "With job: stop it and everything it started" },
     },
   },
   readOnly: false,
   async run(input, ctx) {
-    if (input.job !== undefined) {
-      if (!str(input, "job")) return fail("job is a background job's id, like b1");
-      return onJob(input, ctx);
-    }
-    for (const k of ["stdin", "wait", "stop"]) if (input[k] !== undefined) return fail(`${k} goes with job (a background job's id)`);
+    if (["job", "stdin", "wait", "stop"].some(k => input[k] !== undefined)) return fail("Use BashJob to control a background job");
     const command = str(input, "command");
-    if (!command) return fail("Bash needs command (or job, for one running in the background)");
+    if (!command) return fail("Bash needs command");
     const max = commandMaxMs(ctx);
     const ms = Math.max(1000, Math.min(max, Number.isInteger(input.timeout) ? (input.timeout as number) : Math.min(BASH_DEFAULT_MS, max)));
     if (input.run_in_background === true && ctx.commandLimits?.background === false) {
@@ -1979,5 +2038,7 @@ export const ENGINE_TOOLS: Readonly<Record<string, EngineTool>> = {
   Glob: glob,
   Grep: grep,
   Bash: bash,
+  MultiEdit: multiEdit,
+  BashJob: bashJob,
   Symbols: symbols,
 };
