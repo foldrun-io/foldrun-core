@@ -205,7 +205,7 @@ test("customer sources, engine extras and rare platform tools are searchable", (
     "mcp__foldrun_crm", "mcp__foldrun_crm__find", "mcp__foldrun_new__tool",
     target, "mcp__shop__web", "mcp__foldrun_apis__gh_listIssues",
     "mcp__foldrun_second__debate", "mcp__foldrun_second__review", "mcp__foldrun_text__extract_text", "mcp__foldrun_code__code_run",
-    "web_browse", "foldrun_extract", "docs_read", "code_run", "foldrun_code", "foldrun_debate", "foldrun_review",
+    "web_browse", "file_extract", "docs_read", "code_run", "model_debate", "code_review",
   ]) assert.equal(deferred(n), true, n);
 });
 

@@ -286,3 +286,14 @@ test("a model that keeps calling past its limits is stopped, and the step fails 
     assert.equal(asked, DEFAULT_STEP_LIMITS.repeat + REFUSALS_BEFORE_STOP, "25 allowed, 20 refused, then stopped");
     assert.ok(events.some((e) => e.type === "error" && /^stopped: 20 calls were refused by this agent's limits/.test(e.text)), JSON.stringify(events.slice(-3)));
   }));
+
+test("old second-model names map only in deny lists: a project tool named foldrun-review keeps its own cap", () => {
+  // Review, 22 Dec 2026: mapping old names in limits took a project tool's
+  // cap away. Limits under an old name get `foldrun check`'s rename warning.
+  const counter = new CallCounter(cascadeLimits([{ "foldrun-review": 1 }]));
+  assert.equal(counter.take(callKeysFor("foldrun-review", {})), null);
+  assert.equal(counter.take(callKeysFor("foldrun-review", {}))?.limit, 1);
+  const current = new CallCounter(cascadeLimits([{ code_review: 1 }]));
+  assert.equal(current.take(callKeysFor("mcp__foldrun_second__review", {})), null);
+  assert.equal(current.take(callKeysFor("code_review", {}))?.limit, 1);
+});

@@ -60,8 +60,15 @@ export const PLATFORM_GROUPS = new Set(["search", "history", "desks", "ask", "pe
 /** tools: [debate, review] (FOL-418): served by foldrun's gateway as server
  *  tools, answered by `second_model:` — a model of another provider. Their
  *  dated types, as the gateway announces them. */
-export const SECOND_MODEL_TOOLS = { debate: { type: "foldrun_debate_20261127", name: "foldrun_debate" }, review: { type: "foldrun_review_20261127", name: "foldrun_review" } } as const;
+export const SECOND_MODEL_TOOLS = { debate: { type: "model_debate_20261127", name: "model_debate" }, review: { type: "code_review_20261127", name: "code_review" } } as const;
 export type SecondModelTool = keyof typeof SECOND_MODEL_TOOLS;
+
+/** Only restrictions follow a server-tool rename. Never resolve grants or calls here. */
+export function renamedDenial(name: string): string | undefined {
+  if (name === "foldrun_debate") return SECOND_MODEL_TOOLS.debate.name;
+  if (name === "foldrun_review") return SECOND_MODEL_TOOLS.review.name;
+}
+
 /** `second_model:` is written provider/model, as the gateway takes it. */
 export const SECOND_MODEL_RE = /^[a-z0-9-]{2,32}\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
@@ -188,6 +195,8 @@ export function toolDenials(raw: unknown): Denials {
       for (const t of TOOL_MAP[group]!) if (group === "read" || !TOOL_MAP.read!.includes(t)) sdk.add(t);
     } else {
       sdk.add(r.name);
+      const renamed = renamedDenial(r.name);
+      if (renamed) sdk.add(renamed);
       // WebSearch / WebFetch are a provider's SDK tools (runner.ts builtins):
       // a project tool by that name is denied only as [[WebSearch]].
       if (!BUILTIN_TOOLS.has(r.name) && !PROVIDER_SDK_TOOLS.has(r.name)) own.add(r.name);
@@ -275,7 +284,7 @@ export function grantedToolSet(front: { tools?: unknown; disallowedTools?: unkno
 }
 
 /** The platform tools `disallowedTools:` names by an exact registered name
- *  (`mcp__foldrun_symbols__symbols`, or a second-model tool's `foldrun_review`):
+ *  (`mcp__foldrun_symbols__symbols`, or a second-model tool's `code_review`):
  *  the runner drops each from the final list. As reach they are a list of
  *  their own, so adding one narrows and lifting one widens. */
 export function exactPlatformDenials(d: Denials): string[] {

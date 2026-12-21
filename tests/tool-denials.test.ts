@@ -262,7 +262,7 @@ test("round 18: a transport is read as the runner reads it; an exactly denied gr
   const off = agentReach({ tools: ["symbols"], disallowedTools: ["mcp__foldrun_symbols__symbols"] });
   assert.ok(reachWidening(off, agentReach({ tools: ["symbols"] })).some((w) => /symbols/.test(w)), "lifting an exact denial widens");
   assert.deepEqual(reachWidening(agentReach({ tools: ["peers"] }), agentReach({ tools: ["peers"], disallowedTools: ["mcp__foldrun_peers__session_send"] })), [], "adding one narrows");
-  const rv = agentReach({ tools: ["review"], disallowedTools: ["foldrun_review"] });
+  const rv = agentReach({ tools: ["review"], disallowedTools: ["code_review"] });
   assert.ok(reachWidening(rv, agentReach({ tools: ["review"] })).length > 0, "the second-model spelling too");
   const { grantedBuiltinNames } = await import("../src/tool-names.ts");
   assert.deepEqual(grantedBuiltinNames({ tools: ["ask"], disallowedTools: ["mcp__foldrun_ask__ask_person"] }), []);
@@ -288,4 +288,16 @@ test("round 21: a web.md the runner would drop counts as the gallery's script", 
   const a = agentReach({ tools: ["web"], web: { actions: ["search"] } }, { toolDefs: bad });
   const b = agentReach({ tools: ["web"], web: { actions: ["search", "fetch"] } }, { toolDefs: bad });
   assert.ok(reachWidening(a, b).some((w) => /network/.test(w)), reachWidening(a, b).join(" | "));
+});
+
+test("old second-model names deny the renamed tools only as bare restrictions", async () => {
+  const { scanFiles } = await import("../src/scan.ts");
+  for (const [old, current] of [["foldrun_debate", "model_debate"], ["foldrun_review", "code_review"]] as const) {
+    assert.ok(toolDenials(old).sdk.has(current));
+    assert.ok(!toolDenials(`[[${old}]]`).sdk.has(current));
+    const findings = scanFiles([{ path: "agents/test/agent.md", content: `---\nname: test\ndisallowedTools: [${old}]\nlimits: {${old}: 1}\n---\nWork.\n` }]);
+    for (const key of ["disallowedTools", "limits"]) {
+      assert.ok(findings.some((f) => f.message.includes(key) && f.message.includes(old) && f.message.includes(current)));
+    }
+  }
 });
