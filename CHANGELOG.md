@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [91.1.0] — 2026-12-21
+
+- feat(tools): door capabilities name the MCP tools by area_verb (#588) ([b74667b](https://github.com/foldrun-io/foldrun-core/commit/b74667b))
+
 ## [91.0.2] — 2026-12-21
 
 - fix(engine): helper env objects typecheck under web's NodeJS.ProcessEnv (#586) ([379d481](https://github.com/foldrun-io/foldrun-core/commit/379d481))
