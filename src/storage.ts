@@ -515,6 +515,7 @@ const MIME: Record<string, string> = {
   ".gz": "application/gzip",
   ".tar": "application/x-tar",
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".mp3": "audio/mpeg",
   ".mp4": "video/mp4",
@@ -1398,13 +1399,13 @@ export async function putFile(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
+  opts: { admit?: StorageAdmit; mime?: string; filesApi?: boolean; createOnly?: boolean; expectedOwner?: fs.Stats } = {},
 ): Promise<FileRecord> {
   // A person's upload. A run's harvest writes through putFileQuietly, into a
   // workspace that was there when the run began.
   requireWorkspace(tenant, workspace);
   const event = by.startsWith("run:") ? undefined : uploadEvent(assertFilePath(rel), by);
-  const record = await putFileQuietly(tenant, workspace, rel, body, by, { event, ...(opts.admit ? { admit: opts.admit } : {}), ...(opts.mime ? { mime: opts.mime } : {}), ...(opts.filesApi ? { filesApi: true } : {}) });
+  const record = await putFileQuietly(tenant, workspace, rel, body, by, { event, expectedOwner: opts.expectedOwner, createOnly: opts.createOnly, ...(opts.admit ? { admit: opts.admit } : {}), ...(opts.mime ? { mime: opts.mime } : {}), ...(opts.filesApi ? { filesApi: true } : {}) });
   // A run's copy-back announces once, for all its files, from harvestFiles.
   if (event) await drainUploadEvents(tenant, workspace, event.id);
   return record;
@@ -1416,10 +1417,12 @@ async function putFileQuietly(
   rel: string,
   body: Buffer,
   by: string,
-  opts: { event?: UploadEvent; baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean } = {},
+  opts: { event?: UploadEvent; baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean; createOnly?: boolean; expectedOwner?: fs.Stats } = {},
 ): Promise<FileRecord> {
   const dir = workspaceDir(tenant, workspace);
-  const owner = fs.statSync(dir);
+  // A long-running producer can pin the project before it starts work.
+  const owner = opts.expectedOwner ?? fs.statSync(dir);
+  if (opts.expectedOwner) checkOwner();
   const norm = assertNotReserved(assertFilePath(rel));
   if (!opts.filesApi) assertNotApiFiles(norm);
   const mime = typeOf(norm, opts.mime);
@@ -1483,6 +1486,10 @@ async function putFileQuietly(
     const index = readIndex(tenant, workspace);
     let target = norm;
     const current = index.files.find(f => f.path === norm);
+    if (opts.createOnly && current) {
+      await collectLocked(tenant, workspace, sha);
+      throw Object.assign(new Error("File already exists"), {status:409});
+    }
     if (opts.baseline !== undefined && current?.sha !== sha &&
         ((current?.sha ?? null) !== opts.baseline || conflictingPath(index.files, norm))) {
       // Derive a flat name so even a maximum-length original fits. Replays
@@ -2285,6 +2292,8 @@ export async function harvestFiles(
 
   for (const abs of out) {
     const rel = path.relative(root, abs).replaceAll("\\", "/");
+    // A killed Generate writer can leave its unpublished temporary file.
+    if (/^\.generate-[a-zA-Z0-9]{6}\/output$/.test(rel)) continue;
     try {
       const norm = assertFilePath(rel);
       const stat = fs.statSync(abs);

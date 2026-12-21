@@ -100,6 +100,7 @@ const TOOL_GROUPS: Completion[] = [
   { label: "ask", hint: "ask_person — ask the person running the desk mid-run, and wait for the answer" },
   { label: "peers", hint: "peers_list + peers_message — the colleagues running beside it in its parallel group, and a message to one of them" },
   { label: "symbols", hint: "symbols — where a name is defined and every use of it, by a language server (TypeScript, Python, Go)" },
+  { label: "generate", hint: "Create files in project storage from Markdown, a spec or files" },
   { label: "text", hint: "extract_text — an image, scanned PDF, office file, audio or video as text (Persian + English OCR, speech)" },
   { label: "install", hint: "install apt, pip or npm packages mid-run — every agent has it; disallowedTools: [install] removes it" },
   { label: "search", hint: "search_files — ranked full-text search over knowledge, memory, state and storage" },

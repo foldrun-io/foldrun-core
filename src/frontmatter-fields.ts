@@ -193,7 +193,7 @@ const AGENT: FieldSpec[] = [
   { key: "sandbox", place: "sandbox", type: "string", values: ["own", "parent"], help: "when delegated to as a sub-agent: own = its own sandbox, tools, secrets and network; parent (default) = inside the delegating agent's" },
   { key: "secrets", place: "secrets", type: ["list", "string"], help: "keys it spends itself" },
   { key: "budget", place: "budget", type: ["number", "string"], help: "USD per run" },
-  { key: "limits", place: "caps", type: "object", validated: true, help: "call limits, each time the agent runs" },
+  { key: "limits", place: "caps", type: "object", validated: true, help: "call limits including generate.<format>, each time the agent runs" },
   { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "open | trusted | none, sites, or {level, allow, defaults}" },
   { key: "web", type: "object", validated: true, help: "providers for the web tool's actions" },
   { key: "provider", type: "object", help: "an Anthropic- or OpenAI-format endpoint for this agent" },
@@ -219,7 +219,7 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "runtime", place: "runtime", type: "object", help: "packages for agents that declare none" },
   { key: "web", type: "object", validated: true, help: "web.browse defaults" },
   { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "every agent's default network" },
-  { key: "limits", place: "caps", type: "object", validated: true, help: "per-agent call ceilings" },
+  { key: "limits", place: "caps", type: "object", validated: true, help: "per-agent call ceilings including generate.<format>" },
   { key: "hooks", place: "hooks", references: "hook", type: ["list", "string"], help: "hooks every agent here runs, and the runner's and platform's hooks asked for everything here: run.before, run.after, failure.before, approval.*, secret.before, network.before, notify.before, deploy.before and deploy.after (a deploy reads the copy already live)" },
   { key: "timezone", type: "string", ...LOCALE, help: "default timezone" },
   { key: "language", type: "string", ...LOCALE, help: "default language" },
@@ -244,7 +244,7 @@ const AGENTS_MD: FieldSpec[] = [
 const FLOW: FieldSpec[] = [
   ...STEP_CAPS,
   { key: "size", place: "compute", type: "string", values: ["small", "large", "heavy"], help: "largest sandbox an agent may rent" },
-  { key: "limits", place: "caps", type: "object", validated: true, help: "per-agent tool call ceilings, applied with project, organization and agent limits" },
+  { key: "limits", place: "caps", type: "object", validated: true, help: "per-agent tool call ceilings including generate.<format>, applied with project, organization and agent limits" },
   { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "network ceiling for agents in this flow" },
   { key: "trigger", place: "scheduler", type: "string", values: FLOW_TRIGGERS, help: "what starts it; any other value never fires" },
   { key: "schedule", place: "scheduler", type: "string", help: "cron, when trigger: schedule" },
@@ -494,7 +494,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "loop", type: "number", validated: true, help: "while the `until:` marker line is missing, the previous group and this one run again: at most this many extra cycles (5 at most)" },
   { key: "until", type: "string", validated: true, help: "with loop: the marker that ends it, alone on a line of this agent's result" },
   { key: "max_turns", type: "number", validated: true, help: "the most model turns before the agent is stopped" },
-  { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, combined with inherited ceilings, key by key (`{web.search: 10}`)" },
+  { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, combined with inherited ceilings, key by key (`{web.search: 10, generate.pdf: 3}`)" },
   { key: "on-fail", references: "agent", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
   { key: "onfail", references: "agent", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
   { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
@@ -521,3 +521,6 @@ export function schemaKindOf(p: string): SchemaKind | null {
   if (/^hooks\/[^/]+\/hook\.md$/.test(rel)) return "hook";
   return null;
 }
+
+/** Closed list shared by the limits validator and Generate callers. */
+export const GENERATE_FORMATS = ["txt", "md", "csv", "json", "zip", "docx", "pptx", "xlsx", "pdf", "svg", "png"] as const;

@@ -777,9 +777,10 @@ test("tools: [debate, review] in a cloud step (FOL-444): the lease is granted th
     assert.equal(c.leases[0]!.secondModel, undefined);
   });
   // The step's own provider, for the model actually sent: the account's supply here, so anthropic/ is the same one.
-  await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentProvider: "tools: [read, review]\nsecond_model: anthropic/claude-y\n" }, async (c) => {
+  await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentProvider: "tools: [read, review, generate]\nsecond_model: anthropic/claude-y\n" }, async (c) => {
     const done = await run();
     assert.equal(c.leases[0]!.secondModel, undefined);
+    assert.ok(c.calls[0]!.input.allowed.includes("mcp__foldrun_generate__generate"));
     assert.match(events(done.steps[0]), /second_model: anthropic\/claude-y is the provider this agent's model .* is on — tools: \[review\] not offered/);
   });
   await withAccount({ supply: { kind: "foldrun", provider: "anthropic", tiers: {} }, agentProvider: `${SECOND}disallowedTools: [review]\n` }, async (c) => {

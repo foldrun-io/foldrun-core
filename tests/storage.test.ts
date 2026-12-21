@@ -73,6 +73,18 @@ test("a file path cannot escape the store", () => {
 
 // ---------- the index ----------
 
+test("putFile refuses a project replaced before the upload starts", async () => {
+  const dir = workspaceDir(TENANT, WS);
+  const expectedOwner = fs.statSync(dir);
+  fs.renameSync(dir, dir + "-old");
+  fs.mkdirSync(dir);
+  await assert.rejects(
+    putFile(TENANT, WS, "report.txt", Buffer.from("private"), "user:you@example.com", { expectedOwner }),
+    { status: 409 },
+  );
+  assert.equal(getFile(TENANT, WS, "report.txt"), null);
+});
+
 test("a file round-trips, and identical bytes store one blob", async () => {
   const bytes = Buffer.from("name,email\nada,ada@example.com\n");
   const first = await putFile(TENANT, WS, "leads.csv", bytes, "user:you@example.com");
@@ -1230,4 +1242,13 @@ test("storage rename previews and commits a whole prefix while preserving the bl
   assert.deepEqual(listStorage(TENANT, WS), before.map(f => ({...f,path:"new" + f.path.slice(3)})));
   assert.ok(!fs.existsSync(path.join(workspaceDir(TENANT, WS), "storage/old/a.txt")));
   for (const f of before) assert.ok(fs.existsSync(blobPath(TENANT, WS, f.sha)));
+});
+
+test("harvest skips interrupted Generate staging but keeps the published file", async () => {
+  const dir = path.join(workspaceDir(TENANT, WS), "storage");
+  fs.mkdirSync(dir, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(dir, ".generate-"));
+  fs.writeFileSync(path.join(staging, "output"), "partial");
+  fs.writeFileSync(path.join(dir, "report.txt"), "complete");
+  assert.deepEqual((await harvestFiles(TENANT, WS, "run:generate")).saved, ["report.txt"]);
 });

@@ -301,3 +301,10 @@ test("old second-model names deny the renamed tools only as bare restrictions", 
     }
   }
 });
+
+test("an exact Generate denial removes the group from both effective grants", async () => {
+  const { grantedBuiltinNames, grantedToolSet } = await import("../src/tool-names.ts");
+  const agent = { tools: ["generate"], disallowedTools: ["mcp__foldrun_generate__generate"] };
+  assert.deepEqual(grantedBuiltinNames(agent), []);
+  assert.ok(!grantedToolSet(agent).has("generate"));
+});

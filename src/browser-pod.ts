@@ -169,6 +169,7 @@ export function classifyCall(tool: string, input: Record<string, unknown> | unde
   if (server === "foldrun_peers") return name === "peers_list" ? { write: false } : write("a message to a colleague");
   // tools: [text] — reading a file out as text changes nothing, unless it
   // was asked to save that text beside the file.
+  if (server === "foldrun_generate") return write("project/storage (generate)");
   if (server === "foldrun_text") return args.save === true ? write(`${String(args.path ?? "a file")}.txt (extract_text)`) : { write: false };
   // tools: [debate, review] — a paid call to another provider's model: done again, paid again.
   if (server === "foldrun_second") return write(`a paid second opinion (${name})`);

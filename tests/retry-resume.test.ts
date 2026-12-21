@@ -1700,3 +1700,90 @@ test("optional retry: only the final attempt decides whether to fail the run", a
     });
   }
 });
+
+test("Generate allows a provider retry after only read-only tools", async () => {
+  let calls = 0;
+  await withFake(async args => {
+    if (++calls > 1) return { status: "completed", result: "ok", costUsd: 0 };
+    for (const tool of ["Read", "Glob", "Grep"]) args.emit("tool", tool);
+    args.emit("error", "API Error: 529 overloaded_error (retry-after: 1)");
+    return { status: "failed", result: null, costUsd: 0 };
+  }, false, async ws => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ntools: [generate, read]\n---\nWork.");
+    const run = startFlowRun("acme", "desk", [step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(calls, 2);
+    assert.equal(done!.status, "completed");
+  });
+});
+
+test("Generate-only refusal warns of a possible charge when skipping retry", async () => {
+  let calls = 0;
+  await withFake(async args => {
+    calls++;
+    args.emit("tool", "mcp__foldrun_generate__generate");
+    args.emit("error", "API Error: 529 overloaded_error");
+    return { status: "failed", result: null, costUsd: 0 };
+  }, false, async ws => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ntools: [generate]\n---\nWork.");
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(calls, 1);
+    const note = done!.steps[0].events.find(e => /refused mid-run/.test(e.text))!.text;
+    assert.match(note, /tool call may have been charged/);
+    assert.doesNotMatch(note, /debate|review/);
+  });
+});
+
+for (const mode of ["reattach", "legacy reattach", "direct Bash"]) {
+  test(`Generate blocks a provider retry after a possible charge via ${mode}`, async () => {
+    let calls = 0;
+    const direct = mode === "direct Bash";
+    await withFake(async args => {
+      if (++calls > 1) return { status: "completed", result: "repeated", costUsd: 0 };
+      if (direct) args.emit("tool", "Bash");
+      else assert.ok(args.resume);
+      args.emit("error", "API Error: 529 overloaded_error");
+      return { status: "failed", result: null, costUsd: 0 };
+    }, true, async ws => {
+      fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ntools: [generate, Bash]\n---\nWork.");
+      const run = createFlowRun("acme", "desk", [step()], "f", "running");
+      const s = run.steps[0];
+      if (!direct) {
+        s.status = "running";
+        s.attempts = 1;
+        const since = new Date().toISOString();
+        s.sandbox = { kind: "fake", ref: "pod-abc", consumed: 1, since, eventsFrom: mode === "reattach" ? s.events.length : undefined };
+        s.events.push({ t: since, type: "tool", text: "mcp__foldrun_generate__generate" });
+      }
+      writeRun("acme", "desk", run);
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      assert.equal(calls, 1);
+      assert.ok(readRun("acme", "desk", run.id)!.steps[0].events.some(e => /tool call may have been charged/.test(e.text)));
+    });
+  });
+}
+
+test("Generate before reattachment blocks a retry when the resumed output fails validation", async () => {
+  let calls = 0;
+  await withFake(async args => {
+    if (++calls === 1) assert.ok(args.resume);
+    args.emit("error", "schema: the value does not fit — expected a number");
+    return { status: "failed", result: "invalid JSON", costUsd: 0 };
+  }, true, async ws => {
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\ntools: [generate]\n---\nWork.");
+    const run = createFlowRun("acme", "desk", [step({ retry: 1, output: "json" })], "f", "running");
+    const s = run.steps[0];
+    s.status = "running";
+    s.attempts = 1;
+    const since = new Date().toISOString();
+    s.sandbox = { kind: "fake", ref: "pod-abc", consumed: 1, since, eventsFrom: s.events.length };
+    s.events.push({ t: since, type: "tool", text: "mcp__foldrun_generate__generate" });
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    const done = readRun("acme", "desk", run.id)!.steps[0];
+    assert.ok(done.events.some(e => e.type === "error" && e.text.startsWith("schema:")));
+    assert.equal(calls, 1);
+    assert.equal(done.status, "failed");
+  });
+});

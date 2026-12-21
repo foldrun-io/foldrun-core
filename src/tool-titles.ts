@@ -46,7 +46,7 @@ export const TOOL_TITLES: readonly ToolRow[] = [
   { id: "web", grant: "web", names: ["web", "web_search", "web_fetch", "web_browse", "WebSearch", "WebFetch"], title: "Search the web", hue: "web", place: true },
   { id: "extract", grant: "text", names: ["extract_text", "mcp__foldrun_text__extract_text", "file_extract"], title: "Extract", hue: "read", place: true },
   { id: "docs", grant: "docs", names: ["docs", "docs_read"], title: "Read docs", hue: "read", place: true },
-  { id: "generate", grant: "generate", grants: ["video"], names: ["video", "generate", "foldrun_generate"], title: "Generate", hue: "other", place: true },
+  { id: "generate", grant: "generate", grants: ["video"], names: ["video", "generate", "mcp__foldrun_generate__generate", "file_generate"], title: "Generate", hue: "other", place: true },
   { id: "debate", grant: "debate", names: ["debate", "model_debate", "mcp__foldrun_second__debate"], title: "Debate", hue: "other", place: true },
   { id: "review", grant: "review", names: ["review", "code_review", "mcp__foldrun_second__review"], title: "Review", hue: "other", place: true },
   { id: "ask", grant: "ask", names: ["ask", "ask_person", "mcp__foldrun_ask__ask_person"], title: "Ask you", hue: "other", place: false },
@@ -217,7 +217,7 @@ export function toolRowsForGrant(grant: string): ToolRow[] {
  * title; a custom server's tool is its own, whatever it is called.
  */
 const FOLDRUN_SERVERS = new Set([
-  "foldrun_ask", "foldrun_text", "foldrun_symbols", "foldrun_second", "foldrun_install", "foldrun_scripts",
+  "foldrun_ask", "foldrun_text", "foldrun_generate", "foldrun_symbols", "foldrun_second", "foldrun_install", "foldrun_scripts",
   "foldrun_search", "foldrun_history", "foldrun_desks", "foldrun_peers", "foldrun_delegate", "foldrun_agents",
   "foldrun_apis", "foldrun_a2a", "foldrun_code",
 ]);
