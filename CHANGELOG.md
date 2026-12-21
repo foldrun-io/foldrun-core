@@ -13,6 +13,19 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [91.0.0] — 2026-12-21
+
+### Breaking changes
+
+- foldrun_debate / foldrun_review are no longer offered or (c8c9374)
+
+### New in the public API
+
+- `renamedDenial` from `@foldrun/core`
+- `renamedDenial` from `@foldrun/core/tool-names`
+
+- feat(tools)!: our server tools in Anthropic's shapes; model_debate and code_review (#582) ([c8c9374](https://github.com/foldrun-io/foldrun-core/commit/c8c9374))
+
 ## [90.0.0] — 2026-12-21
 
 ### Breaking changes
