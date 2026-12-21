@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [91.0.2] — 2026-12-21
+
+- fix(engine): helper env objects typecheck under web's NodeJS.ProcessEnv (#586) ([379d481](https://github.com/foldrun-io/foldrun-core/commit/379d481))
+
 ## [91.0.1] — 2026-12-21
 
 - fix(runner): a run picked up again never saves another worker's stale files; clean files keep their share link (#584) ([337b00a](https://github.com/foldrun-io/foldrun-core/commit/337b00a))
