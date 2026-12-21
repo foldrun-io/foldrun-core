@@ -368,7 +368,7 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
   const withSteps = () => registerPlatform({ records: { ...subject.port, stepStateOn: () => true } });
   const wsRoot = (w: string) => workspaceDir(T, w);
 
-  test(t("step state round-trips as rows, writes nothing under runs/, and follows the run: deleted with it"), async () => {
+  test(t("step state round-trips as rows, keeps only a local drive marker, and follows the run: deleted with it"), async () => {
     withSteps();
     writeRun(T, W, run("r1", "2026-11-01T01:00:00.000Z"));
     writeRun(T, W, run("r2", "2026-11-01T02:00:00.000Z"));
@@ -377,7 +377,7 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
       await writeBaseRevision(wsRoot(W), id, "pod-a", { workspace: `w-${id}`, state: null }, T);
       await writeStorageBaseline(wsRoot(W), T, W, id, { "p.json": `s-${id}` });
     }
-    assert.equal(fs.existsSync(path.join(wsRoot(W), "runs", "r1")), false, "no folder under runs/");
+    assert.deepEqual(fs.readdirSync(path.join(wsRoot(W), "runs", "r1")), ["storage-drive"]);
     assert.deepEqual(await readHandedIn(wsRoot(W), "r1", "pod-a", T), { "a.md": "h-r1" });
     assert.deepEqual(await readBaseRevision(wsRoot(W), "r2", "pod-a", T), { workspace: "w-r2", state: null });
     // putting again replaces

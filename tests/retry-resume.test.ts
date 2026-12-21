@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,7 +8,11 @@ import { OVERLOAD_RETRIES, keepInterruptedCalls, createFlowRun, driveRun, reconc
 import { parseFlow, readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
-import { putFile, storageBaseline, readFileBytes } from "../src/storage.ts";
+import { fingerprint, parseRuntime } from "../src/runtime.ts";
+import { setSecret } from "../src/secrets.ts";
+import { readSecretHashes, readStorageBaseline, writeSecretHashes, writeStorageBaseline } from "../src/step-state.ts";
+import { fakeRecords } from "./fake-records.ts";
+import { getFile, listStorage, putFile, storageBaseline, readFileBytes } from "../src/storage.ts";
 import { matchesRunFilter } from "../src/runs-filter.ts";
 
 // The retry policy and the resume, exercised through a fake executor
@@ -726,6 +731,398 @@ test("a waiting step stays in its driver while a sibling runs, and a foreground 
   }
 });
 
+test("a parked rerun rebuilds the writer's secrets before harvest and keeps its own step times", async t => {
+  const prev = process.env.FOLDRUN_ROOM_PARK_AFTER_SEC;
+  process.env.FOLDRUN_ROOM_PARK_AFTER_SEC = "0";
+  t.after(() => {
+    if (prev === undefined) delete process.env.FOLDRUN_ROOM_PARK_AFTER_SEC;
+    else process.env.FOLDRUN_ROOM_PARK_AFTER_SEC = prev;
+  });
+  let full = true;
+  await withFake(async args => {
+    if (full && String(args.input.agentRel).endsWith("worker")) {
+      args.room!.waiting("full");
+      return { status: "failed", deferred: "full", result: null, costUsd: null };
+    }
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, true, async ws => {
+    const token = "opaque-writer-value";
+    const toolToken = "opaque-script-value";
+    setSecret("acme", "WRITER_TOKEN", token, "desk");
+    setSecret("acme", "TOOL_TOKEN", toolToken, "desk");
+    fs.mkdirSync(path.join(ws, "agents/writer"));
+    fs.writeFileSync(path.join(ws, "agents/writer/agent.md"), "---\nname: writer\nsecrets: [WRITER_TOKEN]\ntools: [render]\n---\nWrite.");
+    fs.mkdirSync(path.join(ws, "tools/render"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "tools/render/tool.md"), "---\ntransport: script\nname: render\nrun: run.mjs\nsecrets: [TOOL_TOKEN]\n---\n");
+    fs.writeFileSync(path.join(ws, "tools/render/run.mjs"), "");
+    const run = createFlowRun("acme", "desk", [step(), step({ agent: "writer", group: 2 }), step({ group: 3 })], "f", "queued");
+    run.rerunOf = { run: "source", step: 2 };
+    const old = "2020-01-01T00:00:00.000Z";
+    for (const s of run.steps) s.startedAt = s.finishedAt = old;
+    Object.assign(run.steps[0], { status: "completed", carriedFrom: "source" });
+    writeRun("acme", "desk", run);
+    const drive = async () => {
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { parkOnApproval: true });
+      return readRun("acme", "desk", run.id)!;
+    };
+    const parked = await drive();
+    assert.equal(parked.status, "queued");
+    assert.equal(parked.steps[0].startedAt, old);
+    assert.equal(parked.steps[1].status, "completed");
+    for (const s of parked.steps.slice(1)) {
+      assert.ok(s.startedAt && s.startedAt >= run.startedAt);
+      assert.notEqual(s.finishedAt, old);
+    }
+    // Parking dropped runSecrets. Simulate a subsequent drive crashing
+    // after materialization, while only the secretless step remains.
+    await writeStorageBaseline(ws, "acme", "desk", run.id, storageBaseline("acme", "desk"));
+    const dir = path.join(ws, "storage");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "reel.mp4"), "clean reel");
+    fs.writeFileSync(path.join(dir, "debug.txt"), token);
+    fs.writeFileSync(path.join(dir, "tool.txt"), toolToken);
+    const again = await drive();
+    assert.equal(again.status, "queued");
+    const reel = getFile("acme", "desk", "reel.mp4");
+    assert.ok(reel);
+    assert.equal(reel.secret, undefined, "the share link can still serve this file");
+    assert.equal(getFile("acme", "desk", "debug.txt")?.secret, "it holds the secret WRITER_TOKEN");
+    assert.equal(getFile("acme", "desk", "tool.txt")?.secret, "it holds the secret TOOL_TOKEN");
+    full = false;
+    const done = await drive();
+    assert.equal(done.status, "completed");
+    assert.equal(done.steps[2].startedAt, parked.steps[2].startedAt);
+    assert.ok(!done.steps[0].events.some(e => e.text.startsWith("files:")));
+    assert.equal(done.steps[1].events.filter(e => e.text.startsWith("files: kept ")).length, 1);
+    assert.ok(done.steps[1].events.some(e => e.text.includes("it holds the secret WRITER_TOKEN")));
+    assert.ok(!JSON.stringify(done).includes(token));
+  });
+});
+
+for (const change of ["rotated", "undeclared", "replaced with OAuth"]) {
+  test(`recovery protects files when a writer credential is ${change} without refreshing tokens`, async t => {
+    const previous = platform.noteOAuthRefresh;
+    const refreshes: string[] = [];
+    registerPlatform({ noteOAuthRefresh: async (_, name) => { refreshes.push(name); return undefined; } });
+    t.after(() => registerPlatform({ noteOAuthRefresh: previous }));
+    await withFake(async args => {
+      if (args.input.agentRel.endsWith("worker")) {
+        args.room!.waiting("full");
+        return { status: "failed", deferred: "full", result: null, costUsd: null };
+      }
+      return { status: "completed", result: "done", costUsd: 0 };
+    }, true, async ws => {
+      const token = "opaque-historical-value";
+      setSecret("acme", "WRITER_TOKEN", token, "desk");
+      const agent = path.join(ws, "agents/writer/agent.md");
+      fs.mkdirSync(path.dirname(agent));
+      fs.writeFileSync(agent, "---\nname: writer\nsecrets: [WRITER_TOKEN]\n---\nWrite.");
+      const run = createFlowRun("acme", "desk", [step({ agent: "writer" }), step({ group: 2 })], "f", "queued");
+      writeRun("acme", "desk", run);
+      const drive = () => driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { parkOnApproval: true });
+      await drive();
+      assert.equal(readRun("acme", "desk", run.id)?.status, "queued");
+      const hashes = await readSecretHashes(ws, "acme", "desk", run.id);
+      assert.ok(hashes?.includes(createHash("sha256").update(token).digest("hex")));
+      assert.ok(!JSON.stringify(hashes).includes(token));
+      if (change === "rotated") setSecret("acme", "WRITER_TOKEN", "new-opaque-value", "desk");
+      // An insecure endpoint would fail locally and report a refresh attempt.
+      else if (change === "replaced with OAuth") setSecret("acme", "WRITER_TOKEN", '@oauth2 {"token_url":"http://invalid.test"}', "desk", "oauth2");
+      else fs.writeFileSync(agent, "---\nname: writer\n---\nWrite.");
+      await writeStorageBaseline(ws, "acme", "desk", run.id, {});
+      fs.writeFileSync(path.join(ws, "storage/debug.txt"), token);
+      await drive();
+      assert.deepEqual(refreshes, []);
+      assert.match(getFile("acme", "desk", "debug.txt")?.secret ?? "", /secrets could not be checked again/);
+    });
+  });
+}
+
+test("an unstarted conditional step's unavailable credential cannot withhold a clean file", async () => {
+  await withFake(async args => {
+    fs.writeFileSync(path.join(args.workspaceRoot, "storage/clean.txt"), "clean");
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, true, async ws => {
+    fs.mkdirSync(path.join(ws, "agents/unused"));
+    fs.writeFileSync(path.join(ws, "agents/unused/agent.md"), "---\nname: unused\nsecrets: [UNAVAILABLE]\n---\nWrite.");
+    const run = createFlowRun("acme", "desk", [step(), step({ agent: "unused", group: 2, when: "WRITE" })], "f", "queued");
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", run);
+    assert.equal(run.steps[1].status, "skipped");
+    const file = getFile("acme", "desk", "clean.txt");
+    assert.ok(file);
+    assert.equal(file.secret, undefined);
+  });
+});
+
+test("a failed drive marker write still lets the current drive save outputs", async () => {
+  await withFake(async args => {
+    fs.writeFileSync(path.join(args.workspaceRoot, "storage/result.txt"), "finished");
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, true, async ws => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "queued");
+    fs.mkdirSync(path.join(ws, "runs", run.id, "storage-drive"), { recursive: true });
+    await driveRun("acme", "desk", run);
+    assert.equal(run.status, "completed");
+    assert.ok(run.steps[0].events.some(e => e.type === "error" && e.text.includes("storage-drive")));
+    assert.equal((await readFileBytes("acme", "desk", "result.txt"))?.toString(), "finished");
+  });
+});
+
+test("a named platform route does not withhold clean files after a park", async t => {
+  const previous = { modelSupply: platform.modelSupply, egress: platform.egress };
+  t.after(() => registerPlatform(previous));
+  registerPlatform({ egress: { lease: async () => ({ url: "http://egress.test/e/tok", commit: async () => {}, drainLog: async () => [], release: async () => {} }) } });
+  let named = 0;
+  registerPlatform({ modelSupply: (_tenant, want) => {
+    if (want) named++;
+    return { kind: "foldrun", provider: want?.provider ?? "anthropic", tiers: {} };
+  } });
+  let attempts = 0;
+  await withFake(async args => {
+    if (++attempts === 2) {
+      args.room!.waiting("full");
+      return { status: "failed", deferred: "full", result: null, costUsd: null };
+    }
+    if (attempts === 3) fs.writeFileSync(path.join(args.workspaceRoot, "storage/clean.txt"), "clean");
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, true, async () => {
+    const run = createFlowRun("acme", "desk", [step({ model: "deepseek/deepseek-chat" }), step({ group: 2 })], "f", "queued");
+    await driveRun("acme", "desk", run, null, [], { parkOnApproval: true });
+    assert.equal(run.status, "queued");
+    assert.ok(named > 0);
+    const before = named;
+    await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+    assert.equal(named, before);
+    const file = getFile("acme", "desk", "clean.txt");
+    assert.ok(file);
+    assert.equal(file.secret, undefined);
+  });
+});
+
+test("refusing a partially driven run recovers finished work from the matching disk", async () => {
+  await withFake(async () => assert.fail("refused run started"), true, async ws => {
+    const run = createFlowRun("acme", "desk", [step(), step({ group: 2 })], "f", "running");
+    run.drivenAt = new Date().toISOString();
+    run.needs = ["future-feature"];
+    run.steps[0].status = "completed";
+    writeRun("acme", "desk", run);
+    await writeStorageBaseline(ws, "acme", "desk", run.id, {});
+    await writeSecretHashes(ws, "acme", "desk", run.id, []);
+    fs.mkdirSync(path.join(ws, "storage"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "storage/draft.txt"), "draft");
+    await driveRun("acme", "desk", run);
+    assert.equal(run.status, "failed");
+    assert.equal((await readFileBytes("acme", "desk", "draft.txt"))?.toString(), "draft");
+    assert.equal(getFile("acme", "desk", "draft.txt")?.secret, undefined);
+  });
+});
+
+test("failed materialization cannot use another drive's baseline to overwrite the store", async () => {
+  await withFake(async () => ({ status: "completed", result: "done", costUsd: 0 }), true, async ws => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "queued");
+    writeRun("acme", "desk", run);
+    for (const name of ["a.txt", "b.txt"]) await putFile("acme", "desk", name, Buffer.from("current"), "upload");
+    const baseline = storageBaseline("acme", "desk");
+    await writeStorageBaseline(ws, "acme", "desk", run.id, baseline);
+    fs.rmSync(path.join(ws, "runs", run.id, "storage-drive"));
+    // A directory blocks the first copy before the stale mirror is refreshed.
+    const [blocked, stale] = Object.keys(baseline);
+    fs.mkdirSync(path.join(ws, "storage", blocked), { recursive: true });
+    fs.writeFileSync(path.join(ws, "storage", stale), "old");
+    await driveRun("acme", "desk", run);
+    assert.equal(run.status, "completed");
+    assert.ok(run.steps[0].events.some(e => e.text.includes("could not be brought in")));
+    assert.equal((await readFileBytes("acme", "desk", stale))?.toString(), "current");
+    assert.deepEqual(storageBaseline("acme", "desk"), baseline, "no stale conflict copy");
+  });
+});
+
+test("a prepared host runtime leaves its paths out of credential history", async t => {
+  const previous = process.env.FOLDRUN_EXECUTOR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.FOLDRUN_EXECUTOR;
+    else process.env.FOLDRUN_EXECUTOR = previous;
+  });
+  await withFake(async () => assert.fail("host step"), false, async ws => {
+    delete process.env.FOLDRUN_RUN_ISOLATION;
+    process.env.FOLDRUN_EXECUTOR = "host";
+    const fp = fingerprint(parseRuntime({ npm: ["example"] })!);
+    const cache = path.join(process.env.FOLDRUN_DATA!, "acme/.runtimes", fp);
+    fs.mkdirSync(path.join(cache, "node_modules/example"), { recursive: true });
+    fs.mkdirSync(path.join(cache, "node_modules/.bin"));
+    fs.writeFileSync(path.join(cache, "node_modules/example/package.json"), "{}");
+    fs.writeFileSync(path.join(cache, ".ready"), "{}");
+    fs.writeFileSync(path.join(ws, "agents/worker/agent.md"), "---\nname: worker\nruntime: { npm: [example] }\n---\nWork.");
+    const run = createFlowRun("acme", "desk", [step()], "f", "queued");
+    run.snapshot = { id: "unsupported-on-host" }; // Stop before calling a model.
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", run);
+    assert.ok(run.steps[0].events.some(e => e.text.includes(`runtime ${fp}: cached`)));
+    const hashes = await readSecretHashes(ws, "acme", "desk", run.id);
+    assert.ok(hashes);
+    for (const value of [path.join(cache, "node_modules"), path.join(cache, "node_modules/.bin") + path.delimiter + process.env.PATH]) {
+      assert.ok(!hashes.includes(createHash("sha256").update(value).digest("hex")));
+    }
+  });
+});
+
+test("a resumed attempt preserves the gap in truncated credential history", async () => {
+  await withFake(async args => {
+    fs.writeFileSync(path.join(args.workspaceRoot, "storage/clean.txt"), "clean");
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, true, async ws => {
+    const run = createFlowRun("acme", "desk", [step(), step({ group: 2 })], "f", "queued");
+    run.steps[0].status = "completed";
+    writeRun("acme", "desk", run);
+    const file = path.join(ws, "runs", run.id, "secret-hashes.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '["partial');
+    const old = file + ".old";
+    fs.linkSync(file, old);
+    await driveRun("acme", "desk", run);
+    assert.equal(run.status, "completed");
+    assert.match(getFile("acme", "desk", "clean.txt")?.secret ?? "", /secrets could not be checked again/);
+    assert.ok((await readSecretHashes(ws, "acme", "desk", run.id))?.includes("unknown"));
+    assert.equal(fs.readFileSync(old, "utf8"), '["partial', "history was replaced atomically, not truncated in place");
+  });
+});
+
+test("an unresolved earlier secret still withholds a file on pickup", async () => {
+  await withFake(async () => ({ status: "completed", result: "done", costUsd: 0 }), true, async ws => {
+    fs.mkdirSync(path.join(ws, "agents/writer"));
+    fs.writeFileSync(path.join(ws, "agents/writer/agent.md"), "---\nname: writer\nsecrets: [UNAVAILABLE]\n---\nWrite.");
+    const run = createFlowRun("acme", "desk", [step({ agent: "writer" }), step({ group: 2 })], "f", "queued");
+    run.steps[0].status = "completed";
+    run.drivenAt = run.parkedAt = new Date().toISOString();
+    fs.mkdirSync(path.join(ws, "runs", run.id), { recursive: true });
+    await writeStorageBaseline(ws, "acme", "desk", run.id, {});
+    fs.mkdirSync(path.join(ws, "storage"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "storage", "draft.txt"), "cannot tell");
+    writeRun("acme", "desk", run);
+    await driveRun("acme", "desk", run);
+    assert.match(getFile("acme", "desk", "draft.txt")?.secret ?? "", /secrets could not be checked again/);
+    assert.doesNotMatch(JSON.stringify(run), /another machine/);
+  });
+});
+
+test("park and recovery report harvest errors without failing the run", async t => {
+  const prev = process.env.FOLDRUN_STORAGE_MAX_MB;
+  t.after(() => {
+    if (prev === undefined) delete process.env.FOLDRUN_STORAGE_MAX_MB;
+    else process.env.FOLDRUN_STORAGE_MAX_MB = prev;
+  });
+  process.env.FOLDRUN_STORAGE_MAX_MB = "0";
+  let waiting = true;
+  await withFake(async args => {
+    const file = path.join(args.workspaceRoot, "storage", "large.txt");
+    if (waiting) {
+      fs.writeFileSync(file, "too large");
+      args.room!.waiting("full");
+      return { status: "failed", deferred: "full", result: null, costUsd: null };
+    }
+    fs.rmSync(file); // final harvest is clean
+    return { status: "completed", result: "done", costUsd: 0 };
+  }, true, async ws => {
+    const run = createFlowRun("acme", "desk", [step()], "f", "queued");
+    writeRun("acme", "desk", run);
+    const drive = async () => {
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { parkOnApproval: true });
+      const current = readRun("acme", "desk", run.id)!;
+      const errors = current.steps[0].events.filter(e => e.type === "error" && /files: large.txt: .*limit/.test(e.text));
+      return [current.status, errors.length];
+    };
+    assert.deepEqual(await drive(), ["queued", 1]);
+    assert.deepEqual(await readStorageBaseline(ws, "acme", "desk", run.id, "recovery"), {});
+    waiting = false;
+    assert.deepEqual(await drive(), ["completed", 2]);
+  });
+});
+
+for (const editor of [false, true]) {
+  test(editor ? "a checker on another worker sees the parked editor's entire render" : "a stale worker cannot publish its mirror on pickup", async t => {
+    const previous = platform.records;
+    const park = process.env.FOLDRUN_ROOM_PARK_AFTER_SEC;
+    t.after(() => {
+      registerPlatform({ records: previous });
+      if (park === undefined) delete process.env.FOLDRUN_ROOM_PARK_AFTER_SEC;
+      else process.env.FOLDRUN_ROOM_PARK_AFTER_SEC = park;
+    });
+    process.env.FOLDRUN_ROOM_PARK_AFTER_SEC = "0";
+    registerPlatform({ records: fakeRecords() });
+    const paths = ["reel.mp4", "subs.ass", "transcript.srt"];
+    const version = (v: string) => paths.map(p => `${v} ${p}`);
+    // The fs store materializes with hard links. Replace each mirror entry
+    // like copy-back does, so test writes cannot mutate the shared blob.
+    const replace = (file: string, data: string) => {
+      fs.rmSync(file, { force: true });
+      fs.writeFileSync(file, data);
+    };
+    const initial = editor ? "B" : "CURRENT";
+    const seen: string[][] = [];
+    let phase: "waiting" | "editing" | "checking" = "waiting";
+    const fake: Fake = async args => {
+      const file = (p: string) => path.join(args.workspaceRoot, "storage", p);
+      if (phase === "waiting") {
+        args.room!.waiting("full");
+        return { status: "failed", deferred: "full", result: null, costUsd: null };
+      }
+      seen.push(paths.map(p => fs.readFileSync(file(p), "utf8")));
+      if (phase === "editing") {
+        paths.forEach((p, i) => replace(file(p), version("C")[i]));
+        phase = "waiting"; // defer the checker
+      }
+      return { status: "completed", result: "done", costUsd: 0 };
+    };
+    await withFake(fake, true, async wsA => {
+      const rootA = process.env.FOLDRUN_DATA!;
+      for (const [i, p] of paths.entries()) await putFile("acme", "desk", p, Buffer.from(version(initial)[i]), "upload");
+      const original = storageBaseline("acme", "desk");
+      const run = createFlowRun("acme", "desk", editor ? [step(), step({ group: 2 })] : [step()], "f", "queued");
+      writeRun("acme", "desk", run);
+      await withFake(fake, true, async wsB => {
+        const rootB = process.env.FOLDRUN_DATA!;
+        // Share only the blob store. Each worker has its own runs/ and storage/ mirror.
+        fs.symlinkSync(path.join(rootA, "acme/storage"), path.join(rootB, "acme/storage"), "dir");
+        const stale = () => {
+          fs.mkdirSync(path.join(wsB, "storage"), { recursive: true });
+          paths.slice(0, 2).forEach((p, i) => replace(path.join(wsB, "storage", p), version(editor ? "A" : "OLD")[i]));
+        };
+        const drive = async (root: string, expected: string) => {
+          process.env.FOLDRUN_DATA = root;
+          await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { parkOnApproval: true });
+          const current = readRun("acme", "desk", run.id)!;
+          assert.equal(current.status, expected);
+          assert.ok(!current.steps.some(s => s.events.some(e => e.text.startsWith("files: kept "))));
+          if (expected === "queued") {
+            assert.equal(await readStorageBaseline(root === rootA ? wsA : wsB, "acme", "desk", run.id, "recovery"), undefined);
+          }
+        };
+        stale();
+        await drive(rootA, "queued");
+        if (editor) {
+          await drive(rootB, "queued");
+          await drive(rootA, "queued");
+          await drive(rootB, "queued");
+          stale();
+          phase = "editing";
+          await drive(rootA, "queued");
+        }
+        assert.deepEqual(await readStorageBaseline(wsA, "acme", "desk", run.id), original);
+        const expected = version(editor ? "C" : initial);
+        const hashes = storageBaseline("acme", "desk");
+        assert.deepEqual(await Promise.all(paths.map(async p => (await readFileBytes("acme", "desk", p))?.toString())), expected);
+        phase = "checking";
+        await drive(rootB, "completed");
+        assert.deepEqual(seen, editor ? [version("B"), expected] : [expected]);
+        assert.deepEqual(storageBaseline("acme", "desk"), hashes);
+        assert.deepEqual(listStorage("acme", "desk").map(f => f.path).sort(), paths);
+        for (const p of paths) assert.equal(getFile("acme", "desk", p)?.secret, undefined);
+      });
+    });
+  });
+}
+
 // 6 Oct 2026: a worker restart re-drove reddit-desk's run, and the storage/
 // mirror was refilled from the store before anything else — putting the
 // 2 Oct post back over the draft the finished writer step had just saved.
@@ -743,7 +1140,7 @@ test("a run re-driven after its worker died keeps what its finished steps wrote 
     // only, the baseline it took when the run began, step 2 mid-flight.
     const run = createFlowRun("acme", "desk", [step(), step({ group: 2 })], "f", "running");
     fs.mkdirSync(path.join(ws, "runs", run.id), { recursive: true });
-    fs.writeFileSync(path.join(ws, "runs", run.id, "storage-baseline.json"), JSON.stringify(storageBaseline("acme", "desk")));
+    await writeStorageBaseline(ws, "acme", "desk", run.id, storageBaseline("acme", "desk"));
     fs.rmSync(path.join(ws, "storage", "post.json"));
     fs.writeFileSync(path.join(ws, "storage", "post.json"), "6 Oct draft");
     run.steps[0].status = "completed";

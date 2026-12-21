@@ -60,7 +60,8 @@ export function moveFileKind(rel: string): string | undefined {
     if (/^runs\/[^/.][^/]*\.json$/.test(rel)) return "runs";
     if (/^runs\/[^/]+\/(?:outputs|calls|trace|traces|test-writes|gate-answers|budget-answers|sandbox)\//.test(rel)) return "run_artifacts";
     if (/^runs\/\.(?:index|deleted|pruned|reuse)(?:[./-]|$)/.test(rel)) return "execution_cache";
-    if (/^runs\/[^/]+\/(?:storage-baseline|base)\.json$/.test(rel)) return "run_artifacts";
+    if (/^runs\/[^/]+\/storage-drive$/.test(rel)) return "execution_cache";
+    if (/^runs\/[^/]+\/(?:storage-baseline|secret-hashes|base)\.json$/.test(rel)) return "run_artifacts";
     return;
   }
   if (root === ".foldrun") {
