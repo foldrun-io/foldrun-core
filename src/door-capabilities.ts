@@ -93,21 +93,21 @@ export const DOOR_CAPABILITIES: DoorCapability[] = [
   // ------------------------------------------------------------------- MCP
   {
     door: "mcp", aspect: "start", flows: "supported", agents: "supported",
-    note: "Each flow and agent the key may run is a tool of its own, `flow__<ws>__<flow>` and `agent__<ws>__<agent>`, with its input schema (a flow's `a2a: input:` when it has one), 100 to a page. Left out: a name past 64 characters or not made of letters, digits, `-` and `_`, and anything past the first 2,000 in the organization; `run_flow` and `run_agent` take any by name.",
+    note: "Each flow and agent the key may run is a tool of its own, `flow__<ws>__<flow>` and `agent__<ws>__<agent>`, with its input schema (a flow's `a2a: input:` when it has one), 100 to a page. Left out: a name past 64 characters or not made of letters, digits, `-` and `_`, and anything past the first 2,000 in the organization; `flow_run` and `agent_run` take any by name.",
     proof: [web("tests/mcp-route.test.ts", "tools/list offers every flow and agent the key may run as a tool"), web("tests/mcp-route.test.ts", "calling a flow's or an agent's own tool starts its run"), web("tests/api-e2e.test.ts", "MCP: tools/list offers a flow and an agent as tools")],
   },
   {
     door: "mcp", aspect: "stream", flows: "unsupported", agents: "unsupported",
-    note: "foldrun's MCP endpoint is stateless (one JSON answer per request, no session), so a tool call cannot stream progress. Follow the run with `get_run`, or with the REST stream.",
+    note: "foldrun's MCP endpoint is stateless (one JSON answer per request, no session), so a tool call cannot stream progress. Follow the run with `run_get`, or with the REST stream.",
   },
   {
     door: "mcp", aspect: "result", flows: "supported", agents: "supported",
-    note: "`get_run`: the run, its result and why it failed, cut at 100,000 characters; `GET …/runs/<id>` over REST has it whole.",
+    note: "`run_get`: the run, its result and why it failed, cut at 100,000 characters; `GET …/runs/<id>` over REST has it whole.",
     proof: [web("tests/mcp-route.test.ts", "the tools that act go through their routes")],
   },
   {
     door: "mcp", aspect: "cancel", flows: "supported", agents: "supported",
-    note: "`stop_run`.",
+    note: "`run_stop`.",
     proof: [web("tests/mcp-route.test.ts", "the tools that act go through their routes")],
   },
   {
