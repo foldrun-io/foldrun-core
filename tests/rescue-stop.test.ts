@@ -303,3 +303,37 @@ test("a step refused by a spent model window is not retried (23 Oct 2026)", asyn
     assert.ok(done.steps[0].events.some((e) => /not retried — the model usage cap/.test(e.text)));
   });
 });
+
+test("an optional platform failure can be rescued, and survives a failed rescue", async () => {
+  for (const fixed of [true, false]) {
+    await withFake(async args => {
+      if (agentOf(args) === "fixer" && fixed) return { status: "completed", result: "fixed", costUsd: 0 };
+      args.emit("error", agentOf(args) === "worker" ? "worker restarted" : "verify: missing file");
+      return { status: "failed", result: null, costUsd: 0 };
+    }, ["worker", "fixer"], async () => {
+      const run = createFlowRun("acme", "desk", [step("worker", { optional: true, onFail: "fixer" })], "f", "running");
+      writeRun("acme", "desk", run);
+      await driveRun("acme", "desk", run);
+      const done = readRun("acme", "desk", run.id)!;
+      assert.equal(done.steps[1]?.agent, "fixer");
+      assert.equal(done.status, fixed ? "completed" : "failed");
+    });
+  }
+});
+
+test("optional loop exhaustion is tolerated unless its rescue hits a platform failure", async () => {
+  for (const reason of ["verify: missing file", "supply_busy"]) {
+    await withFake(async args => {
+      if (agentOf(args) !== "fixer") return { status: "completed", result: "try again", costUsd: 0 };
+      args.emit("error", reason);
+      return { status: "failed", result: null, costUsd: 0 };
+    }, ["worker", "critic", "fixer"], async () => {
+      const run = createFlowRun("acme", "desk", [step("worker"), step("critic", { group: 2, optional: true, loop: 1, until: "PASS", onFail: "fixer" })], "f", "running");
+      writeRun("acme", "desk", run);
+      await driveRun("acme", "desk", run);
+      const done = readRun("acme", "desk", run.id)!;
+      assert.equal(done.steps[2]?.agent, "fixer");
+      assert.equal(done.status, reason === "supply_busy" ? "failed" : "completed");
+    });
+  }
+});

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { explainFailure, NO_PLAN, failureFactsOf, securityStopEvent, SECURITY_STOP, FAILURE_KINDS } from "../src/failure.ts";
 import { parseDriverLine } from "../src/run-container.ts";
 import { ERROR_CLASSES } from "../src/ops-log.ts";
-import { runFailure, stepFailure, attemptFailure, withStepFailures, summarizeRun, runFromSummary, type RunRecord, type StepRecord } from "../src/store.ts";
+import { failsRun, runFailure, stepFailure, attemptFailure, withStepFailures, summarizeRun, runFromSummary, type RunRecord, type StepRecord } from "../src/store.ts";
 import { refusalText } from "../src/network.ts";
 
 const GIB = 1024 ** 3;
@@ -493,4 +493,29 @@ test("exit 143 after a requested stop remains stopped on the run, step and index
   assert.equal(withStepFailures(r).steps[0].failure?.kind, "stopped");
   assert.equal(runFailure(runFromSummary(summarizeRun(r)))?.kind, "stopped");
   assert.notEqual(runFailure(run(s))?.kind, "stopped");
+});
+
+test("optional steps need a platform diagnosis, not the catch-all platform_error class", () => {
+  const optional = (reason: string) => step({ optional: true, events: [ev("error", reason)] });
+  for (const reason of [
+    "Claude Code returned an error result: API Error: 503 Service unavailable",
+    "Claude is busy right now. Please try again.",
+    "Bad gateway (HTTP 502)",
+    "API Error: 529 overloaded_error",
+    "sandbox ended: pod gone",
+    "worker restarted",
+  ]) assert.ok(failsRun(optional(reason)), reason);
+  for (const reason of [
+    "something odd",
+    "verify: expected HTTP 503",
+    "run: the command exited 2 — upstream HTTP 503",
+    "tool failed (HTTP 503)",
+    "the credential was refused (HTTP 401)",
+    "loop exhausted: after 1 cycle the result still does not say \"PASS\"",
+  ]) assert.ok(!failsRun(optional(reason)), reason);
+  const writer = optional("Claude is busy right now. Please try again (HTTP 503)");
+  assert.equal(failsRun({ ...writer, carriedFrom: "old" }), false);
+  assert.equal(failsRun({ ...writer, rescueOf: "scout" }), false);
+  assert.equal(failsRun({ ...writer, subagentOf: "scout" }), false);
+  assert.equal(runFailure({ ...run(writer), steps: [optional("agent gave up"), writer] })?.kind, "platform");
 });

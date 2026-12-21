@@ -222,3 +222,11 @@ test("a refused output name says which rule refused it, and the old sentence sta
   assert.equal(manifestPathProblem(".claude/skills/badame/SKILL.md"), null);
   assert.doesNotThrow(() => assertManifestPath(".claude/skills/badame/SKILL.md", "run-output"));
 });
+
+test("an optional platform outage is the terminal cause ahead of a required sibling", () => {
+  const failed = (text: string, optional = true) => step({ status: "failed", optional, events: [ev("error", text)] });
+  const writer = failed("Claude is busy right now. Please try again (HTTP 503)");
+  const r = run([failed("agent gave up"), writer, failed("verify: missing file", false)], { status: "failed" });
+  assert.equal(terminalFailure(r)?.step, writer);
+  assert.equal(runWideEvent("acme", "desk", r).errorClass, "platform_error");
+});

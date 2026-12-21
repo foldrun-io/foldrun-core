@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, launchCaps, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
+import { OVERLOAD_RETRIES, keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, launchCaps, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
 import { parseFlow, readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -1249,4 +1249,57 @@ test("parking between steps preserves a concurrent upload", async () => {
     assert.ok(readRun("acme", "desk", run.id)?.parkedAt);
     assert.equal((await readFileBytes("acme", "desk", "post.txt"))?.toString(), "upload");
   });
+});
+
+const doorBusy = "Claude is busy right now. Please try again (HTTP 503)";
+
+test("an optional writer selected by when: cannot hide a model door outage", async () => {
+  let calls = 0;
+  await withFake(async args => {
+    if (++calls === 1) return { status: "completed", result: "WRITE", costUsd: 0 };
+    args.emit("error", 'Claude Code returned an error result: API Error: 503 {"error":{"message":"Claude is busy right now. Please try again."},"retry_after":1}');
+    return { status: "failed", result: null, costUsd: 0 };
+  }, false, async () => {
+    const run = startFlowRun("acme", "desk", [step(), step({ group: 2, optional: true, when: "WRITE" }), step({ group: 3 })], "prepare");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.deepEqual(done.steps.map(s => s.status), ["completed", "failed", "skipped"]);
+    assert.equal(calls, 2 + OVERLOAD_RETRIES);
+    assert.equal(done.steps[1].events.filter(e => e.type === "error").at(-1)?.text, doorBusy);
+  });
+});
+
+test("parallel each: one optional instance losing its sandbox fails the group", async () => {
+  let calls = 0;
+  await withFake(async args => {
+    if (++calls === 1) return { status: "completed", result: "one\ntwo", costUsd: 0 };
+    if (calls === 2) {
+      args.emit("error", "pod never became ready");
+      return { status: "failed", result: null, costUsd: 0 };
+    }
+    return { status: "completed", result: "ok", costUsd: 0 };
+  }, false, async () => {
+    const run = startFlowRun("acme", "desk", [step(), step({ group: 2, optional: true, each: "lines", parallel: 2 }), step({ group: 3 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "failed");
+    assert.deepEqual(done.steps.filter(s => s.item).map(s => s.status).sort(), ["completed", "failed"]);
+    assert.equal(done.steps.at(-1)?.status, "skipped");
+  });
+});
+
+test("optional retry: only the final attempt decides whether to fail the run", async () => {
+  for (const final of [null, "agent gave up", "verify: missing file", "upstream HTTP 502"]) {
+    let calls = 0;
+    await withFake(async args => {
+      const reason = ++calls === 1 ? doorBusy : final;
+      if (!reason) return { status: "completed", result: "ok", costUsd: 0 };
+      args.emit("error", reason);
+      return { status: "failed", result: null, costUsd: 0 };
+    }, false, async () => {
+      const run = startFlowRun("acme", "desk", [step({ optional: true, retry: 1 })], "f");
+      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      assert.equal(calls, 2);
+      assert.equal(done?.status, final === "upstream HTTP 502" ? "failed" : "completed", String(final));
+    });
+  }
 });
