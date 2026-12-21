@@ -46,6 +46,15 @@ export const SECOND_REVIEW_MAX_CHARS = 200_000;
 export interface SideSpend {
   usd: number;
   left?: () => number | null;
+  pending?: Promise<void>;
+  unknownSpend?: boolean;
+}
+
+// Generate, debate and review share one balance from preflight through accounting.
+export function queuePaidCall<T>(spend: SideSpend, call: () => Promise<T>): Promise<T> {
+  const next = (spend.pending ?? Promise.resolve()).then(call);
+  spend.pending = next.then(() => {}, () => {});
+  return next;
 }
 
 type Emit = (type: "text" | "tool" | "info" | "error", text: string, extra?: EventExtra) => void;
@@ -118,19 +127,10 @@ export function buildSecondTools(opts: {
     }
   };
 
-  // One at a time, from reading what the budget has left to counting what the call cost (Codex): two calls
-  // the model makes in parallel would otherwise both be sent with the same balance.
-  let chain: Promise<unknown> = Promise.resolve();
-  const ask = (which: "debate" | "review", input: Record<string, unknown>, maxTokens: number | undefined) => {
-    const next = chain.then(() => askOne(which, input, maxTokens));
-    chain = next.catch(() => {});
-    return next;
-  };
-  // A call whose answer never came back may have been charged an amount not known here: no more are sent in
-  // this step, since what the budget has left is no longer known (Codex).
-  let unknownSpend = false;
+  const ask = (which: "debate" | "review", input: Record<string, unknown>, maxTokens: number | undefined) =>
+    queuePaidCall(opts.spend, () => askOne(which, input, maxTokens));
   const askOne = async (which: "debate" | "review", input: Record<string, unknown>, maxTokens: number | undefined) => {
-    if (unknownSpend) return fail(`${which}: an earlier debate or review in this run got no answer back and may have been charged, so what the agent's budget has left is not known; nothing was sent`);
+    if (opts.spend.unknownSpend) return fail(`${which}: an earlier paid call in this run had an uncertain cost and may have been charged, so what the agent's budget has left is not known; nothing was sent`);
     const ep = operatorEndpoint(opts.egress);
     if (!ep) return fail(`${which} needs a platform run: the second model is reached through the agent's egress proxy, and this agent has none (a local or in-process run). Nothing was sent.`);
     const left = opts.spend.left?.() ?? null;
@@ -145,11 +145,11 @@ export function buildSecondTools(opts: {
         signal: AbortSignal.timeout(opts.timeoutMs ?? SECOND_TIMEOUT_MS),
       });
     } catch (err) {
-      unknownSpend = true;
+      opts.spend.unknownSpend = true;
       return fail(`${which}: the egress proxy did not answer (${err instanceof Error ? err.message : String(err)}); it may have been charged if it reached the model`);
     }
     const body = (await res.json().catch(() => {
-      unknownSpend = true;
+      opts.spend.unknownSpend = true;
       return {};
     })) as { text?: unknown; model?: unknown; cost_usd?: unknown; message?: unknown; error?: unknown; maybe_charged?: unknown };
     if (typeof body.cost_usd === "number" && body.cost_usd > 0) opts.spend.usd += body.cost_usd;
@@ -157,7 +157,7 @@ export function buildSecondTools(opts: {
     if (!res.ok || typeof body.text !== "string") {
       const why = typeof body.message === "string" ? body.message : typeof body.error === "string" ? body.error : `the proxy answered ${res.status}`;
       opts.emit?.("error", `${which}: refused — ${why}`);
-      if (body.maybe_charged === true && typeof body.cost_usd !== "number") unknownSpend = true;
+      if (body.maybe_charged === true && typeof body.cost_usd !== "number") opts.spend.unknownSpend = true;
       return fail(`${which} was not answered: ${why}${body.maybe_charged === true ? " (it may have been charged)" : ""}`);
     }
     opts.emit?.("info", `${which}: ${typeof body.model === "string" ? body.model : opts.model} answered${cost}`);

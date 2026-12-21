@@ -36,7 +36,7 @@ export function engineToolsWithCompanions(names: string[], denied: string[] = []
 
 export const deferredCore = new Set(["MultiEdit", "BashJob", "Symbols", "symbols", "mcp__foldrun_symbols__symbols"]);
 const searchable = new Set([
-  "debate", "review", "model_debate", "code_review", "extract", "extract_text", "file_extract",
+  "debate", "review", "model_debate", "code_review", "extract", "extract_text", "file_extract", "generate", "file_generate",
   "browse", "web_browse", "docs", "docs_read", "code_run",
 ]);
 

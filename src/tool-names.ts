@@ -55,7 +55,7 @@ export const BUILTIN_TOOLS = new Set([
  *  accepted so a file that says so is not flagged. `text` is extract_text
  *  (text-tool.ts) — named `text`, not `extract`, because `extract` is
  *  already one of the web tool's actions (`limits: {web.extract: 5}`). */
-export const PLATFORM_GROUPS = new Set(["search", "history", "desks", "ask", "peers", "install", "text", "symbols", "debate", "review"]);
+export const PLATFORM_GROUPS = new Set(["search", "history", "desks", "ask", "peers", "install", "text", "generate", "symbols", "debate", "review"]);
 
 /** tools: [debate, review] (FOL-418): served by foldrun's gateway as server
  *  tools, answered by `second_model:` — a model of another provider. Their
@@ -292,7 +292,7 @@ export function exactPlatformDenials(d: Denials): string[] {
 }
 
 /** Single-tool groups by their one registered name: denied exactly, the group is gone. */
-const ONLY_MEMBER: Record<string, string> = { install: "mcp__foldrun_install__install", ask: "mcp__foldrun_ask__ask_person" };
+const ONLY_MEMBER: Record<string, string> = { install: "mcp__foldrun_install__install", ask: "mcp__foldrun_ask__ask_person", generate: "mcp__foldrun_generate__generate" };
 
 const SAFE_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 

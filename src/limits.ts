@@ -20,6 +20,7 @@
 //
 // The lowest declared count wins per key across all applicable files.
 
+import { GENERATE_FORMATS } from "./frontmatter-fields.ts";
 import crypto from "node:crypto";
 import { SECOND_MODEL_TOOLS } from "./tool-names.ts";
 import { resolveCaps, type CapLayer } from "./caps.ts";
@@ -77,6 +78,7 @@ const PLATFORM_SERVERS: Record<string, string> = {
   foldrun_desks: "desks",
   foldrun_ask: "ask",
   foldrun_peers: "peers",
+  foldrun_generate: "generate",
   foldrun_text: "text",
 };
 
@@ -127,9 +129,10 @@ export function readLimits(raw: unknown, where = "limits"): { limits: Limits; pr
       const [head, action] = k.split(".");
       const web = head === "web" && (WEB_ACTIONS as readonly string[]).includes(action);
       const a2a = head === A2A_LIMIT_KEY && (A2A_LIMIT_ACTIONS as readonly string[]).includes(action);
-      if (!web && !a2a) {
+      const generate = head === "generate" && GENERATE_FORMATS.some(f => f === action);
+      if (!web && !a2a && !generate) {
         problems.push(
-          `${where}: "${k}" is not a key — the dotted keys are web.<action>: ${WEB_ACTIONS.map((a) => `web.${a}`).join(", ")}, ` +
+          `${where}: "${k}" is not a key — the dotted keys are generate.<format>, web.<action>: ${WEB_ACTIONS.map((a) => `web.${a}`).join(", ")}, ` +
             `and ${A2A_LIMIT_ACTIONS.map((a) => `${A2A_LIMIT_KEY}.${a}`).join(", ")}.`,
         );
         continue;
@@ -204,9 +207,10 @@ export function limitKeysFor(toolName: string, input: Record<string, unknown> | 
         : mcp[1] === "foldrun_agents" ? mcp[2].replace(/^consult_/, "")
         : mcp[1] === "foldrun_second" ? mcp[2]
         : PLATFORM_SERVERS[mcp[1]] ?? mcp[1]
-      : null);
+      : toolName === "generate" || toolName === "file_generate" ? "generate" : null);
   if (name !== null) {
     if (normKey(name) === "web") webAction(input?.action);
+    else if (name === "generate") keys.push(name, `generate.${input?.format}`);
     else keys.push(name);
     return keys;
   }
@@ -312,7 +316,7 @@ export function limitKeyProblems(
   ctx: { known: Iterable<string>; granted: Iterable<string> },
 ): { level: "error" | "warn"; message: string }[] {
   const out: { level: "error" | "warn"; message: string }[] = [];
-  const builtinKeys = ["read", "write", "code", ...Object.keys(BUILTIN_GROUP), "TodoWrite", "search", "history", "desks", "ask", "text", "web", A2A_LIMIT_KEY];
+  const builtinKeys = ["read", "write", "code", ...Object.keys(BUILTIN_GROUP), "TodoWrite", "search", "history", "desks", "ask", "text", "generate", "web", A2A_LIMIT_KEY];
   const known = new Set([...builtinKeys, ...ctx.known].map(normKey));
   const granted = new Set([...ctx.granted].flatMap((g) => {
     const n = normKey(g);
@@ -325,7 +329,7 @@ export function limitKeyProblems(
   }).map(normKey));
   for (const key of Object.keys(limits)) {
     if (key === TOTAL_KEY || key === REPEAT_KEY) continue;
-    const base = key.startsWith("web.") ? "web" : key.startsWith(`${A2A_LIMIT_KEY}.`) ? A2A_LIMIT_KEY : key;
+    const base = key.startsWith("generate.") ? "generate" : key.startsWith("web.") ? "web" : key.startsWith(`${A2A_LIMIT_KEY}.`) ? A2A_LIMIT_KEY : key;
     const n = capKey(base);
     if (!known.has(n)) {
       const valid = [TOTAL_KEY, "web", ...WEB_ACTIONS.map((a) => `web.${a}`), ...[...new Set([...ctx.granted].map(String))].filter((g) => g !== "web")];

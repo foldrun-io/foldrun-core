@@ -65,6 +65,7 @@ import { DELEGATE_TOOL, gatherSubagents, ownSandbox, subagentPrompt, subagentToo
 import { DELEGATE_SERVER, buildDelegateTools, delegatePromptLine, delegateToolNames, localDelegateChannel, readCopyBack } from "./delegate-tools.ts";
 import type { DelegationResult, OperatorEvent } from "./operator.ts";
 import type { StepDelegation } from "./store.ts";
+import { buildGenerateTools, GENERATE_TOOL } from "./generate-tool.ts";
 import { TEXT_SERVER, TEXT_TOOL, buildTextTools, textPromptLine } from "./text-tool.ts";
 import { SECOND_SERVER, SECOND_TOOL_NAMES, buildSecondTools, secondPromptLine, type SideSpend } from "./second-tool.ts";
 import { TIER_DEFAULTS } from "./engine-common.ts";
@@ -2324,6 +2325,7 @@ export function agentContext(
   let wantDesks = false;
   let wantAsk = false;
   let wantPeers = false;
+  let generateTool = false;
   let wantText = false;
   const wantSecond: SecondModelTool[] = [];
   let wantSymbols = false;
@@ -2365,13 +2367,14 @@ export function agentContext(
     } else if (toolName === "debate" || toolName === "review") {
       // Served by foldrun's gateway, answered by second_model: — decided below, once the supply is known.
       wantSecond.push(toolName);
-    } else if (toolName === "search" || toolName === "history" || toolName === "desks" || toolName === "ask" || toolName === "peers" || toolName === "text" || toolName === "symbols") {
+    } else if (toolName === "search" || toolName === "history" || toolName === "desks" || toolName === "ask" || toolName === "peers" || toolName === "generate" || toolName === "text" || toolName === "symbols") {
       // The platform's own groups, served in-process — built below, once
       // the roots and the records are known.
       if (toolName === "search") wantSearch = true;
       else if (toolName === "history") wantHistory = true;
       else if (toolName === "ask") wantAsk = true;
       else if (toolName === "peers") wantPeers = true;
+      else if (toolName === "generate") generateTool = true;
       else if (toolName === "text") wantText = true;
       else if (toolName === "symbols") wantSymbols = true;
       else wantDesks = true;
@@ -2444,6 +2447,7 @@ export function agentContext(
   // tools: [text] — extract_text, through the extraction service behind the
   // step's egress proxy. The server is the step's (it needs the step's roots
   // and, in a pod, the lease address); here the grant and the prompt's line.
+  if (generateTool) allowed.push(GENERATE_TOOL);
   const textTool = wantText;
   if (textTool) {
     allowed.push(TEXT_TOOL);
@@ -2507,6 +2511,8 @@ export function agentContext(
   }
   const denied: string[] = [...denials.sdk, ...denials.platform];
   if (denied.includes("install")) denied.push(INSTALL_TOOL);
+  if (denied.includes("generate")) denied.push(GENERATE_TOOL);
+  if (front.permissionMode === "plan" || denied.includes(GENERATE_TOOL)) generateTool = false;
   if (denied.includes("text")) denied.push(TEXT_TOOL);
   if (denied.includes("symbols")) denied.push(SYMBOLS_TOOL);
   const finalAllowed = allowed.filter((t) => !denied.includes(t));
@@ -2559,7 +2565,7 @@ export function agentContext(
     // an outward tool: a retry after a failed check could have the same work
     // done twice, reworded past a2a_send's same-request guard. Granted only
     // (permissionMode: plan withholds the tools), so only then.
-    outward: outward || scriptSpecs.some((sc) => sc.outward) || (remotes.length > 0 && finalAllowed.some((t) => A2A_TOOLS.includes(t))) || (second !== null && finalAllowed.some((t) => (Object.values(SECOND_TOOL_NAMES) as string[]).includes(t))),
+    outward: outward || (generateTool && isolatedRun()) || scriptSpecs.some((sc) => sc.outward) || (remotes.length > 0 && finalAllowed.some((t) => A2A_TOOLS.includes(t))) || (second !== null && finalAllowed.some((t) => (Object.values(SECOND_TOOL_NAMES) as string[]).includes(t))),
     searchRoots,
     historyDigest,
     deskDigest,
@@ -2568,6 +2574,7 @@ export function agentContext(
     deskTools,
     ask,
     peers,
+    generateTool,
     textTool,
     symbolsTool,
     second,
@@ -3428,6 +3435,9 @@ async function runStepBody(
   // read; the verdict at the end of this function reads it.
   let canActOutward = false;
   const eventsAtStart = step.events.length;
+  let checkEventsFrom = eventsAtStart;
+  // Provider retries and the step's configured retry must both avoid duplicate charges.
+  let paidRan = () => false;
   const redact = (text: string) => scrubWith(redactions, text);
   // An event line, a question, a message: text that came out of a sandbox or a
   // model, read by viewers, A2A callers, notifications and exports. The values
@@ -3764,6 +3774,7 @@ async function runStepBody(
       fallbackEnv, apiWarnings, searchRoots, historyDigest, deskDigest, searchTools, historyTools, deskTools,
       ask,
       peers,
+      generateTool,
       textTool,
       symbolsTool,
       second,
@@ -4342,7 +4353,7 @@ async function runStepBody(
         : firstProvider === target ? `second_model: ${second.model} is the provider this agent's model (${wireModel}) is on` : null;
       if (off) {
         push("info", `${off} — tools: [${second.tools.join(", ")}] not offered`);
-        const names = Object.values(SECOND_TOOL_NAMES) as string[];
+        const names: string[] = Object.values(SECOND_TOOL_NAMES);
         allowed.splice(0, allowed.length, ...allowed.filter((t) => !names.includes(t)));
       } else {
         // Only what the step may call (plan mode, disallowedTools): never a lease or server for a tool it lacks (Codex).
@@ -4372,6 +4383,7 @@ async function runStepBody(
       ...(consults.length ? ["foldrun_agents"] : []),
       ...(ask ? ["foldrun_ask"] : []),
       ...(peers ? ["foldrun_peers"] : []),
+      ...(generateTool ? ["foldrun_generate"] : []),
       ...(textTool ? [TEXT_SERVER] : []),
       ...(symbolsTool ? [SYMBOLS_SERVER] : []),
       ...(secondGrant ? [SECOND_SERVER] : []),
@@ -5154,7 +5166,11 @@ async function runStepBody(
         ...(!commandStep && peers && stepIndex !== undefined && stepIndex >= 0 ? { agent: step.agent, peers: siblings } : {}),
         // sandbox: own sub-agents: the only names the delegate door takes.
         ...(!commandStep && delegates.length ? { delegates: delegates.map((d) => d.name) } : {}),
-        // tools: [text] — the only leases the proxy serves the /text door on.
+        // Carry the resolved caps to the proxy, including for direct calls from the sandbox.
+        ...(!commandStep && generateTool ? { generate: {
+          limits: Object.fromEntries(Object.entries(stepLimits).filter(([k]) => k === "generate" || k.startsWith("generate."))),
+          maxUsd: typeof stepBudgetUsd === "number" && stepBudgetUsd > 0 ? stepBudgetUsd : null,
+        } } : {}),
         ...(!commandStep && textTool ? { text: true } : {}),
         // tools: [debate, review] — the only leases the /second door answers: these tools, this model, the
         // step's own provider, and the step's ceiling and limits, held at the door (Codex).
@@ -5631,6 +5647,7 @@ async function runStepBody(
           runtime: runtime.spec,
           consults: colleagues.consults,
           ...(peers ? { peers: { self: step.agent, siblings } } : {}),
+          ...(generateTool ? { generate: true } : {}),
           ...(textTool ? { text: true } : {}),
           ...(symbolsTool ? { symbols: true } : {}),
           ...(secondGrant ? { second: { tools: secondGrant.tools, model: secondGrant.model } } : {}),
@@ -6080,7 +6097,18 @@ async function runStepBody(
           if (testRun && runId && tenant) await saveTestWrites(tenant, workspaceName, runId, divertFor(runId).to, twStart);
         }
       };
+      // Reattachment only replays events after the saved cursor. Include the
+      // part of this sandbox's attempt already in the journal.
+      const resumedSandbox = firstArgs.resume && step.sandbox;
       let attemptFrom = step.events.length;
+      if (resumedSandbox) {
+        const from = resumedSandbox.eventsFrom ?? step.events.findIndex(e => e.t >= resumedSandbox.since);
+        if (from >= 0) {
+          attemptFrom = from;
+          checkEventsFrom = from;
+        }
+      }
+      paidRan = () => (generateTool || secondGrant !== null) && paidSecondRan(step.events.slice(attemptFrom), generateTool);
       let outcome = await runTracked(firstArgs);
       if (!outcome.deferred) executed = true;
       step.sandbox = null; // whatever happens next starts its own
@@ -6103,10 +6131,9 @@ async function runStepBody(
       // once, then fall into the same retry the busy case uses.
       // A paid second opinion already answered: a whole-step retry would ask (and pay) again. Asked before every
       // retry, since a retry itself may be the attempt that paid (Codex).
-      const paidRan = () => secondGrant !== null && paidSecondRan(step.events.slice(attemptFrom));
       const stopForPaid = () => {
         if (!lastRefusal || !paidRan()) return false;
-        push("info", `the model refused mid-run (${lastRefusal.slice(0, 60)}) after a paid debate or review answered — not run again, which would ask and pay for it twice`);
+        push("info", `the model refused mid-run (${lastRefusal.slice(0, 60)}) — a tool call may have been charged, so the step was not retried to avoid a duplicate charge`);
         lastRefusal = "";
         return true;
       };
@@ -6651,6 +6678,7 @@ async function runStepBody(
           ...(deskTools.server ? { foldrun_desks: deskTools.server } : {}),
           ...(askTools ? { foldrun_ask: askTools.server } : {}),
           ...(peerTools ? { foldrun_peers: peerTools.server } : {}),
+          ...(generateTool ? { foldrun_generate: buildGenerateTools(null, workspaceRoot).server } : {}),
           ...(textTools ? { [TEXT_SERVER]: textTools.server } : {}),
           ...(symbolsTools ? { [SYMBOLS_SERVER]: symbolsTools.server } : {}),
           ...(delegateTools?.server ? { foldrun_delegate: delegateTools.server } : {}),
@@ -6796,11 +6824,11 @@ async function runStepBody(
       };
       let credentialUsed = platformModelCredential();
       const firstFrom = step.events.length;
+      paidRan = () => secondGrant !== null && paidSecondRan(step.events.slice(firstFrom));
       let outcome = await attemptThrough(localModelEnv, translator);
       // Same rule as the isolated path: a credential that rotated under the
       // step is waited out and retried before anything else is considered.
       // A paid second opinion already answered in this attempt: a whole-step retry would ask (and pay) again (Codex).
-      const paidRan = () => secondGrant !== null && paidSecondRan(step.events.slice(firstFrom));
       const stopForPaid = () => {
         if (!lastRefusal || !paidRan()) return false;
         push("info", `the model refused mid-run (${lastRefusal.slice(0, 60)}) after a paid debate or review answered — not run again, which would ask and pay for it twice`);
@@ -6923,7 +6951,8 @@ async function runStepBody(
   if (step.run !== undefined && step.status === "failed") {
     return { actedThenFailedCheck: !commandRetrySafe(step.events.slice(commandAttemptFrom(step, eventsAtStart))) };
   }
-  return { actedThenFailedCheck: canActOutward && actedThenFailedCheck(step.events.slice(eventsAtStart)) };
+  if (step.status === "failed" && paidRan()) return { paidCall: true as const, actedThenFailedCheck: false };
+  return { actedThenFailedCheck: canActOutward && actedThenFailedCheck(step.events.slice(checkEventsFrom)) };
 }
 
 /**
@@ -7264,14 +7293,17 @@ export const DROP_RETRIES = 2;
 /** May a step whose connection dropped run again? Yes, unless its tools can
  *  act outward and one ran in this attempt (actedThenFailedCheck's rule). */
 /** A debate or review answered in these events (tools: [debate, review], FOL-444): a paid call a retry must not repeat. */
-/** What one of the /second door's spend lines says the step spent (egress-proxy SECOND_SPENT_LINE), else 0. */
+/** What a paid tool door’s spend line says the step spent (egress-proxy SECOND_SPENT_LINE), else 0. */
 export function secondSpentOf(line: string): number {
-  const m = /^second opinion spent: (?:debate|review) \$(\d+(?:\.\d+)?)$/.exec(line);
+  const m = /^(?:second opinion spent: (?:debate|review)|generate spent: [a-z]+) \$(\d+(?:\.\d+)?)$/.exec(line);
   return m ? Number(m[1]) : 0;
 }
 
-export function paidSecondRan(attemptEvents: { type: string; text?: string }[]): boolean {
-  const names = Object.values(SECOND_TOOL_NAMES) as string[];
+export function paidSecondRan(attemptEvents: { type: string; text?: string }[], cloudGenerate = false): boolean {
+  const names: string[] = Object.values(SECOND_TOOL_NAMES);
+  // A sandbox tool can call the Generate lease directly. The journal may
+  // only say "Bash", and even a successful charge can lose its spend log.
+  if (cloudGenerate) return attemptEvents.some(e => possiblyOutwardTool(e) && !["Read", "Glob", "Grep", "LS"].includes(e.text ?? ""));
   return attemptEvents.some((e) => e.type === "tool" && typeof e.text === "string" && names.includes(e.text));
 }
 
@@ -10360,11 +10392,13 @@ function driveRunInner(
                 // An outward step whose tools ran and whose check then failed
                 // is not retried: the check cannot say the send did not
                 // happen, and a retry would do it twice.
-                if (verdict?.actedThenFailedCheck) {
+                if (verdict?.paidCall || verdict?.actedThenFailedCheck) {
                   step.events.push({
                     t: new Date().toISOString(),
                     type: "info",
-                    text: step.run !== undefined
+                    text: verdict.paidCall
+                      ? `not retried — a tool call may have been charged, so another attempt could pay twice (${attempts - attempt} left unused)`
+                      : step.run !== undefined
                       ? `not retried — the command started and is not known to have failed (it exited 0, or how it ended never came back), so another attempt could repeat what it did (${attempts - attempt} left unused)`
                       : `not retried — this agent's tools can act outside the project and ran before the check failed; another attempt could repeat what they did (${attempts - attempt} left unused)`,
                   });

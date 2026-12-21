@@ -151,6 +151,7 @@ export interface ContainerStepInput {
   peers?: { self: string; siblings: PeerInfo[] };
   /** tools: [text] — extract_text, rebuilt in here over the lease's /text
    *  door to the extraction service (text-tool.ts). */
+  generate?: boolean;
   text?: boolean;
   /** tools: [symbols] (FOL-297): definitions and references by a language server, run in this container. */
   symbols?: boolean;
@@ -1050,7 +1051,7 @@ function readActuals() {
   };
 }
 
-// The second model's spend, kept outside the try: a failed step reports it too.
+// Paid tool spend, kept outside the try: a failed step reports it too.
 const sideSpend = { usd: 0 };
 try {
   // Runtime state (venvs, npm prefixes) lands in the agent user's real home
@@ -1068,6 +1069,7 @@ try {
   const { httpChannel, buildAskTool, buildPeerTools, inboxReader, PersonWaits, sharedPaidWait } = await import("@foldrun/core/operator");
   const { buildApprover } = await import("@foldrun/core/hook-ask");
   const { buildDelegateTools } = await import("@foldrun/core/delegate-tools");
+  const { buildGenerateTools } = await import("@foldrun/core/generate-tool");
   const { buildTextTools } = await import("@foldrun/core/text-tool");
   const { buildSecondTools, SECOND_SERVER } = await import("@foldrun/core/second-tool");
   const { buildSymbolsTools } = await import("@foldrun/core/symbols-tool");
@@ -1197,6 +1199,7 @@ try {
   const inbox = channel ? inboxReader(channel, emit) : undefined;
   // tools: [text] — a file as text, through the extraction service behind
   // the same proxy; the lease was granted the door only for this tool.
+  const generateTool = input.generate ? buildGenerateTools(env.FOLDRUN_EGRESS, "/workspace", fetch, sideSpend) : null;
   const textTool = input.text ? buildTextTools({ egress: env.FOLDRUN_EGRESS || null, agentDir, workspaceRoot: "/workspace", libraryRoot: "/library", emit }) : { server: null };
   // tools: [symbols] — the container is the boundary its language servers run in; they end with it.
   // tools: [debate, review] — a second opinion through the same proxy; the lease was granted the door for these alone.
@@ -1265,6 +1268,7 @@ try {
       ...(desks.server ? { foldrun_desks: desks.server } : {}),
       ...(ask.server ? { foldrun_ask: ask.server } : {}),
       ...(peers.server ? { foldrun_peers: peers.server } : {}),
+      ...(generateTool ? { foldrun_generate: generateTool.server } : {}),
       ...(textTool.server ? { foldrun_text: textTool.server } : {}),
       ...(symbolsTool.server ? { foldrun_symbols: symbolsTool.server } : {}),
       ...(delegate.server ? { foldrun_delegate: delegate.server } : {}),
@@ -1282,7 +1286,7 @@ try {
     ...(approve && input.hookAsk ? { approve, approvalWaitSec: input.hookAsk.timeoutSec } : {}),
     budgetUsd: input.budgetUsd,
     budgetNote: input.budgetNote,
-    ...(second.server ? { sideSpend } : {}),
+    ...(second.server || generateTool ? { sideSpend } : {}),
     price: input.price,
     ...(input.modelPrices ? { modelPrices: input.modelPrices } : {}),
     verify: input.verify,
