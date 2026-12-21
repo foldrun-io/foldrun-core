@@ -13,6 +13,15 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [88.2.0] — 2026-12-21
+
+### New in the public API
+
+- `failsRun` from `@foldrun/core`
+- `failingStep` from `@foldrun/core`
+
+- fix(runner): a platform failure on an optional step fails the run (#573) ([946d5c0](https://github.com/foldrun-io/foldrun-core/commit/946d5c0))
+
 ## [88.1.2] — 2026-12-21
 
 - fix(browser): after a handback the refusal says exactly how to inspect; the read may bound its output (FOL-822) ([e4f2527](https://github.com/foldrun-io/foldrun-core/commit/e4f2527))
