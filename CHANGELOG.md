@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [90.0.0] — 2026-12-21
+
+### Breaking changes
+
+- a model or hook that called Edit with edits, Bash with (1122975)
+
+- feat(engine)!: file tools match Claude Code; our extras move behind tool search (#580) ([1122975](https://github.com/foldrun-io/foldrun-core/commit/1122975))
+
 ## [89.0.0] — 2026-12-21
 
 ### Breaking changes
