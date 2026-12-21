@@ -271,7 +271,7 @@ async function runInside(ctx: ToolContext, script: string, input: string | Buffe
   // they reach is the walls' business, not the PATH's.
   const base = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
   const { line, env } = await ctx.sandbox!.launch(script, base);
-  return runHelper(ctx, LAUNCHER, ["-c", line], env, input, ms, maxOutput);
+  return runHelper(ctx, LAUNCHER, ["-c", line], env as NodeJS.ProcessEnv, input, ms, maxOutput);
 }
 
 function runHelper(ctx: ToolContext, program: string, args: string[], env: NodeJS.ProcessEnv, input: string | Buffer,
@@ -572,7 +572,7 @@ async function pdfText(ctx: ToolContext, file: string, bytes: Buffer, pages: unk
     const maxOutput = 8 * 1024 * 1024;
     const result = ctx.sandbox
       ? await runInside(ctx, `exec ${bin} ${args.join(" ")}`, bytes, 30_000, maxOutput)
-      : await runHelper(ctx, bin, args, {}, bytes, 30_000, maxOutput);
+      : await runHelper(ctx, bin, args, {} as NodeJS.ProcessEnv, bytes, 30_000, maxOutput);
     if (result.code !== 0) return fail(`Cannot read PDF pages: ${result.err}`);
     selected = result.out.toString().replace(/\f$/, "").split("\f");
   }
