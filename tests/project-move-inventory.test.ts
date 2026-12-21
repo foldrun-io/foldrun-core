@@ -5,6 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import { moveDeclaration, moveDefinitions, moveFileKind, moveFileStorage, moveProjectTree, moveTargetNameAvailable } from "../src/project-move-inventory.ts";
 
+test("run credential history travels with artifacts and drive ownership stays local", () => {
+  assert.equal(moveFileKind("runs/r1/secret-hashes.json"), "run_artifacts");
+  assert.equal(moveFileKind("runs/r1/storage-drive"), "execution_cache");
+});
+
 test("move metadata reads both project layouts and the legacy storage index without adopting it", async (t) => {
   const data = await fs.mkdtemp(path.join(os.tmpdir(), "foldrun-move-core-"));
   const old = process.env.FOLDRUN_DATA;

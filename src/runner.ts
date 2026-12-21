@@ -46,7 +46,7 @@ import { parseJudge } from "./judge-verdict.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
 import { EGRESS_ENV, MODEL_KEY_NAME, addGrant, capGrantSites, grantRefusals, grantModelKey, inheritCeiling, refuseGrant, putBackInHeaderBlock, replaceSpans, isModelKeyName, hostOf, placeholderNames, proxyModelEnv, unsubstitute, type EgressGrant } from "./egress.ts";
 import { skillEffort, SKILL_EFFORT_TOKEN } from "./engine-loop.ts";
-import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, type SupplyAnswer } from "./model-supply.ts";
+import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, operatorDoorEnv, providerOfModel, supplyModelId, supplyModelName, supplyProviderBlock, supplyProviderOfToken, type SupplyAnswer } from "./model-supply.ts";
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { doorSentence, explainRefusal, modelErrorForPerson, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
@@ -165,7 +165,7 @@ import { fingerprint, mergeRuntimes, parseRuntime, prepareRuntime, stepInstallEn
 import { buildInstallTool, INSTALL_TOOL } from "./install-tool.ts";
 import { dataRoot } from "./paths.ts";
 import { materializeFiles, harvestFiles, getFile } from "./storage.ts";
-import { readStorageBaseline, writeStorageBaseline } from "./step-state.ts";
+import { readSecretHashes, writeSecretHashes, clearStorageRecovery, readStorageBaseline, writeStorageBaseline } from "./step-state.ts";
 import { chooseExecutor, ensureImage } from "./container.ts";
 import { stampBundle } from "./okf.ts";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
@@ -1498,6 +1498,167 @@ function webSecretNames(tenant: string, workspace: string, choices: ReturnType<t
   ];
 }
 
+function stepProvider(
+  agentDir: string, tenant: string, workspace: string, front: Record<string, unknown>,
+  stepModel?: string | null | ((front: Record<string, unknown>) => string | undefined),
+) {
+  // Provider: which endpoint the model calls run against. Anthropic by
+  // default; an Anthropic-compatible gateway (z.ai, LiteLLM, OpenRouter) by
+  // declaring one. The format is portable — this is where the runtime stops
+  // being tied to one vendor's endpoint.
+  //
+  //   provider:
+  //     base_url: https://api.z.ai/api/anthropic
+  //     token: ${ZAI_TOKEN}
+  //
+  // The URL sits in git; the token is a ${SECRET} resolved server-side. An
+  // agent's own block wins over the workspace's, like everything else here.
+  // Then the account's own model key (Settings → Models), when it set one:
+  // an account that brings its key need not write a block anywhere.
+  const writtenBlock =
+    (front.provider as Record<string, unknown> | undefined) ?? workspaceFrontmatter(agentDir, tenant).provider;
+  // Own keys (BYOK) as the platform admin allows them (models.byok): off,
+  // a written provider: block refuses the step and a stored key is never
+  // read — every call goes through foldrun's models.
+  const ownKeys = platform.ownModelKeys?.(tenant) ?? true;
+  const fileBlock = ownKeys ? writtenBlock : undefined;
+  // foldrun's models (3 Nov 2026): an account that chose the platform's key
+  // for a provider runs on it here, between its written blocks (which still
+  // win) and its stored key. Chosen but not to be had now — refused, and
+  // the step fails with why (runStep); it never falls to the stored key.
+  let supply: SupplyAnswer = fileBlock
+    ? { kind: "none" }
+    : writtenBlock
+      ? { kind: "refused", reason: OWN_KEYS_OFF }
+      : platform.modelSupply?.(tenant) ?? { kind: "none" };
+  // A model named outright on foldrun's models (23 Nov 2026, `/model`): a
+  // `deepseek/deepseek-chat` runs on DeepSeek whatever provider the account
+  // runs on by default, as the gateway routes the same name — one
+  // subscription, every model behind foldrun's proxy. The platform answers
+  // for that provider on the same terms; refused, the step fails with why.
+  // Tier words and the implicit model stay on the account's provider.
+  // Asked for the account's own provider too (the answer then carries the
+  // named model's output ceiling), and when the account's own provider is
+  // refused now (another may still be had) — never past a provider: block
+  // the account wrote (Codex review).
+  const selected = typeof stepModel === "function" ? stepModel(front) : stepModel ?? front.model;
+  const named = !writtenBlock && (supply.kind !== "none" || platform.platformKeyAllowed(tenant))
+    ? namedSupplyModel(selected)
+    : null;
+  if (named && platform.modelSupply) {
+    supply = platform.modelSupply(tenant, { provider: named.provider, model: named.model });
+  } else if (named && supply.kind === "foldrun" && named.provider !== supply.provider) {
+    supply = { kind: "refused", reason: `${SUPPLY_TITLES[named.provider]}'s models are not offered here` };
+  }
+  /** The id the provider knows, sent in place of `provider/model`. */
+  const modelRoute = named && supply.kind === "foldrun" && supply.provider === named.provider ? named : null;
+  const providerBlock =
+    fileBlock ??
+    (supply.kind === "foldrun"
+      ? supplyProviderBlock(supply.provider, supply.tiers, supply.via, supply.door)
+      : supply.kind === "refused"
+        ? undefined
+        : ownKeys
+          ? accountModelBlock((name) => getSecret(tenant, name)?.value ?? null)
+          : undefined);
+  let providerEnv: Record<string, string> = {};
+  let providerLabel: string | null = null;
+  // Secret values pulled into the provider block, name → value. Kept apart
+  // from providerEnv because a header blob is a poor redaction key: what
+  // must never reach the journal is the credential inside it, not the blob.
+  const providerSecrets: Record<string, string> = {};
+  let missingProviderSecret = false;
+  const providerWarnings: string[] = [];
+  // The declared second supply, resolved the same way. Null when the block
+  // names none; the platform's own fallback still applies to a step that
+  // rides the platform credential.
+  let fallbackEnv: Record<string, string> | null = null;
+  // A Chat-Completions endpoint is reached through the runtime's own
+  // translator; these are its instructions, as values, or null when the
+  // block speaks Anthropic. One for the primary, one for the fallback.
+  let translator: TranslatorSpec | null = null;
+  let fallbackTranslator: TranslatorSpec | null = null;
+  const spec = parseProvider(providerBlock);
+  if (spec) {
+    providerWarnings.push(...spec.warnings);
+    const substitute = (text: string) =>
+      text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
+        // The model key's own names are foldrun's, never a vault secret's.
+        if (isModelKeyName(secretName)) return whole;
+        const hit = getSecret(tenant, secretName, workspace);
+        if (!hit) {
+          missingProviderSecret = true;
+          return whole;
+        }
+        providerSecrets[secretName] = hit.value;
+        return hit.value;
+      });
+    const resolved = substitute(spec.token);
+    if (spec.baseUrl) {
+      const headers = safeHeaders(Object.fromEntries(
+        Object.entries(spec.headers).map(([k, v]) => [k, substitute(v)]),
+      ), providerWarnings);
+      const models = { ...spec.models };
+      const family = modelRoute?.model.toLowerCase();
+      if (modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && isLatestFamily(family)) {
+        // The door resolves the family itself. A direct endpoint needs its latest id.
+        models[family] = supply.door ? family : TIER_DEFAULTS[family];
+      }
+      providerEnv = providerEnvFor({
+        baseUrl: spec.baseUrl,
+        token: resolved,
+        auth: spec.auth,
+        models,
+        headers,
+      });
+      const preset = providerPreset(spec.name);
+      translator = translatorSpecFor({
+        format: spec.format,
+        baseUrl: spec.baseUrl,
+        token: resolved,
+        headers,
+        params: spec.params,
+        name: spec.name,
+        maxTokensParam: preset?.maxTokensParam,
+        reasoningEffort: preset?.reasoningEffort,
+        // The agent's prompts share an opening; the key says so to an
+        // endpoint that routes its cache by one. Only where the preset
+        // says the parameter is understood — elsewhere it is a 400.
+        cacheKey: preset?.promptCacheKey ? promptCacheKey(tenant, workspace, path.basename(agentDir)) : undefined,
+      });
+      // What the run is actually pointed at, in one line: the endpoint, the
+      // tiers this gateway renames, and whether the credential landed.
+      const remapped = Object.entries(models).map(([tier, id]) => `${tier}→${id}`);
+      providerLabel = (spec.name ? `${spec.name} ` : "") + spec.baseUrl + (translator ? " via translator" : "");
+      if (remapped.length) providerLabel += ` (${remapped.join(", ")})`;
+      // An unresolved ${SECRET} would silently fall back to Anthropic's
+      // endpoint with the host's key — say so instead.
+      if (spec.token && resolved === spec.token && spec.token.includes("${")) {
+        providerLabel += " — token secret not set";
+      }
+    }
+    if (spec.fallback?.baseUrl) {
+      const fb = spec.fallback;
+      const headers = safeHeaders(Object.fromEntries(Object.entries(fb.headers).map(([k, v]) => [k, substitute(v)])), providerWarnings);
+      const fbToken = substitute(fb.token);
+      fallbackEnv = providerEnvFor({ baseUrl: fb.baseUrl, token: fbToken, auth: fb.auth, models: fb.models, headers });
+      const fbPreset = providerPreset(fb.name);
+      fallbackTranslator = translatorSpecFor({
+        format: fb.format,
+        baseUrl: fb.baseUrl,
+        token: fbToken,
+        headers,
+        params: fb.params,
+        name: fb.name,
+        maxTokensParam: fbPreset?.maxTokensParam,
+        reasoningEffort: fbPreset?.reasoningEffort,
+      });
+      providerLabel = `${providerLabel ?? "platform"} (fallback: ${fb.name ?? fb.baseUrl})`;
+    }
+  }
+  return { supply, modelRoute, providerEnv, providerLabel, providerSecrets, missingProviderSecret, providerWarnings, fallbackEnv, translator, fallbackTranslator };
+}
+
 export function agentContext(
   agentDir: string,
   tenant: string,
@@ -1924,156 +2085,7 @@ export function agentContext(
   Object.assign(secretScopes, remoteScopes);
   const { missing: missingDeclared } = resolveSecrets(tenant, declared, workspace);
 
-  // Provider: which endpoint the model calls run against. Anthropic by
-  // default; an Anthropic-compatible gateway (z.ai, LiteLLM, OpenRouter) by
-  // declaring one. The format is portable — this is where the runtime stops
-  // being tied to one vendor's endpoint.
-  //
-  //   provider:
-  //     base_url: https://api.z.ai/api/anthropic
-  //     token: ${ZAI_TOKEN}
-  //
-  // The URL sits in git; the token is a ${SECRET} resolved server-side. An
-  // agent's own block wins over the workspace's, like everything else here.
-  // Then the account's own model key (Settings → Models), when it set one:
-  // an account that brings its key need not write a block anywhere.
-  const writtenBlock =
-    (front.provider as Record<string, unknown> | undefined) ?? workspaceFrontmatter(agentDir, tenant).provider;
-  // Own keys (BYOK) as the platform admin allows them (models.byok): off,
-  // a written provider: block refuses the step and a stored key is never
-  // read — every call goes through foldrun's models.
-  const ownKeys = platform.ownModelKeys?.(tenant) ?? true;
-  const fileBlock = ownKeys ? writtenBlock : undefined;
-  // foldrun's models (3 Nov 2026): an account that chose the platform's key
-  // for a provider runs on it here, between its written blocks (which still
-  // win) and its stored key. Chosen but not to be had now — refused, and
-  // the step fails with why (runStep); it never falls to the stored key.
-  let supply: SupplyAnswer = fileBlock
-    ? { kind: "none" }
-    : writtenBlock
-      ? { kind: "refused", reason: OWN_KEYS_OFF }
-      : platform.modelSupply?.(tenant) ?? { kind: "none" };
-  // A model named outright on foldrun's models (23 Nov 2026, `/model`): a
-  // `deepseek/deepseek-chat` runs on DeepSeek whatever provider the account
-  // runs on by default, as the gateway routes the same name — one
-  // subscription, every model behind foldrun's proxy. The platform answers
-  // for that provider on the same terms; refused, the step fails with why.
-  // Tier words and the implicit model stay on the account's provider.
-  // Asked for the account's own provider too (the answer then carries the
-  // named model's output ceiling), and when the account's own provider is
-  // refused now (another may still be had) — never past a provider: block
-  // the account wrote (Codex review).
-  const selected = typeof stepModel === "function" ? stepModel(front) : stepModel ?? front.model;
-  const named = !writtenBlock && (supply.kind !== "none" || platform.platformKeyAllowed(tenant))
-    ? namedSupplyModel(selected)
-    : null;
-  if (named && platform.modelSupply) {
-    supply = platform.modelSupply(tenant, { provider: named.provider, model: named.model });
-  } else if (named && supply.kind === "foldrun" && named.provider !== supply.provider) {
-    supply = { kind: "refused", reason: `${SUPPLY_TITLES[named.provider]}'s models are not offered here` };
-  }
-  /** The id the provider knows, sent in place of `provider/model`. */
-  const modelRoute = named && supply.kind === "foldrun" && supply.provider === named.provider ? named : null;
-  const providerBlock =
-    fileBlock ??
-    (supply.kind === "foldrun"
-      ? supplyProviderBlock(supply.provider, supply.tiers, supply.via, supply.door)
-      : supply.kind === "refused"
-        ? undefined
-        : ownKeys
-          ? accountModelBlock((name) => getSecret(tenant, name)?.value ?? null)
-          : undefined);
-  let providerEnv: Record<string, string> = {};
-  let providerLabel: string | null = null;
-  // Secret values pulled into the provider block, name → value. Kept apart
-  // from providerEnv because a header blob is a poor redaction key: what
-  // must never reach the journal is the credential inside it, not the blob.
-  const providerSecrets: Record<string, string> = {};
-  const providerWarnings: string[] = [];
-  // The declared second supply, resolved the same way. Null when the block
-  // names none; the platform's own fallback still applies to a step that
-  // rides the platform credential.
-  let fallbackEnv: Record<string, string> | null = null;
-  // A Chat-Completions endpoint is reached through the runtime's own
-  // translator; these are its instructions, as values, or null when the
-  // block speaks Anthropic. One for the primary, one for the fallback.
-  let translator: TranslatorSpec | null = null;
-  let fallbackTranslator: TranslatorSpec | null = null;
-  const spec = parseProvider(providerBlock);
-  if (spec) {
-    providerWarnings.push(...spec.warnings);
-    const substitute = (text: string) =>
-      text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
-        // The model key's own names are foldrun's, never a vault secret's.
-        if (isModelKeyName(secretName)) return whole;
-        const hit = getSecret(tenant, secretName, workspace);
-        if (!hit) return whole;
-        providerSecrets[secretName] = hit.value;
-        return hit.value;
-      });
-    const resolved = substitute(spec.token);
-    if (spec.baseUrl) {
-      const headers = safeHeaders(Object.fromEntries(
-        Object.entries(spec.headers).map(([k, v]) => [k, substitute(v)]),
-      ), providerWarnings);
-      const models = { ...spec.models };
-      const family = modelRoute?.model.toLowerCase();
-      if (modelRoute?.provider === "anthropic" && supply.kind === "foldrun" && isLatestFamily(family)) {
-        // The door resolves the family itself. A direct endpoint needs its latest id.
-        models[family] = supply.door ? family : TIER_DEFAULTS[family];
-      }
-      providerEnv = providerEnvFor({
-        baseUrl: spec.baseUrl,
-        token: resolved,
-        auth: spec.auth,
-        models,
-        headers,
-      });
-      const preset = providerPreset(spec.name);
-      translator = translatorSpecFor({
-        format: spec.format,
-        baseUrl: spec.baseUrl,
-        token: resolved,
-        headers,
-        params: spec.params,
-        name: spec.name,
-        maxTokensParam: preset?.maxTokensParam,
-        reasoningEffort: preset?.reasoningEffort,
-        // The agent's prompts share an opening; the key says so to an
-        // endpoint that routes its cache by one. Only where the preset
-        // says the parameter is understood — elsewhere it is a 400.
-        cacheKey: preset?.promptCacheKey ? promptCacheKey(tenant, workspace, path.basename(agentDir)) : undefined,
-      });
-      // What the run is actually pointed at, in one line: the endpoint, the
-      // tiers this gateway renames, and whether the credential landed.
-      const remapped = Object.entries(models).map(([tier, id]) => `${tier}→${id}`);
-      providerLabel = (spec.name ? `${spec.name} ` : "") + spec.baseUrl + (translator ? " via translator" : "");
-      if (remapped.length) providerLabel += ` (${remapped.join(", ")})`;
-      // An unresolved ${SECRET} would silently fall back to Anthropic's
-      // endpoint with the host's key — say so instead.
-      if (spec.token && resolved === spec.token && spec.token.includes("${")) {
-        providerLabel += " — token secret not set";
-      }
-    }
-    if (spec.fallback?.baseUrl) {
-      const fb = spec.fallback;
-      const headers = safeHeaders(Object.fromEntries(Object.entries(fb.headers).map(([k, v]) => [k, substitute(v)])), providerWarnings);
-      const fbToken = substitute(fb.token);
-      fallbackEnv = providerEnvFor({ baseUrl: fb.baseUrl, token: fbToken, auth: fb.auth, models: fb.models, headers });
-      const fbPreset = providerPreset(fb.name);
-      fallbackTranslator = translatorSpecFor({
-        format: fb.format,
-        baseUrl: fb.baseUrl,
-        token: fbToken,
-        headers,
-        params: fb.params,
-        name: fb.name,
-        maxTokensParam: fbPreset?.maxTokensParam,
-        reasoningEffort: fbPreset?.reasoningEffort,
-      });
-      providerLabel = `${providerLabel ?? "platform"} (fallback: ${fb.name ?? fb.baseUrl})`;
-    }
-  }
+  const { supply, modelRoute, providerEnv, providerLabel, providerSecrets, providerWarnings, fallbackEnv, translator, fallbackTranslator } = stepProvider(agentDir, tenant, workspace, front, stepModel);
 
   // Runtime: an agent's own `runtime:` block, else its workspace's. Built once
   // per declaration and cached, so scripts get their dependencies without
@@ -3174,27 +3186,98 @@ async function closeAttemptQuestions(step: StepRecord, tenant: string, runId: st
   if (!done) step.events.push({ t: new Date().toISOString(), type: "info", text: "could not close the attempt's questions on the live line; they may still show as open there until they expire, and an answer to one is not read" });
 }
 
-/** A step, and then whatever its captured calls still hold (captured-calls.ts). */
-/** FOL-808: every secret a run's steps held in this process, value → name,
- *  so the files the run saves at its end are checked against all of them
- *  (a later step's file may hold an earlier step's key). Dropped when the
- *  run's files are saved for the last time. A run picked up on another
- *  machine starts this list again; the shape check needs none of it. */
-const runSecrets = new Map<string, Map<string, string>>();
+/** FOL-808 and FOL-782 use the same credentials, including model supplies. */
+function fileRedactions(
+  liveSecrets: Record<string, string>, remoteLive: Record<string, string>,
+  { providerSecrets, providerEnv, fallbackEnv }: Pick<ReturnType<typeof stepProvider>, "providerSecrets" | "providerEnv" | "fallbackEnv">,
+) {
+  return [
+    ...redactionsFor(liveSecrets),
+    ...redactionsFor(remoteLive),
+    ...redactionsFor(providerSecrets),
+    ...redactionsFor(supplyCredentials("", providerEnv)),
+    // A fallback attempt's supply: the account's, else the operator's; and
+    // the platform's own, which a step with no supply of its own runs on.
+    ...redactionsFor(supplyCredentials("FALLBACK_", fallbackEnv ?? {})),
+    ...redactionsFor(supplyCredentials("OPERATOR_FALLBACK_", platformFallbackEnv() ?? {})),
+    ...redactionsFor(supplyCredentials("PLATFORM_", Object.fromEntries(Object.entries(platformModelEnv()).filter((e): e is [string, string] => typeof e[1] === "string")))),
+  ];
+}
 
-/** The check a run's saved files go through (FOL-808): its secrets so far,
- *  then the shapes any credential has. A run this process has not driven a
- *  step of (picked up after a restart or a park) does not know its earlier
- *  steps' secrets: a file it saves then is marked unless a step here has
- *  run, since a clean shape check proves nothing about an opaque token. */
+// A later file can contain an earlier step's secret. Keep values only for
+// this drive, and never mistake a partially rebuilt list for a clean check.
+const secretHash = (value: string) => crypto.createHash("sha256").update(value).digest("hex");
+const runSecrets = new Map<string, { values: Map<string, string>; complete: boolean; hashes: Set<string>; writing: Promise<void> }>();
+
+async function recordSecrets(root: string, tenant: string, id: string, entries: [string, string][]) {
+  const known = runSecrets.get(id);
+  if (!known) return;
+  rememberSecrets(id, entries);
+  for (const [value] of entries) known.hashes.add(secretHash(value));
+  // Parallel siblings must not overwrite a newer union with an older one.
+  const write = known.writing.then(() => writeSecretHashes(root, tenant, path.basename(root), id, [...known.hashes]));
+  known.writing = write.catch(() => {}); // fail this attempt, but let a retry write the full set
+  await write;
+}
+
+function rememberSecrets(id: string, entries: [string, string][]) {
+  const known = runSecrets.get(id);
+  if (known) for (const [value, name] of entries) if (!known.values.has(value)) known.values.set(value, name);
+}
+
+async function rebuildRunSecrets(tenant: string, workspace: string, run: RunRecord) {
+  const ran = run.steps.filter(s => !s.carriedFrom && (s.startedAt || s.attempts || s.sandbox || s.status === "completed" || s.status === "failed"));
+  const history = await readSecretHashes(workspaceDir(tenant, workspace), tenant, workspace, run.id)
+    .catch(() => ["unknown"]); // An unreadable history is a gap even if no step was saved.
+  // Preserve a gap in legacy history across subsequent attempts and parks.
+  const hashes = new Set(history ?? (ran.length ? ["unknown"] : []));
+  const known = { values: new Map<string, string>(), complete: !hashes.size, hashes, writing: Promise.resolve() };
+  runSecrets.set(run.id, known);
+  if (!hashes.size) return;
+  try {
+    const available = { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) };
+    const seen = new Set<string>();
+    const names = new Set<string>();
+    for (const step of ran) {
+      const bare = !!step.conversationTurn && !!run.context?.compaction;
+      const command = step.run !== undefined;
+      const key = JSON.stringify([step.agent, bare, command]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!isOneSegment(step.agent)) return;
+      const dir = path.join(workspaceDir(tenant, workspace), "agents", step.agent);
+      const front = readFrontmatter(path.join(dir, "agent.md"));
+      // A named platform model selects a route at launch, not a vault
+      // credential. Do not request a second route while checking files.
+      const provider = stepProvider(dir, tenant, workspace, bare ? withoutGrants(front) : front, () => undefined);
+      rememberSecrets(run.id, fileRedactions({}, {}, provider));
+      if (bare || run.context?.shared) continue;
+      if (command) {
+        if (Array.isArray(front.secrets)) for (const name of front.secrets) names.add(String(name));
+        continue;
+      }
+      const web = stepWebProviders(front, workspaceFrontmatter(dir, tenant));
+      for (const name of stepSecretNames(tenant, workspace, front, available, web)) names.add(name);
+      if (!run.allowedHosts) for (const name of remoteSecretNames(parseRemotes(front.remotes))) names.add(name);
+    }
+    const { env } = resolveSecrets(tenant, [...names].filter(name => !isModelKeyName(name)), workspace);
+    // Stored recipes cannot prove which live token a previous attempt used.
+    rememberSecrets(run.id, redactionsFor(env));
+    const rebuilt = new Set([...known.values.keys()].map(secretHash));
+    known.complete = [...hashes].every(hash => rebuilt.has(hash));
+  } catch {
+    // Vault or configuration unavailable. Keep the file, withhold its link.
+  }
+}
+
 function savedFileCheck(runId: string): { check: (bytes: Buffer) => Promise<string | null>; knows: (mark: string) => boolean } {
-  const known = () => runSecrets.get(runId);
+  const known = () => runSecrets.get(runId)?.values;
   return {
     check: async (bytes) => {
       const list = known();
       const found = await secretInBytes(bytes, [...(list ?? new Map<string, string>())]);
-      if (found || list) return found;
-      return "it was saved before the run's own secrets could be checked again (the run was picked up on another machine)";
+      if (found || runSecrets.get(runId)?.complete) return found;
+      return "the run’s secrets could not be checked again when this file was saved";
     },
     // A mark that names a secret is lifted only by a check that holds it.
     knows: (mark) => {
@@ -3207,7 +3290,7 @@ function savedFileCheck(runId: string): { check: (bytes: Buffer) => Promise<stri
 /** The values a step publishing storage/public/ checks against (FOL-782):
  *  every secret the run has held here, the step's own included. */
 function runRedactions(runId: string | undefined, own: [string, string][]): [string, string][] {
-  const all = new Map<string, string>(runId ? runSecrets.get(runId) : undefined);
+  const all = new Map<string, string>(runId ? runSecrets.get(runId)?.values : undefined);
   for (const [v, name] of own) if (!all.has(v)) all.set(v, name);
   return [...all];
 }
@@ -3217,6 +3300,7 @@ function markedLines(marked: { path: string; why: string }[]): string[] {
   return marked.map((m) => `files: ${m.path} — ${m.why}. It is kept as written, but no share link serves it and only editors and above can open it; take the secret out and save it again`);
 }
 
+/** A step, and then whatever its captured calls still hold (captured-calls.ts). */
 async function runStep(...args: Parameters<typeof runStepBody>): ReturnType<typeof runStepBody> {
   try {
     return await runStepBody(...args);
@@ -3805,22 +3889,11 @@ async function runStepBody(
     // What a published file is checked against (FOL-782): the credentials,
     // not the provider's address or model ids, which a report may name.
     // Each source on its own, so two values under one name are both kept.
-    publishRedactions = [
-      ...redactionsFor(liveSecrets),
-      ...redactionsFor(remoteLive),
-      ...redactionsFor(providerSecrets),
-      ...redactionsFor(supplyCredentials("", providerEnv)),
-      // A fallback attempt's supply: the account's, else the operator's; and
-      // the platform's own, which a step with no supply of its own runs on.
-      ...redactionsFor(supplyCredentials("FALLBACK_", fallbackEnv ?? {})),
-      ...redactionsFor(supplyCredentials("OPERATOR_FALLBACK_", platformFallbackEnv() ?? {})),
-      ...redactionsFor(supplyCredentials("PLATFORM_", Object.fromEntries(Object.entries(platformModelEnv()).filter((e): e is [string, string] => typeof e[1] === "string")))),
-    ];
-    if (runId) {
-      const known = runSecrets.get(runId) ?? new Map<string, string>();
-      for (const [v, name] of publishRedactions) if (!known.has(v)) known.set(v, name);
-      runSecrets.set(runId, known);
-    }
+    // Host runtimes also put their search paths in liveSecrets. Only vault
+    // entries have a scope and can be reconstructed on the next drive.
+    const credentials = Object.fromEntries(Object.entries(liveSecrets).filter(([name]) => Object.hasOwn(secretScopes, name)));
+    publishRedactions = fileRedactions(credentials, remoteLive, { providerSecrets, providerEnv, fallbackEnv });
+    if (runId) await recordSecrets(workspaceRootOf(agentDir), tenant, runId, publishRedactions);
 
     // remotes: a secret the vault binds to sites of its own is sent only to
     // them (egress.ts). A remote whose card is on none of them is not sent
@@ -7007,7 +7080,8 @@ function openApiSources(agentDir: string, tenant: string): string[] {
 function supplyCredentials(prefix: string, env: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
-    if (!v) continue;
+    // Exclude routing markers before redactionsFor expands their encoded forms.
+    if (!v || supplyProviderOfToken(v)) continue;
     if (k === "ANTHROPIC_CUSTOM_HEADERS") {
       v.split("\n").forEach((line, i) => {
         const at = line.indexOf(":");
@@ -7512,6 +7586,25 @@ export function requestedRunHosts(raw: unknown): string[] | null | undefined {
   return normalRunHosts(raw as string[]);
 }
 
+function stepSecretNames(
+  tenant: string, workspace: string, front: Record<string, unknown>,
+  available: ReturnType<typeof workspaceTools>, providers: ReturnType<typeof stepWebProviders>,
+) {
+  const toolSecrets = grantedOwnToolNames(front).flatMap(name => {
+    const tool = available[name];
+    if (tool?.kind === "http") return secretsUsedByApi(tool.spec);
+    if (tool?.kind === "mcp") return mcpSecretNames(tool.spec);
+    return tool?.kind === "script" ? scriptSecretNames(tool.spec.secrets) : [];
+  });
+  const inlineMcpSecrets = Object.entries(front.mcpServers ?? {}).flatMap(([name, spec]) => {
+    const tool = parseMcpDef(spec, name);
+    return tool?.kind === "mcp" ? mcpSecretNames(tool.spec) : [];
+  });
+  return [...(Array.isArray(front.secrets) ? front.secrets.map(String) : []),
+    ...parseApis(front.apis).flatMap(secretsUsedByApi), ...toolSecrets, ...inlineMcpSecrets,
+    ...webSecretNames(tenant, workspace, providers)];
+}
+
 /** A held run can name only hosts inside its declared network policy. */
 export function launchAllowedHosts(
   tenant: string, workspace: string,
@@ -7538,20 +7631,8 @@ export function launchAllowedHosts(
     if (!layers.some(layer => readNetwork(layer.network).setting)) continue;
     const configured = agents.get(agent);
     const command = step.run !== undefined && agent === step.agent;
-    const toolSecrets = grantedOwnToolNames(front).flatMap(name => {
-      const tool = available[name];
-      if (tool?.kind === "http") return secretsUsedByApi(tool.spec);
-      if (tool?.kind === "mcp") return mcpSecretNames(tool.spec);
-      return tool?.kind === "script" ? scriptSecretNames(tool.spec.secrets) : [];
-    });
-    const inlineMcpSecrets = Object.entries(front.mcpServers ?? {}).flatMap(([name, spec]) => {
-      const tool = parseMcpDef(spec, name);
-      return tool?.kind === "mcp" ? mcpSecretNames(tool.spec) : [];
-    });
     const providers = stepWebProviders(front, { ...teamNetworkFront, ...projectNetworkFront });
-    const names = [...(Array.isArray(front.secrets) ? front.secrets.map(String) : []),
-      ...parseApis(front.apis).flatMap(secretsUsedByApi), ...toolSecrets, ...inlineMcpSecrets,
-      ...webSecretNames(tenant, workspace, providers)];
+    const names = stepSecretNames(tenant, workspace, front, available, providers);
     const bound = names.length ? secretSites(tenant, [...new Set(names)], workspace) : {};
     const providerHosts: string[] = [];
     if (!command) {
@@ -8063,18 +8144,26 @@ export function finishBudgetStop(run: RunRecord): void {
   run.status = "failed";
 }
 
-async function harvestRunFiles(tenant: string, workspace: string, id: string) {
-  const changedFrom = await readStorageBaseline(workspaceDir(tenant, workspace), tenant, workspace, id);
-  return harvestFiles(tenant, workspace, `run:${id}`, { changedFrom: changedFrom ?? {}, maxFirst: true, ...savedFileCheck(id) });
+async function harvestRunFiles(tenant: string, workspace: string, id: string, changedFrom: Record<string, string> | undefined) {
+  // Without our own baseline even a conflict copy could publish stale bytes.
+  if (!changedFrom) return { saved: [], errors: [], marked: [] };
+  return harvestFiles(tenant, workspace, `run:${id}`, { changedFrom, maxFirst: true, ...savedFileCheck(id) });
 }
 
-async function harvestQuietly(tenant: string, workspace: string, run: RunRecord): Promise<void> {
+function logHarvestError(step: StepRecord | undefined, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  step?.events.push({ t: new Date().toISOString(), type: "error", text: `files: ${message}` });
+}
+
+async function harvestQuietly(tenant: string, workspace: string, run: RunRecord, driveBaseline: Record<string, string> | undefined): Promise<void> {
+  const last = run.steps.findLast((s) => !s.carriedFrom && s.status !== "pending") ?? run.steps.find(s => !s.carriedFrom);
   try {
-    const { marked } = await harvestRunFiles(tenant, workspace, run.id);
-    const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
+    const { marked, errors } = await harvestRunFiles(tenant, workspace, run.id, driveBaseline);
     for (const line of markedLines(marked)) last?.events.push({ t: new Date().toISOString(), type: "error", text: line });
-  } catch {
-    // bookkeeping only
+    for (const error of errors) logHarvestError(last, error);
+    if (driveBaseline && !errors.length) clearStorageRecovery(workspaceDir(tenant, workspace), run.id);
+  } catch (err) {
+    logHarvestError(last, err);
   } finally {
     // Parked: the run may finish on another machine, and this process keeps
     // no credential of a run it is not driving.
@@ -8204,6 +8293,7 @@ function driveRunInner(
   }
   const pDir = workspaceDir(tenant, workspace);
   const runRoot = pDir;
+  let driveBaseline: Record<string, string> | undefined;
   /**
    * Persist the run — carrying forward a stop that arrived while we were busy.
    *
@@ -8446,6 +8536,14 @@ function driveRunInner(
         // (a rollback mid-run) keeps the normal end, so the work its finished
         // steps did is kept (Codex r2).
         refusedBeforeStart = !run.drivenAt;
+        if (!refusedBeforeStart) {
+          try {
+            driveBaseline = await readStorageBaseline(runRoot, tenant, workspace, run.id, "recovery");
+            if (driveBaseline) await rebuildRunSecrets(tenant, workspace, run);
+          } catch (err) {
+            logHarvestError(run.steps.find(s => !s.carriedFrom), err);
+          }
+        }
         const at = new Date().toISOString();
         // A step a newer driver left running, or left pending to re-attach
         // to its sandbox, may still have that sandbox: ended here, as
@@ -8485,6 +8583,15 @@ function driveRunInner(
       // as it starts — a deploy's revision is its commit, and an edit through
       // /source makes one too. A re-run comes through here as well.
       const firstDrive = !run.drivenAt;
+      // Older queues copy source times onto pending steps. Keep the carried
+      // history and never reset a genuine start when a room wait resumes.
+      if (firstDrive && run.rerunOf) {
+        for (const step of run.steps) {
+          if (step.carriedFrom || step.status !== "pending") continue;
+          delete step.startedAt;
+          delete step.finishedAt;
+        }
+      }
       // The first pick-up is the start: whatever an earlier run's copy-back left on THIS disk is cleared (FOL-399).
       if (firstDrive) resetAgentOutputs(runRoot, run);
       run.drivenAt ??= new Date().toISOString();
@@ -8666,33 +8773,33 @@ function driveRunInner(
       // disk, and materializing first wrote the store's older copy over it.
       // On 6 Oct 2026 a worker restart put reddit-desk's 2 Oct post back over
       // that morning's draft, and a rerun from the validator would have
-      // posted it a second time. So a run that has been here before (its
-      // baseline is on disk) stores what it changed first; files it did not
-      // touch still come fresh from the store.
+      // posted it a second time. Only recover on the disk that materialized
+      // the latest drive. Another worker can have an unrelated stale mirror.
       // A baseline that cannot be READ is not "never here": materializing
       // then would be the 6 Oct overwrite again. The error stands and the
       // step fails as any store fault does (review, 12 Nov 2026).
-      const changedFrom = await readStorageBaseline(runRoot, tenant, workspace, run.id);
+      await rebuildRunSecrets(tenant, workspace, run);
+      const fileStep = run.steps.find(s => !s.carriedFrom);
+      const changedFrom = await readStorageBaseline(runRoot, tenant, workspace, run.id, "recovery");
       if (changedFrom) {
         try {
-          const { saved, marked } = await harvestFiles(tenant, workspace, `run:${run.id}`, { changedFrom, maxFirst: true, ...savedFileCheck(run.id) });
-          for (const line of markedLines(marked)) run.steps[0]?.events.push({ t: new Date().toISOString(), type: "error", text: line });
-          if (saved.length) {
-            run.steps[0]?.events.push({
-              t: new Date().toISOString(),
-              type: "info",
-              text: `files: kept ${saved.join(", ")} written before the run was picked up again`,
-            });
+          const { saved, marked, errors } = await harvestFiles(tenant, workspace, `run:${run.id}`, { changedFrom, maxFirst: true, ...savedFileCheck(run.id) });
+          for (const line of markedLines(marked)) fileStep?.events.push({ t: new Date().toISOString(), type: "error", text: line });
+          for (const error of errors) logHarvestError(fileStep, error);
+          const text = `files: kept ${saved.join(", ")} written before the run was picked up again`;
+          if (saved.length && fileStep && !fileStep.events.some(e => e.text === text)) {
+            fileStep.events.push({ t: new Date().toISOString(), type: "info", text });
           }
-        } catch {
-          // the materialize below still runs; at worst this is the old behaviour
+        } catch (err) {
+          logHarvestError(fileStep, err);
         }
       }
       try {
         const baseline: Record<string, string> = {};
         const brought = await materializeFiles(tenant, workspace, baseline);
+        driveBaseline = baseline;
         if (brought.length) {
-          run.steps[0]?.events.push({
+          fileStep?.events.push({
             t: new Date().toISOString(),
             type: "info",
             text: `files: ${brought.length} brought into the project`,
@@ -8702,16 +8809,12 @@ function driveRunInner(
       } catch (err) {
         // A file store that is down must not take the run with it: most flows
         // never touch storage/, and the ones that do will fail their own verify.
-        run.steps[0]?.events.push({
+        fileStep?.events.push({
           t: new Date().toISOString(),
           type: "error",
           text: `files: could not be brought in — ${err instanceof Error ? err.message : String(err)}`,
         });
       }
-      // From here this process drives the run: what its files are checked
-      // against is what its steps hold here (FOL-808, savedFileCheck).
-      if (!runSecrets.has(run.id)) runSecrets.set(run.id, new Map());
-
       const orderedGroups = () => orderedRunGroups(run.steps);
       let ordered = orderedGroups();
 
@@ -9139,7 +9242,7 @@ function driveRunInner(
             // Back to the queue with a not-before — a three-day wait must
             // not hold a worker slot, a process, or survive on either. The
             // files so far are stored first, as at an approval park.
-            await harvestQuietly(tenant, workspace, run);
+            await harvestQuietly(tenant, workspace, run, driveBaseline);
             run.status = "queued";
             run.parkedAt = new Date().toISOString();
             parked = true;
@@ -9461,7 +9564,7 @@ function driveRunInner(
             // publish, and the Storage page answers "what did it make" while
             // the person decides. Unchanged files are skipped by hash, and
             // the local copies stay for the resumed step to read.
-            await harvestQuietly(tenant, workspace, run);
+            await harvestQuietly(tenant, workspace, run, driveBaseline);
             // The gate has been on the record — and in an inbox — since the
             // save above, so a decision can land while the harvest runs.
             // The API wrote it to disk; it did not enqueue a resume, because
@@ -10376,7 +10479,7 @@ function driveRunInner(
           save();
         }
         if (!endedByCheck && !refusedHere && opts.parkOnApproval && launching.some((s) => s.status === "pending" && s.roomWait)) {
-          await harvestQuietly(tenant, workspace, run);
+          await harvestQuietly(tenant, workspace, run, driveBaseline);
           run.status = "queued";
           run.parkedAt = new Date().toISOString();
           parked = true;
@@ -10985,8 +11088,8 @@ function driveRunInner(
           // table. On failure too: a failed run's half-written artifact is
           // usually the one worth looking at.
           try {
-            const { saved, errors, marked } = await harvestRunFiles(tenant, workspace, run.id);
-            const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
+            const { saved, errors, marked } = await harvestRunFiles(tenant, workspace, run.id, driveBaseline);
+            const last = run.steps.findLast((s) => !s.carriedFrom && s.status !== "pending") ?? run.steps.find(s => !s.carriedFrom);
             for (const line of markedLines(marked)) last?.events.push({ t: new Date().toISOString(), type: "error", text: line });
             if (saved.length) {
               last?.events.push({

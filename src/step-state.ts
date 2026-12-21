@@ -1,11 +1,11 @@
 // What a step was handed and started from, kept beside its run (FOL-126 phase 7).
 //
-// Three small records, all platform-owned and never staged into a sandbox:
+// Small records, all platform-owned and never staged into a sandbox:
 //   handed-in  the hash of every file a driver put in the pod (copy-back diff)
 //   base       the revisions the stage-in started from (RunBase)
-//   storage    the storage/ index as it was when the run first materialized it
-//              (its existence is "this run has been here before" — a worker
-//              that picks a run up again stores what it changed first)
+//   secrets    hashes of credentials used across attempts
+//   storage    the latest materialized hashes and drive token. Only the
+//              matching local marker allows recovery before materialization.
 //
 // With a database and `runs.step_state_store` on they are rows (records port,
 // table run_step_state), deleted with the run, the workspace and the account.
@@ -16,11 +16,12 @@
 // "none" means "start again from scratch", and that is not what a database
 // that is down means.
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { records } from "./records.ts";
 
-export type StepStateKind = "handed-in" | "base" | "storage" | "test-writes";
+export type StepStateKind = "handed-in" | "base" | "storage" | "test-writes" | "secrets";
 
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 const okIds = (runId: string, ref: string) => SAFE.test(runId) && (ref === "" || SAFE.test(ref));
@@ -74,24 +75,76 @@ export async function dropStepState(tenant: string | undefined, workspace: strin
 
 const baselineFile = (workspaceRoot: string, runId: string): string => path.join(workspaceRoot, "runs", runId, "storage-baseline.json");
 
-const asHashes = (v: unknown): Record<string, string> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, string>) : undefined);
+const driveMarker = (root: string, runId: string) => path.join(root, "runs", runId, "storage-drive");
 
-/** The storage index this run first materialized, or undefined: it has not been here. */
-export async function readStorageBaseline(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string): Promise<Record<string, string> | undefined> {
-  const row = asHashes(await getStepState(tenant, workspace, runId, "storage", ""));
-  if (row) return row;
-  const file = baselineFile(workspaceRoot, runId);
-  if (!fs.existsSync(file)) return undefined;
-  try {
-    return asHashes(JSON.parse(fs.readFileSync(file, "utf8")));
-  } catch {
-    return undefined;
+export function clearStorageRecovery(root: string, runId: string): void {
+  fs.rmSync(driveMarker(root, runId), { force: true });
+}
+
+/** Legacy hash maps still protect conditional writes, but prove no disk ownership. */
+export async function readStorageBaseline(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string, mode: "harvest" | "recovery" = "harvest"): Promise<Record<string, string> | undefined> {
+  let data = await getStepState(tenant, workspace, runId, "storage", "");
+  if (data == null) {
+    try {
+      data = JSON.parse(fs.readFileSync(baselineFile(workspaceRoot, runId), "utf8"));
+    } catch {
+      return undefined;
+    }
   }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  if ("hashes" in data && data.hashes && typeof data.hashes === "object" && !Array.isArray(data.hashes)) {
+    if (mode === "recovery") {
+      if (!("token" in data) || typeof data.token !== "string" || !data.token) return undefined;
+      try {
+        if (fs.readFileSync(driveMarker(workspaceRoot, runId), "utf8") !== data.token) return undefined;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        return undefined;
+      }
+    }
+    return data.hashes as Record<string, string>;
+  }
+  return mode === "recovery" ? undefined : data as Record<string, string>;
 }
 
 export async function writeStorageBaseline(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string, hashes: Record<string, string>): Promise<void> {
-  if (await putStepState(tenant, workspace, runId, "storage", "", hashes)) return;
+  const baseline = { token: randomUUID(), hashes };
   const file = baselineFile(workspaceRoot, runId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(hashes));
+  if (!await putStepState(tenant, workspace, runId, "storage", "", baseline)) {
+    fs.writeFileSync(file, JSON.stringify(baseline));
+  }
+  // Never replicate this marker through the records port.
+  fs.writeFileSync(driveMarker(workspaceRoot, runId), baseline.token);
+}
+
+// Keep these out of the run record served to viewers. An empty list proves
+// a secretless attempt, while missing history cannot clear a protective mark.
+const secretFile = (root: string, id: string) => path.join(root, "runs", id, "secret-hashes.json");
+
+export async function readSecretHashes(root: string, tenant: string, workspace: string, id: string): Promise<string[] | undefined> {
+  let data = await getStepState(tenant, workspace, id, "secrets", "");
+  if (data === undefined) {
+    try {
+      data = JSON.parse(fs.readFileSync(secretFile(root, id), "utf8"));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw err;
+    }
+  }
+  if (!Array.isArray(data) || !data.every(h => typeof h === "string")) throw new Error("Invalid run secret hashes");
+  return data;
+}
+
+export async function writeSecretHashes(root: string, tenant: string, workspace: string, id: string, hashes: string[]) {
+  if (await putStepState(tenant, workspace, id, "secrets", "", hashes)) return;
+  const file = secretFile(root, id);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(hashes));
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }

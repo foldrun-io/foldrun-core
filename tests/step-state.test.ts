@@ -48,13 +48,13 @@ function fakePort(opts: { on?: () => boolean; onFiles?: boolean; failReads?: boo
 }
 const runDir = (run: string) => path.join(ws, "runs", run);
 
-test("with rows on, what a step was handed lives in the database and nothing is written under the run", async () => {
+test("with rows on, what a step was handed lives in the database and only the drive marker is local", async () => {
   const rows = fakePort();
   await writeHandedIn(ws, "run-1", "pod-a", { "a.md": "h1" }, "acme");
   await writeBaseRevision(ws, "run-1", "pod-a", { workspace: "w1", state: null }, "acme");
   await writeStorageBaseline(ws, "acme", "desk", "run-1", { "post.json": "s1" });
   assert.equal(rows.size, 3);
-  assert.equal(fs.existsSync(runDir("run-1")), false, "no file on the volume");
+  assert.deepEqual(fs.readdirSync(runDir("run-1")), ["storage-drive"]);
   assert.deepEqual(await readHandedIn(ws, "run-1", "pod-a", "acme"), { "a.md": "h1" });
   assert.deepEqual(await readBaseRevision(ws, "run-1", "pod-a", "acme"), { workspace: "w1", state: null });
   assert.deepEqual(await readStorageBaseline(ws, "acme", "desk", "run-1"), { "post.json": "s1" });
@@ -142,6 +142,38 @@ test("the runner does not read a failed baseline as 'first visit'", () => {
   // Source-level: the call must not swallow the error (the overwrite it guards
   // against needs a worker crash plus a database fault to stage in a test).
   const src = fs.readFileSync(new URL("../src/runner.ts", import.meta.url), "utf8");
-  assert.match(src, /const changedFrom = await readStorageBaseline\(runRoot, tenant, workspace, run\.id\);/);
+  assert.match(src, /const changedFrom = await readStorageBaseline\(runRoot, tenant, workspace, run\.id, "recovery"\);/);
   assert.doesNotMatch(src, /readStorageBaseline\([^)]*\)\.catch\(/);
+});
+
+test("only the last materializing disk can recover, even with identical hashes", async () => {
+  fakePort();
+  const other = path.join(root, "other", "desk");
+  const hashes = { "post.json": "s1" };
+  const recover = (dir: string) => readStorageBaseline(dir, "acme", "desk", "run-1", "recovery");
+  await writeStorageBaseline(ws, "acme", "desk", "run-1", hashes);
+  assert.deepEqual(await recover(ws), hashes);
+  assert.equal(await recover(other), undefined);
+  await writeStorageBaseline(other, "acme", "desk", "run-1", hashes);
+  assert.equal(await recover(ws), undefined);
+  assert.deepEqual(await recover(other), hashes);
+});
+
+test("a legacy baseline protects writes without authorizing recovery", async () => {
+  const hashes = { hashes: "sha", token: "another-sha" };
+  fs.mkdirSync(runDir("old"), { recursive: true });
+  fs.writeFileSync(path.join(runDir("old"), "storage-baseline.json"), JSON.stringify(hashes));
+  assert.deepEqual(await readStorageBaseline(ws, "acme", "desk", "old"), hashes);
+  assert.equal(await readStorageBaseline(ws, "acme", "desk", "old", "recovery"), undefined);
+});
+
+test("a marker read error other than absence stops recovery", async () => {
+  fakePort();
+  await writeStorageBaseline(ws, "acme", "desk", "run-1", {});
+  const marker = path.join(runDir("run-1"), "storage-drive");
+  fs.unlinkSync(marker);
+  const recover = () => readStorageBaseline(ws, "acme", "desk", "run-1", "recovery");
+  assert.equal(await recover(), undefined);
+  fs.mkdirSync(marker);
+  await assert.rejects(recover(), { code: "EISDIR" });
 });
