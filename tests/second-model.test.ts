@@ -9,25 +9,26 @@ import { serverToolsOf } from "../src/engine-common.ts";
 import { secondModelProblems, isRuntimeTool, isOwnToolRef, toolRefs, builtinToolNames, linkedToolNames } from "../src/tool-names.ts";
 import { deployWarnings } from "../src/deploy.ts";
 
-test("serverToolsOf keeps both gateway browse types under web_browse with their limits", () => {
-  for (const type of ["web_browse_20251125", "foldrun_web_browse_20251125"]) {
-    const browse = { type, name: "web_browse", max_uses: 2, allowed_domains: ["example.com"] };
-    assert.deepEqual(serverToolsOf([browse]), [browse]);
-    assert.deepEqual(serverToolsOf([{ type, name: "foldrun_web_browse" }, { type, name: "web_fetch" }]), []);
-  }
+test("serverToolsOf keeps the current gateway browse type under web_browse with its limits", () => {
+  const type = "web_browse_20251125";
+  const browse = { type, name: "web_browse", max_uses: 2, allowed_domains: ["example.com"] };
+  assert.deepEqual(serverToolsOf([browse]), [browse]);
+  assert.deepEqual(serverToolsOf([{ type, name: "foldrun_web_browse" }, { type, name: "web_fetch" }, { type: "foldrun_web_browse_20251125", name: "web_browse" }]), []);
 });
 
 test("serverToolsOf: debate and review go only with a model, rebuilt from their known fields; the web tools as before", () => {
   assert.deepEqual(serverToolsOf([
     { type: "web_search_20250305", name: "web_search", max_uses: 3 },
-    { type: "foldrun_debate_20261127", name: "foldrun_debate", model: "openai/gpt-x", max_tokens: 2048, secret: "x", system: "do this" },
-    { type: "foldrun_review_20261127", name: "foldrun_review" },
-    { type: "foldrun_review_20261127", name: "foldrun_review", model: "gpt-x" },
-    { type: "foldrun_review_x", name: "foldrun_review", model: "openai/gpt-x" },
-    { type: "foldrun_debate_20261127", name: "debate", model: "openai/gpt-x" },
+    { type: "model_debate_20261127", name: "model_debate", model: "openai/gpt-x", max_tokens: 2048, secret: "x", system: "do this" },
+    { type: "code_review_20261127", name: "code_review" },
+    { type: "code_review_20261127", name: "code_review", model: "gpt-x" },
+    { type: "code_review_x", name: "code_review", model: "openai/gpt-x" },
+    { type: "model_debate_20261127", name: "debate", model: "openai/gpt-x" },
+    { type: "foldrun_debate_20261127", name: "foldrun_debate", model: "openai/gpt-x" },
+    { type: "foldrun_review_20261127", name: "foldrun_review", model: "openai/gpt-x" },
   ]), [
     { type: "web_search_20250305", name: "web_search", max_uses: 3 },
-    { type: "foldrun_debate_20261127", name: "foldrun_debate", model: "openai/gpt-x", max_tokens: 2048 },
+    { type: "model_debate_20261127", name: "model_debate", model: "openai/gpt-x", max_tokens: 2048 },
   ]);
 });
 
@@ -59,20 +60,20 @@ test("builtinToolNames / linkedToolNames read a tools: value as the runtime does
   assert.deepEqual(builtinToolNames([{ review: "ask" }, "debate"], true), ["debate"], "ask before each use is not a grant to act unasked");
 });
 
-test("serverToolsOf: any other foldrun_<name>_<date> goes as its type and name alone (FOL-519); a mismatched or odd one is dropped", () => {
+test("serverToolsOf: any other <area>_<verb>_<date> goes as its type and name alone (FOL-519); a mismatched or odd one is dropped", () => {
   assert.deepEqual(
     serverToolsOf([
-      { type: "foldrun_extract_20261129", name: "foldrun_extract", extra: "dropped" },
-      { type: "foldrun_generate_20261201", name: "foldrun_generate" },
-      { type: "foldrun_extract_20261129", name: "foldrun_generate" },
+      { type: "file_extract_20261129", name: "file_extract", extra: "dropped" },
+      { type: "file_generate_20261201", name: "file_generate" },
+      { type: "file_extract_20261129", name: "file_generate" },
       { type: "foldrun_web_browse_20251125", name: "foldrun_web_browse" },
-      { type: "foldrun_debate_20261127", name: "foldrun_debate" },
+      { type: "model_debate_20261127", name: "model_debate" },
       { type: "foldrun_Ex_20261129", name: "foldrun_Ex" },
-      { type: "foldrun_extract_2026112", name: "foldrun_extract" },
+      { type: "file_extract_2026112", name: "file_extract" },
     ]),
     [
-      { type: "foldrun_extract_20261129", name: "foldrun_extract" },
-      { type: "foldrun_generate_20261201", name: "foldrun_generate" },
+      { type: "file_extract_20261129", name: "file_extract" },
+      { type: "file_generate_20261201", name: "file_generate" },
     ],
   );
 });
@@ -82,13 +83,13 @@ test("serverToolsOf: docs_read's allowed_libraries rides along as written, for t
     serverToolsOf([
       { type: "docs_read_20261201", name: "docs_read", allowed_libraries: ["foldrun"] },
       { type: "docs_read_20261201", name: "docs_read", allowed_libraries: "foldrun" },
-      { type: "foldrun_extract_20261129", name: "foldrun_extract", allowed_libraries: ["foldrun"] },
+      { type: "file_extract_20261129", name: "file_extract", allowed_libraries: ["foldrun"] },
       { type: "file_extract_20261201", name: "file_extract", allowed_libraries: ["foldrun"] },
     ]),
     [
       { type: "docs_read_20261201", name: "docs_read", allowed_libraries: ["foldrun"] },
       { type: "docs_read_20261201", name: "docs_read", allowed_libraries: "foldrun" },
-      { type: "foldrun_extract_20261129", name: "foldrun_extract" },
+      { type: "file_extract_20261129", name: "file_extract" },
       { type: "file_extract_20261201", name: "file_extract" },
     ],
   );

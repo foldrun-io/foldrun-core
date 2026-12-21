@@ -11,7 +11,7 @@ import { TOOL_TITLES, toolTitle, toolPlace, toolTag, toolRowsForGrant, grantTitl
 /** The pre-contract fields of a title (id, title, hue). */
 const base = ({ id, title, hue }: { id: string; title: string; hue: string }) => ({ id, title, hue });
 
-const KODER = ["Bash", "bash", "bash_outside", "Read", "Write", "Edit", "Glob", "Grep", "Symbols", "cloud_jobs", "web", "web_search", "web_fetch", "session_send", "agent", "ask_person", "todo_write", "todo_read", "foldrun_extract", "foldrun_debate", "foldrun_review", "web_browse", "docs_read", "code_run"];
+const KODER = ["Bash", "bash", "bash_outside", "Read", "Write", "Edit", "Glob", "Grep", "Symbols", "cloud_jobs", "web", "web_search", "web_fetch", "session_send", "agent", "ask_person", "todo_write", "todo_read", "file_extract", "model_debate", "code_review", "web_browse", "docs_read", "code_run"];
 const PLATFORM = ["MultiEdit", "NotebookEdit", "LS", "install", "extract_text", "docs", "video", "foldrun_generate", "debate", "review", "ask", "peers_list", "peers_message", "recall_runs", "read_run", "recall_desk_runs", "read_desk_run", "search_files", "TodoWrite", "Agent", "Task", "delegate", "WebSearch", "WebFetch", "a2a_send", "a2a_status", "a2a_reply", "a2a_cancel"];
 const SERVER = ["mcp__foldrun_text__extract_text", "mcp__foldrun_ask__ask_person", "mcp__foldrun_peers__peers_list", "mcp__foldrun_peers__peers_message", "mcp__foldrun_history__recall_runs", "mcp__foldrun_history__read_run", "mcp__foldrun_desks__recall_desk_runs", "mcp__foldrun_desks__read_desk_run", "mcp__foldrun_search__search_files", "mcp__foldrun_install__install"];
 
@@ -49,8 +49,8 @@ test("web and extract take their action from the input", () => {
   assert.equal(toolTitle("web_browse").title, "Browse");
   assert.equal(toolTitle("web", { action: "fetch" }).title, "Fetch");
   assert.equal(toolTitle("web", { url: "https://x.io" }).title, "Browse");
-  assert.equal(toolTitle("foldrun_extract", { url: "https://x.io/a.mp3" }).title, "Transcribe");
-  assert.equal(toolTitle("foldrun_extract", { url: "https://x.io/a.pdf" }).title, "Extract");
+  assert.equal(toolTitle("file_extract", { url: "https://x.io/a.mp3" }).title, "Transcribe");
+  assert.equal(toolTitle("file_extract", { url: "https://x.io/a.pdf" }).title, "Extract");
 });
 
 test("consult_<name> and call_<api> name their target", () => {
@@ -219,7 +219,7 @@ test("the resolver contract: id, variant, params, hue; screens never compare Eng
   assert.deepEqual(t("web"), { id: "web", variant: "any", params: {}, title: "Web" });
   assert.deepEqual(t("web", {}), { id: "web", variant: "any", params: {}, title: "Web" });
   assert.deepEqual(t("extract_text"), { id: "extract", variant: "text", params: {}, title: "Extract" });
-  assert.deepEqual(t("foldrun_extract", { url: "https://x.io/a.mp4" }), { id: "extract", variant: "transcribe", params: {}, title: "Transcribe" });
+  assert.deepEqual(t("file_extract", { url: "https://x.io/a.mp4" }), { id: "extract", variant: "transcribe", params: {}, title: "Transcribe" });
   assert.deepEqual(t("a2a_send", { remote: "billing" }, { remotes: ["billing"] }), { id: "a2a_send", variant: "to", params: { name: "billing" }, title: "Message billing" });
   assert.deepEqual(t("a2a_send"), { id: "a2a_send", variant: "any", params: {}, title: "Message" });
   assert.deepEqual(t("consult_reviewer"), { id: "consult", variant: "name", params: { name: "reviewer" }, title: "Consult reviewer" });
@@ -262,7 +262,7 @@ test("grantTitles lists a grant's variants as ids, not English", () => {
 test("a recorded tool call carries only the resolver's id, variant and short names, never the input", async () => {
   const { toolDisplay } = await import("../src/step-exec.ts");
   assert.deepEqual(toolDisplay("web_fetch", { url: "https://x.io/?token=SECRET" }), { id: "web", variant: "fetch", params: {} });
-  assert.deepEqual(toolDisplay("foldrun_extract", { url: "https://x.io/a.mp3?sig=SECRET" }), { id: "extract", variant: "transcribe", params: {} });
+  assert.deepEqual(toolDisplay("file_extract", { url: "https://x.io/a.mp3?sig=SECRET" }), { id: "extract", variant: "transcribe", params: {} });
   const d = toolDisplay("a2a_send", { remote: "r".repeat(500), message: "SECRET" }, { remoteNames: ["billing"] });
   assert.deepEqual(d, { id: "a2a_send", variant: "any", params: {} });
   assert.ok(!JSON.stringify(d).includes("SECRET"));

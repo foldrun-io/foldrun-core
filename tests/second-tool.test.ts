@@ -138,6 +138,9 @@ test("the runner grants the tools and the lease's door for them, and says why it
   // Same provider or not is decided at launch, for the model actually sent (model-supply.test.ts).
   const denied = ctx(mk("denied", "tools: [debate, review]\nsecond_model: openai/gpt-x\ndisallowedTools: [review]\n"));
   assert.deepEqual(denied.second?.tools, ["debate"]);
+  const legacy = ctx(mk("legacy", "tools: [debate, review]\nsecond_model: openai/gpt-x\ndisallowedTools: [foldrun_debate, foldrun_review]\n"));
+  assert.equal(legacy.second, null);
+  assert.ok(!legacy.allowed.some((name) => name.startsWith("mcp__foldrun_second__")));
   const asking = ctx(mk("asking", "tools:\n  - read\n  - review: ask\nsecond_model: openai/gpt-x\n"));
   assert.equal(asking.second, null);
   assert.ok(asking.providerWarnings.some((w) => /review: ask/.test(w)), asking.providerWarnings.join("\n"));

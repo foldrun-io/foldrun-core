@@ -10,6 +10,7 @@ import { skillInvoke, skillPortability, skillFlagProblem, type CodexSkillMeta } 
 import { resolveEffort, retiredModelWord, retiredModelMessage, parseDuration, parseInstant, parseRate, STEP_OPTION_KEYS, REMOVED_OUTPUT_FIELD, debouncesKeyedDeliveries, KEYED_DEBOUNCE_PROBLEM } from "./store.ts";
 import { MAX_TURNS_CAP, turnCap } from "./config-caps.ts";
 import { readLimits } from "./limits.ts";
+import { builtinToolNames, renamedDenial } from "./tool-names.ts";
 import { budgetProblem } from "./budget.ts";
 import { cronProblem, parseCron, cronCanFire } from "./cron.ts";
 import { SECRET_NAME } from "./secrets.ts";
@@ -227,6 +228,13 @@ export function frontmatterProblems(
       const why = computeProblem(value, "agent");
       if (why) out.push({ key, rule: typeOf(value) === "object" ? "config/invalid-value" : "config/wrong-type", level: "error", message: `\`compute:\` ${why}` });
       continue;
+    }
+    if (key === "limits" || key === "disallowedTools" || key === "tools") {
+      const names = key === "limits" ? Object.keys(value ?? {}) : builtinToolNames(value);
+      for (const name of new Set(names)) {
+        const renamed = renamedDenial(name);
+        if (renamed) out.push({ key, rule: "config/invalid-value", level: "warn", message: key === "tools" ? `tools: "${name}" was renamed; grant it as "${name === "foldrun_review" ? "review" : "debate"}"` : `${key}: "${name}" was renamed to "${renamed}"` });
+      }
     }
     if (spec.validated || value === null || value === undefined) continue;
     const want = Array.isArray(spec.type) ? spec.type : [spec.type];

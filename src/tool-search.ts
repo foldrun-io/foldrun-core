@@ -36,8 +36,8 @@ export function engineToolsWithCompanions(names: string[], denied: string[] = []
 
 export const deferredCore = new Set(["MultiEdit", "BashJob", "Symbols", "symbols", "mcp__foldrun_symbols__symbols"]);
 const searchable = new Set([
-  "debate", "review", "foldrun_debate", "foldrun_review", "extract", "extract_text", "foldrun_extract",
-  "browse", "web_browse", "foldrun_web_browse", "docs", "docs_read", "code_run", "foldrun_code",
+  "debate", "review", "model_debate", "code_review", "extract", "extract_text", "file_extract",
+  "browse", "web_browse", "docs", "docs_read", "code_run",
 ]);
 
 export function deferred(name: string, servers: string[] = []): boolean {

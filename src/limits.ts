@@ -21,6 +21,7 @@
 // The lowest declared count wins per key across all applicable files.
 
 import crypto from "node:crypto";
+import { SECOND_MODEL_TOOLS } from "./tool-names.ts";
 import { resolveCaps, type CapLayer } from "./caps.ts";
 import { WEB_ACTIONS } from "./providers.ts";
 import { DELEGATE_TOOLS } from "./subagents.ts";
@@ -86,6 +87,13 @@ export function normKey(key: string): string {
   return (KEY_ALIASES[k] ?? k).replace(/-/g, "_");
 }
 
+// Translate only configured restrictions, never tool names from grants or calls.
+function capKey(key: string): string {
+  // Old tool names map only in deny lists (tool-names.ts): here a project
+  // tool may be called foldrun-review, and its cap must stay its own.
+  return normKey(key);
+}
+
 const KEY_RE = /^[A-Za-z0-9_-]+(\.[a-z]+)?$/;
 
 /**
@@ -141,7 +149,7 @@ export function readLimits(raw: unknown, where = "limits"): { limits: Limits; pr
 export function callCapLayer(source: string, raw: unknown, prefix = ""): CapLayer {
   const values = new Map<string, number>();
   for (const [key, value] of Object.entries(readLimits(raw).limits)) {
-    const name = prefix + normKey(key);
+    const name = prefix + capKey(key);
     values.set(name, Math.min(value, values.get(name) ?? value));
   }
   return { source, values: Object.fromEntries(values) };
@@ -211,7 +219,11 @@ export function limitKeysFor(toolName: string, input: Record<string, unknown> | 
 /** What step-exec counts one call under: limitKeysFor's keys and the
  *  call's own `repeat:` key, for `limits: repeat`. */
 export function callKeysFor(toolName: string, input: Record<string, unknown> | undefined, owners: Record<string, string> = {}): string[] {
-  return [...limitKeysFor(toolName, input, owners), repeatKey(toolName, input)];
+  const keys = limitKeysFor(toolName, input, owners);
+  // Sandbox calls count against the same server-tool cap as gateway calls.
+  if (toolName === "mcp__foldrun_second__debate") keys.push(SECOND_MODEL_TOOLS.debate.name);
+  if (toolName === "mcp__foldrun_second__review") keys.push(SECOND_MODEL_TOOLS.review.name);
+  return [...keys, repeatKey(toolName, input)];
 }
 
 export interface LimitRefusal {
@@ -231,7 +243,11 @@ export class CallCounter {
   refused = 0;
 
   constructor(limits: Limits | undefined | null) {
-    for (const [k, n] of Object.entries(limits ?? {})) this.limits.set(normKey(k), { key: k, limit: n });
+    for (const [key, limit] of Object.entries(limits ?? {})) {
+      const name = capKey(key);
+      const existing = this.limits.get(name);
+      if (!existing || limit < existing.limit) this.limits.set(name, { key, limit });
+    }
   }
 
   get active(): boolean {
@@ -310,7 +326,7 @@ export function limitKeyProblems(
   for (const key of Object.keys(limits)) {
     if (key === TOTAL_KEY || key === REPEAT_KEY) continue;
     const base = key.startsWith("web.") ? "web" : key.startsWith(`${A2A_LIMIT_KEY}.`) ? A2A_LIMIT_KEY : key;
-    const n = normKey(base);
+    const n = capKey(base);
     if (!known.has(n)) {
       const valid = [TOTAL_KEY, "web", ...WEB_ACTIONS.map((a) => `web.${a}`), ...[...new Set([...ctx.granted].map(String))].filter((g) => g !== "web")];
       if ([...ctx.granted].map(String).includes(A2A_LIMIT_KEY)) valid.push(...A2A_LIMIT_ACTIONS.map((a) => `${A2A_LIMIT_KEY}.${a}`));
