@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [88.2.1] — 2026-12-21
+
+- build(deps): bump the minor-and-patch group with 6 updates (#576) ([09057a1](https://github.com/foldrun-io/foldrun-core/commit/09057a1))
+- build(deps): bump softprops/action-gh-release (#575) ([7c24a83](https://github.com/foldrun-io/foldrun-core/commit/7c24a83))
+
 ## [88.2.0] — 2026-12-21
 
 ### New in the public API
