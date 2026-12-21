@@ -11,9 +11,9 @@ import os from "node:os";
 import path from "node:path";
 
 import { registerPlatform, resetPlatform } from "../src/platform.ts";
-import type { RecordsPort } from "../src/records.ts";
+import { StaleRunWrite, type RecordsPort } from "../src/records.ts";
 import {
-  writeRun, writeRunAsync, readRun, readRunAsync, listRunSummariesAsync, liveRunsAsync, deleteRun, liveRuns, listRuns, listRunSummaries, listAllRuns, listWorkspaces,
+  readRunStamped, writeRunIfUnchanged, writeRun, writeRunAsync, readRun, readRunAsync, listRunSummariesAsync, liveRunsAsync, deleteRun, liveRuns, listRuns, listRunSummaries, listAllRuns, listWorkspaces,
   runStamp, runUpdatedMs, readRunText, runsStartedSince, renameWorkspace, deleteWorkspace, workspaceDir,
   type RunRecord,
 } from "../src/store.ts";
@@ -215,6 +215,58 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
     assert.deepEqual(readRun(T, W, "run-a"), r);
     assert.equal(readRun(T, W, "run-nope"), null);
     assert.equal(fs.existsSync(path.join(workspaceDir(T, W), "runs")), false, "no file was made");
+  });
+
+  test(t("conditional writes check stamp and version and advance both copies only on success"), async (ctx) => {
+    const port = subject.port.async!;
+    const put = ctx.mock.method(port, "runPutIf");
+    const id = "run-conditional";
+    const at = "2026-11-01T01:00:00.000Z";
+    writeRun(T, W, run(id, at, { status: "running", finishedAt: null }));
+    const first = (await readRunStamped(T, W, id))!;
+    const old = structuredClone(first.run);
+    first.run.steps[0].events.push({ t: at, type: "info", text: "hook note" });
+    assert.equal(await writeRunIfUnchanged(T, W, first.run, first.stamp, "note"), true);
+    assert.equal(put.mock.callCount(), 1);
+    assert.equal(first.run.recordVersion, old.recordVersion! + 1);
+    const fresh = (await readRunStamped(T, W, id))!;
+    assert.deepEqual(fresh.run, first.run);
+    assert.equal(await writeRunIfUnchanged(T, W, old, fresh.stamp, "decision"), false);
+    assert.equal(await writeRunIfUnchanged(T, W, fresh.run, first.stamp, "note"), false);
+    assert.equal(old.recordVersion, 1);
+    assert.equal(fresh.run.recordVersion, 2);
+    assert.deepEqual(readRun(T, W, id), first.run);
+    // A legacy stamp-only implementation must go through versioned runPut.
+    delete port.versionedRunPutIf;
+    put.mock.mockImplementation(async () => assert.fail("stamp-only write"));
+    assert.equal(await writeRunIfUnchanged(T, W, fresh.run, fresh.stamp, "decision"), true);
+    assert.equal(readRun(T, W, id)?.recordVersion, 3);
+  });
+
+  test(t("late live and terminal writes cannot replace a newer driver's results"), async () => {
+    const id = "run-race";
+    const at = "2026-11-01T01:00:00.000Z";
+    writeRun(T, W, run(id, at, { status: "running", finishedAt: null }));
+    const slow = readRun(T, W, id)!;
+    const winner = (await readRunAsync(T, W, id))!;
+    winner.steps[0]!.result = "winner";
+    await writeRunAsync(T, W, winner);
+    assert.throws(() => writeRun(T, W, slow), StaleRunWrite, "even while live");
+    winner.status = "completed";
+    winner.finishedAt = at;
+    writeRun(T, W, winner);
+    const stamp = runStamp(T, W, id);
+    await assert.rejects(writeRunAsync(T, W, slow), StaleRunWrite);
+    slow.status = "completed";
+    assert.throws(() => writeRun(T, W, slow), StaleRunWrite);
+    const fresh = (await readRunStamped(T, W, id))!;
+    fresh.run.status = "running";
+    assert.equal(await writeRunIfUnchanged(T, W, fresh.run, fresh.stamp), false);
+    assert.throws(() => writeRun(T, W, fresh.run), StaleRunWrite);
+    assert.equal(runStamp(T, W, id), stamp);
+    assert.deepEqual(readRun(T, W, id), winner);
+    assert.deepEqual(liveRuns(T, W), []);
+    assert.equal(listRunSummaries(T, W)[0]?.status, "completed");
   });
 
   test(t("the last write of a run wins, and its stamp moves"), () => {

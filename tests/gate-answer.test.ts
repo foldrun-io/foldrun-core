@@ -13,7 +13,7 @@ import path from "node:path";
 import { decideApproval, expireStaleGate, isStepGateId } from "../src/approvals.ts";
 import { claimGateAnswer, newGateAnswerId, newStepGateId, recoverGateAnswers, showClaimedGateAnswers, storedGateAnswer, GATE_CLAIM_RECOVER_AFTER_MS } from "../src/gate-answer.ts";
 import { adoptGateAnswers } from "../src/runner.ts";
-import { readRun, writeRun, type RunRecord, type StepRecord } from "../src/store.ts";
+import { readRun, runFilePath, writeRun, type RunRecord, type StepRecord } from "../src/store.ts";
 
 async function withData(body: () => Promise<void>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-gate-answer-"));
@@ -150,8 +150,8 @@ test("an answer written over by an older copy is shown again from its claim", ()
     writeRun(T.tenant, T.ws, before);
     const stale = structuredClone(before);
     await decideApproval(T.tenant, T.ws, "run-stale", { decision: "reject", by: "by a human", reason: "not this one" });
-    // A driver saves its older copy, unconditionally: the answer is gone from the record.
-    writeRun(T.tenant, T.ws, stale);
+    // Simulate a pre-CAS driver writing its older copy directly: the answer is gone from the record.
+    fs.writeFileSync(runFilePath(T.tenant, T.ws, stale.id), JSON.stringify(stale));
     assert.equal(readRun(T.tenant, T.ws, "run-stale")!.steps[0].status, "awaiting-approval");
     // A later answer is refused: the claim holds.
     await assert.rejects(decideApproval(T.tenant, T.ws, "run-stale", { decision: "approve", by: "by a human" }), (e) => status(e) === 409);
@@ -307,7 +307,7 @@ test("Codex r2: a legacy opening keeps one id even when a stale write takes it o
     writeRun(T.tenant, T.ws, legacy);
     await decideApproval(T.tenant, T.ws, "run-legacy-stale", { decision: "reject", by: "by a human" });
     // A stale copy (no id, still waiting) is written back over it.
-    writeRun(T.tenant, T.ws, structuredClone(legacy));
+    fs.writeFileSync(runFilePath(T.tenant, T.ws, legacy.id), JSON.stringify(legacy));
     await assert.rejects(decideApproval(T.tenant, T.ws, "run-legacy-stale", { decision: "approve", by: "by a human" }), (e) => status(e) === 409 && /already answered/.test((e as Error).message));
   }));
 
@@ -330,7 +330,7 @@ test("Codex r3: a legacy opening with no park line still gets one stable id; a s
     const legacy = parked("run-legacy-bare", [{ ...step("writer", "awaiting-approval"), events: [] }]);
     writeRun(T.tenant, T.ws, legacy);
     await decideApproval(T.tenant, T.ws, "run-legacy-bare", { decision: "approve", by: "by a human" });
-    writeRun(T.tenant, T.ws, structuredClone(legacy));
+    fs.writeFileSync(runFilePath(T.tenant, T.ws, legacy.id), JSON.stringify(legacy));
     await assert.rejects(decideApproval(T.tenant, T.ws, "run-legacy-bare", { decision: "reject", by: "by a human" }), (e) => status(e) === 409);
   }));
 

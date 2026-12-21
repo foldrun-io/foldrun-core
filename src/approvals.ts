@@ -11,7 +11,7 @@
 // it.
 
 import crypto from "node:crypto";
-import { readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readRunFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord } from "./store.ts";
+import { readRun, readRunStamped, writeRunIfUnchanged, readRunFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord } from "./store.ts";
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
@@ -326,7 +326,7 @@ export async function decideApproval(
 
   // `wait: event` keeps its own path (released by its payload, or by hand);
   // every gate a person is asked at is decided by its one claimed answer.
-  if (waiting.every(({ s }) => s.waitFor === "event")) return decideEventByHand(tenant, workspace, runId, run, d, waiting, asked, note, reason);
+  if (waiting.every(({ s }) => s.waitFor === "event")) return decideEvent(tenant, workspace, runId, run, d, waiting, asked, note, reason);
 
   // The openings this decision saw before the hooks: only they are decided
   // (an opening answered and replaced meanwhile is not this decision's).
@@ -449,17 +449,13 @@ async function gateIdsFor(tenant: string, workspace: string, runId: string, seen
       const mark = legacyGateMark(fresh, s);
       openStepGate(s, mark, legacyStepGateId(runId, i, mark));
     }
-    await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp);
+    await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp, "decision");
   }
   throw new ApprovalError("the run kept changing while this decision was written — try again", 409);
 }
 
-/**
- * A `wait: event` step decided by hand (a person names it, or its payload
- * was stored by deliverEvent): its own path, as before FOL-793 — a machine
- * holds its key, and the release is not a person's gate answer.
- */
-async function decideEventByHand(
+/** A manual decision or a delivery. Publish the payload and release together. */
+async function decideEvent(
   tenant: string,
   workspace: string,
   runId: string,
@@ -469,10 +465,12 @@ async function decideEventByHand(
   asked: { lines: Map<number, RunEvent[]>; inputs: { i: number; input: ApprovalHookInput }[] } | null,
   note: string,
   reason: string,
+  payload?: string,
 ): Promise<{ run: RunRecord; steps: number[] }> {
   const decide = (target: RunRecord, gates: { s: RunRecord["steps"][number]; i: number }[]) => {
     const now = new Date().toISOString();
     for (const { s, i } of gates) {
+      if (payload !== undefined) s.eventPayload = payload;
       if (asked) s.events.push(...(asked.lines.get(i) ?? []));
       s.status = d.decision === "approve" ? "pending" : "failed";
       if (d.decision === "approve") {
@@ -491,6 +489,7 @@ async function decideEventByHand(
     if (target.steps.every((s) => s.status !== "awaiting-approval")) target.approveBy = null;
   };
 
+  const park = (s: RunRecord["steps"][number]) => s.events.findLast(isEventPark)?.t;
   let written = run;
   let done = false;
   for (let attempt = 0; attempt < 5 && !done; attempt++) {
@@ -498,11 +497,12 @@ async function decideEventByHand(
     if (!got) throw new ApprovalError("run not found", 404);
     const fresh = got.run;
     const still = waiting.map(({ i }) => ({ s: fresh.steps[i]!, i }));
-    if (still.some(({ s }) => !s || s.status !== "awaiting-approval" || budgetGateOpen(s))) {
+    if (still.some(({ s, i }) => !s || s.status !== "awaiting-approval" || s.waitFor !== "event" ||
+        budgetGateOpen(s) || park(s) !== park(run.steps[i]))) {
       throw new ApprovalError("the run moved on — that step is not waiting any more; nothing was changed", 409);
     }
     decide(fresh, still);
-    if (await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp)) {
+    if (await writeRunIfUnchanged(tenant, workspace, fresh, got.stamp, "decision")) {
       written = fresh;
       done = true;
     }
@@ -724,21 +724,9 @@ export async function expireStaleGate(
   return true;
 }
 
-/**
- * Release a run parked on `wait: event` with what arrived. The payload is
- * stored on the step — not as an approval note, which is a person's
- * guidance and capped as such — and the release itself is an approval
- * "by an external event", so the record reads the same way whichever door
- * a park was opened through.
- *
- * Only steps waiting on an event are released: a run that is also asking a
- * person a question keeps asking.
- *
- * `by` names who delivered it when that is known — a signed-in person or a
- * key through the dashboard's approve route — and `step` releases one
- * waiting step rather than all of them.
- */
-const EVENT_WAIT_LINE = "waiting for an external event — release it with POST ";
+function isEventPark(e: RunEvent) {
+  return e?.text?.startsWith("waiting for an external event — release it with POST ");
+}
 
 /**
  * What a presented event token opens on a run (30 Oct 2026): `known` when
@@ -771,7 +759,7 @@ export function eventGatesFor(
     const a = Buffer.from(presented), b = Buffer.from(want);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
-  const parks = (i: number) => (run.steps[i]?.events ?? []).filter((e) => e?.text?.startsWith(EVENT_WAIT_LINE));
+  const parks = (i: number) => (run.steps[i]?.events ?? []).filter(isEventPark);
   const waiting = (i: number) => {
     const s = run.steps[i];
     return !!s && s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s);
@@ -792,6 +780,20 @@ export function eventGatesFor(
   return { known: true, steps: legacy };
 }
 
+/**
+ * Release a run parked on `wait: event` with what arrived. The payload is
+ * stored on the step — not as an approval note, which is a person's
+ * guidance and capped as such — and the release itself is an approval
+ * "by an external event", so the record reads the same way whichever door
+ * a park was opened through.
+ *
+ * Only steps waiting on an event are released: a run that is also asking a
+ * person a question keeps asking.
+ *
+ * `by` names who delivered it when that is known — a signed-in person or a
+ * key through the dashboard's approve route — and `step` releases one
+ * waiting step rather than all of them.
+ */
 export async function deliverEvent(
   tenant: string,
   workspace: string,
@@ -807,12 +809,7 @@ export async function deliverEvent(
   if (waiting.length === 0) {
     throw new ApprovalError(opts.step === undefined ? "this run is not waiting for an event" : `${run.steps[opts.step]?.agent ?? `entry ${opts.step} of the run`} is not waiting for an event`, 409);
   }
-  for (const { s } of waiting) s.eventPayload = payload.slice(0, 20_000);
-  await writeRunAsync(tenant, workspace, run);
-  let decided: number[] = [];
-  for (const { i } of waiting) {
-    const out = await decideApproval(tenant, workspace, runId, { decision: "approve", step: i, system: true, by: opts.by ?? "by an external event" });
-    decided = decided.concat(out.steps);
-  }
-  return { run: readRun(tenant, workspace, runId) ?? run, steps: decided };
+  return decideEvent(tenant, workspace, runId, run, {
+    decision: "approve", system: true, by: opts.by ?? "by an external event",
+  }, waiting, null, "", "", payload.slice(0, 20_000));
 }

@@ -62,6 +62,12 @@ async function driveCheckpoint(id: string): Promise<RunRecord> {
   return readRun("acme", "desk", id)!;
 }
 
+// Simulate the disk as it was at the crash. A normal write of this old
+// snapshot over the completed first drive must be rejected.
+function restoreCheckpoint(run: RunRecord) {
+  fs.writeFileSync(runFilePath("acme", "desk", run.id), JSON.stringify(run));
+}
+
 // Copy the exact on-disk checkpoint as it's committed. Replaying it after
 // the first drive simulates losing the driver at that boundary.
 function captureCheckpoint(t: TestContext, id: string, match: (run: RunRecord) => boolean) {
@@ -562,7 +568,7 @@ test("review prompts receive only the latest critique after a checkpoint reload"
     // Simulate a parallel peer's notes saved by #480 before the optional fields existed.
     const { from, reply, round, of } = checkpoint.steps[2].loopNotes!;
     checkpoint.steps[2].loopNotes = { from, reply, round, of };
-    writeRun("acme", "desk", checkpoint);
+    restoreCheckpoint(checkpoint);
     const done = await driveCheckpoint(run.id);
     assert.equal(done.status, "completed");
     assert.equal(done.steps[3].loopRemaining, 1, "APPROVED stops with a revision still available");
@@ -829,7 +835,7 @@ for (const mode of ["zero", "several", "resume"] as const) {
       assert.equal((await driveCheckpoint(run.id)).status, "completed");
       if (captured) {
         prompts.length = 0;
-        writeRun("acme", "desk", captured());
+        restoreCheckpoint(captured());
         assert.equal((await driveCheckpoint(run.id)).status, "completed");
         assert.equal(prompts.length, 3);
       }

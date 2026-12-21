@@ -146,7 +146,7 @@ export async function layBudgetAnswer(
     const steps = applyBudgetAnswer(run, a);
     const shown = shownOf();
     if (steps.length === 0) return { run, steps, shown, stopped: false };
-    if (!(await writeRunIfUnchanged(tenant, workspace, run, got.stamp))) continue;
+    if (!(await writeRunIfUnchanged(tenant, workspace, run, got.stamp, "decision"))) continue;
     // The parked run's driver gave its slot back: line it up again — to go
     // on, or to finish the stop (it skips the rest and fails the run).
     if (run.parkedAt && run.steps.every((s) => s.status !== "awaiting-approval")) await platform.enqueueResume(tenant, workspace, run.id);

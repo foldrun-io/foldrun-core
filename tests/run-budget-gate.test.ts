@@ -12,7 +12,7 @@ import path from "node:path";
 import { parseEval, runEval } from "../src/evals.ts";
 import { startFlowRun, adoptBudgetAnswers } from "../src/runner.ts";
 import { decideApproval } from "../src/approvals.ts";
-import { parseFlow, readRun, readRunStamped, writeRun, writeRunIfUnchanged, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
+import { parseFlow, readRun, runFilePath, readRunStamped, writeRun, writeRunIfUnchanged, runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
 import { showClaimedBudgetAnswers, applyBudgetAnswer, claimBudgetAnswer, layBudgetAnswer, recoverBudgetAnswers, CLAIM_RECOVER_AFTER_MS } from "../src/budget-answer.ts";
 import { raisedBudget, effectiveBudget, budgetAmountProblem, budgetTokenSpend, budgetReached } from "../src/run-budget.ts";
 
@@ -310,7 +310,7 @@ test("a gate answered once refuses a second answer even when an older copy of th
     await until(done, run.id);
     // A copy read before the stop is written back (a worker's save, an
     // expiry sweep's write): the record shows the gate open again.
-    writeRun(T, W, before);
+    fs.writeFileSync(runFilePath(T, W, before.id), JSON.stringify(before));
     await assert.rejects(
       decideApproval(T, W, run.id, { decision: "approve", gate: gate.id, raise: 5, by: "by a human" }),
       (e: { status?: number }) => e.status === 409,

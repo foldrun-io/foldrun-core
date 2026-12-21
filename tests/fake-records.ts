@@ -1,7 +1,7 @@
 // An in-memory RecordsPort — the reference the contract suite is first run
 // against, so the suite is known to describe the port and not Postgres.
 
-import type { RecordsPort } from "../src/records.ts";
+import { runWrite, type RecordsPort } from "../src/records.ts";
 import type { RunRecord, RunSummary } from "../src/store.ts";
 import type { TriggerEvent } from "../src/trigger-log.ts";
 import type { FileRecord } from "../src/storage.ts";
@@ -40,12 +40,20 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
   const dk = (t: string, w: string, kind: string, key = "") => `${k(t, w)}${kind}\0${key}`;
   const lk = (t: string, w: string, kind: string) => `${k(t, w)}${kind}`;
   const obj = (v: unknown) => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+  const runPut: RecordsPort["runPut"] = (t, w, run, summary, live) => {
+    const key = k(t, w, run.id);
+    const attempt = runWrite(run);
+    if (!attempt.matches(runs.get(key)?.run ?? null)) return false;
+    runs.set(key, { run: structuredClone(attempt.next), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ });
+    return attempt.finish(true);
+  };
   const syncPort = {
     runGet: (t: string, w: string, id: string) => (runs.has(k(t, w, id)) ? structuredClone(runs.get(k(t, w, id))!.run) : null),
     runSummaries: (t: string, w: string) => inWs(t, w).sort(newest).map((r) => structuredClone(r.summary)),
     runLive: (t: string, w: string) => inWs(t, w).filter((r) => r.live).sort(newest).map((r) => structuredClone(r.run)),
   };
   return {
+    versionedRunPut: true,
     fenced,
     stepStateOn: () => true,
     callsStoreOn: opts.callsOn ?? (() => false),
@@ -94,6 +102,7 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
       },
     },
     async: {
+      versionedRunPutIf: true,
       stepGet: async (t, w, run, kind, ref) => (steps.has(sk(t, w, run, kind, ref)) ? structuredClone(steps.get(sk(t, w, run, kind, ref))) : undefined),
       stepPut: async (t, w, run, kind, ref, data) => void steps.set(sk(t, w, run, kind, ref), structuredClone(data)),
       stepList: async (t, w, run, kind) =>
@@ -109,9 +118,13 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
       runGet: async (t, w, id) => syncPort.runGet(t, w, id),
       runSummaries: async (t, w) => syncPort.runSummaries(t, w),
       runLive: async (t, w) => syncPort.runLive(t, w),
-      runPut: async (t, w, run, summary, live) => void runs.set(k(t, w, run.id), { run: structuredClone(run), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ }),
+      async runPutIf(t, w, run, summary, live, stamp) {
+        const row = runs.get(k(t, w, run.id));
+        return !!row && String(row.stamp) === stamp && runPut(t, w, run, summary, live);
+      },
+      runPut: async (...args) => runPut(...args),
     },
-    runPut: (t, w, run, summary, live) => void runs.set(k(t, w, run.id), { run: structuredClone(run), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ }),
+    runPut,
     runGet: (t, w, id) => (runs.has(k(t, w, id)) ? structuredClone(runs.get(k(t, w, id))!.run) : null),
     runDelete(t, w, id) {
       for (const key of [...steps.keys()]) if (key.startsWith(`${k(t, w, id)}\0`)) steps.delete(key);

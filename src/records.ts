@@ -35,7 +35,7 @@ export interface RecordsPortAsync {
    *  the same upsert as the synchronous runPut, honouring the fence of the
    *  lock its async context holds, with the event loop free while it waits.
    *  Optional like the reads: a port without it is written through runPut. */
-  runPut?(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): Promise<void>;
+  runPut?(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): Promise<boolean>;
   /** What a step was handed and started from, per run (FOL-126 phase 7, step
    *  state): small JSON, one row per (run, kind, ref). Optional like the rest;
    *  step-state.ts is the only caller. */
@@ -48,9 +48,10 @@ export interface RecordsPortAsync {
   /** A run with the stamp it was read at (microseconds of its last write),
    *  in one read — what runPutIf compares (FOL-669). */
   runGetStamped?(tenant: string, workspace: string, id: string): Promise<{ run: RunRecord; stamp: string } | null>;
-  /** Write the run only while it is still at `stamp`; false: someone wrote
-   *  since, nothing was written (FOL-669, a budget answer never undoes a
-   *  stop that landed in between). */
+  /** Opt in only when runPutIf atomically checks both stamp and version,
+   *  refuses terminal reopens and advances the stored and caller versions
+   *  on success, as runPut does. Older stamp-only ports use runPut. */
+  versionedRunPutIf?: true;
   runPutIf?(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean, stamp: string): Promise<boolean>;
   stepClaim?(tenant: string, workspace: string, runId: string, kind: string, ref: string, data: unknown): Promise<unknown>;
   /** Every row of one kind for a run (test writes: one row per file). Optional. */
@@ -108,8 +109,13 @@ export interface RecordsPort {
    *  call is written to the run's folder as before (captured-calls.ts). */
   callsStoreOn?(): boolean;
   // ---- runs: the whole record, and the row a list reads
-  /** Insert or replace one run. `live`: queued, running or parked at a gate. Last write wins. */
-  runPut(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): void;
+  /** Covers both sync and async runPut. Older adapters wrote unconditionally
+   *  and returned void, so checking the result alone is too late. */
+  versionedRunPut: true;
+  /** Compare recordVersion atomically, treating legacy records as version zero.
+   *  Advance the caller's version only on success. Never reopen a terminal run.
+   *  False means the caller lost the race and must discard its copy. */
+  runPut(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): boolean;
   runGet(tenant: string, workspace: string, id: string): RunRecord | null;
   /** True when a row was there. */
   /** `undone`: the run is taken back before it was ever queued (the queue's
@@ -212,4 +218,32 @@ export function records(tenant?: string, workspace?: string): RecordsPort | null
   const port = platform.records ?? null;
   if (port && tenant !== undefined && workspace !== undefined && port.onFiles?.(tenant, workspace)) return null;
   return port;
+}
+
+/** Prepare a separate snapshot so a refused or failed write never advances
+ *  the caller. The comparison must happen under the file lock or in SQL. */
+export function runWrite(run: RunRecord, lockedVersion?: number) {
+  const copied = run.recordVersionId !== undefined && run.recordVersionId !== run.id;
+  const expected = lockedVersion ?? (copied ? 0 : run.recordVersion ?? 0);
+  const next = { ...run, recordVersionId: run.id, recordVersion: expected + 1 };
+  return {
+    expected, next,
+    matches(current: RunRecord | null) {
+      return (current?.recordVersion ?? 0) === expected &&
+        (!current || !["completed", "failed", "stopped"].includes(current.status) || ["completed", "failed", "stopped"].includes(next.status));
+    },
+    finish(written: boolean) {
+      if (written) {
+        run.recordVersion = next.recordVersion;
+        run.recordVersionId = next.recordVersionId;
+      }
+      return written;
+    },
+  };
+}
+
+export class StaleRunWrite extends Error {
+  constructor(id: string) {
+    super(`run ${id} changed before it could be saved`);
+  }
 }

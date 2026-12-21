@@ -10,6 +10,7 @@ import { configCapLayer, SIZES, sizeCap } from "./config-caps.ts";
 
 import { recoverBudgetAnswers, showClaimedBudgetAnswers } from "./budget-answer.ts";
 import { openStepGate, recoverGateAnswers, showClaimedGateAnswers, stepGateOpen } from "./gate-answer.ts";
+import { StaleRunWrite } from "./records.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
@@ -3314,7 +3315,7 @@ async function runStepBody(
   tenant: string,
   step: StepRecord,
   context: string | null,
-  save: () => void,
+  save: (() => void) & { stale: () => boolean },
   modelOverride?: string | null,
   tags: string[] = [],
   effortOverride?: string | null,
@@ -3486,7 +3487,19 @@ async function runStepBody(
   let captureFull = false;
   const callsRoot = path.resolve(agentDir, "..", "..");
   const sink = runId ? callSink(step, { tenant, workspace: path.basename(callsRoot), runId, workspaceRoot: callsRoot }) : undefined;
+  // Container stdout can call emit outside the drive promise. The driver
+  // observes the latched conflict on its next save or in finally.
+  const saveEvent = () => {
+    try {
+      save();
+      return true;
+    } catch (err) {
+      if (err instanceof StaleRunWrite && save.stale()) return false;
+      throw err;
+    }
+  };
   const push = (type: StepRecord["events"][number]["type"], text: string, given?: EventExtra) => {
+    if (save.stale()) return;
     // A question or a message a model wrote is masked before it is stored or sent on.
     const extra: EventExtra | undefined = given?.operator ? { ...given, operator: maskOperator(given.operator) } : given;
     const t = new Date().toISOString();
@@ -3537,13 +3550,13 @@ async function runStepBody(
       const op = extra.operator;
       const replay = op.kind === "asked" && op.browser && step.questions?.some(q => q.id === op.id);
       applyOperatorEvent(step, extra.operator, t);
+      if (!saveEvent()) return; // Announce a question only once the record accepted it.
       // A terminal approval (local-…) was never posted anywhere: the person
       // is at the terminal already, and no link or --gate could reach it.
       if (op.kind === "asked" && !replay && runId && !testRun && !(op.approval && op.id.startsWith("local-"))) {
         void notifyQuestion(tenant, path.basename(path.resolve(agentDir, "..", "..")), runId, step.agent, op.question, op.options, op.approval ? { id: op.id, ...op.approval } : undefined, op.browser ? { step: stepIndex ?? 0, deadlineAt: op.browser.deadlineAt } : undefined);
       }
-    }
-    save();
+    } else saveEvent();
   };
 
   // The clock on the step itself. `??=` so a retry extends the first
@@ -4446,6 +4459,7 @@ async function runStepBody(
     let refusalWhy = "";
     let reportedBrowserOom = false;
     const pushWatching: typeof push = (type, text, extra) => {
+      if (save.stale()) return;
       if (extra?.browser?.kind === "browser.oom") {
         if (reportedBrowserOom) return;
         reportedBrowserOom = true;
@@ -8070,14 +8084,15 @@ export function resolvePreview(storageDir: string, patterns: string[], cap = 12)
 /** Whether a launch's args send its model calls to foldrun's metered door. */
 const METERED_AT_DOOR = Symbol("meteredAtDoor");
 
-export function adoptDecisions(run: RunRecord, disk: RunRecord | null): boolean {
+export function adoptDecisions(run: RunRecord, disk: RunRecord | null, opening?: readonly StepRecord[]): boolean {
   if (!disk) return false;
   let any = false;
   run.steps.forEach((s, i) => {
     const d = disk.steps[i];
-    if (!d || s.status !== "awaiting-approval" || d.status === "awaiting-approval") return;
+    if (!d || s.status !== "awaiting-approval" || d.status === "awaiting-approval" || opening?.includes(s)) return;
     s.status = d.status;
     s.events = d.events;
+    if (d.eventPayload !== undefined) s.eventPayload = d.eventPayload;
     if (d.approvedAt) s.approvedAt = d.approvedAt;
     if (d.approvalNote) s.approvalNote = d.approvalNote;
     // FOL-669: a budget gate's answer (and a stop's skip) landed meanwhile.
@@ -8090,6 +8105,7 @@ export function adoptDecisions(run: RunRecord, disk: RunRecord | null): boolean 
   if (disk.budgetStop && !run.budgetStop) run.budgetStop = disk.budgetStop;
   const b = effectiveBudget(run);
   if (b !== null && (run.budgetUsd ?? 0) < b) run.budgetUsd = b;
+  if (any && run.steps.every(s => s.status !== "awaiting-approval")) run.approveBy = null;
   return any;
 }
 
@@ -8167,7 +8183,7 @@ async function harvestQuietly(tenant: string, workspace: string, run: RunRecord,
   } finally {
     // Parked: the run may finish on another machine, and this process keeps
     // no credential of a run it is not driving.
-    runSecrets.delete(run.id);
+    if (driveOwners.get(run.id) === run) runSecrets.delete(run.id);
   }
 }
 
@@ -8177,6 +8193,8 @@ async function harvestQuietly(tenant: string, workspace: string, run: RunRecord,
  * in here has no driver — this is the only process that drives.
  */
 export const drivingRuns = new Set<string>();
+// A second drive in this process can take over while a callback is in flight.
+const driveOwners = new Map<string, RunRecord>();
 
 /** Every drive's run-length timer in this process (FOL-713 step 6, slice 4). */
 const runLengthDisarms = new Set<() => void>();
@@ -8246,7 +8264,7 @@ export function driveRun(
   modelOverride?: string | null,
   tags: string[] = [],
   opts: { parkOnApproval?: boolean; effortOverride?: string | null } = {},
-): Promise<void> {
+): Promise<void | "stale"> {
   drivingRuns.add(run.id);
   // The run's egress leases are renewed while it is driven, by whichever
   // door drove it — the queue, or a reconcile that picked it back up — so an
@@ -8256,9 +8274,16 @@ export function driveRun(
   beat?.unref?.();
   // A job lined up again (boot recovery, a stranded start, a resume) carries
   // no override of its own: the run's, from its record (FOL-729).
-  return driveRunInner(tenant, workspace, run, modelOverride ?? run.modelOverride ?? null, tags, opts).finally(() => {
+  return driveRunInner(tenant, workspace, run, modelOverride ?? run.modelOverride ?? null, tags, opts).catch((err) => {
+    if (!(err instanceof StaleRunWrite)) throw err;
+    return "stale" as const;
+  }).finally(() => {
     if (beat) clearInterval(beat);
-    drivingRuns.delete(run.id);
+    if (driveOwners.get(run.id) === run) {
+      runSecrets.delete(run.id);
+      driveOwners.delete(run.id);
+    }
+    if (!driveOwners.has(run.id)) drivingRuns.delete(run.id);
   });
 }
 
@@ -8294,30 +8319,57 @@ function driveRunInner(
   const pDir = workspaceDir(tenant, workspace);
   const runRoot = pDir;
   let driveBaseline: Record<string, string> | undefined;
-  /**
-   * Persist the run — carrying forward a stop that arrived while we were busy.
-   *
-   * A stop is written to the record by another process (stopRun), and this
-   * loop holds the run in memory for as long as a group takes. Without the
-   * merge below, the next save silently overwrote `stopRequested`, and the
-   * between-groups check then read back the value it had just erased. A run
-   * stopped mid-group carried on to the end of the flow as if nothing had
-   * happened — observed on 2026-09-03, when a run stopped at 04:52 published
-   * to five live Google Business Profiles at 06:05.
-   *
-   * The flag is one-way: nothing here clears it, so the read-modify-write can
-   * only ever turn a stop on, never off.
-   *
-   * And once it is on, this copy may not undo what stopRun wrote: the run
-   * stays failed, and steps that had not started stay skipped. Before
-   * 21 Oct 2026 only the flag came across, so the next save put the record
-   * back to `running` with its steps pending; a second stop then answered
-   * "failed" instead of "already failed", and the group kept starting pods
-   * (medium-desk run-mvho48wp-99e1). A step running in THIS process is left
-   * as it is: its sandbox is gone, it ends on its own, and records how.
-   */
-  const save = () => {
-    const disk = run.stopRequested ? null : readRun(tenant, workspace, run.id);
+  // A late callback (including another step in this group) must never
+  // resume writing or emitting after any save lost the comparison.
+  let stale: StaleRunWrite | undefined;
+  const loseDrive = (err = new StaleRunWrite(run.id)): never => {
+    if (!stale) opsLog("warn", "run.stale_driver", { tenant, workspace, runId: run.id });
+    stale = err;
+    throw err;
+  };
+  const check = () => { if (stale) throw stale; };
+  // Keep the chain across failed CAS attempts: a driver write clears
+  // externalBase on the candidate even when another note wins the race.
+  let base = run.externalBase ?? run.recordVersion ?? 0;
+  let persistedSteps = run.steps.slice();
+  let terminalSaved = false;
+  // Until the first save succeeds, pending on disk predates this gate.
+  let opening: readonly StepRecord[] | undefined;
+  const mergeExternal = (disk: RunRecord | null) => {
+    // Insertions keep the old step objects. Align all index-based merges
+    // with the last successful write, including retries of this insertion.
+    if (disk && persistedSteps.length !== run.steps.length) {
+      const byStep = new Map(disk.steps.map((step, i) => [persistedSteps[i], step]));
+      disk = { ...disk, steps: run.steps.map(step => byStep.get(step) ?? step) };
+    }
+    if (disk && disk.recordVersion !== run.recordVersion) {
+      // A new drive breaks the chain. Only an already active driver may
+      // finish its interrupted step after a stop, never a new pick-up.
+      if (disk.externalBase !== base) loseDrive();
+      // Notes may still arrive on our own terminal write during bookkeeping.
+      if (!terminalSaved && (disk.status === "completed" ||
+          (disk.status === "failed" && (!disk.stopRequested || driveOwners.get(run.id) !== run)))) loseDrive();
+      for (const [i, step] of run.steps.entries()) {
+        const answer = disk.steps[i];
+        if (!answer) continue;
+        // Keep local events produced since the last save alongside a hook
+        // or stop line appended by a different process.
+        let shared = 0;
+        while (shared < answer.events.length && shared < step.events.length) {
+          const a = answer.events[shared], b = step.events[shared];
+          if (a.t !== b.t || a.type !== b.type || a.text !== b.text) break;
+          shared++;
+        }
+        if (shared < answer.events.length) {
+          step.events = [...answer.events, ...step.events.slice(shared)];
+        }
+        // adoptDecisions also takes the trail of a newly answered step.
+        answer.events = step.events;
+      }
+      adoptDecisions(run, disk, opening);
+      if (disk.approvalLinksUsed) run.approvalLinksUsed = disk.approvalLinksUsed;
+      run.recordVersion = disk.recordVersion;
+    }
     // The budget answers the record has shown are kept, whatever this copy
     // knew: an answer's writer reads them (FOL-669, Codex r8).
     if (disk?.budgetAnswers?.length) run.budgetAnswers = [...new Set([...(run.budgetAnswers ?? []), ...disk.budgetAnswers])].slice(-50);
@@ -8332,7 +8384,7 @@ function driveRunInner(
       if (disk.stoppedBy) run.stoppedBy ??= disk.stoppedBy;
     }
     if (run.stopRequested) {
-      if (run.status !== "completed" && run.status !== "failed") {
+      if (run.status !== "failed") {
         run.status = "failed";
         run.finishedAt ??= disk?.finishedAt ?? new Date().toISOString();
       }
@@ -8344,7 +8396,36 @@ function driveRunInner(
         }
       }
     }
-    writeRun(tenant, workspace, run);
+  };
+  const save = () => {
+    check();
+    let disk = readRun(tenant, workspace, run.id);
+    for (;;) {
+      mergeExternal(disk);
+      try {
+        writeRun(tenant, workspace, run, "driver");
+        base = run.recordVersion!;
+        if (persistedSteps.length !== run.steps.length) persistedSteps = run.steps.slice();
+        terminalSaved = run.status === "completed" || run.status === "failed";
+        opening = undefined;
+        return;
+      } catch (err) {
+        if (!(err instanceof StaleRunWrite)) throw err;
+        // Another edit may have landed between the read and the CAS.
+        disk = readRun(tenant, workspace, run.id);
+        if (!disk || disk.recordVersion === run.recordVersion) loseDrive(err);
+      }
+    }
+  };
+  save.stale = () => !!stale;
+  const pollStop = () => {
+    try {
+      save();
+      return run.stopRequested === true;
+    } catch (err) {
+      if (err instanceof StaleRunWrite) return true;
+      throw err;
+    }
   };
 
   // Provenance: a memory an agent wrote gets stamped with who wrote it, per
@@ -8465,6 +8546,7 @@ function driveRunInner(
       save();
       if (ended()) return;
     } catch (err) {
+      if (stale) return;
       // On a timer, outside the drive's own catch: a store that will not
       // write must not take the worker (and every run on it) down. Tried
       // again in 30 s while the drive lasts (a step with no timeout of its
@@ -8491,6 +8573,7 @@ function driveRunInner(
         save();
         retryLater(killAgainWhileDriven);
       } catch (err) {
+        if (stale) return;
         opsError("run.length_stop_failed", err, { tenant, runId: run.id });
         retryLater(() => (run.stopRequested ? killAgainWhileDriven() : expireRunLength()));
       }
@@ -8523,6 +8606,10 @@ function driveRunInner(
 
   return (async () => {
     try {
+      // Check ownership before resetting outputs or reattaching to a step.
+      if (run.status === "completed" || run.status === "failed") loseDrive();
+      save();
+      driveOwners.set(run.id, run);
       // FOL-703: a run that needs a feature this worker does not know (a
       // newer release's, RunRecord.needs) ends here, before any step starts
       // or anything reaches out: run as if the field were not there, it could
@@ -8573,7 +8660,7 @@ function driveRunInner(
             // a sandbox we cannot reach must not keep the refusal from being written
           }
         }
-        // Saved once, by the bookkeeping in `finally` (finishedAt, summary).
+        // Saved by the bookkeeping in `finally` (finishedAt, summary).
         return;
       }
       // Entering the loop is what makes a run live, whatever state it was
@@ -8606,7 +8693,8 @@ function driveRunInner(
       if (shownBudget || shownGate) {
         // Shown by a conditional write: the record is the truth now.
         const fresh = readRun(tenant, workspace, run.id);
-        if (fresh) Object.assign(run, fresh);
+        if (fresh && fresh.externalBase === (run.recordVersion ?? 0)) Object.assign(run, fresh);
+        else if (!fresh || fresh.recordVersion !== run.recordVersion) loseDrive();
       }
       // FOL-713 step 6, slice 4: how long the run may be active. Fixed at
       // its first drive (a move down later never cuts it), and moved later
@@ -9336,11 +9424,7 @@ function driveRunInner(
               skipped += 1;
             }
           }
-          // Say so on the trail. stopRun wrote "run stopped" onto the
-          // record's first step, but the save() below writes this process's
-          // copy of the record over it, so the only witness was the
-          // stopRequested flag — and a run that "failed" with no error line
-          // anywhere took a code read to explain (rank-desk, 2026-09-13).
+          // A stop initiated by this driver also needs a line on the trail.
           const witness = run.steps.findLast((s) => s.status === "completed" || s.status === "failed") ?? run.steps[0];
           witness?.events.push({
             t: new Date().toISOString(),
@@ -9534,6 +9618,7 @@ function driveRunInner(
                   : "waiting for approval before running",
             });
           }
+          opening = needsApproval;
           run.status = "awaiting-approval";
           // approve_within: — the deadline is stamped when the gate opens,
           // not counted from the run's start, so "two days to answer" means
@@ -9572,7 +9657,7 @@ function driveRunInner(
             // would erase it. That was a lost approval and a run that waited
             // forever (2026-09-06, approved two seconds after it parked).
             // Take what landed, then do the enqueue the API would have done.
-            adoptDecisions(run, readRun(tenant, workspace, run.id));
+            mergeExternal(readRun(tenant, workspace, run.id));
             // Hand the slot back. The approval API sees parkedAt and
             // re-enqueues; re-entering this loop skips finished groups and
             // lands back here with the decision already on the record.
@@ -9834,7 +9919,7 @@ function driveRunInner(
               dir, tenant, child, null, save, modelOverride, tags, effortOverride, run.id, undefined,
               ceiling.ceilingUsd, ceiling.note, run.test === true,
               () => {
-                save();
+                if (pollStop()) return true;
                 // The parent's step ending or cancelling ends the job too —
                 // here while it waits for room; the watch above once it runs.
                 return parentGone();
@@ -10237,10 +10322,7 @@ function driveRunInner(
                   run.test === true,
                   // save() merges a stop written by another process into
                   // this record; the model loop polls this on a clock.
-                  () => {
-                    save();
-                    return run.stopRequested === true;
-                  },
+                  pollStop,
                   flowTimezone,
                   run.steps.indexOf(step),
                   siblingsOf(step),
@@ -10499,13 +10581,6 @@ function driveRunInner(
         // runs out of cycles below, which used to fail the run without ever
         // reaching the step's on-fail (medium-desk's claim-trimmer was
         // written for exactly that case and could never run).
-        // A rescue hears a stop the way a group step does: its model loop and
-        // its executor's wait for room both poll this (no sandbox exists yet
-        // for a stop to destroy while it waits).
-        const stopPoll = () => {
-          save();
-          return run.stopRequested === true;
-        };
         // failure.before (the runner's hook): asked before a failed agent is
         // retried or handed to its rescuer. True when a hook refused it.
         async function failureHooksRefuse(step: StepRecord, next: "retry" | "rescue", attempt: number, attempts: number): Promise<boolean> {
@@ -10640,7 +10715,7 @@ function driveRunInner(
               resumed.attempts = Math.max(1, resumed.attempts ?? 0);
               resumed.status = "running";
               save();
-            }, ceiling => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed)));
+            }, ceiling => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, pollStop, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed)));
             await closeAttemptQuestions(resumed, tenant, run.id, run.steps.indexOf(resumed));
             settleRescue(step, resumed);
             return;
@@ -10714,7 +10789,7 @@ function driveRunInner(
             rescue.attempts = 1;
             rescue.status = "running";
             save();
-          }, ceiling => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue)));
+          }, ceiling => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, pollStop, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue)));
           await closeAttemptQuestions(rescue, tenant, run.id, run.steps.indexOf(rescue));
           settleRescue(step, rescue);
         };
@@ -11004,8 +11079,6 @@ function driveRunInner(
       // Every execution still open is over now (a room-deferred one whose
       // group a check ended, say): closed, so nothing stays funded.
       for (const s of run.steps) if (!s.subagentOf && s.executionId && s.executionRun === run.id && s.executionClosed !== s.executionId && !inFlight(s)) await closeExecution(s, true);
-      refusedRuns.delete(run.id);
-      fundGoes.delete(run.id);
       // FOL-669: the budget is a checkpoint before a group, so the last group
       // can cross it with nothing after it to hold. Said, not hidden.
       const endBudget = effectiveBudget(run);
@@ -11017,6 +11090,7 @@ function driveRunInner(
         }
       }
     } catch (err) {
+      check();
       run.status = "failed";
       const text = err instanceof Error ? err.message : String(err);
       let told = false;
@@ -11048,8 +11122,11 @@ function driveRunInner(
       runLengthDisarms.delete(disarmRunLength);
       // This driver's own registrations go with it, parked or not: whoever
       // resumes the run registers its own (FOL-713 B3b).
-      fundGoes.delete(run.id);
-      refusedRuns.delete(run.id);
+      if (driveOwners.get(run.id) === run) {
+        fundGoes.delete(run.id);
+        refusedRuns.delete(run.id);
+      }
+      check();
       if (!parked) {
         run.finishedAt = new Date().toISOString();
         // What this run concluded, in one line, captured before the record is
@@ -11064,6 +11141,9 @@ function driveRunInner(
         // A test run's headline says so wherever the headline goes — the
         // runs list, the history tool, a later run's recall.
         if (run.test && run.summary) run.summary = testHeadline(run.summary);
+        // Claim completion before publishing anything. The terminal write
+        // fences new pickups, and a losing driver stops here.
+        save();
         // A run the needs gate refused ran nothing: no outputs, memories or
         // files are collected under its id.
         if (!refusedBeforeStart) {
@@ -11105,7 +11185,7 @@ function driveRunInner(
             // same rule as archive(): bookkeeping never fails a finished run
           }
         }
-        runSecrets.delete(run.id); // its files are saved for the last time
+        if (driveOwners.get(run.id) !== run) loseDrive();
         // run.after: the run's own hooks watch how it ended — never what it was.
         // Asked after its summary and files, before the last save; a hook that
         // fails or is slow is a line on the trail, never a change of outcome.
@@ -11345,12 +11425,18 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
         const run = readRun(tenant, workspace.name, summary.id);
         if (!run || run.status !== "awaiting-approval") continue;
         run.status = "running";
-        writeRun(tenant, workspace.name, run);
+        try {
+          writeRun(tenant, workspace.name, run);
+        } catch (err) {
+          if (err instanceof StaleRunWrite) continue;
+          throw err;
+        }
         // Park at any *later* gate rather than poll: reconcile runs inside
         // long-lived server processes, where a 24h file-poll is exactly the
         // slot-burning the queue exists to avoid.
         void driveRun(tenant, workspace.name, run, null, run.tags ?? [], { parkOnApproval: true })
-          .then(() => {
+          .then((outcome) => {
+            if (outcome === "stale") return;
             const after = readRun(tenant, workspace.name, run.id);
             if (onEnd && after && (after.status === "completed" || after.status === "failed")) return onEnd(tenant, workspace.name, run.id);
           })
@@ -11391,7 +11477,12 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
 
       run.status = "failed";
       run.finishedAt = new Date(now).toISOString();
-      writeRun(tenant, workspace.name, run);
+      try {
+        writeRun(tenant, workspace.name, run);
+      } catch (err) {
+        if (err instanceof StaleRunWrite) continue;
+        throw err;
+      }
       // The record is closed; make the sandbox match. A step with no
       // `timeout:` has no pod deadline, so an orphan from a mid-step restart
       // is reaped here, by the run that owned it, not by a clock.
@@ -11448,7 +11539,11 @@ export async function waitForRun(
     if (!run) return { run: null, timedOut: false };
     // Queued counts as in flight — a caller asking to wait wants the result,
     // not a report that the worker hadn't picked the job up yet.
-    if (run.status !== "running" && run.status !== "queued") return { run, timedOut: false };
+    // A local driver claims completion before archiving and running hooks.
+    // Wait for its final trail, but still return immediately at a gate.
+    const finishing = (run.status === "completed" || run.status === "failed") &&
+      driveOwners.get(runId)?.status === run.status;
+    if (!finishing && run.status !== "running" && run.status !== "queued") return { run, timedOut: false };
     if (Date.now() >= deadline) return { run, timedOut: true };
     await new Promise((r) => setTimeout(r, 250));
   }

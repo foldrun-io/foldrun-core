@@ -243,7 +243,7 @@ export async function noteOnRun(tenant: string, workspace: string, runId: string
       ?? run.steps[0];
     if (!s) break;
     s.events.push(...events);
-    if (await writeRunIfUnchanged(tenant, workspace, run, got.stamp).catch(() => false)) return true;
+    if (await writeRunIfUnchanged(tenant, workspace, run, got.stamp, "note").catch(() => false)) return true;
   }
   for (const e of events) opsLog("info", "hooks.line_unrecorded", { tenant, workspace, runId, text: e.text.slice(0, 300) });
   return false;

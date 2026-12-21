@@ -159,7 +159,7 @@ export async function layGateAnswer(tenant: string, workspace: string, runId: st
     if (run.stopRequested || run.status === "completed" || run.status === "failed") return { run, step: null, held: false, stopped: true };
     const step = applyGateAnswer(run, a, lines);
     if (step === null) return { run, step: null, held: false, stopped: false };
-    if (!(await writeRunIfUnchanged(tenant, workspace, run, got.stamp))) continue;
+    if (!(await writeRunIfUnchanged(tenant, workspace, run, got.stamp, "decision"))) continue;
     // The parked run's driver gave its slot back at the gate: line it up.
     if (opts.enqueue !== false && run.parkedAt && run.steps.every((s) => s.status !== "awaiting-approval")) await platform.enqueueResume(tenant, workspace, run.id);
     return { run, step, held: false, stopped: false };

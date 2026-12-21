@@ -39,7 +39,7 @@ import { dropLocalHistory, moveLocalHistory, revisionFile, newRevisionId, readRe
 import { processState } from "./process-state.ts";
 import { dataRoot, singleWorkspace, singleAccountRoot, entriesNoFollow } from "./paths.ts";
 import { platform } from "./platform.ts";
-import { records } from "./records.ts";
+import { records, runWrite, StaleRunWrite } from "./records.ts";
 import { docRows, quietly } from "./workspace-docs.ts";
 import { toLF, asRaw } from "./eol.ts";
 import type { TestEffect } from "./test-mode.ts";
@@ -4680,6 +4680,12 @@ export interface RefusedOutput {
 }
 
 export interface RunRecord {
+  /** Storage version, independent of the project revision. Absent on legacy records. */
+  recordVersion?: number;
+  /** A copy made under a new id does not own the source run's version. */
+  recordVersionId?: string;
+  /** Last driver version before a contiguous sequence of external edits. */
+  externalBase?: number;
   flowIdentity?: string;
   policyFlowIdentity?: string;
   /** A platform refused to fund a step (FOL-713 B3b): nothing new starts —
@@ -5214,10 +5220,20 @@ export function runOutputArchiveDir(workspaceRoot: string, runId: string, agent:
   }
 }
 
+// A legacy snapshot still belongs to this id. Its first update must
+// compare against zero, even if another reader has upgraded it since.
+function snapshot<T extends RunRecord | null>(run: T): T {
+  if (run) {
+    run.recordVersion ??= 0;
+    run.recordVersionId ??= run.id;
+  }
+  return run;
+}
+
 export function readRun(tenant: string, workspace: string, runId: string): RunRecord | null {
   const p = runFilePath(tenant, workspace, runId);
   const port = records(tenant, workspace);
-  if (port) return port.runGet(tenant, workspace, runId);
+  if (port) return snapshot(port.runGet(tenant, workspace, runId));
   // EFS/NFS: writeRun() replaces this file by rename, so an open()+read()
   // here can land on the just-unlinked inode and come back ESTALE (errno
   // -116, surfaced by Node as "Unknown system error -116", syscall read).
@@ -5228,7 +5244,7 @@ export function readRun(tenant: string, workspace: string, runId: string): RunRe
   const attempts = 5;
   for (let i = 1; ; i++) {
     try {
-      return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null;
+      return fs.existsSync(p) ? snapshot(JSON.parse(fs.readFileSync(p, "utf8"))) : null;
     } catch (e) {
       const err = e as NodeJS.ErrnoException;
       if ((err.code === "ESTALE" || err.errno === -116) && i < attempts) continue;
@@ -5242,7 +5258,7 @@ export function readRun(tenant: string, workspace: string, runId: string): RunRe
 export async function readRunAsync(tenant: string, workspace: string, runId: string): Promise<RunRecord | null> {
   runFilePath(tenant, workspace, runId); // the same name checks as readRun
   const port = records(tenant, workspace);
-  return port?.async ? port.async.runGet(tenant, workspace, runId) : readRun(tenant, workspace, runId);
+  return port?.async ? snapshot(await port.async.runGet(tenant, workspace, runId)) : readRun(tenant, workspace, runId);
 }
 
 /** writeRun without holding the event loop (FOL-126 phase 4): for the callers
@@ -5262,26 +5278,80 @@ function dropEndedPlacementWaits(run: RunRecord): void {
   }
 }
 
-export async function writeRunAsync(tenant: string, workspace: string, run: RunRecord): Promise<void> {
-  dropEndedPlacementWaits(run);
+type RunEdit = "decision" | "note" | "driver" | "conditional";
+
+// An independently built record (including a copy under a different id)
+// has no prior snapshot of this run. Only plain writes have this contract.
+// A driver, a conditional writer or a versioned reader must compare exactly.
+function independentWrite(run: RunRecord, edit?: RunEdit): boolean {
+  if (edit !== undefined) return false;
+  return run.recordVersionId === undefined ? run.recordVersion === undefined : run.recordVersionId !== run.id;
+}
+
+// Independent publishers can race while creating the same record. Once a
+// driver has picked it up, only a writer holding its version may replace it.
+function publicationVersion(run: RunRecord, current: RunRecord | null): number {
+  if (!current || current.drivenAt || current.stopRequested ||
+      (!LIVE_STATUSES.has(current.status) && (current.status !== run.status || current.startedAt !== run.startedAt))) {
+    throw new StaleRunWrite(run.id);
+  }
+  return current.recordVersion ?? 0;
+}
+
+function replacement(run: RunRecord, current: RunRecord | null): RunRecord {
+  return { ...run, recordVersionId: run.id, recordVersion: publicationVersion(run, current) };
+}
+
+function runWritePort(tenant: string, workspace: string) {
   const port = records(tenant, workspace);
+  if (port && port.versionedRunPut !== true) throw new Error("records adapter requires versionedRunPut support");
+  return port;
+}
+
+export async function writeRunAsync(tenant: string, workspace: string, run: RunRecord, edit?: RunEdit): Promise<void> {
+  dropEndedPlacementWaits(run);
+  const port = runWritePort(tenant, workspace);
   if (port?.async?.runPut) {
     // A caller can build and queue a rerun directly with changed settings.
     if (run.status === "queued") stampRunNeeds(run, tenant, workspace);
     runFilePath(tenant, workspace, run.id); // the same name checks as writeRun
-    await port.async.runPut(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status));
+    markExternalBase(run, edit);
+    const put = (r: RunRecord) => port.async!.runPut!(tenant, workspace, r, summarizeRun(r), LIVE_STATUSES.has(r.status));
+    if (!await put(run)) {
+      if (!independentWrite(run, edit)) throw new StaleRunWrite(run.id);
+      const next = replacement(run, await readRunAsync(tenant, workspace, run.id));
+      if (!await put(next)) throw new StaleRunWrite(run.id);
+      run.recordVersion = next.recordVersion;
+      run.recordVersionId = run.id;
+    }
     return;
   }
-  writeRun(tenant, workspace, run);
+  writeRun(tenant, workspace, run, edit);
 }
 
-export function writeRun(tenant: string, workspace: string, run: RunRecord) {
+// A driver save (including its own stop) always ends the chain. A stop
+// requested by another writer belongs to the same chain as answers and notes.
+function markExternalBase(run: RunRecord, edit?: RunEdit) {
+  if (edit === "decision" || edit === "note" || (edit === undefined && run.stopRequested && run.status === "failed")) {
+    run.externalBase ??= run.recordVersion ?? 0;
+  } else delete run.externalBase;
+}
+
+export function writeRun(tenant: string, workspace: string, run: RunRecord, edit?: RunEdit) {
+  markExternalBase(run, edit);
   dropEndedPlacementWaits(run);
   if (run.status === "queued") stampRunNeeds(run, tenant, workspace);
   const p = runFilePath(tenant, workspace, run.id);
-  const port = records(tenant, workspace);
+  const port = runWritePort(tenant, workspace);
   if (port) {
-    port.runPut(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status));
+    const put = (r: RunRecord) => port.runPut(tenant, workspace, r, summarizeRun(r), LIVE_STATUSES.has(r.status));
+    if (!put(run)) {
+      if (!independentWrite(run, edit)) throw new StaleRunWrite(run.id);
+      const next = replacement(run, port.runGet(tenant, workspace, run.id));
+      if (!put(next)) throw new StaleRunWrite(run.id);
+      run.recordVersion = next.recordVersion;
+      run.recordVersionId = run.id;
+    }
     return;
   }
   // Every file writer takes the run's write lock (FOL-669): a conditional
@@ -5289,10 +5359,23 @@ export function writeRun(tenant: string, workspace: string, run: RunRecord) {
   // write — a stop above all — can land between its check and its rename.
   const held = takeRunLockSync(p);
   try {
-    writeRunFile(p, run);
+    if (!saveLockedRun(p, run, held, independentWrite(run, edit))) throw new StaleRunWrite(run.id);
   } finally {
     releaseRunLock(held);
   }
+}
+
+function saveLockedRun(p: string, run: RunRecord, held: ReturnType<typeof takeRunLockSync>, ordinary = false): boolean {
+  let current: RunRecord | null = null;
+  try {
+    current = JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  // Independently constructed records have no snapshot of this id. Serialize
+  // their publication under the lock. Drivers and stamped writes always compare.
+  const attempt = runWrite(run, ordinary && current ? publicationVersion(run, current) : undefined);
+  return attempt.matches(current) && attempt.finish(writeRunFile(p, attempt.next, () => holdsRunLock(held)));
 }
 
 const runLockOf = (p: string) => `${p}.lock`;
@@ -5407,12 +5490,16 @@ function writeRunFile(p: string, run: RunRecord, stillMine?: () => boolean): boo
 /** A run and the stamp it was read at, for writeRunIfUnchanged (FOL-669). */
 export async function readRunStamped(tenant: string, workspace: string, runId: string): Promise<{ run: RunRecord; stamp: string } | null> {
   const port = records(tenant, workspace);
-  if (port?.async?.runGetStamped) return port.async.runGetStamped(tenant, workspace, runId);
+  if (port?.async?.runGetStamped) {
+    const read = await port.async.runGetStamped(tenant, workspace, runId);
+    if (read) snapshot(read.run);
+    return read;
+  }
   if (port) {
     // An older port: the stamp first, then the record — a write between the
     // two shows as a changed stamp at the write, never as a lost one.
     const stamp = runStamp(tenant, workspace, runId);
-    const run = port.runGet(tenant, workspace, runId);
+    const run = snapshot(port.runGet(tenant, workspace, runId));
     return run && stamp !== null ? { run, stamp } : null;
   }
   for (let i = 0; i < 5; i++) {
@@ -5420,7 +5507,7 @@ export async function readRunStamped(tenant: string, workspace: string, runId: s
     try {
       const before = fileStamp(fs.statSync(p));
       const run = JSON.parse(fs.readFileSync(p, "utf8")) as RunRecord;
-      if (fileStamp(fs.statSync(p)) === before) return { run, stamp: before };
+      if (fileStamp(fs.statSync(p)) === before) return { run: snapshot(run), stamp: before };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
       if ((e as NodeJS.ErrnoException).code !== "ESTALE" && (e as NodeJS.ErrnoException).errno !== -116) throw e;
@@ -5436,14 +5523,20 @@ export async function readRunStamped(tenant: string, workspace: string, runId: s
  * covers every writer that takes it (this one) and narrows the rest to the
  * rename.
  */
-export async function writeRunIfUnchanged(tenant: string, workspace: string, run: RunRecord, stamp: string): Promise<boolean> {
+export async function writeRunIfUnchanged(tenant: string, workspace: string, run: RunRecord, stamp: string, edit?: RunEdit): Promise<boolean> {
+  markExternalBase(run, edit);
   dropEndedPlacementWaits(run);
-  const port = records(tenant, workspace);
-  if (port?.async?.runPutIf) return port.async.runPutIf(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status), stamp);
+  const port = runWritePort(tenant, workspace);
+  if (port?.async?.versionedRunPutIf && port.async.runPutIf) return port.async.runPutIf(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status), stamp);
   if (port) {
     if (runStamp(tenant, workspace, run.id) !== stamp) return false;
-    await writeRunAsync(tenant, workspace, run);
-    return true;
+    try {
+      await writeRunAsync(tenant, workspace, run, edit ?? "conditional");
+      return true;
+    } catch (err) {
+      if (err instanceof StaleRunWrite) return false;
+      throw err;
+    }
   }
   const p = runFilePath(tenant, workspace, run.id);
   const held = { lock: runLockOf(p), token: newLockToken() };
@@ -5460,7 +5553,7 @@ export async function writeRunIfUnchanged(tenant: string, workspace: string, run
           now = null;
         }
         if (now !== stamp) return false;
-        return writeRunFile(p, run, () => holdsRunLock(held));
+        return saveLockedRun(p, run, held);
       } finally {
         releaseRunLock(held);
       }
@@ -5518,7 +5611,7 @@ export function readRunText(tenant: string, workspace: string, runId: string): s
  *  the names that say when they began. */
 export function runsStartedSince(tenant: string, workspace: string, sinceMs: number): RunRecord[] {
   const port = records(tenant, workspace);
-  if (port) return port.runsSince(tenant, workspace, sinceMs);
+  if (port) return port.runsSince(tenant, workspace, sinceMs).map(snapshot);
   const dir = path.join(workspaceDir(tenant, workspace), "runs");
   let names: string[];
   try {
@@ -5531,7 +5624,7 @@ export function runsStartedSince(tenant: string, workspace: string, sinceMs: num
     if (!f.endsWith(".json") || f.startsWith(".")) continue;
     try {
       const run = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as RunRecord;
-      if (Date.parse(run.startedAt) >= sinceMs) out.push(run);
+      if (Date.parse(run.startedAt) >= sinceMs) out.push(snapshot(run));
     } catch {
       // mid-write or foreign: not a run
     }
@@ -5549,12 +5642,12 @@ export function runsStartedSince(tenant: string, workspace: string, sinceMs: num
 /** liveRuns without holding the event loop (see readRunAsync). */
 export async function liveRunsAsync(tenant: string, workspace: string): Promise<RunRecord[]> {
   const port = records(tenant, workspace);
-  return port?.async ? port.async.runLive(tenant, workspace) : liveRuns(tenant, workspace);
+  return port?.async ? (await port.async.runLive(tenant, workspace)).map(snapshot) : liveRuns(tenant, workspace);
 }
 
 export function liveRuns(tenant: string, workspace: string): RunRecord[] {
   const port = records(tenant, workspace);
-  if (port) return port.runLive(tenant, workspace);
+  if (port) return port.runLive(tenant, workspace).map(snapshot);
   const out: RunRecord[] = [];
   for (const s of listRunSummaries(tenant, workspace)) {
     if (!LIVE_STATUSES.has(s.status)) continue;
@@ -6584,13 +6677,14 @@ export function listAgentSteps(tenant: string, workspace: string, agent: string)
  *  a list that needs only what a list needs reads listRunSummaries. */
 export function listRuns(tenant: string, workspace: string): RunRecord[] {
   const port = records(tenant, workspace);
-  if (port) return port.runAll(tenant, workspace);
+  if (port) return port.runAll(tenant, workspace).map(snapshot);
   const dir = path.join(workspaceDir(tenant, workspace), "runs");
   if (!fs.existsSync(dir)) return [];
   return fs
     .readdirSync(dir)
     .filter((f) => f.endsWith(".json") && !f.startsWith("."))
     .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as RunRecord)
+    .map(snapshot)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 

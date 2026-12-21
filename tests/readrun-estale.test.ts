@@ -28,7 +28,7 @@ test("readRun retries past ESTALE and returns the record", () => {
   try {
     const run = readRun("test", "home", "run-estale-1");
     assert.equal(calls, 3, "two ESTALE then success → three reads");
-    assert.deepEqual(run, record);
+    assert.deepEqual(run, { ...record, recordVersion: 0, recordVersionId: record.id });
   } finally {
     mock.restoreAll();
   }
