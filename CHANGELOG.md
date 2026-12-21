@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [89.0.0] — 2026-12-21
+
+### Breaking changes
+
+- `checkAssertion` from `@foldrun/core` — parameter 6 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `EvalInfo` from `@foldrun/core`
+
+### feat
+
+- wallet calls on Bedrock, every path, IAM, dashboard, CLI, docs (wallet-bedrock slices 4, 7–11) (#578) ([4fce471](https://github.com/foldrun-io/foldrun-core/commit/4fce471))
+
 ## [88.2.1] — 2026-12-21
 
 - build(deps): bump the minor-and-patch group with 6 updates (#576) ([09057a1](https://github.com/foldrun-io/foldrun-core/commit/09057a1))
