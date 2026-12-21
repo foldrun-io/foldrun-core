@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [88.1.2] — 2026-12-21
+
+- fix(browser): after a handback the refusal says exactly how to inspect; the read may bound its output (FOL-822) ([e4f2527](https://github.com/foldrun-io/foldrun-core/commit/e4f2527))
+
 ## [88.1.1] — 2026-12-20
 
 - test(live): wait for both owners' outcomes, not a fixed delay ([4a93066](https://github.com/foldrun-io/foldrun-core/commit/4a93066))
