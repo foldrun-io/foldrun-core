@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [91.0.1] — 2026-12-21
+
+- fix(runner): a run picked up again never saves another worker's stale files; clean files keep their share link (#584) ([337b00a](https://github.com/foldrun-io/foldrun-core/commit/337b00a))
+
 ## [91.0.0] — 2026-12-21
 
 ### Breaking changes
