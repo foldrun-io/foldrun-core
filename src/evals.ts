@@ -94,6 +94,8 @@ export interface EvalInfo {
   flow: string | null;
   /** Model for the judge. Cases run the agent on its own model. */
   model: string;
+  /** Only an explicit eval or project selection can switch providers. */
+  judgePin?: string;
   /** Effort for the judge. PASS/FAIL against one sentence is not deep work,
    *  so this is one of the few places a low default is the right one. */
   effort: Effort | null;
@@ -231,6 +233,7 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
   // (config/invalid-value on model:).
   const writtenModel = typeof data.model === "string" ? data.model : undefined;
   const usable = (m: unknown): string | undefined => (typeof m === "string" && m.trim() ? (retiredModelWord(m) ?? m) : undefined);
+  const judgePin = usable(writtenModel) ?? usable(defaults.model);
   const sample = parseSample(data.sample, problems);
   const improve = parseImprove(data.improve, problems);
   if (trigger !== "runs") {
@@ -266,7 +269,8 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
     ...documentMetadata(data.metadata),
     agent: typeof data.agent === "string" ? data.agent : null,
     flow: typeof data.flow === "string" ? data.flow : null,
-    model: resolveModel(usable(writtenModel) ?? usable(defaults.model) ?? "haiku"),
+    model: resolveModel(judgePin ?? "haiku"),
+    ...(judgePin ? { judgePin } : {}),
     effort: resolveEffort(data.effort ?? defaults.effort ?? "low"),
     trigger,
     sample,
@@ -745,7 +749,7 @@ export async function checkAssertion(
   agentDir: string,
   model: string,
   effort: Effort | null,
-  judgeEnv: () => { env: Record<string, string | undefined>; translator?: TranslatorSpec | null } = () => ({ env: judgeProcessEnv() }),
+  judgeEnv: () => { wireModel?: string; env: Record<string, string | undefined>; translator?: TranslatorSpec | null } = () => ({ env: judgeProcessEnv() }),
 ): Promise<AssertionResult> {
   const hay = output.toLowerCase();
   switch (assertion.type) {
@@ -797,7 +801,7 @@ export async function checkAssertion(
       }
       let said: Awaited<ReturnType<typeof judgeCall>>;
       try {
-        said = await withModelEnv(m, (env) => judgeCall(assertion.value, output, model, effort, env));
+        said = await withModelEnv(m, (env) => judgeCall(assertion.value, output, m.wireModel ?? model, effort, env));
       } catch (err) {
         // The provider's URL refused on the host (FOL-95), like a missing key above.
         if (!(err instanceof ModelKeyError)) throw err;
@@ -932,7 +936,7 @@ export async function runEval(
       const judges = testCase.expect.filter((a) => a.type === "judge");
       for (const a of cheap) assertions.push(await checkAssertion(a, output, agentDir, info.model, info.effort));
       if (assertions.every((r) => r.passed)) {
-        const judgeEnv = () => accountModelEnv(tenant, workspace, judgeProcessEnv);
+        const judgeEnv = () => accountModelEnv(tenant, workspace, judgeProcessEnv, info.judgePin);
         for (const a of judges) assertions.push(await checkAssertion(a, output, agentDir, info.model, info.effort, judgeEnv));
       } else {
         for (const a of judges) {

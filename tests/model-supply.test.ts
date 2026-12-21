@@ -872,3 +872,47 @@ test("a family's own id in the tier map wins over its tier: fable runs on Fable,
   // An empty own id does not hide the tier.
   assert.equal(supplyFamilyModels({ ...tiers, fable: "" }).fable, "claude-opus-5-5");
 });
+
+test("a pinned Bedrock judge gets a model-door lease for its own provider", async () => {
+  const { accountModelEnv } = await import("../src/model-env.ts");
+  const before = platform.modelSupply;
+  registerPlatform({ modelSupply: (_tenant, want) => {
+    if (want) assert.deepEqual(want, { provider: "bedrock", model: "example-v1:0" });
+    return { kind: "foldrun", provider: want?.provider ?? "anthropic", tiers: {}, door: true };
+  } });
+  try {
+    const m = accountModelEnv("acme", "desk", () => assert.fail("operator key"), "bedrock/example-v1:0");
+    assert.equal(m.env.ANTHROPIC_BASE_URL, "https://models.foldrun.internal");
+    assert.equal(m.env.ANTHROPIC_API_KEY, "foldrun-supply:bedrock");
+  } finally {
+    registerPlatform({ modelSupply: before });
+  }
+});
+
+test("implicit judges keep account supply and explicit judges use the chosen wire format", async () => {
+  const { parseEval } = await import("../src/evals.ts");
+  const { accountModelEnv } = await import("../src/model-env.ts");
+  for (const noDoor of [true, false]) {
+    const asked: unknown[] = [];
+    await withAccount({ asked, noDoor, supply: { kind: "foldrun", provider: "openai", tiers: {} },
+      supplyFor: () => ({ kind: "foldrun", provider: noDoor ? "deepseek" : "bedrock", tiers: {} }) }, async () => {
+      const judge = (line: string) => accountModelEnv("acme", "desk", () => ({}),
+        parseEval("judge.md", `---\nagent: worker\n${line}\n---\n`).judgePin);
+      assert.equal(judge("").supply, "foldrun");
+      assert.deepEqual(asked, []);
+      assert.equal(judge(noDoor ? "model: deepseek/deepseek-chat" : "model: ergo").wireModel,
+        noDoor ? "deepseek-chat" : "bedrock/ergo");
+    });
+  }
+});
+
+test("operator permission does not override a stored judge key", async () => {
+  const { accountModelEnv } = await import("../src/model-env.ts");
+  const asked: unknown[] = [];
+  await withAccount({ asked, platformKey: true, supply: { kind: "none" } }, async () => {
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.provider, "anthropic");
+    setSecret("acme", ACCOUNT_MODEL_SECRETS.key, "customer-key");
+    assert.equal(accountModelEnv("acme", "desk", () => ({}), "ergo").supply, "provider");
+    assert.deepEqual(asked, []);
+  });
+});
