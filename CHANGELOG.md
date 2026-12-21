@@ -13,6 +13,20 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [92.0.0] — 2026-12-21
+
+### Breaking changes
+
+- `putFile` from `@foldrun/core` — parameter 6 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `paidSecondRan` from `@foldrun/core`
+
+- feat(generate): the generate tool, slice 1 — text to files (txt, md, csv, json, zip, docx, pptx, xlsx, pdf, svg, png) (#591) ([3fda3fc](https://github.com/foldrun-io/foldrun-core/commit/3fda3fc))
+
 ## [91.1.0] — 2026-12-21
 
 - feat(tools): door capabilities name the MCP tools by area_verb (#588) ([b74667b](https://github.com/foldrun-io/foldrun-core/commit/b74667b))
