@@ -70,7 +70,7 @@ import { socketTriggerOf, socketTriggerProblems, type SocketTriggerSpec } from "
 import { parseA2aPublish, type A2aPublication } from "./a2a-publish.ts";
 import { parseRemotes, remoteNetworkHosts, A2A_LIMIT_KEY, type RemoteSpec } from "./a2a-remotes.ts";
 import { parseBudget, budgetProblem } from "./budget.ts";
-import { explainFailure, failureFactsOf, lastTryError, lastTryScope, personStopped, stepFailure, type FailureExplained, type FailureFacts } from "./failure.ts";
+import { explainFailure, failureFactsOf, lastTryError, lastTryScope, personStopped, platformStepFailure, stepFailure, type FailureExplained, type FailureFacts } from "./failure.ts";
 import { timezoneProblem } from "./clock.ts";
 import { parseStepLimits, readLimits } from "./limits.ts";
 import { networkEnforceWanted, networkProblems, readNetwork, resolveNetwork, toolSites, type NetworkPolicy } from "./network.ts";
@@ -1347,7 +1347,7 @@ export interface FlowStep {
    *  prose the parser has to guess about. */
   wrapped?: boolean;
   group: number; // steps sharing a group number run in parallel
-  optional: boolean; // "2?" — failure doesn't fail the flow
+  optional: boolean; // "2?" — tolerate the agent’s own failure
   /** Set when the step targets another flow (`[[flow:name]]`) instead of an agent. */
   subflow?: string;
   /** `run:` — the step runs this shell command and calls no model (FOL-667). The named agent gives only its
@@ -4091,6 +4091,17 @@ export function isSplicedRecord(step: { rescueOf?: string; subagentOf?: string; 
   return !!step.subagentOf || isRescueRecord(step);
 }
 
+/** Decide after retries and rescue. Carried work belongs to another run,
+ * and a rescue's outcome is settled on the original flow step. */
+export function failsRun(step: StepRecord): boolean {
+  return step.status === "failed" && !step.carriedFrom && !isSplicedRecord(step)
+    && (!step.optional || !!step.failRun || !!platformStepFailure(step));
+}
+
+export function failingStep(run: RunRecord): StepRecord | undefined {
+  return run.steps.find(failsRun) ?? run.steps.find((s) => s.status === "failed");
+}
+
 /** Which cap holds a step back from starting (27 Oct 2026): its run's,
  *  its workspace's, its account's, or the node's budget for runs. */
 export type RoomLevel = "run" | "workspace" | "account" | "node";
@@ -6393,7 +6404,7 @@ export function runFailure(run: RunRecord): RunFailure | null {
   }
   // Under a person's stop, the step that failed on its own (not of the stop) is why.
   const stopped = personStopped(run);
-  const step = (stopped ? run.steps.find((s) => s.status === "failed" && stepFailure(s, { stopped })?.class !== "cancelled") : undefined) ?? run.steps.find((s) => s.status === "failed");
+  const step = (stopped ? run.steps.find((s) => s.status === "failed" && stepFailure(s, { stopped })?.class !== "cancelled") : undefined) ?? failingStep(run);
   if (!step) {
     // A run can fail with no failed step: a budget hit or a stop between
     // groups writes its error onto the last step that ran (FOL-124).

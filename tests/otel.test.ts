@@ -130,3 +130,11 @@ test("the run's error.type is the step that failed it: an optional step's failur
   assert.deepEqual(at(root!, "error.type"), { stringValue: "timeout" }, "the required step's, not the optional scout's oom");
   assert.match(root!.status.message ?? "", /^timed out/);
 });
+
+test("the root span reports the optional model outage before a required sibling", () => {
+  const text = "Claude is busy right now. Please try again (HTTP 503)";
+  const writer: StepRecord = { ...run.steps[0]!, optional: true, events: [{ t: T(2), type: "error", text }] };
+  const [root] = spansOf({ ...run, steps: [writer, run.steps[0]!] });
+  assert.deepEqual(at(root!, "error.type"), { stringValue: "platform_error" });
+  assert.equal(root!.status.message, text);
+});

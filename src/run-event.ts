@@ -36,9 +36,9 @@
 // attribute goes through ops-log's field shapes.
 
 import crypto from "node:crypto";
-import { isSplicedRecord, runFailure, type RunRecord, type StepRecord } from "./store.ts";
+import { failingStep, isSplicedRecord, runFailure, type RunRecord, type StepRecord } from "./store.ts";
 import { ERROR_CLASSES, opsLine, type ErrorClass, type OpsFields } from "./ops-log.ts";
-import { explainFailure, NO_MODEL_KEY, NO_PLAN, type FailureExplained, type FailureKind, type LimitScope } from "./failure.ts";
+import { explainFailure, stepFailure, NO_MODEL_KEY, NO_PLAN, type FailureExplained, type FailureKind, type LimitScope } from "./failure.ts";
 import { startupBreakdown, type StartupPhase } from "./startup.ts";
 
 /** The funnel's marks, in order. */
@@ -170,16 +170,8 @@ function modelOf(step: StepRecord): string | null {
   return call?.model ?? (typeof step.model === "string" && step.model ? step.model : null);
 }
 
-/** The step that failed the run, by the runner's rule (otel.ts uses the
- *  same): failed, not optional, not carried, not spliced; else any failed. */
-const failingStep = (run: RunRecord) =>
-  run.steps.find((s) => s.status === "failed" && !s.optional && ownStep(s)) ?? run.steps.find((s) => s.status === "failed");
-
 /**
- * Why a failed run failed, for the wide event. runFailure (store.ts, the
- * customer's view) reads the first failed step, an optional one included,
- * and a stop only when no step failed; the funnel wants the run's own
- * terminal cause: a stop first, then the step that failed the run.
+ * The wide event gives a stop precedence over the failing step.
  */
 export function terminalFailure(run: RunRecord): (FailureExplained & { text: string; step: StepRecord | null }) | null {
   if (run.status !== "failed") return null;
@@ -189,8 +181,8 @@ export function terminalFailure(run: RunRecord): (FailureExplained & { text: str
   }
   const step = failingStep(run);
   if (step) {
-    const text = step.events.filter((e) => e.type === "error").at(-1)?.text ?? "failed without an error event";
-    return { ...explainFailure(text, step), text, step };
+    const { reason, ...failure } = stepFailure(step)!;
+    return { ...failure, text: reason, step };
   }
   const f = runFailure(run);
   return f ? { ...f, text: f.reason, step: null } : null;

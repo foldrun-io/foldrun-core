@@ -438,6 +438,11 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     };
   }
 
+  const lastError = step?.events.filter((e) => e.type === "error").at(-1);
+  if (lastError?.check || facts?.check || /^verify\b|^output: json|^schema:/.test(text)) {
+    return { class: "user_code_error", kind: "check", message: `The agent's check did not hold: ${firstSentence(text)}`, fix: "Read the agent's reply against what the check asks; change the check or the agent's instructions." };
+  }
+
   const cause = platformCause(text);
   if (cause) {
     const kind: FailureKind = cause.key === "model-auth" ? "credential" : cause.key === "sandbox" || cause.key === "worker" ? "platform" : "model";
@@ -449,9 +454,8 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     };
   }
 
-  const lastError = step?.events.filter((e) => e.type === "error").at(-1);
-  if (lastError?.check || facts?.check || /^verify\b|^output: json|^schema:/.test(text)) {
-    return { class: "user_code_error", kind: "check", message: `The agent's check did not hold: ${firstSentence(text)}`, fix: "Read the agent's reply against what the check asks; change the check or the agent's instructions." };
+  if (modelSupplyUnavailable(text)) {
+    return { class: "platform_error", kind: "platform", message: firstSentence(text), fix: "Rerun it in a few minutes." };
   }
   if (/\b(Claude Code process|model process|the model stream ended|api\.anthropic\.com)\b/.test(text)) {
     return { class: "model_error", kind: "model", message: `The model's process failed: ${firstSentence(text)}`, fix: "Rerun it; if it fails the same way, the agent's trail has the model's last words." };
@@ -535,6 +539,24 @@ export function stepFailure(step: FailedStepLike & { status: string; tries?: Att
   const raw = lastTryError(step) ?? "failed without an error event";
   const explained = explainFailure(raw, scoped, ctx);
   return { reason: explained.kind === "security" ? explained.message : raw, ...explained };
+}
+
+/** The model door's raw API error, or the sentence modelErrorForPerson
+ * leaves on the record. A bare status number could be an agent's output. */
+export function modelSupplyUnavailable(text: string): boolean {
+  if (/^(?:script|hook|tool|verify|WebFetch)\b|^run:|^output: json|^schema:/i.test(text)) return false;
+  return /\bsupply_busy\b|\bClaude is busy right now\b|\bAPI Error:\s*5\d\d\b|\(HTTP 5\d\d\)|\bupstream (?:HTTP )?5\d\d\b|^the model call failed: Connection (?:refused|dropped|error)\b/i.test(text);
+}
+
+/** Unknown agent errors also land in platform_error (kind "other").
+ * Require a diagnosis before overriding the author's optional marker. */
+export function platformStepFailure(step: Parameters<typeof stepFailure>[0]): StepFailure | null {
+  const failure = stepFailure(step);
+  if (!failure) return null;
+  if (failure.kind === "platform") return failure;
+  if (failure.kind === "model" && platformCause(failure.reason)?.key === "model-busy") return failure;
+  if (failure.kind === "other" && SANDBOX_END.test(failure.reason)) return failure;
+  return null;
 }
 
 /** Why one attempt of a step failed (FOL-657): read from the events that

@@ -37,8 +37,9 @@
 // own error line as the status message, capped.
 
 import crypto from "node:crypto";
-import { isSplicedRecord, type RunRecord, type StepRecord } from "./store.ts";
+import { failingStep, type RunRecord, type StepRecord } from "./store.ts";
 import { buildTraceTree, type TraceSpan } from "./trace-tree.ts";
+import { lastTryError, modelSupplyUnavailable } from "./failure.ts";
 import { errorClass, type ErrorClass } from "./ops-log.ts";
 import { platformCause } from "./issues.ts";
 
@@ -78,22 +79,13 @@ export function spanErrorType(text: string | null | undefined, stopped = false):
   if (/\b(stopped by a person|cancelled by .+) — sandbox destroyed|^run (stopped|cancelled)\b/.test(text)) return "cancelled";
   const cause = platformCause(text)?.key;
   if (cause === "model-auth" || cause === "model-cap" || cause === "model-busy") return "model_error";
-  if (cause === "sandbox" || cause === "worker") return "platform_error";
+  if (cause === "sandbox" || cause === "worker" || modelSupplyUnavailable(text)) return "platform_error";
   if (/\btimed out\b/i.test(text)) return "timeout";
   const cls: ErrorClass = errorClass({ message: text });
   return cls !== "platform_error" && (SPAN_ERROR_TYPES as readonly string[]).includes(cls) ? (cls as SpanErrorType) : "_OTHER";
 }
 
-/** The step that failed the run, by the runner's own rule (runner.ts: a
- *  failed step that is not optional, carried from an earlier run or a
- *  spliced record); else any failed one. */
-const failingStep = (run: RunRecord) =>
-  run.steps.find((s) => s.status === "failed" && !s.optional && !s.carriedFrom && !isSplicedRecord(s)) ?? run.steps.find((s) => s.status === "failed");
-
-const lastError = (s: StepRecord | undefined) => {
-  const errors = (s?.events ?? []).filter((e) => e.type === "error");
-  return errors[errors.length - 1]?.text ?? null;
-};
+const lastError = (s: StepRecord | undefined) => s ? lastTryError(s) ?? null : null;
 
 /** gen_ai.provider.name — the spec's well-known value, only where the record
  *  says whose model it was: the platform's own Claude credential, or one of

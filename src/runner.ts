@@ -116,7 +116,7 @@ import {
   readRun,
   writeRun,
   stampRunNeeds, orderedRunGroups, rewindReachableSteps,
-  isSplicedRecord,
+  failsRun, isSplicedRecord,
   runSummary,
   verdictOf,
   REMOVED_SETTINGS,
@@ -184,7 +184,7 @@ import { textCandidates } from "./input-text.ts";
 import { resolveClock, localDate, type ClockChoice } from "./clock.ts";
 import { restoreTestWrites, saveTestWrites } from "./test-writes-store.ts";
 import { NO_PLAN } from "./model-env.ts";
-import { RUN_LENGTH_STOPPER } from "./failure.ts";
+import { platformStepFailure, RUN_LENGTH_STOPPER } from "./failure.ts";
 
 export { localDate } from "./clock.ts";
 
@@ -9538,7 +9538,7 @@ function driveRunInner(
           if (holdForBudget) continue;
           if (freshGroup.every((s) => s.status !== "pending")) {
             // everything in this group was rejected
-            if (runEndedByCheck(freshGroup) || freshGroup.some((s) => s.status === "failed" && !s.optional && !s.carriedFrom && !isSplicedRecord(s))) {
+            if (runEndedByCheck(freshGroup) || freshGroup.some(failsRun)) {
               run.status = "failed";
               break;
             }
@@ -10461,7 +10461,7 @@ function driveRunInner(
           if (!rescuerDir || !fs.existsSync(path.join(rescuerDir, "agent.md"))) {
             step.events.push({
               t: new Date().toISOString(),
-              type: "error",
+              type: platformStepFailure(step) ? "info" : "error",
               text: `on-fail: "${step.onFail}" is not an agent in this project — no rescue`,
             });
             return;
@@ -10684,11 +10684,16 @@ function driveRunInner(
               text: `rescued by [[${step.onFail}]] — its result stands as ${step.agent}'s`,
             });
           } else {
+            // Keep a platform failure visible on the flow step, whichever
+            // attempt hit it. The rescue record itself is never counted.
+            const original = platformStepFailure(step);
+            const fallback = platformStepFailure(rescue);
             step.events.push({
               t: new Date().toISOString(),
-              type: "error",
+              type: original || fallback ? "info" : "error",
               text: `on-fail: [[${step.onFail}]] also failed`,
             });
+            if (!original && fallback) step.events.push({ t: new Date().toISOString(), type: "error", text: fallback.reason });
             // The rescuer owes the step's verify:, and its word counts the same.
             if (rescue.failRun) step.failRun = rescue.failRun;
           }
@@ -10707,13 +10712,13 @@ function driveRunInner(
         // A rescue record's own failure is already on the step it took over
         // ("also failed"); counted here it would fail a group whose step a
         // later rescue completed.
-        const requiredFailed = freshGroup.some((s) => s.status === "failed" && !s.optional && !s.carriedFrom && !isSplicedRecord(s));
+        const groupFailed = freshGroup.some(failsRun);
         // This group's own: on a resume the driver walks the earlier groups
         // first, and a later group's verdict is that group's to act on, once
         // its steps that were still running have been re-attached to.
         const ender = freshGroup.find((s) => !!s.failRun && s.status === "failed" && !isSplicedRecord(s));
         const groupRefused = run.steps.some((s) => s.billingRefusedHere && s.executionRun === run.id && (freshGroup.includes(s) || (isSplicedRecord(s) && s.group === freshGroup[0]?.group)));
-        if (requiredFailed || ender || groupRefused) {
+        if (groupFailed || ender || groupRefused) {
           if (ender) {
             ender.events.push({ t: new Date().toISOString(), type: "error", text: `the run ends here: ${ender.failRun}` });
             save();
@@ -10882,7 +10887,7 @@ function driveRunInner(
               save();
             }
           }
-          if ((looper.status as string) === "failed" && (!looper.optional || !!runEndedByCheck(run.steps) || !!run.billingRefused)) {
+          if ((looper.status as string) === "failed" && (failsRun(looper) || !!runEndedByCheck(run.steps) || !!run.billingRefused)) {
             run.status = "failed";
             break;
           }
