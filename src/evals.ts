@@ -932,7 +932,7 @@ export async function runEval(
       const judges = testCase.expect.filter((a) => a.type === "judge");
       for (const a of cheap) assertions.push(await checkAssertion(a, output, agentDir, info.model, info.effort));
       if (assertions.every((r) => r.passed)) {
-        const judgeEnv = () => accountModelEnv(tenant, workspace, judgeProcessEnv);
+        const judgeEnv = () => accountModelEnv(tenant, workspace, judgeProcessEnv, info.model);
         for (const a of judges) assertions.push(await checkAssertion(a, output, agentDir, info.model, info.effort, judgeEnv));
       } else {
         for (const a of judges) {

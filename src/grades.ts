@@ -218,7 +218,7 @@ export async function gradeRun(
     if (assertions.every((a) => a.passed)) {
       for (const a of judges) {
         try {
-          const m = accountModelEnv(tenant, workspace, judgeProcessEnv);
+          const m = accountModelEnv(tenant, workspace, judgeProcessEnv, info.model);
           const said = await withModelEnv(m, (env) => ask(a.value, output, info.model, info.effort, env, task), { kind: "grade", name: info.name });
           costUsd += said.costUsd;
           const v = judgeVerdict(said.text);

@@ -872,3 +872,19 @@ test("a family's own id in the tier map wins over its tier: fable runs on Fable,
   // An empty own id does not hide the tier.
   assert.equal(supplyFamilyModels({ ...tiers, fable: "" }).fable, "claude-opus-5-5");
 });
+
+test("a pinned Bedrock judge gets a model-door lease for its own provider", async () => {
+  const { accountModelEnv } = await import("../src/model-env.ts");
+  const before = platform.modelSupply;
+  registerPlatform({ modelSupply: (_tenant, want) => {
+    if (want) assert.deepEqual(want, { provider: "bedrock", model: "example-v1:0" });
+    return { kind: "foldrun", provider: want?.provider ?? "anthropic", tiers: {}, door: true };
+  } });
+  try {
+    const m = accountModelEnv("acme", "desk", () => assert.fail("operator key"), "bedrock/example-v1:0");
+    assert.equal(m.env.ANTHROPIC_BASE_URL, "https://models.foldrun.internal");
+    assert.equal(m.env.ANTHROPIC_API_KEY, "foldrun-supply:bedrock");
+  } finally {
+    registerPlatform({ modelSupply: before });
+  }
+});
