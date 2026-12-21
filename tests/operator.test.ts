@@ -742,6 +742,22 @@ test("only a successful inspection clears the handback interlock", async () => {
   gate.leave();
 });
 
+test("after a handback the refusal says exactly how to inspect, and that read may bound its output (FOL-822)", async () => {
+  const { browserGate, handbackInspection } = await import("../src/script-tools.ts");
+  const gate = browserGate(() => {});
+  assert.ok(gate.take());
+  gate.release();
+  // Seen on dev 21 Dec 2026: the agent added js= to its inspection four times and gave up.
+  assert.match(gate.enter()!, /only action=browse live=true session=live \(no js, url, steps or other options\)/);
+  assert.equal(handbackInspection({ action: "browse", live: "true", session: "live", max_output: "1000" }), true);
+  assert.equal(handbackInspection({ action: "browse", live: "true" }), true);
+  assert.equal(handbackInspection({ action: "browse" }, "1"), true);
+  assert.equal(handbackInspection({ action: "browse", live: "true", js: "document.title" }), false);
+  assert.equal(handbackInspection({ action: "browse", live: "true", url: "https://example.com" }), false);
+  assert.equal(handbackInspection({ action: "browse", live: "end" }), false);
+  assert.equal(handbackInspection({ action: "browse" }), false);
+});
+
 test("an unconfirmed revoke keeps the browser closed to the agent until live=end", async () => {
   const { browserGate } = await import("../src/script-tools.ts");
   const gate = browserGate(() => {});

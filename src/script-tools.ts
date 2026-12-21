@@ -513,6 +513,14 @@ export function scriptArgShape(args: Record<string, string>): Record<string, z.Z
   return shape;
 }
 
+// A read of the live page as the person left it: live=true and nothing that
+// acts on the page (no js, url, steps …). max_output only bounds the answer.
+// The only browse call let through after a handback (FOL-822).
+export function handbackInspection(values: Record<string, string>, liveDefault = ""): boolean {
+  return /^(true|1)$/i.test(values.live || liveDefault) &&
+    Object.entries(values).every(([k, v]) => !v || ["action", "live", "session", "max_output"].includes(k));
+}
+
 // The driver and the live owner use one synchronous interlock. A refused
 // operation is never retained for execution after a handback.
 export function browserGate(wait: (held: boolean) => void | false) {
@@ -527,7 +535,7 @@ export function browserGate(wait: (held: boolean) => void | false) {
       if (lost && !(end && session === lost)) return `The handback of live session ${lost} was not confirmed, so a person may still be driving it. Close it with live=end session=${lost} before using the browser again.`;
       if (release || finishing) return "A person is driving. Wait for handback and inspect the page before acting.";
       // Closing the browser is always safe; acting on it needs an inspection.
-      if (changed && !(end && session === changed) && (!inspect || session !== changed)) return `A person drove the browser. Inspect the changed page with live=true session=${changed} before acting.`;
+      if (changed && !(end && session === changed) && (!inspect || session !== changed)) return `A person drove the browser, so this call was not run. Inspect the page as the person left it first: call web with only action=browse live=true session=${changed} (no js, url, steps or other options). Then act on what you see.`;
       active++;
     },
     leave(inspected = false, session = "live", ended = false) {
@@ -677,8 +685,7 @@ export function buildScriptTools(
         );
         const browserCall = spec.name === "web" && values.action?.trim().toLowerCase() === "browse";
         // An explicit read of the live page is safe immediately after handback.
-        const inspect = /^(true|1)$/i.test(values.live || env.FOLDRUN_BROWSER_LIVE || "") &&
-          Object.entries(values).every(([k, v]) => !v || ["action", "live", "session"].includes(k));
+        const inspect = handbackInspection(values, env.FOLDRUN_BROWSER_LIVE);
         const session = values.session || "live";
         const ending = /^end$/i.test(values.live || "");
         const denied = browserCall && gate?.enter(inspect, session, ending);
