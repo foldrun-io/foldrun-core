@@ -117,6 +117,7 @@ import {
   readRun,
   writeRun,
   runHasEnded,
+  claimDigest,
   stampRunNeeds, orderedRunGroups, rewindReachableSteps,
   failsRun, isSplicedRecord,
   runSummary,
@@ -8376,19 +8377,22 @@ function driveRunInner(
    *
    * A stop deletes the claim's queue row, so after one every claimed save is
    * refused, the holder's too. The run's driverClaim (a digest of the claim
-   * of the drive that last saved it) says which drive it is: the holder
+   * of the drive that last saved it, claimDigest; the platform's claim also
+   * stamps it in the claim itself, so a takeover changes it before the new
+   * driver's first save) says which drive it is: the holder
    * records how its running steps end on the stopped run, as before; a
    * drive whose claim another worker had taken is superseded, never written
    * unfenced over the new driver's record (independent review, 23 Dec 2026).
    */
   let savedEnded = false;
   let superseded = false;
-  const myClaim = opts.claim ? crypto.createHash("sha256").update(opts.claim).digest("hex").slice(0, 16) : undefined;
+  const myClaim = opts.claim ? claimDigest(opts.claim) : undefined;
   // The digest the record carried when this drive picked it up (the drive
   // before it), and whether this drive's claim has landed a save yet: until
-  // it has, that earlier digest is no sign of a newer driver.
+  // it has, that earlier digest is no sign of a newer driver. A record the
+  // claim already stamped with this drive's own digest counts as saved.
   const entryClaim = run.driverClaim;
-  let claimSaved = false;
+  let claimSaved = !!myClaim && entryClaim === myClaim;
   const otherDriver = (now: RunRecord): boolean =>
     !!myClaim && !!now.driverClaim && now.driverClaim !== myClaim && (claimSaved || now.driverClaim !== entryClaim);
   const save = (): void => {

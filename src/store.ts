@@ -5281,6 +5281,10 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
 }
 
 /** A run that has ended: what a driver's fenced write never writes over. */
+/** The run record's driverClaim for a queue claim token: what a drive under
+ *  that claim stamps on each save, and what the platform's claim puts on the
+ *  record in the claim itself (so a takeover changes it at once). */
+export const claimDigest = (claim: string): string => createHash("sha256").update(claim).digest("hex").slice(0, 16);
 export const runHasEnded = (run: Pick<RunRecord, "status"> | null | undefined): boolean => run?.status === "completed" || run?.status === "failed";
 
 /**
