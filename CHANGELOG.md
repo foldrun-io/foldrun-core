@@ -13,6 +13,20 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [93.1.0] — 2026-12-22
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `writeRun` from `@foldrun/core`
+
+### New in the public API
+
+- `runHasEnded` from `@foldrun/core`
+
+- fix(runs): a driver that lost its run never saves over an ended record (#597) ([cf5adee](https://github.com/foldrun-io/foldrun-core/commit/cf5adee))
+
 ## [93.0.1] — 2026-12-22
 
 - fix(models): sonnet and opus mean the 5.6 models (#595) ([3e6a9d3](https://github.com/foldrun-io/foldrun-core/commit/3e6a9d3))
