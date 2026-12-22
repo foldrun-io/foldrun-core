@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [93.3.0] — 2026-12-22
+
+- feat(ops-log): unmatched request path shape (#604) ([003e939](https://github.com/foldrun-io/foldrun-core/commit/003e939))
+
 ## [93.2.2] — 2026-12-22
 
 - test(scripts): wait for a real pid (#605) ([5d9fb2f](https://github.com/foldrun-io/foldrun-core/commit/5d9fb2f))
