@@ -13,6 +13,25 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [94.0.0] — 2026-12-22
+
+### Breaking changes
+
+- `writeRun` from `@foldrun/core` — parameter 4 changed
+- `driveRun` from `@foldrun/core` — parameter 6 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `claimDigest` from `@foldrun/core`
+
+- fix(runs): a driver whose claim was taken over writes nothing more (#603) ([56f7605](https://github.com/foldrun-io/foldrun-core/commit/56f7605))
+
 ## [93.3.0] — 2026-12-22
 
 - feat(ops-log): unmatched request path shape (#604) ([003e939](https://github.com/foldrun-io/foldrun-core/commit/003e939))
