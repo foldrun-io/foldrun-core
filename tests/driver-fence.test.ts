@@ -20,6 +20,8 @@ import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-contai
 import { fakeRecords } from "./fake-records.ts";
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
+/** The port the next withFake registers, when a test needs to hold claims on it. */
+const ports: ReturnType<typeof fakeRecords>[] = [];
 
 async function withFake(fake: Fake, onPort: boolean, body: () => Promise<void>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-fence-"));
@@ -29,7 +31,7 @@ async function withFake(fake: Fake, onPort: boolean, body: () => Promise<void>) 
   const prevIso = platform.isolation;
   const prevRes = platform.sandboxResumable;
   const prevRecords = platform.records;
-  registerPlatform({ isolation: { fake }, sandboxResumable: () => false, ...(onPort ? { records: fakeRecords() } : {}) });
+  registerPlatform({ isolation: { fake }, sandboxResumable: () => false, ...(onPort ? { records: ports.at(-1) ?? fakeRecords() } : {}) });
   try {
     const ws = path.join(root, "acme/workspaces/desk");
     fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
@@ -208,5 +210,68 @@ test("[files] the fenced write refuses an ended record and writes a live one", (
     if (prev === undefined) delete process.env.FOLDRUN_DATA;
     else process.env.FOLDRUN_DATA = prev;
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Two live drivers on one run before either ends it (the claim fence, after
+// #597's end fence). A holds the run's claim and is inside its first step;
+// its claim goes stale, B claims the run and starts driving it. A's next
+// save — the step's end — must be refused by the claim (the run has not
+// ended, so the end fence lets it through), and A starts nothing more. B's
+// record is the run's; B drives it to its end.
+test("[records port] a driver whose claim was taken over while the run is live writes nothing more and starts no further step", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  const calls: string[] = [];
+  let runId = "";
+  let driveB: Promise<void> | null = null;
+  let bArrived!: () => void;
+  const bHere = new Promise<void>((r) => (bArrived = r));
+  let releaseB!: () => void;
+  const bGo = new Promise<void>((r) => (releaseB = r));
+  let bStarted = false;
+  let bReleased = false;
+  const fake: Fake = async (args) => {
+    const agent = agentOf(args)!;
+    if (calls.length === 0) {
+      calls.push(`A:${agent}`);
+      // A's claim went stale; B claimed the run and drives it from the record.
+      port.holdClaim(runId, "B/2");
+      driveB = driveRun("acme", "desk", readRun("acme", "desk", runId)!, null, [], { claim: "B/2" });
+      await bHere;
+      return { status: "completed", result: `A's ${agent}`, costUsd: 0 };
+    }
+    if (!bStarted) {
+      bStarted = true;
+      calls.push(`B:${agent}`);
+      bArrived();
+      await bGo;
+      return { status: "completed", result: `B's ${agent}`, costUsd: 0 };
+    }
+    const who = bReleased ? "B" : "A";
+    calls.push(`${who}:${agent}`);
+    return { status: "completed", result: `${who}'s ${agent}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1" });
+      // A is done; B is still inside its first step.
+      assert.deepEqual(calls, ["A:a", "B:a"], "A started no further step");
+      const mid = readRun("acme", "desk", run.id)!;
+      assert.equal(mid.status, "running");
+      assert.notEqual(mid.steps[0].result, "A's a", "A's step end was not written over B's live record");
+      bReleased = true;
+      releaseB();
+      await driveB;
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "completed");
+      assert.deepEqual(after.steps.map((s) => s.result), ["B's a", "B's b"]);
+      assert.deepEqual(calls, ["A:a", "B:a", "B:b"]);
+    });
+  } finally {
+    ports.pop();
   }
 });
