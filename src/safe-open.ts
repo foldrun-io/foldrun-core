@@ -77,7 +77,7 @@ export function openPlain(file: string, opts: PlainOpts = {}): { fd: number; st:
     if (opts.maxBytes !== undefined && st.size > opts.maxBytes) throw new UnsafeFileError(file, `larger than ${opts.maxBytes} bytes`);
     if (opts.root !== undefined) {
       const real = fs.realpathSync(file);
-      const root = fs.realpathSync(opts.root);
+      const root = fs.realpathSync(/*turbopackIgnore: true*/ opts.root);
       if (!(real === root || real.startsWith(root + path.sep))) throw new UnsafeFileError(file, "leads out of its folder through a symbolic link");
       if (opts.noParentLinks && real !== path.join(root, path.relative(opts.root, file))) throw new UnsafeFileError(file, "a parent folder is a symbolic link");
       const there = fs.lstatSync(real);

@@ -45,9 +45,9 @@ export function linkableDocs(
   const out: LinkableDoc[] = [];
 
   for (const kind of ["knowledge", "memory"] as const) {
-    const dir = path.join(workspaceRoot, kind);
-    if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir, { recursive: true }).map(String).sort()) {
+    const dir = path.join(/*turbopackIgnore: true*/ workspaceRoot, kind);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) continue;
+    for (const entry of fs.readdirSync(/*turbopackIgnore: true*/ dir, { recursive: true }).map(String).sort()) {
       if (!entry.endsWith(".md")) continue;
       // index.md and log.md are generated views of the bundle, not concepts
       // to link at — offering them invites a link to a file that will be
@@ -56,7 +56,7 @@ export function linkableDocs(
       if (base === "index.md" || base === "log.md") continue;
       let title = "";
       try {
-        const data = matter(fs.readFileSync(path.join(dir, entry), "utf8")).data as Record<string, unknown>;
+        const data = matter(fs.readFileSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, entry), "utf8")).data as Record<string, unknown>;
         for (const key of ["title", "name"] as const) {
           if (typeof data?.[key] === "string" && data[key]) {
             title = data[key] as string;
@@ -112,7 +112,7 @@ export function linkableDocs(
   // instruction that says WHERE without naming a file is a real thing to
   // write — and nothing offered them, so the capability was undiscoverable.
   for (const dir of LINKABLE_DIRS) {
-    if (fs.existsSync(path.join(workspaceRoot, dir))) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ workspaceRoot, dir))) {
       out.push({ name: dir, hint: "the whole folder" });
     }
   }

@@ -97,7 +97,7 @@ export function singleAccountRoot(): string | null {
   const single = singleWorkspace();
   if (!single) return null;
   if (process.env.FOLDRUN_ACCOUNT) return path.resolve(process.env.FOLDRUN_ACCOUNT);
-  return accountRootFor(path.resolve(single));
+  return accountRootFor(path.resolve(/*turbopackIgnore: true*/ single));
 }
 
 // ------------------------------------------------------- linear trimming

@@ -433,10 +433,10 @@ function filesUnder(dir: string, prefix: string): string[] | null {
 function teamHookNamesOf(tenant: string): { names: string[] } | { error: string } {
   const dir = accountDir(tenant);
   for (const file of ["AGENTS.md", "project.md"]) {
-    const p = path.join(dir, file);
+    const p = path.join(/*turbopackIgnore: true*/ dir, file);
     let text: string;
     try {
-      text = fs.readFileSync(p, "utf8");
+      text = fs.readFileSync(/*turbopackIgnore: true*/ p, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
       return { error: `the organization's ${file} could not be read (${(err as Error).message})` };

@@ -55,7 +55,7 @@ export function isWorkspaceDir(dir: string): boolean {
 
 /** `<dir>/workspaces` when `dir` is an account root, else null. */
 export function accountWorkspacesDir(dir: string): string | null {
-  const dirs = WORKSPACES_DIRS.map((name) => path.join(dir, name)).filter(isDir);
+  const dirs = WORKSPACES_DIRS.map((name) => path.join(/*turbopackIgnore: true*/ dir, name)).filter(isDir);
   if (dirs.length > 1) {
     throw new Error(`${dir} contains both projects/ and workspaces/. Move the projects you want to keep into projects/ and remove the empty workspaces/ directory.`);
   }
@@ -229,7 +229,7 @@ export function installationDataRoot(accountRoot: string): string | null {
   const above = path.dirname(path.resolve(accountRoot));
   for (const marker of [INSTALL_MARKER, ".secret-key", "keys.json"]) {
     try {
-      if (fs.statSync(path.join(above, marker)).isFile()) return above;
+      if (fs.statSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ above, marker)).isFile()) return above;
     } catch {
       /* not this one */
     }

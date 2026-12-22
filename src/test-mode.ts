@@ -262,9 +262,9 @@ export function divertedSummary(rel: string, was: Buffer | null, next: Buffer): 
 export function snapshotDivertedDirs(wsRoot: string): Map<string, Buffer> {
   const snap = new Map<string, Buffer>();
   for (const dir of TEST_DIVERTED_DIRS) {
-    const root = path.join(wsRoot, dir);
-    if (!fs.existsSync(root)) continue;
-    for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const root = path.join(/*turbopackIgnore: true*/ wsRoot, dir);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ root)) continue;
+    for (const entry of fs.readdirSync(/*turbopackIgnore: true*/ root, { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const abs = path.join(entry.parentPath, entry.name);
       snap.set(path.relative(wsRoot, abs).replaceAll("\\", "/"), fs.readFileSync(abs));
@@ -326,9 +326,9 @@ export function restoreDivertedDirs(
 export function overlayTestWrites(wsCopy: string, from: string): string[] {
   const laid: string[] = [];
   for (const dir of TEST_DIVERTED_DIRS) {
-    const root = path.join(from, dir);
-    if (!fs.existsSync(root)) continue;
-    for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const root = path.join(/*turbopackIgnore: true*/ from, dir);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ root)) continue;
+    for (const entry of fs.readdirSync(/*turbopackIgnore: true*/ root, { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const abs = path.join(entry.parentPath, entry.name);
       const rel = path.relative(from, abs).replaceAll("\\", "/");

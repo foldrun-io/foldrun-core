@@ -313,7 +313,7 @@ export function localRevisionStore(root: string = path.join(dataRoot(), ".revisi
       const out: HeadIds[] = [];
       let tenants: string[] = [];
       try {
-        tenants = fs.readdirSync(root).filter((n) => !n.startsWith("."));
+        tenants = fs.readdirSync(/*turbopackIgnore: true*/ root).filter((n) => !n.startsWith("."));
       } catch {
         return out;
       }
@@ -511,7 +511,7 @@ function eachRevision(root: string, tenant: string | null, fn: (tenant: string, 
       for (const d of [path.join(root, t, w, "revs"), path.join(root, t, w, "state-head", "revs")]) {
         let names: string[] = [];
         try {
-          names = fs.readdirSync(d).filter((x) => /^\d{10}\.json$/.test(x));
+          names = fs.readdirSync(/*turbopackIgnore: true*/ d).filter((x) => /^\d{10}\.json$/.test(x));
         } catch {
           continue;
         }
@@ -541,7 +541,7 @@ function countRevs(dir: string): number {
       if (w.startsWith(".")) continue;
       for (const d of [path.join(dir, w, "revs"), path.join(dir, w, "state-head", "revs")]) {
         try {
-          n += fs.readdirSync(d).filter((x) => /^\d{10}\.json$/.test(x)).length;
+          n += fs.readdirSync(/*turbopackIgnore: true*/ d).filter((x) => /^\d{10}\.json$/.test(x)).length;
         } catch {
           // none
         }

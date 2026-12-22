@@ -430,7 +430,7 @@ export class Spool {
       // The step's room is spent: no empty file and a summary pointing at it; the old head and tail instead.
       if (this.keep.used && SPOOL_STEP_MAX_BYTES - this.keep.used.bytes < 4) throw new Error("the agent's room is spent");
       const near = nearestExisting(this.keep.dir);
-      if (fs.realpathSync(near) !== this.expected(near)) throw new Error("not where it should be");
+      if (fs.realpathSync(/*turbopackIgnore: true*/ near) !== this.expected(near)) throw new Error("not where it should be");
       fs.mkdirSync(this.keep.dir, { recursive: true, mode: 0o700 });
       this.realDir = this.checkedDir(root);
       this.stem = `${this.label}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;

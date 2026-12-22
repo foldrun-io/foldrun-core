@@ -608,7 +608,7 @@ const read: EngineTool = {
     if (no) return no;
     let stat: fs.Stats;
     try {
-      stat = fs.statSync(file);
+      stat = fs.statSync(/*turbopackIgnore: true*/ file);
     } catch {
       return fail(`${file} does not exist`);
     }
@@ -699,13 +699,13 @@ const write: EngineTool = {
     const no = walled(ctx, file, true);
     if (no) return no;
     try {
-      if (fs.statSync(file).isDirectory()) return fail(`${file} is a directory`);
+      if (fs.statSync(/*turbopackIgnore: true*/ file).isDirectory()) return fail(`${file} is a directory`);
     } catch {
       // new file
     }
     const stale = staleReason(ctx, file);
     if (stale) return fail(stale);
-    const existed = fs.existsSync(file);
+    const existed = fs.existsSync(/*turbopackIgnore: true*/ file);
     let note: string | null = null;
     if (checkerFor(file)) {
       // What is there, read only if the new content does not parse, and only up to the size checked (Codex).
@@ -721,7 +721,7 @@ const write: EngineTool = {
       note = g.note;
       // While it was checked: stopped, or the file came, went or changed — nothing is written (Codex).
       if (ctx.signal.aborted) return fail(`${file} was not written: the agent was stopped`);
-      if (fs.existsSync(file) !== existed) return fail(`${file} was not written: it ${existed ? "was removed" : "appeared"} while the change was checked — Read it, then write again`);
+      if (fs.existsSync(/*turbopackIgnore: true*/ file) !== existed) return fail(`${file} was not written: it ${existed ? "was removed" : "appeared"} while the change was checked — Read it, then write again`);
       const again = staleReason(ctx, file);
       if (again) return fail(again);
     }
@@ -731,7 +731,7 @@ const write: EngineTool = {
     } catch (err) {
       return fail(`${file} was not written: ${err instanceof Error ? err.message : String(err)}`);
     }
-    ctx.reads.set(file, fs.statSync(file).mtimeMs);
+    ctx.reads.set(file, fs.statSync(/*turbopackIgnore: true*/ file).mtimeMs);
     ctx.readHashes?.delete(file);
     return { text: `${existed ? "Wrote" : "Created"} ${file} (${content.length} characters)${note ? `\n${note}` : ""}` };
   },

@@ -2142,7 +2142,7 @@ async function moveUnlocked(tenant: string, from: string, to: string, prepared: 
   const driver = driverFor(tenant, from);
   if (driver.kind === "s3") await driver.removePrefix!(stagingPrefix(tenant, from));
   port?.docs?.drop(tenant, from, STORAGE_UPLOADS_DOC, null);
-  if (!fs.existsSync(src) && !(port && port.fileList(tenant, from).length)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ src) && !(port && port.fileList(tenant, from).length)) {
     if (prepared && driver.kind === "s3") await driver.removePrefix!(blobKey(tenant, from, ""));
     return;
   }
@@ -2156,7 +2156,7 @@ async function moveUnlocked(tenant: string, from: string, to: string, prepared: 
       writeIndex(tenant, from, index);
     }
   }
-  if (fs.existsSync(src)) {
+  if (fs.existsSync(/*turbopackIgnore: true*/ src)) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.renameSync(src, dest);
   }

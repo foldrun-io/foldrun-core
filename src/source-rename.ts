@@ -38,7 +38,7 @@ function overrides(dir: string, id: Identity) {
   if (id.kind !== "tool" && id.kind !== "skill") return false;
   const shelf = id.kind + "s";
   const manifest = id.kind === "skill" ? "SKILL.md" : "tool.md";
-  return [path.join(shelf, id.before + ".md"), path.join(shelf, id.before, manifest)].some((rel) =>
+  return [path.join(shelf, id.before + ".md"), path.join(/*turbopackIgnore: true*/ shelf, id.before, manifest)].some((rel) =>
     fs.existsSync(path.join(dir, rel)),
   );
 }

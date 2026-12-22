@@ -643,8 +643,8 @@ export function moveToLibrary(
     }
     // The bundle files a write keeps beside it (syncBundleFor) are written too.
     for (const keeper of ["index.md", "log.md"]) {
-      const at = path.join(shelf, path.dirname(f.to), keeper);
-      if (linked(at)) throw refusal(`the library has a link at ${kind}/${path.join(path.dirname(f.to), keeper)} — nothing was moved`, 409);
+      const at = path.join(/*turbopackIgnore: true*/ shelf, path.dirname(f.to), keeper);
+      if (linked(at)) throw refusal(`the library has a link at ${kind}/${path.join(/*turbopackIgnore: true*/ path.dirname(f.to), keeper)} — nothing was moved`, 409);
     }
   }
   const taken = files.filter((f) => f.replaces);

@@ -53,7 +53,7 @@ function real(p: string): string {
     return fs.realpathSync.native(p);
   } catch {
     const parent = path.dirname(p);
-    return parent === p ? p : path.join(real(parent), path.basename(p));
+    return parent === p ? p : path.join(/*turbopackIgnore: true*/ real(parent), path.basename(p));
   }
 }
 
@@ -245,7 +245,7 @@ export function gallerySkillFile(abs: string, library: string): string | null {
   const shelfSkills = real(path.resolve(gallery, "skills"));
   const candidate = real(path.resolve(shelfSkills, ...parts.slice(1)));
   if (path.relative(shelfSkills, candidate).startsWith("..")) return null;
-  return fs.existsSync(candidate) ? candidate : null;
+  return fs.existsSync(/*turbopackIgnore: true*/ candidate) ? candidate : null;
 }
 
 export function checkPaths(
@@ -687,7 +687,7 @@ export function workspaceLinkEnv<T extends Record<string, string | undefined>>(e
   } catch {
     // The lexical path is the one a shell would type.
   }
-  const links = dirs.flatMap((dir) => PROJECT_PATH_NAMES.map((name) => path.join(dir, name)));
+  const links = dirs.flatMap((dir) => PROJECT_PATH_NAMES.map((name) => path.join(/*turbopackIgnore: true*/ dir, name)));
   const held = env.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? "";
   const options = held.includes(MAIN_IMPORT) ? held : [held.trim(), MAIN_IMPORT].filter(Boolean).join(" ");
   return {

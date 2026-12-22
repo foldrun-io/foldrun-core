@@ -713,9 +713,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     }
     for (const r of memoryRoots) {
       let rootReal = r.dir;
-      try { rootReal = fs.realpathSync(r.dir); } catch { /* not there yet */ }
+      try { rootReal = fs.realpathSync(/*turbopackIgnore: true*/ r.dir); } catch { /* not there yet */ }
       for (const [a, root] of [[abs, r.dir], [real, rootReal]] as const) {
-        if (isWithin(root, a) && path.resolve(a) !== path.resolve(root)) return `${r.label}/${path.relative(root, a).split(path.sep).join("/")}`;
+        if (isWithin(root, a) && path.resolve(a) !== path.resolve(/*turbopackIgnore: true*/ root)) return `${r.label}/${path.relative(root, a).split(path.sep).join("/")}`;
       }
     }
     return null;

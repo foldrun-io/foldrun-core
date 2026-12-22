@@ -617,21 +617,21 @@ function safeMatter(raw: string): { data: Record<string, unknown> } {
 // scanned directory — "skills" (foldrun-native) or ".agents/skills" (the
 // cross-client convention other skills-compatible tools read and write).
 export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredSkill[] {
-  const skillsDir = path.join(agentDir, subdir);
+  const skillsDir = path.join(/*turbopackIgnore: true*/ agentDir, subdir);
   let entries: string[];
   try {
-    entries = fs.readdirSync(skillsDir).sort();
+    entries = fs.readdirSync(/*turbopackIgnore: true*/ skillsDir).sort();
   } catch {
     return [];
   }
   const out: DiscoveredSkill[] = [];
 
   for (const entry of entries) {
-    const full = path.join(skillsDir, entry);
+    const full = path.join(/*turbopackIgnore: true*/ skillsDir, entry);
     let folder: boolean;
     let text: string;
     try {
-      const stat = fs.statSync(full);
+      const stat = fs.statSync(/*turbopackIgnore: true*/ full);
       folder = stat.isDirectory();
       if (!folder && !(stat.isFile() && entry.endsWith(".md"))) continue;
       text = fs.readFileSync(folder ? path.join(full, "SKILL.md") : full, "utf8");
@@ -718,10 +718,10 @@ export function readAgentsMd(dir: string): { data: Record<string, unknown>; body
   // written before the rename is migrated here rather than tolerated forever.
   adoptLegacyVersionKey(dir);
   for (const name of ["AGENTS.md", "project.md"]) {
-    const file = path.join(dir, name);
-    if (!fs.existsSync(file)) continue;
+    const file = path.join(/*turbopackIgnore: true*/ dir, name);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ file)) continue;
     try {
-      const parsed = configMatter(fs.readFileSync(file, "utf8"));
+      const parsed = configMatter(fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8"));
       return { data: parsed.data as Record<string, unknown>, body: withoutAgentRules(parsed.content).trim() };
     } catch {
       return null;
@@ -1255,18 +1255,18 @@ export function resolveDocLinks(text: string, workspaceRoot: string): string {
   for (const dir of [STORAGE_DIR, "state", "knowledge", "memory", "skills", "outputs"]) {
     // storage/ and state/ by the one spelling that works in every tool,
     // the shell included; the rest as they always were.
-    if (fs.existsSync(path.join(workspaceRoot, dir))) map.set(norm(dir), dir === STORAGE_DIR || dir === "state" ? `project/${dir}/` : `../../${dir}/`);
+    if (fs.existsSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ workspaceRoot, dir))) map.set(norm(dir), dir === STORAGE_DIR || dir === "state" ? `project/${dir}/` : `../../${dir}/`);
   }
   for (const kind of ["knowledge", "memory"] as const) {
-    const dir = path.join(workspaceRoot, kind);
-    if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir, { recursive: true }).map(String)) {
+    const dir = path.join(/*turbopackIgnore: true*/ workspaceRoot, kind);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) continue;
+    for (const entry of fs.readdirSync(/*turbopackIgnore: true*/ dir, { recursive: true }).map(String)) {
       if (!entry.endsWith(".md")) continue;
       const rel = `../../${kind}/${entry.split(path.sep).join("/")}`;
       map.set(norm(entry), rel);
       map.set(norm(`${kind}/${entry}`), rel);
       try {
-        const data = matter(fs.readFileSync(path.join(dir, entry), "utf8")).data as Record<string, unknown>;
+        const data = matter(fs.readFileSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, entry), "utf8")).data as Record<string, unknown>;
         // `title:` is OKF v0.2's word; `name:` is the older spelling still
         // read, never written. A link should match what the file says it
         // is, in either era's vocabulary.
@@ -7559,8 +7559,8 @@ export function readSchemaFile(workspaceRoot: string, rel: string): Record<strin
   const candidates = [path.resolve(root, rel.replace(/^((\.\.\/){2}|(?:project|workspace)\/)/, "")), path.resolve(root, "agents", "x", rel)];
   for (const abs of candidates) {
     if (abs !== root && !abs.startsWith(root + path.sep)) continue;
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
-    const parsed = parseSchemaText(fs.readFileSync(abs, "utf8"));
+    if (!fs.existsSync(/*turbopackIgnore: true*/ abs) || !fs.statSync(/*turbopackIgnore: true*/ abs).isFile()) continue;
+    const parsed = parseSchemaText(fs.readFileSync(/*turbopackIgnore: true*/ abs, "utf8"));
     return "problem" in parsed ? null : parsed.schema;
   }
   return null;

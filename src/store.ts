@@ -179,10 +179,10 @@ export function adoptLegacyFilesDir(parent: string): void {
  */
 export function adoptLegacyVersionKey(dir: string): void {
   for (const name of ["AGENTS.md", "project.md"]) {
-    const file = path.join(dir, name);
+    const file = path.join(/*turbopackIgnore: true*/ dir, name);
     let raw: string;
     try {
-      raw = fs.readFileSync(file, "utf8");
+      raw = fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8");
     } catch {
       continue;
     }
@@ -542,7 +542,7 @@ export function saveWorkspace(
   // What is there now, for the revision: every editable file's content
   // before this save replaces the tree.
   const before = new Map<string, DeployFile>();
-  if (fs.existsSync(dir)) {
+  if (fs.existsSync(/*turbopackIgnore: true*/ dir)) {
     for (const rel of listWorkspaceFiles(tenant, workspace, { skillAssets: true, retiredScripts: "readable" })) {
       try {
         before.set(rel, deployFile(rel, readPlain(path.join(dir, rel))));
@@ -2956,7 +2956,7 @@ export function listTenants(): string[] {
 export function listWorkspaceNames(tenant: string, bothLayouts = false): string[] {
   assertSafeName(tenant, "tenant");
   const dirs = bothLayouts
-    ? [WORKSPACES, LEGACY_WORKSPACES].map((layout) => path.join(dataRoot(), tenant, layout))
+    ? [WORKSPACES, LEGACY_WORKSPACES].map((layout) => path.join(/*turbopackIgnore: true*/ dataRoot(), tenant, layout))
     : [workspacesRoot(tenant)];
   const names = new Set<string>();
   for (const dir of dirs) {
@@ -2974,11 +2974,11 @@ export function listWorkspaceNames(tenant: string, bothLayouts = false): string[
 export function listWorkspaces(tenant: string): WorkspaceSummary[] {
   assertSafeName(tenant, "tenant");
   const dir = workspacesRoot(tenant);
-  if (!fs.existsSync(dir)) return [];
+  if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) return [];
   const recordCounts = records()?.runCounts(tenant) ?? null;
   const teamOwner = readAgentsMdKeys(accountDir(tenant)).owner;
   return fs
-    .readdirSync(dir)
+    .readdirSync(/*turbopackIgnore: true*/ dir)
     .filter((n) => !n.startsWith(".deploy-") && fs.statSync(path.join(dir, n)).isDirectory())
     .map((name) => {
       const pDir = path.join(dir, name);
@@ -2989,10 +2989,10 @@ export function listWorkspaces(tenant: string): WorkspaceSummary[] {
       // otherwise shows blank, because the old code broke on file-exists.
       let description = "";
       for (const file of ["AGENTS.md", "project.md"]) {
-        const p = path.join(pDir, file);
-        if (!fs.existsSync(p)) continue;
+        const p = path.join(/*turbopackIgnore: true*/ pDir, file);
+        if (!fs.existsSync(/*turbopackIgnore: true*/ p)) continue;
         try {
-          const d = matter(fs.readFileSync(p, "utf8")).data.description ?? "";
+          const d = matter(fs.readFileSync(/*turbopackIgnore: true*/ p, "utf8")).data.description ?? "";
           if (d) { description = d; break; }
         } catch {
           // an unreadable file is not a description; try the next
@@ -3204,7 +3204,7 @@ export function readAccountFile(tenant: string, rel: string): { content: string 
 
 export function listWorkspaceFiles(tenant: string, workspace: string, opts: { skillAssets?: boolean; retiredScripts?: boolean | "readable" } = {}): string[] {
   const dir = workspaceDir(tenant, workspace);
-  if (!fs.existsSync(dir)) return [];
+  if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) return [];
   const out: string[] = [];
   for (const entry of entriesNoFollow(dir)) {
     const rel = String(entry);
@@ -3343,7 +3343,7 @@ export function writeSourceFiles(
     const dest = realLanding(target) ?? target;
     const rel = path.relative(realLanding(root) ?? root, dest);
     if (!rel || rel.startsWith("../") || path.isAbsolute(rel)) throw new Error("Source destination outside Project");
-    const st = fs.statSync(dest, { throwIfNoEntry: false });
+    const st = fs.statSync(/*turbopackIgnore: true*/ dest, { throwIfNoEntry: false });
     if (st && !st.isFile()) throw new Error("Source file destination is not a regular file");
     const mode = f.mode ?? (st ? st.mode & 0o777 : 0o644);
     writes.set(rel, { bytes: Buffer.from(f.after, f.enc), executable: !!(mode & 0o111), mode });
@@ -3415,7 +3415,7 @@ export function workspaceEdit(tenant: string, workspace: string, rel: string, co
   // project:manage role and the plan's workspace count that POST
   // /v1/projects, deploy and import apply. Those create through
   // saveWorkspace / applyImport, not through here.
-  if (!fs.existsSync(dir)) throw Object.assign(new Error(`project ${workspace} not found`), { status: 404 });
+  if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) throw Object.assign(new Error(`project ${workspace} not found`), { status: 404 });
   const p = path.join(dir, typeof content === "string" ? assertEditablePath(rel) : rel);
   // Before anything is created: mkdir below would otherwise make folders
   // through a linked directory too.
@@ -3589,7 +3589,7 @@ export function deleteWorkspacePath(tenant: string, workspace: string, rel: stri
 
 export function deleteWorkspace(tenant: string, workspace: string, resuming = false) {
   const dir = workspaceDir(tenant, workspace);
-  if (!resuming && !fs.existsSync(dir)) throw new Error(`project ${workspace} not found`);
+  if (!resuming && !fs.existsSync(/*turbopackIgnore: true*/ dir)) throw new Error(`project ${workspace} not found`);
   // Its records in the database (runs, trigger log, file index) go BEFORE the
   // folder: if that throws, nothing was removed and the delete can be retried;
   // after the folder is gone a retry would answer "not found" with rows left.
@@ -3621,7 +3621,7 @@ export function deleteWorkspace(tenant: string, workspace: string, resuming = fa
 export async function deleteWorkspaceAsync(tenant: string, workspace: string, resuming = false): Promise<void> {
   const lc = workspaceLifecycle();
   if (!lc) return deleteWorkspace(tenant, workspace, resuming);
-  if (!resuming && !fs.existsSync(workspaceDir(tenant, workspace))) throw new Error(`project ${workspace} not found`);
+  if (!resuming && !fs.existsSync(/*turbopackIgnore: true*/ workspaceDir(tenant, workspace))) throw new Error(`project ${workspace} not found`);
   await lc.drop(tenant, workspace, () => deleteWorkspace(tenant, workspace, resuming));
 }
 
@@ -3654,14 +3654,14 @@ export function renameWorkspace(tenant: string, from: string, to: string, prepar
   if (from === to) return;
 
   const src = workspaceDir(tenant, from);
-  if (!prepared && !fs.existsSync(src)) throw new Error(`project ${from} not found`);
+  if (!prepared && !fs.existsSync(/*turbopackIgnore: true*/ src)) throw new Error(`project ${from} not found`);
 
   // Deliberately not workspaceDir(): that returns the *legacy* path when one
   // exists, and renaming into `projects/` would resurrect the old layout.
   const dest = singleWorkspace()
     ? (() => { throw new Error("cannot rename in single-project mode"); })()
     : path.join(dataRoot(), tenant, WORKSPACES, to);
-  if (fs.existsSync(dest) && (!prepared || fs.existsSync(src))) throw new Error(`project ${to} already exists`);
+  if (fs.existsSync(dest) && (!prepared || fs.existsSync(/*turbopackIgnore: true*/ src))) throw new Error(`project ${to} already exists`);
 
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   if (!prepared || !fs.existsSync(dest)) fs.renameSync(src, dest);
@@ -3701,11 +3701,11 @@ export async function renameWorkspaceAsync(tenant: string, from: string, to: str
   const lc = workspaceLifecycle();
   if (!lc || from === to) return renameWorkspace(tenant, from, to, prepared);
   assertSafeName(to, "workspace");
-  if (!prepared && !fs.existsSync(workspaceDir(tenant, from))) throw new Error(`project ${from} not found`);
+  if (!prepared && !fs.existsSync(/*turbopackIgnore: true*/ workspaceDir(tenant, from))) throw new Error(`project ${from} not found`);
   // The checks renameWorkspace makes, BEFORE the history moves: a name that is
   // taken must never have its history replaced by this one's.
   if (singleWorkspace()) return renameWorkspace(tenant, from, to); // throws
-  if (!prepared && (fs.existsSync(workspaceDir(tenant, to)) || fs.existsSync(path.join(dataRoot(), tenant, WORKSPACES, to)))) throw new Error(`project ${to} already exists`);
+  if (!prepared && (fs.existsSync(/*turbopackIgnore: true*/ workspaceDir(tenant, to)) || fs.existsSync(path.join(dataRoot(), tenant, WORKSPACES, to)))) throw new Error(`project ${to} already exists`);
   await lc.move(tenant, from, to, () => renameWorkspace(tenant, from, to, prepared), prepared);
 }
 
@@ -5181,7 +5181,7 @@ export function runOutputPathOnVolume(
   if (!root) return null;
   const full = path.resolve(root, rel);
   if (full !== root && !full.startsWith(root + path.sep)) return null;
-  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return null;
+  if (!fs.existsSync(/*turbopackIgnore: true*/ full) || !fs.statSync(/*turbopackIgnore: true*/ full).isFile()) return null;
   if (!landsInside(workspaceDir(tenant, workspace), full)) return null;
   // Inside THIS agent's archive, not only the project: no folder in it leads
   // out of it (FOL-552, Codex: a linked folder in an old archive served
@@ -6876,7 +6876,7 @@ function isAnthropicOrigin(baseUrl: string): boolean {
 
 // The workspace tree, for history's first commit — see registerTreeReader.
 registerTreeReader((tenant, scope) => {
-  if (scope === "@library" || !fs.existsSync(workspaceDir(tenant, scope))) return null;
+  if (scope === "@library" || !fs.existsSync(/*turbopackIgnore: true*/ workspaceDir(tenant, scope))) return null;
   const dir = workspaceDir(tenant, scope);
   return listWorkspaceFiles(tenant, scope, { skillAssets: true, retiredScripts: "readable" }).flatMap((rel) => {
     try {

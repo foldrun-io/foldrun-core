@@ -100,7 +100,7 @@ export function fsBlobStore(root: string = path.join(dataRoot(), ".objects")): B
           }
         }
       };
-      if (fs.existsSync(root)) walk(root);
+      if (fs.existsSync(/*turbopackIgnore: true*/ root)) walk(root);
       return n;
     },
     async putIfAbsent(key, body) {
