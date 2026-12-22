@@ -108,7 +108,7 @@ export function accountModelEnv(
     // foldrun's door, a host job on the operator's credential goes there as
     // a step does — through a job lease, the door holding the credential and
     // metering the call (withSupply). Never sent from here with the key.
-    if (platform.operatorDoor?.(tenant)) return { env: operatorDoorEnv(platformEnv()), supply: "foldrun", format: "anthropic", translator: null, tenant };
+    if (platform.operatorDoor?.(tenant)) return { env: operatorDoorEnv(platformEnv(), platform.operatorFamilyModels?.()), supply: "foldrun", format: "anthropic", translator: null, tenant };
     return { env: platformEnv(), supply: "platform", format: "anthropic", translator: null };
   }
   // A host-side call to a URL the tenant wrote: on a platform, https only

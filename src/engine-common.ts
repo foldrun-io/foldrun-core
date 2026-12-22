@@ -10,7 +10,7 @@ import path from "node:path";
 import { ENGINE_TOOLS, bashWith, type EngineTool, type ToolOutcome } from "./engine-tools.ts";
 import { checkMcpSpecs, grantedServer, toolGrants, type McpSpec } from "./mcp-specs.ts";
 import { COMPACTION_DEFAULTS, MIN_CONTEXT_WINDOW, compactionFor } from "./engine-compact.ts";
-import { resolveModel, familyRemap } from "./model-names.ts";
+import { resolveModel, familyRemap, LATEST_FAMILY_MODELS } from "./model-names.ts";
 
 export const DEFAULT_MAX_TOKENS = 16_000;
 
@@ -36,12 +36,7 @@ export function addUsage(into: Usage, u: Partial<Record<keyof Usage, unknown>> |
 /** Each Claude family's latest, where the environment names no model for
  *  it (ANTHROPIC_DEFAULT_<FAMILY>_MODEL). The SDK's binary resolves these
  *  itself; here it is said. */
-export const TIER_DEFAULTS: Record<string, string> = {
-  fable: "claude-fable-5-2",
-  haiku: "claude-haiku-5-5",
-  sonnet: "claude-sonnet-5-5",
-  opus: "claude-opus-5-5",
-};
+export const TIER_DEFAULTS: Record<string, string> = { ...LATEST_FAMILY_MODELS };
 
 export function engineModel(written: string, env: Record<string, string | undefined>): string {
   const model = resolveModel(written);

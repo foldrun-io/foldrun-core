@@ -278,6 +278,10 @@ export interface PlatformHooks {
    *  carrying it in its lease. Absent or false: the credential goes in the
    *  lease as before (self-hosting, core's own container). */
   operatorDoor?(tenant: string): boolean;
+  /** The console's Claude family map (family → model id) for a step on the
+   *  operator's credential at foldrun's door, so `sonnet` and the rest run
+   *  the models foldrun prices. Absent: foldrun's priced latest of each. */
+  operatorFamilyModels?(): Partial<Record<import("./model-names.ts").ClaudeFamily, string>>;
   /** May this account's steps run on a model key or endpoint of its own —
    *  the account's stored key (Settings → Models) or a `provider:` block in
    *  its files (BYOK)? A platform admin decides, for the whole install

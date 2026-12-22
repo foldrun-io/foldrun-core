@@ -41,6 +41,17 @@ export function claudeFamily(value: unknown): ClaudeFamily | null {
 }
 
 /** The SDK env that points a family's alias at another id. */
+/** Each Claude family's latest that foldrun prices, where the environment
+ *  names no model for it (ANTHROPIC_DEFAULT_<FAMILY>_MODEL). The SDK's
+ *  binary would otherwise resolve a bare family to its own newest, which
+ *  foldrun may not price yet (22 Dec 2026: sonnet -> claude-sonnet-5-6, 402). */
+export const LATEST_FAMILY_MODELS: Readonly<Record<ClaudeFamily, string>> = {
+  fable: "claude-fable-5-2",
+  haiku: "claude-haiku-5-5",
+  sonnet: "claude-sonnet-5-5",
+  opus: "claude-opus-5-5",
+};
+
 export const FAMILY_ENV_NAMES: Readonly<Record<ClaudeFamily, string>> = {
   fable: "ANTHROPIC_DEFAULT_FABLE_MODEL",
   opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
