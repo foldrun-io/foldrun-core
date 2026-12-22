@@ -1134,11 +1134,15 @@ test("a script tool stops when its call is stopped — no child outlives the ste
   const tools = (built.server as unknown as { instance: { _registeredTools: Record<string, { handler: (a: object, e: object) => Promise<{ content: { text: string }[] }> }> } }).instance._registeredTools;
   const abort = new AbortController();
   const call = tools.long.handler({}, { signal: abort.signal });
-  for (let i = 0; i < 100 && !fs.existsSync(path.join(dir, "pid")); i++) await new Promise((r) => setTimeout(r, 30));
+  // Its pid, once written: the file exists a moment before its number is in it, and a stop in that moment left
+  // it empty — Number("") is 0, and kill(0, 0) asks this test's own process group, which is always alive.
+  const pidOf = () => { try { return Number(fs.readFileSync(path.join(dir, "pid"), "utf8")); } catch { return 0; } };
+  for (let i = 0; i < 300 && !(pidOf() > 0); i++) await new Promise((r) => setTimeout(r, 30));
+  const pid = pidOf();
+  assert.ok(pid > 0, "the script started and wrote its pid");
   abort.abort();
   const reply = await call;
   assert.match(reply.content[0].text, /stopped/);
-  const pid = Number(fs.readFileSync(path.join(dir, "pid"), "utf8"));
   let alive = true;
   for (let i = 0; i < 50 && alive; i++) { try { process.kill(pid, 0); await new Promise((r) => setTimeout(r, 50)); } catch { alive = false; } }
   assert.equal(alive, false);
