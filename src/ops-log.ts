@@ -163,8 +163,10 @@ export const FIELDS: Record<string, Kind> = {
   country: "country", reqBytes: "num",
   // One API request, as the web's access line says it (FOL-760): the route
   // pattern (never the raw path), the method; the status, the ms and the
-  // tenant are the fields above.
-  route: "route", method: "method",
+  // tenant are the fields above. An unmatched request also has its shape:
+  // the path with every segment that is not a plain word as `{x}` (web
+  // access-log.ts shapeOf, 22 Dec 2026), held to the route pattern's form.
+  route: "route", method: "method", shape: "route",
   // The shape of one gateway call (FOL-581): counts and closed words, never
   // a tool's name-as-typed, input or result.
   inputTokens: "num", outputTokens: "num", toolCalls: "num", parallelCalls: "num", toolErrors: "num", stopReason: "word",
