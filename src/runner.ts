@@ -8278,7 +8278,7 @@ export function driveRun(
   run: RunRecord,
   modelOverride?: string | null,
   tags: string[] = [],
-  opts: { parkOnApproval?: boolean; effortOverride?: string | null } = {},
+  opts: { parkOnApproval?: boolean; effortOverride?: string | null; claim?: string } = {},
 ): Promise<void> {
   drivingRuns.add(run.id);
   // The run's egress leases are renewed while it is driven, by whichever
@@ -8301,7 +8301,7 @@ function driveRunInner(
   run: RunRecord,
   modelOverride: string | null | undefined,
   tags: string[],
-  opts: { parkOnApproval?: boolean; effortOverride?: string | null },
+  opts: { parkOnApproval?: boolean; effortOverride?: string | null; claim?: string },
 ): Promise<void> {
   let effortOverride = opts.effortOverride === undefined ? run.effortOverride : opts.effortOverride;
   // The flow's own calendar. Read from the flow file rather than passed in,
@@ -8359,6 +8359,12 @@ function driveRunInner(
    * (its last save was an ended run) or the record was ended by a stop (a
    * stop is merged, as always). Refused otherwise, the drive is superseded:
    * it writes nothing more and goes no further than the group it is in.
+   *
+   * And the claim fence (opts.claim, the queue claim this drive holds): a
+   * save lands only while that claim still holds the run. A drive stalled
+   * past the stale window whose run another worker claimed is refused at its
+   * next save even though the run has not ended, and is superseded the same
+   * way; every step's attempt is saved before it starts, so none starts.
    */
   let savedEnded = false;
   let superseded = false;
@@ -8391,7 +8397,7 @@ function driveRunInner(
         }
       }
     }
-    if (writeRun(tenant, workspace, run, { unlessEnded: !savedEnded })) {
+    if (writeRun(tenant, workspace, run, { unlessEnded: !savedEnded, claim: opts.claim })) {
       savedEnded = runHasEnded(run);
       return;
     }
@@ -8409,7 +8415,9 @@ function driveRunInner(
     // stop on it, so no further sandbox or model attempt starts for a run
     // someone else ended (independent review, 22 Dec 2026).
     run.stopRequested = true;
-    opsLog("warn", "run.driver_superseded", { tenant, workspace, runId: run.id, status: run.status });
+    // `phase`: the run's status (`status` is a number field, and was dropped);
+    // `reason`: whether this drive held a claim, so the claim fence may be what refused it.
+    opsLog("warn", "run.driver_superseded", { tenant, workspace, runId: run.id, phase: run.status, reason: opts.claim ? "claim_or_ended" : "ended" });
   };
 
   // Provenance: a memory an agent wrote gets stamped with who wrote it, per
@@ -10283,6 +10291,9 @@ function driveRunInner(
                   if (!lostGo && (!reattach || !step.trafficMark)) step.trafficMark = trafficNow(step);
                 }
                 save();
+                // That save was the attempt's start under the fences: refused,
+                // the run is someone else's now, and no sandbox starts for it.
+                if (superseded) return;
                 // Whether this attempt writes usage of its own: one refused before it ran (its model cannot call tools,
                 // say — FOL-661 lists make that reachable on a retry) writes none, and must not record the earlier
                 // attempts' totals again as its own (Codex r3–r5).
