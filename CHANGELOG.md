@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [93.0.0] — 2026-12-22
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### New in the public API
+
+- `LATEST_FAMILY_MODELS` from `@foldrun/core/model-names`
+
+- fix(models): pin every Claude family for a step on the operator's credential (#593) ([fe0e634](https://github.com/foldrun-io/foldrun-core/commit/fe0e634))
+
 ## [92.0.0] — 2026-12-21
 
 ### Breaking changes
