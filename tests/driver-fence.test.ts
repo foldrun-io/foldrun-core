@@ -278,3 +278,105 @@ test("[records port] a driver whose claim was taken over while the run is live w
     ports.pop();
   }
 });
+
+// A stop deletes the claim's queue row, so after one every claimed save is
+// refused, the holder's and a stale drive's alike (independent review,
+// 23 Dec 2026). A's claim was taken by B, B drives the run, a person stops
+// it; A's step then ends. Before the fix A's save fell back to an unfenced
+// write on the stopped run (its step's result over B's) and A was never
+// superseded, so its worker ran the after-run work (notices, chained flows)
+// as B's did. Now the record's driverClaim says the run was B's: A is
+// superseded and writes nothing; B, the holder, records its step's end.
+test("[records port] a stop after a takeover: the stale driver is superseded, the holder records its step's end", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  let runId = "";
+  let driveB: Promise<void> | null = null;
+  let bArrived!: () => void;
+  const bHere = new Promise<void>((r) => (bArrived = r));
+  let releaseB!: () => void;
+  const bGo = new Promise<void>((r) => (releaseB = r));
+  let calls = 0;
+  const told: string[] = [];
+  const execArgs: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    const agent = agentOf(args)!;
+    calls++;
+    execArgs.push(args);
+    if (calls === 1) {
+      port.holdClaim(runId, "B/2");
+      driveB = driveRun("acme", "desk", readRun("acme", "desk", runId)!, null, [], { claim: "B/2", onSuperseded: () => told.push("B") });
+      await bHere;
+      // A person stops the run (stopRun's record), and the stop's settle
+      // deletes the queue row: nobody holds the claim any more.
+      endElsewhere(runId, (r) => {
+        r.status = "failed";
+        r.stopRequested = true;
+        r.stoppedBy = "ana@example.com";
+        r.steps[1].status = "skipped";
+      });
+      port.holdClaim(runId, null);
+      return { status: "completed", result: `A's ${agent}`, costUsd: 0 };
+    }
+    bArrived();
+    await bGo;
+    return { status: "completed", result: `B's ${agent}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1", onSuperseded: () => told.push("A") });
+      assert.deepEqual(told, ["A"], "A, whose claim was taken, is superseded: its after-run work is not its own");
+      const mid = readRun("acme", "desk", run.id)!;
+      assert.equal(mid.stopRequested, true);
+      assert.notEqual(mid.steps[0].result, "A's a", "A wrote nothing over the stopped run");
+      // The executor is told, so it lets go of the sandbox B re-attached to (no copy-back, nothing deleted).
+      assert.equal(execArgs[0].superseded?.(), true, "A's executor hears its drive was superseded");
+      assert.equal(execArgs[1].superseded?.(), false, "B's does not");
+      releaseB();
+      await driveB;
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "failed");
+      assert.equal(after.steps[0].status, "completed");
+      assert.equal(after.steps[0].result, "B's a", "the holder's step end lands on the stopped run");
+      assert.equal(after.steps[1].status, "skipped");
+      assert.equal(calls, 2, "no further step started");
+      assert.deepEqual(told, ["A"], "B was never superseded");
+    });
+  } finally {
+    ports.pop();
+  }
+});
+
+test("[records port] a stop on a run its claim's holder drives: the holder still records its step's end", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  let runId = "";
+  const told: string[] = [];
+  const fake: Fake = async (args) => {
+    endElsewhere(runId, (r) => {
+      r.status = "failed";
+      r.stopRequested = true;
+      r.steps[1].status = "skipped";
+    });
+    port.holdClaim(runId, null);
+    return { status: "completed", result: `A's ${agentOf(args)}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1", onSuperseded: () => told.push("A") });
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "failed");
+      assert.equal(after.steps[0].result, "A's a");
+      assert.equal(after.steps[1].status, "skipped");
+      assert.deepEqual(told, [], "the holder is not superseded by a stop");
+    });
+  } finally {
+    ports.pop();
+  }
+});

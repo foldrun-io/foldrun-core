@@ -3367,6 +3367,11 @@ async function runStepBody(
    *  conversation.ts built — read before the instruction. Already escaped;
    *  never resolved for [[links]] (it is other runs' words). */
   conversation?: string,
+  /** Whether this step's drive was superseded (the claim fence): its run,
+   *  and the sandbox the step runs in, are another driver's now. The
+   *  executor lets go of the sandbox as on a detach: it copies nothing back
+   *  and deletes nothing. */
+  superseded?: () => boolean,
 ) {
   const workspaceRootForCaps = workspaceRootOf(agentDir);
   const workspaceNameForCaps = path.basename(workspaceRootForCaps);
@@ -5787,6 +5792,7 @@ async function runStepBody(
         // A step still waiting for room has no sandbox to destroy; the
         // executor asks this before it creates one (pod-room.ts).
         ...(stopRequested ? { stopRequested } : {}),
+        ...(superseded ? { superseded } : {}),
         size,
         limits,
         // The pod's network, for the executor's own wall (the k8s tier's
@@ -8364,10 +8370,27 @@ function driveRunInner(
    * save lands only while that claim still holds the run. A drive stalled
    * past the stale window whose run another worker claimed is refused at its
    * next save even though the run has not ended, and is superseded the same
-   * way; every step's attempt is saved before it starts, so none starts.
+   * way: no further step or attempt starts. The step already running when
+   * its claim was taken goes on (its model and tool calls, its step state,
+   * all billed) until that step's next save, which is refused.
+   *
+   * A stop deletes the claim's queue row, so after one every claimed save is
+   * refused, the holder's too. The run's driverClaim (a digest of the claim
+   * of the drive that last saved it) says which drive it is: the holder
+   * records how its running steps end on the stopped run, as before; a
+   * drive whose claim another worker had taken is superseded, never written
+   * unfenced over the new driver's record (independent review, 23 Dec 2026).
    */
   let savedEnded = false;
   let superseded = false;
+  const myClaim = opts.claim ? crypto.createHash("sha256").update(opts.claim).digest("hex").slice(0, 16) : undefined;
+  // The digest the record carried when this drive picked it up (the drive
+  // before it), and whether this drive's claim has landed a save yet: until
+  // it has, that earlier digest is no sign of a newer driver.
+  const entryClaim = run.driverClaim;
+  let claimSaved = false;
+  const otherDriver = (now: RunRecord): boolean =>
+    !!myClaim && !!now.driverClaim && now.driverClaim !== myClaim && (claimSaved || now.driverClaim !== entryClaim);
   const save = (): void => {
     if (superseded) return;
     const disk = run.stopRequested ? null : readRun(tenant, workspace, run.id);
@@ -8397,13 +8420,17 @@ function driveRunInner(
         }
       }
     }
+    if (myClaim) run.driverClaim = myClaim;
     if (writeRun(tenant, workspace, run, { unlessEnded: !savedEnded, claim: opts.claim })) {
       savedEnded = runHasEnded(run);
+      if (myClaim) claimSaved = true;
       return;
     }
     // Ended by a stop (stopRun's record): merged as any stop is, and this
-    // copy goes on recording how its running steps end, as before the fence.
-    if (readRun(tenant, workspace, run.id)?.stopRequested) {
+    // copy goes on recording how its running steps end, as before the fence,
+    // unless the record was another drive's (its claim taken over first).
+    const now = readRun(tenant, workspace, run.id);
+    if (now?.stopRequested && !otherDriver(now)) {
       if (!run.stopRequested) return save();
       writeRun(tenant, workspace, run);
       savedEnded = runHasEnded(run);
@@ -9920,7 +9947,7 @@ function driveRunInner(
                 // here while it waits for room; the watch above once it runs.
                 return parentGone();
               },
-              flowTimezone, at,
+              flowTimezone, at, [], undefined, undefined, undefined, undefined, () => superseded,
             );
           } catch (err) {
             child.status = "failed";
@@ -10334,6 +10361,7 @@ function driveRunInner(
                   delegateFor(step),
                   mayDefer(step),
                   conversation,
+                  () => superseded,
                 ).finally(() => reserved.delete(step));
                 // Sent back for room: not a try. The run parks once the
                 // group is done (below) and this attempt starts again later.
@@ -10728,7 +10756,7 @@ function driveRunInner(
               resumed.attempts = Math.max(1, resumed.attempts ?? 0);
               resumed.status = "running";
               save();
-            }, ceiling => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed)));
+            }, ceiling => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed), () => superseded));
             await closeAttemptQuestions(resumed, tenant, run.id, run.steps.indexOf(resumed));
             settleRescue(step, resumed);
             return;
@@ -10802,7 +10830,7 @@ function driveRunInner(
             rescue.attempts = 1;
             rescue.status = "running";
             save();
-          }, ceiling => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue)));
+          }, ceiling => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue), () => superseded));
           await closeAttemptQuestions(rescue, tenant, run.id, run.steps.indexOf(rescue));
           settleRescue(step, rescue);
         };

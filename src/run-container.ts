@@ -2444,6 +2444,11 @@ export interface RunInContainerArgs {
    *  waits for room before its sandbox exists asks this, since there is no
    *  sandbox yet for the stop to destroy. */
   stopRequested?: () => boolean;
+  /** Whether the step's drive was superseded (the claim fence): another
+   *  worker took the run over and re-attached to this sandbox. The executor
+   *  lets go of it as on a detach: no copy-back, no stored outputs, nothing
+   *  deleted; the new driver finishes the step. */
+  superseded?: () => boolean;
   /** The reservation class — which limits this step's sandbox holds. */
   size?: "small" | "large" | "heavy";
   /** The sandbox's effective compute limits. Absent: use the executor's defaults. */

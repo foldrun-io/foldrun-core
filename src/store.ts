@@ -4690,6 +4690,11 @@ export interface RunRecord {
   billingRefusedBy?: string;
   /** The platform's admission hold this run was started on. */
   reservationId?: string;
+  /** A digest of the queue claim of the drive that last saved this run
+   *  (the claim fence). A stop deletes the claim's queue row, so after one
+   *  only this says which drive the run was: the one whose digest it is
+   *  goes on recording its running steps; a stale drive is superseded. */
+  driverClaim?: string;
   id: string;
   flow: string; // flow name, or "adhoc:<agent>" for direct agent runs
   /** Tags supplied when the run started — skills can require one. */
