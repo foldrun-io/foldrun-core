@@ -8404,6 +8404,11 @@ function driveRunInner(
       return;
     }
     superseded = true;
+    // Held in memory only (nothing more is written): every loop inside the
+    // group (retries, each:, loop:, on-fail:) and the step being run already
+    // stop on it, so no further sandbox or model attempt starts for a run
+    // someone else ended (independent review, 22 Dec 2026).
+    run.stopRequested = true;
     opsLog("warn", "run.driver_superseded", { tenant, workspace, runId: run.id, status: run.status });
   };
 
@@ -11115,7 +11120,9 @@ function driveRunInner(
       fundGoes.delete(run.id);
       refusedRuns.delete(run.id);
       // A superseded drive's run was ended by someone else: its end, files
-      // and hooks are theirs, not this copy's.
+      // and hooks are theirs, not this copy's. Its secrets still leave this
+      // process: it is no longer driving the run.
+      if (superseded) runSecrets.delete(run.id);
       if (!parked && !superseded) {
         run.finishedAt = new Date().toISOString();
         // What this run concluded, in one line, captured before the record is

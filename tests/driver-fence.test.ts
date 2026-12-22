@@ -96,6 +96,29 @@ for (const onPort of [false, true]) {
     });
   });
 
+  test(`[${where}] a superseded driver starts no further attempt inside its group (retry:)`, async () => {
+    let attempts = 0;
+    let runId = "";
+    const fake: Fake = async () => {
+      attempts++;
+      if (attempts === 1) {
+        endElsewhere(runId, (r) => {
+          r.status = "failed";
+          r.finishedAt = new Date().toISOString();
+          r.summary = "closed as abandoned";
+        });
+      }
+      return { status: "failed", error: "attempt failed", costUsd: 0 };
+    };
+    await withFake(fake, onPort, async () => {
+      const run = createFlowRun("acme", "desk", [{ agent: "a", instruction: "first", group: 1, optional: false, retry: 3 }], "f", "running");
+      runId = run.id;
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      assert.equal(readRun("acme", "desk", run.id)!.summary, "closed as abandoned");
+      assert.equal(attempts, 1, "no retry started for a run someone else ended");
+    });
+  });
+
   test(`[${where}] a run reconcile closed as abandoned stays closed: the driver that came back does not reopen it`, async () => {
     const ran: string[] = [];
     let runId = "";
