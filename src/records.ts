@@ -115,6 +115,12 @@ export interface RecordsPort {
    *  `unlessEnded`). True when written; a run not stored yet is written.
    *  Optional: without it the store checks with runGet, then writes. */
   runPutUnlessEnded?(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): boolean;
+  /** runPut, but only while `claim` still holds the run's claim (the claim
+   *  fence: a driver whose claim went stale and was taken by another worker
+   *  writes nothing more), and with `unlessEnded` only while the stored run
+   *  has not ended. Both checked in the write itself. True when written.
+   *  Optional: without it a claim is not checked. */
+  runPutClaimed?(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean, claim: string, unlessEnded: boolean): boolean;
   runGet(tenant: string, workspace: string, id: string): RunRecord | null;
   /** True when a row was there. */
   /** `undone`: the run is taken back before it was ever queued (the queue's
