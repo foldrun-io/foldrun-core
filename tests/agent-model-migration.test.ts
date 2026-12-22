@@ -44,3 +44,14 @@ test("one pass does compute and model together", () => {
   assert.doesNotMatch(out, /resources:/);
   assert.equal(migrateAgentSource(out), null);
 });
+
+test("an inline-map header and an anchored model line are rewritten whole (review, 22 Dec 2026)", () => {
+  const inline = migrateAgentModel("---\n{model: max, name: a}\n---\nB\n")!;
+  assert.match(inline, /^model: opus$/m);
+  assert.match(inline, /^name: a$/m);
+  assert.ok(inline.endsWith("\nB\n"));
+  const anchored = migrateAgentModel("---\nname: a\nmodel: &m max\nsecond_model: *m\n---\nB\n")!;
+  assert.match(anchored, /^model: opus$/m);
+  assert.match(anchored, /^second_model: max$/m);
+  assert.ok(anchored.endsWith("\nB\n"));
+});

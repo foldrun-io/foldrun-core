@@ -106,12 +106,27 @@ export function migrateAgentModel(text: string): string | null {
   else return null;
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const source = text.slice(bom.length);
-  const { content } = matter(source);
-  const updated = patchFrontmatter(source, { model: next });
-  const parsed = configMatter(updated);
-  if (parsed.content !== content) throw new Error("agent prompt changed");
-  const after = parsed.data.model;
-  if ((Array.isArray(after) ? after : [after]).some((v) => retiredModelWord(v))) throw new Error("a retired model word is still present");
+  const { data, content } = matter(source);
+  const verify = (updated: string) => {
+    const parsed = configMatter(updated);
+    if (parsed.content !== content) throw new Error("agent prompt changed");
+    const after = parsed.data.model;
+    if ((Array.isArray(after) ? after : [after]).some((v) => retiredModelWord(v))) throw new Error("a retired model word is still present");
+  };
+  try {
+    const updated = patchFrontmatter(source, { model: next });
+    verify(updated);
+    return bom + updated;
+  } catch {
+    // A root written as an inline map, or an anchor on the model line that a
+    // later alias uses, needs a parsed rewrite of the header (aliases resolved).
+  }
+  const match = /^(---[ \t]*\r?\n)[\s\S]*?\r?\n---(?=[ \t]*(?:\r?\n|$))/.exec(source);
+  if (!match) throw new Error("agent frontmatter has no closing delimiter");
+  const ending = match[1].endsWith("\r\n") ? "\r\n" : "\n";
+  const header = matter.stringify("", { ...data, model: next }).trimEnd().replaceAll("\n", ending);
+  const updated = header + source.slice(match[0].length);
+  verify(updated);
   return bom + updated;
 }
 
