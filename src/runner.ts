@@ -8278,7 +8278,7 @@ export function driveRun(
   run: RunRecord,
   modelOverride?: string | null,
   tags: string[] = [],
-  opts: { parkOnApproval?: boolean; effortOverride?: string | null; claim?: string } = {},
+  opts: { parkOnApproval?: boolean; effortOverride?: string | null; claim?: string; onSuperseded?: () => void } = {},
 ): Promise<void> {
   drivingRuns.add(run.id);
   // The run's egress leases are renewed while it is driven, by whichever
@@ -8301,7 +8301,7 @@ function driveRunInner(
   run: RunRecord,
   modelOverride: string | null | undefined,
   tags: string[],
-  opts: { parkOnApproval?: boolean; effortOverride?: string | null; claim?: string },
+  opts: { parkOnApproval?: boolean; effortOverride?: string | null; claim?: string; onSuperseded?: () => void },
 ): Promise<void> {
   let effortOverride = opts.effortOverride === undefined ? run.effortOverride : opts.effortOverride;
   // The flow's own calendar. Read from the flow file rather than passed in,
@@ -8410,6 +8410,9 @@ function driveRunInner(
       return;
     }
     superseded = true;
+    // The caller's end-of-run work (settling, telling, chained runs) is the
+    // new driver's or the ender's too.
+    opts.onSuperseded?.();
     // Held in memory only (nothing more is written): every loop inside the
     // group (retries, each:, loop:, on-fail:) and the step being run already
     // stop on it, so no further sandbox or model attempt starts for a run
@@ -9826,6 +9829,9 @@ function driveRunInner(
           const parentGone = () => run.stopRequested === true || cancelled() || (parent.status !== "running" && parent.status !== "pending");
           let killedIt = false;
           const watch = setInterval(() => {
+            // Superseded: the run is another driver's now, and so is this
+            // job's sandbox (it re-attaches to it); let go, never destroy it.
+            if (superseded) return clearInterval(watch);
             if (killedIt || !parentGone() || !child.sandbox?.ref) return;
             killedIt = true;
             child.events.push({ t: new Date().toISOString(), type: "error", text: "stopped — the agent that asked for this job stopped waiting for it" });
@@ -10160,7 +10166,9 @@ function driveRunInner(
                 // one its colleagues can reach.
                 const index = run.steps.indexOf(step);
                 peerBus.leave(index);
-                await platform.egress.stepEnded?.({ tenant, runId: run.id, step: index }).catch(() => undefined);
+                // Not for a superseded drive: the step is the run's new
+                // driver's, maybe still under way, and this mark is shared.
+                if (!superseded) await platform.egress.stepEnded?.({ tenant, runId: run.id, step: index }).catch(() => undefined);
               }
             }),
         );
@@ -11130,8 +11138,8 @@ function driveRunInner(
       // resumes the run registers its own (FOL-713 B3b).
       fundGoes.delete(run.id);
       refusedRuns.delete(run.id);
-      // A superseded drive's run was ended by someone else: its end, files
-      // and hooks are theirs, not this copy's. Its secrets still leave this
+      // A superseded drive's run was ended or taken over by someone else: its
+      // end, files and hooks are theirs, not this copy's. Its secrets still leave this
       // process: it is no longer driving the run.
       if (superseded) runSecrets.delete(run.id);
       if (!parked && !superseded) {
