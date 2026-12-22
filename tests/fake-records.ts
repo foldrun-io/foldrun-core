@@ -14,7 +14,7 @@ interface Row {
   stamp: number;
 }
 
-export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort & { fenced: string[] } {
+export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort & { fenced: string[]; holdClaim(runId: string, claim: string | null): void } {
   const runs = new Map<string, Row>(); // tenant\0ws\0id
   const triggers = new Map<string, TriggerEvent[]>();
   const files = new Map<string, Map<string, FileRecord>>();
@@ -33,6 +33,8 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
   const steps = new Map<string, unknown>();
   const sk = (t: string, w: string, run: string, kind: string, ref: string) => `${k(t, w, run)}\0${kind}\0${ref}`;
   const fenced: string[] = [];
+  // Who holds each run's claim (on Postgres: the queue row's claimed_by).
+  const claims = new Map<string, string>();
   // A workspace's small state (DocsPort): documents by kind and key, logs by kind.
   const docs = new Map<string, { data: unknown; at: number }>();
   const logs = new Map<string, { id: string; data: unknown }[]>();
@@ -47,6 +49,7 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
   };
   return {
     fenced,
+    holdClaim: (runId, claim) => void (claim === null ? claims.delete(runId) : claims.set(runId, claim)),
     stepStateOn: () => true,
     callsStoreOn: opts.callsOn ?? (() => false),
     docsOn: () => true,
@@ -115,6 +118,13 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
     runPutUnlessEnded(t, w, run, summary, live) {
       const now = runs.get(k(t, w, run.id))?.run.status;
       if (now === "completed" || now === "failed") return false;
+      runs.set(k(t, w, run.id), { run: structuredClone(run), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ });
+      return true;
+    },
+    runPutClaimed(t, w, run, summary, live, claim, unlessEnded) {
+      if (claims.get(run.id) !== claim) return false;
+      const now = runs.get(k(t, w, run.id))?.run.status;
+      if (unlessEnded && (now === "completed" || now === "failed")) return false;
       runs.set(k(t, w, run.id), { run: structuredClone(run), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ });
       return true;
     },

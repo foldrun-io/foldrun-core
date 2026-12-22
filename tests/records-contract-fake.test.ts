@@ -3,4 +3,7 @@
 import { recordsContract } from "./records-contract.ts";
 import { fakeRecords } from "./fake-records.ts";
 
-recordsContract("fake", async () => ({ port: fakeRecords(), done() {} }));
+recordsContract("fake", async () => {
+  const port = fakeRecords();
+  return { port, holdClaim: port.holdClaim, done() {} };
+});

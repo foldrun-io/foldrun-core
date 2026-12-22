@@ -4690,6 +4690,11 @@ export interface RunRecord {
   billingRefusedBy?: string;
   /** The platform's admission hold this run was started on. */
   reservationId?: string;
+  /** A digest of the queue claim of the drive that last saved this run
+   *  (the claim fence). A stop deletes the claim's queue row, so after one
+   *  only this says which drive the run was: the one whose digest it is
+   *  goes on recording its running steps; a stale drive is superseded. */
+  driverClaim?: string;
   id: string;
   flow: string; // flow name, or "adhoc:<agent>" for direct agent runs
   /** Tags supplied when the run started — skills can require one. */
@@ -5276,6 +5281,10 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
 }
 
 /** A run that has ended: what a driver's fenced write never writes over. */
+/** The run record's driverClaim for a queue claim token: what a drive under
+ *  that claim stamps on each save, and what the platform's claim puts on the
+ *  record in the claim itself (so a takeover changes it at once). */
+export const claimDigest = (claim: string): string => createHash("sha256").update(claim).digest("hex").slice(0, 16);
 export const runHasEnded = (run: Pick<RunRecord, "status"> | null | undefined): boolean => run?.status === "completed" || run?.status === "failed";
 
 /**
@@ -5290,14 +5299,22 @@ export const runHasEnded = (run: Pick<RunRecord, "status"> | null | undefined): 
  * lock), so nothing ends the run between the check and the write. False:
  * the stored run has ended, nothing was written. Every other writer
  * (approvals, stops, reconcile) writes as before.
+ *
+ * `claim` is the driver's claim fence: the record is written only while that
+ * claim still holds the run (on Postgres, the queue row's claimed_by), in the
+ * same write. Two live drivers — one whose claim went stale while it was
+ * stalled, and the worker that took the run over — otherwise both write
+ * until one of them ends the run. False: the claim is someone else's or
+ * nobody's. A port without runPutClaimed, and the files, check no claim.
  */
-export function writeRun(tenant: string, workspace: string, run: RunRecord, opts: { unlessEnded?: boolean } = {}): boolean {
+export function writeRun(tenant: string, workspace: string, run: RunRecord, opts: { unlessEnded?: boolean; claim?: string } = {}): boolean {
   dropEndedPlacementWaits(run);
   if (run.status === "queued") stampRunNeeds(run, tenant, workspace);
   const p = runFilePath(tenant, workspace, run.id);
   const port = records(tenant, workspace);
   if (port) {
     const live = LIVE_STATUSES.has(run.status);
+    if (opts.claim && port.runPutClaimed) return port.runPutClaimed(tenant, workspace, run, summarizeRun(run), live, opts.claim, !!opts.unlessEnded);
     if (!opts.unlessEnded) {
       port.runPut(tenant, workspace, run, summarizeRun(run), live);
       return true;

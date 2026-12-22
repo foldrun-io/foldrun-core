@@ -20,6 +20,8 @@ import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-contai
 import { fakeRecords } from "./fake-records.ts";
 
 type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
+/** The port the next withFake registers, when a test needs to hold claims on it. */
+const ports: ReturnType<typeof fakeRecords>[] = [];
 
 async function withFake(fake: Fake, onPort: boolean, body: () => Promise<void>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-fence-"));
@@ -29,7 +31,7 @@ async function withFake(fake: Fake, onPort: boolean, body: () => Promise<void>) 
   const prevIso = platform.isolation;
   const prevRes = platform.sandboxResumable;
   const prevRecords = platform.records;
-  registerPlatform({ isolation: { fake }, sandboxResumable: () => false, ...(onPort ? { records: fakeRecords() } : {}) });
+  registerPlatform({ isolation: { fake }, sandboxResumable: () => false, ...(onPort ? { records: ports.at(-1) ?? fakeRecords() } : {}) });
   try {
     const ws = path.join(root, "acme/workspaces/desk");
     fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
@@ -210,3 +212,228 @@ test("[files] the fenced write refuses an ended record and writes a live one", (
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Two live drivers on one run before either ends it (the claim fence, after
+// #597's end fence). A holds the run's claim and is inside its first step;
+// its claim goes stale, B claims the run and starts driving it. A's next
+// save — the step's end — must be refused by the claim (the run has not
+// ended, so the end fence lets it through), and A starts nothing more. B's
+// record is the run's; B drives it to its end.
+test("[records port] a driver whose claim was taken over while the run is live writes nothing more and starts no further step", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  const calls: string[] = [];
+  let runId = "";
+  let driveB: Promise<void> | null = null;
+  let bArrived!: () => void;
+  const bHere = new Promise<void>((r) => (bArrived = r));
+  let releaseB!: () => void;
+  const bGo = new Promise<void>((r) => (releaseB = r));
+  let bStarted = false;
+  let bReleased = false;
+  const told: string[] = [];
+  const fake: Fake = async (args) => {
+    const agent = agentOf(args)!;
+    if (calls.length === 0) {
+      calls.push(`A:${agent}`);
+      // A's claim went stale; B claimed the run and drives it from the record.
+      port.holdClaim(runId, "B/2");
+      driveB = driveRun("acme", "desk", readRun("acme", "desk", runId)!, null, [], { claim: "B/2", onSuperseded: () => told.push("B") });
+      await bHere;
+      return { status: "completed", result: `A's ${agent}`, costUsd: 0 };
+    }
+    if (!bStarted) {
+      bStarted = true;
+      calls.push(`B:${agent}`);
+      bArrived();
+      await bGo;
+      return { status: "completed", result: `B's ${agent}`, costUsd: 0 };
+    }
+    const who = bReleased ? "B" : "A";
+    calls.push(`${who}:${agent}`);
+    return { status: "completed", result: `${who}'s ${agent}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1", onSuperseded: () => told.push("A") });
+      // A is done; B is still inside its first step.
+      assert.deepEqual(calls, ["A:a", "B:a"], "A started no further step");
+      assert.deepEqual(told, ["A"], "A's caller is told it was superseded (its end-of-run work is not its own)");
+      const mid = readRun("acme", "desk", run.id)!;
+      assert.equal(mid.status, "running");
+      assert.notEqual(mid.steps[0].result, "A's a", "A's step end was not written over B's live record");
+      bReleased = true;
+      releaseB();
+      await driveB;
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "completed");
+      assert.deepEqual(after.steps.map((s) => s.result), ["B's a", "B's b"]);
+      assert.deepEqual(calls, ["A:a", "B:a", "B:b"]);
+      assert.deepEqual(told, ["A"], "B, the holder, was never superseded");
+    });
+  } finally {
+    ports.pop();
+  }
+});
+
+// A stop deletes the claim's queue row, so after one every claimed save is
+// refused, the holder's and a stale drive's alike (independent review,
+// 23 Dec 2026). A's claim was taken by B, B drives the run, a person stops
+// it; A's step then ends. Before the fix A's save fell back to an unfenced
+// write on the stopped run (its step's result over B's) and A was never
+// superseded, so its worker ran the after-run work (notices, chained flows)
+// as B's did. Now the record's driverClaim says the run was B's: A is
+// superseded and writes nothing; B, the holder, records its step's end.
+test("[records port] a stop after a takeover: the stale driver is superseded, the holder records its step's end", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  let runId = "";
+  let driveB: Promise<void> | null = null;
+  let bArrived!: () => void;
+  const bHere = new Promise<void>((r) => (bArrived = r));
+  let releaseB!: () => void;
+  const bGo = new Promise<void>((r) => (releaseB = r));
+  let calls = 0;
+  const told: string[] = [];
+  const execArgs: RunInContainerArgs[] = [];
+  const fake: Fake = async (args) => {
+    const agent = agentOf(args)!;
+    calls++;
+    execArgs.push(args);
+    if (calls === 1) {
+      port.holdClaim(runId, "B/2");
+      driveB = driveRun("acme", "desk", readRun("acme", "desk", runId)!, null, [], { claim: "B/2", onSuperseded: () => told.push("B") });
+      await bHere;
+      // A person stops the run (stopRun's record), and the stop's settle
+      // deletes the queue row: nobody holds the claim any more.
+      endElsewhere(runId, (r) => {
+        r.status = "failed";
+        r.stopRequested = true;
+        r.stoppedBy = "ana@example.com";
+        r.steps[1].status = "skipped";
+      });
+      port.holdClaim(runId, null);
+      return { status: "completed", result: `A's ${agent}`, costUsd: 0 };
+    }
+    bArrived();
+    await bGo;
+    return { status: "completed", result: `B's ${agent}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1", onSuperseded: () => told.push("A") });
+      assert.deepEqual(told, ["A"], "A, whose claim was taken, is superseded: its after-run work is not its own");
+      const mid = readRun("acme", "desk", run.id)!;
+      assert.equal(mid.stopRequested, true);
+      assert.notEqual(mid.steps[0].result, "A's a", "A wrote nothing over the stopped run");
+      // The executor is told, so it lets go of the sandbox B re-attached to (no copy-back, nothing deleted).
+      assert.equal(execArgs[0].superseded?.(), true, "A's executor hears its drive was superseded");
+      assert.equal(execArgs[1].superseded?.(), false, "B's does not");
+      releaseB();
+      await driveB;
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "failed");
+      assert.equal(after.steps[0].status, "completed");
+      assert.equal(after.steps[0].result, "B's a", "the holder's step end lands on the stopped run");
+      assert.equal(after.steps[1].status, "skipped");
+      assert.equal(calls, 2, "no further step started");
+      assert.deepEqual(told, ["A"], "B was never superseded");
+    });
+  } finally {
+    ports.pop();
+  }
+});
+
+test("[records port] a stop on a run its claim's holder drives: the holder still records its step's end", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  let runId = "";
+  const told: string[] = [];
+  const fake: Fake = async (args) => {
+    endElsewhere(runId, (r) => {
+      r.status = "failed";
+      r.stopRequested = true;
+      r.steps[1].status = "skipped";
+    });
+    port.holdClaim(runId, null);
+    return { status: "completed", result: `A's ${agentOf(args)}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1", onSuperseded: () => told.push("A") });
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "failed");
+      assert.equal(after.steps[0].result, "A's a");
+      assert.equal(after.steps[1].status, "skipped");
+      assert.deepEqual(told, [], "the holder is not superseded by a stop");
+    });
+  } finally {
+    ports.pop();
+  }
+});
+
+// The executor's view of the fences (independent review, 23 Dec 2026). A
+// drive whose claim went stale learns it only at a save, and a step can end
+// with no event since: the executor asks (stillDriving, a fenced save now)
+// before it copies anything back. And it is told why (supersededBy): on a
+// takeover the new driver may re-attach to the sandbox, so it is let go; on
+// a run ended elsewhere nobody takes the sandbox over, so it is destroyed.
+test("[records port] the executor's probe finds a takeover with no event since, and is told it was a takeover", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  const seen: unknown[] = [];
+  let runId = "";
+  const fake: Fake = async (args) => {
+    if (agentOf(args) === "a") {
+      seen.push(args.supersededBy?.() ?? null, args.stillDriving?.());
+      port.holdClaim(runId, "B/2");
+      seen.push(args.superseded?.(), args.stillDriving?.(), args.superseded?.(), args.supersededBy?.());
+    }
+    return { status: "completed", result: `A's ${agentOf(args)}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1" });
+      assert.deepEqual(seen, [null, true, false, false, true, "takeover"]);
+    });
+  } finally {
+    ports.pop();
+  }
+});
+
+for (const onPort of [false, true]) {
+  test(`[${onPort ? "records port" : "files"}] the executor's probe finds a run ended elsewhere, and is told it ended`, async () => {
+    const seen: unknown[] = [];
+    let runId = "";
+    const fake: Fake = async (args) => {
+      if (agentOf(args) === "a") {
+        endElsewhere(runId, (r) => {
+          r.status = "failed";
+          r.finishedAt = new Date().toISOString();
+          r.summary = "closed as abandoned";
+        });
+        seen.push(args.stillDriving?.(), args.supersededBy?.());
+      }
+      return { status: "completed", result: `A's ${agentOf(args)}`, costUsd: 0 };
+    };
+    await withFake(fake, onPort, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      assert.deepEqual(seen, [false, "ended"]);
+      assert.equal(readRun("acme", "desk", run.id)!.summary, "closed as abandoned");
+    });
+  });
+}

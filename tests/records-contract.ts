@@ -42,6 +42,9 @@ const run = (id: string, at: string, extra: Partial<RunRecord> = {}): RunRecord 
 
 export interface Subject {
   port: RecordsPort;
+  /** Make `claim` the holder of a run's claim (null: nobody holds it), where
+   *  the port checks one (runPutClaimed). */
+  holdClaim?(runId: string, claim: string | null): void;
   /** Called when the test is over. */
   done(): Promise<void> | void;
 }
@@ -246,6 +249,34 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
     // A writer that is not a driver (a stop, a reconcile, an approval) is not fenced.
     assert.equal(writeRun(T, W, run("run-f", "2026-11-01T01:00:00.000Z", { status: "failed", summary: "closed" })), true);
     assert.equal(readRun(T, W, "run-f")!.summary, "closed");
+  });
+
+  test(t("a driver's claimed write (claim) lands only while its claim holds the run"), (c) => {
+    if (!subject.port.runPutClaimed || !subject.holdClaim) return c.skip("this port checks no claim");
+    const at = "2026-11-01T01:00:00.000Z";
+    subject.holdClaim("run-c", "A/1");
+    assert.equal(writeRun(T, W, run("run-c", at, { status: "running", finishedAt: undefined, summary: "A's" }), { claim: "A/1", unlessEnded: true }), true, "the holder writes");
+    // A's claim went stale and B took it: B writes, A is refused while the run is still live.
+    subject.holdClaim("run-c", "B/2");
+    assert.equal(writeRun(T, W, run("run-c", at, { status: "running", finishedAt: undefined, summary: "B's" }), { claim: "B/2", unlessEnded: true }), true);
+    const stamp = runStamp(T, W, "run-c");
+    for (const status of ["running", "completed", "failed"] as const) {
+      assert.equal(writeRun(T, W, run("run-c", at, { status, summary: "A's stale copy" }), { claim: "A/1", unlessEnded: true }), false, `refused: ${status}`);
+      assert.equal(writeRun(T, W, run("run-c", at, { status, summary: "A's stale copy" }), { claim: "A/1" }), false, `refused unfenced by end: ${status}`);
+    }
+    assert.equal(readRun(T, W, "run-c")!.summary, "B's");
+    assert.equal(runStamp(T, W, "run-c"), stamp, "nothing was written");
+    // A claim nobody holds (handed back, or the job dropped) refuses every claimed write.
+    subject.holdClaim("run-c", null);
+    assert.equal(writeRun(T, W, run("run-c", at, { status: "running", finishedAt: undefined, summary: "B's late" }), { claim: "B/2" }), false);
+    // The holder ends its own run and saves after it (unlessEnded off once it ended).
+    subject.holdClaim("run-c", "B/2");
+    assert.equal(writeRun(T, W, run("run-c", at, { status: "completed", summary: "B ended" }), { claim: "B/2", unlessEnded: true }), true);
+    assert.equal(writeRun(T, W, run("run-c", at, { status: "completed", summary: "B's bookkeeping" }), { claim: "B/2" }), true);
+    assert.equal(writeRun(T, W, run("run-c", at, { status: "completed", summary: "again" }), { claim: "B/2", unlessEnded: true }), false, "ended: unlessEnded still refuses");
+    // Writers that are not a driver carry no claim and are not fenced.
+    assert.equal(writeRun(T, W, run("run-c", at, { status: "failed", summary: "stopped" })), true);
+    assert.equal(readRun(T, W, "run-c")!.summary, "stopped");
   });
 
   test(t("the async reads answer what the synchronous ones do, and fall back to them without an async port"), async () => {
