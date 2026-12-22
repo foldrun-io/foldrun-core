@@ -231,13 +231,14 @@ test("[records port] a driver whose claim was taken over while the run is live w
   const bGo = new Promise<void>((r) => (releaseB = r));
   let bStarted = false;
   let bReleased = false;
+  const told: string[] = [];
   const fake: Fake = async (args) => {
     const agent = agentOf(args)!;
     if (calls.length === 0) {
       calls.push(`A:${agent}`);
       // A's claim went stale; B claimed the run and drives it from the record.
       port.holdClaim(runId, "B/2");
-      driveB = driveRun("acme", "desk", readRun("acme", "desk", runId)!, null, [], { claim: "B/2" });
+      driveB = driveRun("acme", "desk", readRun("acme", "desk", runId)!, null, [], { claim: "B/2", onSuperseded: () => told.push("B") });
       await bHere;
       return { status: "completed", result: `A's ${agent}`, costUsd: 0 };
     }
@@ -257,9 +258,10 @@ test("[records port] a driver whose claim was taken over while the run is live w
       const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
       runId = run.id;
       port.holdClaim(runId, "A/1");
-      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1" });
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1", onSuperseded: () => told.push("A") });
       // A is done; B is still inside its first step.
       assert.deepEqual(calls, ["A:a", "B:a"], "A started no further step");
+      assert.deepEqual(told, ["A"], "A's caller is told it was superseded (its end-of-run work is not its own)");
       const mid = readRun("acme", "desk", run.id)!;
       assert.equal(mid.status, "running");
       assert.notEqual(mid.steps[0].result, "A's a", "A's step end was not written over B's live record");
@@ -270,6 +272,7 @@ test("[records port] a driver whose claim was taken over while the run is live w
       assert.equal(after.status, "completed");
       assert.deepEqual(after.steps.map((s) => s.result), ["B's a", "B's b"]);
       assert.deepEqual(calls, ["A:a", "B:a", "B:b"]);
+      assert.deepEqual(told, ["A"], "B, the holder, was never superseded");
     });
   } finally {
     ports.pop();
