@@ -110,6 +110,11 @@ export interface RecordsPort {
   // ---- runs: the whole record, and the row a list reads
   /** Insert or replace one run. `live`: queued, running or parked at a gate. Last write wins. */
   runPut(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): void;
+  /** runPut, but only while the stored run has not ended (status completed or
+   *  failed), checked in the write itself: a run driver's save (writeRun's
+   *  `unlessEnded`). True when written; a run not stored yet is written.
+   *  Optional: without it the store checks with runGet, then writes. */
+  runPutUnlessEnded?(tenant: string, workspace: string, run: RunRecord, summary: RunSummary, live: boolean): boolean;
   runGet(tenant: string, workspace: string, id: string): RunRecord | null;
   /** True when a row was there. */
   /** `undone`: the run is taken back before it was ever queued (the queue's

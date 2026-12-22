@@ -112,6 +112,12 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
       runPut: async (t, w, run, summary, live) => void runs.set(k(t, w, run.id), { run: structuredClone(run), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ }),
     },
     runPut: (t, w, run, summary, live) => void runs.set(k(t, w, run.id), { run: structuredClone(run), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ }),
+    runPutUnlessEnded(t, w, run, summary, live) {
+      const now = runs.get(k(t, w, run.id))?.run.status;
+      if (now === "completed" || now === "failed") return false;
+      runs.set(k(t, w, run.id), { run: structuredClone(run), summary: structuredClone(summary), live, stamp: Date.now() * 1000 + tick++ });
+      return true;
+    },
     runGet: (t, w, id) => (runs.has(k(t, w, id)) ? structuredClone(runs.get(k(t, w, id))!.run) : null),
     runDelete(t, w, id) {
       for (const key of [...steps.keys()]) if (key.startsWith(`${k(t, w, id)}\0`)) steps.delete(key);
