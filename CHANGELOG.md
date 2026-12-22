@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [93.2.1] — 2026-12-22
+
+- chore(build): mark run-time filesystem paths for Turbopack's tracer (#601) ([5aa44dd](https://github.com/foldrun-io/foldrun-core/commit/5aa44dd))
+
 ## [93.2.0] — 2026-12-22
 
 - feat(migration): rename retired model words in stored agents (with the compute migration) (#599) ([31f7d0d](https://github.com/foldrun-io/foldrun-core/commit/31f7d0d))
