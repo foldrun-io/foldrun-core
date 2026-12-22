@@ -5601,7 +5601,7 @@ async function runStepBody(
         const primary = keyName === MODEL_KEY_NAME;
         const declared = primary && Object.keys(providerEnv).length > 0;
         const atDoor = !commandStep && !declared && operatorAtDoorFor(keyName);
-        const upstream = declared ? providerEnv : atDoor ? operatorDoorEnv(modelEnv) : modelEnv;
+        const upstream = declared ? providerEnv : atDoor ? operatorDoorEnv(modelEnv, platform.operatorFamilyModels?.()) : modelEnv;
         const translation = commandStep ? null : primary ? primaryTranslator : secondTranslator;
         const input = attemptInput(upstream, (primary && onSupply) || !!translation, primary ? effort : fallbackEffort);
         const env = commandStep ? {} : proxied(upstream, keyName);

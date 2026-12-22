@@ -15,7 +15,7 @@
 
 import { resolveDeferredTools } from "./deferred-tools.ts";
 import { providerPreset, type WireFormat } from "./providers.ts";
-import { CLAUDE_FAMILIES, PROVIDER_NAME_ALIASES, claudeFamily, modelWordProblem, resolveModel, type ClaudeFamily } from "./model-names.ts";
+import { CLAUDE_FAMILIES, FAMILY_ENV_NAMES, LATEST_FAMILY_MODELS, PROVIDER_NAME_ALIASES, claudeFamily, modelWordProblem, resolveModel, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
 
 export type SupplyProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "moonshot" | "zai" | "qwen" | "minimax" | "mimo" | "bedrock";
@@ -392,15 +392,22 @@ export const supplyMeteredOfToken = (value: string | null | undefined): boolean 
  *  its calls go through foldrun's door (one door): the door and the
  *  operator's marker in place of the credential, the operator's tier ids
  *  kept. The credential itself never enters the lease or the pod. */
-export function operatorDoorEnv(platformEnv: Record<string, string | undefined>): Record<string, string | undefined> {
+export function operatorDoorEnv(
+  platformEnv: Record<string, string | undefined>,
+  families: Partial<Record<ClaudeFamily, string>> = {},
+): Record<string, string | undefined> {
+  // Every family is pinned: the platform's own variable, else the console's
+  // family map, else foldrun's priced latest. Left unset, the SDK binary
+  // picks its own newest, which foldrun may not price (22 Dec 2026).
+  const pin = (f: ClaudeFamily) => platformEnv[FAMILY_ENV_NAMES[f]]?.trim() || families[f]?.trim() || LATEST_FAMILY_MODELS[f];
   return {
     ANTHROPIC_BASE_URL: SUPPLY_DOOR,
     ANTHROPIC_API_KEY: OPERATOR_DOOR_TOKEN,
     ANTHROPIC_AUTH_TOKEN: "",
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: platformEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL,
-    ANTHROPIC_DEFAULT_SONNET_MODEL: platformEnv.ANTHROPIC_DEFAULT_SONNET_MODEL,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: platformEnv.ANTHROPIC_DEFAULT_OPUS_MODEL,
-    ANTHROPIC_DEFAULT_FABLE_MODEL: platformEnv.ANTHROPIC_DEFAULT_FABLE_MODEL,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: pin("haiku"),
+    ANTHROPIC_DEFAULT_SONNET_MODEL: pin("sonnet"),
+    ANTHROPIC_DEFAULT_OPUS_MODEL: pin("opus"),
+    ANTHROPIC_DEFAULT_FABLE_MODEL: pin("fable"),
   };
 }
 
