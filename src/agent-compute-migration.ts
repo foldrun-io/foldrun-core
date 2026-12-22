@@ -2,6 +2,7 @@ import { patchFrontmatter } from "./agents-md.ts";
 import matter, { configMatter, jobFold } from "./matter.ts";
 import { computeFields, removedAgentCompute } from "./step-limits.ts";
 import { readCompute } from "./resources.ts";
+import { retiredModelWord } from "./model-names.ts";
 
 /** Prepare a source revision for one stored agent. Preserve the prompt bytes. */
 export function migrateAgentCompute(text: string): string | null {
@@ -87,4 +88,37 @@ export function revertAgentCompute(text: string): string | null {
   const updated = patchFrontmatter(text.slice(bom.length), patch);
   if (configMatter(updated).content !== content) throw new Error("agent prompt changed");
   return bom + updated;
+}
+
+/**
+ * An agent whose `model:` is a retired tier word (`fast`, `default`, `max`,
+ * …) gets the family it ran on (`haiku`, `sonnet`, `opus`), which every
+ * release reads, so it is safe on either side of the deploy that retired the
+ * words. A list (one model per attempt) has each word replaced. The prompt
+ * bytes are kept. Null when there is nothing to change.
+ */
+export function migrateAgentModel(text: string): string | null {
+  const model = configMatter(text).data.model;
+  const swap = (v: unknown) => retiredModelWord(v) ?? v;
+  let next: unknown;
+  if (typeof model === "string" && retiredModelWord(model)) next = retiredModelWord(model);
+  else if (Array.isArray(model) && model.some((v) => retiredModelWord(v))) next = model.map(swap);
+  else return null;
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const source = text.slice(bom.length);
+  const { content } = matter(source);
+  const updated = patchFrontmatter(source, { model: next });
+  const parsed = configMatter(updated);
+  if (parsed.content !== content) throw new Error("agent prompt changed");
+  const after = parsed.data.model;
+  if ((Array.isArray(after) ? after : [after]).some((v) => retiredModelWord(v))) throw new Error("a retired model word is still present");
+  return bom + updated;
+}
+
+/** Every rewrite a stored agent needs for this release: compute fields, then
+ *  model names. Null when the agent is already current. */
+export function migrateAgentSource(text: string): string | null {
+  const computed = migrateAgentCompute(text);
+  const modelled = migrateAgentModel(computed ?? text);
+  return modelled ?? computed;
 }
