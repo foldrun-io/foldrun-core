@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [93.2.2] — 2026-12-22
+
+- test(scripts): wait for a real pid (#605) ([5d9fb2f](https://github.com/foldrun-io/foldrun-core/commit/5d9fb2f))
+
 ## [93.2.1] — 2026-12-22
 
 - chore(build): mark run-time filesystem paths for Turbopack's tracer (#601) ([5aa44dd](https://github.com/foldrun-io/foldrun-core/commit/5aa44dd))
