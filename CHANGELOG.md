@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [93.0.1] — 2026-12-22
+
+- fix(models): sonnet and opus mean the 5.6 models (#595) ([3e6a9d3](https://github.com/foldrun-io/foldrun-core/commit/3e6a9d3))
+
 ## [93.0.0] — 2026-12-22
 
 ### Breaking changes
