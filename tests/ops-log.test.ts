@@ -254,6 +254,9 @@ test("an API request line carries the route pattern and the method; a raw path, 
   assert.deepEqual([line.route, line.method, line.status, line.ms, line.tenant], ["/v1/projects/{workspace}/runs/{id}", "GET", 403, 12, "acme"]);
   assert.equal(opsLine("info", "api.request", { route: "unmatched" }).route, "unmatched");
   for (const r of ["v1/x", "unmatched2", "Unmatched", "/v1/x?key=1", "/v1/a b", "/v1/م", "https://x/v1", "/" + "a".repeat(130)]) assert.equal(opsLine("info", "api.request", { route: r }).route, undefined, r);
+  // An unmatched request's shape (22 Dec 2026) is held to the same form: words and `{x}`, no query, no raw text.
+  assert.equal(opsLine("info", "api.request", { route: "unmatched", shape: "/v1/hooks/{x}/main/..." }).shape, "/v1/hooks/{x}/main/...");
+  for (const r of ["/v1/x?token=1", "/v1/a b", "/" + "a".repeat(130)]) assert.equal(opsLine("info", "api.request", { shape: r }).shape, undefined, r);
   for (const m of ["get", "GET ", "GETTTTTT", "G"]) assert.equal(opsLine("info", "api.request", { method: m }).method, undefined, m);
 });
 
