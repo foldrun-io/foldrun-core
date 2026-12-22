@@ -2449,6 +2449,16 @@ export interface RunInContainerArgs {
    *  lets go of it as on a detach: no copy-back, no stored outputs, nothing
    *  deleted; the new driver finishes the step. */
   superseded?: () => boolean;
+  /** Why the drive was superseded, once it was: "takeover", another driver
+   *  holds the run and may re-attach to this sandbox (let it go); "ended",
+   *  the run was ended elsewhere and nobody takes the sandbox over (destroy
+   *  it, copying nothing back). Null while it was not. */
+  supersededBy?: () => "takeover" | "ended" | null;
+  /** A fenced save now, for an executor about to do something unfenced (a
+   *  copy-back): true while the drive still holds the run; false, and the
+   *  drive is superseded from then on. A drive whose claim went stale says
+   *  nothing until it saves, and a step may end without an event. */
+  stillDriving?: () => boolean;
   /** The reservation class — which limits this step's sandbox holds. */
   size?: "small" | "large" | "heavy";
   /** The sandbox's effective compute limits. Absent: use the executor's defaults. */

@@ -380,3 +380,60 @@ test("[records port] a stop on a run its claim's holder drives: the holder still
     ports.pop();
   }
 });
+
+// The executor's view of the fences (independent review, 23 Dec 2026). A
+// drive whose claim went stale learns it only at a save, and a step can end
+// with no event since: the executor asks (stillDriving, a fenced save now)
+// before it copies anything back. And it is told why (supersededBy): on a
+// takeover the new driver may re-attach to the sandbox, so it is let go; on
+// a run ended elsewhere nobody takes the sandbox over, so it is destroyed.
+test("[records port] the executor's probe finds a takeover with no event since, and is told it was a takeover", async () => {
+  const port = fakeRecords();
+  ports.push(port);
+  const seen: unknown[] = [];
+  let runId = "";
+  const fake: Fake = async (args) => {
+    if (agentOf(args) === "a") {
+      seen.push(args.supersededBy?.() ?? null, args.stillDriving?.());
+      port.holdClaim(runId, "B/2");
+      seen.push(args.superseded?.(), args.stillDriving?.(), args.superseded?.(), args.supersededBy?.());
+    }
+    return { status: "completed", result: `A's ${agentOf(args)}`, costUsd: 0 };
+  };
+  try {
+    await withFake(fake, true, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      port.holdClaim(runId, "A/1");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!, null, [], { claim: "A/1" });
+      assert.deepEqual(seen, [null, true, false, false, true, "takeover"]);
+    });
+  } finally {
+    ports.pop();
+  }
+});
+
+for (const onPort of [false, true]) {
+  test(`[${onPort ? "records port" : "files"}] the executor's probe finds a run ended elsewhere, and is told it ended`, async () => {
+    const seen: unknown[] = [];
+    let runId = "";
+    const fake: Fake = async (args) => {
+      if (agentOf(args) === "a") {
+        endElsewhere(runId, (r) => {
+          r.status = "failed";
+          r.finishedAt = new Date().toISOString();
+          r.summary = "closed as abandoned";
+        });
+        seen.push(args.stillDriving?.(), args.supersededBy?.());
+      }
+      return { status: "completed", result: `A's ${agentOf(args)}`, costUsd: 0 };
+    };
+    await withFake(fake, onPort, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      assert.deepEqual(seen, [false, "ended"]);
+      assert.equal(readRun("acme", "desk", run.id)!.summary, "closed as abandoned");
+    });
+  });
+}

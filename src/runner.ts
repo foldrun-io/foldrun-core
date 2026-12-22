@@ -3310,6 +3310,13 @@ function markedLines(marked: { path: string; why: string }[]): string[] {
 }
 
 /** A step, and then whatever its captured calls still hold (captured-calls.ts). */
+/** A drive's fences, as runStepBody hands them to the step's executor. */
+interface DriveFence {
+  superseded: () => boolean;
+  by: () => "takeover" | "ended" | null;
+  stillDriving: () => boolean;
+}
+
 async function runStep(...args: Parameters<typeof runStepBody>): ReturnType<typeof runStepBody> {
   try {
     return await runStepBody(...args);
@@ -3368,11 +3375,11 @@ async function runStepBody(
    *  conversation.ts built — read before the instruction. Already escaped;
    *  never resolved for [[links]] (it is other runs' words). */
   conversation?: string,
-  /** Whether this step's drive was superseded (the claim fence): its run,
-   *  and the sandbox the step runs in, are another driver's now. The
-   *  executor lets go of the sandbox as on a detach: it copies nothing back
-   *  and deletes nothing. */
-  superseded?: () => boolean,
+  /** The drive's fences (the claim fence, the ended fence): whether this
+   *  step's drive was superseded and why, and a probe that asks now. The
+   *  executor copies nothing back once it was; it lets go of the sandbox
+   *  (deletes nothing) on a takeover, whose driver may re-attach to it. */
+  fence?: DriveFence,
 ) {
   const workspaceRootForCaps = workspaceRootOf(agentDir);
   const workspaceNameForCaps = path.basename(workspaceRootForCaps);
@@ -5793,7 +5800,7 @@ async function runStepBody(
         // A step still waiting for room has no sandbox to destroy; the
         // executor asks this before it creates one (pod-room.ts).
         ...(stopRequested ? { stopRequested } : {}),
-        ...(superseded ? { superseded } : {}),
+        ...(fence ? { superseded: fence.superseded, supersededBy: fence.by, stillDriving: fence.stillDriving } : {}),
         size,
         limits,
         // The pod's network, for the executor's own wall (the k8s tier's
@@ -8386,6 +8393,7 @@ function driveRunInner(
    */
   let savedEnded = false;
   let superseded = false;
+  let supersededBy: "takeover" | "ended" | null = null;
   const myClaim = opts.claim ? claimDigest(opts.claim) : undefined;
   // The digest the record carried when this drive picked it up (the drive
   // before it), and whether this drive's claim has landed a save yet: until
@@ -8441,6 +8449,10 @@ function driveRunInner(
       return;
     }
     superseded = true;
+    // Why: the run ended elsewhere with no other driver of it (nobody takes
+    // its sandbox over, so the executor may destroy it at once), or another
+    // drive holds it now (a takeover: that drive may re-attach to the sandbox).
+    supersededBy = !now || (runHasEnded(now) && !otherDriver(now)) ? "ended" : "takeover";
     // The caller's end-of-run work (settling, telling, chained runs) is the
     // new driver's or the ender's too.
     opts.onSuperseded?.();
@@ -8451,7 +8463,20 @@ function driveRunInner(
     run.stopRequested = true;
     // `phase`: the run's status (`status` is a number field, and was dropped);
     // `reason`: whether this drive held a claim, so the claim fence may be what refused it.
-    opsLog("warn", "run.driver_superseded", { tenant, workspace, runId: run.id, phase: run.status, reason: opts.claim ? "claim_or_ended" : "ended" });
+    opsLog("warn", "run.driver_superseded", { tenant, workspace, runId: run.id, phase: run.status, reason: opts.claim ? "claim_or_ended" : "ended", cause: supersededBy });
+  };
+  // What the step's executor is told of the fences (RunInContainerArgs
+  // superseded, supersededBy, stillDriving).
+  const driveFence: DriveFence = {
+    superseded: () => superseded,
+    by: () => supersededBy,
+    // A fenced save now, with nothing new to say: a drive whose claim went
+    // stale learns it before an unfenced effect (a copy-back), not at the
+    // next event. True while the drive still holds the run.
+    stillDriving: () => {
+      save();
+      return !superseded;
+    },
   };
 
   // Provenance: a memory an agent wrote gets stamped with who wrote it, per
@@ -9951,7 +9976,7 @@ function driveRunInner(
                 // here while it waits for room; the watch above once it runs.
                 return parentGone();
               },
-              flowTimezone, at, [], undefined, undefined, undefined, undefined, () => superseded,
+              flowTimezone, at, [], undefined, undefined, undefined, undefined, driveFence,
             );
           } catch (err) {
             child.status = "failed";
@@ -10365,7 +10390,7 @@ function driveRunInner(
                   delegateFor(step),
                   mayDefer(step),
                   conversation,
-                  () => superseded,
+                  driveFence,
                 ).finally(() => reserved.delete(step));
                 // Sent back for room: not a try. The run parks once the
                 // group is done (below) and this attempt starts again later.
@@ -10760,7 +10785,7 @@ function driveRunInner(
               resumed.attempts = Math.max(1, resumed.attempts ?? 0);
               resumed.status = "running";
               save();
-            }, ceiling => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed), () => superseded));
+            }, ceiling => runStep(rescuerDir, tenant, resumed, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(resumed), [], undefined, undefined, undefined, conversationFor(resumed), driveFence));
             await closeAttemptQuestions(resumed, tenant, run.id, run.steps.indexOf(resumed));
             settleRescue(step, resumed);
             return;
@@ -10834,7 +10859,7 @@ function driveRunInner(
             rescue.attempts = 1;
             rescue.status = "running";
             save();
-          }, ceiling => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue), () => superseded));
+          }, ceiling => runStep(rescuerDir, tenant, rescue, ctx, save, modelOverride, tags, effortOverride, run.id, ctxData, ceiling.ceilingUsd, ceiling.note, run.test === true, stopPoll, flowTimezone, run.steps.indexOf(rescue), [], undefined, undefined, undefined, conversationFor(rescue), driveFence));
           await closeAttemptQuestions(rescue, tenant, run.id, run.steps.indexOf(rescue));
           settleRescue(step, rescue);
         };
