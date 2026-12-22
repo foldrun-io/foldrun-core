@@ -48,8 +48,8 @@ export function claudeFamily(value: unknown): ClaudeFamily | null {
 export const LATEST_FAMILY_MODELS: Readonly<Record<ClaudeFamily, string>> = {
   fable: "claude-fable-5-2",
   haiku: "claude-haiku-5-5",
-  sonnet: "claude-sonnet-5-5",
-  opus: "claude-opus-5-5",
+  sonnet: "claude-sonnet-5-6",
+  opus: "claude-opus-5-6",
 };
 
 export const FAMILY_ENV_NAMES: Readonly<Record<ClaudeFamily, string>> = {

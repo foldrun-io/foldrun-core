@@ -147,5 +147,5 @@ test("the engine's model words: a pin is its full id, a set remap wins (even one
   assert.equal(readOptions({ ...base, model: "fable", env: { ANTHROPIC_DEFAULT_FABLE_MODEL: "fable" } }).model, "fable");
   assert.equal(readOptions({ ...base, model: "haiku", env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: "gw/small" } }).model, "gw/small");
   assert.equal(readOptions({ ...base, model: "claude-opus-5-5", env: { "ANTHROPIC_DEFAULT_CLAUDE-OPUS-5-5_MODEL": "other" } }).model, "claude-opus-5-5");
-  assert.equal(readOptions({ ...base, model: "max" }).model, "claude-opus-5-5");
+  assert.equal(readOptions({ ...base, model: "max" }).model, "claude-opus-5-6");
 });
