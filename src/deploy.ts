@@ -818,8 +818,8 @@ export function deployIssues(
     // (readdir of it was an ENOTDIR, a 500 — FOL-199).
     const isDir = (d: string) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
     for (const bundle of ["memory", "knowledge"]) {
-      if (!isDir(path.join(staged, bundle))) continue;
-      for (const { file, issue } of conformanceIssues(path.join(staged, bundle))) {
+      if (!isDir(path.join(/*turbopackIgnore: true*/ staged, bundle))) continue;
+      for (const { file, issue } of conformanceIssues(path.join(/*turbopackIgnore: true*/ staged, bundle))) {
         at(`${bundle}/${file}`, issue);
       }
     }

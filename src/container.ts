@@ -37,7 +37,7 @@ let cachedAvailability: boolean | null = null;
 export function dockerAvailable(): boolean {
   if (process.env.FOLDRUN_EXECUTOR === "host" || process.env.FOLDRUN_EXECUTOR === "sandbox") return false;
   if (cachedAvailability !== null) return cachedAvailability;
-  const res = spawnSync(CLI, ["info", "--format", "{{.ServerVersion}}"], {
+  const res = spawnSync(/*turbopackIgnore: true*/ CLI, ["info", "--format", "{{.ServerVersion}}"], {
     encoding: "utf8",
     timeout: 15_000,
   });
@@ -54,7 +54,7 @@ export function imageTag(spec: RuntimeSpec | null): string {
 }
 
 function imageExists(tag: string): boolean {
-  return spawnSync(CLI, ["image", "inspect", tag], { timeout: 20_000 }).status === 0;
+  return spawnSync(/*turbopackIgnore: true*/ CLI, ["image", "inspect", tag], { timeout: 20_000 }).status === 0;
 }
 
 // A minimal image carrying just the declared runtimes and packages.
@@ -109,7 +109,7 @@ export function ensureImage(spec: RuntimeSpec | null): ImageResult {
   const dir = fs.mkdtempSync(path.join(dataRoot(), ".build-"));
   try {
     fs.writeFileSync(path.join(dir, "Dockerfile"), dockerfileFor(spec));
-    const res = spawnSync(CLI, ["build", "-q", "-t", tag, dir], {
+    const res = spawnSync(/*turbopackIgnore: true*/ CLI, ["build", "-q", "-t", tag, dir], {
       encoding: "utf8",
       timeout: BUILD_TIMEOUT_MS,
     });
@@ -156,7 +156,7 @@ export async function runInContainer(
   opts: ContainerRunOptions,
 ): Promise<{ code: number | null; out: string }> {
   const docker = (args: string[], timeout = 60_000) =>
-    spawnSync(CLI, args, { encoding: "utf8", timeout });
+    spawnSync(/*turbopackIgnore: true*/ CLI, args, { encoding: "utf8", timeout });
 
   const createArgs = [
     "create",
@@ -218,7 +218,7 @@ export async function runInContainer(
     }
 
     const result = await new Promise<{ code: number | null; out: string }>((resolve) => {
-      const child = spawn(CLI, ["start", "-a", cid], { timeout: opts.timeoutMs });
+      const child = spawn(/*turbopackIgnore: true*/ CLI, ["start", "-a", cid], { timeout: opts.timeoutMs });
       let out = "";
       const append = (chunk: Buffer) => {
         if (out.length < opts.maxOutput) out += chunk.toString();

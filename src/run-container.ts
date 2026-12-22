@@ -1902,7 +1902,7 @@ export function ensureRunnerImage(
     throw new Error(`a runner base names one platform's images: unset FOLDRUN_RUNNER_BASE_SLIM and FOLDRUN_RUNNER_BASE_FULL to build for ${opts.platform}`);
   }
 
-  const have = spawnSync(cli(), ["image", "inspect", tag], { stdio: "ignore" });
+  const have = spawnSync(/*turbopackIgnore: true*/ cli(), ["image", "inspect", tag], { stdio: "ignore" });
   if (have.status === 0) return { tag, log };
 
   const build = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-runner-build-"));
@@ -1922,7 +1922,7 @@ export function ensureRunnerImage(
       tag,
       build,
     ];
-    const out = spawnSync(cli(), args, { encoding: "utf8" });
+    const out = spawnSync(/*turbopackIgnore: true*/ cli(), args, { encoding: "utf8" });
     if (out.status !== 0) {
       const full = `${out.stdout ?? ""}\n${out.stderr ?? ""}`;
       // The whole log beside the summary, for a person on the build machine:
@@ -2137,9 +2137,9 @@ const RUN_NETWORK = "foldrun-runs";
 
 /** The legacy run network: a bridge with the internet (see above). */
 function ensureRunNetwork(): string {
-  const have = spawnSync(cli(), ["network", "inspect", RUN_NETWORK], { stdio: "ignore" });
+  const have = spawnSync(/*turbopackIgnore: true*/ cli(), ["network", "inspect", RUN_NETWORK], { stdio: "ignore" });
   if (have.status !== 0) {
-    spawnSync(
+    spawnSync(/*turbopackIgnore: true*/ 
       cli(),
       [
         "network", "create",
@@ -2195,7 +2195,7 @@ export function relayProgram(door: { host: string; port: number }, caps = { tota
 function ensureEgressRelay(door: { host: string; port: number }, image: string): string {
   const name = relayNameFor(door);
   const want = `${door.host}:${door.port}`;
-  const run = (args: string[]) => spawnSync(cli(), args, { encoding: "utf8", timeout: 60_000 });
+  const run = (args: string[]) => spawnSync(/*turbopackIgnore: true*/ cli(), args, { encoding: "utf8", timeout: 60_000 });
   const look = () => {
     const got = run(["inspect", name, "--format", `{{index .Config.Labels "${RELAY_LABEL}"}}|{{.State.Running}}|{{.Id}}`]);
     if (got.status !== 0) return null;
@@ -2229,7 +2229,7 @@ function ensureEgressRelay(door: { host: string; port: number }, image: string):
  *  engine keeps an option it does not know without acting on it, so the
  *  network's own record cannot prove the wall (Codex, FOL-215). */
 export function assertIsolatingEngine(version: () => string | null = () => {
-  const v = spawnSync(cli(), ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8", timeout: 30_000 });
+  const v = spawnSync(/*turbopackIgnore: true*/ cli(), ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8", timeout: 30_000 });
   return v.status === 0 ? v.stdout.trim() : null;
 }): void {
   const seen = version();
@@ -2245,7 +2245,7 @@ let lastSweep = 0;
 function sweepStepNetworks(): void {
   if (Date.now() - lastSweep < 10 * 60_000) return;
   lastSweep = Date.now();
-  const run = (args: string[]) => spawnSync(cli(), args, { encoding: "utf8", timeout: 30_000 });
+  const run = (args: string[]) => spawnSync(/*turbopackIgnore: true*/ cli(), args, { encoding: "utf8", timeout: 30_000 });
   const names = run(["network", "ls", "-q", "--filter", `label=${STEP_NETWORK_LABEL}=1`]).stdout.split("\n").filter(Boolean);
   for (const id of names) {
     const info = run(["network", "inspect", id, "--format", `{{.Created.Unix}}|{{range $k, $v := .Containers}}{{$v.Name}},{{end}}`]).stdout.trim();
@@ -2266,7 +2266,7 @@ function sweepStepNetworks(): void {
 export function stepNetwork(door: { host: string; port: number }, image: string, runId: string | undefined): { name: string; remove: () => void } {
   assertIsolatingEngine();
   sweepStepNetworks();
-  const run = (args: string[]) => spawnSync(cli(), args, { encoding: "utf8", timeout: 60_000 });
+  const run = (args: string[]) => spawnSync(/*turbopackIgnore: true*/ cli(), args, { encoding: "utf8", timeout: 60_000 });
   const relayId = ensureEgressRelay(door, image);
   const name = `foldrun-step-${crypto.randomBytes(6).toString("hex")}`;
   const made = run([
@@ -2308,7 +2308,7 @@ export function stepNetwork(door: { host: string; port: number }, image: string,
 let engineCpuCount: number | null = null;
 function engineCpus(): number {
   if (engineCpuCount !== null) return engineCpuCount;
-  const out = spawnSync(cli(), ["info", "--format", "{{.NCPU}}"], { encoding: "utf8", timeout: 10_000 });
+  const out = spawnSync(/*turbopackIgnore: true*/ cli(), ["info", "--format", "{{.NCPU}}"], { encoding: "utf8", timeout: 10_000 });
   const n = Number((out.stdout ?? "").trim());
   engineCpuCount = Number.isInteger(n) && n > 0 ? n : os.availableParallelism();
   return engineCpuCount;
@@ -2597,11 +2597,11 @@ export const RUN_LABEL = "foldrun-run-id";
  * removed, which is what the trace reports.
  */
 export function killRunSandboxes(runId: string): number {
-  const ids = spawnSync(cli(), ["ps", "-aq", "--filter", `label=${RUN_LABEL}=${runId}`], {
+  const ids = spawnSync(/*turbopackIgnore: true*/ cli(), ["ps", "-aq", "--filter", `label=${RUN_LABEL}=${runId}`], {
     encoding: "utf8",
   });
   const list = (ids.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-  for (const id of list) spawnSync(cli(), ["rm", "-f", id], { stdio: "ignore" });
+  for (const id of list) spawnSync(/*turbopackIgnore: true*/ cli(), ["rm", "-f", id], { stdio: "ignore" });
   return list.length;
 }
 
@@ -2744,7 +2744,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       // segment is the one runtimeCacheMount already validated, so the
       // assertions below cannot fire when cacheMount is non-null.
       const seg = safeTenantSegment(args.tenant!)!;
-      const vol = spawnSync(cli(), [
+      const vol = spawnSync(/*turbopackIgnore: true*/ cli(), [
         "volume", "create",
         "--label", "foldrun.io/kind=runtime-cache",
         "--label", `foldrun.io/tenant=${seg}`,
@@ -2757,7 +2757,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // The rent clock starts here: staging the workspace is host work, but
     // from `create` to `rm` the sandbox is a resource the platform pays for.
     const t0 = Date.now();
-    const create = spawnSync(cli(), ["create", ...flags, tag], { encoding: "utf8" });
+    const create = spawnSync(/*turbopackIgnore: true*/ cli(), ["create", ...flags, tag], { encoding: "utf8" });
     if (create.status !== 0) throw new Error(`container create failed:\n${create.stderr}`);
     containerId = create.stdout.trim();
     const sandboxMs = Date.now() - t0;
@@ -2765,7 +2765,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     const phases: StartupPhases = { ready: sandboxMs };
 
     const cp = (from: string, to: string) => {
-      const out = spawnSync(cli(), ["cp", from, to], { encoding: "utf8" });
+      const out = spawnSync(/*turbopackIgnore: true*/ cli(), ["cp", from, to], { encoding: "utf8" });
       if (out.status !== 0) throw new Error(`docker cp failed:\n${out.stderr}`);
     };
     cp(`${wsIn}/.`, `${containerId}:/workspace`);
@@ -2791,7 +2791,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       return { status: "failed", result: null, costUsd: 0, usage: null, timing: { sandboxMs: Date.now() - t0, firstOutputMs: null, totalMs: Date.now() - t0 } } as ContainerStepOutcome;
     }
     const outcome = await new Promise<ContainerStepOutcome>((resolve) => {
-      const child = spawn(cli(), ["start", "-a", containerId], { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(/*turbopackIgnore: true*/ cli(), ["start", "-a", containerId], { stdio: ["ignore", "pipe", "pipe"] });
       let done: ContainerStepOutcome | null = null;
       let buffer = "";
       // Only when the step set a `timeout:` — no platform default. A step
@@ -2801,7 +2801,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       const backstop = backstopMs
         ? setLongTimeout(() => {
             args.emit("error", `container exceeded its ${Math.round(backstopMs / 1000)}s backstop — killed`);
-            spawnSync(cli(), ["kill", containerId], { stdio: "ignore" });
+            spawnSync(/*turbopackIgnore: true*/ cli(), ["kill", containerId], { stdio: "ignore" });
           }, backstopMs)
         : null;
 
@@ -2863,7 +2863,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // partial outputs are usually the interesting ones.
     const wsOut = path.join(staging, "out");
     fs.mkdirSync(wsOut);
-    const back = spawnSync(cli(), ["cp", `${containerId}:/workspace/.`, wsOut], { encoding: "utf8" });
+    const back = spawnSync(/*turbopackIgnore: true*/ cli(), ["cp", `${containerId}:/workspace/.`, wsOut], { encoding: "utf8" });
     let applied: string[] = [];
     const refused: RefusedPath[] = [];
     const kept: RefusedPath[] = [];
@@ -2901,7 +2901,7 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     args.emit("info", timingLine(timing));
     return { ...outcome, timing, applied, ...(refused.length ? { refused } : {}), ...(pinnedChanged !== undefined ? { pinnedChanged } : {}) };
   } finally {
-    if (containerId) spawnSync(cli(), ["rm", "-f", containerId], { stdio: "ignore" });
+    if (containerId) spawnSync(/*turbopackIgnore: true*/ cli(), ["rm", "-f", containerId], { stdio: "ignore" });
     stepNet?.remove();
     fs.rmSync(staging, { recursive: true, force: true });
     await pinned?.release();

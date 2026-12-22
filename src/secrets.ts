@@ -1106,9 +1106,9 @@ export function masterKeySource(): { source: "env" | "file"; path: string | null
 function diskSecretFiles(tenant: string): { file: string; workspace?: string }[] {
   const out: { file: string; workspace?: string }[] = [{ file: secretsFile(tenant) }];
   for (const dirName of ["workspaces", "projects"]) {
-    const dir = path.join(dataRoot(), tenant, dirName);
-    if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const dir = path.join(/*turbopackIgnore: true*/ dataRoot(), tenant, dirName);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) continue;
+    for (const entry of fs.readdirSync(/*turbopackIgnore: true*/ dir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const f = path.join(dir, entry.name, "secrets.json");
       if (fs.existsSync(f)) out.push({ file: f, workspace: entry.name });
@@ -1129,7 +1129,7 @@ export function vaultFileScopes(): { tenant: string; workspace?: string }[] {
     } catch {
       continue; // not an account's folder
     }
-    for (const { file, workspace } of diskSecretFiles(e.name)) if (fs.existsSync(file)) out.push({ tenant: e.name, ...(workspace ? { workspace } : {}) });
+    for (const { file, workspace } of diskSecretFiles(e.name)) if (fs.existsSync(/*turbopackIgnore: true*/ file)) out.push({ tenant: e.name, ...(workspace ? { workspace } : {}) });
   }
   return out;
 }
@@ -1670,10 +1670,10 @@ export function oauth2ValueAt(tenant: string, name: string, workspace?: string):
 function workspacesWithSecrets(tenant: string): string[] {
   const out = new Set<string>();
   for (const dir of ["workspaces", "projects"]) {
-    const base = path.join(dataRoot(), tenant, dir);
+    const base = path.join(/*turbopackIgnore: true*/ dataRoot(), tenant, dir);
     let names: string[] = [];
     try {
-      names = fs.readdirSync(base);
+      names = fs.readdirSync(/*turbopackIgnore: true*/ base);
     } catch {
       continue;
     }

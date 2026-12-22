@@ -126,7 +126,7 @@ function read(file: string): Record<string, unknown> | undefined {
 
 function moveFileKeys(tenant: string, workspace: string, moves: Pick<FlowMove, "from" | "to">[], apply: boolean) {
   for (const file of ["schedule.json", "triggers.json"]) {
-    const full = path.join(dataRoot(), file);
+    const full = path.join(/*turbopackIgnore: true*/ dataRoot(), file);
     const doc = read(full);
     if (!doc) continue;
     let changed = false;

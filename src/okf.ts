@@ -698,7 +698,7 @@ export function syncWorkspaceBundles(root: string, { preserveMemory = false } = 
   };
 
   for (const kind of ["knowledge", "memory"] as const) {
-    sync(path.join(root, kind), kind, true);
+    sync(path.join(/*turbopackIgnore: true*/ root, kind), kind, true);
   }
 
   const agentsDir = path.join(root, "agents");

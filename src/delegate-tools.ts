@@ -73,13 +73,13 @@ export function readCopyBack(workspaceDir: string, wrote: string[]): { files: { 
   for (const w of [...new Set(wrote)]) {
     const rel = insideRel(w);
     if (!rel) continue;
-    const abs = path.join(root, rel);
+    const abs = path.join(/*turbopackIgnore: true*/ root, rel);
     let st: fs.Stats;
     try {
       st = fs.lstatSync(abs);
       // A directory link on the way must not lead out of the workspace:
       // what is read here goes into another sandbox (Codex review).
-      const real = fs.realpathSync(abs);
+      const real = fs.realpathSync(/*turbopackIgnore: true*/ abs);
       if (real !== realRoot && !real.startsWith(realRoot + path.sep)) continue;
     } catch {
       continue; // written then removed by the job
@@ -89,7 +89,7 @@ export function readCopyBack(workspaceDir: string, wrote: string[]): { files: { 
       omitted.push(rel);
       continue;
     }
-    const buf = fs.readFileSync(abs);
+    const buf = fs.readFileSync(/*turbopackIgnore: true*/ abs);
     total += buf.length;
     files.push({ path: rel, base64: buf.toString("base64") });
   }
@@ -186,7 +186,7 @@ export function copyBackFiles(
     const rel = insideRel(f.path);
     if (!rel) continue;
     let target = rel;
-    let abs = path.join(root, rel);
+    let abs = path.join(/*turbopackIgnore: true*/ root, rel);
     if (!safeDirs(abs)) continue;
     let st: fs.Stats | null = null;
     try {
@@ -197,7 +197,7 @@ export function copyBackFiles(
     if (st && !st.isFile()) continue;
     const bytes = Buffer.from(f.base64, "base64");
     if (st) {
-      const now = fs.readFileSync(abs);
+      const now = fs.readFileSync(/*turbopackIgnore: true*/ abs);
       if (now.equals(bytes)) {
         manifest[rel] = sha256(bytes);
         copied.push(rel);
@@ -212,7 +212,7 @@ export function copyBackFiles(
         const stem = `${rel.slice(0, rel.length - ext.length)}.from-${(opts.from ?? "subagent").replace(/[^A-Za-z0-9_-]/g, "-")}`;
         for (let n = 1; ; n++) {
           target = `${stem}${n === 1 ? "" : `-${n}`}${ext}`;
-          abs = path.join(root, target);
+          abs = path.join(/*turbopackIgnore: true*/ root, target);
           if (!exists(abs)) break;
         }
         // Not in the manifest: this copy is not on the workspace yet, and

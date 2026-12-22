@@ -320,7 +320,7 @@ function agentsMdHooks(dir: string, whose: "the organization's" | "the project's
   // The same files, in the same order, as readAgentsMdKeys; only a parse error is told apart.
   // Labelled by whose it is, never by folder name: an account and a project may share a name.
   for (const name of ["AGENTS.md", "project.md"]) {
-    const r = readHooksOf(path.join(dir, name), `${whose} ${name}`);
+    const r = readHooksOf(path.join(/*turbopackIgnore: true*/ dir, name), `${whose} ${name}`);
     if ("error" in r) return r;
     if (!r.missing) return { hooks: r.hooks };
   }

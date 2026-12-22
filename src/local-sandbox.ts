@@ -409,12 +409,12 @@ export function linkHops(file: string): string[] {
       cur = path.dirname(cur);
       continue;
     }
-    const next = path.join(cur, c);
+    const next = path.join(/*turbopackIgnore: true*/ cur, c);
     let st: fs.Stats;
     try {
       st = fs.lstatSync(next);
     } catch {
-      hops.push(path.join(next, ...todo));
+      hops.push(path.join(/*turbopackIgnore: true*/ next, ...todo));
       return hops;
     }
     if (!st.isSymbolicLink()) {
@@ -454,7 +454,7 @@ export function chainOutside(file: string, roots: string[], platform: NodeJS.Pla
       cur = path.dirname(cur);
       continue;
     }
-    const next = path.join(cur, c);
+    const next = path.join(/*turbopackIgnore: true*/ cur, c);
     if (rs.some((r) => within(fold(next), r))) return false;
     let st: fs.Stats;
     try {
@@ -516,10 +516,10 @@ export function helperFolder(pathVar: string | undefined, roots: string[], platf
   const dirs = (pathVar ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d));
   for (const program of HOST_HELPERS) {
     for (const d of dirs) {
-      const full = path.join(d, program);
+      const full = path.join(/*turbopackIgnore: true*/ d, program);
       let real: string;
       try {
-        if (!fs.statSync(full).isFile()) continue;
+        if (!fs.statSync(/*turbopackIgnore: true*/ full).isFile()) continue;
         fs.accessSync(full, fs.constants.X_OK);
         real = fs.realpathSync.native(full);
       } catch {
@@ -529,7 +529,7 @@ export function helperFolder(pathVar: string | undefined, roots: string[], platf
         fs.rmSync(dir, { recursive: true, force: true });
         return { refused: `${full} leads to ${real}, a file a command could change, and foldrun would run it outside the walls` };
       }
-      fs.symlinkSync(real, path.join(dir, program));
+      fs.symlinkSync(real, path.join(/*turbopackIgnore: true*/ dir, program));
       break;
     }
   }
@@ -616,7 +616,7 @@ export function gitCacheFileAt(file: string, writeRoots: string[], platform: Nod
   // Not a folder a command may write by its real path either.
   if (roots.some((x) => within(fold(real), x))) return { problem: "is in a folder a command may write." };
   // Every part of where it really is, no link anywhere on the way (the file is used by that path: Codex).
-  return r(folderChainProblem(real, platform, true, true)) ?? { file: path.join(real, path.basename(file)) };
+  return r(folderChainProblem(real, platform, true, true)) ?? { file: path.join(/*turbopackIgnore: true*/ real, path.basename(file)) };
 }
 
 /** Whether a macOS access list on `p` grants anything at all (reading included: a file whose answers may name a
@@ -919,7 +919,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     // The person's own git settings (XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL…)
     // decide what the next git command reads: ask with those, and nothing
     // that makes git load or run anything else.
-    const r = spawnSync(gitBin, [...pin, "-C", dir, ...args], { encoding: "utf8", timeout: 10_000, env: genv });
+    const r = spawnSync(/*turbopackIgnore: true*/ gitBin, [...pin, "-C", dir, ...args], { encoding: "utf8", timeout: 10_000, env: genv });
     return { status: r.status, out: r.stdout ?? "", err: (r.stderr || r.error?.message || "").trim().split("\n")[0] ?? "" };
   };
   const must = (dir: string, args: string[], what: string) => {
@@ -934,7 +934,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
   // runs the developer tools' one) changes with no change to the file named here, and an answer kept on disk
   // outlives the process by days (FOL-619). Exact words, or nothing kept.
   const gitSelf = () => {
-    const v = spawnSync(gitBin, ["--version"], { encoding: "utf8", timeout: 10_000, env: genv });
+    const v = spawnSync(/*turbopackIgnore: true*/ gitBin, ["--version"], { encoding: "utf8", timeout: 10_000, env: genv });
     const x = git(cwd, ["--exec-path"]);
     return v.status === 0 && x.status === 0 ? JSON.stringify([v.stdout, x.out]) : null;
   };
@@ -1044,7 +1044,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
         const d = known && k === 0 ? known.dirs[0]! : must(dir, ["rev-parse", "--path-format=absolute", which], "the git folder");
         if (known && k === 1 && d !== known.dirs[1]) throw new Error(`the common git folder of ${dir} changed while it was read — try again`);
         gitDirs.push(d);
-        for (const f of ["hooks", "config", "config.worktree", "commondir", "gitdir"]) out.push(path.join(d, f));
+        for (const f of ["hooks", "config", "config.worktree", "commondir", "gitdir"]) out.push(path.join(/*turbopackIgnore: true*/ d, f));
       }
     }
     const top = !isRepo ? dir : bare ? gitDirs[0]! : known?.top ? known.top : must(dir, ["rev-parse", "--show-toplevel"], "the top folder");
@@ -1085,7 +1085,7 @@ export function gitProtected(cwd: string, pathVar = trustedPath(process.env.PATH
     const files = new Set<string>();
     const parts = origins.out.split("\0");
     for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]!.startsWith("file:")) files.add(textJoin(dir, expand(parts[i]!.slice(5))));
-    for (const d of gitDirs) for (const f of ["config", "config.worktree"]) files.add(path.join(d, f));
+    for (const d of gitDirs) for (const f of ["config", "config.worktree"]) files.add(path.join(/*turbopackIgnore: true*/ d, f));
     // The global and system files wherever this shell says they are, there
     // or not, empty or not: they apply to every later git command.
     for (const f of [env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_SYSTEM, path.join(env.XDG_CONFIG_HOME || path.join(home(), ".config"), "git", "config"), path.join(home(), ".gitconfig")]) {
@@ -1591,7 +1591,7 @@ export function fileRules(policy: LocalSandboxPolicy, tmp: string, protectedWrit
   // there now, replaced later by the real file, stays denied.
   const given = [...DENY_READ, ...accountHomeDenies(), ...(policy.denyRead ?? [])].map((p) => path.resolve(expand(p)));
   const denied = [...new Set([...given, ...given.map((p) => realish(p))].map(fold))];
-  const builtIn = DENY_READ.map((p) => path.resolve(expand(p)));
+  const builtIn = DENY_READ.map((p) => path.resolve(/*turbopackIgnore: true*/ expand(p)));
   const credentials = [...new Set([...builtIn, ...builtIn.map((p) => realish(p))].map(fold))];
   const noWrite = [...new Set([...protectedWrites.map((p) => path.resolve(p)), ...protectedWrites.map((p) => realish(p))].map(fold))];
   // One reading for both answers, so "why" never disagrees with "may it" (FOL-620).

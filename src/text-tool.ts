@@ -188,7 +188,7 @@ export function buildTextTools(opts: {
       if ("error" in where) return fail(where.error);
       let size: number;
       try {
-        const st = fs.statSync(where.abs);
+        const st = fs.statSync(/*turbopackIgnore: true*/ where.abs);
         if (!st.isFile()) return fail(`extract_text: "${raw}" is not a file.`);
         size = st.size;
       } catch {
@@ -206,7 +206,7 @@ export function buildTextTools(opts: {
           method: "POST",
           headers: { "content-type": "application/octet-stream", "content-length": String(size) },
           // Streamed, not read whole: a 200 MB recording stays on disk.
-          body: Readable.toWeb(fs.createReadStream(where.abs)) as unknown as BodyInit,
+          body: Readable.toWeb(fs.createReadStream(/*turbopackIgnore: true*/ where.abs)) as unknown as BodyInit,
           duplex: "half",
           signal: AbortSignal.timeout(opts.timeoutMs ?? TEXT_TIMEOUT_MS),
         } as RequestInit);

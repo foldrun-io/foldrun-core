@@ -55,7 +55,7 @@ export function saveDeployEvent(tenant: string, workspace: string, event: Deploy
     } finally { fs.rmSync(tmp, { force: true }); }
   }
   for (const folder of [dir, path.dirname(dir)]) {
-    const fd = fs.openSync(folder, "r");
+    const fd = fs.openSync(/*turbopackIgnore: true*/ folder, "r");
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   }
 }

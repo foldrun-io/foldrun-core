@@ -1216,7 +1216,7 @@ export function checkSystemPackages(pkgs: string[]): { log: string[]; error: str
   const logFile = process.env.FOLDRUN_SYSTEM_LOG ?? SYSTEM_LOG_FILE;
   let status: { ok?: boolean; seconds?: number; mode?: string; stale?: number; refused?: string; unsaved?: string } | null = null;
   try {
-    status = JSON.parse(fs.readFileSync(statusFile, "utf8"));
+    status = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ statusFile, "utf8"));
   } catch {
     status = null;
   }
@@ -1252,7 +1252,7 @@ export function checkSystemPackages(pkgs: string[]): { log: string[]; error: str
   }
   let aptOut = "";
   try {
-    aptOut = fs.readFileSync(logFile, "utf8");
+    aptOut = fs.readFileSync(/*turbopackIgnore: true*/ logFile, "utf8");
   } catch {
     aptOut = "";
   }
