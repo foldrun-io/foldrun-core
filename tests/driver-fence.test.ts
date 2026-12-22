@@ -1,0 +1,189 @@
+// A run driver that lost its run must not write its older copy over the
+// ended record (22 Dec 2026, prod: a finished run's record overwritten by an
+// older copy). Driver A drives a two-group flow; while its first step runs,
+// the run is ended by someone else — another worker that re-drove it after
+// A's claim went stale, or reconcile closing it as abandoned. A's later
+// saves are refused (writeRun's unlessEnded), it starts no further group,
+// and the record stays the other writer's. A stop is still merged as before.
+//
+//   node --test tests/driver-fence.test.ts
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createFlowRun, driveRun } from "../src/runner.ts";
+import { readRun, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
+import { registerPlatform, platform } from "../src/platform.ts";
+import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
+import { fakeRecords } from "./fake-records.ts";
+
+type Fake = (args: RunInContainerArgs) => Promise<ContainerStepOutcome>;
+
+async function withFake(fake: Fake, onPort: boolean, body: () => Promise<void>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-fence-"));
+  const prev = { data: process.env.FOLDRUN_DATA, iso: process.env.FOLDRUN_RUN_ISOLATION };
+  process.env.FOLDRUN_DATA = root;
+  process.env.FOLDRUN_RUN_ISOLATION = "fake";
+  const prevIso = platform.isolation;
+  const prevRes = platform.sandboxResumable;
+  const prevRecords = platform.records;
+  registerPlatform({ isolation: { fake }, sandboxResumable: () => false, ...(onPort ? { records: fakeRecords() } : {}) });
+  try {
+    const ws = path.join(root, "acme/workspaces/desk");
+    fs.mkdirSync(path.join(ws, "runs"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
+    for (const a of ["a", "b"]) {
+      fs.mkdirSync(path.join(ws, "agents", a), { recursive: true });
+      fs.writeFileSync(path.join(ws, "agents", a, "agent.md"), `---\nname: ${a}\ndescription: ${a}\n---\n\nDo it.\n`);
+    }
+    await body();
+  } finally {
+    registerPlatform({ isolation: prevIso, sandboxResumable: prevRes, records: prevRecords });
+    for (const [k, v] of [["FOLDRUN_DATA", prev.data], ["FOLDRUN_RUN_ISOLATION", prev.iso]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const agentOf = (args: RunInContainerArgs) => String(args.input.agentRel).split("/").pop();
+const twoGroups = (): FlowStep[] => [
+  { agent: "a", instruction: "first", group: 1, optional: false },
+  { agent: "b", instruction: "second", group: 2, optional: false },
+];
+
+/** What another writer leaves: the run ended, said in its own words. */
+function endElsewhere(runId: string, end: (r: RunRecord) => void) {
+  const other = readRun("acme", "desk", runId)!;
+  end(other);
+  writeRun("acme", "desk", other);
+}
+
+for (const onPort of [false, true]) {
+  const where = onPort ? "records port" : "files";
+
+  test(`[${where}] a run another worker drove to its end keeps that worker's record: the stale driver writes nothing and starts no further group`, async () => {
+    const ran: string[] = [];
+    let runId = "";
+    const fake: Fake = async (args) => {
+      ran.push(agentOf(args)!);
+      if (agentOf(args) === "a") {
+        // Driver B re-drove the run after A's claim went stale, and finished it.
+        endElsewhere(runId, (r) => {
+          r.status = "completed";
+          r.finishedAt = new Date().toISOString();
+          r.summary = "finished by B";
+          for (const s of r.steps) {
+            s.status = "completed";
+            s.result = `B's ${s.agent}`;
+          }
+        });
+      }
+      return { status: "completed", result: `A's ${agentOf(args)}`, costUsd: 0 };
+    };
+    await withFake(fake, onPort, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "completed");
+      assert.equal(after.summary, "finished by B", "the ended record is B's, not A's older copy");
+      assert.deepEqual(after.steps.map((s) => s.result), ["B's a", "B's b"]);
+      assert.deepEqual(ran, ["a"], "the superseded driver started no further group");
+    });
+  });
+
+  test(`[${where}] a run reconcile closed as abandoned stays closed: the driver that came back does not reopen it`, async () => {
+    const ran: string[] = [];
+    let runId = "";
+    const fake: Fake = async (args) => {
+      ran.push(agentOf(args)!);
+      if (agentOf(args) === "a") {
+        endElsewhere(runId, (r) => {
+          r.status = "failed";
+          r.finishedAt = new Date().toISOString();
+          r.steps[0].status = "failed";
+          r.steps[0].events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — closed by reconcile" });
+          r.steps[1].status = "skipped";
+        });
+      }
+      return { status: "completed", result: "late", costUsd: 0 };
+    };
+    await withFake(fake, onPort, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "failed");
+      assert.deepEqual(after.steps.map((s) => s.status), ["failed", "skipped"]);
+      assert.ok(after.steps[0].events.some((e) => e.text.includes("closed by reconcile")));
+      assert.deepEqual(ran, ["a"]);
+    });
+  });
+
+  test(`[${where}] a stop is still merged: the driver records its running step's end on the stopped run`, async () => {
+    const ran: string[] = [];
+    let runId = "";
+    const fake: Fake = async (args) => {
+      ran.push(agentOf(args)!);
+      if (agentOf(args) === "a") {
+        // What stopRun writes: failed, stopRequested, the rest skipped.
+        endElsewhere(runId, (r) => {
+          r.status = "failed";
+          r.stopRequested = true;
+          r.stoppedBy = "ana@example.com";
+          r.steps[1].status = "skipped";
+        });
+      }
+      return { status: "completed", result: "a's answer", costUsd: 0 };
+    };
+    await withFake(fake, onPort, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      runId = run.id;
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "failed");
+      assert.equal(after.stopRequested, true);
+      assert.equal(after.steps[0].status, "completed", "the driver's step outcome still lands on a stopped run");
+      assert.equal(after.steps[0].result, "a's answer");
+      assert.equal(after.steps[1].status, "skipped");
+      assert.deepEqual(ran, ["a"]);
+    });
+  });
+
+  test(`[${where}] a run the driver ends itself is saved through to its last write`, async () => {
+    await withFake(async (args) => ({ status: "completed", result: `ok ${agentOf(args)}`, costUsd: 0 }), onPort, async () => {
+      const run = createFlowRun("acme", "desk", twoGroups(), "f", "running");
+      await driveRun("acme", "desk", readRun("acme", "desk", run.id)!);
+      const after = readRun("acme", "desk", run.id)!;
+      assert.equal(after.status, "completed");
+      assert.deepEqual(after.steps.map((s) => s.result), ["ok a", "ok b"]);
+      assert.ok(after.summary, "the end's bookkeeping (summary) was saved after the run was already completed");
+    });
+  });
+}
+
+test("[files] the fenced write refuses an ended record and writes a live one", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-fence-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    fs.mkdirSync(path.join(root, "acme/workspaces/desk/runs"), { recursive: true });
+    fs.writeFileSync(path.join(root, "acme/workspaces/desk/AGENTS.md"), "---\nname: desk\n---\n");
+    const r = (status: RunRecord["status"], summary: string): RunRecord =>
+      ({ id: "run-x", flow: "f", status, startedAt: "2026-12-22T00:00:00.000Z", finishedAt: null, summary, steps: [] }) as RunRecord;
+    assert.equal(writeRun("acme", "desk", r("running", "new"), { unlessEnded: true }), true);
+    assert.equal(writeRun("acme", "desk", r("running", "mine"), { unlessEnded: true }), true);
+    assert.equal(writeRun("acme", "desk", r("completed", "B's")), true);
+    assert.equal(writeRun("acme", "desk", r("running", "stale"), { unlessEnded: true }), false);
+    assert.equal(writeRun("acme", "desk", r("failed", "stale"), { unlessEnded: true }), false);
+    assert.equal(readRun("acme", "desk", "run-x")!.summary, "B's");
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

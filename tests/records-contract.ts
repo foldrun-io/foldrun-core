@@ -231,6 +231,23 @@ export function recordsContract(label: string, make: () => Promise<Subject>): vo
     assert.equal(readRunText(T, W, "run-none"), null);
   });
 
+  test(t("a driver's fenced write (unlessEnded) never lands on an ended run; every other write still does"), () => {
+    assert.equal(writeRun(T, W, run("run-f", "2026-11-01T01:00:00.000Z", { status: "running", finishedAt: undefined, summary: "first" }), { unlessEnded: true }), true, "a new run is written");
+    assert.equal(writeRun(T, W, run("run-f", "2026-11-01T01:00:00.000Z", { status: "running", finishedAt: undefined, summary: "mine" }), { unlessEnded: true }), true, "a live run is written over");
+    assert.equal(readRun(T, W, "run-f")!.summary, "mine");
+    writeRun(T, W, run("run-f", "2026-11-01T01:00:00.000Z", { status: "completed", summary: "finished by B" }));
+    const stamp = runStamp(T, W, "run-f");
+    for (const status of ["running", "completed", "failed"] as const) {
+      assert.equal(writeRun(T, W, run("run-f", "2026-11-01T01:00:00.000Z", { status, summary: "stale copy" }), { unlessEnded: true }), false, `refused: ${status}`);
+    }
+    assert.equal(readRun(T, W, "run-f")!.summary, "finished by B");
+    assert.equal(readRun(T, W, "run-f")!.status, "completed");
+    assert.equal(runStamp(T, W, "run-f"), stamp, "nothing was written");
+    // A writer that is not a driver (a stop, a reconcile, an approval) is not fenced.
+    assert.equal(writeRun(T, W, run("run-f", "2026-11-01T01:00:00.000Z", { status: "failed", summary: "closed" })), true);
+    assert.equal(readRun(T, W, "run-f")!.summary, "closed");
+  });
+
   test(t("the async reads answer what the synchronous ones do, and fall back to them without an async port"), async () => {
     writeRun(T, W, run("run-a", "2026-11-01T10:00:00.000Z"));
     writeRun(T, W, run("run-b", "2026-11-01T11:00:00.000Z", { status: "running", finishedAt: undefined }));

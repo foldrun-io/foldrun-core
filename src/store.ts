@@ -5275,23 +5275,62 @@ export async function writeRunAsync(tenant: string, workspace: string, run: RunR
   writeRun(tenant, workspace, run);
 }
 
-export function writeRun(tenant: string, workspace: string, run: RunRecord) {
+/** A run that has ended: what a driver's fenced write never writes over. */
+export const runHasEnded = (run: Pick<RunRecord, "status"> | null | undefined): boolean => run?.status === "completed" || run?.status === "failed";
+
+/**
+ * Write the run. True when it was written.
+ *
+ * `unlessEnded` is the driver's fence (22 Dec 2026, a finished run's record
+ * written over by an older copy): the record is written only while the stored
+ * one has not ended. A driver that lost its run — its claim went stale and
+ * another worker drove it to the end, reconcile closed it as abandoned —
+ * still holds a copy from before, and its next save would put that copy over
+ * the ended record. Checked in the same write (the row's WHERE, the file's
+ * lock), so nothing ends the run between the check and the write. False:
+ * the stored run has ended, nothing was written. Every other writer
+ * (approvals, stops, reconcile) writes as before.
+ */
+export function writeRun(tenant: string, workspace: string, run: RunRecord, opts: { unlessEnded?: boolean } = {}): boolean {
   dropEndedPlacementWaits(run);
   if (run.status === "queued") stampRunNeeds(run, tenant, workspace);
   const p = runFilePath(tenant, workspace, run.id);
   const port = records(tenant, workspace);
   if (port) {
-    port.runPut(tenant, workspace, run, summarizeRun(run), LIVE_STATUSES.has(run.status));
-    return;
+    const live = LIVE_STATUSES.has(run.status);
+    if (!opts.unlessEnded) {
+      port.runPut(tenant, workspace, run, summarizeRun(run), live);
+      return true;
+    }
+    if (port.runPutUnlessEnded) return port.runPutUnlessEnded(tenant, workspace, run, summarizeRun(run), live);
+    // A port without the fenced write: checked, then written (a narrow window, not none).
+    if (runHasEnded(port.runGet(tenant, workspace, run.id))) return false;
+    port.runPut(tenant, workspace, run, summarizeRun(run), live);
+    return true;
   }
   // Every file writer takes the run's write lock (FOL-669): a conditional
   // write (writeRunIfUnchanged) compares and renames under it, so no other
   // write — a stop above all — can land between its check and its rename.
   const held = takeRunLockSync(p);
   try {
-    writeRunFile(p, run);
+    if (opts.unlessEnded && runHasEnded(readRunFileForFence(p))) return false;
+    return writeRunFile(p, run);
   } finally {
     releaseRunLock(held);
+  }
+}
+
+/** The stored record for the fence, under the run's lock; null when there is none. */
+function readRunFileForFence(p: string): RunRecord | null {
+  for (let i = 1; ; i++) {
+    try {
+      return JSON.parse(fs.readFileSync(p, "utf8")) as RunRecord;
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException;
+      if (err.code === "ENOENT") return null;
+      if ((err.code === "ESTALE" || err.errno === -116) && i < 5) continue;
+      throw e;
+    }
   }
 }
 

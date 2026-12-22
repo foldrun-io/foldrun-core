@@ -116,6 +116,7 @@ import {
   checkFormatVersion,
   readRun,
   writeRun,
+  runHasEnded,
   stampRunNeeds, orderedRunGroups, rewindReachableSteps,
   failsRun, isSplicedRecord,
   runSummary,
@@ -8348,7 +8349,21 @@ function driveRunInner(
    * (medium-desk run-mvho48wp-99e1). A step running in THIS process is left
    * as it is: its sandbox is gone, it ends on its own, and records how.
    */
-  const save = () => {
+  /*
+   * The driver's fence (22 Dec 2026, a finished run's record written over by
+   * an older copy). This drive may lose its run while it holds it: its claim
+   * goes stale and another worker drives the run to its end, or reconcile
+   * closes it as abandoned. Its next save would put its older copy over that
+   * ended record. So every save is fenced (writeRun's unlessEnded): it is not
+   * written over a record that has ended, unless this drive ended it itself
+   * (its last save was an ended run) or the record was ended by a stop (a
+   * stop is merged, as always). Refused otherwise, the drive is superseded:
+   * it writes nothing more and goes no further than the group it is in.
+   */
+  let savedEnded = false;
+  let superseded = false;
+  const save = (): void => {
+    if (superseded) return;
     const disk = run.stopRequested ? null : readRun(tenant, workspace, run.id);
     // The budget answers the record has shown are kept, whatever this copy
     // knew: an answer's writer reads them (FOL-669, Codex r8).
@@ -8376,7 +8391,20 @@ function driveRunInner(
         }
       }
     }
-    writeRun(tenant, workspace, run);
+    if (writeRun(tenant, workspace, run, { unlessEnded: !savedEnded })) {
+      savedEnded = runHasEnded(run);
+      return;
+    }
+    // Ended by a stop (stopRun's record): merged as any stop is, and this
+    // copy goes on recording how its running steps end, as before the fence.
+    if (readRun(tenant, workspace, run.id)?.stopRequested) {
+      if (!run.stopRequested) return save();
+      writeRun(tenant, workspace, run);
+      savedEnded = runHasEnded(run);
+      return;
+    }
+    superseded = true;
+    opsLog("warn", "run.driver_superseded", { tenant, workspace, runId: run.id, status: run.status });
   };
 
   // Provenance: a memory an agent wrote gets stamped with who wrote it, per
@@ -9240,6 +9268,7 @@ function driveRunInner(
       }
       let gi = 0;
       while (gi < ordered.length) {
+        if (superseded) break;
         const group = ordered[gi];
         const ctxData = dataBefore(gi);
 
@@ -9357,6 +9386,7 @@ function driveRunInner(
         // another process — the same way an approval decision does. The
         // sandbox for any in-flight step was already destroyed by stopRun;
         // this is what keeps the *next* group from starting.
+        if (superseded) break;
         const stopCheck = readRun(tenant, workspace, run.id);
         if (stopCheck?.stopRequested) {
           if (stopCheck.stoppedBy) run.stoppedBy ??= stopCheck.stoppedBy;
@@ -11084,7 +11114,9 @@ function driveRunInner(
       // resumes the run registers its own (FOL-713 B3b).
       fundGoes.delete(run.id);
       refusedRuns.delete(run.id);
-      if (!parked) {
+      // A superseded drive's run was ended by someone else: its end, files
+      // and hooks are theirs, not this copy's.
+      if (!parked && !superseded) {
         run.finishedAt = new Date().toISOString();
         // What this run concluded, in one line, captured before the record is
         // saved for the last time. Read from the reply that already says it
