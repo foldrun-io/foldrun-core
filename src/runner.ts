@@ -14,7 +14,7 @@ import { openStepGate, recoverGateAnswers, showClaimedGateAnswers, stepGateOpen 
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
-import { maskPatterns, recordCallIo, redactionsFor, scrubWith, secretInBytes } from "./capture.ts";
+import { maskPatterns, recordCallIo, redactionsFor, scrubWith, secretInBytes, secretInFile } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
 import { hookNames, hookMayAsk, isHookRecord, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef } from "./hooks.ts";
@@ -3319,15 +3319,16 @@ async function rebuildRunSecrets(tenant: string, workspace: string, run: RunReco
   }
 }
 
-function savedFileCheck(runId: string): { check: (bytes: Buffer) => Promise<string | null>; knows: (mark: string) => boolean } {
+function savedFileCheck(runId: string): { check: (bytes: Buffer) => Promise<string | null>; checkFile: (file: string) => Promise<string | null>; knows: (mark: string) => boolean } {
   const known = () => runSecrets.get(runId)?.values;
+  const by = async (look: (redactions: [string, string][]) => Promise<string | null>) => {
+    const found = await look([...(known() ?? new Map<string, string>())]);
+    if (found || runSecrets.get(runId)?.complete) return found;
+    return "the run’s secrets could not be checked again when this file was saved";
+  };
   return {
-    check: async (bytes) => {
-      const list = known();
-      const found = await secretInBytes(bytes, [...(list ?? new Map<string, string>())]);
-      if (found || runSecrets.get(runId)?.complete) return found;
-      return "the run’s secrets could not be checked again when this file was saved";
-    },
+    check: (bytes) => by((list) => secretInBytes(bytes, list)),
+    checkFile: (file) => by((list) => secretInFile(file, list)),
     // A mark that names a secret is lifted only by a check that holds it.
     knows: (mark) => {
       const named = /^it holds the secret (.+)$/.exec(mark)?.[1];

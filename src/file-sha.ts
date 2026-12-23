@@ -62,6 +62,29 @@ export function knownFdSha(fd: number): string | null {
   return shaFor(fs.fstatSync(fd, { bigint: true }));
 }
 
+/** The hash of a file, read a piece at a time and never whole. */
+export function hashFileSync(file: string): string {
+  const fd = fs.openSync(file, "r");
+  try {
+    const hash = crypto.createHash("sha256");
+    const buf = Buffer.allocUnsafe(Math.min(CHUNK, Math.max(1, fs.fstatSync(fd).size)));
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (!n) return hash.digest("hex");
+      hash.update(buf.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The same, without holding the process. */
+export async function hashFile(file: string): Promise<string> {
+  const hash = crypto.createHash("sha256");
+  for await (const piece of fs.createReadStream(file, { highWaterMark: CHUNK })) hash.update(piece as Buffer);
+  return hash.digest("hex");
+}
+
 /** Hash one large file a piece at a time and remember it. Best effort: a file
  *  that is gone, changes meanwhile or cannot be read is simply not known. */
 export async function warmFileSha(file: string, expect: PlainOpts = {}): Promise<void> {
@@ -121,7 +144,7 @@ export async function warmTree(dir: string): Promise<void> {
 
 /** Copy one file off the main thread, whole: a copy taken while the file was
  *  written in place is taken again. False when it is gone. */
-async function copySteady(from: string, to: string): Promise<boolean> {
+export async function copySteady(from: string, to: string): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const before = fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
     // An earlier try may have left one, read-only like its source.
