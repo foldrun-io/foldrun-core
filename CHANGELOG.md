@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [94.1.2] — 2026-12-23
+
+- fix(storage): a path that cannot be looked at stops no other file being saved ([ebb1c76](https://github.com/foldrun-io/foldrun-core/commit/ebb1c76))
+- fix(storage): no wait between reading the index and acting on it ([ad37a99](https://github.com/foldrun-io/foldrun-core/commit/ad37a99))
+- fix(storage): large files are hashed and copied without holding the process ([9b25c57](https://github.com/foldrun-io/foldrun-core/commit/9b25c57))
+
 ## [94.1.1] — 2026-12-23
 
 - fix(revisions): a snapshot reads its files side by side (#615) ([8da58c2](https://github.com/foldrun-io/foldrun-core/commit/8da58c2))
