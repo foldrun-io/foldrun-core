@@ -13,10 +13,10 @@ import path from "node:path";
 import { fakeS3 } from "./fake-s3.ts";
 import { putFile, deleteFile, materializeFiles, harvestFiles, listStorage, readFileBytes } from "../src/storage.ts";
 import { applyContainerChanges } from "../src/run-container.ts";
-import { copySha, noteCopy } from "../src/storage-copies.ts";
+import { copySha, dropCopy, noteCopy } from "../src/storage-copies.ts";
 import { listRuns, readRun, workspaceDir, writeRun } from "../src/store.ts";
 import { createFlowRun, driveRun, drivingRuns, unsavedRunsHere } from "../src/runner.ts";
-import { writeStorageBaseline } from "../src/step-state.ts";
+import { readDriveFiles, writeStorageBaseline } from "../src/step-state.ts";
 import { platform, registerPlatform } from "../src/platform.ts";
 
 const T = "acme";
@@ -42,17 +42,21 @@ beforeEach(() => {
   fs.writeFileSync(path.join(ws, "AGENTS.md"), "---\nname: desk\n---\n");
   fs.writeFileSync(path.join(ws, "agents/bot/agent.md"), "---\nname: bot\ndescription: works\n---\n\nWork.\n");
 });
-afterEach(() => {
+afterEach(async () => {
+  // A run a storage flow started must not end in the next test's folder.
+  for (let i = 0; i < 500 && (drivingRuns.size || listRuns(T, W).some((r) => r.status === "queued" || r.status === "running")); i++) await new Promise((r) => setTimeout(r, 20));
   fs.rmSync(data, { recursive: true, force: true });
   delete process.env.FOLDRUN_DATA;
 });
 
+let again: (name: string) => void = () => {};
 /** Runs whose steps are the functions given, by the step's instruction. */
 function steps(t: TestContext, work: Record<string, () => void | Promise<void>>) {
   const prevIso = platform.isolation;
   const prev = process.env.FOLDRUN_RUN_ISOLATION;
   process.env.FOLDRUN_RUN_ISOLATION = "fake";
   let current = "";
+  again = (name) => { current = name; };
   registerPlatform({ isolation: { fake: async () => { await work[current]?.(); return { status: "completed", result: "ok", costUsd: 0 }; } } });
   t.after(() => {
     registerPlatform({ isolation: prevIso });
@@ -125,9 +129,10 @@ test("an edit written again while its owner is looked up is judged again", async
   write("draft.txt", "third");
   asked = 0;
   const next: Record<string, string> = {};
-  await materializeFiles(T, W, next, { unsaved: async () => { if (!asked++) write("draft.txt", "fourth"); return [{ id: "live", handed }]; } });
+  const kept2: Record<string, string> = {};
+  await materializeFiles(T, W, next, { kept: kept2, unsaved: async () => { if (!asked++) write("draft.txt", "fourth"); return [{ id: "live", handed }]; } });
   assert.equal(read("draft.txt"), "fourth");
-  assert.deepEqual((await harvestFiles(T, W, "run:next", { changedFrom: next })).saved, []);
+  assert.deepEqual((await harvestFiles(T, W, "run:next", { changedFrom: next, kept: kept2 })).saved, []);
 });
 
 test("an older stored version here is replaced, with or without another run live", async () => {
@@ -309,4 +314,161 @@ test("two runs that save the same file announce it once", async (t) => {
   const check = async () => { if (++waiting === 2) release(); await both; return null; };
   await Promise.all(["one", "two"].map((id) => harvestFiles(T, W, `run:${id}`, { changedFrom: {}, check })));
   assert.equal(listRuns(T, W).filter((r) => r.flow === "on-out").length, 1);
+});
+
+// ---------- what the review of 24 Dec 2026 found ----------
+
+test("an edit kept in place and then written again is saved under its own name", async (t) => {
+  await put("draft.txt", "v1");
+  const drive = steps(t, {
+    live: async () => { write("draft.txt", "e1"); await drive("other"); await drive("third"); assert.equal(read("draft.txt"), "e2"); },
+    other: () => write("draft.txt", "e2"), // the live run's next step, or this one building on it
+  });
+  await drive("live");
+  assert.deepEqual(stored(), ["draft.txt"]);
+  assert.equal(await bytes("draft.txt"), "e2");
+});
+
+test("with two live runs, an edit belongs to the one that was handed the version it was made from", async () => {
+  await put("draft.txt", "v2");
+  await materializeFiles(T, W);
+  const v2 = listStorage(T, W)[0]!.sha;
+  write("draft.txt", "v2+B");
+  dropCopy(workspaceDir(T, W), "draft.txt"); // as a step's copy-back leaves it
+  const hashes: Record<string, string> = {};
+  const kept: Record<string, string> = {};
+  await materializeFiles(T, W, hashes, { kept, unsaved: async () => [{ id: "a", handed: { "draft.txt": "1".repeat(64) } }, { id: "b", handed: { "draft.txt": v2 } }] });
+  assert.equal(read("draft.txt"), "v2+B");
+  assert.deepEqual(stored(), ["draft.txt"]);
+  assert.equal(hashes["draft.txt"], v2);
+  assert.ok(kept["draft.txt"]);
+});
+
+test("a file that cannot be read stops no other file from being handed over or saved", async () => {
+  await put("a.txt", "v1");
+  await put("b.txt", "b");
+  await materializeFiles(T, W);
+  write("a.txt", "xx");
+  fs.chmodSync(disk("a.txt"), 0);
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed, { unsaved: async () => [{ id: "live", handed: {} }] });
+  assert.equal(fs.statSync(disk("a.txt")).mode & 0o777, 0, "a live run's file stays");
+  write("out.txt", "out");
+  assert.deepEqual((await harvestFiles(T, W, "run:one", { changedFrom: handed })).saved, ["out.txt"]);
+  await materializeFiles(T, W); // nobody's
+  assert.equal(read("a.txt"), "v1");
+});
+
+test("a file saved and deleted while this run uploads the same bytes does not come back", async (t) => {
+  const s3 = await onS3(t);
+  await materializeFiles(T, W);
+  write("a.txt", "a");
+  s3.beforeRequest = async (r) => {
+    if (r.method !== "PUT") return;
+    s3.beforeRequest = undefined;
+    await harvestFiles(T, W, "run:two", { changedFrom: {} });
+    await deleteFile(T, W, "a.txt");
+  };
+  assert.deepEqual((await harvestFiles(T, W, "run:one", { changedFrom: {} })).saved, []);
+  assert.deepEqual(stored(), []);
+});
+
+test("work gone from disk while it uploads is still kept when the run was handed an older version", async (t) => {
+  const s3 = await onS3(t);
+  await put("a.txt", "v1");
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed);
+  write("a.txt", "v2");
+  s3.beforeRequest = async (r) => { if (r.method === "PUT") { s3.beforeRequest = undefined; await deleteFile(T, W, "a.txt"); } };
+  const { saved } = await harvestFiles(T, W, "run:one", { changedFrom: handed });
+  assert.match(saved[0]!, /^run-conflict-/);
+  assert.equal(await bytes(saved[0]!), "v2");
+});
+
+test("two runs starting over one unsaved edit announce it once", async (t) => {
+  const s3 = await onS3(t);
+  steps(t, {});
+  await put("draft.txt", "v1");
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed);
+  write("draft.txt", "edited");
+  await put("draft.txt", "v2");
+  // Only from here on: a run it started for the uploads would touch the file.
+  fs.writeFileSync(path.join(workspaceDir(T, W), "flows/on-any.md"), "---\nname: on-any\ntrigger: storage\n---\n\n1. [[bot]] — Say so.\n");
+  const unsaved = async () => [{ id: "live", handed }];
+  let up = () => {};
+  const both = new Promise<void>((r) => { up = r; });
+  let puts = 0;
+  s3.beforeRequest = async (r) => { if (r.method === "PUT") { if (++puts === 2) up(); await both; } };
+  await Promise.all([materializeFiles(T, W, {}, { unsaved }), materializeFiles(T, W, {}, { unsaved })]);
+  assert.equal(stored().length, 2);
+  assert.equal(listRuns(T, W).filter((r) => r.flow === "on-any").length, 1);
+});
+
+for (const [what, newer] of [["is still there, and saved at the end", false], ["never replaces a newer upload", true]] as const) {
+  test(`a run picked up again whose save failed: its edit ${what}`, async (t) => {
+    await put("draft.txt", "v1");
+    let handed: string | null = null;
+    steps(t, { again: () => { handed = read("draft.txt"); delete process.env.FOLDRUN_STORAGE_QUOTA_MB; } });
+    t.after(() => { delete process.env.FOLDRUN_STORAGE_QUOTA_MB; });
+    const r = createFlowRun(T, W, [{ agent: "bot", instruction: "again", group: 1, optional: false }], "again", "queued");
+    writeRun(T, W, r);
+    const hashes: Record<string, string> = {};
+    await materializeFiles(T, W, hashes);
+    await writeStorageBaseline(workspaceDir(T, W), T, W, r.id, hashes); // its first drive, which died
+    const edit = "x".repeat(2_000_000);
+    write("draft.txt", edit);
+    if (newer) await put("draft.txt", "v2");
+    process.env.FOLDRUN_STORAGE_QUOTA_MB = "1";
+    again("again");
+    await driveRun(T, W, r);
+    assert.equal(handed, edit);
+    assert.equal(await bytes("draft.txt"), newer ? "v2" : edit);
+    assert.equal(stored().length, newer ? 2 : 1);
+  });
+}
+
+test("an edit a run only found there is not taken for its own work", async () => {
+  await put("draft.txt", "v1");
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed);
+  write("draft.txt", "edited");
+  const kept: Record<string, string> = {};
+  await materializeFiles(T, W, {}, { kept, unsaved: async () => [{ id: "gone", handed }] });
+  await put("draft.txt", "v2");
+  // The run that wrote it is over; the one still live was handed it.
+  await materializeFiles(T, W, {}, { unsaved: async () => [{ id: "live", handed, kept }] });
+  assert.equal(read("draft.txt"), "v2");
+  assert.deepEqual(stored(), ["draft.txt"]);
+  // And a run picked up again still knows it.
+  await writeStorageBaseline(workspaceDir(T, W), T, W, "r1", handed, kept);
+  assert.deepEqual(await readDriveFiles(workspaceDir(T, W), T, W, "r1", "recovery"), { hashes: handed, kept });
+});
+
+test("a run picked up again does not save an edit it only found there", async (t) => {
+  await put("draft.txt", "v1");
+  let other = "";
+  const drive = steps(t, {
+    live: async () => { write("draft.txt", "edited"); await drive("other"); },
+    other: async () => {
+      other = [...drivingRuns].at(-1)!;
+      const files = await readDriveFiles(workspaceDir(T, W), T, W, other, "recovery");
+      assert.deepEqual(Object.keys(files?.kept ?? {}), ["draft.txt"]);
+    },
+  });
+  const live = await drive("live");
+  assert.notEqual(other, live.id);
+  assert.equal(readRun(T, W, other)!.status, "completed");
+  assert.equal(listStorage(T, W)[0]!.by, `run:${live.id}`);
+});
+
+test("a file another run saves while this one uploads it is saved once", async (t) => {
+  const s3 = await onS3(t);
+  await materializeFiles(T, W);
+  write("a.txt", "a");
+  s3.beforeRequest = async (r) => { if (r.method === "PUT") { s3.beforeRequest = undefined; await harvestFiles(T, W, "run:two", { changedFrom: {} }); } };
+  const why = "it holds the secret TOK";
+  const one = await harvestFiles(T, W, "run:one", { changedFrom: {}, check: async () => why });
+  assert.deepEqual([one.saved, one.marked], [[], [{ path: "a.txt", why }]]);
+  assert.deepEqual([listStorage(T, W)[0]!.by, listStorage(T, W)[0]!.secret], ["run:two", why]);
 });

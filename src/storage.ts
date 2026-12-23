@@ -1415,6 +1415,9 @@ export async function putFile(
   return record;
 }
 
+/** A save given up because another run here made it (putFileQuietly, `unless`). */
+class NotNeeded extends Error {}
+
 async function putFileQuietly(
   tenant: string,
   workspace: string,
@@ -1424,7 +1427,10 @@ async function putFileQuietly(
   opts: { event?: UploadEvent; baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean; createOnly?: boolean; expectedOwner?: fs.Stats;
     /** Called under the lock once the file is stored: a delete waits for it.
      *  False: these bytes were already stored under this name. */
-    onStored?: (fresh: boolean) => void } = {},
+    onStored?: (fresh: boolean) => void;
+    /** Asked under the lock before anything is named: true gives the save up
+     *  with NotNeeded. */
+    unless?: () => boolean } = {},
 ): Promise<FileRecord> {
   const dir = workspaceDir(tenant, workspace);
   // A long-running producer can pin the project before it starts work.
@@ -1488,6 +1494,10 @@ async function putFileQuietly(
     catch (err) {
       await collectLocked(tenant, workspace, sha);
       throw err;
+    }
+    if (opts.unless?.()) {
+      await collectLocked(tenant, workspace, sha);
+      throw new NotNeeded();
     }
     if (!await driver.has(key)) return;
     const index = readIndex(tenant, workspace, true);
@@ -2223,18 +2233,18 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
   // No index file at all is a lost store, not deletes (those leave an index).
   if (records(tenant, workspace) || fs.existsSync(indexPath(tenant, workspace))) dropDeletedCopies(project, copies, new Set(files.map((f) => f.path)));
 
-  /** Bring one file; the sha now on disk at its path. */
-  const bring = async (record: FileRecord): Promise<string> => {
+  /** Bring one file, or leave a live run's edit of it where it is. */
+  const bring = async (record: FileRecord): Promise<KeptEdit | null> => {
     const target = path.join(root, record.path);
     // Same size is not proof — a date bumped by a day is the same length
     // as the date before it. Confirm by hash, as the harvest does, before
     // trusting the mirror: a stale copy here rides into the pod, and the
     // harvest then writes it back over the upload that should have won.
-    if (shaOnDisk(target) === record.sha) {
+    if (holds(target, record)) {
       noteCopy(project, record.path, record.sha);
       // A hard link to the blob, as older releases made them.
       if (driver.kind === "fs" && fs.statSync(target).nlink > 1) placeWhole(project, target, (tmp) => fs.copyFileSync(target, tmp, fs.constants.COPYFILE_FICLONE));
-      return record.sha;
+      return null;
     }
     const bytes = driver.kind === "fs" ? null : await driver.get(blobKey(tenant, workspace, record.sha));
     const kept = await keepUnsaved(tenant, workspace, record, opts);
@@ -2250,7 +2260,7 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
     noteCopy(project, record.path, record.sha);
     placeWhole(project, target, (tmp) => (bytes ? fs.writeFileSync(tmp, bytes) : fs.copyFileSync(blob, tmp, fs.constants.COPYFILE_FICLONE)));
     brought.push(record.path);
-    return record.sha;
+    return null;
   };
 
   for (const listed of files) {
@@ -2260,8 +2270,11 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
     let record: FileRecord | undefined = listed;
     for (let attempt = 0; record; attempt++) {
       try {
-        const sha = await bring(record);
-        if (baseline) baseline[record.path] = sha;
+        const edit = await bring(record);
+        const from = edit ? edit.madeFrom : record.sha;
+        if (baseline && from) baseline[record.path] = from;
+        // The run's own edit is its own to save.
+        if (opts.kept && edit && !edit.own) opts.kept[record.path] = edit.sha;
         break;
       } catch (err) {
         // Deleted or replaced since the index was read, and its bytes with it:
@@ -2280,16 +2293,33 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
   return brought;
 }
 
-/** Another run whose files in storage/ on this machine are not saved yet, and
- *  what it was handed: path → sha. */
+/** A run whose files in storage/ on this machine are not saved yet, and what
+ *  it was handed. */
 export interface UnsavedRun {
   id: string;
+  /** path → the stored version it was handed, or its edit was made from. */
   handed: Record<string, string>;
+  /** path → another run's unsaved edit it found there (MaterializeOptions.kept). */
+  kept?: Record<string, string>;
+  /** The run now starting: picked up again, and its own save failed. */
+  self?: boolean;
+}
+
+/** An unsaved edit left on disk: its sha, and the stored version it was made
+ *  from (null: none that is known). */
+interface KeptEdit {
+  sha: string;
+  madeFrom: string | null;
+  own: boolean;
 }
 
 export interface MaterializeOptions {
   /** Asked only when a file here is neither the stored one nor a noted copy. */
   unsaved?: () => Promise<UnsavedRun[]>;
+  /** Filled with path → sha of each other run's edit left in place: what this
+   *  run finds there, and does not save unless it changes (HarvestOptions.kept).
+   *  `baseline` has the stored version the edit was made from. */
+  kept?: Record<string, string>;
   /** A live run's edit was saved beside a newer stored version of the file. */
   onKept?: (kept: { path: string; as: string; runId: string }) => void;
 }
@@ -2298,38 +2328,65 @@ function shaOnDisk(file: string): string | null {
   return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? sha256(fs.readFileSync(file)) : null;
 }
 
+/** Is this file the stored one? One that cannot be read (its mode, or a size
+ *  no buffer holds) is not known to be. */
+function holds(file: string, record: FileRecord): boolean {
+  try {
+    return fs.statSync(file).size === record.size && shaOnDisk(file) === record.sha;
+  } catch {
+    return false;
+  }
+}
+
+/** What is at a path, for telling one edit from another: its sha, or its stamp
+ *  when it cannot be read. */
+function editOnDisk(file: string): string | null {
+  try {
+    return shaOnDisk(file);
+  } catch {
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    return st ? `unread:${st.ino}:${st.size}:${st.mtimeMs}` : null;
+  }
+}
+
 /** What is on disk where `record` goes may be another live run's unsaved edit.
- *  Made to the version still stored, it stays where it is, and its sha is
- *  returned: what the run now starting is handed. Where the store has moved on
- *  it is saved beside it, under the name that run's own save would give it.
- *  null: the file may be replaced. */
-async function keepUnsaved(tenant: string, workspace: string, record: FileRecord, opts: MaterializeOptions): Promise<string | null> {
+ *  Made to the version still stored, it stays where it is and is returned.
+ *  Where the store has moved on it is saved beside it, under the name that
+ *  run's own save would give it. null: the file may be replaced. */
+async function keepUnsaved(tenant: string, workspace: string, record: FileRecord, opts: MaterializeOptions): Promise<KeptEdit | null> {
   if (!opts.unsaved) return null;
   const project = workspaceDir(tenant, workspace);
   const target = path.join(project, STORAGE_DIR, record.path);
   for (;;) {
-    const here = shaOnDisk(target);
-    if (!here || here === record.sha || here === copySha(project, record.path)) return null;
-    // Not what that run was handed: it, or a run it shares this disk with, wrote it.
-    const owner = (await opts.unsaved()).find((r) => r.handed[record.path] !== here);
-    if (shaOnDisk(target) !== here) continue; // written again meanwhile
+    const here = editOnDisk(target);
+    const note = copySha(project, record.path);
+    if (!here || here === record.sha || here === note) return null;
+    // A run that did not find it there may have written it. Of several, the
+    // one handed the version it was made from: the last one brought here, or
+    // the stored one, since an older run's edit was set aside when that came.
+    const may = (await opts.unsaved()).filter((r) => r.handed[record.path] !== here && r.kept?.[record.path] !== here);
+    if (editOnDisk(target) !== here) continue; // written again meanwhile
+    const owner = may.find((r) => r.handed[record.path] === (note ?? record.sha)) ?? may[0];
     if (!owner) return null;
-    const madeFrom = copySha(project, record.path) ?? owner.handed[record.path] ?? null;
-    if (madeFrom === record.sha) return here;
+    const madeFrom = note ?? owner.handed[record.path] ?? null;
+    const edit: KeptEdit = { sha: here, madeFrom, own: owner.self === true };
+    if (madeFrom === record.sha) return edit;
+    let fresh = false;
     try {
       const by = `run:${owner.id}`;
       // This process may not hold that run's secrets, so nothing says it is clean.
       const saved = await putFileQuietly(tenant, workspace, record.path, fs.readFileSync(target), by, {
         baseline: madeFrom,
         secret: "the run’s secrets could not be checked when this file was saved",
+        onStored: (isNew) => { fresh = isNew; },
       });
       opts.onKept?.({ path: record.path, as: saved.path, runId: owner.id });
-      await announceFiles(tenant, workspace, [saved.path], by);
+      if (fresh) await announceFiles(tenant, workspace, [saved.path], by);
     } catch (err) {
       opsError("storage.unsaved_edit_kept", err, { tenant, workspace });
-      return here; // not saved, so not replaced
+      return edit; // not saved, so not replaced
     }
-    if (shaOnDisk(target) === here) return null;
+    if (editOnDisk(target) === here) return null;
   }
 }
 
@@ -2406,6 +2463,9 @@ async function markStored(tenant: string, workspace: string, sha: string, secret
 /** How harvestFiles saves what a run left in storage/. */
 export interface HarvestOptions {
   changedFrom?: Record<string, string>;
+  /** path → sha of other runs' unsaved edits this run found on disk: theirs to
+   *  save while they are unchanged (MaterializeOptions.kept). */
+  kept?: Record<string, string>;
   /** FOL-808: is there a secret in these bytes? Why, or null. A file it
    *  names is saved with the mark (see FileRecord.secret). */
   check?: (bytes: Buffer) => Promise<string | null>;
@@ -2481,6 +2541,7 @@ export async function harvestFiles(
       const bytes = fs.readFileSync(abs);
       const sha = sha256(bytes);
       if (opts.changedFrom && opts.changedFrom[norm] === sha) continue;
+      if (opts.kept?.[norm] === sha) continue;
       // A check that cannot finish marks the file all the same: the mark only
       // narrows who reads it, and an unchecked file is not known to be clean.
       let why = opts.check ? await opts.check(bytes).catch(() => "it could not be checked for secrets") : null;
@@ -2490,8 +2551,11 @@ export async function harvestFiles(
       // under a conflict name, without the secret this run knows is in it.
       // Never saved again, even when the index still has it: a delete landing
       // before that save would be undone by it.
-      if (copySha(project, norm) === sha) {
+      const alreadySaved = async () => {
         if (why) for (const p of await markStored(tenant, workspace, sha, why)) marked.push({ path: p, why });
+      };
+      if (copySha(project, norm) === sha) {
+        await alreadySaved();
         continue;
       }
       // An edit by a run that does not hold the secret a mark names proves
@@ -2509,7 +2573,19 @@ export async function harvestFiles(
           if (shaOnDisk(abs) === sha) noteCopy(project, norm, sha);
           fresh = isNew;
         },
+        // The same, for a run that saved it while these bytes went up; and if
+        // it was deleted since, the file and its note are both gone. An edit of
+        // a version this run was handed is work all the same: kept beside it.
+        unless: () => copySha(project, norm) === sha ||
+          (!fs.existsSync(abs) && opts.changedFrom !== undefined && !Object.hasOwn(opts.changedFrom, norm)),
+      }).catch((err) => {
+        if (err instanceof NotNeeded) return null;
+        throw err;
       });
+      if (!record) {
+        await alreadySaved();
+        continue;
+      }
       // The run that stored it says so; one that found it stored does not.
       if (fresh) announce.push(record.path);
       saved.push(record.path);

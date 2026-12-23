@@ -169,7 +169,7 @@ import { fingerprint, mergeRuntimes, parseRuntime, prepareRuntime, stepInstallEn
 import { buildInstallTool, INSTALL_TOOL } from "./install-tool.ts";
 import { dataRoot } from "./paths.ts";
 import { materializeFiles, harvestFiles, getFile, type UnsavedRun } from "./storage.ts";
-import { readSecretHashes, writeSecretHashes, clearStorageRecovery, readStorageBaseline, storageRunsHere, writeStorageBaseline } from "./step-state.ts";
+import { readSecretHashes, writeSecretHashes, clearStorageRecovery, readDriveFiles, storageRunsHere, writeStorageBaseline, type DriveFiles } from "./step-state.ts";
 import { chooseExecutor, ensureImage } from "./container.ts";
 import { stampBundle } from "./okf.ts";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
@@ -8192,10 +8192,10 @@ export function finishBudgetStop(run: RunRecord): void {
   run.status = "failed";
 }
 
-async function harvestRunFiles(tenant: string, workspace: string, id: string, changedFrom: Record<string, string> | undefined) {
+async function harvestRunFiles(tenant: string, workspace: string, id: string, files: DriveFiles | undefined) {
   // Without our own baseline even a conflict copy could publish stale bytes.
-  if (!changedFrom) return { saved: [], errors: [], marked: [] };
-  return harvestFiles(tenant, workspace, `run:${id}`, { changedFrom, maxFirst: true, ...savedFileCheck(id) });
+  if (!files) return { saved: [], errors: [], marked: [] };
+  return harvestFiles(tenant, workspace, `run:${id}`, { changedFrom: files.hashes, kept: files.kept, maxFirst: true, ...savedFileCheck(id) });
 }
 
 /** A run that ended saves its files after its record says so. */
@@ -8211,8 +8211,8 @@ export async function unsavedRunsHere(root: string, tenant: string, workspace: s
       // Ended elsewhere, or long ago: nobody will save what it left here.
       if (!run || (run.finishedAt && Date.now() - Date.parse(run.finishedAt) > SAVING_MS)) continue;
     }
-    const handed = await readStorageBaseline(root, tenant, workspace, id, "recovery");
-    if (handed) out.push({ id, handed });
+    const files = await readDriveFiles(root, tenant, workspace, id, "recovery");
+    if (files) out.push({ id, handed: files.hashes, ...(files.kept ? { kept: files.kept } : {}) });
   }
   return out;
 }
@@ -8222,7 +8222,7 @@ function logHarvestError(step: StepRecord | undefined, error: unknown): void {
   step?.events.push({ t: new Date().toISOString(), type: "error", text: `files: ${message}` });
 }
 
-async function harvestQuietly(tenant: string, workspace: string, run: RunRecord, driveBaseline: Record<string, string> | undefined): Promise<void> {
+async function harvestQuietly(tenant: string, workspace: string, run: RunRecord, driveBaseline: DriveFiles | undefined): Promise<void> {
   const last = run.steps.findLast((s) => !s.carriedFrom && s.status !== "pending") ?? run.steps.find(s => !s.carriedFrom);
   try {
     const { marked, errors } = await harvestRunFiles(tenant, workspace, run.id, driveBaseline);
@@ -8360,7 +8360,7 @@ function driveRunInner(
   }
   const pDir = workspaceDir(tenant, workspace);
   const runRoot = pDir;
-  let driveBaseline: Record<string, string> | undefined;
+  let driveBaseline: DriveFiles | undefined;
   /**
    * Persist the run — carrying forward a stop that arrived while we were busy.
    *
@@ -8690,7 +8690,7 @@ function driveRunInner(
         refusedBeforeStart = !run.drivenAt;
         if (!refusedBeforeStart) {
           try {
-            driveBaseline = await readStorageBaseline(runRoot, tenant, workspace, run.id, "recovery");
+            driveBaseline = await readDriveFiles(runRoot, tenant, workspace, run.id, "recovery");
             if (driveBaseline) await rebuildRunSecrets(tenant, workspace, run);
           } catch (err) {
             logHarvestError(run.steps.find(s => !s.carriedFrom), err);
@@ -8932,10 +8932,14 @@ function driveRunInner(
       // step fails as any store fault does (review, 12 Nov 2026).
       await rebuildRunSecrets(tenant, workspace, run);
       const fileStep = run.steps.find(s => !s.carriedFrom);
-      const changedFrom = await readStorageBaseline(runRoot, tenant, workspace, run.id, "recovery");
-      if (changedFrom) {
+      const lastDrive = await readDriveFiles(runRoot, tenant, workspace, run.id, "recovery");
+      // Its save failed: what it left on disk is the only copy.
+      let ownUnsaved: UnsavedRun[] = [];
+      if (lastDrive) {
+        const own: UnsavedRun = { id: run.id, handed: lastDrive.hashes, kept: lastDrive.kept, self: true };
         try {
-          const { saved, marked, errors } = await harvestFiles(tenant, workspace, `run:${run.id}`, { changedFrom, maxFirst: true, ...savedFileCheck(run.id) });
+          const { saved, marked, errors } = await harvestRunFiles(tenant, workspace, run.id, lastDrive);
+          if (errors.length) ownUnsaved = [own];
           for (const line of markedLines(marked)) fileStep?.events.push({ t: new Date().toISOString(), type: "error", text: line });
           for (const error of errors) logHarvestError(fileStep, error);
           const text = `files: kept ${saved.join(", ")} written before the run was picked up again`;
@@ -8943,20 +8947,23 @@ function driveRunInner(
             fileStep.events.push({ t: new Date().toISOString(), type: "info", text });
           }
         } catch (err) {
+          ownUnsaved = [own];
           logHarvestError(fileStep, err);
         }
       }
       try {
         const baseline: Record<string, string> = {};
+        const kept: Record<string, string> = {};
         const brought = await materializeFiles(tenant, workspace, baseline, {
-          unsaved: () => unsavedRunsHere(runRoot, tenant, workspace, run.id),
+          kept,
+          unsaved: async () => [...ownUnsaved, ...await unsavedRunsHere(runRoot, tenant, workspace, run.id)],
           onKept: (k) => fileStep?.events.push({
             t: new Date().toISOString(),
             type: "info",
-            text: `files: run ${k.runId} was still changing ${k.path}, which has a newer version now; its version is kept as ${k.as}`,
+            text: `files: run ${k.runId} had changed ${k.path}, which has a newer version now; its version is kept as ${k.as}`,
           }),
         });
-        driveBaseline = baseline;
+        driveBaseline = { hashes: baseline, kept };
         if (brought.length) {
           fileStep?.events.push({
             t: new Date().toISOString(),
@@ -8964,7 +8971,7 @@ function driveRunInner(
             text: `files: ${brought.length} brought into the project`,
           });
         }
-        await writeStorageBaseline(runRoot, tenant, workspace, run.id, baseline);
+        await writeStorageBaseline(runRoot, tenant, workspace, run.id, baseline, kept);
       } catch (err) {
         // A file store that is down must not take the run with it: most flows
         // never touch storage/, and the ones that do will fail their own verify.

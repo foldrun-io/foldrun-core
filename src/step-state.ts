@@ -92,8 +92,21 @@ export function storageRunsHere(root: string): string[] {
   return ids.filter((id) => fs.existsSync(driveMarker(root, id)));
 }
 
-/** Legacy hash maps still protect conditional writes, but prove no disk ownership. */
+/** What a run's drive was handed: stored versions, and other runs' unsaved
+ *  edits it found on disk (storage.ts, MaterializeOptions). */
+export interface DriveFiles {
+  hashes: Record<string, string>;
+  kept?: Record<string, string>;
+}
+
 export async function readStorageBaseline(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string, mode: "harvest" | "recovery" = "harvest"): Promise<Record<string, string> | undefined> {
+  return (await readDriveFiles(workspaceRoot, tenant, workspace, runId, mode))?.hashes;
+}
+
+const isMap = (v: unknown): v is Record<string, string> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Legacy hash maps still protect conditional writes, but prove no disk ownership. */
+export async function readDriveFiles(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string, mode: "harvest" | "recovery" = "harvest"): Promise<DriveFiles | undefined> {
   let data = await getStepState(tenant, workspace, runId, "storage", "");
   if (data == null) {
     try {
@@ -113,13 +126,13 @@ export async function readStorageBaseline(workspaceRoot: string, tenant: string 
         return undefined;
       }
     }
-    return data.hashes as Record<string, string>;
+    return { hashes: data.hashes as Record<string, string>, ...("kept" in data && isMap(data.kept) ? { kept: data.kept } : {}) };
   }
-  return mode === "recovery" ? undefined : data as Record<string, string>;
+  return mode === "recovery" ? undefined : { hashes: data as Record<string, string> };
 }
 
-export async function writeStorageBaseline(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string, hashes: Record<string, string>): Promise<void> {
-  const baseline = { token: randomUUID(), hashes };
+export async function writeStorageBaseline(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string, hashes: Record<string, string>, kept: Record<string, string> = {}): Promise<void> {
+  const baseline = { token: randomUUID(), hashes, ...(Object.keys(kept).length ? { kept } : {}) };
   const file = baselineFile(workspaceRoot, runId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (!await putStepState(tenant, workspace, runId, "storage", "", baseline)) {
