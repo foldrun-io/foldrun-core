@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { fakeS3 } from "./fake-s3.ts";
 import { putFile, deleteFile, renameStoragePath, materializeFiles, harvestFiles, listStorage, readFileBytes } from "../src/storage.ts";
 import { listRuns, readRun, workspaceDir, writeRun } from "../src/store.ts";
 import { createFlowRun, driveRun } from "../src/runner.ts";
@@ -25,7 +26,7 @@ const disk = (rel: string) => path.join(workspaceDir(T, W), "storage", rel);
 const read = (rel: string) => (fs.existsSync(disk(rel)) ? fs.readFileSync(disk(rel), "utf8") : null);
 const stored = () => listStorage(T, W).map((f) => f.path).sort();
 const bytes = async (rel: string) => (await readFileBytes(T, W, rel))?.toString() ?? null;
-/** What a step's copy-back does: a new file in place, never through a hard link. */
+/** A step's file landing here (rm first: the fs driver's copies are hard links to the blobs). */
 const write = (rel: string, text: string) => {
   fs.mkdirSync(path.dirname(disk(rel)), { recursive: true });
   fs.rmSync(disk(rel), { force: true });
@@ -266,6 +267,101 @@ test("a copy reached through a link is left alone", async () => {
   on(worker);
   assert.deepEqual((await run("two")).saved, []);
   assert.equal(fs.readFileSync(path.join(outside, "a.txt"), "utf8"), "a");
+});
+
+// ---------- overlapping runs, and notes that cannot be kept ----------
+
+test("notes that cannot be written cost nothing but the notes", async () => {
+  on(worker);
+  await putFile(T, W, "in.txt", Buffer.from("in"), "user:me");
+  fs.writeFileSync(path.join(workspaceDir(T, W), ".foldrun"), "in the way");
+  const { saved, errors } = await run("one", () => write("out.txt", "out"));
+  assert.deepEqual({ saved, errors }, { saved: ["out.txt"], errors: [] });
+  assert.equal(await deleteFile(T, W, "out.txt"), true);
+});
+
+test("a file another run saved meanwhile is still checked for this run's secret", async () => {
+  on(worker);
+  write("a.txt", "first");
+  write("b.txt", "holds TOK");
+  let once = false;
+  await harvestFiles(T, W, "run:one", { changedFrom: {}, check: async (b) => {
+    if (!once) {
+      once = true;
+      await harvestFiles(T, W, "run:two", { changedFrom: {} });
+    }
+    return b.includes("TOK") ? "it holds the secret TOK" : null;
+  } });
+  assert.equal(listStorage(T, W).find((f) => f.path === "b.txt")?.secret, "it holds the secret TOK");
+});
+
+test("a file deleted and pruned while another run saves is no error", async () => {
+  on(web);
+  await putFile(T, W, "z.txt", Buffer.from("z"), "user:me");
+  on(worker);
+  const changedFrom: Record<string, string> = {};
+  await materializeFiles(T, W, changedFrom);
+  write("a.txt", "a");
+  const { saved, errors } = await harvestFiles(T, W, "run:one", { changedFrom, check: async () => {
+    on(web);
+    await deleteFile(T, W, "z.txt");
+    on(worker);
+    await materializeFiles(T, W);
+    return null;
+  } });
+  assert.deepEqual({ saved, errors }, { saved: ["a.txt"], errors: [] });
+});
+
+test("the older version brought back during a save is not noted as the newer one", async () => {
+  on(worker);
+  await putFile(T, W, "a.txt", Buffer.from("v1"), "user:me");
+  await run("one");
+  const changedFrom: Record<string, string> = {};
+  await materializeFiles(T, W, changedFrom);
+  write("a.txt", "v2");
+  await harvestFiles(T, W, "run:two", { changedFrom, check: async () => { await materializeFiles(T, W); return null; } });
+  assert.equal(await bytes("a.txt"), "v2");
+  on(web);
+  await deleteFile(T, W, "a.txt");
+  on(worker);
+  assert.deepEqual((await run("three")).saved, []);
+  assert.deepEqual(stored(), []);
+});
+
+test("a lost index is not taken for deletes", async () => {
+  on(worker);
+  await putFile(T, W, "a.txt", Buffer.from("a"), "user:me");
+  await run("one");
+  fs.rmSync(path.join(web, T, "storage", W, "index.json"));
+  await materializeFiles(T, W);
+  assert.equal(read("a.txt"), "a");
+});
+
+test("object store: a copy that could not be replaced leaves nothing to come back", async (t) => {
+  const s3 = await fakeS3();
+  const env = { FOLDRUN_STORAGE_DRIVER: "s3", FOLDRUN_S3_ENDPOINT: s3.endpoint, FOLDRUN_S3_BUCKET: "b", FOLDRUN_S3_ACCESS_KEY_ID: "k", FOLDRUN_S3_SECRET_ACCESS_KEY: "s" };
+  Object.assign(process.env, env);
+  t.after(async () => { for (const k of Object.keys(env)) delete process.env[k]; await s3.close(); });
+  on(web);
+  await putFile(T, W, "a.txt", Buffer.from("v1"), "user:me");
+  on(worker);
+  await run("one");
+  assert.equal(read("a.txt"), "v1");
+  on(web);
+  await putFile(T, W, "a.txt", Buffer.from("v2"), "user:me");
+  on(worker);
+  const real = fs.writeFileSync;
+  const full = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof real>) => {
+    if (String(args[1]) === "v2") throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    return real(...args);
+  });
+  await assert.rejects(materializeFiles(T, W), /disk full/);
+  full.mock.restore();
+  on(web);
+  await deleteFile(T, W, "a.txt");
+  on(worker);
+  assert.deepEqual((await run("two")).saved, []);
+  assert.deepEqual(stored(), []);
 });
 
 // ---------- through the runner ----------

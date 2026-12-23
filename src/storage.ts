@@ -2204,7 +2204,8 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
   // file was deleted. Pruned in the same tick as the read, and before anything
   // is placed: a stale file may sit where a folder now goes.
   const files = readIndex(tenant, workspace, true).files;
-  dropDeletedCopies(project, new Set(files.map((f) => f.path)));
+  // No index file at all is a lost store, not deletes (those leave an index).
+  if (records(tenant, workspace) || fs.existsSync(indexPath(tenant, workspace))) dropDeletedCopies(project, new Set(files.map((f) => f.path)));
   for (const record of files) {
     // A run's held inputs are staged into its own step, never mirrored; nor
     // are the Files API's objects (removed whole below).
@@ -2239,6 +2240,8 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
     } else {
       const bytes = await driver.get(blobKey(tenant, workspace, record.sha));
       fs.mkdirSync(path.dirname(target), { recursive: true });
+      // The older copy goes first: under the new note it would pass for work.
+      fs.rmSync(target, { force: true });
       noteCopy(project, record.path, record.sha);
       placeWhole(project, target, bytes);
     }
@@ -2250,14 +2253,20 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
 
 /** Write a copy in one step: half a file would not match its note. */
 function placeWhole(project: string, target: string, bytes: Buffer): void {
-  const tmp = copyTemp(project);
+  let tmp: string | undefined;
   try {
+    tmp = copyTemp(project);
     fs.writeFileSync(tmp, bytes);
     fs.renameSync(tmp, target);
-  } catch (err) {
-    fs.rmSync(tmp, { force: true });
-    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
-    fs.writeFileSync(target, bytes); // storage/ is on a disk of its own
+  } catch {
+    // storage/ on a disk of its own, or no place for a temporary file.
+    if (tmp) fs.rmSync(tmp, { force: true });
+    try {
+      fs.writeFileSync(target, bytes);
+    } catch (err) {
+      if (fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) fs.rmSync(target, { force: true });
+      throw err;
+    }
   }
 }
 
@@ -2377,7 +2386,9 @@ export async function harvestFiles(
       if (opts.changedFrom && opts.changedFrom[norm] === sha) continue;
       // Bytes this machine brought from the store or already saved to it: the
       // index moved on since (a delete or an upload elsewhere), and that wins.
-      if (copySha(project, norm) === sha) continue;
+      // Still the index's own bytes: another run here saved them meanwhile, and
+      // this run's secret check has yet to see them.
+      if (copySha(project, norm) === sha && getFile(tenant, workspace, norm)?.sha !== sha) continue;
       // A check that cannot finish marks the file all the same: the mark only
       // narrows who reads it, and an unchecked file is not known to be clean.
       let why = opts.check ? await opts.check(bytes).catch(() => "it could not be checked for secrets") : null;
@@ -2390,12 +2401,16 @@ export async function harvestFiles(
       });
       // Saved, under this name or as a conflict copy: from here on the file on
       // disk is a copy. After the save, never before: a note for bytes that
-      // were not stored would lose them.
-      noteCopy(project, norm, sha);
+      // were not stored would lose them. And only while they are what is there:
+      // another run may have brought the index's version back during the save.
+      if (fs.existsSync(abs) && sha256(fs.readFileSync(abs)) === sha) noteCopy(project, norm, sha);
       saved.push(record.path);
       if (record.path !== norm) errors.push(`${norm} changed during the run; saved run output as ${record.path}`);
       if (why) marked.push({ path: record.path, why });
     } catch (err) {
+      // Removed since the walk: deleted, or pruned by a run starting here.
+      const e = err as NodeJS.ErrnoException;
+      if (e?.code === "ENOENT" && e.path === abs) continue;
       errors.push(`${rel}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

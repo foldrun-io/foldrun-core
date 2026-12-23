@@ -20,6 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { opsError } from "./ops-log.ts";
 
 export const STORAGE_COPIES_DIR = ".foldrun/storage-copies";
 
@@ -48,15 +49,26 @@ export function copySha(root: string, rel: string): string | null {
   return note?.path === rel ? note.sha : null;
 }
 
+/** Never throws: a note that cannot be written costs this machine the proof
+ *  that a file is a copy, and must not cost a run its files. */
 export function noteCopy(root: string, rel: string, sha: string): void {
   if (copySha(root, rel) === sha) return;
-  const tmp = copyTemp(root);
-  fs.writeFileSync(tmp, JSON.stringify({ path: rel, sha }));
-  fs.renameSync(tmp, noteOf(root, rel));
+  try {
+    const tmp = copyTemp(root);
+    fs.writeFileSync(tmp, JSON.stringify({ path: rel, sha }));
+    fs.renameSync(tmp, noteOf(root, rel));
+  } catch (err) {
+    opsError("storage.copy_note_failed", err);
+  }
 }
 
+/** Never throws either: the delete or rename it follows already happened. */
 export function dropCopy(root: string, rel: string): void {
-  fs.rmSync(noteOf(root, rel), { force: true });
+  try {
+    fs.rmSync(noteOf(root, rel), { force: true });
+  } catch (err) {
+    opsError("storage.copy_note_failed", err);
+  }
 }
 
 const TEMP_MAX_AGE_MS = 60 * 60_000;
