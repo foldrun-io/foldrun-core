@@ -378,11 +378,48 @@ test("a run's secret in a file another run saved as a conflict copy is marked", 
   on(worker);
   const other = await harvestFiles(T, W, "run:other", { changedFrom });
   assert.match(other.saved[0]!, /^run-conflict-/);
+  await putFile(T, W, "mine.txt", Buffer.from("holds TOK"), "user:me"); // the same bytes, a person's
   const why = "it holds the secret TOK";
   const own = await harvestFiles(T, W, "run:own", { changedFrom, check: async (b) => (b.includes("TOK") ? why : null) });
   assert.deepEqual(own.marked, [{ path: other.saved[0], why }]);
   assert.equal(listStorage(T, W).find((f) => f.path === other.saved[0])?.secret, why);
-  assert.equal(listStorage(T, W).find((f) => f.path === "a.txt")?.secret, undefined);
+  for (const p of ["a.txt", "mine.txt"]) assert.equal(listStorage(T, W).find((f) => f.path === p)?.secret, undefined, p);
+});
+
+test("copy-back forgets a copy only for a file the step is known to have written for real", async () => {
+  on(worker);
+  await putFile(T, W, "a.txt", Buffer.from("a"), "user:me");
+  await run("one");
+  const ws = workspaceDir(T, W);
+  const noted = copySha(ws, "a.txt");
+  assert.ok(noted);
+  const sandbox = fs.mkdtempSync(path.join(worker, "sandbox-"));
+  fs.mkdirSync(path.join(sandbox, "storage"));
+  fs.writeFileSync(path.join(sandbox, "storage/a.txt"), "a");
+  applyContainerChanges(ws, sandbox); // what it was handed is not known
+  assert.equal(copySha(ws, "a.txt"), noted);
+  applyContainerChanges(ws, sandbox, {}, undefined, { to: path.join(worker, "aside"), note: () => {} }); // a test run
+  assert.equal(copySha(ws, "a.txt"), noted);
+  applyContainerChanges(ws, sandbox, {});
+  assert.equal(copySha(ws, "a.txt"), null);
+});
+
+test("one failed read of the index does not empty it", async (t) => {
+  on(web);
+  await putFile(T, W, "a.txt", Buffer.from("a"), "user:me");
+  await putFile(T, W, "b.txt", Buffer.from("b"), "user:me");
+  const real = fs.readFileSync;
+  // Every single read in turn: whichever one fails, no other file is lost.
+  for (let nth = 1; nth <= 8; nth++) {
+    let n = 0;
+    const once = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof real>) => {
+      if (String(args[0]).endsWith("index.json") && ++n === nth) throw Object.assign(new Error("too many open files"), { code: "EMFILE" });
+      return real(...args);
+    });
+    await putFile(T, W, "b.txt", Buffer.from("b" + nth), "user:me").catch(() => {});
+    once.mock.restore();
+    assert.deepEqual(stored(), ["a.txt", "b.txt"], `read ${nth}`);
+  }
 });
 
 test("a step that writes the bytes of a deleted copy still saves its file", async () => {

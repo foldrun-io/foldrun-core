@@ -314,7 +314,7 @@ function holdLocked(tenant: string, workspace: string, runId: string, inputs: Ru
   const now = new Date().toISOString();
   for (const i of inputs) {
     // Re-read each time: the file store rewrites the whole index per put.
-    indexPut(tenant, workspace, readIndex(tenant, workspace), { path: heldPath(runId, i.path), sha: i.sha, size: i.size, mime: i.mime, updatedAt: now, by: `run:${runId}:inputs`, ...(i.secret ? { secret: i.secret } : {}) });
+    indexPut(tenant, workspace, readIndex(tenant, workspace, true), { path: heldPath(runId, i.path), sha: i.sha, size: i.size, mime: i.mime, updatedAt: now, by: `run:${runId}:inputs`, ...(i.secret ? { secret: i.secret } : {}) });
   }
 }
 
@@ -366,7 +366,7 @@ export async function holdPublicVersion(tenant: string, workspace: string, body:
   await withFileStoreLock(tenant, workspace, async () => {
     // The quota first, then the put, both under the lock: refused bytes are
     // never stored, and no collect can take the blob before it is named.
-    const index = readIndex(tenant, workspace);
+    const index = readIndex(tenant, workspace, true);
     // Counted in the project's files like any other: bytes not stored yet
     // may not take it past its quota (the same blob twice is counted once).
     if (!index.files.some((f) => f.sha === sha) && usedBytes(tenant, workspace) + body.length > quotaBytes()) {
@@ -384,7 +384,7 @@ export async function holdPublicVersion(tenant: string, workspace: string, body:
 export async function releasePublicVersion(tenant: string, workspace: string, sha: string): Promise<void> {
   if (!fileStoreEnabled()) return;
   await withFileStoreLock(tenant, workspace, async () => {
-    const index = readIndex(tenant, workspace);
+    const index = readIndex(tenant, workspace, true);
     if (!index.files.some((f) => f.path === publicVersionPath(sha))) return;
     indexRemove(tenant, workspace, index, publicVersionPath(sha));
     await collectLocked(tenant, workspace, sha);
@@ -416,8 +416,8 @@ export async function releaseRunInputs(tenant: string, workspace: string, runId:
   if (!fileStoreEnabled()) return 0;
   const prefix = `${RUN_INPUTS_PREFIX}${runId}/`;
   return withFileStoreLock(tenant, workspace, async () => {
-    const held = readIndex(tenant, workspace).files.filter((f) => f.path.startsWith(prefix));
-    for (const f of held) indexRemove(tenant, workspace, readIndex(tenant, workspace), f.path);
+    const held = readIndex(tenant, workspace, true).files.filter((f) => f.path.startsWith(prefix));
+    for (const f of held) indexRemove(tenant, workspace, readIndex(tenant, workspace, true), f.path);
     for (const sha of new Set(held.map((f) => f.sha))) await collectLocked(tenant, workspace, sha);
     return held.length;
   });
@@ -1487,7 +1487,7 @@ async function putFileQuietly(
       throw err;
     }
     if (!await driver.has(key)) return;
-    const index = readIndex(tenant, workspace);
+    const index = readIndex(tenant, workspace, true);
     let target = norm;
     const current = index.files.find(f => f.path === norm);
     if (opts.createOnly && current) {
@@ -1712,7 +1712,7 @@ export async function registerUpload(
   // Resolve the ticket and take its snapshot under the same workspace lock.
   const attempt = driver.kind === "s3" ? await withFileStoreLock(tenant, workspace, async () => {
     requireWorkspace(tenant, workspace);
-    const uploads = readTickets(tenant, workspace, readIndex(tenant, workspace));
+    const uploads = readTickets(tenant, workspace, readIndex(tenant, workspace, true));
     const id = opts.uploadId === undefined ? latestUploadId(uploads, norm, sha, claimed) : opts.uploadId;
     if (!id || !/^[0-9a-f-]{36}$/.test(id)) {
       throw Object.assign(new Error("expected an upload id — request a new upload URL"), { status: 409 });
@@ -1732,7 +1732,7 @@ export async function registerUpload(
     const record = await withFileStoreLock(tenant, workspace, async () => {
       requireWorkspace(tenant, workspace);
       publication.check?.(tenant, workspace);
-      const index = readIndex(tenant, workspace);
+      const index = readIndex(tenant, workspace, true);
       assertNoNameClash(index.files, norm);
       const previous = index.files.find((f) => f.path === norm);
       const referenced = index.files.some((f) => f.sha === sha);
@@ -1943,7 +1943,7 @@ export async function renameStoragePath(tenant: string, workspace: string, sourc
 export async function deleteFile(tenant: string, workspace: string, rel: string): Promise<boolean> {
   const norm = assertNotReserved(assertFilePath(rel));
   return withFileStoreLock(tenant, workspace, async () => {
-    const index = readIndex(tenant, workspace);
+    const index = readIndex(tenant, workspace, true);
     const record = index.files.find((f) => f.path === norm);
     if (!record) return false;
     indexRemove(tenant, workspace, index, norm);
@@ -2042,7 +2042,7 @@ export async function uploadTicket(
   return withFileStoreLock(tenant, workspace, async () => {
     requireWorkspace(tenant, workspace);
     publication.check?.(tenant, workspace);
-    const index = readIndex(tenant, workspace);
+    const index = readIndex(tenant, workspace, true);
     // The limits, before a byte moves, and the length signed into the URL so
     // the bucket refuses any other (30 Oct 2026). registerUpload checks the
     // real object again; this is what keeps an oversized one from ever landing
@@ -2315,10 +2315,11 @@ export function storageBaseline(tenant: string, workspace: string): Record<strin
   return Object.fromEntries(readIndex(tenant, workspace).files.filter((f) => !isReservedPath(f.path)).map((f) => [f.path, f.sha]));
 }
 
-/** Mark every stored file holding these bytes, and say which it marked. */
+/** Mark every file a run saved with these bytes, and say which it marked. Never
+ *  a person's upload: the same bytes there say nothing about this run. */
 async function markStored(tenant: string, workspace: string, sha: string, secret: string): Promise<string[]> {
   return withFileStoreLock(tenant, workspace, async () => {
-    const found = readIndex(tenant, workspace, true).files.filter((f) => f.sha === sha && !f.secret && !isReservedPath(f.path));
+    const found = readIndex(tenant, workspace, true).files.filter((f) => f.sha === sha && !f.secret && f.by.startsWith("run:") && !isReservedPath(f.path));
     for (const f of found) indexPut(tenant, workspace, readIndex(tenant, workspace, true), { ...f, secret });
     return found.map((f) => f.path);
   });
