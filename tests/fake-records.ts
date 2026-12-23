@@ -146,7 +146,6 @@ export function fakeRecords(opts: { callsOn?: () => boolean } = {}): RecordsPort
     },
     runAll: (t, w) => inWs(t, w).sort(newest).map((r) => structuredClone(r.run)),
     runRecent: (t, w, flow, limit) => inWs(t, w).filter((r) => r.run.flow === flow).sort(newest).slice(0, limit).map((r) => structuredClone(r.run)),
-    runCompleted: (t, w, flow) => inWs(t, w).some((r) => r.run.status === "completed" && (r.run.flowIdentity ?? r.run.flow) === flow),
     runsSince: (t, w, ms) => inWs(t, w).filter((r) => Date.parse(r.run.startedAt) >= ms).sort(newest).map((r) => structuredClone(r.run)),
     runsInContext: (t, w, key, before, test, limit) =>
       inWs(t, w)

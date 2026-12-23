@@ -138,8 +138,6 @@ export interface RecordsPort {
   runAll(tenant: string, workspace: string): RunRecord[];
   /** Up to `limit` of one flow's runs, whole, newest first. */
   runRecent(tenant: string, workspace: string, flow: string, limit: number, stableIdentity?: boolean): RunRecord[];
-  /** Has this flow (by its stable identity) a completed run? Optional: without it the summaries are read. */
-  runCompleted?(tenant: string, workspace: string, flow: string): boolean;
   /** Runs that started at or after `sinceMs`, whole, newest first. */
   runsSince(tenant: string, workspace: string, sinceMs: number): RunRecord[];
   /** FOL-162: a conversation's earlier turns — finished (completed or
