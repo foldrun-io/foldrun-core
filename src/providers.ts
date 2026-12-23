@@ -395,6 +395,9 @@ export function findSearchApi(name: string): SearchApi | undefined {
   return SEARCH_APIS.find((a) => a.name === key || a.aliases?.includes(key));
 }
 
+/** Every vault name a web provider's key is kept under. */
+export const WEB_PROVIDER_SECRETS: readonly string[] = [...new Set([...SEARCH_APIS, ...FETCH_APIS, ...BROWSER_APIS, ...Object.values(ACTION_APIS).flat()].map((a) => a.secret))];
+
 /** Whose index answers, for the ones that will answer at all. Checked against
  *  each vendor's own documentation on 2026-09-16. Worth stating out loud
  *  because it is the whole reason to prefer a provider's search over ours:

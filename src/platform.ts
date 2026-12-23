@@ -49,7 +49,7 @@ export type TriggerAdmission =
    *  is made at most once under it (the platform's startDelivery). Also, for
    *  a caller that said `startsThroughGate`, a throttled flow's start. */
   | { admit: true; request?: string; window?: TriggerWindow }
-  | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "paused" | "halted" | "debounced" | "filtered" | "fenced"; detail: string; firesAt?: number };
+  | { admit: false; reason: "duplicate" | "throttled" | "quarantined" | "missing-secrets" | "paused" | "halted" | "debounced" | "filtered" | "fenced"; detail: string; firesAt?: number };
 
 /** The throttle window one admission started, handed back to rollbackTrigger
  *  when that start fails, so it gives back its own window and no other

@@ -148,7 +148,7 @@ import {
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
 import { loadCatalog, checkModel, clampEffort, catalogCost, costOf, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
-import { resolveSecrets, getSecret, materializeSecrets, isRecipeValue, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
+import { SECRET_NAME, listSecrets, vaultReadable, resolveSecrets, getSecret, materializeSecrets, isRecipeValue, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
 import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV, normalRunHosts, runHostsProblem, readNetwork, networkAllows, runHostAllows, RUN_HOSTS_UNHELD } from "./network.ts";
 import { BROWSER_CONFINED_ENV, VENDOR_DOOR_ENV, VENDOR_DOOR_HOSTS, browseNetworkLine, browseVerdict, vendorDoorFor } from "./browse-egress.ts";
 import { SEARCH_DOOR_ENV, searchDoorWanted, searchProvided } from "./search-egress.ts";
@@ -162,7 +162,7 @@ import { hasWebsocketTool } from "./websocket-spec.ts";
 import { attachGrpc } from "./grpc-tools.ts";
 import { buildSearchTools, buildHistoryTools, buildDeskTools, digestRuns, type SearchRoot, type RunDigest } from "./context-tools.ts";
 import { startTranslator, translatorSpecFor, type TranslatorSpec } from "./translator.ts";
-import { providerPreset } from "./providers.ts";
+import { WEB_PROVIDER_SECRETS, providerPreset } from "./providers.ts";
 import { buildScriptTools, parseScripts, type ExecutionContext, type ScriptSpec } from "./script-tools.ts";
 import { libraryDir, libraryTools, libraryMemoryIndex } from "./library.ts";
 import { fingerprint, mergeRuntimes, parseRuntime, prepareRuntime, stepInstallEnv, type PreparedRuntime, type RuntimeSpec } from "./runtime.ts";
@@ -7636,7 +7636,7 @@ export function requestedRunHosts(raw: unknown): string[] | null | undefined {
 
 function stepSecretNames(
   tenant: string, workspace: string, front: Record<string, unknown>,
-  available: ReturnType<typeof workspaceTools>, providers: ReturnType<typeof stepWebProviders>,
+  available: ReturnType<typeof workspaceTools>, providers: ReturnType<typeof stepWebProviders> | null,
 ) {
   const toolSecrets = grantedOwnToolNames(front).flatMap(name => {
     const tool = available[name];
@@ -7650,8 +7650,70 @@ function stepSecretNames(
   });
   return [...(Array.isArray(front.secrets) ? front.secrets.map(String) : []),
     ...parseApis(front.apis).flatMap(secretsUsedByApi), ...toolSecrets, ...inlineMcpSecrets,
-    ...webSecretNames(tenant, workspace, providers)];
+    ...(providers ? webSecretNames(tenant, workspace, providers) : [])];
 }
+
+/** Secret names a flow needs, and those not set for it. Names only. */
+export interface FlowSecrets { needed: string[]; missing: string[] }
+
+/**
+ * Which secrets a project's flows need, and which are unset: what the agents
+ * of a flow (its subflows', hand-offs' and sub-agents' too) and the tools
+ * they grant declare. Null when the vault or a file could not be read: a
+ * caller must not take that for "missing".
+ *
+ * Left out, because the platform supplies them or a run does without: web
+ * providers' keys, the docs tool's, and the model's credential.
+ *
+ * Reads the vault and the tools once, so one reader answers for every flow.
+ */
+export function flowSecretsReader(tenant: string, workspace: string): (flow: Pick<FlowInfo, "name" | "steps">) => FlowSecrets | null {
+  const root = workspaceDir(tenant, workspace);
+  const agentNames = new Map<string, string[]>();
+  let shared: { available: ReturnType<typeof workspaceTools>; set: Set<string> } | null = null;
+  const read = () => {
+    if (shared) return shared;
+    const set = new Set(listSecrets(tenant, workspace).map((s) => s.name));
+    // After the list: a vault that failed under it is seen here, not read as empty.
+    if (!vaultReadable(tenant) || !vaultReadable(tenant, workspace)) throw new Error("the vault could not be read");
+    return (shared = { available: { ...libraryTools(tenant), ...workspaceTools(tenant, workspace) }, set });
+  };
+  const namesOf = (agent: string): string[] => {
+    const known = agentNames.get(agent);
+    if (known) return known;
+    let names: string[] = [];
+    try {
+      if (isOneSegment(agent)) names = stepSecretNames(tenant, workspace, readFrontmatter(path.join(root, "agents", agent, "agent.md")), read().available, null);
+    } catch (err) {
+      // An agent that is not there is the run's own error to report.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    agentNames.set(agent, names);
+    return names;
+  };
+  const collect = (flow: Pick<FlowInfo, "name" | "steps">, seen: Set<string>): string[] => {
+    if (seen.has(flow.name)) return [];
+    seen.add(flow.name);
+    return flow.steps.flatMap((step) => {
+      if (!step.subflow) return capTargets(root, step).flatMap(namesOf);
+      const nested = readFlow(tenant, workspace, step.subflow);
+      return nested ? collect(nested, seen) : [];
+    });
+  };
+  return (flow) => {
+    try {
+      const { set } = read();
+      const needed = [...new Set(collect(flow, new Set()))].filter((n) => SECRET_NAME.test(n) && !SUPPLIED_SECRETS.has(n) && !isModelEnvName(n)).sort();
+      return { needed, missing: needed.filter((n) => !set.has(n)) };
+    } catch {
+      return null;
+    }
+  };
+}
+
+/** Keys the platform supplies, or a run does without: the web providers', and
+ *  the gallery docs tool's own (it reads without one, at a lower rate). */
+const SUPPLIED_SECRETS: ReadonlySet<string> = new Set([...WEB_PROVIDER_SECRETS, "CONTEXT7_API_KEY"]);
 
 /** A held run can name only hosts inside its declared network policy. */
 export function launchAllowedHosts(
