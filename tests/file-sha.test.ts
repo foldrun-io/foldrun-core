@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { copyForStep, knownFileSha, warmFileSha, warmTree, LARGE_FILE_BYTES } from "../src/file-sha.ts";
+import { copyAllButLarge, copyForStep, knownFileSha, warmFileSha, warmTree, LARGE_FILE_BYTES } from "../src/file-sha.ts";
 import { applyContainerChanges, hashTree } from "../src/run-container.ts";
 
 const shaOf = (b: Buffer) => crypto.createHash("sha256").update(b).digest("hex");
@@ -89,4 +89,26 @@ test("copy-back with hashes known ahead: an untouched large file keeps a newer p
     assert.deepEqual(fs.readFileSync(path.join(host, "storage/same.mp4")), big("p"));
     assert.deepEqual(fs.readFileSync(path.join(host, "storage/mine.mp4")), big("1"));
   }
+});
+
+test("large files renamed, deleted or already staged read-only before their copy", async (t) => {
+  const d = dir(t);
+  const from = path.join(d, "from"), to = path.join(d, "to");
+  fs.mkdirSync(path.join(from, "storage"), { recursive: true });
+  for (const n of ["old.mp4", "gone.mp4", "ro.mp4"]) fs.writeFileSync(path.join(from, "storage", n), big(n[0]), { mode: 0o444 });
+  const large = copyAllButLarge(from, to, () => false);
+  fs.renameSync(path.join(from, "storage/old.mp4"), path.join(from, "storage/new.mp4"));
+  fs.rmSync(path.join(from, "storage/gone.mp4"));
+  for (const n of ["gone.mp4", "ro.mp4"]) fs.writeFileSync(path.join(to, "storage", n), "half", { mode: 0o444 });
+  await large();
+  assert.deepEqual(fs.readdirSync(path.join(to, "storage")).sort(), ["new.mp4", "ro.mp4"]);
+  assert.deepEqual(fs.readFileSync(path.join(to, "storage/ro.mp4")), big("r"));
+  assert.deepEqual(fs.readFileSync(path.join(to, "storage/new.mp4")), big("o"));
+});
+
+test("a fresh large file is hashed every time", async (t) => {
+  const d = dir(t);
+  const files = Array.from({ length: 40 }, (_, i) => path.join(d, `${i}.bin`));
+  await Promise.all(files.map(async (f, i) => { fs.writeFileSync(f, big(String(i % 10))); await warmFileSha(f); }));
+  assert.deepEqual(files.filter((f) => !knownFileSha(f)), []);
 });

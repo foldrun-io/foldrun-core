@@ -13,6 +13,11 @@
 // hashed: same inode, size, mtime and ctime. The ctime cannot be set by a
 // program, so new bytes under an old date are not mistaken for the old ones.
 // Anything not known is read by the caller, as before.
+//
+// One write it cannot see: a program storing through mmap to a page already
+// dirty does not move the ctime. Only a process writing straight into a
+// project's storage/ on a laptop could do that, while it is being hashed; a
+// sandbox in the cloud writes to a disk of its own.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -26,6 +31,8 @@ const CHUNK = 1024 * 1024;
  *  tick of the first leaves the same ctime. No hash is started on a file this
  *  fresh. */
 const SETTLE_MS = 100;
+/** A timer may fire a little early. */
+const TIMER_SLACK_MS = 10;
 const MAX_KNOWN = 20_000;
 
 const known = new Map<string, { stamp: string; sha: string }>();
@@ -63,7 +70,7 @@ export async function warmFileSha(file: string, expect: PlainOpts = {}): Promise
     const seen = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (!seen?.isFile() || seen.size < BigInt(LARGE_FILE_BYTES) || shaFor(seen)) return;
     const age = Date.now() - Number(seen.ctimeMs);
-    if (age < SETTLE_MS) await new Promise((r) => setTimeout(r, Math.min(SETTLE_MS, SETTLE_MS - age)));
+    if (age < SETTLE_MS) await new Promise((r) => setTimeout(r, Math.min(SETTLE_MS, SETTLE_MS - age) + TIMER_SLACK_MS));
     const fd = handle = openPlain(file, expect).fd;
     const before = fs.fstatSync(fd, { bigint: true });
     // Written again while it settled: left for the comparison to read.
@@ -117,6 +124,8 @@ export async function warmTree(dir: string): Promise<void> {
 async function copySteady(from: string, to: string): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const before = fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
+    // An earlier try may have left one, read-only like its source.
+    fs.rmSync(to, { force: true });
     if (!before?.isFile()) return false;
     fs.mkdirSync(path.dirname(to), { recursive: true });
     try {
@@ -135,12 +144,13 @@ async function copySteady(from: string, to: string): Promise<boolean> {
   }
 }
 
-/** A project's folder copied for a step. Everything is copied in one go, as
- *  one moment of the folder, but the large files of storage/: each of those
- *  stands alone, and they follow without holding the process. */
-export async function copyForStep(from: string, to: string, skip: (rel: string) => boolean): Promise<void> {
-  const later = skip("storage") ? [] : largeFilesUnder(path.join(from, "storage"), (rel) => !skip(path.join("storage", rel)));
-  const held = new Set(later);
+/** A project's folder copied for a step: everything but the large files of
+ *  storage/ in one go, as one moment of the folder. Those stand alone each, and
+ *  the function returned copies them without holding the process. */
+export function copyAllButLarge(from: string, to: string, skip: (rel: string) => boolean): () => Promise<void> {
+  const list = () => (skip("storage") ? [] : largeFilesUnder(path.join(from, "storage"), (rel) => !skip(path.join("storage", rel))));
+  let next = list();
+  const held = new Set(next);
   fs.cpSync(from, to, {
     recursive: true,
     // Times too: a verify that asks "was this written in the last hour?" is
@@ -148,5 +158,20 @@ export async function copyForStep(from: string, to: string, skip: (rel: string) 
     preserveTimestamps: true,
     filter: (src) => !held.has(src) && !skip(path.relative(from, src)),
   });
-  for (const file of later) await copySteady(file, path.join(to, path.relative(from, file)));
+  return async () => {
+    const tried = new Set<string>();
+    while (next.length) {
+      let gone = false;
+      for (const file of next) {
+        tried.add(file);
+        if (!(await copySteady(file, path.join(to, path.relative(from, file))))) gone = true;
+      }
+      // Renamed meanwhile, perhaps: it is there under its new name.
+      next = gone ? list().filter((f) => !tried.has(f)) : [];
+    }
+  };
+}
+
+export async function copyForStep(from: string, to: string, skip: (rel: string) => boolean): Promise<void> {
+  await copyAllButLarge(from, to, skip)();
 }

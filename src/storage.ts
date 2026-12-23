@@ -59,7 +59,7 @@ import { dataRoot, singleWorkspace } from "./paths.ts";
 import { assertSafeName, workspaceDir, STORAGE_DIR, adoptLegacyFilesDir } from "./store.ts";
 import { records } from "./records.ts";
 import { copySha, copyTemp, dropCopy, listCopies, noteCopy } from "./storage-copies.ts";
-import { knownFileSha, warmFileSha, warmFileShas } from "./file-sha.ts";
+import { knownFileSha, warmFileShas } from "./file-sha.ts";
 
 /** The directory a run sees, and the one this module mirrors into it.
  *  Declared in store.ts, where saveWorkspace also needs it; re-exported so
@@ -2231,10 +2231,12 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
   // file was deleted. Pruned in the same tick as the read, and before anything
   // is placed: a stale file may sit where a folder now goes. The notes are
   // listed first, so a file another process saves in between is in the index.
+  // The large files compared below are hashed before either is read, a piece at
+  // a time. No wait may come between the notes, the index and what is done by
+  // them: another run's work landing meanwhile would be taken for a stale copy,
+  // or an older version handed out after a newer one was saved.
+  await warmFileShas(new Set([...listCopies(project), ...readIndex(tenant, workspace, true).files].map((f) => path.join(root, f.path))));
   const copies = listCopies(project);
-  // Large copies about to be compared below are hashed first, a piece at a time.
-  const stored = new Set(readIndex(tenant, workspace, true).files.map((f) => f.path));
-  await warmFileShas(copies.filter((c) => !stored.has(c.path)).map((c) => path.join(root, c.path)));
   const files = readIndex(tenant, workspace, true).files;
   // No index file at all is a lost store, not deletes (those leave an index).
   if (records(tenant, workspace) || fs.existsSync(indexPath(tenant, workspace))) dropDeletedCopies(project, copies, new Set(files.map((f) => f.path)));
@@ -2242,7 +2244,6 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
   /** Bring one file, or leave a live run's edit of it where it is. */
   const bring = async (record: FileRecord): Promise<KeptEdit | null> => {
     const target = path.join(root, record.path);
-    await warmFileSha(target);
     // Same size is not proof — a date bumped by a day is the same length
     // as the date before it. Confirm by hash, as the harvest does, before
     // trusting the mirror: a stale copy here rides into the pod, and the
@@ -2512,6 +2513,12 @@ export async function harvestFiles(
   const root = path.join(project, STORAGE_DIR);
   if (!fs.existsSync(root)) return { saved: [], errors: [], marked: [] };
 
+  // Hashed before the index is read, as in materializeFiles: a file is noted as
+  // a copy below by an index no wait has made old.
+  await warmFileShas(readIndex(tenant, workspace).files
+    .map((f) => ({ file: path.join(root, f.path), size: f.size }))
+    .filter((f) => fs.lstatSync(f.file, { throwIfNoEntry: false })?.size === f.size)
+    .map((f) => f.file));
   const known = new Map(readIndex(tenant, workspace).files.map((f) => [f.path, f]));
   const saved: string[] = [];
   const announce: string[] = [];
@@ -2542,7 +2549,6 @@ export async function harvestFiles(
       const previous = known.get(norm);
       if (previous && previous.size === stat.size) {
         // Same size is not proof, so confirm by hash before skipping a write.
-        await warmFileSha(abs);
         if (shaOnDisk(abs) === previous.sha) {
           noteCopy(project, norm, previous.sha);
           continue;
