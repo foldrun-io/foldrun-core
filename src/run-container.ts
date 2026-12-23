@@ -34,6 +34,7 @@ import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { CAPTURE_CAP, isPlatformPath, type ApiSpec, type Effort, type ModelCall } from "./store.ts";
 import { divertedSummary, isDivertedPath, overlayTestWrites } from "./test-mode.ts";
 import { recordStepOutputs, pinRunBase, type RunBase, type StepWrite } from "./workspace-revisions.ts";
+import { dropCopy } from "./storage-copies.ts";
 import { copyBackKind, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
 import type { CallIo, EventExtra, ExecUsage } from "./step-exec.ts";
 import type { TokenPrice } from "./catalog.ts";
@@ -731,7 +732,15 @@ export function applyContainerChanges(
       const hostStat = fs.lstatSync(target, { throwIfNoEntry: false });
       if (hostStat && !hostStat.isFile()) continue;
       const hostNow = hostStat ? readPlain(target, { root: hostWs, dev: hostStat.dev, ino: hostStat.ino, noParentLinks: true }) : null;
-      if (hostNow && hostNow.equals(next)) continue;
+      // The step wrote this storage/ file itself, so it is work to save even
+      // when the bytes are those of a copy here (storage-copies.ts).
+      const wrote = () => {
+        if (was !== undefined && posix.startsWith("storage/")) dropCopy(hostWs, posix.slice("storage/".length));
+      };
+      if (hostNow && hostNow.equals(next)) {
+        if (!divert) wrote();
+        continue;
+      }
       // Configuration and code are a person's (copy-back.ts): refused here,
       // after "did the step change it" and before any merge, conflict copy
       // or test divert — so none of those can carry it to the workspace,
@@ -788,6 +797,7 @@ export function applyContainerChanges(
       }
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, next);
+      wrote();
       applied.push(rel);
       // The pinned base is what the folder held before this write (null: a new
       // file) — for an untouched path that is what the step was handed.

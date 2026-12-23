@@ -10,6 +10,7 @@ import { refNames } from "./refs.ts";
 import { configMatter } from "./matter.ts";
 import { readPlainAsync } from "./safe-open.ts";
 import type { FileRecord } from "./storage.ts";
+import { STORAGE_COPIES_DIR } from "./storage-copies.ts";
 
 export type MoveDisposition = "moves" | "stays" | "revoked" | "reconnect";
 export type MoveBlocker = "live_runs" | "shared_turns" | "pending_deliveries" | "unsettled_charges"
@@ -105,6 +106,8 @@ export async function moveProjectTree(tenant: string, project: string, metadataO
     for await (const entry of folder) {
       if (++visited > 100_000) { incomplete = true; return; }
       const name = rel ? rel + "/" + entry.name : entry.name;
+      // One note per stored file, this machine's own: nothing to move.
+      if (name === STORAGE_COPIES_DIR) continue;
       if (entry.isDirectory()) await walk(name);
       else if (entry.isFile()) {
         const st = await moveStat(path.join(dir!, name));

@@ -23,6 +23,8 @@ test("move metadata reads both project layouts and the legacy storage index with
     const dir = path.join(data, tenant, layout, "desk");
     await fs.mkdir(path.join(dir, "state"), { recursive: true });
     await fs.writeFile(path.join(dir, "state", "data"), "saved");
+    await fs.mkdir(path.join(dir, ".foldrun", "storage-copies"), { recursive: true });
+    await fs.writeFile(path.join(dir, ".foldrun", "storage-copies", "note.json"), "{}");
     const indexDir = path.join(data, tenant, "files", "desk");
     await fs.mkdir(indexDir, { recursive: true });
     await fs.writeFile(path.join(indexDir, "index.json"), JSON.stringify({
