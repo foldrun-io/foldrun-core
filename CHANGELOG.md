@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [94.1.1] — 2026-12-23
+
+- fix(revisions): a snapshot reads its files side by side (#615) ([8da58c2](https://github.com/foldrun-io/foldrun-core/commit/8da58c2))
+
 ## [94.1.0] — 2026-12-23
 
 ### Widened in the public API
