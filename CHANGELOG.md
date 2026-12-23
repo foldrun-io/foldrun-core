@@ -13,6 +13,26 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [94.1.0] — 2026-12-23
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `materializeFiles` from `@foldrun/core`
+- `HarvestOptions` from `@foldrun/core`
+
+### New in the public API
+
+- `unsavedRunsHere` from `@foldrun/core`
+- `UnsavedRun` from `@foldrun/core`
+- `MaterializeOptions` from `@foldrun/core`
+
+- test(storage): the baseline check follows the runner's new reader ([48cf03d](https://github.com/foldrun-io/foldrun-core/commit/48cf03d))
+- fix(storage): work built on an edit its own run has since saved is not a conflict ([e4c0a1c](https://github.com/foldrun-io/foldrun-core/commit/e4c0a1c))
+- fix(storage): an edit kept for a live run keeps its name, its owner and its base ([a095ed1](https://github.com/foldrun-io/foldrun-core/commit/a095ed1))
+- fix(storage): overlapping runs keep their own work, and a delete at the wrong moment costs nobody a file ([0fbb7aa](https://github.com/foldrun-io/foldrun-core/commit/0fbb7aa))
+
 ## [94.0.2] — 2026-12-23
 
 - fix(storage): only a run's files take a run's secret mark; one failed index read never empties the index ([f3c3c78](https://github.com/foldrun-io/foldrun-core/commit/f3c3c78))
