@@ -13,6 +13,13 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [94.0.2] — 2026-12-23
+
+- fix(storage): only a run's files take a run's secret mark; one failed index read never empties the index ([f3c3c78](https://github.com/foldrun-io/foldrun-core/commit/f3c3c78))
+- fix(storage): a run's secret is marked whoever saved its file, and a step's own write is always work ([075fcbe](https://github.com/foldrun-io/foldrun-core/commit/075fcbe))
+- fix(storage): notes of copies hold under overlapping runs and a full disk ([2be20e0](https://github.com/foldrun-io/foldrun-core/commit/2be20e0))
+- fix(storage): a file deleted or renamed on one machine no longer comes back from another's copy ([cbffedb](https://github.com/foldrun-io/foldrun-core/commit/cbffedb))
+
 ## [94.0.1] — 2026-12-23
 
 - build(deps): bump hono from 4.13.18 to 4.13.28 (#607) ([dbdfedc](https://github.com/foldrun-io/foldrun-core/commit/dbdfedc))
