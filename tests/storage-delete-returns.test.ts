@@ -602,3 +602,16 @@ test("large: a file deleted and written again while another run saves is not not
   assert.equal(copySha(workspaceDir(T, W), "v.mp4"), null);
   assert.deepEqual((await harvestFiles(T, W, "run:two", { changedFrom: {} })).saved, ["v.mp4"]);
 });
+
+test("a file where an uploaded file's folder should be stops no other file from being saved", async () => {
+  on(worker);
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed);
+  write("a", "mine");
+  write("other.txt", "too");
+  on(web);
+  await putFile(T, W, "a/b.txt", Buffer.from("theirs"), "user:me");
+  on(worker);
+  const { saved } = await harvestFiles(T, W, "run:one", { changedFrom: handed });
+  assert.ok(saved.includes("other.txt"), saved.join());
+});

@@ -125,7 +125,8 @@ async function copySteady(from: string, to: string): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const before = fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
     // An earlier try may have left one, read-only like its source.
-    fs.rmSync(to, { force: true });
+    // Or a folder was here, and is a file now. `to` is in the step's own staging.
+    fs.rmSync(to, { recursive: true, force: true });
     if (!before?.isFile()) return false;
     fs.mkdirSync(path.dirname(to), { recursive: true });
     try {

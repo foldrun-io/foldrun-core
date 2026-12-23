@@ -2515,10 +2515,7 @@ export async function harvestFiles(
 
   // Hashed before the index is read, as in materializeFiles: a file is noted as
   // a copy below by an index no wait has made old.
-  await warmFileShas(readIndex(tenant, workspace).files
-    .map((f) => ({ file: path.join(root, f.path), size: f.size }))
-    .filter((f) => fs.lstatSync(f.file, { throwIfNoEntry: false })?.size === f.size)
-    .map((f) => f.file));
+  await warmFileShas(readIndex(tenant, workspace).files.map((f) => path.join(root, f.path)));
   const known = new Map(readIndex(tenant, workspace).files.map((f) => [f.path, f]));
   const saved: string[] = [];
   const announce: string[] = [];

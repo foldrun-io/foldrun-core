@@ -106,9 +106,25 @@ test("large files renamed, deleted or already staged read-only before their copy
   assert.deepEqual(fs.readFileSync(path.join(to, "storage/new.mp4")), big("o"));
 });
 
-test("a fresh large file is hashed every time", async (t) => {
+test("a folder staged where a large file now is gives way to it", async (t) => {
   const d = dir(t);
-  const files = Array.from({ length: 40 }, (_, i) => path.join(d, `${i}.bin`));
-  await Promise.all(files.map(async (f, i) => { fs.writeFileSync(f, big(String(i % 10))); await warmFileSha(f); }));
-  assert.deepEqual(files.filter((f) => !knownFileSha(f)), []);
+  const from = path.join(d, "from"), to = path.join(d, "to");
+  fs.mkdirSync(path.join(from, "storage/x"), { recursive: true });
+  fs.writeFileSync(path.join(from, "storage/x/small"), "s");
+  fs.writeFileSync(path.join(from, "storage/a.mp4"), big("a"));
+  const large = copyAllButLarge(from, to, () => false);
+  fs.rmSync(path.join(from, "storage/x"), { recursive: true });
+  fs.renameSync(path.join(from, "storage/a.mp4"), path.join(from, "storage/x"));
+  await large();
+  assert.deepEqual(fs.readdirSync(path.join(to, "storage")), ["x"]);
+  assert.deepEqual(fs.readFileSync(path.join(to, "storage/x")), big("a"));
+});
+
+test("a fresh large file is hashed even when the timer fires early", async (t) => {
+  const file = path.join(dir(t), "a.bin");
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f: () => void, ms: number) => real(f, ms - 5));
+  fs.writeFileSync(file, big("a"));
+  await warmFileSha(file);
+  assert.equal(knownFileSha(file), shaOf(big("a")));
 });
