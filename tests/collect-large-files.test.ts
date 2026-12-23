@@ -4,7 +4,7 @@
 //
 //   node --test tests/collect-large-files.test.ts
 
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -70,14 +70,14 @@ for (const how of ["folder", "hashes"] as const) {
     // Changed on both sides.
     d.host("storage/both.bin", theirs);
     d.out("storage/both.bin", mine);
-    const inode = fs.statSync(d.host("storage/changed.bin")).ino;
+    fs.chmodSync(d.host("storage/changed.bin"), 0o640);
     const notes: string[] = [];
     const baseline = how === "folder" ? d.dir("in") : hashTree(d.dir("in"));
     const applied = applyContainerChanges(d.dir("host"), d.dir("out"), baseline, (m) => notes.push(m));
     const read = (rel: string) => sha(fs.readFileSync(d.host(rel)));
     assert.equal(read("storage/same.bin"), sha(theirs));
     assert.equal(read("storage/changed.bin"), sha(mine));
-    assert.equal(fs.statSync(d.host("storage/changed.bin")).ino, inode, "written in place, as before");
+    assert.equal(fs.statSync(d.host("storage/changed.bin")).mode & 0o777, 0o640, "its mode is kept");
     assert.equal(read("storage/new.bin"), sha(mine));
     assert.equal(read("storage/both.bin"), sha(theirs), "the project's version is kept");
     const copy = fs.readdirSync(d.host("storage")).find((f) => f.startsWith("both.conflict-"));
@@ -109,4 +109,104 @@ test("a large file a test run wrote goes aside, and large code is refused", (t) 
   assert.equal(notes.length, 1);
   assert.deepEqual(refused, ["tools/x/run.mjs"]);
   assert.ok(!fs.existsSync(d.host("tools/x/run.mjs")));
+});
+
+test("a test run's conflict stays aside, large or small", (t) => {
+  const d = dirs(t);
+  for (const [name, size] of [["big", BIG], ["small", 1000]] as const) {
+    d.handed(`state/${name}.bin`, fill(1, 1, size));
+    d.host(`state/${name}.bin`, fill(2, 2, size));
+    d.out(`state/${name}.bin`, fill(3, 3, size));
+  }
+  // Over the size that is merged: decided without reading it.
+  const row = "row\n".repeat(34 * MB / 4);
+  d.handed("state/huge.log", row); d.host("state/huge.log", row + "theirs\n"); d.out("state/huge.log", row + "mine\n");
+  const applied = applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in"), undefined, { to: d.dir("aside"), note: () => {} });
+  assert.deepEqual(applied, []);
+  assert.deepEqual(fs.readdirSync(d.host("state")).sort(), ["big.bin", "huge.log", "small.bin"]);
+  assert.equal(sha(fs.readFileSync(d.aside("state/big.bin"))), sha(fill(3, 3)));
+  assert.equal(sha(fs.readFileSync(d.aside("state/small.bin"))), sha(fill(3, 3, 1000)));
+  // Live, the same huge append is kept beside the project's, not merged.
+  applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in"));
+  const copy = fs.readdirSync(d.host("state")).find((f) => f.startsWith("huge.conflict-"));
+  assert.ok(copy && fs.readFileSync(d.host(`state/${copy}`), "utf8").endsWith("mine\n"));
+  assert.ok(fs.readFileSync(d.host("state/huge.log"), "utf8").endsWith("theirs\n"));
+});
+
+test("a step that empties a large file does not have the old one read whole", (t) => {
+  const d = dirs(t);
+  for (const at of [d.handed, d.host]) at("state/log.txt", fill(1, 65));
+  d.out("state/log.txt", "fresh\n");
+  const read = mock.method(fs, "readFileSync");
+  t.after(() => read.mock.restore());
+  applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in"));
+  const whole = read.mock.calls.filter((c) => Buffer.isBuffer(c.result) && c.result.length >= BIG).length;
+  read.mock.restore();
+  assert.equal(whole, 0);
+  assert.equal(fs.readFileSync(d.host("state/log.txt"), "utf8"), "fresh\n");
+});
+
+test("the project's file replaced while it is compared: looked at again, the step's work is not dropped", (t) => {
+  const d = dirs(t);
+  d.handed("storage/a.bin", fill(1, 1)); d.host("storage/a.bin", fill(1, 1)); d.out("storage/a.bin", fill(2, 2));
+  const target = d.host("storage/a.bin");
+  const real = fs.lstatSync;
+  let swaps = 0;
+  const look = (times: number) => mock.method(fs, "lstatSync", ((f: string, o?: object) => {
+    const st = real(f, o as never);
+    if (f === target && new Error().stack!.includes("applyLarge") && swaps < times) {
+      swaps++;
+      fs.writeFileSync(d.host("next"), fill(9, 9));
+      fs.renameSync(d.host("next"), target); // another process, between the look and the open
+    }
+    return st;
+  }) as never);
+  const m = look(1);
+  t.after(() => m.mock.restore());
+  const applied = applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in"));
+  m.mock.restore();
+  assert.equal(swaps, 1);
+  assert.equal(applied.length, 1);
+  assert.match(applied[0], /a\.conflict-/);
+  assert.equal(sha(fs.readFileSync(d.host(applied[0]))), sha(fill(2, 2)));
+  assert.equal(sha(fs.readFileSync(target)), sha(fill(9, 9)));
+  // Never readable: the copy-back fails, so the sandbox is not let go.
+  swaps = 0;
+  const m2 = look(100);
+  t.after(() => m2.mock.restore());
+  assert.throws(() => applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in")), /the project's storage\/a\.bin could not be read/);
+  m2.mock.restore();
+});
+
+test("a disk that fills midway leaves the project's file as it was, and nothing half written", (t) => {
+  const d = dirs(t);
+  d.handed("storage/a.bin", fill(1, 1)); d.host("storage/a.bin", fill(1, 1)); d.out("storage/a.bin", fill(2, 2));
+  const real = fs.writeSync;
+  let n = 0;
+  const m = mock.method(fs, "writeSync", ((...a: unknown[]) => {
+    if (++n > 3) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    return (real as (...x: unknown[]) => number)(...a);
+  }) as never);
+  t.after(() => m.mock.restore());
+  assert.throws(() => applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in")), /ENOSPC/);
+  m.mock.restore();
+  assert.equal(sha(fs.readFileSync(d.host("storage/a.bin"))), sha(fill(1, 1)));
+  const left = fs.readdirSync(d.dir("host"), { recursive: true }).filter((f) => String(f).endsWith(".tmp"));
+  assert.deepEqual(left, []);
+  // The retry takes it, with no conflict copy beside it.
+  assert.deepEqual(applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in")), ["storage/a.bin"]);
+  assert.equal(sha(fs.readFileSync(d.host("storage/a.bin"))), sha(fill(2, 2)));
+});
+
+test("a large file a sandbox: own job handed back is not the step's change; an approved step's large code comes back", (t) => {
+  const d = dirs(t);
+  const job = fill(5, 5);
+  d.out("storage/job.bin", job);
+  d.host("storage/job.bin", fill(6, 6)); // the project moved on since the job's reply landed
+  d.out(".foldrun/copied-back.json", JSON.stringify({ "storage/job.bin": sha(job) }));
+  d.out("tools/x/run.mjs", fill(7, 7));
+  const kept: string[] = [];
+  const applied = applyContainerChanges(d.dir("host"), d.dir("out"), {}, undefined, undefined, { handedBack: { "storage/job.bin": sha(job) }, allowConfig: true, onKept: (k) => kept.push(k.path) });
+  assert.deepEqual([applied, kept], [["tools/x/run.mjs"], ["tools/x/run.mjs"]]);
+  assert.equal(sha(fs.readFileSync(d.host("storage/job.bin"))), sha(fill(6, 6)));
 });

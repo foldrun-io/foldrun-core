@@ -34,7 +34,7 @@ import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { CAPTURE_CAP, isPlatformPath, type ApiSpec, type Effort, type ModelCall } from "./store.ts";
 import { divertedSummary, isDivertedPath, overlayTestWrites } from "./test-mode.ts";
 import { recordStepOutputs, stepBytesBudget, pinRunBase, type RunBase, type StepWrite } from "./workspace-revisions.ts";
-import { dropCopy } from "./storage-copies.ts";
+import { copyTemp, dropCopy } from "./storage-copies.ts";
 import { copyBackKind, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
 import type { CallIo, EventExtra, ExecUsage } from "./step-exec.ts";
 import type { TokenPrice } from "./catalog.ts";
@@ -549,6 +549,8 @@ export function mergeAppends(was: Buffer | string | null, host: Buffer, next: Bu
   // Both sides created the same new file: no shared base to append to, and
   // joining two JSON documents is corruption, not a merge.
   if (was === null) return null;
+  // Not text: read as text it would not come back the same bytes.
+  if (host.includes(0) || next.includes(0)) return null;
   const h = host.toString("utf8");
   const n = next.toString("utf8");
   let common = 0;
@@ -592,21 +594,39 @@ export function mergeAppends(was: Buffer | string | null, host: Buffer, next: Bu
  *  project's) came to more than a worker has (24 Dec 2026). */
 const PIECEWISE_BYTES = 8 * 1024 * 1024;
 /** Above this an append is not merged: both versions are kept instead. */
-const MERGE_MAX_BYTES = 64 * 1024 * 1024;
+const MERGE_MAX_BYTES = 32 * 1024 * 1024;
 
-/** The whole of an open file written over `to`, a piece at a time. Same as
- *  writeFileSync: the file at `to` keeps its inode and mode. */
-function copyFd(fd: number, to: string, chunk: Buffer): void {
-  const out = fs.openSync(to, "w");
+/** The whole of an open file put at `to`, a piece at a time: written beside
+ *  the project's files first and renamed, so a full disk midway leaves the
+ *  file at `to` as it was. Its mode is kept. */
+function copyFd(fd: number, hostWs: string, to: string, chunk: Buffer): void {
+  const write = (file: string) => {
+    const out = fs.openSync(file, "w");
+    try {
+      for (let at = 0; ; ) {
+        const n = fs.readSync(fd, chunk, 0, chunk.length, at);
+        if (!n) break;
+        for (let done = 0; done < n; ) done += fs.writeSync(out, chunk, done, n - done);
+        at += n;
+      }
+    } finally {
+      fs.closeSync(out);
+    }
+  };
+  const tmp = copyTemp(hostWs);
   try {
-    for (let at = 0; ; ) {
-      const n = fs.readSync(fd, chunk, 0, chunk.length, at);
-      if (!n) break;
-      for (let done = 0; done < n; ) done += fs.writeSync(out, chunk, done, n - done);
-      at += n;
+    write(tmp);
+    const there = fs.lstatSync(to, { throwIfNoEntry: false });
+    if (there) fs.chmodSync(tmp, there.mode & 0o7777);
+    try {
+      fs.renameSync(tmp, to);
+    } catch (err) {
+      // storage/ on a disk of its own: the file is whole, only not in place.
+      if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
+      fs.copyFileSync(tmp, to);
     }
   } finally {
-    fs.closeSync(out);
+    fs.rmSync(tmp, { force: true });
   }
 }
 
@@ -691,7 +711,7 @@ export function applyContainerChanges(
   // A large changed file, by hash and in pieces. The same decisions in the same
   // order as the walk below makes on bytes. False: small enough to be merged or
   // summed up after all, so the walk reads it.
-  const applyLarge = (fd: number, st: fs.Stats, rel: string, posix: string, kind: string, existed: boolean): boolean => {
+  const applyLarge = (fd: number, st: fs.Stats, rel: string, posix: string, kind: string, existed: boolean, largest: number): boolean => {
     const shaOf = (f: number) => knownFdSha(f) ?? hashFd(f, hashChunk);
     const nextSha = shaOf(fd);
     let was: string | null | undefined;
@@ -705,12 +725,24 @@ export function applyContainerChanges(
     if (typeof imported[posix] === "string") was = imported[posix];
     if (was === nextSha) return true;
     const target = path.join(hostWs, rel);
-    const hostStat = fs.lstatSync(target, { throwIfNoEntry: false });
-    if (hostStat && !hostStat.isFile()) return true;
+    let hostStat: fs.Stats | undefined;
     let hostSha: string | null = null;
-    if (hostStat) {
-      const host = openPlain(target, { root: hostWs, dev: hostStat.dev, ino: hostStat.ino, noParentLinks: true });
-      try { hostSha = shaOf(host.fd); } finally { fs.closeSync(host.fd); }
+    for (let attempt = 0; ; attempt++) {
+      hostStat = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (!hostStat) break;
+      if (!hostStat.isFile()) return true;
+      try {
+        const host = openPlain(target, { root: hostWs, dev: hostStat.dev, ino: hostStat.ino, noParentLinks: true });
+        try { hostSha = shaOf(host.fd); } finally { fs.closeSync(host.fd); }
+        break;
+      } catch (err) {
+        // Another process put a new file there since the look: look again.
+        // Still not readable: the copy-back fails, and is not acknowledged. It
+        // is the project's file that is odd, never a reason to drop the step's.
+        const gone = (err as NodeJS.ErrnoException).code === "ENOENT";
+        if (attempt < 4 && (gone || err instanceof UnsafeFileError)) continue;
+        throw err instanceof UnsafeFileError ? new Error(`the project's ${posix} could not be read: ${err.message}`, { cause: err }) : err;
+      }
     }
     const wrote = () => {
       if (was !== undefined && posix.startsWith("storage/")) dropCopy(hostWs, posix.slice("storage/".length));
@@ -721,7 +753,7 @@ export function applyContainerChanges(
     }
     const hostMoved = was !== undefined && hostSha !== null && hostSha !== was;
     const diverted = !!divert && isDivertedPath(rel);
-    if ((hostMoved || diverted) && Math.max(st.size, hostStat?.size ?? 0) <= MERGE_MAX_BYTES) return false;
+    if ((hostMoved || diverted) && largest <= MERGE_MAX_BYTES) return false;
     const refused = kind === "data" ? null : (kind as RefusedPath["kind"]);
     if (refused && opts.allowConfig) opts.onKept?.({ path: posix, kind: refused });
     else if (refused) {
@@ -731,8 +763,14 @@ export function applyContainerChanges(
     copyChunk ??= Buffer.allocUnsafe(1024 * 1024);
     const put = (to: string) => {
       fs.mkdirSync(path.dirname(to), { recursive: true });
-      copyFd(fd, to, copyChunk!);
+      copyFd(fd, hostWs, to, copyChunk!);
     };
+    // A test run's own, conflict or not: nothing of it reaches the project.
+    if (diverted) {
+      put(path.join(divert!.to, rel));
+      divert!.note(posix, `would have ${hostSha === null ? "created" : "written"} ${posix} (${st.size} bytes)`);
+      return true;
+    }
     if (hostMoved) {
       const ext = path.extname(rel);
       const conflictRel = `${rel.slice(0, rel.length - ext.length)}.conflict-${Date.now().toString(36)}${ext}`;
@@ -743,11 +781,6 @@ export function applyContainerChanges(
         `write-back conflict on ${posix}: it changed on the project while this agent ran — ` +
           `kept the project's version; this agent's version is ${conflictRel.replaceAll("\\", "/")}`,
       );
-      return true;
-    }
-    if (diverted) {
-      put(path.join(divert!.to, rel));
-      divert!.note(posix, `would have ${hostSha === null ? "created" : "written"} ${posix} (${st.size} bytes)`);
       return true;
     }
     put(target);
@@ -808,7 +841,11 @@ export function applyContainerChanges(
             const came = knownFdSha(fd);
             if (came && came === (imported[posix] ?? knownFileSha(path.join(baseline, rel)))) continue;
           }
-          if (st.size >= PIECEWISE_BYTES && applyLarge(fd, st, rel, posix, kind, existed)) continue;
+          // By the largest of the three: a step that empties a 1 GB log would
+          // otherwise have the old one read whole.
+          const sizeAt = (f: string) => fs.lstatSync(f, { throwIfNoEntry: false })?.size ?? 0;
+          const largest = Math.max(st.size, sizeAt(path.join(hostWs, rel)), typeof baseline === "string" && existed ? sizeAt(path.join(baseline, rel)) : 0);
+          if (largest >= PIECEWISE_BYTES && applyLarge(fd, st, rel, posix, kind, existed, largest)) continue;
           next = fs.readFileSync(fd);
         } finally { fs.closeSync(fd); }
       } catch (err) {
@@ -871,7 +908,7 @@ export function applyContainerChanges(
         if (merged) {
           next = merged;
           foldedIn = true;
-        } else {
+        } else if (!(divert && isDivertedPath(rel))) {
           const ext = path.extname(rel);
           const stem = rel.slice(0, rel.length - ext.length);
           const conflictRel = `${stem}.conflict-${Date.now().toString(36)}${ext}`;
@@ -908,17 +945,27 @@ export function applyContainerChanges(
       wroteFile({ path: rel.replaceAll("\\", "/"), base: hostNow ? sha(hostNow) : null, handed: foldedIn ? undefined : handed }, next);
     }
   };
-  walk(containerWs, typeof baseline === "string" ? baseline : undefined);
-  if (scratch) opts.onScratch?.(`files: ${scratch} scratch file${scratch === 1 ? " was" : "s were"} left behind and not kept (${examples.join(", ")}) — put what the next run needs in project/state/`);
-  // The step's outputs as one revision (all its paths, or none). Never allowed
-  // to fail the copy-back: the folder is written already.
-  if (opts.revision && written.length) {
-    try {
-      recordStepOutputs(opts.revision.tenant, path.basename(hostWs), written, { runId: opts.revision.runId, step: opts.revision.step, base: opts.revision.base });
-    } catch (err) {
-      note?.(`the agent's files were written to the project but not recorded as a revision yet: ${err instanceof Error ? err.message : String(err)}`);
+  const record = (written: StepWrite[]) => {
+    // The step's outputs as one revision (all its paths, or none). Never allowed
+    // to fail the copy-back: the folder is written already.
+    if (opts.revision && written.length) {
+      try {
+        recordStepOutputs(opts.revision.tenant, path.basename(hostWs), written, { runId: opts.revision.runId, step: opts.revision.step, base: opts.revision.base });
+      } catch (err) {
+        note?.(`the agent's files were written to the project but not recorded as a revision yet: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
+  };
+  try {
+    walk(containerWs, typeof baseline === "string" ? baseline : undefined);
+  } catch (err) {
+    // What was written before the failure is on the folder, and the next try
+    // finds it in place and records only the rest: the reconcile takes these.
+    record(written.map((w) => ({ ...w, after: null })));
+    throw err;
   }
+  record(written);
+  if (scratch) opts.onScratch?.(`files: ${scratch} scratch file${scratch === 1 ? " was" : "s were"} left behind and not kept (${examples.join(", ")}) — put what the next run needs in project/state/`);
   return applied;
 }
 
