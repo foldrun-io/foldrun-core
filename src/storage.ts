@@ -574,6 +574,9 @@ export async function readFileIndex(tenant: string, workspace: string, signal: A
 /** Write-and-rename. A half-written index is a workspace that has lost every
  *  file it owns, which is not a state worth risking to save a syscall. */
 function writeIndex(tenant: string, workspace: string, index: Index) {
+  // Callers may have read an unreadable index as empty: writing that back would
+  // turn it into a valid index with every file deleted.
+  readIndex(tenant, workspace, true);
   const file = indexPath(tenant, workspace);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
@@ -2202,10 +2205,12 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
 
   // Strict: an index that cannot be read must not look like one whose every
   // file was deleted. Pruned in the same tick as the read, and before anything
-  // is placed: a stale file may sit where a folder now goes.
+  // is placed: a stale file may sit where a folder now goes. The notes are
+  // listed first, so a file another process saves in between is in the index.
+  const copies = listCopies(project);
   const files = readIndex(tenant, workspace, true).files;
   // No index file at all is a lost store, not deletes (those leave an index).
-  if (records(tenant, workspace) || fs.existsSync(indexPath(tenant, workspace))) dropDeletedCopies(project, new Set(files.map((f) => f.path)));
+  if (records(tenant, workspace) || fs.existsSync(indexPath(tenant, workspace))) dropDeletedCopies(project, copies, new Set(files.map((f) => f.path)));
   for (const record of files) {
     // A run's held inputs are staged into its own step, never mirrored; nor
     // are the Files API's objects (removed whole below).
@@ -2273,9 +2278,9 @@ function placeWhole(project: string, target: string, bytes: Buffer): void {
 /** Remove this machine's copies of files the index no longer has: deleted or
  *  renamed on another machine. Only a file still holding the very bytes it was
  *  noted with (storage-copies.ts); anything else there is unsaved work. */
-function dropDeletedCopies(project: string, stored: ReadonlySet<string>): void {
+function dropDeletedCopies(project: string, copies: { path: string; sha: string }[], stored: ReadonlySet<string>): void {
   const root = path.join(project, STORAGE_DIR);
-  for (const copy of listCopies(project)) {
+  for (const copy of copies) {
     if (stored.has(copy.path)) continue;
     try {
       const target = path.join(root, assertFilePath(copy.path));
@@ -2284,7 +2289,10 @@ function dropDeletedCopies(project: string, stored: ReadonlySet<string>): void {
         // Never through a link a run left on the way.
         const parent = path.dirname(target);
         if (!st.isFile() || fs.realpathSync(parent) !== path.join(fs.realpathSync(root), path.relative(root, parent))) continue;
-        if (sha256(fs.readFileSync(target)) !== copy.sha) continue;
+        if (sha256(fs.readFileSync(target)) !== copy.sha) {
+          dropCopy(project, copy.path); // work now, whatever bytes come next
+          continue;
+        }
         fs.unlinkSync(target);
         // An emptied folder may be where a file now goes.
         for (let dir = parent; dir !== root && !fs.readdirSync(dir).length; dir = path.dirname(dir)) fs.rmdirSync(dir);
@@ -2305,6 +2313,15 @@ function dropDeletedCopies(project: string, stored: ReadonlySet<string>): void {
 export function storageBaseline(tenant: string, workspace: string): Record<string, string> {
   if (!fileStoreEnabled()) return {};
   return Object.fromEntries(readIndex(tenant, workspace).files.filter((f) => !isReservedPath(f.path)).map((f) => [f.path, f.sha]));
+}
+
+/** Mark every stored file holding these bytes, and say which it marked. */
+async function markStored(tenant: string, workspace: string, sha: string, secret: string): Promise<string[]> {
+  return withFileStoreLock(tenant, workspace, async () => {
+    const found = readIndex(tenant, workspace, true).files.filter((f) => f.sha === sha && !f.secret && !isReservedPath(f.path));
+    for (const f of found) indexPut(tenant, workspace, readIndex(tenant, workspace, true), { ...f, secret });
+    return found.map((f) => f.path);
+  });
 }
 
 /** How harvestFiles saves what a run left in storage/. */
@@ -2384,14 +2401,17 @@ export async function harvestFiles(
       const bytes = fs.readFileSync(abs);
       const sha = sha256(bytes);
       if (opts.changedFrom && opts.changedFrom[norm] === sha) continue;
-      // Bytes this machine brought from the store or already saved to it: the
-      // index moved on since (a delete or an upload elsewhere), and that wins.
-      // Still the index's own bytes: another run here saved them meanwhile, and
-      // this run's secret check has yet to see them.
-      if (copySha(project, norm) === sha && getFile(tenant, workspace, norm)?.sha !== sha) continue;
       // A check that cannot finish marks the file all the same: the mark only
       // narrows who reads it, and an unchecked file is not known to be clean.
       let why = opts.check ? await opts.check(bytes).catch(() => "it could not be checked for secrets") : null;
+      // Bytes this machine brought from the store or already saved to it: the
+      // index moved on since (a delete or an upload elsewhere), and that wins.
+      // Only after the check: another run here may have saved this run's file
+      // under a conflict name, without the secret this run knows is in it.
+      if (copySha(project, norm) === sha && getFile(tenant, workspace, norm)?.sha !== sha) {
+        if (why) for (const p of await markStored(tenant, workspace, sha, why)) marked.push({ path: p, why });
+        continue;
+      }
       // An edit by a run that does not hold the secret a mark names proves
       // nothing about it being gone: the mark stays.
       if (!why && previous?.secret && opts.knows && !opts.knows(previous.secret)) why = previous.secret;
