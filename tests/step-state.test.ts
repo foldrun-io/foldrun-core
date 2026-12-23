@@ -142,8 +142,8 @@ test("the runner does not read a failed baseline as 'first visit'", () => {
   // Source-level: the call must not swallow the error (the overwrite it guards
   // against needs a worker crash plus a database fault to stage in a test).
   const src = fs.readFileSync(new URL("../src/runner.ts", import.meta.url), "utf8");
-  assert.match(src, /const changedFrom = await readStorageBaseline\(runRoot, tenant, workspace, run\.id, "recovery"\);/);
-  assert.doesNotMatch(src, /readStorageBaseline\([^)]*\)\.catch\(/);
+  assert.match(src, /const lastDrive = await readDriveFiles\(runRoot, tenant, workspace, run\.id, "recovery"\);/);
+  assert.doesNotMatch(src, /(readStorageBaseline|readDriveFiles)\([^)]*\)\.catch\(/);
 });
 
 test("only the last materializing disk can recover, even with identical hashes", async () => {
