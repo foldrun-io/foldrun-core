@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [94.0.1] — 2026-12-23
+
+- build(deps): bump hono from 4.13.18 to 4.13.28 (#607) ([dbdfedc](https://github.com/foldrun-io/foldrun-core/commit/dbdfedc))
+
 ## [94.0.0] — 2026-12-22
 
 ### Breaking changes
