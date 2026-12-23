@@ -13,7 +13,7 @@ import path from "node:path";
 import { fakeS3 } from "./fake-s3.ts";
 import { putFile, deleteFile, renameStoragePath, materializeFiles, harvestFiles, listStorage, readFileBytes } from "../src/storage.ts";
 import { applyContainerChanges } from "../src/run-container.ts";
-import { copySha } from "../src/storage-copies.ts";
+import { copySha, dropCopy } from "../src/storage-copies.ts";
 import { listRuns, readRun, workspaceDir, writeRun } from "../src/store.ts";
 import { createFlowRun, driveRun } from "../src/runner.ts";
 import { platform, registerPlatform } from "../src/platform.ts";
@@ -542,4 +542,76 @@ test("a whole run after a delete elsewhere: its sandbox never sees the file, not
   assert.ok(!second.steps[0]!.events.some((e) => e.text.startsWith("files: saved")));
   assert.deepEqual(stored(), []);
   assert.deepEqual(listRuns(T, W).filter((r) => r.flow === "new-upload"), []);
+});
+
+// Large files are hashed a piece at a time (file-sha.ts), and other runs go on
+// meanwhile. A fresh file waits a tenth of a second first: time to step in.
+const LARGE = "v".repeat(1024 * 1024 + 5);
+const meanwhile = async (work: Promise<unknown>, step: () => void | Promise<void>) => {
+  await new Promise((r) => setTimeout(r, 30));
+  await step();
+  await work;
+};
+/** A step's copy-back landing the same bytes: its work, no copy any more. */
+const landed = (rel: string, text: string) => { dropCopy(workspaceDir(T, W), rel); write(rel, text); };
+
+test("large: a deleted file another run writes again while this one starts is not taken for the stale copy", async () => {
+  on(web);
+  await putFile(T, W, "v.mp4", Buffer.from(LARGE), "user:me");
+  on(worker);
+  await run("one");
+  on(web);
+  await deleteFile(T, W, "v.mp4");
+  on(worker);
+  write("v.mp4", LARGE); // fresh, still noted as the copy
+  await meanwhile(materializeFiles(T, W), () => landed("v.mp4", LARGE));
+  assert.equal(read("v.mp4")?.length, LARGE.length);
+  assert.deepEqual((await harvestFiles(T, W, "run:two", { changedFrom: {} })).saved, ["v.mp4"]);
+});
+
+test("large: a version saved while a run starts is the one it is handed", async () => {
+  on(web);
+  await putFile(T, W, "v.mp4", Buffer.from(LARGE), "user:me");
+  on(worker);
+  await run("one");
+  write("v.mp4", LARGE);
+  const newer = LARGE.replace(/^v/, "w");
+  const handed: Record<string, string> = {};
+  await meanwhile(materializeFiles(T, W, handed), async () => {
+    on(web);
+    await putFile(T, W, "v.mp4", Buffer.from(newer), "user:me");
+    on(worker);
+  });
+  assert.equal(handed["v.mp4"], listStorage(T, W)[0].sha);
+  assert.ok(read("v.mp4") === newer);
+});
+
+test("large: a file deleted and written again while another run saves is not noted as a copy", async () => {
+  on(web);
+  await putFile(T, W, "v.mp4", Buffer.from(LARGE), "user:me");
+  on(worker);
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed);
+  write("v.mp4", LARGE);
+  await meanwhile(harvestFiles(T, W, "run:one", { changedFrom: handed }), async () => {
+    on(web);
+    await deleteFile(T, W, "v.mp4");
+    on(worker);
+    landed("v.mp4", LARGE);
+  });
+  assert.equal(copySha(workspaceDir(T, W), "v.mp4"), null);
+  assert.deepEqual((await harvestFiles(T, W, "run:two", { changedFrom: {} })).saved, ["v.mp4"]);
+});
+
+test("a file where an uploaded file's folder should be stops no other file from being saved", async () => {
+  on(worker);
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed);
+  write("a", "mine");
+  write("other.txt", "too");
+  on(web);
+  await putFile(T, W, "a/b.txt", Buffer.from("theirs"), "user:me");
+  on(worker);
+  const { saved } = await harvestFiles(T, W, "run:one", { changedFrom: handed });
+  assert.ok(saved.includes("other.txt"), saved.join());
 });

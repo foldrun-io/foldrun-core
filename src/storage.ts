@@ -59,6 +59,7 @@ import { dataRoot, singleWorkspace } from "./paths.ts";
 import { assertSafeName, workspaceDir, STORAGE_DIR, adoptLegacyFilesDir } from "./store.ts";
 import { records } from "./records.ts";
 import { copySha, copyTemp, dropCopy, listCopies, noteCopy } from "./storage-copies.ts";
+import { knownFileSha, warmFileShas } from "./file-sha.ts";
 
 /** The directory a run sees, and the one this module mirrors into it.
  *  Declared in store.ts, where saveWorkspace also needs it; re-exported so
@@ -2230,6 +2231,11 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
   // file was deleted. Pruned in the same tick as the read, and before anything
   // is placed: a stale file may sit where a folder now goes. The notes are
   // listed first, so a file another process saves in between is in the index.
+  // The large files compared below are hashed before either is read, a piece at
+  // a time. No wait may come between the notes, the index and what is done by
+  // them: another run's work landing meanwhile would be taken for a stale copy,
+  // or an older version handed out after a newer one was saved.
+  await warmFileShas(new Set([...listCopies(project), ...readIndex(tenant, workspace, true).files].map((f) => path.join(root, f.path))));
   const copies = listCopies(project);
   const files = readIndex(tenant, workspace, true).files;
   // No index file at all is a lost store, not deletes (those leave an index).
@@ -2327,7 +2333,7 @@ export interface MaterializeOptions {
 }
 
 function shaOnDisk(file: string): string | null {
-  return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? sha256(fs.readFileSync(file)) : null;
+  return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? knownFileSha(file) ?? sha256(fs.readFileSync(file)) : null;
 }
 
 /** Is this file the stored one? One that cannot be read (its mode, or a size
@@ -2432,7 +2438,7 @@ function dropDeletedCopies(project: string, copies: { path: string; sha: string 
         // Never through a link a run left on the way.
         const parent = path.dirname(target);
         if (!st.isFile() || fs.realpathSync(parent) !== path.join(fs.realpathSync(root), path.relative(root, parent))) continue;
-        if (sha256(fs.readFileSync(target)) !== copy.sha) {
+        if (shaOnDisk(target) !== copy.sha) {
           dropCopy(project, copy.path); // work now, whatever bytes come next
           continue;
         }
@@ -2507,6 +2513,9 @@ export async function harvestFiles(
   const root = path.join(project, STORAGE_DIR);
   if (!fs.existsSync(root)) return { saved: [], errors: [], marked: [] };
 
+  // Hashed before the index is read, as in materializeFiles: a file is noted as
+  // a copy below by an index no wait has made old.
+  await warmFileShas(readIndex(tenant, workspace).files.map((f) => path.join(root, f.path)));
   const known = new Map(readIndex(tenant, workspace).files.map((f) => [f.path, f]));
   const saved: string[] = [];
   const announce: string[] = [];
@@ -2537,7 +2546,7 @@ export async function harvestFiles(
       const previous = known.get(norm);
       if (previous && previous.size === stat.size) {
         // Same size is not proof, so confirm by hash before skipping a write.
-        if (sha256(fs.readFileSync(abs)) === previous.sha) {
+        if (shaOnDisk(abs) === previous.sha) {
           noteCopy(project, norm, previous.sha);
           continue;
         }
