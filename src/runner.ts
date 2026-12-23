@@ -8257,7 +8257,12 @@ export function finishBudgetStop(run: RunRecord): void {
 async function harvestRunFiles(tenant: string, workspace: string, id: string, files: DriveFiles | undefined) {
   // Without our own baseline even a conflict copy could publish stale bytes.
   if (!files) return { saved: [], errors: [], marked: [] };
-  return harvestFiles(tenant, workspace, `run:${id}`, { changedFrom: files.hashes, kept: files.kept, maxFirst: true, ...savedFileCheck(id) });
+  await platform.savingFiles?.(id, true);
+  try {
+    return await harvestFiles(tenant, workspace, `run:${id}`, { changedFrom: files.hashes, kept: files.kept, maxFirst: true, ...savedFileCheck(id) });
+  } finally {
+    await platform.savingFiles?.(id, false);
+  }
 }
 
 /** A run that ended saves its files after its record says so. */

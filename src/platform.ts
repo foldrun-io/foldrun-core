@@ -268,6 +268,9 @@ export interface PlatformHooks {
    *  on its record is resumed rather than destroyed and run again. Default:
    *  nothing is. */
   sandboxResumable(kind: string): boolean;
+  /** A run's files in storage/ are about to be saved (true), or are saved
+   *  (false): for a host that counts the workers a run takes down. */
+  savingFiles?(runId: string, on: boolean): Promise<void>;
   /** May this account's steps run on the platform's own model credential
    *  (the host's key or Claude login)? A hosted platform lets only its
    *  operator's accounts do so; every customer brings their own API key.
