@@ -57,6 +57,7 @@ import { stageRunInputs, type RunInputFile } from "./storage.ts";
 import { INPUTS_DIR, stagedLine } from "./run-inputs.ts";
 import { textBesideInputs } from "./input-text.ts";
 import { openPlain, readPlain, readPlainText, UnsafeFileError } from "./safe-open.ts";
+import { knownFdSha, knownFileSha, LARGE_FILE_BYTES } from "./file-sha.ts";
 
 /** What crosses the boundary. Everything in here is values — pre-resolved
  *  secrets in headers, assembled prompt, serializable MCP configs. */
@@ -404,7 +405,7 @@ export function hashTree(dir: string): Record<string, string> {
       if (!allowedBack(rel)) continue;
       const { fd } = openPlain(abs, { root: dir });
       try {
-        out[rel] = hashFd(fd, chunk);
+        out[rel] = knownFdSha(fd) ?? hashFd(fd, chunk);
       } finally { fs.closeSync(fd); }
     }
   };
@@ -704,7 +705,12 @@ export function applyContainerChanges(
         const { fd, st } = openPlain(abs, { root: containerWs });
         try {
           if (typeof baseline === "object" && existed && st.size > hashChunk.length &&
-              hashFd(fd, hashChunk) === (imported[posix] ?? baseline[posix])) continue;
+              (knownFdSha(fd) ?? hashFd(fd, hashChunk)) === (imported[posix] ?? baseline[posix])) continue;
+          // The same for a folder handed in: both hashed ahead (warmTree).
+          if (typeof baseline === "string" && existed && st.size >= LARGE_FILE_BYTES) {
+            const came = knownFdSha(fd);
+            if (came && came === (imported[posix] ?? knownFileSha(path.join(baseline, rel)))) continue;
+          }
           next = fs.readFileSync(fd);
         } finally { fs.closeSync(fd); }
       } catch (err) {
