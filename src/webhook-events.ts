@@ -22,7 +22,7 @@ export const WEBHOOK_EVENTS: readonly WebhookEventInfo[] = [
   { name: "completed", about: "a run completed (not sent for eval cases and adhoc runs)", run: true },
   { name: "blocked", about: "a run completed but its verdict is BLOCKED: the work refused itself", run: true },
   { name: "awaiting-approval", about: "a run is waiting on a person: a gate, or a question an agent asked (body reason: \"question\")", run: true },
-  { name: "quarantined", about: "a flow's disable_after: tripped and it has stopped firing", run: false },
+  { name: "quarantined", about: "a flow has stopped firing: its disable_after: tripped, or it has never completed and keeps failing the same way or lacks a secret", run: false },
   { name: "sla", about: "a run has passed its flow's sla: and is still going", run: false },
   { name: "budget", about: "a project has spent 80%, then 95%, of its budget: for the window", run: false },
   { name: "security", about: "the daily rescan found a new security finding", run: false },

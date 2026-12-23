@@ -9,10 +9,11 @@
 //   the burst is still being waited out   debounce:
 //   it arrived inside the window          throttle:
 //   the flow is switched off              disable_after:
+//   a new flow's secrets are not set      secrets:
 //   yesterday's run is still going        overlap: skip
 //   the platform was down at 05:00        catchup: none
 //
-// Six different reasons, all of them correct behaviour, none of them visible.
+// Seven different reasons, all of them correct behaviour, none of them visible.
 // Before this they were console lines on a box nobody reads.
 //
 // This is deliberately NOT the hook delivery log next door. That one answers
@@ -39,6 +40,8 @@ export type TriggerOutcome =
   | "throttled"
   | "debounced"
   | "quarantined"
+  /** The flow has never completed and secrets it needs are not set. */
+  | "missing-secrets"
   | "paused"
   | "halted"
   | "overlap-skipped"

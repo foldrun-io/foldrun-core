@@ -6022,6 +6022,13 @@ function noteRunDeleted(dir: string, runId: string) {
  * are re-read, and the index is rewritten if anything changed. A missing
  * or unreadable index is a full scan that leaves one behind.
  */
+/** Has this flow, by its stable identity (callbackIdentity), any completed run on record? */
+export function flowHasCompletedRun(tenant: string, workspace: string, identity: string): boolean {
+  const port = records(tenant, workspace);
+  if (port?.runCompleted) return port.runCompleted(tenant, workspace, identity);
+  return listRunSummaries(tenant, workspace).some((r) => r.status === "completed" && (r.flowIdentity ?? r.flow) === identity);
+}
+
 /** listRunSummaries without holding the event loop (see readRunAsync). */
 export async function listRunSummariesAsync(tenant: string, workspace: string): Promise<RunSummary[]> {
   const port = records(tenant, workspace);
