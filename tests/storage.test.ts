@@ -146,7 +146,7 @@ test("the workspace quota is enforced", async () => {
 
 // ---------- the run mirror ----------
 
-test("files are mirrored into the workspace for a run, and cost no extra bytes", async () => {
+test("files are mirrored into the workspace for a run, as its own copy", async () => {
   const bytes = Buffer.from("a price list");
   const rec = await putFile(TENANT, WS, "prices/2026.txt", bytes, "user:me");
   const brought = await materializeFiles(TENANT, WS);
@@ -154,16 +154,17 @@ test("files are mirrored into the workspace for a run, and cost no extra bytes",
   const mirrored = path.join(workspaceDir(TENANT, WS), "storage", "prices/2026.txt");
   assert.deepEqual(brought, ["prices/2026.txt"]);
   assert.deepEqual(fs.readFileSync(mirrored), bytes);
-  // Hardlinked, not copied: the mirror and the blob are one inode, so a large
-  // corpus does not double on the disk holding every other workspace.
-  assert.equal(
-    fs.statSync(mirrored).ino,
-    fs.statSync(blobPath(TENANT, WS, rec.sha)).ino,
-    "the mirror copied the bytes instead of linking them",
-  );
+  // Never the stored bytes themselves: a program that writes its file in place
+  // changed them, and every other file with the same ones (24 Dec 2026).
+  const blob = blobPath(TENANT, WS, rec.sha);
+  assert.notEqual(fs.statSync(mirrored).ino, fs.statSync(blob).ino);
 
-  // A second run brings nothing new in.
+  // A second run brings nothing new in, and replaces a link an older release made.
+  fs.rmSync(mirrored);
+  fs.linkSync(blob, mirrored);
   assert.deepEqual(await materializeFiles(TENANT, WS), []);
+  assert.notEqual(fs.statSync(mirrored).ino, fs.statSync(blob).ino);
+  assert.deepEqual(fs.readFileSync(mirrored), bytes);
 });
 
 test("what a run leaves in storage/ is harvested, stamped with the run", async () => {
