@@ -279,3 +279,11 @@ test("an entry whose authored half committed and whose state half failed commits
   assert.equal(conflictCopies.length, 1, `one conflict copy of b, not one per attempt (${conflictCopies.join(", ")})`);
   assert.equal(await text("memory/b.md"), "b person\n", "the head keeps the person's b");
 });
+
+test("a step's large file is not carried, but the project is marked for the reconcile", async () => {
+  await settleLifecycle();
+  const out = sandbox({ "agents/writer/outputs/big.bin": Buffer.alloc(9 * 1024 * 1024, 1), "agents/writer/outputs/mid.bin": Buffer.alloc(2 * 1024 * 1024, 2) });
+  applyContainerChanges(ws, out, {}, undefined, undefined, { revision: { tenant: T, runId: "run-large", step: "p" } });
+  assert.equal(needsReconcile(T, W), true);
+  assert.equal(fs.statSync(path.join(ws, "agents/writer/outputs/big.bin")).size, 9 * 1024 * 1024);
+});

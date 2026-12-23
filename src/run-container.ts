@@ -33,7 +33,7 @@ import { spawn, spawnSync } from "node:child_process";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { CAPTURE_CAP, isPlatformPath, type ApiSpec, type Effort, type ModelCall } from "./store.ts";
 import { divertedSummary, isDivertedPath, overlayTestWrites } from "./test-mode.ts";
-import { recordStepOutputs, pinRunBase, type RunBase, type StepWrite } from "./workspace-revisions.ts";
+import { recordStepOutputs, stepBytesBudget, pinRunBase, type RunBase, type StepWrite } from "./workspace-revisions.ts";
 import { dropCopy } from "./storage-copies.ts";
 import { copyBackKind, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
 import type { CallIo, EventExtra, ExecUsage } from "./step-exec.ts";
@@ -587,6 +587,29 @@ export function mergeAppends(was: Buffer | string | null, host: Buffer, next: Bu
   return Buffer.from(h.slice(0, end) + joined + stepAdded, "utf8");
 }
 
+/** A changed file this big is compared by hash and copied a piece at a time,
+ *  never held whole: three copies of one (the step's, what it was handed, the
+ *  project's) came to more than a worker has (24 Dec 2026). */
+const PIECEWISE_BYTES = 8 * 1024 * 1024;
+/** Above this an append is not merged: both versions are kept instead. */
+const MERGE_MAX_BYTES = 64 * 1024 * 1024;
+
+/** The whole of an open file written over `to`, a piece at a time. Same as
+ *  writeFileSync: the file at `to` keeps its inode and mode. */
+function copyFd(fd: number, to: string, chunk: Buffer): void {
+  const out = fs.openSync(to, "w");
+  try {
+    for (let at = 0; ; ) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, at);
+      if (!n) break;
+      for (let done = 0; done < n; ) done += fs.writeSync(out, chunk, done, n - done);
+      at += n;
+    }
+  } finally {
+    fs.closeSync(out);
+  }
+}
+
 export interface ApplyOptions {
   /** Never take back what is under this workspace-relative folder (with its
    *  trailing `/`) — a step's staged inputs (FOL-163): whatever it does in
@@ -628,6 +651,11 @@ export function applyContainerChanges(
   let scratch = 0;
   const examples: string[] = [];
   const written: StepWrite[] = [];
+  // Only the bytes the revision will carry are kept until the end; the rest are
+  // on the folder and the reconcile reads them there. Keeping every file's took
+  // the worker down on a step that wrote 1.2 GB, on each claim (24 Dec 2026).
+  const keeps = stepBytesBudget();
+  const wroteFile = (w: Omit<StepWrite, "after">, after: Buffer | null) => written.push({ ...w, after: after && keeps(w.path, after.length) ? after : null });
   // Files a sandbox: own job's reply copied into this sandbox mid-step
   // (delegate-tools.ts copyBackFiles), path → sha256 of what was written: for
   // those, that is what the step started from. The job's change is already on
@@ -659,6 +687,75 @@ export function applyContainerChanges(
     /* none copied back */
   }
   const hashChunk = Buffer.allocUnsafe(64 * 1024);
+  let copyChunk: Buffer | undefined;
+  // A large changed file, by hash and in pieces. The same decisions in the same
+  // order as the walk below makes on bytes. False: small enough to be merged or
+  // summed up after all, so the walk reads it.
+  const applyLarge = (fd: number, st: fs.Stats, rel: string, posix: string, kind: string, existed: boolean): boolean => {
+    const shaOf = (f: number) => knownFdSha(f) ?? hashFd(f, hashChunk);
+    const nextSha = shaOf(fd);
+    let was: string | null | undefined;
+    if (typeof baseline === "string") {
+      if (!existed) was = null;
+      else {
+        const handedFd = fs.openSync(path.join(baseline, rel), "r");
+        try { was = shaOf(handedFd); } finally { fs.closeSync(handedFd); }
+      }
+    } else if (baseline) was = existed ? baseline[posix] : null;
+    if (typeof imported[posix] === "string") was = imported[posix];
+    if (was === nextSha) return true;
+    const target = path.join(hostWs, rel);
+    const hostStat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (hostStat && !hostStat.isFile()) return true;
+    let hostSha: string | null = null;
+    if (hostStat) {
+      const host = openPlain(target, { root: hostWs, dev: hostStat.dev, ino: hostStat.ino, noParentLinks: true });
+      try { hostSha = shaOf(host.fd); } finally { fs.closeSync(host.fd); }
+    }
+    const wrote = () => {
+      if (was !== undefined && posix.startsWith("storage/")) dropCopy(hostWs, posix.slice("storage/".length));
+    };
+    if (hostSha === nextSha) {
+      if (!divert) wrote();
+      return true;
+    }
+    const hostMoved = was !== undefined && hostSha !== null && hostSha !== was;
+    const diverted = !!divert && isDivertedPath(rel);
+    if ((hostMoved || diverted) && Math.max(st.size, hostStat?.size ?? 0) <= MERGE_MAX_BYTES) return false;
+    const refused = kind === "data" ? null : (kind as RefusedPath["kind"]);
+    if (refused && opts.allowConfig) opts.onKept?.({ path: posix, kind: refused });
+    else if (refused) {
+      opts.onRefused?.({ path: posix, kind: refused });
+      return true;
+    }
+    copyChunk ??= Buffer.allocUnsafe(1024 * 1024);
+    const put = (to: string) => {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      copyFd(fd, to, copyChunk!);
+    };
+    if (hostMoved) {
+      const ext = path.extname(rel);
+      const conflictRel = `${rel.slice(0, rel.length - ext.length)}.conflict-${Date.now().toString(36)}${ext}`;
+      put(path.join(hostWs, conflictRel));
+      applied.push(conflictRel);
+      wroteFile({ path: conflictRel.replaceAll("\\", "/"), base: null }, null);
+      note?.(
+        `write-back conflict on ${posix}: it changed on the project while this agent ran — ` +
+          `kept the project's version; this agent's version is ${conflictRel.replaceAll("\\", "/")}`,
+      );
+      return true;
+    }
+    if (diverted) {
+      put(path.join(divert!.to, rel));
+      divert!.note(posix, `would have ${hostSha === null ? "created" : "written"} ${posix} (${st.size} bytes)`);
+      return true;
+    }
+    put(target);
+    wrote();
+    applied.push(rel);
+    wroteFile({ path: posix, base: hostSha, handed: was }, null);
+    return true;
+  };
   const walk = (dir: string, baselineDir?: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const abs = path.join(dir, entry.name);
@@ -711,6 +808,7 @@ export function applyContainerChanges(
             const came = knownFdSha(fd);
             if (came && came === (imported[posix] ?? knownFileSha(path.join(baseline, rel)))) continue;
           }
+          if (st.size >= PIECEWISE_BYTES && applyLarge(fd, st, rel, posix, kind, existed)) continue;
           next = fs.readFileSync(fd);
         } finally { fs.closeSync(fd); }
       } catch (err) {
@@ -781,7 +879,7 @@ export function applyContainerChanges(
           fs.mkdirSync(path.dirname(conflictAbs), { recursive: true });
           fs.writeFileSync(conflictAbs, next);
           applied.push(conflictRel);
-          written.push({ path: conflictRel.replaceAll("\\", "/"), base: null, after: next });
+          wroteFile({ path: conflictRel.replaceAll("\\", "/"), base: null }, next);
           note?.(
             `write-back conflict on ${rel.replaceAll("\\", "/")}: it changed on the project while this agent ran, ` +
               `and not only by appending — kept the project's version; this agent's version is ${conflictRel.replaceAll("\\", "/")}`,
@@ -807,7 +905,7 @@ export function applyContainerChanges(
       applied.push(rel);
       // The pinned base is what the folder held before this write (null: a new
       // file) — for an untouched path that is what the step was handed.
-      written.push({ path: rel.replaceAll("\\", "/"), base: hostNow ? sha(hostNow) : null, after: next, handed: foldedIn ? undefined : handed });
+      wroteFile({ path: rel.replaceAll("\\", "/"), base: hostNow ? sha(hostNow) : null, handed: foldedIn ? undefined : handed }, next);
     }
   };
   walk(containerWs, typeof baseline === "string" ? baseline : undefined);
