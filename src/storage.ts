@@ -1430,7 +1430,9 @@ async function putFileQuietly(
     onStored?: (fresh: boolean) => void;
     /** Asked under the lock before anything is named: true gives the save up
      *  with NotNeeded. */
-    unless?: () => boolean } = {},
+    unless?: () => boolean;
+    /** Another stored version these bytes may be made from, beside `baseline`. */
+    orFrom?: string } = {},
 ): Promise<FileRecord> {
   const dir = workspaceDir(tenant, workspace);
   // A long-running producer can pin the project before it starts work.
@@ -1508,7 +1510,7 @@ async function putFileQuietly(
       throw Object.assign(new Error("File already exists"), {status:409});
     }
     if (opts.baseline !== undefined && current?.sha !== sha &&
-        ((current?.sha ?? null) !== opts.baseline || conflictingPath(index.files, norm))) {
+        (((current?.sha ?? null) !== opts.baseline && (!current || current.sha !== opts.orFrom)) || conflictingPath(index.files, norm))) {
       // Derive a flat name so even a maximum-length original fits. Replays
       // reuse their copy, and a user who claimed the name keeps their bytes.
       const stem = "run-conflict-" + sha256(Buffer.from(JSON.stringify([by, norm, sha])));
@@ -2366,9 +2368,11 @@ async function keepUnsaved(tenant: string, workspace: string, record: FileRecord
     // the stored one, since an older run's edit was set aside when that came.
     const may = (await opts.unsaved()).filter((r) => r.handed[record.path] !== here && r.kept?.[record.path] !== here);
     if (editOnDisk(target) !== here) continue; // written again meanwhile
-    const owner = may.find((r) => r.handed[record.path] === (note ?? record.sha)) ?? may[0];
+    // An edit a run found there and built on counts too, once it is stored.
+    const from = note ?? record.sha;
+    const owner = may.find((r) => r.handed[record.path] === from || r.kept?.[record.path] === from) ?? may[0];
     if (!owner) return null;
-    const madeFrom = note ?? owner.handed[record.path] ?? null;
+    const madeFrom = note ?? (owner.kept?.[record.path] === record.sha ? record.sha : owner.handed[record.path] ?? null);
     const edit: KeptEdit = { sha: here, madeFrom, own: owner.self === true };
     if (madeFrom === record.sha) return edit;
     let fresh = false;
@@ -2379,9 +2383,13 @@ async function keepUnsaved(tenant: string, workspace: string, record: FileRecord
         baseline: madeFrom,
         secret: "the run’s secrets could not be checked when this file was saved",
         onStored: (isNew) => { fresh = isNew; },
+        unless: () => copySha(project, record.path) === here, // its own run just did
+      }).catch((err) => {
+        if (err instanceof NotNeeded) return null;
+        throw err;
       });
-      opts.onKept?.({ path: record.path, as: saved.path, runId: owner.id });
-      if (fresh) await announceFiles(tenant, workspace, [saved.path], by);
+      if (saved) opts.onKept?.({ path: record.path, as: saved.path, runId: owner.id });
+      if (saved && fresh) await announceFiles(tenant, workspace, [saved.path], by);
     } catch (err) {
       opsError("storage.unsaved_edit_kept", err, { tenant, workspace });
       return edit; // not saved, so not replaced
@@ -2565,6 +2573,8 @@ export async function harvestFiles(
       const record = await putFileQuietly(tenant, workspace, norm, bytes, by, {
         secret: why,
         baseline: opts.changedFrom ? (Object.hasOwn(opts.changedFrom, norm) ? opts.changedFrom[norm] : null) : undefined,
+        // The edit this run found there may be stored by now, by its own run.
+        orFrom: opts.kept?.[norm],
         onStored: (isNew) => {
           // Saved, under this name or as a conflict copy: from here on the file
           // on disk is a copy. After the save, never before: a note for bytes

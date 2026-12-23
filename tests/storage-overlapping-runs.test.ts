@@ -472,3 +472,44 @@ test("a file another run saves while this one uploads it is saved once", async (
   assert.deepEqual([one.saved, one.marked], [[], [{ path: "a.txt", why }]]);
   assert.deepEqual([listStorage(T, W)[0]!.by, listStorage(T, W)[0]!.secret], ["run:two", why]);
 });
+
+for (const third of [false, true]) {
+  test(`an edit built on what a live run then saved keeps its name${third ? ", a third run starting meanwhile" : ""}`, async () => {
+    await put("draft.txt", "v1");
+    const a: Record<string, string> = {};
+    await materializeFiles(T, W, a);
+    write("draft.txt", "e1");
+    const b: Record<string, string> = {};
+    const kept: Record<string, string> = {};
+    await materializeFiles(T, W, b, { kept, unsaved: async () => [{ id: "a", handed: a }] });
+    assert.deepEqual((await harvestFiles(T, W, "run:a", { changedFrom: a })).saved, ["draft.txt"]);
+    write("draft.txt", "e1+B");
+    dropCopy(workspaceDir(T, W), "draft.txt"); // as a step's copy-back leaves it
+    if (third) {
+      const older = { id: "0", handed: { "draft.txt": "1".repeat(64) } };
+      await materializeFiles(T, W, {}, { kept: {}, unsaved: async () => [older, { id: "b", handed: b, kept }] });
+      assert.equal(read("draft.txt"), "e1+B");
+    }
+    assert.deepEqual((await harvestFiles(T, W, "run:b", { changedFrom: b, kept })).saved, ["draft.txt"]);
+    assert.deepEqual(stored(), ["draft.txt"]);
+    assert.equal(await bytes("draft.txt"), "e1+B");
+  });
+}
+
+test("an edit its own run saves while it is being set aside, then deleted, does not come back", async (t) => {
+  const s3 = await onS3(t);
+  await put("draft.txt", "v1");
+  const handed: Record<string, string> = {};
+  await materializeFiles(T, W, handed);
+  write("draft.txt", "edited");
+  await put("draft.txt", "v2");
+  s3.beforeRequest = async (r) => {
+    if (r.method !== "PUT") return;
+    s3.beforeRequest = undefined;
+    const { saved } = await harvestFiles(T, W, "run:live", { changedFrom: handed });
+    await deleteFile(T, W, saved[0]!);
+  };
+  await materializeFiles(T, W, {}, { unsaved: async () => [{ id: "live", handed }] });
+  assert.deepEqual(stored(), ["draft.txt"]);
+  assert.equal(read("draft.txt"), "v2");
+});
