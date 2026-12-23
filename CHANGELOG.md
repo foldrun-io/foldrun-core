@@ -13,6 +13,23 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [95.0.0] — 2026-12-23
+
+### Breaking changes
+
+- `TriggerAdmission` from `@foldrun/core` — its declaration changed
+
+### New in the public API
+
+- `FlowSecrets` from `@foldrun/core`
+- `flowSecretsReader` from `@foldrun/core`
+- `WEB_PROVIDER_SECRETS` from `@foldrun/core`
+- `WEB_PROVIDER_SECRETS` from `@foldrun/core/providers`
+
+### First agent
+
+- say which secrets a flow still needs (#619) ([c3f1968](https://github.com/foldrun-io/foldrun-core/commit/c3f1968))
+
 ## [94.1.2] — 2026-12-23
 
 - fix(storage): a path that cannot be looked at stops no other file being saved ([ebb1c76](https://github.com/foldrun-io/foldrun-core/commit/ebb1c76))
