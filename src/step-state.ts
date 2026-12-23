@@ -81,6 +81,17 @@ export function clearStorageRecovery(root: string, runId: string): void {
   fs.rmSync(driveMarker(root, runId), { force: true });
 }
 
+/** The runs with files in storage/ on this disk that may not be saved yet. */
+export function storageRunsHere(root: string): string[] {
+  let ids: string[];
+  try {
+    ids = fs.readdirSync(path.join(root, "runs"));
+  } catch {
+    return [];
+  }
+  return ids.filter((id) => fs.existsSync(driveMarker(root, id)));
+}
+
 /** Legacy hash maps still protect conditional writes, but prove no disk ownership. */
 export async function readStorageBaseline(workspaceRoot: string, tenant: string | undefined, workspace: string, runId: string, mode: "harvest" | "recovery" = "harvest"): Promise<Record<string, string> | undefined> {
   let data = await getStepState(tenant, workspace, runId, "storage", "");

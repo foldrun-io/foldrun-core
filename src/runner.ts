@@ -115,6 +115,7 @@ import {
   EFFORT_LEVELS,
   checkFormatVersion,
   readRun,
+  readRunAsync,
   writeRun,
   runHasEnded,
   claimDigest,
@@ -167,8 +168,8 @@ import { libraryDir, libraryTools, libraryMemoryIndex } from "./library.ts";
 import { fingerprint, mergeRuntimes, parseRuntime, prepareRuntime, stepInstallEnv, type PreparedRuntime, type RuntimeSpec } from "./runtime.ts";
 import { buildInstallTool, INSTALL_TOOL } from "./install-tool.ts";
 import { dataRoot } from "./paths.ts";
-import { materializeFiles, harvestFiles, getFile } from "./storage.ts";
-import { readSecretHashes, writeSecretHashes, clearStorageRecovery, readStorageBaseline, writeStorageBaseline } from "./step-state.ts";
+import { materializeFiles, harvestFiles, getFile, type UnsavedRun } from "./storage.ts";
+import { readSecretHashes, writeSecretHashes, clearStorageRecovery, readStorageBaseline, storageRunsHere, writeStorageBaseline } from "./step-state.ts";
 import { chooseExecutor, ensureImage } from "./container.ts";
 import { stampBundle } from "./okf.ts";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
@@ -8197,6 +8198,25 @@ async function harvestRunFiles(tenant: string, workspace: string, id: string, ch
   return harvestFiles(tenant, workspace, `run:${id}`, { changedFrom, maxFirst: true, ...savedFileCheck(id) });
 }
 
+/** A run that ended saves its files after its record says so. */
+const SAVING_MS = 10 * 60_000;
+
+/** The other runs whose work in storage/ on this disk is not saved yet. */
+export async function unsavedRunsHere(root: string, tenant: string, workspace: string, self: string): Promise<UnsavedRun[]> {
+  const out: UnsavedRun[] = [];
+  for (const id of storageRunsHere(root)) {
+    if (id === self) continue;
+    if (!drivingRuns.has(id)) {
+      const run = await readRunAsync(tenant, workspace, id);
+      // Ended elsewhere, or long ago: nobody will save what it left here.
+      if (!run || (run.finishedAt && Date.now() - Date.parse(run.finishedAt) > SAVING_MS)) continue;
+    }
+    const handed = await readStorageBaseline(root, tenant, workspace, id, "recovery");
+    if (handed) out.push({ id, handed });
+  }
+  return out;
+}
+
 function logHarvestError(step: StepRecord | undefined, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   step?.events.push({ t: new Date().toISOString(), type: "error", text: `files: ${message}` });
@@ -8928,7 +8948,14 @@ function driveRunInner(
       }
       try {
         const baseline: Record<string, string> = {};
-        const brought = await materializeFiles(tenant, workspace, baseline);
+        const brought = await materializeFiles(tenant, workspace, baseline, {
+          unsaved: () => unsavedRunsHere(runRoot, tenant, workspace, run.id),
+          onKept: (k) => fileStep?.events.push({
+            t: new Date().toISOString(),
+            type: "info",
+            text: `files: run ${k.runId} was still changing ${k.path}, which has a newer version now; its version is kept as ${k.as}`,
+          }),
+        });
         driveBaseline = baseline;
         if (brought.length) {
           fileStep?.events.push({
@@ -11250,6 +11277,7 @@ function driveRunInner(
             for (const e of errors) {
               last?.events.push({ t: new Date().toISOString(), type: "error", text: `files: ${e}` });
             }
+            if (driveBaseline && !errors.length) clearStorageRecovery(runRoot, run.id);
           } catch {
             // same rule as archive(): bookkeeping never fails a finished run
           }
