@@ -1099,6 +1099,8 @@ export async function reconcileAll(opts: { by?: string; tenants?: string[] } = {
 /** A file this big is sent to the store from disk, never read whole. */
 const LARGE_FILE = 8 * 1024 * 1024;
 const LARGE_PIN_TTL_MS = 30 * 60_000;
+/** Files of one revision read from the store at once (revisionSnapshot). */
+const SNAPSHOT_LANES = 8;
 
 interface FolderFile {
   abs: string;
@@ -2242,15 +2244,30 @@ async function revisionSnapshot(tenant: string, workspace: string, id: string, r
   const r = await deps.revisions.revision({ tenant, workspace }, id);
   if (!r) return null;
   const m = await loadManifest(deps, tenant, r.authored);
-  const out: DeployFile[] = [];
-  for (const [p, e] of Object.entries(m.files).sort(([a], [b]) => a.localeCompare(b))) {
-    if (root && p !== root && !p.startsWith(root + "/")) continue;
+  const wanted = Object.entries(m.files).filter(([p]) => !root || p === root || p.startsWith(root + "/")).sort(([a], [b]) => a.localeCompare(b));
+  const out = new Array<DeployFile | null>(wanted.length).fill(null);
+  const read = async (i: number) => {
+    const [p, e] = wanted[i];
     const b = await blobBytes(deps, tenant, e.sha);
     if (!b) throw new BlobMissing(p, e.sha);
-    const file = restoreFile(p, b);
-    if (file) out.push(file);
-  }
-  return { files: out, trackSkillAssets: m.trackSkillAssets === true };
+    out[i] = restoreFile(p, b);
+  };
+  // Side by side (24 Dec 2026): one after another, a Project of 5,344 files
+  // took 131 s from S3, past the two minutes its Git commit has, every time.
+  // A file past LARGE_FILE is read alone, after the lanes.
+  const small: number[] = [], large: number[] = [];
+  wanted.forEach(([, e], i) => (e.size <= LARGE_FILE ? small : large).push(i));
+  let next = 0, failed = false;
+  const lane = async () => {
+    while (!failed && next < small.length) {
+      try { await read(small[next++]); }
+      catch (err) { failed = true; throw err; }
+    }
+  };
+  const done = await Promise.allSettled(Array.from({ length: Math.min(SNAPSHOT_LANES, small.length) }, lane));
+  for (const d of done) if (d.status === "rejected") throw d.reason;
+  for (const i of large) await read(i);
+  return { files: out.filter((f) => f !== null), trackSkillAssets: m.trackSkillAssets === true };
 }
 
 /** Restore = a NEW revision pointing at an old one's blobs. History is kept;
