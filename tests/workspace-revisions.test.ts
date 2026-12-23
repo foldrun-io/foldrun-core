@@ -337,6 +337,31 @@ function loseBlob(content: string): void {
   fs.rmSync(path.join(root, ".objects", hit!));
 }
 
+test("a snapshot reads its files side by side, a few at a time, and answers them in path order", async () => {
+  setRevisionBackend(deps, ON);
+  const paths = Array.from({ length: 40 }, (_, i) => `knowledge/n${String(i).padStart(2, "0")}.md`);
+  for (const [i, p] of paths.entries()) writeWorkspaceFile(T, W, p, `note ${i}\n`, { by: "user:a", message: "notes" });
+  await flushRevisions();
+  const [rev] = await listRevisionSummaries(T, W);
+  let now = 0, most = 0;
+  const slow = new Proxy(deps.blobs, { get(target, name) {
+    const v = Reflect.get(target, name);
+    if (typeof v !== "function") return v;
+    if (name !== "get") return v.bind(target);
+    return async (...args: unknown[]) => {
+      most = Math.max(most, ++now);
+      await new Promise((r) => setTimeout(r, 5));
+      try { return await v.apply(target, args); } finally { now--; }
+    };
+  } });
+  setRevisionBackend({ ...deps, blobs: slow }, ON);
+  // The project's own index.md and log.md are there too.
+  const files = (await snapshotFiles(T, W, rev.id, "knowledge"))!.filter((f) => /\/n\d\d\.md$/.test(f.path));
+  assert.deepEqual(files.map((f) => f.path), paths);
+  assert.deepEqual(files.map((f) => f.content), paths.map((_, i) => `note ${i}\n`));
+  assert.ok(most > 1 && most <= 8, `${most} reads at once`);
+});
+
 test("a revision one of whose blobs is missing has no snapshot: never a tree that silently lacks the file", async () => {
   setRevisionBackend(deps, ON);
   writeWorkspaceFile(T, W, "memory/notes.md", "kept only here\n", { by: "user:a", message: "first" });
