@@ -1,0 +1,220 @@
+{
+ "cases": [
+  {
+   "name": "every block, drawn mark, en",
+   "lang": "en",
+   "brand": {
+    "name": "Example",
+    "domain": "example.test",
+    "ink": "#0A0A0A",
+    "paper": "#FAFAFA",
+    "accent": "#0A0A0A",
+    "logoUrl": "",
+    "fontUrl": "",
+    "dashboard": "https://app.example.test",
+    "console": "https://app.example.test",
+    "support": "help@example.test"
+   },
+   "mail": {
+    "subject": "Your sign-in code\r\nX: 1",
+    "preheader": "Enter this code.",
+    "heading": "Your sign-in code",
+    "blocks": [
+     {
+      "p": "Enter this code.\n<b>&\"'"
+     },
+     {
+      "code": "123456"
+     },
+     {
+      "button": {
+       "label": "Go",
+       "url": "https://app.example.test/x?a=1&b=2"
+      }
+     },
+     {
+      "facts": [
+       [
+        "Plan",
+        "Pro"
+       ],
+       [
+        "نام",
+        "سازمان"
+       ]
+      ]
+     },
+     {
+      "list": [
+       "10.0.0.1",
+       "10.0.0.2"
+      ]
+     },
+     {
+      "note": "Enter this code."
+     },
+     {
+      "button": {
+       "label": "bad",
+       "url": "javascript:alert(1)"
+      }
+     }
+    ],
+    "reason": "R <x>",
+    "unsubscribe": "https://app.example.test/u?t=1",
+    "oneClick": "https://app.example.test/v1/u?t=1",
+    "manage": "https://app.example.test/m"
+   },
+   "want": {
+    "subject": "Your sign-in code X: 1",
+    "html": "<!doctype html>\n<html lang=\"en\" dir=\"ltr\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light\">\n<meta name=\"supported-color-schemes\" content=\"light\">\n<title>Your sign-in code\r\nX: 1</title>\n\n</head>\n<body dir=\"ltr\" style=\"margin:0;padding:0;background:#FAFAFA;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;-webkit-text-size-adjust:100%\">\n<div style=\"display:none;max-height:0;overflow:hidden;opacity:0;color:transparent\">Enter this code.</div>\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#FAFAFA\">\n<tr><td align=\"center\" style=\"padding:32px 16px\">\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" dir=\"ltr\" style=\"max-width:520px\">\n<tr><td style=\"padding:0 4px 20px;text-align:left\">\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>\n<td valign=\"middle\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" dir=\"ltr\" style=\"border-collapse:separate\"><tr><td width=\"7\" height=\"28\" style=\"width:7px;height:28px;background:#0A0A0A;border-radius:4px;font-size:0;line-height:0\">&nbsp;</td><td width=\"6\" style=\"width:6px;font-size:0;line-height:0\">&nbsp;</td><td width=\"10\" valign=\"middle\" style=\"width:10px\"><div style=\"width:10px;height:10px;background:#0A0A0A;border-radius:5px;font-size:0;line-height:0\">&nbsp;</div></td></tr></table></td>\n<td valign=\"middle\" style=\"padding-left:10px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:16px;font-weight:700;color:#0A0A0A\">Example</td>\n</tr></table>\n</td></tr>\n<tr><td style=\"background:#FFFFFF;border:1px solid #EAEAEA;border-radius:12px;padding:32px 28px;text-align:left;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif\">\n<h1 style=\"margin:0 0 16px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:20px;line-height:30px;font-weight:700;color:#111111\">Your sign-in code</h1>\n<p style=\"margin:0 0 16px;font-size:14px;line-height:24px;color:#333333\">Enter this code.<br>&lt;b&gt;&amp;&quot;&#39;</p>\n<div dir=\"ltr\" style=\"margin:0 0 20px;padding:16px 0;background:#F4F4F4;border:1px solid #EAEAEA;border-radius:8px;text-align:center;font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:30px;font-weight:600;letter-spacing:8px;color:#0A0A0A\">123456</div>\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin:4px 0 20px\"><tr><td style=\"background:#0A0A0A;border-radius:6px\"><a href=\"https://app.example.test/x?a=1&amp;b=2\" target=\"_blank\" rel=\"noopener\" style=\"display:inline-block;padding:10px 20px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:14px;font-weight:600;line-height:20px;color:#FFFFFF;text-decoration:none;border-radius:6px\">Go</a></td></tr></table>\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin:0 0 20px;border:1px solid #EAEAEA;border-radius:8px;border-collapse:separate\"><tr><td style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#666666;text-align:left;\">Plan</td><td dir=\"auto\" style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#111111;font-weight:600;text-align:right;\">Pro</td></tr><tr><td style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#666666;text-align:left;border-top:1px solid #EAEAEA;\">نام</td><td dir=\"auto\" style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#111111;font-weight:600;text-align:right;border-top:1px solid #EAEAEA;\">سازمان</td></tr></table>\n<div dir=\"ltr\" style=\"margin:0 0 20px;padding:12px 14px;background:#F4F4F4;border-radius:8px;font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:13px;line-height:22px;color:#111111;text-align:left\">10.0.0.1<br>10.0.0.2</div>\n<p style=\"margin:0 0 16px;font-size:12px;line-height:20px;color:#666666\">Enter this code.</p>\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin:4px 0 20px\"><tr><td style=\"background:#0A0A0A;border-radius:6px\"><a href=\"#\" target=\"_blank\" rel=\"noopener\" style=\"display:inline-block;padding:10px 20px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:14px;font-weight:600;line-height:20px;color:#FFFFFF;text-decoration:none;border-radius:6px\">bad</a></td></tr></table>\n</td></tr>\n<tr><td style=\"padding:20px 4px 0;text-align:left;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:12px;line-height:20px;color:#666666\"><p style=\"margin:0 0 8px\">R &lt;x&gt;</p><p style=\"margin:0 0 8px\"><a href=\"https://app.example.test/m\" style=\"color:#666666;text-decoration:underline\">Notification settings</a> &nbsp;·&nbsp; <a href=\"https://app.example.test/u?t=1\" style=\"color:#666666;text-decoration:underline\">Unsubscribe from this email</a></p><p style=\"margin:0\">Example · <a href=\"https://example.test\" style=\"color:#666666;text-decoration:none\">example.test</a> · <a href=\"mailto:help@example.test\" style=\"color:#666666;text-decoration:none\">help@example.test</a></p></td></tr>\n</table>\n</td></tr>\n</table>\n</body>\n</html>\n",
+    "text": "Your sign-in code\n\nEnter this code.\n<b>&\"'\n\n123456\n\nGo:\nhttps://app.example.test/x?a=1&b=2\n\nPlan: Pro\nنام: سازمان\n\n10.0.0.1\n10.0.0.2\n\nEnter this code.\n\nbad:\njavascript:alert(1)\n\n--\nR <x>\nNotification settings: https://app.example.test/m\nUnsubscribe from this email: https://app.example.test/u?t=1\nExample · example.test · help@example.test\n",
+    "headers": {
+     "List-Unsubscribe": "<https://app.example.test/v1/u?t=1>",
+     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+    }
+   }
+  },
+  {
+   "name": "logo and font, no links, en",
+   "lang": "en",
+   "brand": {
+    "name": "Example",
+    "domain": "example.test",
+    "ink": "#0A0A0A",
+    "paper": "#FAFAFA",
+    "accent": "#0A0A0A",
+    "logoUrl": "https://app.example.test/m.png",
+    "fontUrl": "https://app.example.test/v.woff2",
+    "dashboard": "https://app.example.test",
+    "console": "https://app.example.test",
+    "support": "help@example.test"
+   },
+   "mail": {
+    "subject": "Your sign-in code",
+    "preheader": "Enter this code.",
+    "heading": "Your sign-in code",
+    "blocks": [
+     {
+      "p": "Enter this code."
+     }
+    ],
+    "reason": "R"
+   },
+   "want": {
+    "subject": "Your sign-in code",
+    "html": "<!doctype html>\n<html lang=\"en\" dir=\"ltr\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light\">\n<meta name=\"supported-color-schemes\" content=\"light\">\n<title>Your sign-in code</title>\n<style>@font-face{font-family:Vazirmatn;font-style:normal;font-weight:100 900;font-display:swap;src:url(https://app.example.test/v.woff2) format(\"woff2\")}</style>\n</head>\n<body dir=\"ltr\" style=\"margin:0;padding:0;background:#FAFAFA;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;-webkit-text-size-adjust:100%\">\n<div style=\"display:none;max-height:0;overflow:hidden;opacity:0;color:transparent\">Enter this code.</div>\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#FAFAFA\">\n<tr><td align=\"center\" style=\"padding:32px 16px\">\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" dir=\"ltr\" style=\"max-width:520px\">\n<tr><td style=\"padding:0 4px 20px;text-align:left\">\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>\n<td valign=\"middle\"><img src=\"https://app.example.test/m.png\" width=\"28\" height=\"28\" alt=\"Example\" style=\"display:block;border:0;outline:none;width:28px;height:28px\"></td>\n<td valign=\"middle\" style=\"padding-left:10px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:16px;font-weight:700;color:#0A0A0A\">Example</td>\n</tr></table>\n</td></tr>\n<tr><td style=\"background:#FFFFFF;border:1px solid #EAEAEA;border-radius:12px;padding:32px 28px;text-align:left;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif\">\n<h1 style=\"margin:0 0 16px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:20px;line-height:30px;font-weight:700;color:#111111\">Your sign-in code</h1>\n<p style=\"margin:0 0 16px;font-size:14px;line-height:24px;color:#333333\">Enter this code.</p>\n</td></tr>\n<tr><td style=\"padding:20px 4px 0;text-align:left;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:12px;line-height:20px;color:#666666\"><p style=\"margin:0 0 8px\">R</p><p style=\"margin:0\">Example · <a href=\"https://example.test\" style=\"color:#666666;text-decoration:none\">example.test</a> · <a href=\"mailto:help@example.test\" style=\"color:#666666;text-decoration:none\">help@example.test</a></p></td></tr>\n</table>\n</td></tr>\n</table>\n</body>\n</html>\n",
+    "text": "Your sign-in code\n\nEnter this code.\n\n--\nR\nExample · example.test · help@example.test\n",
+    "headers": {}
+   }
+  },
+  {
+   "name": "every block, drawn mark, fa",
+   "lang": "fa",
+   "brand": {
+    "name": "Example",
+    "domain": "example.test",
+    "ink": "#0A0A0A",
+    "paper": "#FAFAFA",
+    "accent": "#0A0A0A",
+    "logoUrl": "",
+    "fontUrl": "",
+    "dashboard": "https://app.example.test",
+    "console": "https://app.example.test",
+    "support": "help@example.test"
+   },
+   "mail": {
+    "subject": "کد ورود شما\r\nX: 1",
+    "preheader": "این کد را وارد کنید.",
+    "heading": "کد ورود شما",
+    "blocks": [
+     {
+      "p": "این کد را وارد کنید.\n<b>&\"'"
+     },
+     {
+      "code": "123456"
+     },
+     {
+      "button": {
+       "label": "Go",
+       "url": "https://app.example.test/x?a=1&b=2"
+      }
+     },
+     {
+      "facts": [
+       [
+        "Plan",
+        "Pro"
+       ],
+       [
+        "نام",
+        "سازمان"
+       ]
+      ]
+     },
+     {
+      "list": [
+       "10.0.0.1",
+       "10.0.0.2"
+      ]
+     },
+     {
+      "note": "این کد را وارد کنید."
+     },
+     {
+      "button": {
+       "label": "bad",
+       "url": "javascript:alert(1)"
+      }
+     }
+    ],
+    "reason": "R <x>",
+    "unsubscribe": "https://app.example.test/u?t=1",
+    "oneClick": "https://app.example.test/v1/u?t=1",
+    "manage": "https://app.example.test/m"
+   },
+   "want": {
+    "subject": "کد ورود شما X: 1",
+    "html": "<!doctype html>\n<html lang=\"fa\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light\">\n<meta name=\"supported-color-schemes\" content=\"light\">\n<title>کد ورود شما\r\nX: 1</title>\n\n</head>\n<body dir=\"rtl\" style=\"margin:0;padding:0;background:#FAFAFA;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;-webkit-text-size-adjust:100%\">\n<div style=\"display:none;max-height:0;overflow:hidden;opacity:0;color:transparent\">این کد را وارد کنید.</div>\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#FAFAFA\">\n<tr><td align=\"center\" style=\"padding:32px 16px\">\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" dir=\"rtl\" style=\"max-width:520px\">\n<tr><td style=\"padding:0 4px 20px;text-align:right\">\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>\n<td valign=\"middle\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" dir=\"ltr\" style=\"border-collapse:separate\"><tr><td width=\"7\" height=\"28\" style=\"width:7px;height:28px;background:#0A0A0A;border-radius:4px;font-size:0;line-height:0\">&nbsp;</td><td width=\"6\" style=\"width:6px;font-size:0;line-height:0\">&nbsp;</td><td width=\"10\" valign=\"middle\" style=\"width:10px\"><div style=\"width:10px;height:10px;background:#0A0A0A;border-radius:5px;font-size:0;line-height:0\">&nbsp;</div></td></tr></table></td>\n<td valign=\"middle\" style=\"padding-right:10px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:16px;font-weight:700;color:#0A0A0A\">Example</td>\n</tr></table>\n</td></tr>\n<tr><td style=\"background:#FFFFFF;border:1px solid #EAEAEA;border-radius:12px;padding:32px 28px;text-align:right;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif\">\n<h1 style=\"margin:0 0 16px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:20px;line-height:30px;font-weight:700;color:#111111\">کد ورود شما</h1>\n<p style=\"margin:0 0 16px;font-size:14px;line-height:24px;color:#333333\">این کد را وارد کنید.<br>&lt;b&gt;&amp;&quot;&#39;</p>\n<div dir=\"ltr\" style=\"margin:0 0 20px;padding:16px 0;background:#F4F4F4;border:1px solid #EAEAEA;border-radius:8px;text-align:center;font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:30px;font-weight:600;letter-spacing:8px;color:#0A0A0A\">123456</div>\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin:4px 0 20px\"><tr><td style=\"background:#0A0A0A;border-radius:6px\"><a href=\"https://app.example.test/x?a=1&amp;b=2\" target=\"_blank\" rel=\"noopener\" style=\"display:inline-block;padding:10px 20px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:14px;font-weight:600;line-height:20px;color:#FFFFFF;text-decoration:none;border-radius:6px\">Go</a></td></tr></table>\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin:0 0 20px;border:1px solid #EAEAEA;border-radius:8px;border-collapse:separate\"><tr><td style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#666666;text-align:right;\">Plan</td><td dir=\"auto\" style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#111111;font-weight:600;text-align:left;\">Pro</td></tr><tr><td style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#666666;text-align:right;border-top:1px solid #EAEAEA;\">نام</td><td dir=\"auto\" style=\"padding:10px 14px;font-size:13px;line-height:20px;color:#111111;font-weight:600;text-align:left;border-top:1px solid #EAEAEA;\">سازمان</td></tr></table>\n<div dir=\"ltr\" style=\"margin:0 0 20px;padding:12px 14px;background:#F4F4F4;border-radius:8px;font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:13px;line-height:22px;color:#111111;text-align:left\">10.0.0.1<br>10.0.0.2</div>\n<p style=\"margin:0 0 16px;font-size:12px;line-height:20px;color:#666666\">این کد را وارد کنید.</p>\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin:4px 0 20px\"><tr><td style=\"background:#0A0A0A;border-radius:6px\"><a href=\"#\" target=\"_blank\" rel=\"noopener\" style=\"display:inline-block;padding:10px 20px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:14px;font-weight:600;line-height:20px;color:#FFFFFF;text-decoration:none;border-radius:6px\">bad</a></td></tr></table>\n</td></tr>\n<tr><td style=\"padding:20px 4px 0;text-align:right;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:12px;line-height:20px;color:#666666\"><p style=\"margin:0 0 8px\">R &lt;x&gt;</p><p style=\"margin:0 0 8px\"><a href=\"https://app.example.test/m\" style=\"color:#666666;text-decoration:underline\">تنظیم اعلان‌ها</a> &nbsp;·&nbsp; <a href=\"https://app.example.test/u?t=1\" style=\"color:#666666;text-decoration:underline\">لغو اشتراک این ایمیل</a></p><p style=\"margin:0\">Example · <a href=\"https://example.test\" style=\"color:#666666;text-decoration:none\">example.test</a> · <a href=\"mailto:help@example.test\" style=\"color:#666666;text-decoration:none\">help@example.test</a></p></td></tr>\n</table>\n</td></tr>\n</table>\n</body>\n</html>\n",
+    "text": "کد ورود شما\n\nاین کد را وارد کنید.\n<b>&\"'\n\n123456\n\nGo:\nhttps://app.example.test/x?a=1&b=2\n\nPlan: Pro\nنام: سازمان\n\n10.0.0.1\n10.0.0.2\n\nاین کد را وارد کنید.\n\nbad:\njavascript:alert(1)\n\n--\nR <x>\nتنظیم اعلان‌ها: https://app.example.test/m\nلغو اشتراک این ایمیل: https://app.example.test/u?t=1\nExample · example.test · help@example.test\n",
+    "headers": {
+     "List-Unsubscribe": "<https://app.example.test/v1/u?t=1>",
+     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+    }
+   }
+  },
+  {
+   "name": "logo and font, no links, fa",
+   "lang": "fa",
+   "brand": {
+    "name": "Example",
+    "domain": "example.test",
+    "ink": "#0A0A0A",
+    "paper": "#FAFAFA",
+    "accent": "#0A0A0A",
+    "logoUrl": "https://app.example.test/m.png",
+    "fontUrl": "https://app.example.test/v.woff2",
+    "dashboard": "https://app.example.test",
+    "console": "https://app.example.test",
+    "support": "help@example.test"
+   },
+   "mail": {
+    "subject": "کد ورود شما",
+    "preheader": "این کد را وارد کنید.",
+    "heading": "کد ورود شما",
+    "blocks": [
+     {
+      "p": "این کد را وارد کنید."
+     }
+    ],
+    "reason": "R"
+   },
+   "want": {
+    "subject": "کد ورود شما",
+    "html": "<!doctype html>\n<html lang=\"fa\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light\">\n<meta name=\"supported-color-schemes\" content=\"light\">\n<title>کد ورود شما</title>\n<style>@font-face{font-family:Vazirmatn;font-style:normal;font-weight:100 900;font-display:swap;src:url(https://app.example.test/v.woff2) format(\"woff2\")}</style>\n</head>\n<body dir=\"rtl\" style=\"margin:0;padding:0;background:#FAFAFA;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;-webkit-text-size-adjust:100%\">\n<div style=\"display:none;max-height:0;overflow:hidden;opacity:0;color:transparent\">این کد را وارد کنید.</div>\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#FAFAFA\">\n<tr><td align=\"center\" style=\"padding:32px 16px\">\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" dir=\"rtl\" style=\"max-width:520px\">\n<tr><td style=\"padding:0 4px 20px;text-align:right\">\n<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>\n<td valign=\"middle\"><img src=\"https://app.example.test/m.png\" width=\"28\" height=\"28\" alt=\"Example\" style=\"display:block;border:0;outline:none;width:28px;height:28px\"></td>\n<td valign=\"middle\" style=\"padding-right:10px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:16px;font-weight:700;color:#0A0A0A\">Example</td>\n</tr></table>\n</td></tr>\n<tr><td style=\"background:#FFFFFF;border:1px solid #EAEAEA;border-radius:12px;padding:32px 28px;text-align:right;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif\">\n<h1 style=\"margin:0 0 16px;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:20px;line-height:30px;font-weight:700;color:#111111\">کد ورود شما</h1>\n<p style=\"margin:0 0 16px;font-size:14px;line-height:24px;color:#333333\">این کد را وارد کنید.</p>\n</td></tr>\n<tr><td style=\"padding:20px 4px 0;text-align:right;font-family:Vazirmatn, Tahoma, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:12px;line-height:20px;color:#666666\"><p style=\"margin:0 0 8px\">R</p><p style=\"margin:0\">Example · <a href=\"https://example.test\" style=\"color:#666666;text-decoration:none\">example.test</a> · <a href=\"mailto:help@example.test\" style=\"color:#666666;text-decoration:none\">help@example.test</a></p></td></tr>\n</table>\n</td></tr>\n</table>\n</body>\n</html>\n",
+    "text": "کد ورود شما\n\nاین کد را وارد کنید.\n\n--\nR\nExample · example.test · help@example.test\n",
+    "headers": {}
+   }
+  }
+ ]
+}

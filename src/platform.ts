@@ -12,6 +12,7 @@
 // and calls registerPlatform() once at boot. A process that forgets to is a
 // local install — which is exactly the failure that is safe.
 
+import type { MailBrand, MailLang } from "./mail-layout.ts";
 import type { SupplyAnswer, SupplyProviderName } from "./model-supply.ts";
 import type { FlowInfo, FlowStep, RunRecord } from "./store.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "./run-container.ts";
@@ -69,6 +70,10 @@ export interface MailFace {
    *  and its `key` only when both are the install's own mail keys (a brand's
    *  own mail account, FOL-539) — an account's own credential stays. */
   sender(mail: { key: string; from: string }): { key: string; from: string };
+  /** The brand the mail's layout wears (mail-layout.ts), and the language it
+   *  is written in. Absent: foldrun's, in English. */
+  brand?: MailBrand;
+  lang?: MailLang;
 }
 
 export interface PlatformHooks {
