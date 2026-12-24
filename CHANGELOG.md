@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [96.0.0] — 2026-12-24
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### fix
+
+- a step's large files are collected in pieces (#621) ([bd99039](https://github.com/foldrun-io/foldrun-core/commit/bd99039))
+
 ## [95.0.0] — 2026-12-23
 
 ### Breaking changes
