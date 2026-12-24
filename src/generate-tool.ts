@@ -6,14 +6,15 @@ import { z } from "zod";
 import { operatorEndpoint } from "./operator.ts";
 import { GENERATE_FORMATS } from "./frontmatter-fields.ts";
 
-import { GENERATE_HELP, GENERATE_TEMPLATES, generateName, generateSource } from "./generate-input.ts";
+import { GENERATE_HELP, GENERATE_TEMPLATES, generateName } from "./generate-input.ts";
+import { generateSource } from "./generate-source.ts";
 export const GENERATE_TOOL = "mcp__foldrun_generate__generate";
 export { generateName };
 
 export function buildGenerateTools(egress: string | null | undefined, workspaceRoot: string, send = fetch, spend: SideSpend = { usd: 0 }) {
   const generate = tool(
     "generate",
-    `${GENERATE_HELP}\nsource: instead of those three, a file in the project that you keep and edit: a .json spec, an .html page, an .svg or .md. Pictures it names by path go with it (a slide's image: "logo.png"). Best for a deck or a design: change the source, then make the file again with replace.`,
+    `${GENERATE_HELP}\nsource: instead of those three, a file in the project that you keep and edit: a .json spec, an .html page (page.html#id for one board of it), an .svg or .md. Pictures it names by path go with it (a slide's image: "logo.png"). Best for a deck or a design: change the source, then make the file again with replace.`,
     {
       format: z.enum(GENERATE_FORMATS),
       name: z.string().describe("Filename with extension"),

@@ -26,7 +26,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildGenerateTools } from "../src/generate-tool.ts";
-import { generateSource } from "../src/generate-input.ts";
+import { generateSource } from "../src/generate-source.ts";
 test("cloud lease writes once under workspace storage, local agent refuses", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "generate-"));
   const token = "t".repeat(24);
@@ -208,6 +208,7 @@ test("a source file carries its own pictures, and nothing from outside its folde
 
   assert.deepEqual(generateSource(put("a.md", "# سلام"), root), { markdown: "# سلام" });
   assert.deepEqual(generateSource(put("a.svg", "<svg/>"), root), { spec: { svg: "<svg/>" } });
+  assert.deepEqual(generateSource(put("two.html", "<p>") + "#a", root), { spec: { html: "<p>", artboard: "a" } });
   for (const [name, body, why] of [
     ["b.json", "{", /not valid JSON/],
     ["b.json", JSON.stringify({ slides: [{ image: path.join(outside, "secret.png") }] }), /outside this folder/],

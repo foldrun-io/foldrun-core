@@ -48,7 +48,7 @@
       "./local-resources",
       "./resources",
       "./frontmatter-read",
-      "./generate-input",
+      "./generate-source",
       "./frontmatter-json-schema",
       "./project-vocabulary",
       "./source-links",
