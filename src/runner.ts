@@ -2727,12 +2727,12 @@ export function pricedCost(
   out: { costUsd: number | null; usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number } | null; turnsCostUsd?: number | null; spend?: ModelSpend[] },
   push: (type: "info" | "error", text: string) => void = () => {},
 ): { usd: number | null; estimated?: true } {
-  const known = out.spend?.length ? spendCost(out.spend, model, (m) => priceFrom(from, m), (m) => tokenPriceOf(findModel(from.catalog, m))) : null;
+  const known = out.spend?.length ? spendCost(out.spend, model, (m) => priceFrom(from, m), (m) => tokenPriceOf(findModel(from.catalog, m)), knownPrice) : null;
   if (known) {
     if (out.costUsd !== null && Math.abs(known.usd - out.costUsd) > 0.000001) push("info", `cost at list price: $${known.usd.toFixed(6)} (sdk said $${out.costUsd.toFixed(6)})`);
     return known;
   }
-  // No calls by model (a sandbox from before they were sent), or one with no price.
+  // No calls by model (a sandbox from before they were sent), or one with no price and no guess at it.
   const own = priceFrom(from, model);
   if (!own || !out.usage) return { usd: out.costUsd, ...(out.costUsd ? { estimated: true as const } : {}) };
   // Turns each at its own model's rate, some of them guessed from a name.
@@ -6842,7 +6842,7 @@ async function runStepBody(
             { ...hostSafeEnv(), ...declaredEnv(stepSecrets), ...env, ...sdkEnv },
             push,
             (spend) => {
-              const known = spendCost(spend, null, (m) => priceFrom(pricesOf(fallback, catalogNow(fallback)), m));
+              const known = spendCost(spend, null, (m) => priceFrom(pricesOf(fallback, catalogNow(fallback)), m), undefined, knownPrice);
               if (!known || known.estimated) consultEstimated = true;
               return known?.usd ?? null;
             },

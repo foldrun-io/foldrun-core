@@ -110,9 +110,10 @@ const sameModel = (a: string, b: string) => {
   return x.includes(y) || y.includes(x);
 };
 
-/** What it costs at list price, or null when any model in it has no known
- *  price: part of a cost is not the cost. The model that answered is priced,
- *  else the name it was asked by. `sentAs`: the id the step's own model was
+/** What it costs at list price. A model with no known price is priced by
+ *  `guess` (from its name) and the whole said to be an estimate; null when
+ *  that cannot either, or nothing here has a known price: part of a cost is
+ *  not the cost. The model that answered is priced, else the name it was asked by. `sentAs`: the id the step's own model was
  *  sent as. `quoted`: a gateway's own catalogue; it charges the step's calls
  *  by the name they were sent under, whatever name it answers with. */
 export function spendCost(
@@ -120,15 +121,20 @@ export function spendCost(
   sentAs: string | null,
   priceOf: (model: string) => TokenPrice | null,
   quoted?: (model: string) => TokenPrice | null,
+  guess?: (model: string) => TokenPrice | null,
 ): SpendCost | null {
   let usd = 0;
+  let listed = !spend.length;
   let estimated = false;
   for (const g of spend) {
     const asked = (g.own ? sentAs : g.declared) ?? null;
     const byGateway = g.own && sentAs ? quoted?.(sentAs) : null;
     const answered = byGateway ?? (g.model ? priceOf(g.model) : null);
-    const price = answered ?? (asked ? priceOf(asked) : null);
+    const known = answered ?? (asked ? priceOf(asked) : null);
+    const price = known ?? (g.model ? guess?.(g.model) : null) ?? (asked ? guess?.(asked) : null);
     if (!price) return null;
+    if (known) listed = true;
+    else estimated = true;
     if (!answered && g.model && asked && !sameModel(g.model, asked)) estimated = true;
     for (const t of g.calls) usd += costAt(t, price);
     if (!g.rest) continue;
@@ -136,6 +142,7 @@ export function spendCost(
     usd += rest.usd;
     estimated ||= !!rest.estimated;
   }
+  if (!listed) return null;
   return { usd, ...(estimated ? { estimated: true as const } : {}) };
 }
 

@@ -106,3 +106,14 @@ test("on foldrun's own models the one that answered is priced when it is not the
   const out = { costUsd: 9, spend: modelSpend([call("claude-haiku-5-5", 1, 1)]) };
   assert.deepEqual(pricedCost({ catalog: null, listed: price }, "claude-sonnet-5-6", out), { usd: 0.6 });
 });
+
+test("a helper model with no price is guessed from its name beside the known parts, and the whole said to be an estimate", () => {
+  const own = call("claude-sonnet-5-6", 1000, 100);
+  const cost = (helper: string) => pricedCost({ catalog: null, listed: (m) => (m === "claude-sonnet-5-6" ? { input: 2e-6, output: 10e-6 } : null) }, "claude-sonnet-5-6", { costUsd: 0.5, spend: modelSpend([own, call(helper, 1000, 100, 0, 0, false)]) });
+  // The list's 0.003, and haiku by name: 1000 at $1 and 100 at $5 per million.
+  const known = cost("claude-haiku-9");
+  assert.ok(Math.abs(known.usd! - (0.003 + 0.0015)) < 1e-12, String(known.usd));
+  assert.equal(known.estimated, true);
+  // Nothing to guess by: the SDK's figure, which has every part in it.
+  assert.deepEqual(cost("mystery"), { usd: 0.5, estimated: true });
+});

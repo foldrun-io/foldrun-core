@@ -201,6 +201,19 @@ test("a tool loop's budget is counted at the list price, not by the SDK's table"
     assert.ok(ran >= 2);
   }, "mcp__foldrun_tools__look"));
 
+test("a price list that goes unreadable mid-loop does not lift the budget", { timeout: 120_000 }, () =>
+  withModel(USAGE, async (env, calls) => {
+    let ran = 0;
+    const tools = [{ name: "look", description: "look", args: {}, run: () => {
+      if (++ran === 1) registerPlatform({ modelPrice: () => null });
+      return "seen";
+    } }];
+    const loop = await runToolLoop({ system: "s", prompt: "p", tools, model: "claude-sonnet-5-6", env, maxTurns: 6, maxBudgetUsd: 0.17, maxOutputTokens: 1000, wallSeconds: 60 });
+    assert.equal(calls(), 3);
+    assert.equal(loop.stopped, "error_max_budget_usd");
+    near(loop.costUsd, 3 * RIGHT);
+  }, "mcp__foldrun_tools__look"));
+
 test("a grade and its summary keep a judge's estimate", async () => {
   const { summariseGrades } = await import("../src/grades.ts");
   const g = { status: "pass", at: "2026-12-24T00:00:00Z", costUsd: 1 };

@@ -17,7 +17,8 @@ import path from "node:path";
 import { z } from "zod";
 import { query, createSdkMcpServer, tool, type Options } from "@anthropic-ai/claude-agent-sdk";
 import { hostSafeEnv } from "./host-env.ts";
-import { listedCost, listedPrice } from "./list-price.ts";
+import { FALLBACK_PRICE, knownPrice } from "./step-exec.ts";
+import { listedCost, sessionPrices } from "./list-price.ts";
 import { spendReader } from "./model-spend.ts";
 import { engineModel } from "./engine-common.ts";
 
@@ -193,7 +194,8 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
   // The SDK counts its budget by its own prices, wrong for a model newer than
   // it. Where the list prices the model, the budget is counted here instead.
   const sentAs = engineModel(o.model, o.env);
-  const counted = listedPrice(null, sentAs) !== null;
+  const priceOf = sessionPrices();
+  const counted = priceOf(sentAs) !== null;
   const used = spendReader();
   let overBudget = false;
   let turnOpen = false;
@@ -201,7 +203,7 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
     if (!counted) return false;
     // A tool may be asked for before its turn has said all it used.
     for (let i = 0; turnOpen && i < 100; i++) await new Promise((done) => setTimeout(done, 10));
-    return (overBudget ||= listedCost(used.spend(), sentAs, 0).costUsd >= o.maxBudgetUsd);
+    return (overBudget ||= listedCost(used.spend(), sentAs, 0, priceOf, (m) => knownPrice(m) ?? FALLBACK_PRICE).costUsd >= o.maxBudgetUsd);
   };
   const { options, ours, scratch } = loopSession(o, abort, isOver);
   if (counted) delete options.maxBudgetUsd;
@@ -252,7 +254,7 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
           .join("");
         if (said.trim()) text = said;
       } else if (message.type === "result") {
-        ({ costUsd, estimated } = listedCost(used.spend(), sentAs, message.total_cost_usd ?? 0));
+        ({ costUsd, estimated } = listedCost(used.spend(), sentAs, message.total_cost_usd ?? 0, priceOf));
         const models = Object.values(message.modelUsage ?? {});
         usage = {
           inputTokens: models.reduce((n, m) => n + (m.inputTokens ?? 0) + (m.cacheReadInputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0), 0),
