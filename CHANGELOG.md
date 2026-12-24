@@ -13,6 +13,67 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.0.0] — 2026-12-24
+
+### Breaking changes
+
+- `StepAttempt` from `@foldrun/core` — status changed
+- `StepGate` from `@foldrun/core` — kind changed
+- `AskingHook` from `@foldrun/core` — on is new and required
+- `recordAttempt` from `@foldrun/core` — parameter 3 changed
+- `operatorBlock` from `@foldrun/core` — parameter 1 changed
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+- `holdPublicVersion` from `@foldrun/core` — parameter 3 changed
+- `Driver` from `@foldrun/core` — put changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepRecord` from `@foldrun/core`
+- `checkAssertion` from `@foldrun/core`
+- `HarvestOptions` from `@foldrun/core`
+- `ApprovalDecision` from `@foldrun/core`
+
+### New in the public API
+
+- `hookGateOpen` from `@foldrun/core`
+- `StartReceipt` from `@foldrun/core`
+- `FileBody` from `@foldrun/core`
+- `saveCopyDir` from `@foldrun/core`
+- `isHookGateId` from `@foldrun/core`
+- `startAskText` from `@foldrun/core`
+- `HOOK_ASK_EVENTS` from `@foldrun/core/hooks`
+- `hookDigest` from `@foldrun/core/hooks`
+- `StartAsk` from `@foldrun/core/hooks`
+- `START_ASKS_MAX` from `@foldrun/core/hooks`
+- `startAsksOf` from `@foldrun/core/hooks`
+
+- Leftover private copies are swept once an hour; one door makes them (review) ([a32c36b](https://github.com/foldrun-io/foldrun-core/commit/a32c36b))
+- fix(flows): run:, verify: and an eval's run: keep the agent's runtime PATH ([30db841](https://github.com/foldrun-io/foldrun-core/commit/30db841))
+- Two runs may save the same large file at once on a plain disk ([d00dd6f](https://github.com/foldrun-io/foldrun-core/commit/d00dd6f))
+
+### deps
+
+- @hono/node-server past its advisory ([28fce69](https://github.com/foldrun-io/foldrun-core/commit/28fce69))
+
+### fix
+
+- a run's large files are saved, checked and brought back in pieces ([d4031cb](https://github.com/foldrun-io/foldrun-core/commit/d4031cb))
+
+### hooks
+
+- an agent.before hook may ask a person before the agent starts (FOL-794) ([ac5a5b1](https://github.com/foldrun-io/foldrun-core/commit/ac5a5b1))
+
+### Public files
+
+- a large one is checked from a copy, not whole in memory ([fc66fbf](https://github.com/foldrun-io/foldrun-core/commit/fc66fbf))
+
+### test
+
+- two more tests wait for the result, not for a quiet machine ([34a5749](https://github.com/foldrun-io/foldrun-core/commit/34a5749))
+- two tests fail on the fault, not on a busy machine ([9b316e7](https://github.com/foldrun-io/foldrun-core/commit/9b316e7))
+
 ## [98.1.0] — 2026-12-24
 
 - A test run holds back Telegram sends made with GET (#632) ([e2c31fe](https://github.com/foldrun-io/foldrun-core/commit/e2c31fe))
