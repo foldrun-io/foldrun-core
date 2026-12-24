@@ -26,6 +26,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildGenerateTools } from "../src/generate-tool.ts";
+import { generateSource } from "../src/generate-input.ts";
 test("cloud lease writes once under workspace storage, local agent refuses", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "generate-"));
   const token = "t".repeat(24);
@@ -181,4 +182,60 @@ test("Generate never replaces a file created during rendering", async t => {
   assert.ok((await tool.handler({ format: "txt", name: "note.txt", markdown: "hello" }, {})).isError);
   assert.equal(fs.readFileSync(file, "utf8"), "original");
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ["note.txt"]);
+});
+
+test("a source file carries its own pictures, and nothing from outside its folder", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "generate-src-"));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "generate-out-"));
+  const put = (name: string, body: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), body);
+    return path.join(root, name);
+  };
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  put("img/لوگو.png", "LOGO");
+  put("css/a.css", ".x{background:url(../img/bg.jpg)} .y{background:url('https://x.example/y.png')}");
+  put("img/bg.jpg", "BG");
+  fs.writeFileSync(path.join(outside, "secret.png"), "SECRET");
+  fs.symlinkSync(path.join(outside, "secret.png"), path.join(root, "link.png"));
+
+  assert.deepEqual(generateSource(put("deck.json", JSON.stringify({ slides: [{ image: "img/لوگو.png" }, { image: { path: "img/bg.jpg", alt: "sea" } }, { title: "a" }] })), root),
+    { spec: { slides: [{ image: { base64: b64("LOGO") } }, { image: { base64: b64("BG"), alt: "sea" } }, { title: "a" }] } });
+
+  const page = generateSource(put("p.html", `<link rel="stylesheet" href="css/a.css"><link rel="stylesheet" href="https://f.example/f.css"><a href="img/bg.jpg">x</a><img alt="a" src='img/%D9%84%D9%88%DA%AF%D9%88.png'><p style="background:url(img/bg.jpg)">`), root) as { spec: { html: string } };
+  const jpg = `data:image/jpeg;base64,${b64("BG")}`;
+  assert.equal(page.spec.html, `<style>.x{background:url(${jpg})} .y{background:url('https://x.example/y.png')}</style><link rel="stylesheet" href="https://f.example/f.css"><a href="img/bg.jpg">x</a><img alt="a" src="data:image/png;base64,${b64("LOGO")}"><p style="background:url(${jpg})">`);
+
+  assert.deepEqual(generateSource(put("a.md", "# سلام"), root), { markdown: "# سلام" });
+  assert.deepEqual(generateSource(put("a.svg", "<svg/>"), root), { spec: { svg: "<svg/>" } });
+  for (const [name, body, why] of [
+    ["b.json", "{", /not valid JSON/],
+    ["b.json", JSON.stringify({ slides: [{ image: path.join(outside, "secret.png") }] }), /outside this folder/],
+    ["b.json", JSON.stringify({ slides: [{ image: "link.png" }] }), /outside this folder/],
+    ["b.json", JSON.stringify({ slides: [{ image: "no.png" }] }), /no\.png is not there/],
+    ["b.json", JSON.stringify({ slides: [{ image: "deck.json" }] }), /takes a \.png or \.jpg/],
+    ["b.html", `<img src="../${path.basename(outside)}/secret.png">`, /outside this folder/],
+  ] as const) assert.throws(() => generateSource(put(name, body), root), why, body);
+  put("img/huge.jpg", "x".repeat(4 * 1024 * 1024));
+  assert.throws(() => generateSource(put("b.html", `<img src="img/huge.jpg">`), root), /make them smaller/);
+});
+
+test("the tool makes a deck from its source, and again over the same name", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "generate-"));
+  fs.mkdirSync(path.join(root, "storage"));
+  fs.writeFileSync(path.join(root, "storage/deck.json"), `{"slides":[{"title":"One"}]}`);
+  const sent: Record<string, unknown>[] = [];
+  const tool = buildGenerateTools("http://proxy/e/" + "t".repeat(24), root, async (_, init) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return new Response("v" + sent.length, { headers: { "x-foldrun-cost-usd": "0.02" } });
+  }).generate;
+  const call = (more: object) => tool.handler({ format: "pptx", name: "deck.pptx", template: "dark", source: "project/storage/deck.json", ...more }, {});
+  assert.ok(!(await call({})).isError);
+  assert.deepEqual(sent, [{ format: "pptx", name: "deck.pptx", template: "dark", spec: { slides: [{ title: "One" }] } }]);
+  assert.ok((await call({})).isError);
+  assert.ok((await call({ replace: true, markdown: "x" })).isError);
+  assert.equal(sent.length, 1);
+  assert.ok(!(await call({ replace: true })).isError);
+  assert.equal(fs.readFileSync(path.join(root, "storage/deck.pptx"), "utf8"), "v2");
+  assert.ok((await call({ replace: true, source: "../../etc/hosts" })).isError);
 });
