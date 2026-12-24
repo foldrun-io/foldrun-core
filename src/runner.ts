@@ -147,7 +147,9 @@ import {
 } from "./store.ts";
 import { canReadBack } from "./tool-output.ts";
 import { PromptLayers, promptCacheKey, type AssembledPrompt } from "./prompt-layers.ts";
-import { loadCatalog, checkModel, clampEffort, catalogCost, costOf, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
+import { listedPrice } from "./list-price.ts";
+import { spendCost, type ModelSpend } from "./model-spend.ts";
+import { loadCatalog, checkModel, clampEffort, costOf, findModel, tokenPriceOf, type Catalog, type TokenPrice } from "./catalog.ts";
 import { SECRET_NAME, listSecrets, vaultReadable, resolveSecrets, getSecret, materializeSecrets, isRecipeValue, secretSites, isClientCertValue, clientCertOf, withoutHeldCerts, isIdentityValue, identityOf } from "./secrets.ts";
 import { resolveNetwork, networkLine, networkEnforceWanted, proxyEnv, siteCovers, EGRESS_CA_ENV, normalRunHosts, runHostsProblem, readNetwork, networkAllows, runHostAllows, RUN_HOSTS_UNHELD } from "./network.ts";
 import { BROWSER_CONFINED_ENV, VENDOR_DOOR_ENV, VENDOR_DOOR_HOSTS, browseNetworkLine, browseVerdict, vendorDoorFor } from "./browse-egress.ts";
@@ -2681,11 +2683,7 @@ async function publishPublicDir(
  * else null (the caller's fallback rate).
  */
 export function priceWithoutCatalogue(provider: string | null, model: string): TokenPrice | null {
-  if (provider && platform.modelPrice) {
-    const listed = platform.modelPrice(provider, model) ?? platform.modelPrice(provider, supplyModelId(model));
-    if (listed && Number.isFinite(listed.input) && Number.isFinite(listed.output) && listed.input >= 0 && listed.output >= 0) return listed;
-  }
-  return knownPrice(model);
+  return (provider ? listedPrice(provider, model) : null) ?? knownPrice(model);
 }
 
 /**
@@ -2712,6 +2710,50 @@ export function subagentPrices(
   return out;
 }
 
+/** A model's price on record: the gateway's own catalogue, else the list the wallet charge uses. */
+type PriceSource = { catalog: Catalog | null; listed?: (model: string) => TokenPrice | null };
+const priceFrom = (from: PriceSource, model: string): TokenPrice | null => tokenPriceOf(findModel(from.catalog, model)) ?? from.listed?.(model) ?? null;
+
+/**
+ * What a step's model calls cost: list price × tokens, before the margin,
+ * whoever pays. The SDK's own figure stands only when a model has no known
+ * price, and is then marked an estimate: its table does not know a model
+ * newer than itself, and prices it as another.
+ */
+export function pricedCost(
+  from: PriceSource,
+  /** The id the step's own model was sent as. */
+  model: string,
+  out: { costUsd: number | null; usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number } | null; turnsCostUsd?: number | null; spend?: ModelSpend[] },
+  push: (type: "info" | "error", text: string) => void = () => {},
+): { usd: number | null; estimated?: true } {
+  const known = out.spend?.length ? spendCost(out.spend, model, (m) => priceFrom(from, m), (m) => tokenPriceOf(findModel(from.catalog, m)), knownPrice) : null;
+  if (known) {
+    if (out.costUsd !== null && Math.abs(known.usd - out.costUsd) > 0.000001) push("info", `cost at list price: $${known.usd.toFixed(6)} (sdk said $${out.costUsd.toFixed(6)})`);
+    return known;
+  }
+  // No calls by model (a sandbox from before they were sent), or one with no price and no guess at it.
+  const own = priceFrom(from, model);
+  if (!own || !out.usage) return { usd: out.costUsd, ...(out.costUsd ? { estimated: true as const } : {}) };
+  // Turns each at its own model's rate, some of them guessed from a name.
+  if (typeof out.turnsCostUsd === "number") {
+    push("info", `cost from each model turn at its own model's rate: $${out.turnsCostUsd.toFixed(6)} (sub-agents ran on other models)`);
+    return { usd: out.turnsCostUsd, estimated: true };
+  }
+  if (out.spend?.length) return { usd: out.costUsd, ...(out.costUsd ? { estimated: true as const } : {}) };
+  // Many calls in one sum: past a long prompt's line, any of them may have been on its dearer card.
+  const unsure = !!own.over && out.usage.inputTokens > own.over.overPromptTokens;
+  const usd = costOf(out.usage, { ...own, over: undefined });
+  if (out.costUsd !== null && Math.abs(usd - out.costUsd) > 0.000001) push("info", `cost at list price: $${usd.toFixed(6)} (sdk said $${out.costUsd.toFixed(6)})`);
+  return { usd, ...(unsure ? { estimated: true as const } : {}) };
+}
+/** Put a cost on a record, and whether it is an estimate. */
+function setCost(on: { costUsd: number | null; costEstimated?: true }, cost: { usd: number | null; estimated?: true }): void {
+  on.costUsd = cost.usd;
+  if (cost.estimated) on.costEstimated = true;
+  else delete on.costEstimated;
+}
+
 export function repriced(
   catalog: Catalog | null,
   model: string,
@@ -2719,20 +2761,10 @@ export function repriced(
   sdkCost: number | null,
   push: (type: "info" | "error", text: string) => void,
   /** The step's turns each priced at its own model — set when a sub-agent
-   *  ran on a different model (ExecOutcome.turnsCostUsd). The lump `usage`
-   *  priced at the step's model would bill those turns at the wrong rate. */
+   *  ran on a different model (ExecOutcome.turnsCostUsd). */
   turnsCostUsd?: number | null,
 ): number | null {
-  const known = usage ? catalogCost(catalog, model, usage) : null;
-  if (known === null) return sdkCost;
-  if (typeof turnsCostUsd === "number") {
-    push("info", `cost from each model turn at its own model's rate: $${turnsCostUsd.toFixed(6)} (sub-agents ran on other models)`);
-    return turnsCostUsd;
-  }
-  if (sdkCost !== null && Math.abs(known - sdkCost) > 0.000001) {
-    push("info", `cost repriced from the gateway's catalogue: $${known.toFixed(6)} (sdk said $${sdkCost.toFixed(6)})`);
-  }
-  return known;
+  return pricedCost({ catalog }, model, { usage, costUsd: sdkCost, turnsCostUsd }, push).usd;
 }
 
 /**
@@ -2948,6 +2980,7 @@ export function recordAttempt(
     ...numbered(),
     status,
     costUsd: step.costUsd,
+    ...(step.costEstimated ? { costEstimated: true as const } : {}),
     tokens: step.tokens ?? null,
     ...(typeof step.turns === "number" ? { turns: step.turns } : {}),
     computeSecs: step.computeSecs ?? null,
@@ -3015,7 +3048,7 @@ export function recordAttempt(
     // every go of it, not its last alone (Codex on B3b-4a, r1).
     if (!retotal) {
       const mine = sumAttempts([...lostRows, ...goRows]);
-      step.costUsd = mine.costUsd;
+      setCost(step, { usd: mine.costUsd, estimated: mine.costEstimated });
       step.tokens = mine.tokens;
       step.computeSecs = mine.computeSecs;
       if (mine.turns !== undefined) step.turns = mine.turns;
@@ -3027,7 +3060,7 @@ export function recordAttempt(
   delete step.trafficMark;
   if (!retotal) return;
   const totals = sumAttempts(step.tries);
-  step.costUsd = totals.costUsd;
+  setCost(step, { usd: totals.costUsd, estimated: totals.costEstimated });
   step.tokens = totals.tokens;
   step.computeSecs = totals.computeSecs;
   if (totals.turns !== undefined) step.turns = totals.turns;
@@ -4235,7 +4268,8 @@ async function runStepBody(
     // The platform's own price list first, where the step rides the
     // platform's credential: the name table knows three model families and
     // prices every other at the fallback rate (FOL-460).
-    const listProvider = step.supply === "own" ? null : onSupply ? supply.provider : "anthropic";
+    // An account's own key too: what a step cost is the list price, whoever pays.
+    const listProvider = onSupply ? supply.provider : "anthropic";
     tokenPrice ??= priceWithoutCatalogue(listProvider, wireModel);
     // A sub-agent on another model: the list's price for the id it is sent
     // as, by that id and by what its file declares (subagentPrices).
@@ -4605,6 +4639,11 @@ async function runStepBody(
         subagents: fitSubagentEfforts(subagents, attemptCatalog, model, env, push),
       };
     };
+    /** Prices for what ran: its gateway's catalogue, else the wallet's list. */
+    const pricesOf = (onFallback: boolean, listed: Catalog | null): PriceSource => ({
+      catalog: listed,
+      listed: (m) => listedPrice(onSupply && !onFallback ? supply.provider : null, m),
+    });
     /** The list a go's tokens are priced on: the rates its row took as it
      *  started (a gateway changed or remapped since prices nothing it ran). */
     const rowCatalog = (row: GoRow | undefined): Catalog | null => {
@@ -4636,14 +4675,14 @@ async function runStepBody(
       return remaining;
     };
     const meterGo = (
-      out: { costUsd: number | null; usage?: Parameters<typeof tokensOf>[0] | null; turnsCostUsd?: number | null; sideCostUsd?: number },
+      out: { costUsd: number | null; usage?: Parameters<typeof tokensOf>[0] | null; turnsCostUsd?: number | null; sideCostUsd?: number; spend?: ModelSpend[] },
       row: GoRow | undefined,
       onFallback: boolean,
       consultUsd = 0,
     ) => {
       if (launchCeiling === undefined) return;
       const wire = row?.priceWire ?? (onFallback ? fallbackWire : wireModel);
-      const modelUsd = row ? row.costUsd : repriced(catalogNow(onFallback), wire, out.usage ?? null, out.costUsd, () => {}, out.turnsCostUsd);
+      const modelUsd = row ? row.costUsd : pricedCost(pricesOf(onFallback, catalogNow(onFallback)), wire, out).usd;
       goSpend = { modelUsd: (modelUsd ?? 0) + consultUsd, sideUsd: out.sideCostUsd ?? 0 };
     };
     const addEarlierModelSpend = (cost: number | null, recordedSeparately = 0) => {
@@ -4703,14 +4742,14 @@ async function runStepBody(
      *  wire it started with. */
     const closeGo = (
       row: GoRow | undefined,
-      out: { status: string; usage?: Parameters<typeof tokensOf>[0] | null; costUsd: number | null; turns?: number | null; turnsCostUsd?: number | null; timing?: StepTiming | null; image?: { variant?: "full" | "slim" } | null; browserPod?: BrowserPodOutcome | null },
+      out: { status: string; usage?: Parameters<typeof tokensOf>[0] | null; costUsd: number | null; turns?: number | null; turnsCostUsd?: number | null; spend?: ModelSpend[]; timing?: StepTiming | null; image?: { variant?: "full" | "slim" } | null; browserPod?: BrowserPodOutcome | null },
       bytes: { rx: number; tx: number } | null,
     ) => {
       if (!row || receipts.has(row)) return;
       delete row.open;
       row.status = out.status === "completed" ? "completed" : "failed";
       row.finishedAt = new Date().toISOString();
-      row.costUsd = repriced(rowCatalog(row), row.priceWire ?? wireModel, out.usage ?? null, out.costUsd, () => {}, out.turnsCostUsd);
+      setCost(row, pricedCost(pricesOf(row.priceAt === "fallback", rowCatalog(row)), row.priceWire ?? wireModel, out));
       row.tokens = tokensOf(out.usage ?? null);
       if (typeof out.turns === "number") row.turns = out.turns;
       // Its seconds as the executor timed them (a re-attached pod's driver
@@ -6336,33 +6375,37 @@ async function runStepBody(
             slimGo.error = decision.note.slice(0, 500);
             slimGo.image = "slim";
             slimGo.browserPod = browserPodLine(first.browserPod!);
-          } else step.podLostTry = {
-            status: "lost",
-            effort: step.effort,
-            costUsd: repriced(catalog, wireModel, first.usage ?? null, first.costUsd, push, first.turnsCostUsd),
-            tokens: tokensOf(first.usage),
-            ...(typeof first.turns === "number" ? { turns: first.turns } : {}),
-            computeSecs: first.timing ? Math.round(first.timing.totalMs) / 1000 : null,
-            finishedAt: new Date().toISOString(),
-            error: decision.note.slice(0, 500),
-            image: "slim",
-            browserPod: browserPodLine(first.browserPod!),
-            ...(step.meteredAtDoor ? { meteredAtDoor: true } : {}),
-            // Whose key and which model the slim go rode: the full go after
-            // it may ride another (FOL-713 B3b, Codex on B3b-2 round 13);
-            // the size it held and the bytes it moved, so it is metered in
-            // full while the full go is asked (round 15).
-            ...(step.supply ? { supply: step.supply } : {}),
-            ...(step.executionModel?.split("|")[1] ? { wire: step.executionModel.split("|")[1] } : {}),
-            // The size this go held: this attempt's (the record's says the
-            // last attempt's until the full go returns; Codex on B3b-2 r16).
-            // The size this attempt held (as the full go's row records it;
-            // a re-attach across a size change is amendment 17c, B3b-4).
-            ...(step.executionId && held ? { reserved: { ...held } } : {}),
-            ...(step.executionId && step.trafficMark
-              ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
-              : {}),
-          };
+          } else {
+            const lost = pricedCost(pricesOf(false, catalog), wireModel, first, push);
+            step.podLostTry = {
+              status: "lost",
+              effort: step.effort,
+              costUsd: lost.usd,
+              ...(lost.estimated ? { costEstimated: true as const } : {}),
+              tokens: tokensOf(first.usage),
+              ...(typeof first.turns === "number" ? { turns: first.turns } : {}),
+              computeSecs: first.timing ? Math.round(first.timing.totalMs) / 1000 : null,
+              finishedAt: new Date().toISOString(),
+              error: decision.note.slice(0, 500),
+              image: "slim",
+              browserPod: browserPodLine(first.browserPod!),
+              ...(step.meteredAtDoor ? { meteredAtDoor: true } : {}),
+              // Whose key and which model the slim go rode: the full go after
+              // it may ride another (FOL-713 B3b, Codex on B3b-2 round 13);
+              // the size it held and the bytes it moved, so it is metered in
+              // full while the full go is asked (round 15).
+              ...(step.supply ? { supply: step.supply } : {}),
+              ...(step.executionModel?.split("|")[1] ? { wire: step.executionModel.split("|")[1] } : {}),
+              // The size this go held: this attempt's (the record's says the
+              // last attempt's until the full go returns; Codex on B3b-2 r16).
+              // The size this attempt held (as the full go's row records it;
+              // a re-attach across a size change is amendment 17c, B3b-4).
+              ...(step.executionId && held ? { reserved: { ...held } } : {}),
+              ...(step.executionId && step.trafficMark
+                ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
+                : {}),
+            };
+          }
           const again = { ...lastArgs, input: { ...lastArgs.input, image: "full" as const }, resume: null };
           // A fresh pod on the same args: its meter is theirs.
           if ((lastArgs as { [METERED_AT_DOOR]?: boolean })[METERED_AT_DOOR]) step.meteredAtDoor = true;
@@ -6474,7 +6517,8 @@ async function runStepBody(
       // A billed execution's last go is priced at the wire it started with
       // (a fallback's own, a re-attached go's as funded; B3b-4).
       const finalGo = lastGo();
-      step.costUsd = repriced(rowCatalog(finalGo), finalGo?.priceWire ?? wireModel, outcome.usage ?? null, outcome.costUsd, push, outcome.turnsCostUsd);
+      const ranOnFallback = !!(lastArgs as { [ON_FALLBACK]?: boolean })[ON_FALLBACK];
+      setCost(step, pricedCost(pricesOf(finalGo ? finalGo.priceAt === "fallback" : ranOnFallback, finalGo ? rowCatalog(finalGo) : catalogNow(ranOnFallback)), finalGo?.priceWire ?? (ranOnFallback ? fallbackWire : wireModel), outcome, push));
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = Math.max(launchCeiling === undefined ? outcome.sideCostUsd ?? 0 : earlierSpend.sideUsd + goSpend.sideUsd, doorSideUsd);
       if (sideUsd > 0) step.sideCostUsd = (step.sideCostUsd ?? 0) + sideUsd;
@@ -6523,11 +6567,11 @@ async function runStepBody(
       // receipt (the go had returned before this driver re-attached) stands:
       // the step takes its figures, never the other way round.
       if (finalGo && receipts.has(finalGo)) {
-        step.costUsd = finalGo.costUsd;
+        setCost(step, { usd: finalGo.costUsd, estimated: finalGo.costEstimated });
         step.tokens = finalGo.tokens;
         if (typeof finalGo.turns === "number") step.turns = finalGo.turns;
       } else if (finalGo && !finalGo.open) {
-        finalGo.costUsd = step.costUsd;
+        setCost(finalGo, { usd: step.costUsd, estimated: step.costEstimated });
         finalGo.tokens = step.tokens;
         if (typeof step.turns === "number") finalGo.turns = step.turns;
       }
@@ -6759,6 +6803,8 @@ async function runStepBody(
       let lastLocal: Awaited<ReturnType<typeof attemptInProcess>> | undefined;
       let consultSpent = 0;
       let goConsultCost = 0;
+      let consultEstimated = false;
+      let ranOnFallback = false;
       const attemptThrough = async (modelEnv: Record<string, string | undefined>, spec: TranslatorSpec | null): Promise<Awaited<ReturnType<typeof attemptInProcess>>> => {
         const twStart = testRun && runId && tenant ? (await restoreTestWrites(tenant, workspaceName, runId, divertFor(runId).to)).start : undefined;
         const before = testRun ? snapshotDivertedDirs(workspaceRoot) : null;
@@ -6788,12 +6834,18 @@ async function runStepBody(
           askTools?.newTry();
           const env = t ? { ...modelEnv, ...t.env } : modelEnv;
           const fallback = modelEnv === secondSupply;
+          ranOnFallback = fallback;
           const input = attemptInput(env, (!fallback && onSupply) || !!t, fallback ? fallbackEffort : effort);
           const colleagues = colleaguesFor(modelEnv, fallback);
           const consultTools = buildConsultTools(
             colleagues.consults,
             { ...hostSafeEnv(), ...declaredEnv(stepSecrets), ...env, ...sdkEnv },
             push,
+            (spend) => {
+              const known = spendCost(spend, null, (m) => priceFrom(pricesOf(fallback, catalogNow(fallback)), m), undefined, knownPrice);
+              if (!known || known.estimated) consultEstimated = true;
+              return known?.usd ?? null;
+            },
           );
           const localGo = openGo(id, { onFallback: fallback, reserved: null, door: false, rentNow: true, effort: input.effort });
           step.effort = input.effort ?? undefined;
@@ -6908,13 +6960,14 @@ async function runStepBody(
       const consultCost = launchCeiling === undefined ? consultSpent : goConsultCost;
       // A billed execution's last go at the wire it started with (B3b-4).
       const finalLocal = lastGo();
-      const stepCost = repriced(rowCatalog(finalLocal), finalLocal?.priceWire ?? wireModel, outcome.usage, outcome.costUsd, push, outcome.turnsCostUsd);
+      const priced = pricedCost(pricesOf(finalLocal ? finalLocal.priceAt === "fallback" : ranOnFallback, finalLocal ? rowCatalog(finalLocal) : catalogNow(ranOnFallback)), finalLocal?.priceWire ?? (ranOnFallback ? fallbackWire : wireModel), outcome, push);
+      const stepCost = priced.usd;
       attemptUsageWritten.add(step);
     if (step.attemptPending !== undefined) step.attemptUsageOf = step.attemptPending;
-      step.costUsd = stepCost === null && consultCost === 0 ? null : (stepCost ?? 0) + consultCost;
+      setCost(step, { usd: stepCost === null && consultCost === 0 ? null : (stepCost ?? 0) + consultCost, estimated: priced.estimated ?? (consultEstimated || undefined) });
       // Its row says the step's figures, the consults it asked included.
       if (finalLocal && !finalLocal.open) {
-        finalLocal.costUsd = step.costUsd;
+        setCost(finalLocal, { usd: step.costUsd, estimated: step.costEstimated });
         finalLocal.tokens = tokensOf(outcome.usage);
         if (typeof outcome.turns === "number") finalLocal.turns = outcome.turns;
       } else step.costUsd = addEarlierModelSpend(step.costUsd);
@@ -8903,7 +8956,7 @@ function driveRunInner(
         step.status = "failed";
         step.sandbox = null;
         step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
-        keepInterruptedCalls(step, (model) => priceWithoutCatalogue(step.supplyProvider ?? null, model));
+        keepInterruptedCalls(step, (model) => listedPrice(step.supplyProvider, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the agent that asked for it was told it failed" });
         // A billed job ends with a row of its own, even one that never ran:
         // the platform counts a job over by it, and releases what it held

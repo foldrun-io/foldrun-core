@@ -23,6 +23,7 @@ import { foldrunQuery, type Engine } from "./engine-loop.ts";
 import type { HookInput, McpServerConfig, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CAPTURE_CAP, type Effort, type ModelCall } from "./store.ts";
 import { costOf, type TokenPrice } from "./catalog.ts";
+import { modelSpend, type ClosingTotals, type ModelSpend, type SeenCall } from "./model-spend.ts";
 import type { TestEffect } from "./test-mode.ts";
 import type { OperatorEvent, PersonWaits } from "./operator.ts";
 import { notApprovedReason, type Approver } from "./hook-ask.ts";
@@ -91,6 +92,11 @@ export interface ExecOutcome {
    *  step's model without charging the sub-agent's turns at the wrong rate;
    *  the runner reads this instead (repriced in runner.ts). */
   turnsCostUsd?: number;
+  /** Every model call's tokens by the model that answered, a sub-agent's and
+   *  a colleague's too: what the host prices the step from (runner.ts
+   *  pricedCost), because costUsd above is the SDK's guess for a model newer
+   *  than the SDK. */
+  spend?: ModelSpend[];
   /** What the second model's calls cost (tools: [debate, review]): metered where they were made, so never in
    *  costUsd; kept so the next step's budget sees it. */
   sideCostUsd?: number;
@@ -1319,7 +1325,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // runs its turns on that model, and pricing them at the parent's put a
   // max sub-agent under a fast parent at a fifth of its cost — against the
   // ceiling and on the bill.
-  const turns = new Map<string, { u: Record<string, number | undefined>; price: TokenPrice | null }>();
+  const turns = new Map<string, SeenCall & { price: TokenPrice | null }>();
+  let closing: ClosingTotals | null = null;
   let anonymousTurns = 0;
   // Each model call as a span (FOL-54 step 4), keyed like `turns`: a turn's
   // blocks arrive as several messages under one id, so it is updated in place
@@ -1355,7 +1362,20 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     const reported = typeof model === "string" ? model : undefined;
     return (reported ? opts.modelPrices?.[reported] : undefined) ?? knownPrice(reported) ?? opts.modelPrices?.[declared] ?? knownPrice(declared);
   };
-  const turnsTotal = () => [...turns.values()].reduce((sum, t) => sum + priceTurn(t.u, t.price), 0);
+  // The models the step's own turns say answered: an inheriting sub-agent given another at the call is not the step's own.
+  const ownModels = new Set<string>();
+  const calledBy = (message: unknown): Pick<SeenCall, "model" | "own" | "declared"> => {
+    const m = message as { parent_tool_use_id?: string | null; model?: unknown; message?: { model?: unknown } };
+    const model = m.message?.model ?? m.model;
+    const declared = m.parent_tool_use_id ? specByName.get(delegations.get(m.parent_tool_use_id) ?? "")?.model : undefined;
+    if (!m.parent_tool_use_id && typeof model === "string") ownModels.add(model);
+    const inherits = declared === undefined || declared === "inherit" || declared === opts.model;
+    const own = !m.parent_tool_use_id || (inherits && (typeof model !== "string" || ownModels.has(model)));
+    return { ...(typeof model === "string" ? { model } : {}), ...(own ? { own } : inherits ? {} : { declared }) };
+  };
+  // A turn's first message says how much output it had then; the stream's end says how much it had.
+  const seenCalls = () => [...turns].map(([id, t]) => (finals.get(id)?.output !== undefined ? { ...t, u: { ...t.u, output_tokens: finals.get(id)!.output } } : t));
+  const turnsTotal = () => seenCalls().reduce((sum, t) => sum + priceTurn(t.u, t.price), 0);
   // Against the ceiling: the turns and what the second model cost beside them.
   const spentNow = () => turnsTotal() + (opts.sideSpend?.usd ?? 0);
   if (opts.sideSpend) opts.sideSpend.left = () => (ceiling === null ? null : Math.max(0, ceiling - spentNow()));
@@ -1469,7 +1489,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       ? (message as { usage?: Record<string, number | undefined> }).usage
       : undefined;
     if (compactUsage) {
-      turns.set(`compaction-${anonymousTurns++}`, { u: compactUsage, price: priceOf(message) });
+      turns.set(`compaction-${anonymousTurns++}`, { u: compactUsage, price: priceOf(message), ...calledBy(message) });
       if (ceiling) {
         spentUsd = spentNow();
         if (spentUsd >= ceiling) {
@@ -1530,7 +1550,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           else if (b.type === "tool_use") reply.tools.push({ name: String(b.name ?? ""), input: b.input ?? {} });
         }
       }
-      if (u) turns.set(turnKey, { u, price: priceOf(message) });
+      if (u) turns.set(turnKey, { u, price: priceOf(message), ...calledBy(message) });
       // "<synthetic>" is the model process's own stand-in for a call that
       // failed (its error, written as a reply): no model was asked, so it is
       // not a model call on the trace, and its name is the program's, not a
@@ -1646,6 +1666,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         }
       }
       costUsd = "total_cost_usd" in message ? (message.total_cost_usd ?? null) : null;
+      closing = "modelUsage" in message ? (message.modelUsage as ClosingTotals) ?? null : null;
       stopReason = "stop_reason" in message && typeof message.stop_reason === "string" ? message.stop_reason : null;
       if ("num_turns" in message && typeof message.num_turns === "number") numTurns = message.num_turns;
       if ("usage" in message && message.usage) {
@@ -1680,7 +1701,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   if (costUsd === null && turns.size) {
     const summed: ExecUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     let priced = 0;
-    for (const { u: t, price } of turns.values()) {
+    for (const { u: t, price } of seenCalls()) {
       const one = usageFromSdk(t);
       summed.inputTokens += one.inputTokens;
       summed.outputTokens += one.outputTokens;
@@ -1836,8 +1857,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     }
   }
 
+  const spend = modelSpend(seenCalls(), closing);
   return {
     status, result, conclusion, ...(opts.output ? { data } : {}), costUsd, usage,
+    ...(spend.length ? { spend } : {}),
     ...(mixedModels() ? { turnsCostUsd: turnsTotal() } : {}),
     ...(opts.sideSpend && opts.sideSpend.usd > 0 ? { sideCostUsd: opts.sideSpend.usd } : {}),
     stopReason,
