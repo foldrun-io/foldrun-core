@@ -6,8 +6,9 @@
 // This is a port of the family's shared layout, kept output-identical to it:
 // tests/mail-layout.test.ts compares the HTML and the text with what the
 // shared one renders (tests/fixtures/mail-layout-golden.json, made by
-// scripts/mail-golden.mjs). Change the look there first, then here. Its
-// additions change nothing the shared one renders: the `links` block, line
+// scripts/mail-golden.mjs). Change the look there first, then here. One
+// difference: the logo picture has no alt words (markHtml). Its additions
+// change nothing the shared one renders: the `links` block, line
 // breaks in a note, `nameOnly`, a `support` that is a page, and text as blocks.
 //
 // No dependency and no import: any project can take this one file.
@@ -96,8 +97,10 @@ function fontHead(b: MailBrand): string {
 // The mark (brand/README.md): a bar and a dot in one colour, drawn with
 // table cells so it shows without images; or the configured logo image.
 function markHtml(b: MailBrand): string {
+  // No alt words: the name stands beside the mark, and a mail app that blocks
+  // pictures would show them cut off in a 28 px box.
   if (b.logoUrl)
-    return `<img src="${href(b.logoUrl)}" width="28" height="28" alt="${esc(b.name)}" style="display:block;border:0;outline:none;width:28px;height:28px">`;
+    return `<img src="${href(b.logoUrl)}" width="28" height="28" alt="" style="display:block;border:0;outline:none;width:28px;height:28px">`;
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="ltr" style="border-collapse:separate"><tr>` +
     `<td width="7" height="28" style="width:7px;height:28px;background:${esc(b.ink)};border-radius:4px;font-size:0;line-height:0">&nbsp;</td>` +
     `<td width="6" style="width:6px;font-size:0;line-height:0">&nbsp;</td>` +
