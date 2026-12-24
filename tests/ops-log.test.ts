@@ -17,6 +17,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // shape check is exercised rather than dodged by a lower-case letter.
 const MARKER = "CANARYQ121ZZ";
 
+test("a model call's line keeps the ids that find it: ours, the provider's and the caller's trace (FOL-506, FOL-510)", () => {
+  const ids = { requestId: "req_fr_e0YJ_u87KaN_7LaW", upstreamId: "req_011CSHoEeqs5C35K2UUqR7Fy", traceId: "0af7651916cd43dd8448eb211c80319c" };
+  assert.deepEqual(opsLine("info", "gateway.call", ids), { ops: 1, level: "info", event: "gateway.call", ...ids });
+});
+
 test("a field holds only its shape; a sentence, a URL, a path, an email address does not fit and is dropped by count", () => {
   const line = opsLine("info", "scheduler.queued", {
     tenant: "acme",
