@@ -82,3 +82,30 @@ export function expandPlatformVars(value: string, from: NodeJS.ProcessEnv = proc
   };
   return value.replace(/\$\{(FOLDRUN_API_URL|FOLDRUN_PUBLIC_URL)\}/g, (whole, name: string) => vars[name] ?? whole);
 }
+
+/** What a declared `runtime:` and the install tool set, beside PATH (runtime.ts: wire, stepInstallEnv). */
+const RUNTIME_VARS = ["VIRTUAL_ENV", "NODE_PATH", "PYTHONPATH"];
+
+/**
+ * bash's arguments for an author's own command (`run:`, `verify:`, an eval's
+ * `run:`), to be spawned with this same `env`.
+ *
+ * A login shell, because on a person's machine the profile may be the only
+ * thing that puts node or python on PATH (nvm, Homebrew, a start from cron).
+ * But a profile also sets PATH anew: Debian's /etc/profile, in every sandbox
+ * image, drops the agent's venv and node_modules/.bin, and macOS's moves the
+ * system's folders first, so `python3` was the system's, without the packages
+ * `runtime:` declares. So the step's own values are put back once the profile
+ * has run: its PATH first, as the agent's Bash tool has it, and what the
+ * profile added after it.
+ *
+ * On the command's own first line, so bash's messages keep their line numbers.
+ */
+export function loginShellArgs(command: string, env: Record<string, string | undefined>): string[] {
+  // Git Bash turns the Windows PATH into its own form itself, and its profile keeps it.
+  if (process.platform === "win32") return ["-lc", command];
+  const quote = (v: string) => `'${v.replaceAll("'", `'\\''`)}'`;
+  const back = RUNTIME_VARS.flatMap((k) => (env[k] ? [`${k}=${quote(env[k])}`] : []));
+  if (env.PATH) back.unshift(`PATH=${quote(env.PATH)}"\${PATH:+:$PATH}"`);
+  return ["-lc", back.length ? `export ${back.join(" ")}; ${command}` : command];
+}
