@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { headlineOf, listAgentSteps, runSummary, stepHeadline, writeRun, type RunRecord } from "../src/store.ts";
+import { headlineOf, listAgentSteps, runFromSummary, runSummary, stepHeadline, summarizeRun, writeRun, type RunRecord } from "../src/store.ts";
 
 test("a headline is the first line a person would recognise as the point", () => {
   assert.equal(headlineOf("## Done: 4 findings\n\nDetail follows."), "Done: 4 findings");
@@ -139,4 +139,17 @@ test("a summary reads the model's answer, not the narration it opened with", () 
   // An answer that is only a JSON fence has no sentence in it; fall back to
   // the whole reply rather than showing nothing.
   assert.equal(stepHeadline({ ...step, conclusion: "```json\n{}\n```" }), "Now let me read the auditor outputs:");
+});
+
+test("a cost that is an estimate stays marked in an agent's history and in the run index", () => {
+  withAccount(() => {
+    const run: RunRecord = {
+      id: "r1", flow: "weekly", status: "completed", startedAt: "2026-12-24T00:00:00Z", finishedAt: "2026-12-24T00:10:00Z",
+      steps: [step("writer", "Drafted.", { costEstimated: true }), step("editor", "Approved.")],
+    };
+    writeRun("acme", "desk", run);
+    assert.equal(listAgentSteps("acme", "desk", "writer")[0]!.costEstimated, true);
+    assert.ok(!("costEstimated" in listAgentSteps("acme", "desk", "editor")[0]!));
+    assert.deepEqual(runFromSummary(summarizeRun(run)).steps.map((s) => s.costEstimated), [true, undefined]);
+  });
 });
