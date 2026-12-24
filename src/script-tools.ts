@@ -6,6 +6,7 @@ import net from "node:net";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
+import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -440,9 +441,13 @@ export interface ExecutionContext {
   network: boolean;
 }
 
+/** How many browser reads the step's `limits:` leave, and the count of those a fetch made. */
+export interface BrowseCount { left: () => number; add: (n: number) => void }
+
 export interface ScriptToolResult {
   dispose?: () => void;
   setStepClock?: (remainingMs: () => number) => void;
+  setBrowseCount?: (count: BrowseCount) => void;
   server: ReturnType<typeof createSdkMcpServer> | null;
   toolNames: string[];
   promptLines: string[];
@@ -666,6 +671,7 @@ export function buildScriptTools(
   const log: string[] = [];
 
   let remainingMs = () => Infinity;
+  let browses: BrowseCount = { left: () => Infinity, add: () => {} };
   const sample = report && browserPressure(report);
   let sampling: NodeJS.Timeout | undefined;
   let browsing = 0;
@@ -693,13 +699,19 @@ export function buildScriptTools(
         const bounded = boundedWeb(spec, values, exec);
         const browse = sample && bounded && browserCall;
         let result;
+        let opened = "";
         try {
           if (browse) {
             browsing++;
             sample();
             sampling ??= setInterval(sample, 2000).unref();
           }
-          result = await runScript(agentDir, spec, values, env, libraryTools, interpreters, exec,
+          // A fetch may open the browser (the web tool's climb.mjs): held to, and
+          // counted in, the same web.browse limit as a browse call.
+          const left = isGalleryWeb(spec) && values.action?.trim().toLowerCase() === "fetch" ? browses.left() : Infinity;
+          if (left !== Infinity) opened = path.join(os.tmpdir(), `foldrun-browses-${randomBytes(8).toString("hex")}`);
+          const callEnv = opened ? { ...env, FOLDRUN_WEB_BROWSES_LEFT: String(left), FOLDRUN_WEB_BROWSES_FILE: opened } : env;
+          result = await runScript(agentDir, spec, values, callEnv, libraryTools, interpreters, exec,
             (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity, liveToken);
           if (browse && result.code === 0) {
             const live = (values.live || env.FOLDRUN_BROWSER_LIVE || "").toLowerCase();
@@ -707,6 +719,9 @@ export function buildScriptTools(
             else if (live === "true" || live === "1") sessions.add(session);
           }
         } finally {
+          if (opened) {
+            try { browses.add(Number(fs.readFileSync(opened, "utf8")) || 0); fs.rmSync(opened); } catch { /* none opened */ }
+          }
           if (browserCall) gate?.leave(inspect && result?.code === 0, session, ending && result?.code === 0);
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
@@ -738,6 +753,7 @@ export function buildScriptTools(
   return {
     dispose: () => clearInterval(sampling),
     setStepClock: clock => { remainingMs = clock; },
+    setBrowseCount: count => { browses = count; },
     server: createSdkMcpServer({ name: "foldrun_scripts", version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: scripts.map((s) => `mcp__foldrun_scripts__${s.name}`),
     promptLines: scripts.map(

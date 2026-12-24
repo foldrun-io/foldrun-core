@@ -287,6 +287,15 @@ export class CallCounter {
     }
   }
 
+  /** Uses a call made inside another (a fetch that opened the browser): what is left, and their count. */
+  left(key: string): number {
+    const l = this.limits.get(normKey(key));
+    return l ? Math.max(0, l.limit - this.count(key)) : Infinity;
+  }
+  add(key: string, n: number): void {
+    this.used.set(normKey(key), this.count(key) + n);
+  }
+
   count(key: string): number {
     return this.used.get(normKey(key)) ?? 0;
   }

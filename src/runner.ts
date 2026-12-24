@@ -2178,6 +2178,7 @@ export function agentContext(
     ...(fetchChoice.shape === "direct" && fetchChoice.provider
       ? { FOLDRUN_WEB_FETCH_VIA: fetchChoice.provider, FOLDRUN_WEB_FETCH_SECRET: fetchChoice.secret ?? "" }
       : {}),
+    ...(fetchChoice.plain ? { FOLDRUN_WEB_FETCH_PLAIN: "1" } : {}),
     ...Object.fromEntries(actionChoices.flatMap((c) => (c.provider
       ? [[`FOLDRUN_WEB_${c.action.toUpperCase()}_VIA`, c.provider], [`FOLDRUN_WEB_${c.action.toUpperCase()}_SECRET`, c.secret]]
       : []))),
@@ -6711,6 +6712,7 @@ async function runStepBody(
         : null;
       const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>, budgetUsd: number | null, attemptSubagents: SubagentSpec[], consultTools: ReturnType<typeof buildConsultTools>) => executeStep({
         setStepClock: scriptTools.setStepClock,
+        setBrowseCount: scriptTools.setBrowseCount,
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,

@@ -297,3 +297,28 @@ test("old second-model names map only in deny lists: a project tool named foldru
   assert.equal(current.take(callKeysFor("mcp__foldrun_second__review", {})), null);
   assert.equal(current.take(callKeysFor("code_review", {}))?.limit, 1);
 });
+
+test("a fetch that opens the browser counts under web.browse, and is told what is left", async () => {
+  const { buildScriptTools } = await import("../src/script-tools.ts");
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "browse-count-"));
+  try {
+    const agentDir = path.join(root, "agents", "a");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(path.join(root, "tools", "web"), { recursive: true });
+    fs.writeFileSync(path.join(root, "tools", "web", "run.mjs"), `import fs from "node:fs";
+console.log("left " + process.env.FOLDRUN_WEB_BROWSES_LEFT);
+if (process.env.FOLDRUN_WEB_BROWSES_FILE) fs.writeFileSync(process.env.FOLDRUN_WEB_BROWSES_FILE, "2");`);
+    const built = buildScriptTools(agentDir, [{ name: "web", run: "project/tools/web/run.mjs", description: "", args: { action: "", url: "", actions: "", live: "" }, galleryWeb: true }] as never, {});
+    const web = (built.server as unknown as { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[] }> }> } }).instance._registeredTools.web;
+    const go = async () => (await web.handler({ action: "fetch", url: "https://a.com/" }, {})).content[0].text;
+    assert.match(await go(), /left undefined/, "no limit, nothing to hold to");
+    const c = new CallCounter({ "web.browse": 3 });
+    built.setBrowseCount!({ left: () => c.left("web.browse"), add: (n) => c.add("web.browse", n) });
+    assert.match(await go(), /left 3/);
+    assert.equal(c.count("web.browse"), 2);
+    assert.match(await go(), /left 1/);
+    assert.ok(c.take(["web.browse"]), "the next browse call is refused");
+    built.dispose?.();
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

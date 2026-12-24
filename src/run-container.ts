@@ -1460,6 +1460,7 @@ try {
     env,
     timeoutSec: input.timeoutSec,
     setStepClock: script.setStepClock,
+    setBrowseCount: script.setBrowseCount,
     personWaits,
     ...(approve && input.hookAsk ? { approve, approvalWaitSec: input.hookAsk.timeoutSec } : {}),
     budgetUsd: input.budgetUsd,
