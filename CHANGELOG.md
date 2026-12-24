@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.1.0] — 2026-12-24
+
+### ops log
+
+- keep the provider's request id and the caller's trace id (FOL-506, FOL-510) ([b290734](https://github.com/foldrun-io/foldrun-core/commit/b290734))
+
 ## [99.0.0] — 2026-12-24
 
 ### Breaking changes
