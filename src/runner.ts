@@ -4642,7 +4642,8 @@ async function runStepBody(
     /** Prices for what ran: its gateway's catalogue, else the wallet's list. */
     const pricesOf = (onFallback: boolean, listed: Catalog | null): PriceSource => ({
       catalog: listed,
-      listed: (m) => listedPrice(onSupply && !onFallback ? supply.provider : null, m, served),
+      // The fallback's calls pass no door: `served` is who took the ones before it.
+      listed: (m) => listedPrice(onSupply && !onFallback ? supply.provider : null, m, onFallback ? undefined : served),
     });
     /** Who served the step's calls, once the door's own records say. */
     let served: ServedRoute | undefined;
