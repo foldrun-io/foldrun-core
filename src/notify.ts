@@ -48,7 +48,7 @@ import { fetchUntrusted } from "./untrusted-fetch.ts";
 import { processState } from "./process-state.ts";
 import { platform, type MailFace } from "./platform.ts";
 import { readMailFace, sendMail, type MailCategory } from "./mail.ts";
-import { contentFromText, type MailBlock } from "./mail-layout.ts";
+import { contentFromText, faNum, faUsd, faWhen, type MailBlock } from "./mail-layout.ts";
 import { personStopped } from "./failure.ts";
 import { askNotifyBefore, noteOnRun, type NotifyHookInput } from "./platform-hooks.ts";
 
@@ -585,6 +585,32 @@ export function isQuietFlow(flow: string): boolean {
   return /^(eval|adhoc):/.test(flow);
 }
 
+/** What an alert says. A webhook carries `headline` and `detail` as they are;
+ *  a mail to an organization whose brand writes in Persian uses `fa`, and its
+ *  one button is `act`, or the page of the run or project it is about. */
+export interface PlainMessage {
+  event: string;
+  headline: string;
+  detail: string;
+  flow?: string;
+  runId?: string;
+  fa?: { headline: string; detail: string };
+  act?: { en: string; fa: string; url: string };
+}
+
+/** The lines that say what an alert is about, in the mail's language. */
+const about = (fa: boolean, d: { workspace: string; flow?: string; run?: string }) =>
+  `${fa ? "پروژه" : "Project"}: ${d.workspace}\n${d.flow ? `${fa ? "فلو" : "Flow"}: ${d.flow}\n` : ""}${d.run ? `${fa ? "اجرا" : "Run"}: ${d.run}\n` : ""}`;
+
+/** "Thu, 24 Dec 2026 05:30 UTC". */
+const utc = (iso: string) => new Date(iso).toUTCString().replace(/:\d\d GMT$/, " UTC");
+
+/** A project's page, or one run's, on the brand's own dashboard; null with no address set. */
+function pageOf(tenant: string, workspace: string, runId: string | undefined, origin: string | null | undefined): string | null {
+  const base = (origin ?? publicUrl())?.replace(/\/+$/, "");
+  return base ? `${base}/dashboard/${encodeURIComponent(workspace)}${runId ? `/runs/${encodeURIComponent(runId)}` : ""}${tenant !== "default" ? `?tenant=${encodeURIComponent(tenant)}` : ""}` : null;
+}
+
 /**
  * A notification that is not about one run finishing.
  *
@@ -602,7 +628,7 @@ export function isQuietFlow(flow: string): boolean {
 export async function sendPlainNotification(
   tenant: string,
   workspace: string,
-  msg: { event: string; headline: string; detail: string; flow?: string; runId?: string },
+  msg: PlainMessage,
   /** FOL-159, its own trailing argument so the signature only widened:
    *  `asking` — a question an agent asked, which also matches `events: [asking]`;
    *  `extra` — fields the webhook body gains (bodies only ever gain fields);
@@ -622,7 +648,7 @@ export async function sendPlainNotification(
 export async function sendPlainNotificationOutcome(
   tenant: string,
   workspace: string,
-  msg: { event: string; headline: string; detail: string; flow?: string; runId?: string },
+  msg: PlainMessage,
   /** FOL-159, its own trailing argument so the signature only widened:
    *  `asking` — a question an agent asked, which also matches `events: [asking]`;
    *  `extra` — fields the webhook body gains (bodies only ever gain fields). */
@@ -674,38 +700,48 @@ export async function sendPlainNotificationOutcome(
     // names the run alone: its flow and whether it is a test come from its
     // record, so the flow's notify.before is asked as for the run's other
     // messages (Codex r2, 13 Dec 2026).
-    let about: RunRecord | null = null;
+    let its: RunRecord | null = null;
     if (msg.runId) {
       try {
-        about = readRun(tenant, workspace, msg.runId);
+        its = readRun(tenant, workspace, msg.runId);
       } catch {
-        about = null;
+        its = null;
       }
     }
-    const hookBase = { kind: "alert" as const, status: msg.event, run_id: msg.runId ?? null, flow: msg.flow ?? about?.flow ?? null, test: about?.test === true };
+    const hookBase = { kind: "alert" as const, status: msg.event, run_id: msg.runId ?? null, flow: msg.flow ?? its?.flow ?? null, test: its?.test === true };
     if (config.email) {
       const mail = notifyMail(tenant, workspace);
       if (!mail || opts.face === "unread") return mark(no);
+      const read = opts.face !== undefined ? { face: opts.face } : await readMailFace(tenant);
+      if (!read) return mark(no);
+      const fa = read.face?.lang === "fa" && msg.fa !== undefined;
+      const { headline, detail } = fa ? msg.fa! : msg;
+      const page = pageOf(tenant, workspace, msg.runId, read.face?.origin);
+      const button = msg.act ? { label: fa ? msg.act.fa : msg.act.en, url: msg.act.url }
+        : page ? { label: msg.runId ? (fa ? "باز کردن اجرا" : "Open the run") : fa ? "باز کردن پروژه" : "Open the project", url: page } : null;
       // notify.before: the project's own code may stop it or change its words.
       const gate = await notifyHooks(tenant, workspace, {
         ...hookBase,
         channel: "email",
         to: config.email,
         body: {
-          subject: `${msg.headline}`.slice(0, 160),
-          text: `${msg.headline}\n\n${msg.detail}\n\nworkspace: ${workspace}\n${msg.flow ? `flow: ${msg.flow}\n` : ""}${msg.runId ? `run: ${msg.runId}\n` : ""}`,
+          subject: headline.slice(0, 160),
+          text: `${headline}\n\n${detail}\n\n${about(fa, { workspace, flow: msg.flow, run: msg.runId })}`,
         },
       });
       if (!gate.send) return mark(no);
+      const subject = String(gate.body.subject).slice(0, 160), text = String(gate.body.text);
+      const said = contentFromText(subject, text, fa ? "fa" : "en").blocks.map((b): MailBlock => ("button" in b && button ? { links: [b.button] } : b));
       const r = await sendMail({
         tenant,
         mail,
-        ...(opts.face !== undefined ? { face: opts.face } : {}),
+        face: read.face,
         to: config.email,
         category: "run-alerts",
         workspace,
-        subject: String(gate.body.subject).slice(0, 160),
-        text: String(gate.body.text),
+        subject,
+        text,
+        ...(button ? { blocks: [...said, { button }] } : {}),
       });
       return mark({ ok: r.ok, retrying: false });
     }
@@ -766,7 +802,10 @@ export async function sendTestNotification(
     const read = await readMailFace(tenant);
     if (!read) return { ok: false, destination: config.email, detail: "not sent: the organization's brand could not be read just now — try again" };
     const face = read.face;
-    const r = await sendMail({ tenant, mail, face, to: config.email, category: "run-alerts", workspace, subject: headline, text: `${headline}\n\n${detail}\n` });
+    const words = face?.lang === "fa"
+      ? { subject: "✓ اعلان آزمایشی", text: `✓ اعلان آزمایشی\n\nاین پیام از پروژهٔ «${workspace}» در ${faWhen(sent)} فرستاده شد. اگر آن را می‌خوانید، خبر خطاها و درخواست‌های تأیید هم به همین نشانی می‌رسد.\n` }
+      : { subject: headline, text: `${headline}\n\n${detail}\n` };
+    const r = await sendMail({ tenant, mail, face, to: config.email, category: "run-alerts", workspace, ...words });
     if (r.status !== undefined) noteMailUse(tenant, r.status);
     if (r.suppressed.length && !r.sent.length && !r.error) {
       return {
@@ -949,6 +988,23 @@ export async function sendRunNotification(
         opsLog("error", "notify.email_failed", { tenant, workspace, reason: "brand_unreadable" });
         return false;
       }
+      const fa = face?.lang === "fa";
+      const names = (xs: string[]) => xs.join("، ");
+      const title = !fa ? headline
+        : blocked ? `⛔ فلو «${run.flow}» متوقف شد`
+        : run.status === "completed" ? `✓ فلو «${run.flow}» کامل شد`
+        : run.status === "failed" ? `✗ فلو «${run.flow}» ناموفق بود${failed.length ? ` (مرحلهٔ ${names(failed)})` : ""}`
+        : budgetGate ? `⏸ فلو «${run.flow}» به سقف بودجهٔ خود رسید: ادامه یا توقف؟`
+        : onEvent ? `⏳ فلو «${run.flow}» منتظر یک رویداد بیرونی است${waiting.length ? ` (${names(waiting)})` : ""}`
+        : `⏸ فلو «${run.flow}» منتظر تأیید شماست${waiting.length ? ` (${names(waiting)})` : ""}`;
+      const money = (usd: number) => (budgetGate?.creditsPerUsd ? `${faNum(usdToCredits(usd, budgetGate.creditsPerUsd).toLocaleString("en"))} اعتبار` : faUsd(usd));
+      const resume = budgetGate ? `${cli} approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}>\n  ${cli} approve ${run.id}\n  ${cli} reject ${run.id}` : "";
+      const budgetWords = !budgetGate ? ""
+        : fa ? `\nتا اینجا ${money(budgetGate.spentUsd)} از ${money(budgetGate.ceilingUsd)} بودجه مصرف شده است. ادامه (یک بار یا با بودجهٔ بیشتر) یا توقف را در صفحهٔ اجرا انتخاب کنید، یا در ترمینال:\n\n  ${resume}\n`
+        : `\nThe run asks before it starts ${budgetGate.steps === 1 ? "the next agent" : `the next ${budgetGate.steps} agents`}. Continue (once, or with more) or stop on the run's page, or in a terminal:\n\n  ${resume}\n`;
+      const facts = fa
+        ? `هزینه: ${faUsd(runCost(run), 4)}\nشروع: ${faWhen(run.startedAt)}\n${run.finishedAt ? `پایان: ${faWhen(run.finishedAt)}\n` : ""}`
+        : `Cost: $${runCost(run).toFixed(4)}\nStarted: ${utc(run.startedAt)}\n${run.finishedAt ? `Finished: ${utc(run.finishedAt)}\n` : ""}`;
       // notify.before: the project's own code may stop it or change its words.
       const gate = await notifyHooks(tenant, workspace, {
         kind: "run",
@@ -963,33 +1019,32 @@ export async function sendRunNotification(
           // nothing else. Ids and costs belong in the body: a subject line is
           // read in a list, where the only useful question it can answer is
           // whether this one needs opening.
-          subject: summary ? `${headline} — ${summary}`.slice(0, 160) : headline,
+          subject: summary ? `${title} — ${summary}`.slice(0, 160) : title,
           text:
-            `${headline}\n` +
+            `${title}\n` +
             (summary ? `\n${summary}\n` : soFar ? `\n${soFar}\n` : "") +
-            (asks.length ? `\n${asks.map((a) => `Question: ${a}`).join("\n")}\n` : "") +
-            (budgetGate ? `\nThe run asks before it starts ${budgetGate.steps === 1 ? "the next agent" : `the next ${budgetGate.steps} agents`}. Continue (once, or with more) or stop on the run's page, or: ${cli} approve ${run.id} --raise <${budgetGate.creditsPerUsd ? "credits" : "usd"}> · ${cli} approve ${run.id} (once) · ${cli} reject ${run.id}\n` : "") +
-            `\nworkspace: ${workspace}\nrun: ${run.id}\nflow: ${run.flow}\n` +
-            `cost: $${runCost(run).toFixed(4)}\nstarted: ${run.startedAt}\nfinished: ${run.finishedAt ?? "-"}\n`,
+            (asks.length ? `\n${asks.map((a) => `${fa ? "سؤال" : "Question"}: ${a}`).join("\n")}\n` : "") +
+            budgetWords +
+            `\n${about(fa, { workspace, flow: run.flow, run: run.id })}${facts}`,
         },
       }, run);
       if (!gate.send) return false;
       const subject = String(gate.body.subject).slice(0, 160);
       const words = String(gate.body.text);
-      const base = (face?.origin ?? publicUrl())?.replace(/\/+$/, "");
-      const page = base ? `${base}/dashboard/${encodeURIComponent(workspace)}/runs/${encodeURIComponent(run.id)}` : null;
-      const open = page ? [{ label: "Open the run", url: page }] : [];
+      const page = pageOf(tenant, workspace, run.id, face?.origin);
+      const say = fa ? { open: "باز کردن اجرا", approve: "تأیید", reject: "رد" } : { open: "Open the run", approve: "Approve", reject: "Reject" };
+      const open = page ? [{ label: say.open, url: page }] : [];
       // The platform's own links come after the words, whatever the hook
       // wrote. One gate: Approve is the button. Several: each step's pair.
       const act: MailBlock[] = !links
         ? open.map((button) => ({ button }))
         : links.links.length === 1
-          ? [{ button: { label: "Approve", url: links.approveUrl } }, { links: [{ label: "Reject", url: links.rejectUrl }, ...open] }]
+          ? [{ button: { label: say.approve, url: links.approveUrl } }, { links: [{ label: say.reject, url: links.rejectUrl }, ...open] }]
           : [
-              ...links.links.flatMap((l): MailBlock[] => [{ p: `${l.step + 1} · ${l.agent}` }, { links: [{ label: "Approve", url: l.approveUrl }, { label: "Reject", url: l.rejectUrl }] }]),
+              ...links.links.flatMap((l): MailBlock[] => [{ p: `${l.step + 1} · ${l.agent}` }, { links: [{ label: say.approve, url: l.approveUrl }, { label: say.reject, url: l.rejectUrl }] }]),
               ...(open.length ? [{ links: open }] : []),
             ];
-      const said = contentFromText(subject, words, "en");
+      const said = contentFromText(subject, words, fa ? "fa" : "en");
       // One button a mail: an address in the words is a small link beside ours.
       const blocks = said.blocks.map((b): MailBlock => ("button" in b && act.length ? { links: [b.button] } : b));
       const r = await sendMail({

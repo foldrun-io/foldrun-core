@@ -1,3 +1,4 @@
+import { faNum, faWhen } from "./mail-layout.ts";
 import { runFlowIdentities } from "./flow-identity.ts";
 import { deployGeneration } from "./deploy-journal.ts";
 import type { FlowInfo } from "./store.ts";
@@ -3085,6 +3086,7 @@ export async function notifyQuestion(tenant: string, workspace: string, runId: s
       headline: `${agent} waits for your approval of one ${approval.tool} call`,
       detail: `${question}\n\nThe agent's sandbox waits, billed, until someone decides. Decide it on ${where}${decide}.`,
       runId,
+      fa: { headline: `${agent} برای یک فراخوانی ${approval.tool} منتظر تأیید شماست`, detail: `${question}\n\nتا وقتی کسی تصمیم نگیرد، سندباکس ایجنت روشن می‌ماند و هزینه دارد. در صفحهٔ اجرا تصمیم بگیرید${unread ? "" : `، یا در ترمینال:\n\n  ${face?.cli ?? "foldrun"} approve ${runId} --gate ${approval.id}`}` },
     }, {
       face: unread ? "unread" : face,
       extra: { reason: "hook-approval", gate: approval.id, approval: { tool: approval.tool, hooks: approval.hooks, agent } },
@@ -3098,6 +3100,8 @@ export async function notifyQuestion(tenant: string, workspace: string, runId: s
     await sendPlainNotification(tenant, workspace, {
       event: "awaiting-approval", headline: `Step ${browser.step + 1} needs you in the browser`, runId,
       detail: `The sandbox keeps billing at its normal rate while it waits until ${browser.deadlineAt}. Open ${where}#step-${browser.step + 1}. Never put passwords or codes in your answer.`,
+      fa: { headline: `مرحلهٔ ${faNum(browser.step + 1)} در مرورگر به شما نیاز دارد`, detail: `سندباکس تا ${faWhen(browser.deadlineAt)} منتظر می‌ماند و در این مدت با نرخ عادی هزینه دارد. رمز یا کدی در پاسخ خود ننویسید.` },
+      ...(origin ? { act: { en: "Open the step", fa: "باز کردن مرحله", url: `${where}#step-${browser.step + 1}` } } : {}),
     }, { asking: true, face: unread ? "unread" : face, extra: { reason: "question", browser: true, ...browser } }).catch(() => false);
     return;
   }
@@ -3107,6 +3111,7 @@ export async function notifyQuestion(tenant: string, workspace: string, runId: s
     headline: `${agent} is asking you something`,
     detail: `${question}${options?.length ? `\n\nOptions: ${options.join(" · ")}` : ""}\n\nAnswer it on ${where}${answer}.`,
     runId,
+    fa: { headline: `${agent} از شما سؤالی دارد`, detail: `${question}${options?.length ? `\n\nگزینه‌ها: ${options.join(" · ")}` : ""}\n\nدر صفحهٔ اجرا پاسخ دهید${unread ? "" : `، یا در ترمینال:\n\n  ${face?.cli ?? "foldrun"} answer ${runId} "…"`}` },
   }, {
     // A webhook tells a question from a gate (FOL-159), and `events: [asking]`
     // subscribes to questions alone; awaiting-approval keeps getting them.

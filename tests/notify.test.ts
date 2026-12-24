@@ -453,9 +453,49 @@ test("an approval mail: Approve is the button, Reject and the run are links, who
 
       await sendRunNotification("acme", "desk", run("failed"));
       assert.deepEqual([...sent[2].html.matchAll(button)].map((x) => x[1]), ["Open the run"]);
-      assert.match(sent[2].text, /^run: run-x$/m);
+      assert.match(sent[2].text, /^Run: run-x$/m);
     } finally {
       globalThis.fetch = real;
       for (const [k, v] of [["FOLDRUN_RESEND_API_KEY", was.key], ["FOLDRUN_PUBLIC_URL", was.url], ["FOLDRUN_SECRET_KEY", was.secret]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+  }));
+
+test("a brand that writes in Persian: its alerts and run mails are Persian, with one button; a webhook's words are not touched (FOL-536)", () =>
+  withWorkspace("---\nname: desk\nnotify:\n  email: ops@example.com\n  events: [failed, completed, awaiting-approval]\n---\n", async () => {
+    const { platform } = await import("../src/platform.ts");
+    const { sendPlainNotification, sendTestNotification } = await import("../src/notify.ts");
+    const { evaluateAlerts } = await import("../src/alerts.ts");
+    const was = { key: process.env.FOLDRUN_RESEND_API_KEY, secret: process.env.FOLDRUN_SECRET_KEY };
+    Object.assign(process.env, { FOLDRUN_RESEND_API_KEY: "re_test", FOLDRUN_SECRET_KEY: was.secret ?? "notify-mail-test-install-key-0123" });
+    const sent: { subject: string; html: string; text: string }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response("{}"); }) as typeof fetch;
+    platform.mailFace = async () => ({ origin: "https://dash.persian.test", cli: "koder", lang: "fa", sender: (m) => m });
+    const buttons = (h: string) => [...h.matchAll(/padding:10px 20px[^>]*>([^<]+)<\/a>/g)].map((x) => x[1]);
+    try {
+      await sendRunNotification("acme", "desk", run("awaiting-approval"));
+      assert.match(sent[0].subject, /منتظر تأیید شماست/);
+      assert.deepEqual(buttons(sent[0].html), ["تأیید"]);
+      assert.match(sent[0].text, /^رد: https:\/\/dash\.persian\.test\S+decision=reject$/m);
+      await sendRunNotification("acme", "desk", run("failed"));
+      assert.match(sent[1].subject, /ناموفق بود/);
+      assert.deepEqual(buttons(sent[1].html), ["باز کردن اجرا"]);
+      const [alert] = evaluateAlerts({ failureRate: 0.5, minRuns: 2 } as Parameters<typeof evaluateAlerts>[0], { outcomes: ["failed", "failed", "good"], chargedUsd: 0, live: [] }, "desk", Date.now());
+      await sendPlainNotification("acme", "desk", { event: "alert", headline: alert.headline, detail: alert.detail, fa: alert.fa });
+      assert.match(sent[2].subject, /تعداد ۲ اجرا از ۳ اجرای آخر/);
+      assert.deepEqual(buttons(sent[2].html), ["باز کردن پروژه"]);
+      await sendTestNotification("acme", "desk");
+      assert.match(sent[3].subject, /آزمایشی/);
+      for (const m of sent) {
+        assert.match(m.html, /<html lang="fa" dir="rtl">/);
+        assert.doesNotMatch(m.text.replace(/https?:\S+|run-x/g, ""), /\b(workspace|cost|started|finished|run|flow|Open|Approve)\b:?/, m.text);
+      }
+      // No Persian given: the English goes, whole, set left to right.
+      await sendPlainNotification("acme", "desk", { event: "failed", headline: "x broke", detail: "why it broke" });
+      assert.match(sent[4].html, /<html lang="en" dir="ltr">/);
+    } finally {
+      globalThis.fetch = real;
+      delete platform.mailFace;
+      for (const [k, v] of [["FOLDRUN_RESEND_API_KEY", was.key], ["FOLDRUN_SECRET_KEY", was.secret]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     }
   }));

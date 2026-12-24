@@ -292,6 +292,14 @@ export function blocksFromText(text: string, lang: MailLang, o: TextMailOptions 
   });
 }
 
+/** A number, amount or date in Persian digits. */
+export const faNum = (x: string | number): string => String(x).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
+/** Dollars in Persian words: ۳٫۲۰ دلار. */
+export const faUsd = (usd: number, places = 2): string => `${faNum(usd.toFixed(places)).replace(".", "٫")} دلار`;
+/** A moment in the Persian calendar, Tehran time. */
+export const faWhen = (at: string | number | Date, time = true): string =>
+  new Intl.DateTimeFormat("fa-IR-u-ca-persian", { dateStyle: "long", ...(time ? { timeStyle: "short" as const } : {}), timeZone: "Asia/Tehran" }).format(new Date(at));
+
 const RTL = /[\u0600-\u06FF]/;
 /** The language the words are in, for a brand that writes in `lang`: English words in a Persian brand's mail are still
  *  set left to right. */

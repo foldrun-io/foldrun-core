@@ -105,6 +105,9 @@ export function windowName(period: BudgetPeriod): string {
   return period === "day" ? "today" : period === "week" ? "this week" : period === "month" ? "this month" : "this run";
 }
 
+/** The same in Persian. */
+export const windowNameFa = (period: BudgetPeriod): string => (period === "day" ? "امروز" : period === "week" ? "این هفته" : period === "month" ? "این ماه" : "این اجرا");
+
 /** What to wait for when the cap is reached. */
 export function windowTurnsHint(period: BudgetPeriod): string {
   return period === "day" ? "wait for tomorrow" : period === "week" ? "wait for next week" : "wait for the new month";
