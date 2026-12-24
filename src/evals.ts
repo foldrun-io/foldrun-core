@@ -35,6 +35,9 @@ import { runBudgetOverride } from "./run-budget.ts";
 import { accountModelEnv, withModelEnv, ModelKeyError } from "./model-env.ts";
 import type { TranslatorSpec } from "./translator.ts";
 import { sdkEnv, modelProcessError } from "./step-exec.ts";
+import { listedCost } from "./list-price.ts";
+import { spendReader } from "./model-spend.ts";
+import { engineModel } from "./engine-common.ts";
 import { platformModelEnv } from "./runner.ts";
 import { documentMetadata, resolveOwner, type OwnerSource } from "./document-header.ts";
 import fs from "node:fs";
@@ -520,6 +523,8 @@ export interface AssertionResult {
   detail: string;
   /** What a judge cost, USD; absent for the free checks. */
   costUsd?: number;
+  /** costUsd is an estimate: see StepRecord.costEstimated. */
+  costEstimated?: true;
 }
 
 export interface CaseResult {
@@ -534,6 +539,8 @@ export interface CaseResult {
   costUsd: number;
   /** What its judges cost, USD. Absent on results from before 24 Oct 2026. */
   judgeCostUsd?: number;
+  /** Either cost is at least partly an estimate. */
+  costEstimated?: true;
   /** How long the run took from a worker picking it up to its end — its
    *  time in the queue left out, so a busy account does not read as a slow
    *  model. Null when it never ran. */
@@ -571,6 +578,7 @@ export interface EvalResult {
   passed: number;
   failed: number;
   costUsd: number;
+  costEstimated?: true;
   cases: CaseResult[];
   /** Why the eval could not run at all — a missing secret, an agent that
    *  failed to load. Set only when `cases` is empty for that reason, so a
@@ -674,7 +682,7 @@ export function judgeSdkEnv(env: Record<string, string | undefined>): Record<str
   return sdkEnv({ ...hostSafeEnv(), ...env });
 }
 
-/** One judge call: its words and what it cost (the SDK's result line). */
+/** One judge call: its words and what it cost at list price (`estimated`: no price known, the SDK's figure). */
 export async function judgeCall(
   rubric: string,
   output: string,
@@ -684,7 +692,7 @@ export async function judgeCall(
   /** What the output was an answer to — a live run's task, so the judge
    *  grades the reply against what was asked rather than in a vacuum. */
   context?: string,
-): Promise<{ text: string; costUsd: number }> {
+): Promise<{ text: string; costUsd: number; estimated?: true }> {
   const prompt =
     `You are grading one piece of output against one criterion. ${JUDGE_VERDICT_INSTRUCTION}\n\n` +
     `Criterion: ${rubric}\n\n` +
@@ -693,6 +701,7 @@ export async function judgeCall(
 
   let text = "";
   let costUsd = 0;
+  const used = spendReader();
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), JUDGE_TIMEOUT_MS);
   timer.unref?.();
@@ -712,6 +721,7 @@ export async function judgeCall(
       },
     });
     for await (const message of q) {
+      used.read(message);
       if (message.type === "assistant") {
         for (const block of message.message.content) {
           if (block.type === "text") text += block.text;
@@ -726,7 +736,7 @@ export async function judgeCall(
   } finally {
     clearTimeout(timer);
   }
-  return { text: text.trim(), costUsd };
+  return { text: text.trim(), ...listedCost(used.spend(), engineModel(model, env), costUsd) };
 }
 
 
@@ -808,7 +818,7 @@ export async function checkAssertion(
         return { assertion, passed: false, detail: `judge not run — ${err.message}` };
       }
       const { passed, detail } = judgeVerdict(said.text);
-      return { assertion, passed, detail, costUsd: said.costUsd };
+      return { assertion, passed, detail, costUsd: said.costUsd, ...(said.estimated ? { costEstimated: true as const } : {}) };
     }
   }
 }
@@ -849,6 +859,7 @@ export async function runEval(
     let output = "";
     let error: string | null = null;
     let costUsd = 0;
+    let estimated = false;
     let secs: number | null = null;
     const stop = opts.beforeCase?.() ?? null;
     if (stop) {
@@ -902,6 +913,7 @@ export async function runEval(
       // What the steps before a gate spent is spent: counted before the
       // gate is refused, so a comparison's limit sees it.
       costUsd = finished.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);
+      estimated = finished.steps.some((s) => s.costEstimated);
       if (finished.status === "awaiting-approval") {
         throw new Error("this run pauses for approval — an eval cannot answer a human gate");
       }
@@ -954,6 +966,7 @@ export async function runEval(
       assertions,
       costUsd,
       judgeCostUsd: Math.round(assertions.reduce((n, a) => n + (a.costUsd ?? 0), 0) * 1e6) / 1e6,
+      ...(estimated || assertions.some((a) => a.costEstimated) ? { costEstimated: true as const } : {}),
       secs,
     });
     opts.afterCase?.(results[results.length - 1]);
@@ -966,6 +979,7 @@ export async function runEval(
     passed: results.filter((r) => r.passed).length,
     failed: results.filter((r) => !r.passed).length,
     costUsd: results.reduce((sum, r) => sum + r.costUsd, 0),
+    ...(results.some((r) => r.costEstimated) ? { costEstimated: true as const } : {}),
     cases: results,
   };
 }
@@ -996,6 +1010,7 @@ export function writeEvalResult(
     passed: result.passed,
     failed: result.failed,
     costUsd: result.costUsd,
+    ...(result.costEstimated ? { costEstimated: true as const } : {}),
   };
   const store = docStore(tenant, workspace);
   if (store) {
@@ -1024,6 +1039,7 @@ export interface EvalHistoryEntry {
   passed: number;
   failed: number;
   costUsd: number;
+  costEstimated?: true;
 }
 
 /** Oldest first. Rows and the file both: the series may have been written either way. */

@@ -66,6 +66,8 @@ export interface CompareConfigResult extends CompareConfig {
   rate: number | null;
   /** The runs and their judges, USD. */
   costUsd: number;
+  /** Either cost is at least partly an estimate. */
+  costEstimated?: true;
   judgeCostUsd: number;
   /** Per case run that finished, the mean, USD and seconds. */
   avgCostUsd: number | null;
@@ -218,6 +220,7 @@ export async function compareEval(
       notRun,
       rate: decided ? round(passed / decided, 3) : null,
       costUsd: round(cost + judge),
+      ...(cases.some((c) => c.costEstimated) ? { costEstimated: true as const } : {}),
       judgeCostUsd: round(judge),
       avgCostUsd: ran.length ? round((cost + judge) / ran.length) : null,
       avgSecs: timed.length ? Math.round((timed.reduce((n, c) => n + (c.secs ?? 0), 0) / timed.length) * 10) / 10 : null,

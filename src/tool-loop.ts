@@ -17,6 +17,10 @@ import path from "node:path";
 import { z } from "zod";
 import { query, createSdkMcpServer, tool, type Options } from "@anthropic-ai/claude-agent-sdk";
 import { hostSafeEnv } from "./host-env.ts";
+import { FALLBACK_PRICE, knownPrice } from "./step-exec.ts";
+import { listedCost, sessionPrices } from "./list-price.ts";
+import { spendReader } from "./model-spend.ts";
+import { engineModel } from "./engine-common.ts";
 
 /** One string argument: what it means, whether it may be left out, how long it may be. */
 export interface LoopArg {
@@ -41,13 +45,16 @@ export interface LoopUsage {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   costUsd: number;
+  costEstimated?: true;
 }
 
 export interface LoopResult {
   /** The last turn's text — the answer, not the thinking aloud between tool calls. */
   text: string;
-  /** What the SDK reports the query cost; 0 when it never reported (killed). */
+  /** What the query cost at list price, before any margin; 0 when it was killed. */
   costUsd: number;
+  /** costUsd is an estimate: no list price for a model it used, or not which of its two. */
+  costEstimated?: true;
   usage: LoopUsage | null;
   /** Why it ended, when it did not end well: max turns, budget, wall clock. */
   stopped: string | null;
@@ -94,7 +101,7 @@ export function foreignTools(init: { tools: string[]; mcp_servers: { name: strin
  * removes it). Apart from runToolLoop so a test can start a session with
  * exactly these and read what it was given.
  */
-export function loopSession(o: LoopOptions, abort: AbortController): { options: Options; ours: Set<string>; scratch: string } {
+export function loopSession(o: LoopOptions, abort: AbortController, overBudget?: () => Promise<boolean>): { options: Options; ours: Set<string>; scratch: string } {
   const server = createSdkMcpServer({
     name: SERVER,
     version: "1.0.0",
@@ -144,6 +151,7 @@ export function loopSession(o: LoopOptions, abort: AbortController): { options: 
         {
           hooks: [
             async (input) => {
+              if (await overBudget?.()) return { continue: false, stopReason: "over budget" };
               const name = "tool_name" in input ? String(input.tool_name) : "";
               if (ours.has(name)) return {};
               return {
@@ -183,7 +191,22 @@ export function loopSession(o: LoopOptions, abort: AbortController): { options: 
 
 export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
   const abort = new AbortController();
-  const { options, ours, scratch } = loopSession(o, abort);
+  // The SDK counts its budget by its own prices, wrong for a model newer than
+  // it. Where the list prices the model, the budget is counted here instead.
+  const sentAs = engineModel(o.model, o.env);
+  const priceOf = sessionPrices();
+  const counted = priceOf(sentAs) !== null;
+  const used = spendReader();
+  let overBudget = false;
+  let turnOpen = false;
+  const isOver = async () => {
+    if (!counted) return false;
+    // A tool may be asked for before its turn has said all it used.
+    for (let i = 0; turnOpen && i < 100; i++) await new Promise((done) => setTimeout(done, 10));
+    return (overBudget ||= listedCost(used.spend(), sentAs, 0, priceOf, (m) => knownPrice(m) ?? FALLBACK_PRICE).costUsd >= o.maxBudgetUsd);
+  };
+  const { options, ours, scratch } = loopSession(o, abort, isOver);
+  if (counted) delete options.maxBudgetUsd;
   let refused: string | null = null;
   let killed = false;
   const watchdog = setTimeout(() => {
@@ -194,12 +217,14 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
 
   let text = "";
   let costUsd = 0;
+  let estimated: true | undefined;
   let usage: LoopUsage | null = null;
   let stopped: string | null = null;
   try {
     const q = query({ prompt: o.prompt, options });
     let turn = "";
     for await (const message of q) {
+      used.read(message);
       // Fail closed: a session that starts with any tool or MCP server we did
       // not give it never reaches the model.
       if (message.type === "system" && message.subtype === "init") {
@@ -213,7 +238,11 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
       }
       if (message.type === "stream_event") {
         const e = message.event;
-        if (e.type === "message_start") turn = "";
+        if (e.type === "message_start") {
+          turn = "";
+          turnOpen = true;
+        }
+        if (e.type === "message_stop") turnOpen = false;
         if (e.type === "content_block_delta" && e.delta.type === "text_delta") {
           turn += e.delta.text;
           o.onText?.(e.delta.text);
@@ -225,7 +254,7 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
           .join("");
         if (said.trim()) text = said;
       } else if (message.type === "result") {
-        costUsd = message.total_cost_usd ?? 0;
+        ({ costUsd, estimated } = listedCost(used.spend(), sentAs, message.total_cost_usd ?? 0, priceOf));
         const models = Object.values(message.modelUsage ?? {});
         usage = {
           inputTokens: models.reduce((n, m) => n + (m.inputTokens ?? 0) + (m.cacheReadInputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0), 0),
@@ -233,6 +262,7 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
           cacheReadTokens: models.reduce((n, m) => n + (m.cacheReadInputTokens ?? 0), 0),
           cacheWriteTokens: models.reduce((n, m) => n + (m.cacheCreationInputTokens ?? 0), 0),
           costUsd,
+          ...(estimated ? { costEstimated: estimated } : {}),
         };
         if (message.subtype === "success") {
           if (message.result?.trim()) text = message.result;
@@ -249,6 +279,7 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
   if (refused) throw new Error(refused);
+  if (overBudget) stopped = "error_max_budget_usd";
   if (killed) stopped = `ran past ${o.wallSeconds}s`;
-  return { text, costUsd, usage, stopped };
+  return { text, costUsd, ...(estimated ? { costEstimated: estimated } : {}), usage, stopped };
 }

@@ -183,7 +183,8 @@ export interface PlatformHooks {
   /**
    * What a token of `model` costs on the platform's own price list (the
    * operator's console settings), per token, or null when the list does not
-   * name it. Asked for a step on the platform's credential, which has no
+   * name it. BEFORE the margin, never a selling price: a step's cost is
+   * recorded from it, and what charges from that adds the margin. Asked for a step on the platform's credential, which has no
    * gateway catalogue to read a price from: without it the runner could only
    * guess from the model's name, and a model the guess did not know was
    * priced at the fallback rate — a claude-fable-5-2 planner was stopped
@@ -268,6 +269,10 @@ export interface PlatformHooks {
    *  on its record is resumed rather than destroyed and run again. Default:
    *  nothing is. */
   sandboxResumable(kind: string): boolean;
+  /** A run's files in storage/, or its steps' outputs/, are about to be saved
+   *  (true), or are saved (false): for a host that counts the workers a run
+   *  takes down. */
+  savingFiles?(runId: string, what: "storage" | "outputs", on: boolean): Promise<void>;
   /** May this account's steps run on the platform's own model credential
    *  (the host's key or Claude login)? A hosted platform lets only its
    *  operator's accounts do so; every customer brings their own API key.

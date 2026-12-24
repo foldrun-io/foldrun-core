@@ -154,7 +154,11 @@ async function wsServer(on: (ws: WsSocket, req: http.IncomingMessage) => void, o
     seen.push(req);
     ws.on("close", (code) => closes.push(code));
     on(ws, req);
+    req.socket.uncork();
   });
+  // A greeting goes out in one write with the 101: on a busy machine it could
+  // come after the client's first message and pass for the answer to it.
+  wss.on("headers", (_headers, req) => req.socket.cork());
   await new Promise<void>((r) => wss.on("listening", () => r()));
   const port = (wss.address() as net.AddressInfo).port;
   return { url: `ws://127.0.0.1:${port}`, port, seen, closes, close: () => new Promise<void>((r) => wss.close(() => r())) };

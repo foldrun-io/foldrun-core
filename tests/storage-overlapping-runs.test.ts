@@ -513,3 +513,37 @@ test("an edit its own run saves while it is being set aside, then deleted, does 
   assert.deepEqual(stored(), ["draft.txt"]);
   assert.equal(read("draft.txt"), "v2");
 });
+
+test("the platform is told of a run's save before it reads a file, both when it is picked up again and at its end", async (t) => {
+  await put("draft.txt", "v1");
+  const seen: string[] = [];
+  steps(t, { again: () => { seen.push("step"); write("late.txt", "more"); } });
+  registerPlatform({ savingFiles: async (id, what, on) => { seen.push(`${id === r.id} ${what} ${on} ${stored().join(",")} ${await bytes("draft.txt")}`); } });
+  t.after(() => registerPlatform({ savingFiles: undefined }));
+  const r = createFlowRun(T, W, [{ agent: "bot", instruction: "again", group: 1, optional: false }], "again", "queued");
+  writeRun(T, W, r);
+  const hashes: Record<string, string> = {};
+  await materializeFiles(T, W, hashes);
+  await writeStorageBaseline(workspaceDir(T, W), T, W, r.id, hashes); // its first drive, which died
+  write("draft.txt", "edited");
+  again("again");
+  await driveRun(T, W, r);
+  assert.deepEqual(seen, [
+    "true storage true draft.txt v1", "true storage false draft.txt edited",
+    "step",
+    "true outputs true draft.txt edited", "true outputs false draft.txt edited",
+    "true storage true draft.txt edited", "true storage false draft.txt,late.txt edited",
+  ]);
+});
+
+for (const fails of [true, false]) {
+  test(`a platform that cannot note a run's save ${fails ? "before" : "after"} it costs the run nothing`, async (t) => {
+    const drive = steps(t, { made: () => write("made.txt", "work") });
+    registerPlatform({ savingFiles: async (_id, _what, on) => { if (on === fails) throw new Error("database down"); } });
+    t.after(() => registerPlatform({ savingFiles: undefined }));
+    const r = await drive("made");
+    assert.equal(r.status, "completed");
+    assert.equal(await bytes("made.txt"), "work");
+    assert.ok(r.steps[0]!.events.some((e) => e.text === "files: saved made.txt"));
+  });
+}

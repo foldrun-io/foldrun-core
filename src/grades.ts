@@ -93,6 +93,8 @@ export interface Grade {
   checks: GradeCheck[];
   /** What the judges cost, USD — the run's own cost is on the run. */
   costUsd: number;
+  /** costUsd is at least partly an estimate. */
+  costEstimated?: true;
   /** The judge's model. */
   model: string;
   /** Which version of the grader graded it (a hash of the eval file), and
@@ -197,6 +199,7 @@ export async function gradeRun(
   const agentDir = path.join(workspaceDir(tenant, workspace), "agents", info.agent ?? "");
   const ask = opts.judge ?? judgeCall;
   let costUsd = 0;
+  let estimated = false;
   const checks: GradeCheck[] = [];
   for (const c of info.cases) {
     const assertions: GradeAssertion[] = [];
@@ -221,6 +224,7 @@ export async function gradeRun(
           const m = accountModelEnv(tenant, workspace, judgeProcessEnv, info.judgePin);
           const said = await withModelEnv(m, (env) => ask(a.value, output, m.wireModel ?? info.model, info.effort, env, task), { kind: "grade", name: info.name });
           costUsd += said.costUsd;
+          estimated ||= !!said.estimated;
           const v = judgeVerdict(said.text);
           if (v.decided === false) {
             undecided.add(assertions.length);
@@ -256,6 +260,7 @@ export async function gradeRun(
     status: failed ? "fail" : undecided ? "error" : "pass",
     checks,
     costUsd: Math.round(costUsd * 1e6) / 1e6,
+    ...(estimated ? { costEstimated: true as const } : {}),
     model: info.model,
     evalRevision: info.revision ?? evalRevision(tenant, workspace, info),
     runRevision: run.revision ?? null,
@@ -346,6 +351,7 @@ export interface GradeSummary {
   /** passed / (passed + failed); null when nothing was decided. */
   rate: number | null;
   costUsd: number;
+  costEstimated?: true;
   /** One row per UTC day that has grades, oldest first. */
   byDay: { day: string; graded: number; passed: number; failed: number }[];
 }
@@ -375,6 +381,7 @@ export function summariseGrades(grades: Grade[]): GradeSummary {
     errors,
     rate: passed + failed ? Math.round((passed / (passed + failed)) * 1000) / 1000 : null,
     costUsd: Math.round(costUsd * 1e4) / 1e4,
+    ...(grades.some((g) => g.costEstimated) ? { costEstimated: true as const } : {}),
     byDay: [...days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, d]) => ({ day, ...d })),
   };
 }
