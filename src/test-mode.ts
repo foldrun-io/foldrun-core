@@ -72,6 +72,8 @@ export const SEND_CAPABLE_SECRETS: RegExp[] = [
   /^LINKEDIN_/,
   /^MEDIUM_COOKIES$/,
   /^TIKTOK_/,
+  // Telegram's API sends on a plain GET too, so the token alone is a send.
+  /^TELEGRAM_BOT_TOKEN$/,
 ];
 
 export function isSendCapableSecret(name: string): boolean {
@@ -152,14 +154,22 @@ export type TestPolicy =
   | { action: "rewrite"; rewrite: "resend-email" };
 
 /**
+ * Telegram's Bot API takes every method by GET as well as POST
+ * (`/bot<token>/sendMessage?chat_id=…`), so there the method's name decides:
+ * `get…` reads, anything else, now or added later, changes something.
+ */
+const TELEGRAM_READ = /^\/(?:bot[^/]+\/(?:test\/)?get[a-z]+|file\/bot[^/]+\/.+)\/?(?:\?|$)/i;
+
+/**
  * What the proxy does with one request on a test lease. Pure: method, host
  * and path in, a verdict out. Reads always pass — a test run has to be able
- * to look at the world it is not allowed to change.
+ * to look at the world it is not allowed to change — and a GET is one, but
+ * not where a GET sends.
  */
 export function testPolicy(method: string, host: string, path: string): TestPolicy {
   const m = method.toUpperCase();
-  if (READ_METHODS.has(m)) return { action: "allow" };
-  const h = host.toLowerCase().replace(/:\d+$/, "");
+  const h = host.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  if (READ_METHODS.has(m)) return { action: h === "api.telegram.org" && !TELEGRAM_READ.test(path) ? "refuse" : "allow" };
   // Resend's sink: the message really goes out, to an address that keeps
   // it, with the subject marked — so the desk sees a real id and a real
   // 200, and nobody receives anything.

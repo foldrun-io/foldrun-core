@@ -40,6 +40,17 @@ test("reads always pass, whatever the host", () => {
   }
 });
 
+test("Telegram sends on a GET, so there only its reading methods pass", () => {
+  for (const p of ["/bot1:a/sendMessage", "/bot1:a/SENDMESSAGE", "/bot1:a/sendMessage/", "/bot1:a/test/sendMessage", "/bot1:a/deleteWebhook", "/bot1:a/logOut", "/bot1:a/send%4dessage", "/bot1:a/getMe%2f..%2fsendMessage", "/bot1:a/", "/"]) {
+    for (const host of ["api.telegram.org", "API.telegram.org:443", "api.telegram.org."]) assert.deepEqual(testPolicy("GET", host, p), { action: "refuse" }, `${host}${p}`);
+    assert.deepEqual(testPolicy("HEAD", "api.telegram.org", p), { action: "refuse" });
+  }
+  for (const p of ["/bot1:a/getMe", "/bot1:a/getChat", "/bot1:a/getupdates", "/bot1:a/test/getMe", "/file/bot1:a/photos/file_0.jpg"]) {
+    assert.deepEqual(testPolicy("GET", "api.telegram.org", p), { action: "allow" }, p);
+  }
+  assert.deepEqual(testPolicy("GET", "core.telegram.org", "/bots/api"), { action: "allow" }, "its documentation is a page");
+});
+
 test("a write to a model provider or a read-only service passes", () => {
   for (const host of ["api.anthropic.com", "openrouter.ai", "api.openai.com", "generativelanguage.googleapis.com", "api.dataforseo.com", "searxng.foldrun.svc.cluster.local"]) {
     assert.deepEqual(testPolicy("POST", host, "/v1/x"), { action: "allow" }, host);
@@ -104,7 +115,7 @@ test("the refusal names what would have gone, cut short", () => {
 });
 
 test("send-capable secrets are withheld by name; a declared sender loses all, a declared reader keeps all", () => {
-  for (const n of ["RESEND_API_KEY", "TWILIO_AUTH_TOKEN", "TWILIO_SID", "GETREACH_API_KEY", "GITHUB_TOKEN", "MONDAY_API_TOKEN", "OI_CRM_API_KEY", "CLOUDFLARE_R2_API_TOKEN", "LINKEDIN_ACCESS_TOKEN", "MEDIUM_COOKIES", "TIKTOK_CLIENT_KEY"]) {
+  for (const n of ["RESEND_API_KEY", "TWILIO_AUTH_TOKEN", "TWILIO_SID", "GETREACH_API_KEY", "GITHUB_TOKEN", "MONDAY_API_TOKEN", "OI_CRM_API_KEY", "CLOUDFLARE_R2_API_TOKEN", "LINKEDIN_ACCESS_TOKEN", "MEDIUM_COOKIES", "TIKTOK_CLIENT_KEY", "TELEGRAM_BOT_TOKEN"]) {
     assert.ok(isSendCapableSecret(n), n);
   }
   for (const n of ["DATAFORSEO_LOGIN", "ANTHROPIC_API_KEY", "GSC_SERVICE_ACCOUNT", "RESEND_API_KEY_OLD", "MY_TWILIO_THING"]) {
