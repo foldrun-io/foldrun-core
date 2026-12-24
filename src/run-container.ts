@@ -28,6 +28,7 @@ import { platform } from "./platform.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isUtf8 } from "node:buffer";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
@@ -550,7 +551,7 @@ export function mergeAppends(was: Buffer | string | null, host: Buffer, next: Bu
   // joining two JSON documents is corruption, not a merge.
   if (was === null) return null;
   // Not text: read as text it would not come back the same bytes.
-  if (host.includes(0) || next.includes(0)) return null;
+  if (host.includes(0) || next.includes(0) || !isUtf8(host) || !isUtf8(next)) return null;
   const h = host.toString("utf8");
   const n = next.toString("utf8");
   let common = 0;
@@ -598,8 +599,10 @@ const MERGE_MAX_BYTES = 32 * 1024 * 1024;
 
 /** The whole of an open file put at `to`, a piece at a time: written beside
  *  the project's files first and renamed, so a full disk midway leaves the
- *  file at `to` as it was. Its mode is kept. */
-function copyFd(fd: number, hostWs: string, to: string, chunk: Buffer): void {
+ *  file at `to` as it was. Its mode is kept. With `seen` (what was at `to` when
+ *  it was decided; null: nothing) a file saved there since is left alone, and
+ *  the answer is false. */
+function copyFd(fd: number, hostWs: string, to: string, chunk: Buffer, seen?: fs.Stats | null): boolean {
   const write = (file: string) => {
     const out = fs.openSync(file, "w");
     try {
@@ -617,6 +620,8 @@ function copyFd(fd: number, hostWs: string, to: string, chunk: Buffer): void {
   try {
     write(tmp);
     const there = fs.lstatSync(to, { throwIfNoEntry: false });
+    const as = (st?: fs.Stats | null) => (st ? [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(" ") : "");
+    if (seen !== undefined && as(there) !== as(seen)) return false;
     if (there) fs.chmodSync(tmp, there.mode & 0o7777);
     try {
       fs.renameSync(tmp, to);
@@ -625,6 +630,7 @@ function copyFd(fd: number, hostWs: string, to: string, chunk: Buffer): void {
       if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
       fs.copyFileSync(tmp, to);
     }
+    return true;
   } finally {
     fs.rmSync(tmp, { force: true });
   }
@@ -711,7 +717,7 @@ export function applyContainerChanges(
   // A large changed file, by hash and in pieces. The same decisions in the same
   // order as the walk below makes on bytes. False: small enough to be merged or
   // summed up after all, so the walk reads it.
-  const applyLarge = (fd: number, st: fs.Stats, rel: string, posix: string, kind: string, existed: boolean, largest: number): boolean => {
+  const applyLarge = (fd: number, st: fs.Stats, rel: string, posix: string, kind: string, existed: boolean, largest: number, tries = 0): boolean => {
     const shaOf = (f: number) => knownFdSha(f) ?? hashFd(f, hashChunk);
     const nextSha = shaOf(fd);
     let was: string | null | undefined;
@@ -737,8 +743,8 @@ export function applyContainerChanges(
         break;
       } catch (err) {
         // Another process put a new file there since the look: look again.
-        // Still not readable: the copy-back fails, and is not acknowledged. It
-        // is the project's file that is odd, never a reason to drop the step's.
+        // Still not readable: the copy-back fails, and says so. It is the
+        // project's file that is odd, never a reason to skip the step's.
         const gone = (err as NodeJS.ErrnoException).code === "ENOENT";
         if (attempt < 4 && (gone || err instanceof UnsafeFileError)) continue;
         throw err instanceof UnsafeFileError ? new Error(`the project's ${posix} could not be read: ${err.message}`, { cause: err }) : err;
@@ -755,18 +761,19 @@ export function applyContainerChanges(
     const diverted = !!divert && isDivertedPath(rel);
     if ((hostMoved || diverted) && largest <= MERGE_MAX_BYTES) return false;
     const refused = kind === "data" ? null : (kind as RefusedPath["kind"]);
-    if (refused && opts.allowConfig) opts.onKept?.({ path: posix, kind: refused });
-    else if (refused) {
+    const kept = () => { if (refused) opts.onKept?.({ path: posix, kind: refused }); };
+    if (refused && !opts.allowConfig) {
       opts.onRefused?.({ path: posix, kind: refused });
       return true;
     }
     copyChunk ??= Buffer.allocUnsafe(1024 * 1024);
-    const put = (to: string) => {
+    const put = (to: string, seen?: fs.Stats | null) => {
       fs.mkdirSync(path.dirname(to), { recursive: true });
-      copyFd(fd, hostWs, to, copyChunk!);
+      return copyFd(fd, hostWs, to, copyChunk!, seen);
     };
     // A test run's own, conflict or not: nothing of it reaches the project.
     if (diverted) {
+      kept();
       put(path.join(divert!.to, rel));
       divert!.note(posix, `would have ${hostSha === null ? "created" : "written"} ${posix} (${st.size} bytes)`);
       return true;
@@ -774,6 +781,7 @@ export function applyContainerChanges(
     if (hostMoved) {
       const ext = path.extname(rel);
       const conflictRel = `${rel.slice(0, rel.length - ext.length)}.conflict-${Date.now().toString(36)}${ext}`;
+      kept();
       put(path.join(hostWs, conflictRel));
       applied.push(conflictRel);
       wroteFile({ path: conflictRel.replaceAll("\\", "/"), base: null }, null);
@@ -783,7 +791,13 @@ export function applyContainerChanges(
       );
       return true;
     }
-    put(target);
+    if (!put(target, hostStat ?? null)) {
+      // Saved by someone else while the copy was made: decided again.
+      if (tries >= 4) throw new Error(`the project's ${posix} kept changing while this agent's version was put there`);
+      const now = fs.lstatSync(target, { throwIfNoEntry: false })?.size ?? 0;
+      return applyLarge(fd, st, rel, posix, kind, existed, Math.max(st.size, largest, now), tries + 1);
+    }
+    kept();
     wrote();
     applied.push(rel);
     wroteFile({ path: posix, base: hostSha, handed: was }, null);

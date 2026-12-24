@@ -403,7 +403,11 @@ export function recordStepOutputs(
     const body = isText(w.after) ? { after: w.after.toString("utf8") } : { after: w.after.toString("base64"), enc: "base64" as const };
     files.push({ path: w.path, before: null, ...body, base: w.base, ...(w.handed !== undefined ? { handed: w.handed } : {}) });
   }
-  if (!files.length) return 0;
+  if (!files.length) {
+    // Nothing queued would bring the marked files in: start it here.
+    if (marked.has(k)) setImmediate(() => void drain(k));
+    return 0;
+  }
   const idSource = meta.runId ? `${meta.runId}\0${meta.step ?? ""}` : crypto.randomBytes(12).toString("hex");
   enqueue(tenant, workspace, {
     id: `st${sha256Hex(Buffer.from(idSource)).slice(0, 22)}`,

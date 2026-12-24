@@ -210,3 +210,51 @@ test("a large file a sandbox: own job handed back is not the step's change; an a
   assert.deepEqual([applied, kept], [["tools/x/run.mjs"], ["tools/x/run.mjs"]]);
   assert.equal(sha(fs.readFileSync(d.host("storage/job.bin"))), sha(fill(6, 6)));
 });
+
+for (const [what, baseline] of [["beside it as a conflict", true], ["as work of its own when it was a new file", false]] as const) {
+  test(`a save by someone else while the large copy is made is kept: the step's goes ${what}`, (t) => {
+    const d = dirs(t);
+    if (baseline) { d.handed("storage/a.bin", fill(1, 1)); d.host("storage/a.bin", fill(1, 1)); }
+    d.out("storage/a.bin", fill(2, 2));
+    const target = path.join(d.dir("host"), "storage/a.bin");
+    const real = fs.writeSync;
+    let saved = false;
+    const m = mock.method(fs, "writeSync", ((...a: unknown[]) => {
+      if (!saved) { saved = true; d.host("storage/a.bin", fill(9, 9)); }
+      return (real as (...x: unknown[]) => number)(...a);
+    }) as never);
+    t.after(() => m.mock.restore());
+    const applied = applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in"));
+    m.mock.restore();
+    assert.equal(sha(fs.readFileSync(target)), sha(fill(9, 9)), "the other's save is not lost");
+    assert.equal(applied.length, 1);
+    assert.match(applied[0]!, /a\.conflict-/);
+    assert.equal(sha(fs.readFileSync(d.host(applied[0]!))), sha(fill(2, 2)));
+  });
+}
+
+test("a project file that never stands still: the copy-back fails, and theirs stays", (t) => {
+  const d = dirs(t);
+  // No baseline: every try would write over it.
+  d.host("storage/a.bin", fill(1, 1)); d.out("storage/a.bin", fill(2, 2));
+  const real = fs.writeSync;
+  let n = 0, saving = false; // saving a file calls writeSync itself
+  const m = mock.method(fs, "writeSync", ((...a: unknown[]) => {
+    if (!saving) { saving = true; d.host("storage/a.bin", fill(9, 100 + n++)); saving = false; }
+    return (real as (...x: unknown[]) => number)(...a);
+  }) as never);
+  t.after(() => m.mock.restore());
+  assert.throws(() => applyContainerChanges(d.dir("host"), d.dir("out")), /kept changing while/);
+  m.mock.restore();
+  assert.equal(sha(fs.readFileSync(d.host("storage/a.bin"))), sha(fill(9, 99 + n)));
+});
+
+test("bytes that are not UTF-8 are never merged as text", (t) => {
+  const d = dirs(t);
+  const latin = (s: string) => Buffer.from(s, "latin1");
+  d.handed("state/log.txt", "log\n"); d.host("state/log.txt", latin("log\nété\n")); d.out("state/log.txt", latin("log\nthé\n"));
+  const [copy] = applyContainerChanges(d.dir("host"), d.dir("out"), d.dir("in"));
+  assert.match(copy!, /log\.conflict-/);
+  assert.deepEqual(fs.readFileSync(d.host("state/log.txt")), latin("log\nété\n"));
+  assert.deepEqual(fs.readFileSync(d.host(copy!)), latin("log\nthé\n"));
+});

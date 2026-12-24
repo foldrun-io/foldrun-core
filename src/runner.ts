@@ -8254,15 +8254,25 @@ export function finishBudgetStop(run: RunRecord): void {
   run.status = "failed";
 }
 
+/** Save something of a run with the host told before and after (platform.ts
+ *  savingFiles). Its note failing never costs the run its files. */
+async function noted<R>(tenant: string, workspace: string, id: string, what: "storage" | "outputs", save: () => Promise<R>): Promise<R> {
+  const saving = async (on: boolean) => {
+    try { await platform.savingFiles?.(id, what, on); } catch (err) { opsError("run.saving_note_failed", err, { tenant, workspace, runId: id }, "warn"); }
+  };
+  await saving(true);
+  try {
+    return await save();
+  } finally {
+    await saving(false);
+  }
+}
+
 async function harvestRunFiles(tenant: string, workspace: string, id: string, files: DriveFiles | undefined) {
   // Without our own baseline even a conflict copy could publish stale bytes.
   if (!files) return { saved: [], errors: [], marked: [] };
-  await platform.savingFiles?.(id, true);
-  try {
-    return await harvestFiles(tenant, workspace, `run:${id}`, { changedFrom: files.hashes, kept: files.kept, maxFirst: true, ...savedFileCheck(id) });
-  } finally {
-    await platform.savingFiles?.(id, false);
-  }
+  return noted(tenant, workspace, id, "storage", () =>
+    harvestFiles(tenant, workspace, `run:${id}`, { changedFrom: files.hashes, kept: files.kept, maxFirst: true, ...savedFileCheck(id) }));
 }
 
 /** A run that ended saves its files after its record says so. */
@@ -11322,7 +11332,9 @@ function driveRunInner(
           // failure too.
           try {
             stampMemories();
-            await archive();
+            // A note of its own: a run picked up again saves storage/ first, and
+            // that would clear what was counted here.
+            await noted(tenant, workspace, run.id, "outputs", archive);
           } catch {
             // never let bookkeeping fail a run that already finished
           }
