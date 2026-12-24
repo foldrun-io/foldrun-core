@@ -895,10 +895,13 @@ test("proto: [] is a problem, not reflection; NO_PROXY reads IPv6; a queued buck
   const b = new TokenBucket(1, 5); // one token, back in 200 ms
   await b.take();
   const first = b.take(); // waits ~200 ms for a refill
-  const t0 = Date.now();
-  await assert.rejects(b.take(Date.now() + 25));
-  assert.ok(Date.now() - t0 < 150, `gave up after ${Date.now() - t0} ms`);
-  await first;
+  // Which one ends first, not a clock: a busy machine stretches both.
+  const ended: string[] = [];
+  await Promise.all([
+    first.then(() => ended.push("refill")),
+    assert.rejects(b.take(Date.now() + 25)).then(() => ended.push("gave up")),
+  ]);
+  assert.deepEqual(ended, ["gave up", "refill"]);
 });
 
 // ---- Codex round 6 (FOL-680) ----------------------------------------------

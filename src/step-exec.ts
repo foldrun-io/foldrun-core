@@ -31,7 +31,7 @@ import { notApprovedReason, type Approver } from "./hook-ask.ts";
 import { spawn } from "node:child_process";
 import { checkPaths, checkBashInput, isFilesystemTool, linkWorkspace, workspaceLinkEnv, resolveAgentPath, isWithin } from "./confine.ts";
 import { DELEGATE_TOOLS, delegateToolName, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
-import { hostSafeEnv } from "./host-env.ts";
+import { hostSafeEnv, loginShellArgs } from "./host-env.ts";
 import { sandboxShape, sdkLimitEnv, stepCommandLimits } from "./command-limits.ts";
 import { startStepWatchdogThread } from "./step-watchdog.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
@@ -2142,11 +2142,12 @@ function runVerify(
     // secrets and identifiers on the in-process path (runner.ts), the
     // container's own environment on the isolated one (run-container.ts).
     // Never process.env whole — see host-env.ts.
-    const child = spawn("bash", ["-lc", command], {
+    // workspaceLinkEnv: `node project/tools/x/check.mjs` must run its
+    // check, not pass for having skipped it (confine.ts says how).
+    const shellEnv = workspaceLinkEnv({ ...hostSafeEnv(), ...env }, agentDir);
+    const child = spawn("bash", loginShellArgs(command, shellEnv), {
       cwd: agentDir,
-      // workspaceLinkEnv: `node project/tools/x/check.mjs` must run its
-      // check, not pass for having skipped it (confine.ts says how).
-      env: workspaceLinkEnv({ ...hostSafeEnv(), ...env }, agentDir),
+      env: shellEnv,
       stdio: ["pipe", "pipe", "pipe"],
       // Its own process group, so an abort ends what the shell started
       // (`npm run build` and its children) and not only bash.
@@ -2298,7 +2299,7 @@ export function commandQuery(
       }
     };
     async function* run(): AsyncGenerator<unknown> {
-      const c = spawn("bash", ["-lc", command], { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      const c = spawn("bash", loginShellArgs(command, o.env), { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child = c;
       c.stdin!.on("error", () => {});
       c.stdin!.end(o.stdin ?? "");

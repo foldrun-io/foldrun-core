@@ -38,7 +38,9 @@ import { sdkEnv, modelProcessError } from "./step-exec.ts";
 import { listedCost } from "./list-price.ts";
 import { spendReader } from "./model-spend.ts";
 import { engineModel } from "./engine-common.ts";
-import { platformModelEnv } from "./runner.ts";
+import { agentRuntimeSpec, platformModelEnv } from "./runner.ts";
+import { prepareRuntime, type PreparedRuntime } from "./runtime.ts";
+import { chooseExecutor } from "./container.ts";
 import { documentMetadata, resolveOwner, type OwnerSource } from "./document-header.ts";
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -48,7 +50,7 @@ import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import { latestRevisionIdLocal as latestRevisionId } from "./history.ts";
 import matter from "./matter.ts";
 import { spawn } from "node:child_process";
-import { hostSafeEnv } from "./host-env.ts";
+import { hostSafeEnv, loginShellArgs } from "./host-env.ts";
 import { boundedRegexTest } from "./bounded-match.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION, parseJudge } from "./judge-verdict.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
@@ -645,10 +647,20 @@ async function waitForRun(tenant: string, workspace: string, runId: string) {
   }
 }
 
-function shell(command: string, cwd: string): Promise<{ code: number | null; out: string }> {
+/**
+ * The `runtime:` of the agent an eval tests, for its `run:` checks: what the
+ * runner wired up for the agent's own steps (runner.ts), found built in the
+ * cache. With the docker executor a step on this machine has none either.
+ */
+function checkRuntime(tenant: string, workspace: string, agentDir: string): PreparedRuntime | null {
+  return chooseExecutor() === "docker" ? null : prepareRuntime(tenant, agentRuntimeSpec(tenant, workspace, agentDir));
+}
+
+function shell(command: string, cwd: string, runtimeEnv: Record<string, string> = {}): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     // Never the platform's own environment: keys, database URL, tokens.
-    const child = spawn("bash", ["-lc", command], { cwd, env: hostSafeEnv() });
+    const env = { ...hostSafeEnv(), ...runtimeEnv };
+    const child = spawn("bash", loginShellArgs(command, env), { cwd, env });
     let out = "";
     const append = (c: Buffer) => {
       if (out.length < 2000) out += c.toString();
@@ -760,6 +772,8 @@ export async function checkAssertion(
   model: string,
   effort: Effort | null,
   judgeEnv: () => { wireModel?: string; env: Record<string, string | undefined>; translator?: TranslatorSpec | null } = () => ({ env: judgeProcessEnv() }),
+  /** The tested agent's `runtime:`, for a `run:` check; asked for only when one runs. */
+  runtimeOf: () => PreparedRuntime | null = () => null,
 ): Promise<AssertionResult> {
   const hay = output.toLowerCase();
   switch (assertion.type) {
@@ -797,8 +811,10 @@ export async function checkAssertion(
       if (process.env.FOLDRUN_RUN_ISOLATION) {
         return { assertion, passed: false, detail: "run: assertions are not executed on this install — check the output with contains:/matches:/judge:, or a file with file:; `foldrun eval` runs them on your own machine" };
       }
-      const { code, out } = await shell(assertion.value, agentDir);
-      return { assertion, passed: code === 0, detail: `exit ${code ?? "error"}${out ? ` — ${out.slice(0, 200)}` : ""}` };
+      const runtime = runtimeOf();
+      const { code, out } = await shell(assertion.value, agentDir, runtime?.env);
+      const said = [out.slice(0, 200), code !== 0 && runtime?.error ? `runtime: ${runtime.error.slice(0, 200)}` : ""].filter(Boolean).join(" — ");
+      return { assertion, passed: code === 0, detail: `exit ${code ?? "error"}${said ? ` — ${said}` : ""}` };
     }
     case "judge": {
       // The judge runs on the account's own model key, never quietly on the
@@ -852,6 +868,10 @@ export async function runEval(
   // Saved inputs carry no assertions: running them would start and bill a
   // run per case only to report every one failed. Nothing to grade.
   const cases = info.inputs ? [] : info.cases;
+  // Once for every case: a build that failed is not tried again at each check.
+  let runtime: PreparedRuntime | null | undefined;
+  const runtimeOf = () =>
+    (runtime ??= info.flow || !info.agent ? null : checkRuntime(tenant, workspace, path.join(workspaceDir(tenant, workspace), "agents", info.agent)));
 
   for (const testCase of cases) {
     const target = info.flow ? null : info.agent;
@@ -946,7 +966,7 @@ export async function runEval(
       // clearly-wrong answer never costs a model call.
       const cheap = testCase.expect.filter((a) => a.type !== "judge");
       const judges = testCase.expect.filter((a) => a.type === "judge");
-      for (const a of cheap) assertions.push(await checkAssertion(a, output, agentDir, info.model, info.effort));
+      for (const a of cheap) assertions.push(await checkAssertion(a, output, agentDir, info.model, info.effort, undefined, runtimeOf));
       if (assertions.every((r) => r.passed)) {
         const judgeEnv = () => accountModelEnv(tenant, workspace, judgeProcessEnv, info.judgePin);
         for (const a of judges) assertions.push(await checkAssertion(a, output, agentDir, info.model, info.effort, judgeEnv));
@@ -971,6 +991,7 @@ export async function runEval(
     });
     opts.afterCase?.(results[results.length - 1]);
   }
+  runtime?.dispose?.();
 
   return {
     eval: info.name,

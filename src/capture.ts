@@ -5,6 +5,8 @@
 // is not in the vault, and is still a key. Masked first, cut second, so a
 // secret on the cap's edge is never kept half. Recording never fails the step.
 
+import fs from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { opsError } from "./ops-log.ts";
 import { hasUrlPassword, redactText } from "./scan.ts";
 import { writeCapturedCall, CAPTURE_CAP, type CapturedCall } from "./store.ts";
@@ -304,15 +306,10 @@ const FILE_CHUNK = 1024 * 1024;
  *  line, is far shorter than this. */
 const SHAPE_OVERLAP = 4096;
 
-/** The text of a file when it is text: UTF-8 with no NUL byte, or UTF-16 with
- *  its byte-order mark. Null for a binary file. */
-function textOf(bytes: Buffer): string | null {
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    const body = bytes.subarray(2, 2 + ((bytes.length - 2) & ~1));
-    return Buffer.from(body).swap16().toString("utf16le");
-  }
-  return bytes.includes(0) ? null : bytes.toString("utf8");
+/** Bytes read a piece at a time: a buffer, or a file too large to hold. */
+interface ByteSource {
+  length: number;
+  read: (at: number, length: number) => Buffer | Promise<Buffer>;
 }
 
 /**
@@ -325,39 +322,93 @@ function textOf(bytes: Buffer): string | null {
  * the rest of the process.
  */
 export async function secretInBytes(bytes: Buffer, redactions: [string, string][]): Promise<string | null> {
+  return secretIn({ length: bytes.length, read: (at, n) => bytes.subarray(at, at + n) }, redactions);
+}
+
+/** The same check of a file, never whole in memory. The caller's own copy: one
+ *  nobody writes meanwhile. */
+export async function secretInFile(file: string, redactions: [string, string][]): Promise<string | null> {
+  const handle = await fs.promises.open(file, "r");
+  try {
+    return await secretIn({
+      length: (await handle.stat()).size,
+      read: async (at, n) => {
+        const buf = Buffer.allocUnsafe(n);
+        let got = 0;
+        while (got < n) {
+          const { bytesRead } = await handle.read(buf, got, n - got, at + got);
+          if (!bytesRead) break;
+          got += bytesRead;
+        }
+        return buf.subarray(0, got);
+      },
+    }, redactions);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function secretIn(source: ByteSource, redactions: [string, string][]): Promise<string | null> {
   const yieldNow = () => new Promise<void>((ok) => setImmediate(ok));
   // Long values as bytes, everywhere (binary included), a piece at a time
   // with an overlap of the longest value, yielding between pieces.
   const long = redactions.filter(([v]) => v.length >= FILE_SECRET_MIN).map(([v, name]) => [Buffer.from(v), name] as const);
   const longest = long.reduce((m, [b]) => Math.max(m, b.length), 0);
-  for (let at = 0; at < bytes.length; at += FILE_CHUNK) {
-    const piece = bytes.subarray(Math.max(0, at - longest), at + FILE_CHUNK);
+  let nul = false;
+  for (let at = 0; at < source.length; at += FILE_CHUNK) {
+    const from = Math.max(0, at - longest);
+    const piece = await source.read(from, Math.min(source.length, at + FILE_CHUNK) - from);
     for (const [b, name] of long) if (piece.indexOf(b) >= 0) return `it holds the secret ${name}`;
+    nul ||= piece.includes(0);
     await yieldNow();
   }
-  const text = textOf(bytes);
-  if (text === null) return null;
+  // Text: UTF-8 with no NUL byte, or UTF-16 with its byte-order mark.
+  const bom = await source.read(0, Math.min(2, source.length));
+  const le = bom.length === 2 && bom[0] === 0xff && bom[1] === 0xfe;
+  const be = bom.length === 2 && bom[0] === 0xfe && bom[1] === 0xff;
+  if (nul && !le && !be) return null;
   // UTF-16 text holds a value as two bytes a letter: look in the decoded text.
-  if (bytes[0] === 0xff || bytes[0] === 0xfe) {
-    for (const [v, name] of redactions) if (v.length >= FILE_SECRET_MIN && text.includes(v)) return `it holds the secret ${name}`;
-  }
-  // A short value (a PIN), only where it stands alone as a token: found
-  // directly, the first one wins, with its neighbours always in view.
-  for (const [v, name] of redactions) {
-    if (!v || v.length >= FILE_SECRET_MIN) continue;
-    const numeric = v.length < WHOLE_TOKEN_BELOW && /^\p{Nd}+$/u.test(v);
-    for (let at = text.indexOf(v); at >= 0; at = text.indexOf(v, at + 1)) {
-      if (v.length >= WHOLE_TOKEN_BELOW || standsAlone(text, at, at + v.length, numeric)) return `it holds the secret ${name}`;
+  const wide = le || be ? redactions.filter(([v]) => v.length >= FILE_SECRET_MIN) : [];
+  const short = redactions.filter(([v]) => v && v.length < FILE_SECRET_MIN);
+  // Each piece is seen with the end of the one before it, long enough for any
+  // value, any key shape and the neighbours a short value is judged by.
+  const overlap = wide.reduce((m, [v]) => Math.max(m, v.length + 2), SHAPE_OVERLAP);
+  // The first value in the list wins, wherever in the text it is, and a value
+  // before a mere shape: a mark names the secret, and is lifted by that name.
+  let wideAt = wide.length;
+  let shortAt = short.length;
+  let shape = false;
+  const look = (t: string, first: boolean, last: boolean) => {
+    for (let i = 0; i < wideAt; i++) if (t.includes(wide[i][0])) wideAt = i;
+    for (let i = 0; i < shortAt; i++) {
+      const [v] = short[i];
+      const numeric = v.length < WHOLE_TOKEN_BELOW && /^\p{Nd}+$/u.test(v);
+      for (let at = t.indexOf(v); at >= 0; at = t.indexOf(v, at + 1)) {
+        // Two letters each side decide; at an edge the other piece has them.
+        if ((!first && at < 2) || (!last && at + v.length + 2 > t.length)) continue;
+        if (standsAlone(t, at, at + v.length, numeric)) { shortAt = i; break; }
+      }
     }
-  }
-  await yieldNow();
-  // Key shapes the scanner knows, a password inside a URL and a private
-  // key's first line; not the header-name rule, which would hold back an
-  // article that shows an `Authorization:` line. In overlapping pieces.
-  for (let at = 0; at < text.length; at += FILE_CHUNK) {
-    const t = text.slice(Math.max(0, at - SHAPE_OVERLAP), at + FILE_CHUNK);
-    if (redactText(t) !== t || hasUrlPassword(t) || /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(t)) return "it holds what looks like a credential or a private key";
+    // Key shapes the scanner knows, a password inside a URL and a private
+    // key's first line; not the header-name rule, which would hold back an
+    // article that shows an `Authorization:` line.
+    shape ||= redactText(t) !== t || hasUrlPassword(t) || /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(t);
+  };
+  const start = le || be ? 2 : 0;
+  const end = be ? source.length - (source.length % 2) : source.length;
+  const decoder = new StringDecoder(le || be ? "utf16le" : "utf8");
+  let carry = "";
+  for (let at = start; at < end; at += FILE_CHUNK) {
+    let piece = await source.read(at, Math.min(end - at, FILE_CHUNK));
+    if (be) piece = Buffer.from(piece).swap16();
+    const last = at + FILE_CHUNK >= end;
+    const t = carry + decoder.write(piece) + (last ? decoder.end() : "");
+    look(t, at === start, last);
+    if (wide.length ? wideAt === 0 : short.length > 0 && shortAt === 0) break; // nothing can come before it
+    carry = t.slice(-overlap);
     await yieldNow();
   }
-  return null;
+  if (wideAt < wide.length) return `it holds the secret ${wide[wideAt][1]}`;
+  if (shortAt < short.length) return `it holds the secret ${short[shortAt][1]}`;
+  return shape ? "it holds what looks like a credential or a private key" : null;
 }

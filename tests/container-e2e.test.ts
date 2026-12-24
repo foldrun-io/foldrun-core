@@ -120,6 +120,28 @@ test("a real model call runs isolated, and only owned paths come back", paid, as
   }
 });
 
+// /etc/profile in the image sets PATH anew, and a login shell reads it: the
+// agent's venv was gone for exactly the two places an author's command runs.
+test("run: and verify: import a package from the agent's runtime:", opts, async () => {
+  const ws = stageWorkspace();
+  const events: { type: string; text: string }[] = [];
+  try {
+    const see = 'python3 -c "import iniconfig, sys; print(sys.prefix)" && test "$(command -v python3)" = "$VIRTUAL_ENV/bin/python3"';
+    const outcome = await runStepInContainer({
+      workspaceRoot: ws,
+      libraryRoot: path.join(ws, "..", "no-library"),
+      input: { ...baseInput, allowed: ["Bash"], runtime: { packages: ["iniconfig"], npm: [] }, command: see, verify: see },
+      env: {},
+      emit: (type, text) => events.push({ type, text }),
+    });
+    assert.equal(outcome.status, "completed", JSON.stringify(events.slice(-8)));
+    assert.match(outcome.result ?? "", /\/venv$/);
+    assert.ok(events.some((e) => /^verify .*(passed|exit 0)/.test(e.text)), JSON.stringify(events.slice(-8)));
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 // The local executor's other container: one per script call. A folder tool's
 // code sits in the workspace's tools/<name>/, which was never mounted, so the
 // hello template's wordcount failed on every call with "can't open file".

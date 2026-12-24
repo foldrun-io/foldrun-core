@@ -54,12 +54,14 @@ import fs from "node:fs";
 import { BlobNotFound, BlobStoreError } from "./blob-types.ts";
 import path from "node:path";
 import crypto from "node:crypto";
+import os from "node:os";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { dataRoot, singleWorkspace } from "./paths.ts";
 import { assertSafeName, workspaceDir, STORAGE_DIR, adoptLegacyFilesDir } from "./store.ts";
 import { records } from "./records.ts";
 import { copySha, copyTemp, dropCopy, listCopies, noteCopy } from "./storage-copies.ts";
-import { knownFileSha, warmFileShas } from "./file-sha.ts";
+import { copySteady, hashFile, hashFileSync, knownFileSha, warmFileSha, warmFileShas } from "./file-sha.ts";
 
 /** The directory a run sees, and the one this module mirrors into it.
  *  Declared in store.ts, where saveWorkspace also needs it; re-exported so
@@ -676,9 +678,17 @@ export function usedBytes(tenant: string, workspace: string): number {
 
 // ---------- the driver interface ----------
 
+/** A body too large to hold: a file of the caller's own that nobody writes
+ *  while it is being saved (steadyBody). */
+export interface FileBody {
+  file: string;
+  length: number;
+  sha256: string;
+}
+
 export interface Driver {
   kind: "fs" | "s3";
-  put(key: string, body: Buffer, mime: string): Promise<void>;
+  put(key: string, body: Buffer | FileBody, mime: string): Promise<void>;
   get(key: string, signal?: AbortSignal): Promise<Buffer>;
   has(key: string): Promise<boolean>;
   /** The object's real length, or null when there is none — what the store
@@ -725,9 +735,19 @@ function fsDriver(tenant: string, workspace: string): Driver {
       // Content-addressed: identical bytes are already there. Skipping the
       // write also keeps mtime stable, which the hardlink mirror relies on.
       if (fs.existsSync(target)) return;
-      const tmp = `${target}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, body);
-      fs.renameSync(tmp, target);
+      // A name of its own: two runs saving the same bytes write at once.
+      const tmp = `${target}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+      try {
+        if (Buffer.isBuffer(body)) fs.writeFileSync(tmp, body);
+        else {
+          await fs.promises.copyFile(body.file, tmp, fs.constants.COPYFILE_FICLONE);
+          // The copy takes the file's own permissions; a stored blob has ours.
+          fs.chmodSync(tmp, 0o644);
+        }
+        fs.renameSync(tmp, target);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
     },
     async get(key, signal) {
       return fs.promises.readFile(at(key), { signal });
@@ -1085,7 +1105,7 @@ function s3Driver(cfg: S3Config): Driver {
   return {
     kind: "s3",
     async put(key, body, mime) {
-      const res = await s3Request(cfg, "PUT", key, body, mime);
+      const res = await s3Request(cfg, "PUT", key, Buffer.isBuffer(body) ? body : { length: body.length, sha256: body.sha256, stream: piecesOf(body.file) }, mime);
       if (!res.ok) await fail(res, "put");
     },
     async get(key, signal) {
@@ -1419,11 +1439,60 @@ export async function putFile(
 /** A save given up because another run here made it (putFileQuietly, `unless`). */
 class NotNeeded extends Error {}
 
+/** From this size a run's file is saved, and brought, a piece at a time. */
+const PIECEWISE_BYTES = 8 * 1024 * 1024;
+
+/** Opened when first read, closed when done or given up. */
+async function* piecesOf(file: string): AsyncGenerator<Uint8Array> {
+  yield* fs.createReadStream(file, { highWaterMark: 256 * 1024 }) as AsyncIterable<Buffer>;
+}
+
+const SAVE_COPY = "foldrun-save-";
+let sweptSaveCopies = false;
+
+/** Copies a killed process left behind, removed once per process: older than
+ *  any save takes. */
+function sweepSaveCopies(): void {
+  if (sweptSaveCopies) return;
+  sweptSaveCopies = true;
+  try {
+    for (const name of fs.readdirSync(os.tmpdir())) {
+      if (!/^foldrun-save-[A-Za-z0-9]{6}$/.test(name)) continue;
+      const dir = path.join(os.tmpdir(), name);
+      try {
+        const st = fs.lstatSync(dir);
+        if (st.isDirectory() && Date.now() - st.mtimeMs > 6 * 3600_000) fs.rmSync(dir, { recursive: true, force: true });
+      } catch { /* another process's, or gone already */ }
+    }
+  } catch { /* nothing to sweep */ }
+}
+
+/** The bytes of a file as they are now, to be checked and saved: read whole
+ *  when small, else a copy of our own, since a run may write the file while it
+ *  goes up. `use` gets them with their hash; the copy goes when it is done. */
+async function withBody<T>(file: string, use: (body: Buffer | FileBody, sha: string) => Promise<T>): Promise<T> {
+  if (fs.statSync(file).size < PIECEWISE_BYTES) {
+    const bytes = fs.readFileSync(file);
+    return use(bytes, sha256(bytes));
+  }
+  sweepSaveCopies();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), SAVE_COPY));
+  try {
+    const copy = path.join(dir, "body");
+    if (!(await copySteady(file, copy))) throw Object.assign(new Error(`ENOENT: no such file, open '${file}'`), { code: "ENOENT", path: file });
+    const sha = await hashFile(copy);
+    await warmFileSha(file); // it is compared again under the store's lock
+    return await use({ file: copy, length: fs.statSync(copy).size, sha256: sha }, sha);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function putFileQuietly(
   tenant: string,
   workspace: string,
   rel: string,
-  body: Buffer,
+  body: Buffer | FileBody,
   by: string,
   opts: { event?: UploadEvent; baseline?: string | null; secret?: string | null; admit?: StorageAdmit; mime?: string; filesApi?: boolean; createOnly?: boolean; expectedOwner?: fs.Stats;
     /** Called under the lock once the file is stored: a delete waits for it.
@@ -1445,7 +1514,7 @@ async function putFileQuietly(
   if (body.length > maxBytes()) {
     throw new Error(`${norm} is ${Math.round(body.length / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
   }
-  const sha = sha256(body);
+  const sha = Buffer.isBuffer(body) ? sha256(body) : body.sha256;
   const driver = driverFor(tenant, workspace);
   const key = blobKey(tenant, workspace, sha);
   // A cheap look before the bytes move; the check inside the lock is the one
@@ -2254,21 +2323,31 @@ export async function materializeFiles(tenant: string, workspace: string, baseli
       if (driver.kind === "fs" && fs.statSync(target).nlink > 1) placeWhole(project, target, (tmp) => fs.copyFileSync(target, tmp, fs.constants.COPYFILE_FICLONE));
       return null;
     }
-    const bytes = driver.kind === "fs" ? null : await driver.get(blobKey(tenant, workspace, record.sha));
-    const kept = await keepUnsaved(tenant, workspace, record, opts);
-    if (kept) return kept;
-    // From here nothing is awaited: what keepUnsaved saw is what is replaced.
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const blob = blobPath(tenant, workspace, record.sha);
-    if (!bytes) fs.accessSync(blob); // gone: fail before the older copy goes
-    // The older copy goes first: under the new note it would pass for work.
-    // The note goes down before the bytes: a copy without its note would pass
-    // for a run's work once it is deleted.
-    fs.rmSync(target, { force: true });
-    noteCopy(project, record.path, record.sha);
-    placeWhole(project, target, (tmp) => (bytes ? fs.writeFileSync(tmp, bytes) : fs.copyFileSync(blob, tmp, fs.constants.COPYFILE_FICLONE)));
-    brought.push(record.path);
-    return null;
+    const key = blobKey(tenant, workspace, record.sha);
+    const large = driver.kind !== "fs" && record.size >= PIECEWISE_BYTES;
+    const bytes = driver.kind === "fs" || large ? null : await driver.get(key);
+    // A large one comes to a file beside storage/, never whole in memory.
+    const came = large ? copyTemp(project) : null;
+    try {
+      if (came) await pipeline(Readable.fromWeb((await driver.open(key)) as never), fs.createWriteStream(came));
+      const kept = await keepUnsaved(tenant, workspace, record, opts);
+      if (kept) return kept;
+      // From here nothing is awaited: what keepUnsaved saw is what is replaced.
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const blob = blobPath(tenant, workspace, record.sha);
+      if (!bytes && !came) fs.accessSync(blob); // gone: fail before the older copy goes
+      // The older copy goes first: under the new note it would pass for work.
+      // The note goes down before the bytes: a copy without its note would pass
+      // for a run's work once it is deleted.
+      fs.rmSync(target, { force: true });
+      noteCopy(project, record.path, record.sha);
+      if (came) placeCame(came, target);
+      else placeWhole(project, target, (tmp) => (bytes ? fs.writeFileSync(tmp, bytes) : fs.copyFileSync(blob, tmp, fs.constants.COPYFILE_FICLONE)));
+      brought.push(record.path);
+      return null;
+    } finally {
+      if (came) fs.rmSync(came, { force: true });
+    }
   };
 
   for (const listed of files) {
@@ -2333,11 +2412,11 @@ export interface MaterializeOptions {
 }
 
 function shaOnDisk(file: string): string | null {
-  return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? knownFileSha(file) ?? sha256(fs.readFileSync(file)) : null;
+  return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? knownFileSha(file) ?? hashFileSync(file) : null;
 }
 
-/** Is this file the stored one? One that cannot be read (its mode, or a size
- *  no buffer holds) is not known to be. */
+/** Is this file the stored one? One that cannot be read (its mode) is not
+ *  known to be. */
 function holds(file: string, record: FileRecord): boolean {
   try {
     return fs.statSync(file).size === record.size && shaOnDisk(file) === record.sha;
@@ -2385,7 +2464,7 @@ async function keepUnsaved(tenant: string, workspace: string, record: FileRecord
     try {
       const by = `run:${owner.id}`;
       // This process may not hold that run's secrets, so nothing says it is clean.
-      const saved = await putFileQuietly(tenant, workspace, record.path, fs.readFileSync(target), by, {
+      const saved = await withBody(target, async (body, sha) => sha !== here ? "changed" as const : putFileQuietly(tenant, workspace, record.path, body, by, {
         baseline: madeFrom,
         secret: "the run’s secrets could not be checked when this file was saved",
         onStored: (isNew) => { fresh = isNew; },
@@ -2393,7 +2472,8 @@ async function keepUnsaved(tenant: string, workspace: string, record: FileRecord
       }).catch((err) => {
         if (err instanceof NotNeeded) return null;
         throw err;
-      });
+      }));
+      if (saved === "changed") continue; // written again meanwhile
       if (saved) opts.onKept?.({ path: record.path, as: saved.path, runId: owner.id });
       if (saved && fresh) await announceFiles(tenant, workspace, [saved.path], by);
     } catch (err) {
@@ -2401,6 +2481,21 @@ async function keepUnsaved(tenant: string, workspace: string, record: FileRecord
       return edit; // not saved, so not replaced
     }
     if (editOnDisk(target) === here) return null;
+  }
+}
+
+/** Put a downloaded file in place: renamed, or copied when storage/ is a disk
+ *  of its own. */
+function placeCame(came: string, target: string): void {
+  try {
+    fs.renameSync(came, target);
+  } catch {
+    try {
+      fs.copyFileSync(came, target);
+    } catch (err) {
+      if (fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) fs.rmSync(target, { force: true });
+      throw err;
+    }
   }
 }
 
@@ -2474,6 +2569,12 @@ async function markStored(tenant: string, workspace: string, sha: string, secret
   });
 }
 
+async function checked(opts: HarvestOptions, body: Buffer | FileBody): Promise<string | null> {
+  if (Buffer.isBuffer(body)) return opts.check ? opts.check(body) : null;
+  if (opts.checkFile) return opts.checkFile(body.file);
+  return opts.check ? opts.check(await fs.promises.readFile(body.file)) : null;
+}
+
 /** How harvestFiles saves what a run left in storage/. */
 export interface HarvestOptions {
   changedFrom?: Record<string, string>;
@@ -2483,6 +2584,9 @@ export interface HarvestOptions {
   /** FOL-808: is there a secret in these bytes? Why, or null. A file it
    *  names is saved with the mark (see FileRecord.secret). */
   check?: (bytes: Buffer) => Promise<string | null>;
+  /** The same for a file too large to hold. Without it `check` is given the
+   *  whole of it. */
+  checkFile?: (file: string) => Promise<string | null>;
   /** Whether `check` can tell that an existing mark's secret is gone; a
    *  file already marked that it cannot recheck keeps its mark. Default:
    *  every mark is rechecked. */
@@ -2555,61 +2659,61 @@ export async function harvestFiles(
       // was handed is not this run's work, and the index may have moved on
       // since (an upload while the run was going) — that must win.
       if (opts.maxFirst && stat.size > maxBytes()) throw new Error(`${norm} is ${Math.round(stat.size / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
-      const bytes = fs.readFileSync(abs);
-      const sha = sha256(bytes);
-      if (opts.changedFrom && opts.changedFrom[norm] === sha) continue;
-      if (opts.kept?.[norm] === sha) continue;
-      // A check that cannot finish marks the file all the same: the mark only
-      // narrows who reads it, and an unchecked file is not known to be clean.
-      let why = opts.check ? await opts.check(bytes).catch(() => "it could not be checked for secrets") : null;
-      // Bytes this machine brought from the store or already saved to it: the
-      // index moved on since (a delete or an upload elsewhere), and that wins.
-      // Only after the check: another run here may have saved this run's file
-      // under a conflict name, without the secret this run knows is in it.
-      // Never saved again, even when the index still has it: a delete landing
-      // before that save would be undone by it.
-      const alreadySaved = async () => {
-        if (why) for (const p of await markStored(tenant, workspace, sha, why)) marked.push({ path: p, why });
-      };
-      if (copySha(project, norm) === sha) {
-        await alreadySaved();
-        continue;
-      }
-      // An edit by a run that does not hold the secret a mark names proves
-      // nothing about it being gone: the mark stays.
-      if (!why && previous?.secret && opts.knows && !opts.knows(previous.secret)) why = previous.secret;
-      let fresh = false;
-      const record = await putFileQuietly(tenant, workspace, norm, bytes, by, {
-        secret: why,
-        baseline: opts.changedFrom ? (Object.hasOwn(opts.changedFrom, norm) ? opts.changedFrom[norm] : null) : undefined,
-        // The edit this run found there may be stored by now, by its own run.
-        orFrom: opts.kept?.[norm],
-        onStored: (isNew) => {
-          // Saved, under this name or as a conflict copy: from here on the file
-          // on disk is a copy. After the save, never before: a note for bytes
-          // that were not stored would lose them. And only while they are what
-          // is there: another run may have brought the index's version back.
-          if (shaOnDisk(abs) === sha) noteCopy(project, norm, sha);
-          fresh = isNew;
-        },
-        // The same, for a run that saved it while these bytes went up; and if
-        // it was deleted since, the file and its note are both gone. An edit of
-        // a version this run was handed is work all the same: kept beside it.
-        unless: () => copySha(project, norm) === sha ||
-          (!fs.existsSync(abs) && opts.changedFrom !== undefined && !Object.hasOwn(opts.changedFrom, norm)),
-      }).catch((err) => {
-        if (err instanceof NotNeeded) return null;
-        throw err;
+      await withBody(abs, async (body, sha) => {
+        if (opts.changedFrom && opts.changedFrom[norm] === sha) return;
+        if (opts.kept?.[norm] === sha) return;
+        // A check that cannot finish marks the file all the same: the mark only
+        // narrows who reads it, and an unchecked file is not known to be clean.
+        let why = await checked(opts, body).catch(() => "it could not be checked for secrets");
+        // Bytes this machine brought from the store or already saved to it: the
+        // index moved on since (a delete or an upload elsewhere), and that wins.
+        // Only after the check: another run here may have saved this run's file
+        // under a conflict name, without the secret this run knows is in it.
+        // Never saved again, even when the index still has it: a delete landing
+        // before that save would be undone by it.
+        const alreadySaved = async () => {
+          if (why) for (const p of await markStored(tenant, workspace, sha, why)) marked.push({ path: p, why });
+        };
+        if (copySha(project, norm) === sha) {
+          await alreadySaved();
+          return;
+        }
+        // An edit by a run that does not hold the secret a mark names proves
+        // nothing about it being gone: the mark stays.
+        if (!why && previous?.secret && opts.knows && !opts.knows(previous.secret)) why = previous.secret;
+        let fresh = false;
+        const record = await putFileQuietly(tenant, workspace, norm, body, by, {
+          secret: why,
+          baseline: opts.changedFrom ? (Object.hasOwn(opts.changedFrom, norm) ? opts.changedFrom[norm] : null) : undefined,
+          // The edit this run found there may be stored by now, by its own run.
+          orFrom: opts.kept?.[norm],
+          onStored: (isNew) => {
+            // Saved, under this name or as a conflict copy: from here on the file
+            // on disk is a copy. After the save, never before: a note for bytes
+            // that were not stored would lose them. And only while they are what
+            // is there: another run may have brought the index's version back.
+            if (shaOnDisk(abs) === sha) noteCopy(project, norm, sha);
+            fresh = isNew;
+          },
+          // The same, for a run that saved it while these bytes went up; and if
+          // it was deleted since, the file and its note are both gone. An edit of
+          // a version this run was handed is work all the same: kept beside it.
+          unless: () => copySha(project, norm) === sha ||
+            (!fs.existsSync(abs) && opts.changedFrom !== undefined && !Object.hasOwn(opts.changedFrom, norm)),
+        }).catch((err) => {
+          if (err instanceof NotNeeded) return null;
+          throw err;
+        });
+        if (!record) {
+          await alreadySaved();
+          return;
+        }
+        // The run that stored it says so; one that found it stored does not.
+        if (fresh) announce.push(record.path);
+        saved.push(record.path);
+        if (record.path !== norm) errors.push(`${norm} changed during the run; saved run output as ${record.path}`);
+        if (why) marked.push({ path: record.path, why });
       });
-      if (!record) {
-        await alreadySaved();
-        continue;
-      }
-      // The run that stored it says so; one that found it stored does not.
-      if (fresh) announce.push(record.path);
-      saved.push(record.path);
-      if (record.path !== norm) errors.push(`${norm} changed during the run; saved run output as ${record.path}`);
-      if (why) marked.push({ path: record.path, why });
     } catch (err) {
       // Removed since the walk: deleted, or pruned by a run starting here.
       const e = err as NodeJS.ErrnoException;

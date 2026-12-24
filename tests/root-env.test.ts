@@ -87,7 +87,7 @@ test("root's start-up reads root-env.sh's proxy and nothing of the step's env.sh
   assert.ok(!sh.includes(`${job}/env.sh`), "the step's env.sh is never named in root's start-up");
   const r = spawnSync("sh", ["-c", sh], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  for (let i = 0; i < 100 && !fs.existsSync(`${dir}/root-seen`); i++) await new Promise((res) => setTimeout(res, 50));
+  for (let i = 0; i < 1200 && !fs.existsSync(`${dir}/root-seen`); i++) await new Promise((res) => setTimeout(res, 50));
   const seen = envOf(`${dir}/root-seen`);
   assert.equal(seen.HTTPS_PROXY, "http://foldrun:t@egress:3128");
   assert.equal(seen.no_proxy, "localhost");

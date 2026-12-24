@@ -10,6 +10,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -83,3 +84,37 @@ test("with no platform registered, nothing is queued — the local default is th
   resetPlatform();
   assert.equal(platformQueues(), false);
 });
+
+test("a run: check of an agent's eval has the agent's runtime: python, found by its plain name", {
+  skip: spawnSync("python3", ["-m", "venv", "--help"]).status === 0 && process.platform !== "win32" ? false : "needs python3 with venv",
+}, () =>
+  withWorkspace(async (tenant, ws) => {
+    const saved = { e: process.env.FOLDRUN_EXECUTOR, i: process.env.FOLDRUN_RUN_ISOLATION };
+    process.env.FOLDRUN_EXECUTOR = "sandbox";
+    delete process.env.FOLDRUN_RUN_ISOLATION;
+    try {
+      fs.writeFileSync(
+        path.join(process.env.FOLDRUN_DATA!, tenant, "workspaces", ws, "agents/writer/agent.md"),
+        "---\nname: writer\ndescription: writes\nruntime:\n  python: true\n---\n\nWrite.\n",
+      );
+      registerPlatform({
+        async enqueueFlowRun(t, w, steps, flowName) {
+          const at = new Date().toISOString();
+          const run: RunRecord = {
+            id: "run-queued-2", flow: flowName, status: "completed", startedAt: at, finishedAt: at,
+            steps: steps.map((s) => ({ agent: s.agent, instruction: s.instruction, group: s.group, optional: s.optional, status: "completed" as const, events: [], result: "hello", costUsd: 0 })),
+          };
+          writeRun(t, w, run);
+          return run;
+        },
+      });
+      const value = `test -n "$VIRTUAL_ENV" && test "$(command -v python3)" = "$VIRTUAL_ENV/bin/python3"`;
+      const result = await runEval(tenant, ws, { ...info, cases: [{ name: "c", task: "t", expect: [{ type: "run", value }] }] } as unknown as EvalInfo);
+      assert.equal(result.passed, 1, JSON.stringify(result.cases));
+    } finally {
+      for (const [k, v] of [["FOLDRUN_EXECUTOR", saved.e], ["FOLDRUN_RUN_ISOLATION", saved.i]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  }));

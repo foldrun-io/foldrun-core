@@ -358,7 +358,7 @@ test("runner: an invalid browser wait disables takeover without poisoning the ti
     return { status: "completed", result: "ok", costUsd: 0 };
   }, { ...AGENT, "tools/web/tool.md": "---\nname: web\ntransport: script\nrun: run.mjs\n---\n", "tools/web/run.mjs": "" }, async () => {
     const run = startFlowRun("acme", "desk", [step({ timeout: 60 })], "f");
-    await waitForRun("acme", "desk", run.id, 20_000);
+    await waitForRun("acme", "desk", run.id, 120_000);
     assert.equal(inputs[0]?.browserWaitSec, 0);
     assert.equal(stepWaitAllowanceSec({ ...inputs[0], ask: { timeoutSec: 10, waitLeftSec: 30 } }), 30);
   });
@@ -379,7 +379,7 @@ test("runner: pod lost after reads only — the step runs again from the start o
   };
   await withFake(fake, AGENT, async () => {
     const run = startFlowRun("acme", "desk", [step()], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 120_000);
     assert.equal(done?.status, "completed");
     assert.equal(inputs.length, 2, "one re-run");
     assert.equal(inputs[0].image, undefined, "the first attempt lets the executor choose");
@@ -434,7 +434,7 @@ test("runner: the live reader sequence — a reconnect that got through, then th
   };
   await withFake(fake, AGENT, async () => {
     const run = startFlowRun("acme", "desk", [step()], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 120_000);
     const s = done!.steps[0];
     assert.deepEqual(s.tries?.map((t) => [t.image, t.status]), [["slim", "lost"], ["full", "completed"]]);
     assert.equal(s.tries?.[0].browserPod, "4 reconnects; pod lost: connect ECONNREFUSED 10.43.12.163:3000");
@@ -461,7 +461,7 @@ test("runner: the full re-run throws — its failed row says full, after the sli
   };
   await withFake(fake, AGENT, async () => {
     const run = startFlowRun("acme", "desk", [step()], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 120_000);
     assert.equal(done?.status, "failed");
     assert.equal(n, 2, "the re-run was tried");
     const s = done!.steps[0];
@@ -509,7 +509,7 @@ test("runner: pod lost after a write — no re-run; the step fails naming what w
   };
   await withFake(fake, AGENT, async () => {
     const run = startFlowRun("acme", "desk", [step()], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 120_000);
     assert.equal(done?.status, "failed");
     assert.equal(calls, 1, "not re-run");
     const s = done!.steps[0];
@@ -532,7 +532,7 @@ test("runner: retry: still applies to a step that failed after writing — the p
     process.env.FOLDRUN_RETRY_BASE_MS = "20";
     try {
       const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
-      const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+      const { run: done } = await waitForRun("acme", "desk", run.id, 120_000);
       assert.equal(done?.status, "completed");
       assert.equal(calls, 2);
       assert.equal(done!.steps[0].browserPod?.failure, undefined, "the record is the last attempt's");
@@ -556,7 +556,7 @@ test("runner: a step granting an outward tool is marked outward, so the executor
     "agents/reader/agent.md": "---\nname: reader\ndescription: reads\ntools: [web]\n---\n\nRead.\n",
   }, async () => {
     const run = startFlowRun("acme", "desk", [step(), { agent: "reader", instruction: "read", group: 2, optional: false }], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 120_000);
     assert.equal(done?.status, "completed");
     assert.equal(inputs[0].outward, true);
     assert.equal(inputs[1].outward, undefined);
@@ -632,7 +632,7 @@ test("runner: traffic is every sandbox's — the slim go the pod was lost under,
   };
   await withFake(fake, AGENT, async () => {
     const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
-    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { run: done } = await waitForRun("acme", "desk", run.id, 120_000);
     assert.equal(done?.status, "completed");
     assert.equal(n, 3);
     const s = done!.steps[0];

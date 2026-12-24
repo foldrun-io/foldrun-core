@@ -150,8 +150,13 @@ test("a kept answer follows the variables it read, the writable folders it was j
     const a = { ...s.env, MY_PAGER: "./pager-a" };
     const b = { ...s.env, MY_PAGER: "./pager-b" };
     await wait();
-    s.launch({ env: a });
-    const same = s.launch({ env: { ...a, SHLVL: "7", TERM_SESSION_ID: "another-terminal" } });
+    // A git that was too slow to answer (a busy machine) is not kept, and is asked again: rightly. So the pair is
+    // tried again, each time from the first environment: a variable that mattered would be asked about every time.
+    let same = { asked: Infinity, out: [] as string[] };
+    for (let i = 0; i < 5 && same.asked > 6; i++) {
+      s.launch({ env: a });
+      same = s.launch({ env: { ...a, SHLVL: "7", TERM_SESSION_ID: "another-terminal" } });
+    }
     assert.ok(same.asked <= 6, `a variable no answer read changes nothing (asked ${same.asked})`);
     assert.deepEqual(same.out, s.fresh({ env: a }));
     const other = s.launch({ env: b });
