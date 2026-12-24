@@ -517,6 +517,8 @@ export interface SearchChoice {
   secret?: string;
   secretOptional?: boolean;
   host?: string;
+  /** `web.fetch: plain`: one plain request and nothing after it. */
+  plain?: true;
   /** Set when the name cannot work; `check` prints it and refuses. */
   error?: string;
 }
@@ -1361,6 +1363,8 @@ export function resolveSearch(name: unknown, kind: "search" | "fetch" | "browse"
     };
   }
   if (kind === "fetch") {
+    // Ours, held to the one request: no browser or feed when it gives no page.
+    if (key === "plain") return read.secret ? { provider: null, error: "web.fetch: plain is foldrun's own request and takes no key." } : { provider: null, plain: true };
     const other = findSearchApi(key);
     if (other) {
       return { provider: null, error: `web.fetch: ${key} — ${other.title} searches but has no fetch here. The fetch APIs: ${FETCH_APIS.map((a) => a.name).join(", ")}; or anthropic.` };

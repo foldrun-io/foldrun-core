@@ -5679,6 +5679,8 @@ export interface RunSummaryStep {
   group: number;
   status: StepRecord["status"];
   costUsd: number | null;
+  /** Some of costUsd is an estimate (StepRecord.costEstimated). Absent on rows written before 24 Dec 2026. */
+  costEstimated?: true;
   tokens?: TokenUsage | null;
   computeSecs?: number | null;
   skipReason?: string;
@@ -5828,6 +5830,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
         group: s.group,
         status: s.status,
         costUsd: s.costUsd,
+        ...(s.costEstimated ? { costEstimated: true as const } : {}),
         ...(s.tokens !== undefined ? { tokens: s.tokens } : {}),
         ...(s.computeSecs !== undefined ? { computeSecs: s.computeSecs } : {}),
         ...(s.skipReason ? { skipReason: s.skipReason } : {}),
@@ -6596,6 +6599,8 @@ export interface AgentStep {
   instruction: string;
   stepStatus: StepRecord["status"];
   costUsd: number | null;
+  /** Some of costUsd is an estimate (StepRecord.costEstimated). */
+  costEstimated?: true;
   /** Set on a fan-out instance: the item this one worked on. */
   item?: string;
   /** Path refusals in this step — see deniedPaths. */
@@ -6634,6 +6639,7 @@ export function listAgentSteps(tenant: string, workspace: string, agent: string)
         instruction: step.instruction,
         stepStatus: step.status,
         costUsd: step.costUsd,
+        ...(step.costEstimated ? { costEstimated: true as const } : {}),
         item: step.item,
         denied: deniedPaths(step),
       });

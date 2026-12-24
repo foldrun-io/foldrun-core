@@ -15,6 +15,7 @@ import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMay
 import fs from "node:fs";
 import { openPlain } from "./safe-open.ts";
 import os from "node:os";
+import type { UseSlots } from "./limits.ts";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { engineToolsWithCompanions, SEARCH_NAME } from "./tool-search.ts";
@@ -189,6 +190,8 @@ export interface ExecOptions {
   timeoutSec?: number;
   /** Give tools the same clock as the running attempt, after setup. */
   setStepClock?: (remainingMs: () => number) => void;
+  /** Where a limited step's web.browse uses are kept, for a web fetch that opens the browser (script-tools.ts). */
+  browseSlots?: (limit: number) => UseSlots;
   /** Time spent waiting for a person's answer (ask_person) stops this
    *  step's `timeout:` clock (FOL-654): the same object the ask tool holds. */
   personWaits?: PersonWaits;
@@ -1279,6 +1282,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const workedMs = () => Date.now() - startedAt - ((waits?.waitedMs() ?? 0) - waitedBefore);
   const remainingMs = () => opts.timeoutSec ? opts.timeoutSec * 1000 - workedMs() : Infinity;
   opts.setStepClock?.(remainingMs);
+  counter.share("web.browse", (limit) => opts.browseSlots?.(limit));
   let timeoutTimer: NodeJS.Timeout | null = null;
   const armTimeout = () => {
     if (timeoutTimer) clearTimeout(timeoutTimer);
