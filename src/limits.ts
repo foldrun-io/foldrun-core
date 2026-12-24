@@ -241,7 +241,11 @@ export interface LimitRefusal {
  * One step's counts. `take` checks every key the call counts under and
  * either refuses — counting nothing — or counts it under all of them.
  */
+/** One key's uses kept outside the counter, where a program the step runs reserves them too (script-tools.ts). */
+export interface UseSlots { used: () => number; take: () => boolean; give: () => void }
+
 export class CallCounter {
+  private shared: { key: string; slots: UseSlots } | null = null;
   private readonly limits = new Map<string, { key: string; limit: number }>();
   private readonly used = new Map<string, number>();
   refused = 0;
@@ -259,13 +263,15 @@ export class CallCounter {
   }
 
   take(keys: string[]): LimitRefusal | null {
-    const norm = [...new Set(keys.map(normKey))];
+    // The shared key last: checking it reserves it, and nothing after may refuse.
+    const isShared = (k: string) => this.shared?.key === k;
+    const norm = [...new Set(keys.map(normKey))].sort((a, b) => Number(isShared(a)) - Number(isShared(b)));
     for (const k of norm) {
       const repeat = k.startsWith(`${REPEAT_KEY}:`);
       const l = this.limits.get(repeat ? REPEAT_KEY : k);
       if (!l) continue;
-      const used = this.used.get(k) ?? 0;
-      if (used >= l.limit) {
+      const used = this.count(k);
+      if (isShared(k) ? !this.shared!.slots.take() : used >= l.limit) {
         this.refused++;
         return {
           key: l.key, used, limit: l.limit,
@@ -275,20 +281,30 @@ export class CallCounter {
         };
       }
     }
-    for (const k of norm) this.used.set(k, (this.used.get(k) ?? 0) + 1);
+    for (const k of norm) if (!isShared(k)) this.used.set(k, (this.used.get(k) ?? 0) + 1);
     return null;
   }
 
   /** Give back a call that was counted and then refused by a later check. */
   refund(keys: string[]): void {
     for (const k of new Set(keys.map(normKey))) {
+      if (this.shared?.key === k) { this.shared.slots.give(); continue; }
       const n = this.used.get(k) ?? 0;
       if (n > 0) this.used.set(k, n - 1);
     }
   }
 
+  /** Keep a limited key's uses in slots others reserve too: a fetch that opens the browser. Before the first call. */
+  share(key: string, make: (limit: number) => UseSlots | undefined): void {
+    const k = normKey(key);
+    const l = this.limits.get(k);
+    const slots = l && make(l.limit);
+    if (slots) this.shared = { key: k, slots };
+  }
+
   count(key: string): number {
-    return this.used.get(normKey(key)) ?? 0;
+    const k = normKey(key);
+    return this.shared?.key === k ? this.shared.slots.used() : this.used.get(k) ?? 0;
   }
 
   /** `limits: web.search 40/40, crm 3/20` — null when no limits are set. */
@@ -297,7 +313,7 @@ export class CallCounter {
     // repeat: the most any one call was made, against its cap.
     const most = (k: string) => k === REPEAT_KEY
       ? Math.max(0, ...[...this.used.entries()].filter(([u]) => u.startsWith(`${REPEAT_KEY}:`)).map(([, n]) => n))
-      : this.used.get(k) ?? 0;
+      : this.count(k);
     const parts = [...this.limits.entries()].map(([k, l]) => `${l.key} ${most(k)}/${l.limit}`);
     return `limits: ${parts.join(", ")}${this.refused ? ` — ${this.refused} call${this.refused === 1 ? "" : "s"} refused` : ""}`;
   }

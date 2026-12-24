@@ -104,3 +104,11 @@ test("the web: block: actions, a provider each; a per-action key outside it is n
   // an error is worded the way the file is written
   assert.match(webProblems({ web: { browse: { engine: "opera" } } })[0], /^web\.browse\.engine: opera/);
 });
+
+test("web.fetch: plain is foldrun's own request with nothing after it", async () => {
+  const { resolveSearch, webProblems } = await import("../src/providers.ts");
+  assert.deepEqual(resolveSearch("plain", "fetch"), { provider: null, plain: true });
+  assert.deepEqual(webProblems({ web: { fetch: "plain" } }), []);
+  assert.equal(webProblems({ web: { fetch: { name: "plain", key: "${A_KEY}" } } }).length, 1);
+  assert.equal(webProblems({ web: { search: "plain" } }).length, 1);
+});

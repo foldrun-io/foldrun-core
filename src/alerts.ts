@@ -15,6 +15,7 @@
 // per run), as event `alert`. Pure: `foldrun check` and the watchdog read the
 // same parse.
 
+import { faNum, faUsd, faWhen } from "./mail-layout.ts";
 import type { Outcome } from "./outcome.ts";
 
 export interface AlertConfig {
@@ -92,6 +93,8 @@ export interface Alert {
   key: string;
   headline: string;
   detail: string;
+  /** The same in Persian, for a mail to an organization whose brand writes it. */
+  fa: { headline: string; detail: string };
   runId?: string;
   flow?: string;
   /** Said once for this key, however long it stays true (a slow run, an
@@ -111,6 +114,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
         key: "failure_rate",
         headline: `⚠ ${workspace}: ${failed} of its last ${finished.length} runs failed`,
         detail: `${Math.round((100 * failed) / finished.length)}% in the last 24 hours, over the ${Math.round(cfg.failureRate * 100)}% in alerts: failure_rate. Its Issues show what broke.`,
+        fa: { headline: `⚠ در پروژهٔ «${workspace}» تعداد ${faNum(failed)} اجرا از ${faNum(finished.length)} اجرای آخر ناموفق بود`, detail: `${faNum(Math.round((100 * failed) / finished.length))}٪ در ۲۴ ساعت گذشته، بیشتر از ${faNum(Math.round(cfg.failureRate * 100))}٪ تعیین‌شده در alerts: failure_rate. علت خطاها در بخش «مشکل‌ها» آمده است.` },
       });
     }
   }
@@ -121,6 +125,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
         key: "credits_day",
         headline: `⚠ ${workspace} was charged ${credits.toLocaleString("en")} credits in a day`,
         detail: `Over the ${cfg.creditsDay.toLocaleString("en")} in alerts: credits_day, in the last 24 hours. Observe shows which flows and agents.`,
+        fa: { headline: `⚠ پروژهٔ «${workspace}» در یک روز ${faNum(credits.toLocaleString("en"))} اعتبار مصرف کرد`, detail: `در ۲۴ ساعت گذشته بیشتر از ${faNum(cfg.creditsDay.toLocaleString("en"))} اعتبار تعیین‌شده در alerts: credits_day. در بخش «پایش» ببینید کدام فلو و ایجنت مصرف کرده‌اند.` },
       });
     }
   }
@@ -134,6 +139,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
           flow: r.flow,
           headline: `⚠ ${workspace}: ${r.flow} has been running ${Math.round(mins)} minutes`,
           detail: `Run ${r.id} is past the ${cfg.runMinutes} minutes in alerts: run_minutes — still going, maybe stuck. Stop it from its page if it is.`,
+        fa: { headline: `⚠ اجرای فلو «${r.flow}» در پروژهٔ «${workspace}» از ${faNum(Math.round(mins))} دقیقه پیش ادامه دارد`, detail: `این اجرا از ${faNum(cfg.runMinutes)} دقیقهٔ تعیین‌شده در alerts: run_minutes گذشته و هنوز ادامه دارد. اگر گیر کرده است، از صفحهٔ همان اجرا متوقفش کنید.` },
         });
       }
     }
@@ -154,6 +160,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
         flow: r.flow,
         headline: `${workspace}: a ${r.flow} run cost ${(r.costUsd / mean).toFixed(1)}× its usual`,
         detail: `Run ${r.id} cost $${r.costUsd.toFixed(2)} against an average of $${mean.toFixed(2)} over its last ${before.length} runs this week — past the ${cfg.costSpike}× in alerts: cost_spike. Its page shows which agent spent it.`,
+        fa: { headline: `هزینهٔ یک اجرای فلو «${r.flow}» در پروژهٔ «${workspace}» به ${faNum((r.costUsd / mean).toFixed(1)).replace(".", "٫")} برابر معمول رسید`, detail: `هزینهٔ این اجرا ${faUsd(r.costUsd)} بود؛ میانگین ${faNum(before.length)} اجرای قبلی در این هفته ${faUsd(mean)} است. این از حد ${faNum(cfg.costSpike)} برابر در alerts: cost_spike بیشتر است. صفحهٔ اجرا نشان می‌دهد کدام ایجنت مصرف کرده است.` },
       });
     }
   }
@@ -168,6 +175,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
         flow,
         headline: `${workspace}: ${flow} started ${n} times in an hour`,
         detail: `Past the ${cfg.runsPerHour} in alerts: runs_per_hour — a loop, a webhook sender retrying, or a schedule written wrong. Its Triggers page shows what started each; throttle: or debounce: caps it, and Project Settings → Policies → Pause runs stops it now.`,
+        fa: { headline: `فلو «${flow}» از پروژهٔ «${workspace}» در یک ساعت ${faNum(n)} بار اجرا شد`, detail: `بیشتر از ${faNum(cfg.runsPerHour)} بار تعیین‌شده در alerts: runs_per_hour. علت معمولاً یک حلقه، ارسال دوبارهٔ وب‌هوک یا زمان‌بندی اشتباه است. با throttle: یا debounce: محدودش کنید، یا اجراهای پروژه را از تنظیمات موقتاً متوقف کنید.` },
       });
     }
   }
@@ -183,6 +191,7 @@ export function evaluateAlerts(cfg: AlertConfig, facts: AlertFacts, workspace: s
         once: true,
         headline: `${workspace}: agent ${a.name} has not run in ${days} days`,
         detail: `${a.lastRunAt ? `It last started ${a.lastRunAt.slice(0, 10)}` : "No run kept on record has used it"} — past the ${cfg.staleDays} days in alerts: stale_days. If nothing needs it any more, retire it: delete agents/${a.name}/ and redeploy, so it holds no tools or secrets nobody watches.`,
+        fa: { headline: `ایجنت «${a.name}» از پروژهٔ «${workspace}» به مدت ${faNum(days)} روز اجرا نشده است`, detail: `${a.lastRunAt ? `آخرین اجرا ${faWhen(a.lastRunAt, false)} بود` : "هیچ اجرای ثبت‌شده‌ای از آن استفاده نکرده است"}؛ بیشتر از ${faNum(cfg.staleDays)} روز تعیین‌شده در alerts: stale_days. اگر دیگر لازم نیست، پوشهٔ agents/${a.name}/ را حذف و دوباره مستقر کنید تا ابزار و سکرتی بدون نظارت نماند.` },
       });
     }
   }

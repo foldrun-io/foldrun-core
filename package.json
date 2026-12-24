@@ -1,6 +1,6 @@
 {
   "name": "@foldrun/core",
-  "version": "96.1.0",
+  "version": "97.0.0",
   "description": "Agents are just folders. The format, the runner, the checks.",
   "license": "FSL-1.1-ALv2",
   "type": "module",
@@ -48,6 +48,7 @@
       "./local-resources",
       "./resources",
       "./frontmatter-read",
+      "./generate-source",
       "./frontmatter-json-schema",
       "./project-vocabulary",
       "./source-links",
