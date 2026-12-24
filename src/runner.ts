@@ -4647,7 +4647,7 @@ async function runStepBody(
     /** Who served the step's calls, once the door's own records say. */
     let served: ServedRoute | undefined;
     const readServed = async () => {
-      if (step.meterId) served = (await platform.servedRoute?.(tenant, runId, step.meterId).catch(() => null)) ?? undefined;
+      if (runId && step.meterId) served = (await platform.servedRoute?.(tenant, runId, step.meterId).catch(() => null)) ?? undefined;
     };
     /** The list a go's tokens are priced on: the rates its row took as it
      *  started (a gateway changed or remapped since prices nothing it ran). */
