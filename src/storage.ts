@@ -360,10 +360,10 @@ export const PUBLIC_VERSIONS_PREFIX = `${RESERVED}/public-versions/`;
 const publicVersionPath = (sha: string) => `${PUBLIC_VERSIONS_PREFIX}${sha}`;
 
 /** Keep these bytes as a published version; their sha256. */
-export async function holdPublicVersion(tenant: string, workspace: string, body: Buffer, mime: string): Promise<string> {
+export async function holdPublicVersion(tenant: string, workspace: string, body: Buffer | FileBody, mime: string): Promise<string> {
   if (!fileStoreEnabled()) throw new Error("this install keeps no project files, so it cannot keep a published version");
   if (body.length > maxBytes()) throw new Error(`the file is ${Math.round(body.length / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
-  const sha = sha256(body);
+  const sha = Buffer.isBuffer(body) ? sha256(body) : body.sha256;
   const driver = driverFor(tenant, workspace);
   const key = blobKey(tenant, workspace, sha);
   await withFileStoreLock(tenant, workspace, async () => {
