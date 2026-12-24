@@ -1,4 +1,5 @@
 // Execute the programs declared by folder tools. Arguments become --name value pairs.
+import type { UseSlots } from "./limits.ts";
 import type { PaidWait, PersonWaits } from "./operator.ts";
 import { browseTrail, browserPressure, isGalleryWeb, type BrowserReporter } from "./browser-events.ts";
 import { browseActionNames } from "./browser-pod.ts";
@@ -6,6 +7,7 @@ import net from "node:net";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
+import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -440,9 +442,30 @@ export interface ExecutionContext {
   network: boolean;
 }
 
+/**
+ * A step's web.browse uses as files 1..limit in a folder: making one reserves
+ * it, atomically, whoever does it — the limit's own count for a browse call,
+ * or a fetch (the web tool's climb.mjs) that is about to open the browser.
+ */
+function useSlots(dir: string, limit: number): UseSlots {
+  const mine: string[] = [];
+  return {
+    used: () => { try { return fs.readdirSync(dir).length; } catch { return limit; } },
+    take: () => {
+      for (let i = 1; i <= limit; i++) {
+        const file = path.join(dir, String(i));
+        try { fs.closeSync(fs.openSync(file, "wx")); mine.push(file); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") return false; }
+      }
+      return false;
+    },
+    give: () => { const file = mine.pop(); if (file) fs.rmSync(file, { force: true }); },
+  };
+}
+
 export interface ScriptToolResult {
   dispose?: () => void;
   setStepClock?: (remainingMs: () => number) => void;
+  browseSlots?: (limit: number) => UseSlots;
   server: ReturnType<typeof createSdkMcpServer> | null;
   toolNames: string[];
   promptLines: string[];
@@ -666,6 +689,10 @@ export function buildScriptTools(
   const log: string[] = [];
 
   let remainingMs = () => Infinity;
+  let slots: { dir: string; limit: number } | null = null;
+  const slotDirs: string[] = [];
+  let reading = 0;
+  let pages = 0;
   const sample = report && browserPressure(report);
   let sampling: NodeJS.Timeout | undefined;
   let browsing = 0;
@@ -690,6 +717,11 @@ export function buildScriptTools(
         const ending = /^end$/i.test(values.live || "");
         const denied = browserCall && gate?.enter(inspect, session, ending);
         if (denied) return { content: [{ type: "text" as const, text: denied }], isError: true };
+        // Browse in markdown writes its page to outputs/page.md. Such calls that run together
+        // write page-2.md, page-3.md … so none takes another's place.
+        const writesPage = browserCall && values.mode?.trim().toLowerCase() === "markdown";
+        if (writesPage && !reading++) pages = 0;
+        const page = writesPage ? ++pages : 0;
         const bounded = boundedWeb(spec, values, exec);
         const browse = sample && bounded && browserCall;
         let result;
@@ -699,7 +731,13 @@ export function buildScriptTools(
             sample();
             sampling ??= setInterval(sample, 2000).unref();
           }
-          result = await runScript(agentDir, spec, values, env, libraryTools, interpreters, exec,
+          const callEnv = {
+            ...env,
+            // A fetch may open the browser: held to the same web.browse limit as a browse call.
+            ...(slots && isGalleryWeb(spec) ? { FOLDRUN_WEB_BROWSES_DIR: slots.dir, FOLDRUN_WEB_BROWSES_LIMIT: String(slots.limit) } : {}),
+            ...(page > 1 ? { FOLDRUN_BROWSER_PAGE_FILE: `page-${page}.md` } : {}),
+          };
+          result = await runScript(agentDir, spec, values, callEnv, libraryTools, interpreters, exec,
             (extra as { signal?: AbortSignal } | undefined)?.signal, report, bounded ? remainingMs() : Infinity, liveToken);
           if (browse && result.code === 0) {
             const live = (values.live || env.FOLDRUN_BROWSER_LIVE || "").toLowerCase();
@@ -707,6 +745,7 @@ export function buildScriptTools(
             else if (live === "true" || live === "1") sessions.add(session);
           }
         } finally {
+          if (writesPage) reading--;
           if (browserCall) gate?.leave(inspect && result?.code === 0, session, ending && result?.code === 0);
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
@@ -736,8 +775,17 @@ export function buildScriptTools(
   });
 
   return {
-    dispose: () => clearInterval(sampling),
+    dispose: () => {
+      clearInterval(sampling);
+      for (const dir of slotDirs) fs.rmSync(dir, { recursive: true, force: true });
+    },
     setStepClock: clock => { remainingMs = clock; },
+    browseSlots: limit => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-browses-"));
+      slotDirs.push(dir);
+      slots = { dir, limit };
+      return useSlots(dir, limit);
+    },
     server: createSdkMcpServer({ name: "foldrun_scripts", version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: scripts.map((s) => `mcp__foldrun_scripts__${s.name}`),
     promptLines: scripts.map(
