@@ -3,6 +3,18 @@
 export const GENERATE_TEMPLATES = ["default", "dark", "editorial", "bold"] as const;
 /** The most one request may weigh, pictures included. */
 export const GENERATE_INPUT_MAX = 4 * 1024 * 1024;
+/** The most a file may weigh that comes back inside an answer (POST /v1/generate). */
+export const GENERATE_INLINE_MAX = 12 * 1024 * 1024;
+/** JSON.parse's reviver: a number too long for a JavaScript number (an account number) keeps every digit it was
+ *  written with, all the way through the next JSON.stringify. Refused where the runtime cannot do that. */
+export function exactNumbers(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value !== "number" || Number.isSafeInteger(value)) return value;
+  const source = context?.source;
+  const raw = (JSON as JSON & { rawJSON?: (token: string) => unknown }).rawJSON;
+  if (source !== undefined && raw) return source.replace(/\D/g, "").length > 15 ? raw(source) : value;
+  if (Number.isInteger(value)) throw new Error(`the number ${value} is too long to keep every digit: put it in quotes`);
+  return value;
+}
 export const generateName = (name: unknown, format: string): name is string =>
   typeof name === "string" &&
   /^[\p{L}\p{N}_][\p{L}\p{N}_. -]{0,149}$/u.test(name) &&

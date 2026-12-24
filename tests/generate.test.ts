@@ -217,6 +217,17 @@ test("a source file carries its own pictures, and nothing from outside its folde
     ["b.json", JSON.stringify({ slides: [{ image: "deck.json" }] }), /takes a \.png or \.jpg/],
     ["b.html", `<img src="../${path.basename(outside)}/secret.png">`, /outside this folder/],
   ] as const) assert.throws(() => generateSource(put(name, body), root), why, body);
+  // Never a key beside the page: not as a stylesheet, not through a link, not as the source.
+  put(".env", "K=SECRET");
+  fs.symlinkSync(path.join(root, ".env"), path.join(root, "logo.png"));
+  for (const [name, body, why] of [
+    ["c.html", '<link rel="stylesheet" href=".env">', /not a \.css file/],
+    ["c.html", '<img src="logo.png">', /logo\.png is not a/],
+    ["c.json", '{"slides":[{"image":"logo.png"}]}', /logo\.png is not a/],
+    [".env", "K=SECRET", /not a \.json/],
+  ] as const) assert.throws(() => generateSource(put(name, body), root), why, body);
+  // An account number keeps its digits.
+  assert.match(JSON.stringify(generateSource(put("n.json", '{"rows":[[6037991234567890123, 1.5, 7]]}'), root)), /\[6037991234567890123,1\.5,7\]/);
   put("img/huge.jpg", "x".repeat(4 * 1024 * 1024));
   assert.throws(() => generateSource(put("b.html", `<img src="img/huge.jpg">`), root), /make them smaller/);
 });
