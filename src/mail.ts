@@ -222,6 +222,11 @@ export interface MailMessage {
   /** The body's blocks, when the message has a shape its text cannot say
    *  (contentFromText reads the rest from `text`). */
   blocks?: MailBlock[];
+  /** The heading, inbox preview line and footer reason, when a template sets
+   *  its own; otherwise from the subject, the text and the category. */
+  heading?: string;
+  preheader?: string;
+  reason?: string;
   /** @deprecated ignored since FOL-536: every mail goes out in the layout. */
   html?: string;
   /** Reuse both values from the same durable event when retrying. */
@@ -369,7 +374,7 @@ function brandOfSender(from: string, origin: string | null): MailBrand {
 
 /** One message in the shared layout: what sendMail posts, and what a preview shows. */
 export function mailLayout(
-  m: Pick<MailMessage, "subject" | "text" | "blocks" | "category">,
+  m: Pick<MailMessage, "subject" | "text" | "blocks" | "heading" | "preheader" | "reason" | "category">,
   face: Pick<MailFace, "brand" | "lang"> | null = null,
   links: { page: string; oneClick: string; manage: string; workspace?: string | null } | null = null,
 ): RenderedMail {
@@ -379,7 +384,8 @@ export function mailLayout(
   const content = contentFromText(m.subject, m.text, lang, { codes: m.category === "security", notes: required });
   return renderMail({
     subject: m.subject, ...content, ...(m.blocks ? { blocks: m.blocks } : {}),
-    reason: REASON[lang][m.category](brand.name),
+    ...(m.heading !== undefined ? { heading: m.heading } : {}), ...(m.preheader !== undefined ? { preheader: m.preheader } : {}),
+    reason: m.reason ?? REASON[lang][m.category](brand.name),
     ...(links ? { unsubscribe: links.page, oneClick: links.oneClick, manage: links.manage } : {}),
     // Off for one project only: the link says so.
     ...(links?.workspace ? { unsubscribeLabel: lang === "fa" ? `لغو این ایمیل‌ها برای پروژهٔ ${links.workspace}` : `Stop ${mailCategory(m.category)?.label.toLowerCase()} from ${links.workspace}` } : {}),
