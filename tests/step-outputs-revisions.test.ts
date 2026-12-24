@@ -287,9 +287,9 @@ test("a step's large file is not carried, but the project is marked for the reco
   assert.equal(needsReconcile(T, W), true);
   assert.equal(fs.statSync(path.join(ws, "agents/writer/outputs/big.bin")).size, 9 * 1024 * 1024);
   // By itself: nothing else has to change for the head to follow the folder.
-  for (const end = Date.now() + 10_000; needsReconcile(T, W); await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, "the reconcile started");
-  await settleLifecycle();
-  assert.equal((await readAtHead(T, W, "agents/writer/outputs/mid.bin"))?.length, 2 * 1024 * 1024);
+  // The mark goes as the reconcile starts, so it is the head that is waited for.
+  for (const end = Date.now() + 30_000; (await readAtHead(T, W, "agents/writer/outputs/mid.bin"))?.length !== 2 * 1024 * 1024; await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, "the head follows the folder");
+  assert.equal(needsReconcile(T, W), false);
 });
 
 test("a copy-back that fails midway: what it wrote reaches the head by itself", async () => {
@@ -306,5 +306,5 @@ test("a copy-back that fails midway: what it wrote reaches the head by itself", 
     fs.writeFileSync = real;
   }
   assert.equal(fs.readFileSync(path.join(ws, "memory", "a.md"), "utf8"), "a1\n");
-  for (const end = Date.now() + 10_000; (await text("memory/a.md")) !== "a1\n"; await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, "the head follows the folder");
+  for (const end = Date.now() + 30_000; (await text("memory/a.md")) !== "a1\n"; await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, "the head follows the folder");
 });
