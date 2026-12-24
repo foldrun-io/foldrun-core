@@ -106,6 +106,7 @@ test("an optional mail is not sent to someone who turned it off — asked at sen
     assert.equal(cap.sent.length, 1, "one copy, to the one who wants it");
     assert.equal(cap.sent[0].to, "on@example.test");
     assert.ok(cap.sent[0].headers?.["List-Unsubscribe"], "with its own unsubscribe");
+    assert.match(cap.sent[0].html ?? "", />Stop run alerts from desk<\/a>/, "and in the HTML");
     assert.match(cap.sent[0].text, /Stop run alerts from desk: https:\/\/app\.example\.test\/unsubscribe\?token=/);
   } finally {
     cap.restore();
@@ -188,5 +189,23 @@ test("a preference store that throws sends anyway — a missed alert is worse", 
   } finally {
     cap.restore();
     resetPlatform();
+  }
+});
+
+test("every mail is posted in the layout, with its plain-text copy (FOL-536)", async () => {
+  process.env.FOLDRUN_PUBLIC_URL = "https://app.example.test";
+  const cap = captureResend();
+  try {
+    await sendMail({ tenant: "acme", mail, to: "me@example.test", subject: "Your sign-in code", text: "Your sign-in code: 123456\n\nIt works once.\n", category: "security" });
+    const { html = "", text } = cap.sent[0];
+    assert.match(html, /<!doctype html>[\s\S]*src="https:\/\/app\.example\.test\/mail\/foldrun\.png"/);
+    assert.match(html, /letter-spacing:8px[^>]*>123456<\/div>/, "the code is the code box");
+    assert.match(text, /123456[\s\S]*It works once\.[\s\S]*foldrun · foldrun\.io/);
+    delete process.env.FOLDRUN_PUBLIC_URL;
+    await sendMail({ tenant: "acme", mail, to: "me@example.test", subject: "s", text: "t", category: "security" });
+    assert.doesNotMatch(cap.sent[1].html ?? "", /<img|border-radius:4px/, "no address: the name alone, no other brand's mark");
+  } finally {
+    cap.restore();
+    delete process.env.FOLDRUN_PUBLIC_URL;
   }
 });
