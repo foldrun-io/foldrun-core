@@ -6712,7 +6712,7 @@ async function runStepBody(
         : null;
       const attemptInProcess = (modelEnv: Record<string, string | undefined>, translated: boolean, input: ReturnType<typeof attemptInput>, budgetUsd: number | null, attemptSubagents: SubagentSpec[], consultTools: ReturnType<typeof buildConsultTools>) => executeStep({
         setStepClock: scriptTools.setStepClock,
-        setBrowseCount: scriptTools.setBrowseCount,
+        browseSlots: scriptTools.browseSlots,
         sdkToolReferences: translated || supportsToolReferences(modelEnv.ANTHROPIC_BASE_URL),
         agentDir,
         workspaceRoot,

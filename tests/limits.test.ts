@@ -298,7 +298,7 @@ test("old second-model names map only in deny lists: a project tool named foldru
   assert.equal(current.take(callKeysFor("code_review", {}))?.limit, 1);
 });
 
-test("a fetch that opens the browser counts under web.browse, and is told what is left", async () => {
+test("a fetch that opens the browser reserves from the same web.browse limit; browse calls together get a page file each", async () => {
   const { buildScriptTools } = await import("../src/script-tools.ts");
   const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "browse-count-"));
@@ -306,19 +306,31 @@ test("a fetch that opens the browser counts under web.browse, and is told what i
     const agentDir = path.join(root, "agents", "a");
     fs.mkdirSync(agentDir, { recursive: true });
     fs.mkdirSync(path.join(root, "tools", "web"), { recursive: true });
+    // Like climb.mjs: takes the first free slot.
     fs.writeFileSync(path.join(root, "tools", "web", "run.mjs"), `import fs from "node:fs";
-console.log("left " + process.env.FOLDRUN_WEB_BROWSES_LEFT);
-if (process.env.FOLDRUN_WEB_BROWSES_FILE) fs.writeFileSync(process.env.FOLDRUN_WEB_BROWSES_FILE, "2");`);
+const dir = process.env.FOLDRUN_WEB_BROWSES_DIR, n = Number(process.env.FOLDRUN_WEB_BROWSES_LIMIT);
+if (process.argv.includes("fetch") && dir) for (let i = 1; i <= n; i++) try { fs.closeSync(fs.openSync(dir + "/" + i, "wx")); console.log("opened"); break; } catch {}
+console.log("limit " + n + " file " + process.env.FOLDRUN_BROWSER_PAGE_FILE);
+await new Promise((r) => setTimeout(r, 300));`);
     const built = buildScriptTools(agentDir, [{ name: "web", run: "project/tools/web/run.mjs", description: "", args: { action: "", url: "", actions: "", live: "" }, galleryWeb: true }] as never, {});
     const web = (built.server as unknown as { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[] }> }> } }).instance._registeredTools.web;
-    const go = async () => (await web.handler({ action: "fetch", url: "https://a.com/" }, {})).content[0].text;
-    assert.match(await go(), /left undefined/, "no limit, nothing to hold to");
-    const c = new CallCounter({ "web.browse": 3 });
-    built.setBrowseCount!({ left: () => c.left("web.browse"), add: (n) => c.add("web.browse", n) });
-    assert.match(await go(), /left 3/);
-    assert.equal(c.count("web.browse"), 2);
-    assert.match(await go(), /left 1/);
-    assert.ok(c.take(["web.browse"]), "the next browse call is refused");
+    const go = async (action: string) => (await web.handler({ action, url: "https://a.com/" }, {})).content[0].text;
+    assert.match(await go("fetch"), /limit NaN/, "no limit, nothing to hold to");
+    const c = new CallCounter({ "web.browse": 3, calls: 10 });
+    c.share("web.browse", built.browseSlots!);
+    assert.equal(c.take(["calls", "web.browse"]), null);
+    c.refund(["web.browse"]);
+    assert.equal(c.count("web.browse"), 0);
+    assert.equal(c.take(["web.browse"]), null);
+    const four = await Promise.all([1, 2, 3, 4].map(() => go("fetch")));
+    assert.equal(four.filter((t) => /opened/.test(t)).length, 2, "four together share the two left");
+    assert.equal(c.count("web.browse"), 3);
+    assert.equal(c.take(["web.browse", "calls"])?.used, 3, "the next browse call is refused");
+    assert.equal(c.count("calls"), 1, "and counts nothing");
+    assert.match(c.summary()!, /web\.browse 3\/3/);
+    const files = (await Promise.all([go("browse"), go("browse"), go("browse")])).map((t) => /file (\S+)/.exec(t)![1]);
+    assert.deepEqual(files.sort(), ["page-2.md", "page-3.md", "undefined"]);
+    assert.match(await go("browse"), /file undefined/, "alone it is page.md, as before");
     built.dispose?.();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
