@@ -35,6 +35,9 @@ import { runBudgetOverride } from "./run-budget.ts";
 import { accountModelEnv, withModelEnv, ModelKeyError } from "./model-env.ts";
 import type { TranslatorSpec } from "./translator.ts";
 import { sdkEnv, modelProcessError } from "./step-exec.ts";
+import { listedCost } from "./list-price.ts";
+import { spendReader } from "./model-spend.ts";
+import { wireModelOf } from "./model-names.ts";
 import { platformModelEnv } from "./runner.ts";
 import { documentMetadata, resolveOwner, type OwnerSource } from "./document-header.ts";
 import fs from "node:fs";
@@ -674,7 +677,7 @@ export function judgeSdkEnv(env: Record<string, string | undefined>): Record<str
   return sdkEnv({ ...hostSafeEnv(), ...env });
 }
 
-/** One judge call: its words and what it cost (the SDK's result line). */
+/** One judge call: its words and what it cost at list price (`estimated`: no price known, the SDK's figure). */
 export async function judgeCall(
   rubric: string,
   output: string,
@@ -684,7 +687,7 @@ export async function judgeCall(
   /** What the output was an answer to — a live run's task, so the judge
    *  grades the reply against what was asked rather than in a vacuum. */
   context?: string,
-): Promise<{ text: string; costUsd: number }> {
+): Promise<{ text: string; costUsd: number; estimated?: true }> {
   const prompt =
     `You are grading one piece of output against one criterion. ${JUDGE_VERDICT_INSTRUCTION}\n\n` +
     `Criterion: ${rubric}\n\n` +
@@ -693,6 +696,7 @@ export async function judgeCall(
 
   let text = "";
   let costUsd = 0;
+  const used = spendReader();
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), JUDGE_TIMEOUT_MS);
   timer.unref?.();
@@ -712,6 +716,7 @@ export async function judgeCall(
       },
     });
     for await (const message of q) {
+      used.read(message);
       if (message.type === "assistant") {
         for (const block of message.message.content) {
           if (block.type === "text") text += block.text;
@@ -726,7 +731,7 @@ export async function judgeCall(
   } finally {
     clearTimeout(timer);
   }
-  return { text: text.trim(), costUsd };
+  return { text: text.trim(), ...listedCost(used.spend(), wireModelOf(model, env), costUsd) };
 }
 
 

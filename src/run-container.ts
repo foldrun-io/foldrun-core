@@ -39,6 +39,7 @@ import { copyTemp, dropCopy } from "./storage-copies.ts";
 import { copyBackKind, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
 import type { CallIo, EventExtra, ExecUsage } from "./step-exec.ts";
 import type { TokenPrice } from "./catalog.ts";
+import { parseSpend, type ModelSpend } from "./model-spend.ts";
 import { isFileValue, fileContent, installKeyMaterial } from "./secrets.ts";
 import { safeTenantSegment, systemInstallSh, SYSTEM_FROM_INPUT_SH, INSTALL_SOCKET, ROOT_ENV_RESET_SH, ROOT_SHELL_GUARD_SH, ROOT_ENV_FILE, STEP_ENV_FILE, stepEnvShell, rootEnvShell, SNAPSHOT_KEY_FILE, type RuntimeSpec } from "./runtime.ts";
 import { egressCaSh, type NetworkLevel } from "./network.ts";
@@ -279,6 +280,8 @@ export interface ContainerStepOutcome {
   /** Every turn priced at its own model, when sub-agents ran on others —
    *  see ExecOutcome.turnsCostUsd. */
   turnsCostUsd?: number;
+  /** Every model call's tokens by model — see ExecOutcome.spend. */
+  spend?: ModelSpend[];
   /** The second model's calls (tools: [debate, review]), apart from costUsd: see ExecOutcome.sideCostUsd. */
   sideCostUsd?: number;
   /** What the sandbox actually touched — see the driver's readActuals. */
@@ -1504,6 +1507,8 @@ try {
   const consultCost = consult.drainCost();
   if (consultCost > 0) outcome.costUsd = (outcome.costUsd ?? 0) + consultCost;
   if (consultCost > 0 && typeof outcome.turnsCostUsd === "number") outcome.turnsCostUsd += consultCost;
+  const consultSpend = consult.drainSpend();
+  if (consultSpend.length) outcome.spend = [...(outcome.spend ?? []), ...consultSpend];
   finishWith({ e: "done", ...outcome, res: readActuals() });
 } catch (err) {
   emit("error", err instanceof Error ? err.message : String(err));
@@ -2265,6 +2270,7 @@ export function parseDriverRecord(
         ...("data" in parsed ? { data: parsed.data } : {}),
         costUsd: typeof parsed.costUsd === "number" ? parsed.costUsd : null,
         ...(typeof parsed.turnsCostUsd === "number" ? { turnsCostUsd: parsed.turnsCostUsd } : {}),
+        ...(parseSpend(parsed.spend) ? { spend: parseSpend(parsed.spend)! } : {}),
         ...(typeof parsed.sideCostUsd === "number" && parsed.sideCostUsd > 0 ? { sideCostUsd: parsed.sideCostUsd } : {}),
         ...(typeof parsed.turns === "number" && parsed.turns >= 0 ? { turns: parsed.turns } : {}),
         ...(typeof parsed.stopReason === "string" ? { stopReason: parsed.stopReason.slice(0, 64) } : {}),

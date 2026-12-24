@@ -3982,6 +3982,8 @@ export interface StepAttempt {
    *  of its own (image slim), before the full go's. */
   status: "completed" | "failed" | "lost";
   costUsd: number | null;
+  /** costUsd is the Agent SDK's estimate: no list price was known for a model it used. */
+  costEstimated?: true;
   tokens: TokenUsage | null;
   /** Whose key this attempt ran on (StepRecord.supply): a retry may run on
    *  another, and the meter bills each attempt by its own. */
@@ -4042,13 +4044,14 @@ export type GoRow = Omit<StepAttempt, "n" | "attempt"> & {
 /** The step's totals across its attempts, from the rows. Null where no
  *  attempt reported the figure — an in-process step rents no sandbox, and
  *  billing reads null as zero, not as "unknown, charge something". */
-export function sumAttempts(tries: StepAttempt[]): Pick<StepAttempt, "costUsd" | "tokens" | "computeSecs" | "turns"> {
+export function sumAttempts(tries: StepAttempt[]): Pick<StepAttempt, "costUsd" | "costEstimated" | "tokens" | "computeSecs" | "turns"> {
   const costs = tries.map((t) => t.costUsd).filter((c): c is number => typeof c === "number");
   const turns = tries.map((t) => t.turns).filter((c): c is number => typeof c === "number");
   const toks = tries.map((t) => t.tokens).filter((t): t is TokenUsage => !!t);
   const secs = tries.map((t) => t.computeSecs).filter((c): c is number => typeof c === "number");
   return {
     costUsd: costs.length ? costs.reduce((a, b) => a + b, 0) : null,
+    ...(tries.some((t) => t.costEstimated) ? { costEstimated: true as const } : {}),
     tokens: toks.length ? sumTokens(toks) : null,
     computeSecs: secs.length ? secs.reduce((a, b) => a + b, 0) : null,
     ...(turns.length ? { turns: turns.reduce((a, b) => a + b, 0) } : {}),
@@ -4307,6 +4310,9 @@ export interface StepRecord {
   /** Its model calls went through foldrun's door, which metered and billed
    *  each one (one door, 23 Nov 2026): its own tokens are not billed again. */
   meteredAtDoor?: boolean;
+  /** costUsd (list price × tokens, before the margin) is at least partly the
+   *  Agent SDK's estimate: no list price was known for a model it used. */
+  costEstimated?: true;
   /** With supply "foldrun": which provider's key. */
   supplyProvider?: string;
   /** Slim browsing through the account's pod (browser-pod.ts): reconnect

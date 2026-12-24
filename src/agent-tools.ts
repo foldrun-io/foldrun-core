@@ -25,6 +25,7 @@ import { settingWord, wireModelOf } from "./model-names.ts";
 import { clampEffort, type Catalog } from "./catalog.ts";
 import { namedSupplyModel, supplyModelName, type SupplyAnswer } from "./model-supply.ts";
 import { executeStep } from "./step-exec.ts";
+import type { ModelSpend } from "./model-spend.ts";
 import { refNames } from "./refs.ts";
 
 export interface ConsultSpec {
@@ -80,6 +81,8 @@ export interface ConsultToolResult {
   toolNames: string[];
   /** Model spend by the consults so far — the caller adds it to its step. */
   drainCost: () => number;
+  /** Their calls' tokens, for a host that prices them (run-container.ts). */
+  drainSpend: () => ModelSpend[];
 }
 
 /** Resolve the calls on the caller's route, before proxying its endpoint. */
@@ -111,9 +114,12 @@ export function buildConsultTools(
   consults: ConsultSpec[],
   env: Record<string, string | undefined>,
   emit: (type: "info" | "error", text: string) => void,
+  /** What an answer cost at list price, where the list is at hand; null: not known. */
+  priceSpend?: (spend: ModelSpend[]) => number | null,
 ): ConsultToolResult {
-  if (consults.length === 0) return { server: null, toolNames: [], drainCost: () => 0 };
+  if (consults.length === 0) return { server: null, toolNames: [], drainCost: () => 0, drainSpend: () => [] };
   let cost = 0;
+  const spent: ModelSpend[] = [];
 
   const tools = consults.map((c) =>
     tool(
@@ -142,10 +148,14 @@ export function buildConsultTools(
             env,
             emit: () => {}, // the consult's inner monologue stays its own
           });
-          cost += outcome.costUsd ?? 0;
+          // Not the asking step's own model: named by the id it was sent as.
+          const spend = (outcome.spend ?? []).map(({ own: _own, ...g }) => ({ ...g, declared: g.declared ?? wireModelOf(c.model, env) }));
+          spent.push(...spend);
+          const usd = (spend.length ? priceSpend?.(spend) : null) ?? outcome.costUsd ?? 0;
+          cost += usd;
           emit(
             "info",
-            `consult ${c.name} → ${outcome.status} ($${(outcome.costUsd ?? 0).toFixed(4)}, ${Date.now() - started}ms)`,
+            `consult ${c.name} → ${outcome.status} ($${usd.toFixed(4)}, ${Date.now() - started}ms)`,
           );
           return {
             content: [{ type: "text" as const, text: outcome.result ?? "(no answer)" }],
@@ -162,5 +172,6 @@ export function buildConsultTools(
     server: createSdkMcpServer({ name: "foldrun_agents", version: "1.0.0", alwaysLoad: true, tools }),
     toolNames: consults.map((c) => `mcp__foldrun_agents__consult_${c.name.replaceAll("-", "_")}`),
     drainCost: () => cost,
+    drainSpend: () => spent,
   };
 }

@@ -17,6 +17,9 @@ import path from "node:path";
 import { z } from "zod";
 import { query, createSdkMcpServer, tool, type Options } from "@anthropic-ai/claude-agent-sdk";
 import { hostSafeEnv } from "./host-env.ts";
+import { listedCost } from "./list-price.ts";
+import { spendReader } from "./model-spend.ts";
+import { wireModelOf } from "./model-names.ts";
 
 /** One string argument: what it means, whether it may be left out, how long it may be. */
 export interface LoopArg {
@@ -194,12 +197,14 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
 
   let text = "";
   let costUsd = 0;
+  const used = spendReader();
   let usage: LoopUsage | null = null;
   let stopped: string | null = null;
   try {
     const q = query({ prompt: o.prompt, options });
     let turn = "";
     for await (const message of q) {
+      used.read(message);
       // Fail closed: a session that starts with any tool or MCP server we did
       // not give it never reaches the model.
       if (message.type === "system" && message.subtype === "init") {
@@ -225,7 +230,7 @@ export async function runToolLoop(o: LoopOptions): Promise<LoopResult> {
           .join("");
         if (said.trim()) text = said;
       } else if (message.type === "result") {
-        costUsd = message.total_cost_usd ?? 0;
+        costUsd = listedCost(used.spend(), wireModelOf(o.model, o.env), message.total_cost_usd ?? 0).costUsd;
         const models = Object.values(message.modelUsage ?? {});
         usage = {
           inputTokens: models.reduce((n, m) => n + (m.inputTokens ?? 0) + (m.cacheReadInputTokens ?? 0) + (m.cacheCreationInputTokens ?? 0), 0),

@@ -1463,7 +1463,11 @@ test("keepInterruptedCalls: only the cut-off attempt's calls, nothing twice, an 
   assert.equal((unknown as { tokens: { input: number } }).tokens.input, 10);
 });
 
-test("a restart fails the sub-agent step with its calls' tokens and cost on the record, and the run's total includes them", async () => {
+test("a restart fails the sub-agent step with its calls' tokens and cost on the record, and the run's total includes them", async (t) => {
+  // From the list the wallet uses; with no list the cost is left out, never guessed from the name.
+  const previous = platform.modelPrice;
+  t.after(() => registerPlatform({ modelPrice: previous }));
+  registerPlatform({ modelPrice: () => price() });
   const fake: Fake = async () => ({ status: "completed", result: "done", costUsd: 0.25 });
   await withFake(fake, false, async () => {
     const run = createFlowRun("acme", "desk", [step(), step()], "f", "running");
@@ -1478,7 +1482,7 @@ test("a restart fails the sub-agent step with its calls' tokens and cost on the 
     const cut = done.steps[1];
     assert.equal(cut.status, "failed");
     assert.equal(cut.tokens?.input, 135_239);
-    assert.ok((cut.costUsd ?? 0) > 0.27, `cost ${cut.costUsd}`);
+    assert.ok(Math.abs((cut.costUsd ?? 0) - (135_239 * 2e-6 + 600 * 10e-6)) < 1e-9, `cost ${cut.costUsd}`);
     assert.ok(done.steps[0].delegations?.[0].status === "failed");
     // Display only: the door charged each call, so the step's cost is never billed again.
     assert.equal(billedTokenCost(cut), 0);
