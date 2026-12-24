@@ -16,7 +16,7 @@ import { pathCompletion } from "./path-completions.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
 import { PROVIDERS } from "./providers.ts";
-import { FRONTMATTER, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type SchemaKind } from "./frontmatter-fields.ts";
+import { FRONTMATTER, HOOK_ASK_EVENTS, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
   /** Private files overlay the shared lists only inside their agent. */
@@ -396,6 +396,9 @@ const STEP_OPTION_TEMPLATES: Completion[] = [
   { label: "approve", insert: "approve: true", hint: "pause for a human" },
 ];
 
+/** `can: [ask]` is offered on the events the schema allows it on. */
+const mayAskOn = (event: string): boolean => (HOOK_ASK_EVENTS as readonly string[]).includes(event);
+
 /** Every step option the schema has (frontmatter-fields.ts), never a hand
  *  list that falls behind: a template where one is written, else the bare
  *  key with the schema's help. */
@@ -586,7 +589,7 @@ export function completionsAt(
       case "after": return spec && schemaKind === "flow" ? flows : undefined;
       case "when": return [{ label: "schema" }, { label: "urgent" }];
       case "expect": return ASSERTIONS.map((a) => ({ ...a, insert: `${a.label}: ` }));
-      case "can": if (event && event !== "tool.before") return []; break;
+      case "can": if (event && !mayAskOn(event)) return []; break;
     }
     return spec?.values?.map((label) => ({ label }));
   };
@@ -919,7 +922,7 @@ export function completionsAt(
     // (comments and blank lines skipped); only a top-level job block counts.
     const allowed = spec?.values ?? spec?.examples
       ?? (spec?.type === "boolean" ? ["true", "false"] : undefined);
-    if (key === "can" && event && event !== "tool.before") return null;
+    if (key === "can" && event && !mayAskOn(event)) return null;
     const items = allowed
       ? [...(byKey[key] ?? []).filter((c) => allowed.includes(c.label)), ...allowed.filter((v) => !(byKey[key] ?? []).some((c) => c.label === v)).map((v) => ({ label: v }))]
       : Object.hasOwn(byKey, key) ? byKey[key] : undefined;

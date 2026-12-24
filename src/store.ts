@@ -3979,8 +3979,11 @@ export interface StepAttempt {
   attempt?: number;
   /** `lost`: a slim go the account's browser pod went away under, which
    *  the step ran again on the full image within the same attempt — a row
-   *  of its own (image slim), before the full go's. */
-  status: "completed" | "failed" | "lost";
+   *  of its own (image slim), before the full go's. `asked` (FOL-794): the
+   *  agent.before hooks asked a person, so the agent did not start and the
+   *  run parked — no failure and no try used up; the row holds only what
+   *  asking cost (the sandbox's start). */
+  status: "completed" | "failed" | "lost" | "asked";
   costUsd: number | null;
   /** costUsd is the Agent SDK's estimate: no list price was known for a model it used. */
   costEstimated?: true;
@@ -4145,10 +4148,19 @@ export interface BudgetGate {
  * shown here (gate-answer.ts), so two people (or a person and the
  * approve_within: clock) can never both decide it. `wait: event` keeps its
  * own path and gets none; a budget gate is `budgetGate`.
+ *
+ * `kind: "hook"` (FOL-794, id `hg-…`): agent.before hooks asked a person
+ * before this agent starts. The same opening and the same one answer, with
+ * stricter rules: decided only by naming it, by a person foldrun can name,
+ * never by an emailed link — and its yes is a StartReceipt, not `approvedAt`.
  */
 export interface StepGate {
   id: string;
-  kind: "step";
+  kind: "step" | "hook";
+  /** A hook gate's: each hook that asked, why, and what the hook was then (hooks.ts hookDigest). */
+  asks?: { hook: string; reason: string; digest: string }[];
+  /** A hook gate's own deadline (`approve_within:`), stamped the first time the run parks at it. */
+  dueAt?: string;
   /** When the step parked at this gate. */
   openedAt: string;
   /** The id of the answer claimed for it, once one was shown. */
@@ -4158,6 +4170,25 @@ export interface StepGate {
   decision?: "approve" | "reject";
   /** Who, as the decision reads ("by a human", "via emailed link"). */
   by?: string;
+}
+
+/** This step waits for a person at its agent.before hooks' gate (FOL-794). */
+export function hookGateOpen(s: { status: string; gate?: StepGate } | undefined): boolean {
+  return !!s && s.status === "awaiting-approval" && s.gate?.kind === "hook" && !s.gate.answer;
+}
+
+/** FOL-794: a person's yes to the agent.before hooks that asked about this
+ *  start. It holds for this go of the agent in this run — a retry, a worker
+ *  that restarted — while the hook is what it was; a loop's next round and a
+ *  re-run ask again. */
+export interface StartReceipt {
+  gate: string;
+  run: string;
+  hooks: { hook: string; digest: string }[];
+  by: string;
+  at: string;
+  /** What they added for the agent. */
+  note?: string;
 }
 
 export interface StepRecord {
@@ -4435,6 +4466,8 @@ export interface StepRecord {
   budgetGate?: BudgetGate;
   /** FOL-793: the approval gate this step last parked at (StepGate). */
   gate?: StepGate;
+  /** FOL-794: the approvals of this go's agent.before asks. */
+  startApprovals?: StartReceipt[];
   status:
     | "pending"
     | "awaiting-approval"
@@ -5814,7 +5847,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
     ...(run.billingOrigin ? { billingOrigin: run.billingOrigin } : {}),
     ...(run.allowedHosts ? { allowedHosts: run.allowedHosts } : {}),
     // A budget gate (FOL-669) is a person's question whatever else the step says.
-    awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && (s.waitFor !== "event" || (!!s.budgetGate && !s.budgetGate.answeredAt))),
+    awaitingApproval: run.steps.some((s) => s.status === "awaiting-approval" && (s.waitFor !== "event" || (!!s.budgetGate && !s.budgetGate.answeredAt) || hookGateOpen(s))),
     steps: run.steps.map((s) => {
       // A failed step's last error — and, on a run that failed between
       // groups, the budget's error the runner wrote onto the step before
@@ -5841,7 +5874,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
         ...(s.ask ? { ask: s.ask } : {}),
         ...(s.budgetGate ? { budgetGate: s.budgetGate } : {}),
         ...(s.gate ? { gate: s.gate } : {}),
-        ...(s.status === "awaiting-approval" ? { instruction: s.instruction, waitingSince: s.events.at(-1)?.t ?? run.startedAt } : {}),
+        ...(s.status === "awaiting-approval" ? { instruction: s.instruction, waitingSince: hookGateOpen(s) ? s.gate!.openedAt : s.events.at(-1)?.t ?? run.startedAt } : {}),
         ...(s.startedAt ? { startedAt: s.startedAt } : {}),
         ...(s.finishedAt ? { finishedAt: s.finishedAt } : {}),
         ...searchFacts(s),

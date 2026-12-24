@@ -23,7 +23,7 @@ import { stepWaitAllowanceSec } from "./operator.ts";
 import { setLongTimeout } from "./long-timeout.ts";
 import type { PlacementKind, RefusedOutput, RoomLevel } from "./store.ts";
 import type { PeerInfo } from "./operator.ts";
-import { isHookRecord, type HookRecord } from "./hooks.ts";
+import { isHookRecord, startAsksOf, type HookRecord, type StartAsk } from "./hooks.ts";
 import { platform } from "./platform.ts";
 import fs from "node:fs";
 import os from "node:os";
@@ -37,7 +37,7 @@ import { divertedSummary, isDivertedPath, overlayTestWrites } from "./test-mode.
 import { recordStepOutputs, stepBytesBudget, pinRunBase, type RunBase, type StepWrite } from "./workspace-revisions.ts";
 import { copyTemp, dropCopy } from "./storage-copies.ts";
 import { copyBackKind, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
-import type { CallIo, EventExtra, ExecUsage } from "./step-exec.ts";
+import type { CallIo, EventExtra, ExecUsage, StartApproval } from "./step-exec.ts";
 import type { TokenPrice } from "./catalog.ts";
 import { parseSpend, type ModelSpend } from "./model-spend.ts";
 import { isFileValue, fileContent, installKeyMaterial } from "./secrets.ts";
@@ -149,6 +149,8 @@ export interface ContainerStepInput {
    *  long one approval may wait, and the step's paid waiting left — one
    *  allowance with ask_person's (the same `waitLeftSec` when both are set). */
   hookAsk?: { timeoutSec: number; waitLeftSec?: number };
+  /** FOL-794: asks of the step's agent.before hooks a person already approved (ExecOptions.startApprovals). */
+  startApprovals?: StartApproval[];
   /** tools: [peers] — this step's agent and the other steps of its
    *  parallel group, gathered host-side at launch. The driver rebuilds the
    *  colleagues' tools in here over the lease's /peers door. */
@@ -270,6 +272,8 @@ export interface ContainerStepOutcome {
   /** The step's shell `verify:` said the whole run must end, and why
    *  (ExecOutcome.failRun, FOL-450). */
   failRun?: string;
+  /** FOL-794: agent.before hooks asked a person, and nothing ran (ExecOutcome.startAsk). */
+  startAsk?: StartAsk[];
   /** The parsed JSON of an `output: json` step, crossing back as a value. */
   data?: unknown;
   costUsd: number | null;
@@ -1482,6 +1486,7 @@ try {
     consultNames: (input.consults ?? []).map((c) => c.name),
     delegateNames: (input.delegates ?? []).map((d) => d.name),
     ...(input.hookNames?.length ? { hookNames: input.hookNames, hookBase: input.hookBase ?? {}, ...(input.teamHookNames?.length ? { teamHookNames: input.teamHookNames } : {}) } : {}),
+    ...(input.startApprovals?.length ? { startApprovals: input.startApprovals } : {}),
     // Slim browsing: the platform put this step on the slim image to browse
     // through the organization's pod, and named the file the web tool logs its
     // reconnects to. A lost pod stops the step; what it wrote decides what
@@ -2277,6 +2282,7 @@ export function parseDriverRecord(
         ...(typeof parsed.stopReason === "string" ? { stopReason: parsed.stopReason.slice(0, 64) } : {}),
         ...(parseBrowserPod(parsed.browserPod) ? { browserPod: parseBrowserPod(parsed.browserPod)! } : {}),
         ...(parsed.status === "failed" && typeof parsed.failRun === "string" && parsed.failRun.trim() ? { failRun: parsed.failRun.trim().slice(0, 1000) } : {}),
+        ...(parsed.status !== "completed" && startAsksOf(parsed.startAsk) ? { startAsk: startAsksOf(parsed.startAsk)! } : {}),
         usage:
           parsed.usage &&
           typeof parsed.usage.inputTokens === "number" &&

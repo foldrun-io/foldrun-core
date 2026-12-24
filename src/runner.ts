@@ -10,14 +10,14 @@ import { configCapLayer, SIZES, sizeCap } from "./config-caps.ts";
 // flow, so there is a single execution path.
 
 import { recoverBudgetAnswers, showClaimedBudgetAnswers } from "./budget-answer.ts";
-import { openStepGate, recoverGateAnswers, showClaimedGateAnswers, stepGateOpen } from "./gate-answer.ts";
+import { openHookGate, openStepGate, startApproved, recoverGateAnswers, showClaimedGateAnswers, stepGateOpen } from "./gate-answer.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import { globMatch } from "./bounded-match.ts";
 import { latestRevisionId } from "./history.ts";
 import { maskPatterns, recordCallIo, redactionsFor, scrubWith, secretInBytes, secretInFile } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
-import { hookNames, hookMayAsk, isHookRecord, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef } from "./hooks.ts";
+import { hookDigest, hookNames, hookMayAsk, isHookRecord, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef, type HookEvent, type StartAsk } from "./hooks.ts";
 import { leaseHooksFor } from "./platform-hooks.ts";
 import { agentHooks, flowStartHooks, resolveRunHooks, runRunHooks, runTarget, UnreadableHooks, type FailureInput, type RunHookResult } from "./start-hooks.ts";
 import { buildApprover } from "./hook-ask.ts";
@@ -129,6 +129,8 @@ import {
   type McpSpec,
   type RunRecord,
   type StepRecord,
+  type StepGate,
+  hookGateOpen,
   type StepAttempt,
   sumAttempts,
   sumTokens,
@@ -1416,16 +1418,19 @@ export function runHookEvent(r: RunHookResult, on: "run.after" | "failure.before
   return null;
 }
 
-/** One step hook that may ask a person to approve a call (FOL-792). */
+/** One step hook that may ask a person to approve a call (FOL-792), or the agent's start (FOL-794). */
 export interface AskingHook {
   name: string;
+  /** What it may hold: a call (tool.before) or the agent's start (agent.before). */
+  on: HookEvent;
   /** Its `tool:` matches Bash: a `run:` step's command can be held by it. */
   bash: boolean;
 }
 
 /**
  * The step hooks of this agent that may ask a person to approve a call
- * (`can: [ask]` on a `tool.before` hook): the account's and the project's
+ * (`can: [ask]` on a `tool.before` hook), or this agent's start (on an
+ * `agent.before` hook): the account's and the project's
  * AGENTS.md `hooks:` and the agent's own, resolved as a step resolves them
  * (stepHookOpts' names, one resolution). What the flow canvas marks and
  * `flow show` prints. An agent name that is not one, a file that does not
@@ -1453,7 +1458,7 @@ export function askingStepHooks(tenant: string, workspace: string, agent: string
   const { hooks, missing, errors } = resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names, teamNames });
   // A hook that is missing or broken refuses the whole step before any hook runs: nothing can ask.
   if (missing.length || errors.length) return [];
-  return hooks.filter(hookMayAsk).map((h) => ({ name: h.name, bash: matchesTool(h.tool, "Bash") }));
+  return hooks.filter(hookMayAsk).map((h) => ({ name: h.name, on: h.on, bash: h.on === "tool.before" && matchesTool(h.tool, "Bash") }));
 }
 
 function stepWebProviders(front: Record<string, unknown>, webWorkspace: Record<string, unknown>) {
@@ -2912,7 +2917,8 @@ export function recordAttempt(
   step: StepRecord,
   /** The step's attempt (`attempts`) these rows belong to. */
   attempt: number,
-  status: "completed" | "failed",
+  /** `asked`: its agent.before hooks asked a person, so it did not start (FOL-794). */
+  status: "completed" | "failed" | "asked",
   startedAt: string,
   eventsBefore: number,
   /** The attempt re-attached to a sandbox a previous driver left: same
@@ -3180,7 +3186,14 @@ async function terminalPrompt(question: string, options: string[] | undefined, s
  * rivals sender, told "a plain approval means all offices", saw no answer
  * at all and stopped BLOCKED (run-muu6r18y-417e, 2026-10-05).
  */
-export function operatorBlock(step: Pick<StepRecord, "ask" | "approvalNote" | "approvedAt">, workspaceRoot: string): string {
+export function operatorBlock(step: Pick<StepRecord, "ask" | "approvalNote" | "approvedAt" | "startApprovals">, workspaceRoot: string): string {
+  // FOL-794: what a person added when a hook asked about this start, beside the flow's own gate's answer.
+  const said = (step.startApprovals ?? []).flatMap((r) => (r.note ? [resolveDocLinks(r.note, workspaceRoot)] : []));
+  const start = said.length ? `\n\n<operator_guidance>\nA hook asked a person before you started. The person who approved it added:\n${said.join("\n\n")}\n</operator_guidance>` : "";
+  return gateBlock(step, workspaceRoot) + start;
+}
+
+function gateBlock(step: Pick<StepRecord, "ask" | "approvalNote" | "approvedAt">, workspaceRoot: string): string {
   const ask = step.ask ? resolveDocLinks(step.ask, workspaceRoot) : "";
   if (step.approvalNote) {
     const note = resolveDocLinks(step.approvalNote, workspaceRoot);
@@ -3489,6 +3502,8 @@ async function runStepBody(
   // read; the verdict at the end of this function reads it.
   let canActOutward = false;
   const eventsAtStart = step.events.length;
+  // FOL-794: this start waits for a person its agent.before hooks asked.
+  let parkedAtStart = false;
   let checkEventsFrom = eventsAtStart;
   // Provider retries and the step's configured retry must both avoid duplicate charges.
   let paidRan = () => false;
@@ -4821,10 +4836,50 @@ async function runStepBody(
     // checks) the hooks again from the files it runs with. The wait is the
     // agent's `ask: {timeout}` and draws on the step's paid waiting, shared
     // with ask_person — whether or not the agent has tools: [ask].
-    const hookAsk: { timeoutSec: number; waitLeftSec?: number } | null = stepHookNames.length
-      && resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names: stepHookNames, teamNames: teamHookNames }).hooks.some(hookMayAsk)
-      ? { timeoutSec: askTimeoutSec(front) }
-      : null;
+    const askingHooks = stepHookNames.length
+      ? resolveHooks({ workspaceRoot: workspaceRootOf(agentDir), libraryRoot: libraryDir(tenant), names: stepHookNames, teamNames: teamHookNames }).hooks.filter(hookMayAsk)
+      : [];
+    const hookAsk: { timeoutSec: number; waitLeftSec?: number } | null = askingHooks.some((h) => h.on === "tool.before") ? { timeoutSec: askTimeoutSec(front) } : null;
+    // FOL-794: the agent.before hooks that may hold this start, as they are
+    // now, and the yeses this go of the agent already has. A yes counts for
+    // the hook it was given to: one that changed since asks again.
+    const startHooks = new Map(askingHooks.filter((h) => h.on === "agent.before").map((h) => [h.name, hookDigest(h)]));
+    const startApprovals = [...startHooks].flatMap(([hook, digest]) => {
+      const r = (step.startApprovals ?? []).findLast((x) => x.run === runId && x.hooks.some((h) => h.hook === hook && h.digest === digest));
+      return r ? [{ hook, by: r.by, at: r.at }] : [];
+    });
+    const startOpts = startApprovals.length ? { startApprovals } : {};
+    // The asks an executor brought back, when this start may wait for them:
+    // null fails the agent, with why on its trail. A sandbox's word is
+    // checked: only a hook this side saw granted may hold a start.
+    const startAsksFrom = (outcome: { status: string; startAsk?: StartAsk[] }): NonNullable<StepGate["asks"]> | null => {
+      if (outcome.status !== "failed" || !outcome.startAsk?.length) return null;
+      const asks = outcome.startAsk.map((a) => ({ hook: a.hook, reason: mask(a.reason), digest: startHooks.get(a.hook) ?? "" }));
+      const who = asks.map((a) => a.hook).join(", ");
+      if (asks.some((a) => !a.digest)) {
+        push("error", `hooks: ${who} asked a person before this agent started, and not every one of them is an agent.before hook with can: [ask] — the agent is refused`);
+        return null;
+      }
+      // Only an agent of the flow parks the run (the one caller that hands a
+      // way back to the queue): a rescue and a delegated job run inside
+      // another agent's turn, which nothing could pick up again.
+      if (!runId || !mayDefer || step.rescueOf || step.subagentOf) {
+        push("error", `hooks: ${who} asked a person before this agent started, but ${step.rescueOf ? "an on-fail: rescue" : step.subagentOf ? "a job another agent handed over" : "this agent"} cannot wait for one — it is refused. ${asks.map((a) => `${a.hook}: ${a.reason}`).join("; ")}`);
+        return null;
+      }
+      return asks;
+    };
+    // Park in place of the failure, in one save: a worker that dies next
+    // finds the question on the record, never a failed agent.
+    const parkForStart = (asks: NonNullable<StepGate["asks"]>): void => {
+      openHookGate(step, new Date().toISOString(), asks);
+      step.status = "awaiting-approval";
+      // The same attempt starts once they said yes: asking uses up no retry.
+      step.resumeAttempt = Math.max(1, step.attempts ?? 1);
+      parkedAtStart = true;
+      push("info", `waiting for approval before this agent starts — ${asks.map((a) => `${a.hook}: ${a.reason}`).join("; ")}`);
+      save();
+    };
 
     const isolation = process.env.FOLDRUN_RUN_ISOLATION;
     // A snapshot run (Part B3): the folder is on the run record, set when the
@@ -5795,6 +5850,7 @@ async function runStepBody(
           desks: deskDigest,
           ...(ask ? { ask } : {}),
           ...(hookAsk ? { hookAsk } : {}),
+          ...startOpts,
         },
         env: Object.fromEntries(
           Object.entries({
@@ -6511,8 +6567,12 @@ async function runStepBody(
       // Nothing a test run left in storage/public/ reached storage/, so
       // there is nothing to publish — and a share link is an outward act.
       if (!testRun) await publishPublicDir(tenant, path.basename(workspaceRoot), push, runRedactions(runId, publishRedactions));
-      sayWhy(outcome.status);
-      step.status = outcome.status;
+      const startAsks = startAsksFrom(outcome);
+      if (startAsks) parkForStart(startAsks);
+      else {
+        sayWhy(outcome.status);
+        step.status = outcome.status;
+      }
       step.result = redactText(outcome.result);
       step.conclusion = redactText(outcome.conclusion);
       step.sandbox = null;
@@ -6773,6 +6833,7 @@ async function runStepBody(
         timeoutSec: timeout,
         personWaits,
         ...(approve && hookAsk ? { approve, approvalWaitSec: hookAsk.timeoutSec } : {}),
+        ...startOpts,
         budgetUsd,
         budgetNote: stepBudgetNote,
         ...(secondTools ? { sideSpend } : {}),
@@ -6966,8 +7027,12 @@ async function runStepBody(
       }
       if (restartOverBudget) outcome = { ...outcome, status: "failed", stopReason: "budget" };
       keepFailRun(outcome);
-      sayWhy(outcome.status);
-      step.status = outcome.status;
+      const startAsks = startAsksFrom(outcome);
+      if (startAsks) parkForStart(startAsks);
+      else {
+        sayWhy(outcome.status);
+        step.status = outcome.status;
+      }
       step.result = redactText(outcome.result);
       step.conclusion = redactText(outcome.conclusion);
       if (outcome.data !== undefined) step.data = redactData(outcome.data);
@@ -7026,6 +7091,12 @@ async function runStepBody(
     } catch {
       // best-effort — it is in the tmpdir
     }
+  }
+  if (parkedAtStart) {
+    // Not over: it has not started. The caller hands the run back to wait.
+    delete step.finishedAt;
+    save();
+    return { actedThenFailedCheck: false, startAsked: true as const };
   }
   step.finishedAt = new Date().toISOString();
   save();
@@ -8263,6 +8334,7 @@ export function adoptDecisions(run: RunRecord, disk: RunRecord | null): boolean 
     if (d.budgetGate) s.budgetGate = d.budgetGate;
     // FOL-793: an approval gate's answer, as its opening shows it.
     if (d.gate) s.gate = d.gate;
+    if (d.startApprovals) s.startApprovals = d.startApprovals;
     if (d.skipReason) s.skipReason = d.skipReason;
     any = true;
   });
@@ -8300,6 +8372,7 @@ export function adoptGateAnswers(run: RunRecord, disk: RunRecord): void {
     s.status = d.status;
     s.events = d.events;
     s.gate = d.gate;
+    if (d.startApprovals) s.startApprovals = d.startApprovals;
     if (d.approvedAt) s.approvedAt = d.approvedAt;
     if (d.approvalNote) s.approvalNote = d.approvalNote;
   });
@@ -9624,6 +9697,7 @@ function driveRunInner(
             traffic: undefined,
             proxyTraffic: undefined,
             meterId: undefined,
+            startApprovals: undefined,
           }));
           run.steps.splice(at + 1, 0, ...instances);
           ordered = orderedGroups();
@@ -9816,7 +9890,22 @@ function driveRunInner(
         const ordinaryGate = freshGroup.filter(
           (s) => s.status === "pending" && (s.approve || s.ask || s.waitFor === "event") && !s.approvedAt,
         );
-        const needsApproval = holdForBudget ? budgetHeld : ordinaryGate;
+        // FOL-794: a start its agent.before hooks asked a person about, its
+        // gate already open. The run waits at it once nothing else of the
+        // group can go on (a sibling still waiting for room starts first).
+        const startGates = !holdForBudget && !ordinaryGate.length && !freshGroup.some((s) => s.status === "pending" && !isSplicedRecord(s))
+          ? freshGroup.filter((s) => hookGateOpen(s))
+          : [];
+        for (const s of startGates) {
+          // A worker lost right after the question was saved: what asking
+          // cost is written now, and nothing stays funded while it waits.
+          if (s.attemptPending !== undefined) {
+            recordAttempt(s, s.attemptPending, "asked", s.tryStartedAt ?? s.gate!.openedAt, typeof s.tryEventsFrom === "number" && s.tryEventsFrom <= s.events.length ? s.tryEventsFrom : s.events.length);
+            save();
+          }
+          await closeExecution(s, true);
+        }
+        const needsApproval = holdForBudget ? budgetHeld : ordinaryGate.length ? ordinaryGate : startGates;
         if (holdForBudget) {
           // The console's credits rate rides on the gate, so every surface shows it alike.
           const rate = creditsRate();
@@ -9828,7 +9917,7 @@ function driveRunInner(
           }
         }
         if (needsApproval.length) {
-          for (const step of holdForBudget ? [] : needsApproval) {
+          for (const step of holdForBudget ? [] : ordinaryGate) {
             step.status = "awaiting-approval";
             const t = new Date().toISOString();
             // FOL-793: a person's gate gets a new id each time it opens; its
@@ -9863,6 +9952,15 @@ function driveRunInner(
             within && (holdForBudget || needsApproval.some((s) => s.waitFor !== "event"))
               ? new Date(Date.now() + within * 1000).toISOString()
               : null;
+          // A hook's gate keeps the deadline it was first given, however
+          // often the run parks at it again; the run's is the latest of them.
+          if (startGates.length) {
+            run.approveBy = null;
+            if (within) {
+              for (const s of startGates) s.gate = { ...s.gate!, dueAt: s.gate!.dueAt ?? new Date(Date.now() + within * 1000).toISOString() };
+              run.approveBy = startGates.map((s) => s.gate!.dueAt!).sort().at(-1)!;
+            }
+          }
           save();
 
           // The gate's declared preview, resolved now against what the run
@@ -9937,6 +10035,7 @@ function driveRunInner(
               run.steps[i].skipReason = s.skipReason;
               // FOL-793: the approval gate's answer, as its opening shows it.
               if (s.gate) run.steps[i].gate = s.gate;
+              if (s.startApprovals) run.steps[i].startApprovals = s.startApprovals;
             });
             if (latest.budgetStop) run.budgetStop = latest.budgetStop;
             if (latest.approvalLinksUsed?.length) run.approvalLinksUsed = [...new Set([...(run.approvalLinksUsed ?? []), ...latest.approvalLinksUsed])].slice(-50);
@@ -9953,6 +10052,10 @@ function driveRunInner(
             break;
           }
           if (holdForBudget) continue;
+          // A hook's question answered: back to the top of the group, where
+          // the approved agent starts, and one refused is a failed agent of a
+          // group whose other results still count (FOL-794).
+          if (startGates.length) continue;
           if (freshGroup.every((s) => s.status !== "pending")) {
             // everything in this group was rejected
             if (runEndedByCheck(freshGroup) || freshGroup.some(failsRun)) {
@@ -10582,6 +10685,19 @@ function driveRunInner(
                   save();
                   return;
                 }
+                // FOL-794: its agent.before hooks asked a person. Not a try: the
+                // same attempt starts once they said yes. What asking cost (the
+                // sandbox's start) is its own row, and the execution is closed
+                // here, so nothing stays funded while the run waits — the yes
+                // starts a new one.
+                if (verdict && "startAsked" in verdict && verdict.startAsked) {
+                  recordAttempt(step, attempt, "asked", attemptStartedAt, eventsBefore, reattach);
+                  restoreLastSettings(step);
+                  save();
+                  await attemptedExecution(step);
+                  await closeExecution(step, true);
+                  return;
+                }
                 // FOL-668: a kept answer stood in — no attempt ran, so no row is recorded or summed.
                 if (verdict && "reused" in verdict && verdict.reused) {
                   delete step.attemptPending;
@@ -10812,6 +10928,23 @@ function driveRunInner(
           return;
         }
 
+        // FOL-794: an agent of this group is held at its hooks' question (or
+        // was let through while its siblings were still at work): back to the
+        // top, which parks the run, or starts it. Not when the run is over
+        // whatever they say: nobody is asked about an agent that cannot start.
+        const heldAtStart = freshGroup.filter((s) => hookGateOpen(s) || startApproved(s));
+        if (heldAtStart.length) {
+          const over = run.stopRequested || endedByCheck || refusedHere || freshGroup.some((s) => failsRun(s) && !s.onFail);
+          if (!over) continue;
+          for (const s of heldAtStart) {
+            s.status = "skipped";
+            s.skipReason = run.stopRequested ? "run stopped" : refusedHere ? "run's funding refused" : "the run ended before a person answered the hook's question";
+            s.events.push({ t: new Date().toISOString(), type: "info", text: `${s.skipReason} — not started` });
+          }
+          if (run.steps.every((s) => s.status !== "awaiting-approval")) run.approveBy = null;
+          save();
+        }
+
         // on-fail: another agent takes the step over. Sequential and rare:
         // the rescue is a second full attempt at the step's job with the
         // failure in front of it, and its success is the step's success —
@@ -10907,6 +11040,12 @@ function driveRunInner(
               type: "info",
               text: `not handing to [[${step.onFail}]] (on-fail): this agent needs an approval, answer or event it never got`,
             });
+            save();
+            return;
+          }
+          // Nor one whose hook asked a person who said no (or nobody answered in time): the same (FOL-794).
+          if (step.gate?.kind === "hook" && step.gate.decision === "reject") {
+            step.events.push({ t: new Date().toISOString(), type: "info", text: `not handing to [[${step.onFail}]] (on-fail): a hook asked a person before this agent started, and it was not approved` });
             save();
             return;
           }
@@ -11281,6 +11420,9 @@ function driveRunInner(
               // A budget gate's yes was for that go of the group: the wound-
               // back group is fresh work, asked again if over (FOL-669).
               delete s.budgetGate;
+              // Nor does a hook's: the next round has other words to look at, so the hook is asked afresh (FOL-794).
+              delete s.startApprovals;
+              if (s.gate?.kind === "hook") delete s.gate;
             }
             groupResults[gi] = null;
             groupResults[gi - 1] = null;
@@ -11652,7 +11794,7 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
         // pending, or a stop whose held steps were skipped.
         // FOL-793: a gate's rejection counts too — its writer may have died
         // before lining the run up, and nothing else would.
-        const answered = summary.steps.some((s) => (s.approvedAt || s.budgetGate?.answeredAt) && s.status === "pending") || !!summary.budgetStop || summary.steps.some((s) => s.gate?.decision === "reject" && s.status === "failed");
+        const answered = summary.steps.some((s) => (s.approvedAt || s.budgetGate?.answeredAt || startApproved(s)) && s.status === "pending") || !!summary.budgetStop || summary.steps.some((s) => s.gate?.decision === "reject" && s.status === "failed");
         // FOL-669: a budget answer claimed and never shown (its writer died
         // between the two) refuses every later answer: show it and line the
         // run up. Async, beside the sweep; the claim's age keeps it off a
@@ -11715,7 +11857,8 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
           });
           // Nobody will read an answer now (FOL-655).
           void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
-        } else if (step.status === "pending") {
+        } else if (step.status === "pending" || step.status === "awaiting-approval") {
+          // One waiting at a hook's question beside siblings still at work (FOL-794) waits for nothing now.
           step.status = "skipped";
           step.skipReason = "the run was interrupted before this agent started";
         }

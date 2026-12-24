@@ -82,6 +82,23 @@ export function openStepGate(s: StepRecord, at: string, id: string = newStepGate
   return s.gate;
 }
 
+/** A hook gate's id (FOL-794): its own prefix, so no door that takes an
+ *  approval gate's id (an emailed link, an unnamed decision) ever reaches it. */
+export function newHookGateId(): string {
+  return `hg-${crypto.randomBytes(8).toString("hex")}`;
+}
+
+/** Open the gate agent.before hooks asked for: a new id each time. */
+export function openHookGate(s: StepRecord, at: string, asks: NonNullable<StepGate["asks"]>): StepGate {
+  s.gate = { id: newHookGateId(), kind: "hook", openedAt: at, asks };
+  return s.gate;
+}
+
+/** A hook gate was answered yes and its agent has not started since. */
+export function startApproved(s: Pick<StepRecord, "status" | "gate">): boolean {
+  return s.status === "pending" && s.gate?.kind === "hook" && s.gate.decision === "approve";
+}
+
 /** Claim the opening's one answer. Returns the answer that holds: `a` itself
  *  when this call won, else the one already there. Never two. */
 export function claimGateAnswer(tenant: string, workspace: string, runId: string, a: GateAnswer): Promise<GateAnswer> {
@@ -112,7 +129,14 @@ export function applyGateAnswer(run: RunRecord, a: GateAnswer, lines: RunEvent[]
   s.gate = { ...s.gate!, answer: a.id, answeredAt: a.at, decision: a.decision, by: a.byText };
   // The decision itself, not only its effect on status: `pending` is also
   // what a step looks like before anyone was asked.
-  if (a.decision === "approve") {
+  // A hook gate's yes is its own receipt (FOL-794), never `approvedAt`: that
+  // answers the flow's `!` / ask: and opens configuration writes.
+  if (a.decision === "approve" && s.gate.kind === "hook") {
+    s.startApprovals = [
+      ...(s.startApprovals ?? []),
+      { gate: a.gate, run: run.id, hooks: (s.gate.asks ?? []).map(({ hook, digest }) => ({ hook, digest })), by: a.byText, at: a.at, ...(a.note ? { note: a.note.slice(0, 4000) } : {}) },
+    ];
+  } else if (a.decision === "approve") {
     s.approvedAt = a.at;
     if (a.note) s.approvalNote = a.note.slice(0, 4000);
   }

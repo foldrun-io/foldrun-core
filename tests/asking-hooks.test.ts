@@ -35,7 +35,7 @@ function withData<T>(fn: () => T): T {
   }
 }
 
-test("the step hooks that may ask: the agent's, the project's and the account's, and only tool.before ones granted ask", () => {
+test("the step hooks that may ask: the agent's, the project's and the account's, and only those granted ask", () => {
   withData(() => {
     const ws = workspaceDir("t1", "desk");
     const acct = accountDir("t1");
@@ -56,12 +56,12 @@ test("the step hooks that may ask: the agent's, the project's and the account's,
 
     const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
     assert.deepEqual(askingStepHooks("t1", "desk", "writer").sort(byName), [
-      { name: "acct-ask", bash: false },
-      { name: "deletes", bash: true },
-      { name: "edits", bash: false },
-      { name: "project-ask", bash: true },
+      { name: "acct-ask", on: "tool.before", bash: false },
+      { name: "deletes", on: "tool.before", bash: true },
+      { name: "edits", on: "tool.before", bash: false },
+      { name: "project-ask", on: "tool.before", bash: true },
     ], "bash: false for a hook whose tool: cannot match a run: command");
-    const shared = [{ name: "acct-ask", bash: false }, { name: "project-ask", bash: true }];
+    const shared = [{ name: "acct-ask", on: "tool.before", bash: false }, { name: "project-ask", on: "tool.before", bash: true }];
     assert.deepEqual(askingStepHooks("t1", "desk", "reader").sort(byName), shared, "the account's and the project's AGENTS.md hooks reach every agent");
     assert.deepEqual(askingStepHooks("t1", "desk", "nobody"), [], "no agent.md: the step fails before any hook runs");
     assert.deepEqual(askingStepHooks("t1", "desk", "../other/agents/writer"), [], "a path is not an agent name");

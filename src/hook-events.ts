@@ -1,5 +1,5 @@
 import type { HookEvent } from "./frontmatter-fields.ts";
-export { HOOK_EVENTS, HOOK_CAN, type HookEvent } from "./frontmatter-fields.ts";
+export { HOOK_EVENTS, HOOK_CAN, HOOK_ASK_EVENTS, type HookEvent } from "./frontmatter-fields.ts";
 
 /** The events an agent fires, inside its own sandbox: a hook of another event
  *  named in an agent's `hooks:` (a start hook on an agent, for its direct runs)
