@@ -2728,9 +2728,9 @@ export function pricedCost(
   push: (type: "info" | "error", text: string) => void = () => {},
 ): { usd: number | null; estimated?: true } {
   const known = out.spend?.length ? spendCost(out.spend, model, (m) => priceFrom(from, m)) : null;
-  if (known !== null) {
-    if (out.costUsd !== null && Math.abs(known - out.costUsd) > 0.000001) push("info", `cost at list price: $${known.toFixed(6)} (sdk said $${out.costUsd.toFixed(6)})`);
-    return { usd: known };
+  if (known) {
+    if (out.costUsd !== null && Math.abs(known.usd - out.costUsd) > 0.000001) push("info", `cost at list price: $${known.usd.toFixed(6)} (sdk said $${out.costUsd.toFixed(6)})`);
+    return known;
   }
   // No calls by model (a sandbox from before they were sent), or one with no price.
   const own = priceFrom(from, model);
@@ -2741,10 +2741,11 @@ export function pricedCost(
     return { usd: out.turnsCostUsd, estimated: true };
   }
   if (out.spend?.length) return { usd: out.costUsd, ...(out.costUsd ? { estimated: true as const } : {}) };
-  // Many calls in one sum: no one prompt to read a long prompt's card by.
+  // Many calls in one sum: past a long prompt's line, any of them may have been on its dearer card.
+  const unsure = !!own.over && out.usage.inputTokens > own.over.overPromptTokens;
   const usd = costOf(out.usage, { ...own, over: undefined });
   if (out.costUsd !== null && Math.abs(usd - out.costUsd) > 0.000001) push("info", `cost at list price: $${usd.toFixed(6)} (sdk said $${out.costUsd.toFixed(6)})`);
-  return { usd };
+  return { usd, ...(unsure ? { estimated: true as const } : {}) };
 }
 /** Put a cost on a record, and whether it is an estimate. */
 function setCost(on: { costUsd: number | null; costEstimated?: true }, cost: { usd: number | null; estimated?: true }): void {
@@ -6841,9 +6842,9 @@ async function runStepBody(
             { ...hostSafeEnv(), ...declaredEnv(stepSecrets), ...env, ...sdkEnv },
             push,
             (spend) => {
-              const usd = spendCost(spend, null, (m) => priceFrom(pricesOf(fallback, catalogNow(fallback)), m));
-              if (usd === null) consultEstimated = true;
-              return usd;
+              const known = spendCost(spend, null, (m) => priceFrom(pricesOf(fallback, catalogNow(fallback)), m));
+              if (!known || known.estimated) consultEstimated = true;
+              return known?.usd ?? null;
             },
           );
           const localGo = openGo(id, { onFallback: fallback, reserved: null, door: false, rentNow: true, effort: input.effort });

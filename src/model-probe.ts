@@ -33,6 +33,7 @@ export interface ProbeReport {
   ok: boolean;
   status: "completed" | "failed";
   costUsd: number | null;
+  costEstimated?: true;
   durationMs: number;
   /** The reply itself, for the human reading a failure. */
   reply: string | null;
@@ -100,6 +101,7 @@ export async function probeModel(
       timeoutSec: PROBE_TIMEOUT_SEC,
       emit: () => {}, // the probe's transcript is the report, not a run log
     });
+    const cost = outcome.spend ? listedCost(outcome.spend, wireModelOf(model, env), outcome.costUsd ?? 0) : { costUsd: outcome.costUsd };
     const echoedNonce = (outcome.result ?? "").includes(nonce);
     return {
       model,
@@ -107,7 +109,8 @@ export async function probeModel(
       echoedNonce,
       ok: calledTool && echoedNonce,
       status: outcome.status,
-      costUsd: outcome.spend ? listedCost(outcome.spend, wireModelOf(model, env), outcome.costUsd ?? 0).costUsd : outcome.costUsd,
+      costUsd: cost.costUsd,
+      ...("estimated" in cost && cost.estimated ? { costEstimated: true as const } : {}),
       durationMs: Date.now() - started,
       reply: outcome.result,
       stopReason: outcome.stopReason ?? null,

@@ -14,13 +14,15 @@ export type CallTokens = [input: number, output: number, cacheRead: number, cach
 export interface ModelSpend {
   /** The model the calls say answered. */
   model: string | null;
-  /** The step's own model, not a sub-agent's: priced by the id it was sent as first. */
+  /** The step's own model, not a sub-agent's. */
   own?: true;
   /** What a sub-agent's or colleague's file names, for calls that name no priced model. */
   declared?: string;
   /** Each call apart: a long prompt's price goes by the one call's prompt. */
   calls: CallTokens[];
-  /** Tokens only the session's closing totals show (the SDK's own helper calls, output it reported late). */
+  /** Tokens only the session's closing totals show, added up: calls never seen
+   *  (the SDK's own helpers), or output it reported late. Never put on a seen
+   *  call: a long prompt's price goes by one request's own prompt. */
   rest?: CallTokens;
 }
 
@@ -60,39 +62,74 @@ export function modelSpend(calls: Iterable<SeenCall>, closing?: ClosingTotals | 
   // One model called and one closed: the same one, whatever each calls it.
   const oneModel = totals.size === 1 && new Set(out.map((g) => g.model)).size === 1;
   let unseen = minus([...totals.values()].reduce(plus, ZERO), seenOf(out));
-  const give = (id: string, more: CallTokens, to?: ModelSpend, only = false) => {
-    if (none(more)) return;
-    unseen = minus(unseen, more);
-    if (!to) out.push({ model: id, calls: [], rest: more });
-    else if (only) to.calls[0] = plus(to.calls[0], more); // the one call's own late counts
-    else to.rest = more;
+  // Never more than all the seen calls leave over: totals kept under the name
+  // asked for hold calls another model answered.
+  const give = (id: string, more: CallTokens, to?: ModelSpend) => {
+    const rest = more.map((v, i) => Math.min(v, unseen[i])) as CallTokens;
+    if (none(rest)) return;
+    unseen = minus(unseen, rest);
+    if (to) to.rest = rest;
+    else out.push({ model: id, calls: [], rest });
   };
   const strangers: [string, CallTokens][] = [];
   for (const [id, total] of totals) {
     const mine = oneModel ? [...out] : out.filter((g) => g.model === id);
-    if (!mine.length) strangers.push([id, total]);
-    else give(id, minus(total, seenOf(mine)), mine[0], mine.length === 1 && mine[0].calls.length === 1);
+    if (mine.length) give(id, minus(total, seenOf(mine)), mine[0]);
+    else strangers.push([id, total]);
   }
   // A model never seen answering, unless its totals are calls already counted under another name.
   for (const [id, total] of strangers) if (total.every((v, i) => v <= unseen[i])) give(id, total);
   return out;
 }
 
+export interface SpendCost {
+  usd: number;
+  /** Some of it could not be told: which model answered, or which of a
+   *  model's two prices an unseen call was on. */
+  estimated?: true;
+}
+
+const costAt = (t: CallTokens, card: TokenPrice) => costOf({ inputTokens: t[0], outputTokens: t[1], cacheReadTokens: t[2], cacheWriteTokens: t[3] }, card);
+
+/** Tokens with no call of their own to read a long prompt's price by. */
+function restCost(rest: CallTokens, calls: CallTokens[], price: TokenPrice): SpendCost {
+  const base = { ...price, over: undefined };
+  if (!price.over) return { usd: costAt(rest, base) };
+  const line = price.over.overPromptTokens;
+  const long = calls.filter((c) => c[0] > line).length;
+  // No prompt: the seen calls' own output, reported late.
+  if (rest[0] === 0 && long > 0 && long === calls.length) return { usd: costAt(rest, price.over) };
+  // Unseen calls whose prompts together are under the line are each under it.
+  const certain = long === 0 || rest[1] === 0 ? rest[0] <= line : false;
+  return { usd: costAt(rest, base), ...(certain ? {} : { estimated: true as const }) };
+}
+
+/** `haiku`, `claude-haiku-5-5` and `us.anthropic.claude-haiku-5-5-v1:0` name one model. */
+const sameModel = (a: string, b: string) => {
+  const [x, y] = [a, b].map((id) => plainId(id).toLowerCase().replace(/^.*\//, "").replaceAll(".", "-"));
+  return x.includes(y) || y.includes(x);
+};
+
 /** What it costs at list price, or null when any model in it has no known
- *  price: part of a cost is not the cost. `sentAs`: the id the step's own
- *  model was sent as. */
-export function spendCost(spend: ModelSpend[], sentAs: string | null, priceOf: (model: string) => TokenPrice | null): number | null {
+ *  price: part of a cost is not the cost. The model that answered is priced,
+ *  else the name it was asked by. `sentAs`: the id the step's own model was
+ *  sent as. */
+export function spendCost(spend: ModelSpend[], sentAs: string | null, priceOf: (model: string) => TokenPrice | null): SpendCost | null {
   let usd = 0;
+  let estimated = false;
   for (const g of spend) {
-    let price: TokenPrice | null = null;
-    for (const id of g.own ? [sentAs, g.model] : [g.model, g.declared]) if (id) price ??= priceOf(id);
+    const asked = (g.own ? sentAs : g.declared) ?? null;
+    const answered = g.model ? priceOf(g.model) : null;
+    const price = answered ?? (asked ? priceOf(asked) : null);
     if (!price) return null;
-    const one = (t: CallTokens, card: TokenPrice) => costOf({ inputTokens: t[0], outputTokens: t[1], cacheReadTokens: t[2], cacheWriteTokens: t[3] }, card);
-    for (const t of g.calls) usd += one(t, price);
-    // Several calls added up: no one prompt to read a long prompt's card by.
-    if (g.rest) usd += one(g.rest, { ...price, over: undefined });
+    if (!answered && g.model && asked && !sameModel(g.model, asked)) estimated = true;
+    for (const t of g.calls) usd += costAt(t, price);
+    if (!g.rest) continue;
+    const rest = restCost(g.rest, g.calls, price);
+    usd += rest.usd;
+    estimated ||= !!rest.estimated;
   }
-  return usd;
+  return { usd, ...(estimated ? { estimated: true as const } : {}) };
 }
 
 /** Spend read back from a sandbox's closing line: counts and names only. */

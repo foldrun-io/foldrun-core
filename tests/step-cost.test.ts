@@ -118,20 +118,39 @@ test("the platform's own credential: charged once, at the list price; nothing wh
 });
 
 // The real Agent SDK and foldrun's own loop, against a server on this machine.
+test("a model's own prefix says whose price list it is on, over the step's provider", async () => {
+  const { listedPrice } = await import("../src/list-price.ts");
+  registerPlatform({ modelPrice: (provider, model) => (provider === "openai" && model === "gpt-x" ? { input: 1, output: 2 } : null) });
+  try {
+    for (const provider of ["anthropic", "openai", null]) assert.deepEqual(listedPrice(provider, "openai/gpt-x"), { input: 1, output: 2 }, String(provider));
+  } finally {
+    resetPlatform();
+  }
+});
+
 type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number };
-async function withModel(usage: Usage, body: (env: Record<string, string>) => Promise<void>) {
+async function withModel(usage: Usage, body: (env: Record<string, string>, calls: () => number) => Promise<void>, tool?: string) {
+  let calls = 0;
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
-    req.on("end", () => {
+    req.on("end", async () => {
+      // As long as a real model takes to begin, near enough for a stop to land between turns.
+      if (tool) await new Promise((r) => setTimeout(r, 150));
       if (!req.url?.startsWith("/v1/messages") || req.url.includes("count_tokens")) return void res.writeHead(404).end("{}");
+      calls++;
       const send = (type: string, o: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`);
       res.writeHead(200, { "content-type": "text/event-stream" });
-      send("message_start", { message: { id: "msg_1", type: "message", role: "assistant", model: JSON.parse(raw).model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } });
+      send("message_start", { message: { id: `msg_${calls}`, type: "message", role: "assistant", model: JSON.parse(raw).model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } });
       send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
       send("content_block_delta", { index: 0, delta: { type: "text_delta", text: "PASS fine" } });
       send("content_block_stop", { index: 0 });
-      send("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
+      if (tool) {
+        send("content_block_start", { index: 1, content_block: { type: "tool_use", id: `toolu_${calls}`, name: tool, input: {} } });
+        send("content_block_delta", { index: 1, delta: { type: "input_json_delta", partial_json: "{}" } });
+        send("content_block_stop", { index: 1 });
+      }
+      send("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
       send("message_stop", {});
       res.end();
     });
@@ -140,7 +159,7 @@ async function withModel(usage: Usage, body: (env: Record<string, string>) => Pr
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-cost-home-"));
   registerPlatform({ modelPrice: (provider, model) => LIST[`${provider}/${model}`] ?? null });
   try {
-    await body({ HOME: home, CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, ANTHROPIC_API_KEY: "sk-local-test" });
+    await body({ HOME: home, CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, ANTHROPIC_API_KEY: "sk-local-test" }, () => calls);
   } finally {
     resetPlatform();
     server.closeAllConnections();
@@ -161,7 +180,33 @@ test("a judge's cost and a tool loop's are the list price too", { timeout: 120_0
     const loop = await runToolLoop({ system: "s", prompt: "p", tools: [], model: "claude-sonnet-5-6", env, maxTurns: 1, maxBudgetUsd: 5, maxOutputTokens: 1000, wallSeconds: 60 });
     near(loop.costUsd, RIGHT, "loop");
     near(loop.usage?.costUsd, RIGHT, "loop usage");
+    assert.equal(loop.costEstimated, undefined);
+    const unknown = await runToolLoop({ system: "s", prompt: "p", tools: [], model: "claude-new-9", env, maxTurns: 1, maxBudgetUsd: 5, maxOutputTokens: 1000, wallSeconds: 60 });
+    near(unknown.costUsd, SDK_SAID);
+    assert.equal(unknown.costEstimated, true);
+    assert.equal(unknown.usage?.costEstimated, true);
   }));
+
+test("a tool loop's budget is counted at the list price, not by the SDK's table", { timeout: 120_000 }, () =>
+  withModel(USAGE, async (env, calls) => {
+    let ran = 0;
+    const tools = [{ name: "look", description: "look", args: {}, run: () => (ran++, "seen") }];
+    // Three calls are $0.174: under $0.17 after two, over after three. The SDK's table reads $0.232 after two.
+    const loop = await runToolLoop({ system: "s", prompt: "p", tools, model: "claude-sonnet-5-6", env, maxTurns: 9, maxBudgetUsd: 0.17, maxOutputTokens: 1000, wallSeconds: 60 });
+    assert.equal(calls(), 3);
+    near(loop.costUsd, 3 * RIGHT);
+    assert.equal(loop.stopped, "error_max_budget_usd");
+    assert.equal(loop.text, "PASS fine");
+    assert.equal(loop.usage?.outputTokens, 3 * 4225);
+    assert.ok(ran >= 2);
+  }, "mcp__foldrun_tools__look"));
+
+test("a grade and its summary keep a judge's estimate", async () => {
+  const { summariseGrades } = await import("../src/grades.ts");
+  const g = { status: "pass", at: "2026-12-24T00:00:00Z", costUsd: 1 };
+  assert.equal(summariseGrades([g, { ...g, costEstimated: true }] as never).costEstimated, true);
+  assert.equal(summariseGrades([g] as never).costEstimated, undefined);
+});
 
 test("both engines hand over each call's tokens by model, a long Haiku prompt priced on its own card", { timeout: 120_000 }, async () => {
   const { pricedCost } = await import("../src/runner.ts");
