@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [98.1.0] — 2026-12-24
+
+- A test run holds back Telegram sends made with GET (#632) ([e2c31fe](https://github.com/foldrun-io/foldrun-core/commit/e2c31fe))
+
 ## [98.0.0] — 2026-12-24
 
 ### Breaking changes
