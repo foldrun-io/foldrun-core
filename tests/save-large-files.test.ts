@@ -102,6 +102,26 @@ test("a large file written again while it is being saved: what is stored is what
   assert.equal(getFile(T, W, "v.bin")?.sha, sha(second));
 });
 
+test("two runs saving the same large file at once: both succeed, the mark stays, the blob is whole and ours", async () => {
+  for (let i = 0; i < 4; i++) {
+    const bytes = Buffer.concat([crypto.randomBytes(9 * MB), Buffer.from(KEY)]), name = `both-${i}.bin`;
+    fs.writeFileSync(at(name), bytes);
+    fs.chmodSync(at(name), 0o400);
+    const changedFrom = storageBaseline(T, W);
+    // Only one of them knows the secret.
+    const [a, b] = await Promise.all([
+      harvestFiles(T, W, "run:a", { changedFrom, checkFile: async () => null }),
+      harvestFiles(T, W, "run:b", { changedFrom, checkFile: (f) => secretInFile(f, list) }),
+    ]);
+    assert.deepEqual([a.errors, b.errors], [[], []], `round ${i}`);
+    assert.match(getFile(T, W, name)?.secret ?? "none", /CRM_TOKEN/, `round ${i}: the mark stays`);
+    const blob = blobPath(T, W, sha(bytes));
+    assert.equal(sha(fs.readFileSync(blob)), sha(bytes));
+    assert.equal(fs.statSync(blob).mode & 0o777, 0o644);
+    assert.deepEqual(fs.readdirSync(path.dirname(blob)).filter((n) => n.endsWith(".tmp")), []);
+  }
+});
+
 test("on S3: large files go up and come back intact, and the memory taken stays under a limit", async (t) => {
   // Keeps objects on disk and checks the signed hash, as S3 does.
   const store = path.join(root, "bucket");

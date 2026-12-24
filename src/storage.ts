@@ -735,10 +735,19 @@ function fsDriver(tenant: string, workspace: string): Driver {
       // Content-addressed: identical bytes are already there. Skipping the
       // write also keeps mtime stable, which the hardlink mirror relies on.
       if (fs.existsSync(target)) return;
-      const tmp = `${target}.${process.pid}.tmp`;
-      if (Buffer.isBuffer(body)) fs.writeFileSync(tmp, body);
-      else await fs.promises.copyFile(body.file, tmp, fs.constants.COPYFILE_FICLONE);
-      fs.renameSync(tmp, target);
+      // A name of its own: two runs saving the same bytes write at once.
+      const tmp = `${target}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+      try {
+        if (Buffer.isBuffer(body)) fs.writeFileSync(tmp, body);
+        else {
+          await fs.promises.copyFile(body.file, tmp, fs.constants.COPYFILE_FICLONE);
+          // The copy takes the file's own permissions; a stored blob has ours.
+          fs.chmodSync(tmp, 0o644);
+        }
+        fs.renameSync(tmp, target);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
     },
     async get(key, signal) {
       return fs.promises.readFile(at(key), { signal });
@@ -1438,6 +1447,26 @@ async function* piecesOf(file: string): AsyncGenerator<Uint8Array> {
   yield* fs.createReadStream(file, { highWaterMark: 256 * 1024 }) as AsyncIterable<Buffer>;
 }
 
+const SAVE_COPY = "foldrun-save-";
+let sweptSaveCopies = false;
+
+/** Copies a killed process left behind, removed once per process: older than
+ *  any save takes. */
+function sweepSaveCopies(): void {
+  if (sweptSaveCopies) return;
+  sweptSaveCopies = true;
+  try {
+    for (const name of fs.readdirSync(os.tmpdir())) {
+      if (!/^foldrun-save-[A-Za-z0-9]{6}$/.test(name)) continue;
+      const dir = path.join(os.tmpdir(), name);
+      try {
+        const st = fs.lstatSync(dir);
+        if (st.isDirectory() && Date.now() - st.mtimeMs > 6 * 3600_000) fs.rmSync(dir, { recursive: true, force: true });
+      } catch { /* another process's, or gone already */ }
+    }
+  } catch { /* nothing to sweep */ }
+}
+
 /** The bytes of a file as they are now, to be checked and saved: read whole
  *  when small, else a copy of our own, since a run may write the file while it
  *  goes up. `use` gets them with their hash; the copy goes when it is done. */
@@ -1446,7 +1475,8 @@ async function withBody<T>(file: string, use: (body: Buffer | FileBody, sha: str
     const bytes = fs.readFileSync(file);
     return use(bytes, sha256(bytes));
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-save-"));
+  sweepSaveCopies();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), SAVE_COPY));
   try {
     const copy = path.join(dir, "body");
     if (!(await copySteady(file, copy))) throw Object.assign(new Error(`ENOENT: no such file, open '${file}'`), { code: "ENOENT", path: file });
