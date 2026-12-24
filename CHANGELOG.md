@@ -13,6 +13,23 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [96.2.0] — 2026-12-24
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunSummaryStep` from `@foldrun/core`
+- `AgentStep` from `@foldrun/core`
+- `SearchChoice` from `@foldrun/core`
+- `SearchChoice` from `@foldrun/core/providers`
+
+### New in the public API
+
+- `UseSlots` from `@foldrun/core/limits`
+
+- Web fetch finds a way to open a page; run summaries keep the estimate mark (#626) ([fcd003b](https://github.com/foldrun-io/foldrun-core/commit/fcd003b))
+
 ## [96.1.0] — 2026-12-24
 
 ### Widened in the public API
