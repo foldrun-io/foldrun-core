@@ -8,7 +8,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
-import { registerPlatform, resetPlatform } from "../src/platform.ts";
+import { registerPlatform, resetPlatform, type ServedRoute } from "../src/platform.ts";
 import { billedTokenCost, type StepRecord } from "../src/store.ts";
 import { budgetTokenSpend } from "../src/run-budget.ts";
 import { executeStep } from "../src/step-exec.ts";
@@ -34,17 +34,28 @@ const example = {
   spend: [{ model: "claude-sonnet-5-6", own: true as const, calls: [[17148, 4225, 11277, 5865] as [number, number, number, number]] }],
 };
 
-async function runs(o: { outcomes: Partial<ContainerStepOutcome>[]; model?: string; retry?: number; operator?: "door" | "plain" }): Promise<StepRecord> {
+async function runs(o: { outcomes: Partial<ContainerStepOutcome>[]; model?: string; retry?: number; operator?: "door" | "plain"; served?: ServedRoute; asked?: (ServedRoute | undefined)[]; says?: (string | null)[] }): Promise<StepRecord> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-step-cost-"));
   const prev = Object.fromEntries(["FOLDRUN_DATA", "FOLDRUN_RUN_ISOLATION", "ANTHROPIC_API_KEY"].map((k) => [k, process.env[k]]));
   Object.assign(process.env, { FOLDRUN_DATA: root, FOLDRUN_RUN_ISOLATION: "fake", ANTHROPIC_API_KEY: "sk-a" + "nt-api03-test-000000" });
   let n = 0;
   registerPlatform({
-    isolation: { fake: async () => o.outcomes[Math.min(n++, o.outcomes.length - 1)] as ContainerStepOutcome },
+    isolation: { fake: async (a) => {
+      const line = o.says?.[n];
+      if (line) a.emit("error", line);
+      return o.outcomes[Math.min(n++, o.outcomes.length - 1)] as ContainerStepOutcome;
+    } },
     platformKeyAllowed: () => !!o.operator,
     operatorDoor: o.operator === "door" ? () => true : undefined,
     modelSupply: () => (o.operator ? { kind: "none" } : { kind: "foldrun", provider: "anthropic", tiers: { default: "claude-sonnet-5-6", fast: "claude-haiku-5-5" }, door: true }),
-    modelPrice: (provider, model) => LIST[`${provider}/${model}`] ?? null,
+    // On Bedrock at 1.1 times the list.
+    modelPrice: (provider, model, route) => {
+      o.asked?.push(route);
+      const p = LIST[`${provider}/${model}`];
+      const up = (c: typeof p) => ({ ...c, input: c.input * 1.1, output: c.output * 1.1, cacheRead: c.cacheRead * 1.1, cacheWrite: c.cacheWrite * 1.1 });
+      return !p ? null : route === "bedrock" ? { ...up(p), ...(p.over ? { over: { ...p.over, ...up(p.over as typeof p) } } : {}) } : p;
+    },
+    servedRoute: async (_tenant, _run, meter) => (meter ? o.served ?? null : null),
     egress: { lease: async () => ({ url: "http://egress.test/e/tok", commit: async () => {}, drainLog: async () => [], release: async () => {} }) as unknown as EgressLease },
   });
   try {
@@ -118,6 +129,38 @@ test("the platform's own credential: charged once, at the list price; nothing wh
 });
 
 // The real Agent SDK and foldrun's own loop, against a server on this machine.
+for (const [served, times] of [["api", 1], ["login", 1], ["bedrock", 1.1], [undefined, 1]] as const) {
+  test(`a step is priced by who served it: ${served ?? "not known"}`, async () => {
+    const asked: (ServedRoute | undefined)[] = [];
+    const s = await runs({ outcomes: [example], served, asked });
+    near(s.costUsd, RIGHT * times);
+    assert.equal(asked.at(-1), served);
+    assert.equal(billedTokenCost(s), 0, "the door charged it");
+  });
+}
+
+test("the operator's own credential goes to Anthropic: its price, a long Haiku prompt on its own card", async () => {
+  const asked: (ServedRoute | undefined)[] = [];
+  const calls: [number, number, number, number][] = [[150_000, 1_000, 0, 0]];
+  const s = await runs({ operator: "plain", model: "claude-haiku-5-5", asked, outcomes: [{ ...example, spend: [{ model: "claude-haiku-5-5", own: true, calls }] }] });
+  near(s.costUsd, 150_000 * 0.5 * M + 1_000 * 2.5 * M);
+  near(billedTokenCost(s), s.costUsd!);
+  assert.equal(asked.at(-1), "api");
+});
+
+test("a step that goes on to the operator's fallback after Bedrock refused it: the fallback's price for what the fallback did", async () => {
+  const env = { FOLDRUN_FALLBACK_BASE_URL: "http://fallback.invalid", FOLDRUN_FALLBACK_TOKEN: "t", FOLDRUN_FALLBACK_SONNET_MODEL: "claude-sonnet-5-6" };
+  Object.assign(process.env, env);
+  try {
+    const refused = { ...example, status: "failed" as const, result: "", costUsd: 0, usage: null, spend: [] };
+    const s = await runs({ operator: "door", served: "bedrock", says: ["API Error: 402 insufficient credits", null], outcomes: [refused, example] });
+    assert.match(said(s), /on the fallback provider/);
+    near(s.costUsd, RIGHT);
+  } finally {
+    for (const k of Object.keys(env)) delete process.env[k];
+  }
+});
+
 test("a model's own prefix says whose price list it is on, over the step's provider", async () => {
   const { listedPrice } = await import("../src/list-price.ts");
   registerPlatform({ modelPrice: (provider, model) => (provider === "openai" && model === "gpt-x" ? { input: 1, output: 2 } : null) });
