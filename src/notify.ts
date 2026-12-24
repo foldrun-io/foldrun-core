@@ -717,7 +717,7 @@ export async function sendPlainNotificationOutcome(
       const fa = read.face?.lang === "fa" && msg.fa !== undefined;
       const { headline, detail } = fa ? msg.fa! : msg;
       const page = pageOf(tenant, workspace, msg.runId, read.face?.origin);
-      const button = msg.act ? { label: fa ? msg.act.fa : msg.act.en, url: msg.act.url }
+      const button = msg.act && /^https?:\/\//i.test(msg.act.url) ? { label: fa ? msg.act.fa : msg.act.en, url: msg.act.url }
         : page ? { label: msg.runId ? (fa ? "باز کردن اجرا" : "Open the run") : fa ? "باز کردن پروژه" : "Open the project", url: page } : null;
       // notify.before: the project's own code may stop it or change its words.
       const gate = await notifyHooks(tenant, workspace, {
@@ -731,7 +731,7 @@ export async function sendPlainNotificationOutcome(
       });
       if (!gate.send) return mark(no);
       const subject = String(gate.body.subject).slice(0, 160), text = String(gate.body.text);
-      const said = contentFromText(subject, text, fa ? "fa" : "en").blocks.map((b): MailBlock => ("button" in b && button ? { links: [b.button] } : b));
+      const said = contentFromText(subject, text, fa ? "fa" : "en", { plainLinks: true }).blocks;
       const r = await sendMail({
         tenant,
         mail,
@@ -741,7 +741,8 @@ export async function sendPlainNotificationOutcome(
         workspace,
         subject,
         text,
-        ...(button ? { blocks: [...said, { button }] } : {}),
+        // Our own link alone is a button: the words may be an agent's.
+        blocks: [...said, ...(button ? [{ button }] : [])],
       });
       return mark({ ok: r.ok, retrying: false });
     }
@@ -1044,9 +1045,9 @@ export async function sendRunNotification(
               ...links.links.flatMap((l): MailBlock[] => [{ p: `${l.step + 1} · ${l.agent}` }, { links: [{ label: say.approve, url: l.approveUrl }, { label: say.reject, url: l.rejectUrl }] }]),
               ...(open.length ? [{ links: open }] : []),
             ];
-      const said = contentFromText(subject, words, fa ? "fa" : "en");
-      // One button a mail: an address in the words is a small link beside ours.
-      const blocks = said.blocks.map((b): MailBlock => ("button" in b && act.length ? { links: [b.button] } : b));
+      // The words may be an agent's: an address in them is shown, never made
+      // a link under a label it chose, beside the real Approve.
+      const { blocks } = contentFromText(subject, words, fa ? "fa" : "en", { plainLinks: true });
       const r = await sendMail({
         tenant,
         mail,

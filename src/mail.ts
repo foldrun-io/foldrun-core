@@ -227,6 +227,9 @@ export interface MailMessage {
   heading?: string;
   preheader?: string;
   reason?: string;
+  /** The text holds words the platform did not write: no address in it
+   *  becomes a link or a button (TextMailOptions.plainLinks). */
+  plainLinks?: boolean;
   /** @deprecated ignored since FOL-536: every mail goes out in the layout. */
   html?: string;
   /** Reuse both values from the same durable event when retrying. */
@@ -374,14 +377,14 @@ function brandOfSender(from: string, origin: string | null): MailBrand {
 
 /** One message in the shared layout: what sendMail posts, and what a preview shows. */
 export function mailLayout(
-  m: Pick<MailMessage, "subject" | "text" | "blocks" | "heading" | "preheader" | "reason" | "category">,
+  m: Pick<MailMessage, "subject" | "text" | "blocks" | "heading" | "preheader" | "reason" | "plainLinks" | "category">,
   face: Pick<MailFace, "brand" | "lang"> | null = null,
   links: { page: string; oneClick: string; manage: string; workspace?: string | null } | null = null,
 ): RenderedMail {
   const brand = face?.brand ?? foldrunMailBrand();
   const lang = mailLangOf(`${m.subject}\n${m.text}`, face?.lang ?? "en");
   const required = isRequiredCategory(m.category);
-  const content = contentFromText(m.subject, m.text, lang, { codes: m.category === "security", notes: required });
+  const content = contentFromText(m.subject, m.text, lang, { codes: m.category === "security", notes: required, plainLinks: m.plainLinks });
   return renderMail({
     subject: m.subject, ...content, ...(m.blocks ? { blocks: m.blocks } : {}),
     ...(m.heading !== undefined ? { heading: m.heading } : {}), ...(m.preheader !== undefined ? { preheader: m.preheader } : {}),
@@ -444,7 +447,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
         body: JSON.stringify({
           from: m.mail.from,
           to: to.length === 1 ? to[0] : to,
-          subject: m.subject,
+          subject: mail.subject,
           text: mail.text,
           html: mail.html,
           ...(Object.keys(headers).length ? { headers } : {}),

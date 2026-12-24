@@ -221,7 +221,14 @@ export interface TextMailOptions {
   codes?: boolean;
   /** Words after the code or the button are the small print. */
   notes?: boolean;
+  /** The words hold text the platform did not write (an agent's result, a
+   *  question, a customer's note): an address stays in them, in full, and
+   *  never becomes a link or a button under words of its writer's choosing. */
+  plainLinks?: boolean;
 }
+
+/** A name or description someone typed, as one line: it cannot start a line of its own in a mail's text. */
+export const oneLine = (s: string): string => s.replace(/[\s\u0000-\u001f\u0085]+/g, " ").trim();
 
 const URL_ONLY = /^https?:\/\/\S+$/i;
 const LABELLED_URL = /^(.{1,60}?):\s+(https?:\/\/\S+)$/i;
@@ -248,8 +255,8 @@ export function blocksFromText(text: string, lang: MailLang, o: TextMailOptions 
     const flush = () => { if (words.length) out.push({ p: words.join("\n") }); words = []; };
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i].trim();
-      const named = LABELLED_URL.exec(l);
-      if (named || URL_ONLY.test(l)) {
+      const named = o.plainLinks ? null : LABELLED_URL.exec(l);
+      if (named || (!o.plainLinks && URL_ONLY.test(l))) {
         let label = named?.[1].trim() ?? open;
         const before = words[words.length - 1];
         if (!named && before && before.length <= 40 && /:$/.test(before)) label = words.pop()!.slice(0, -1).trim();
@@ -296,9 +303,9 @@ export function blocksFromText(text: string, lang: MailLang, o: TextMailOptions 
 export const faNum = (x: string | number): string => String(x).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
 /** Dollars in Persian words: ۳٫۲۰ دلار. */
 export const faUsd = (usd: number, places = 2): string => `${faNum(usd.toFixed(places)).replace(".", "٫")} دلار`;
-/** A moment in the Persian calendar, Tehran time. */
+/** A moment in the Persian calendar, in Tehran time and saying so; the day alone without `time`. */
 export const faWhen = (at: string | number | Date, time = true): string =>
-  new Intl.DateTimeFormat("fa-IR-u-ca-persian", { dateStyle: "long", ...(time ? { timeStyle: "short" as const } : {}), timeZone: "Asia/Tehran" }).format(new Date(at));
+  new Intl.DateTimeFormat("fa-IR-u-ca-persian", { dateStyle: "long", ...(time ? { timeStyle: "short" as const } : {}), timeZone: "Asia/Tehran" }).format(new Date(at)) + (time ? " به وقت تهران" : "");
 
 const RTL = /[\u0600-\u06FF]/;
 /** The language the words are in, for a brand that writes in `lang`: English words in a Persian brand's mail are still

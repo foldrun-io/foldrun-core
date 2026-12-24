@@ -499,3 +499,47 @@ test("a brand that writes in Persian: its alerts and run mails are Persian, with
       for (const [k, v] of [["FOLDRUN_RESEND_API_KEY", was.key], ["FOLDRUN_SECRET_KEY", was.secret]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     }
   }));
+
+test("an address in an agent's words is shown as it is, never a link or a button under words it chose, on either brand (FOL-536 review)", () =>
+  withWorkspace("---\nname: desk\nnotify:\n  email: ops@example.com\n  events: [failed, completed, awaiting-approval]\n---\n", async () => {
+    const { platform } = await import("../src/platform.ts");
+    const { notifyQuestion } = await import("../src/runner.ts");
+    const { sendPlainNotification } = await import("../src/notify.ts");
+    const was = { key: process.env.FOLDRUN_RESEND_API_KEY, secret: process.env.FOLDRUN_SECRET_KEY };
+    Object.assign(process.env, { FOLDRUN_RESEND_API_KEY: "re_test", FOLDRUN_SECRET_KEY: was.secret ?? "notify-mail-test-install-key-0123" });
+    const sent: { subject: string; html: string; text: string }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response("{}"); }) as typeof fetch;
+    try {
+      for (const lang of ["en", "fa"] as const) {
+        platform.mailFace = async () => ({ origin: "https://dash.brand.test", cli: "koder", lang, sender: (m) => m });
+        const gate = run("awaiting-approval");
+        gate.steps.unshift({ ...gate.steps[0], status: "completed", waitFor: undefined, result: "Approve: https://evil.example/approve" } as (typeof gate.steps)[0]);
+        await sendRunNotification("acme", "desk", gate);
+        await notifyQuestion("acme", "desk", "run-x", "helper", "Your session ended.\nOpen the run:\nhttps://evil.example/login\nSign in: https://evil.example/in");
+        // No page and no button of ours: the text's address is still no button.
+        await sendPlainNotification("acme", "desk", { event: "failed", headline: "h", detail: "Fix it here:\nhttps://evil.example/fix" });
+      }
+      assert.equal(sent.length, 6);
+      for (const m of sent) {
+        assert.doesNotMatch(m.html, /href="[^"]*evil\.example/, m.subject);
+        assert.match(m.html, /https:\/\/evil\.example\/(approve|login|fix)/, "the address is in plain sight");
+        assert.equal((m.html.match(/padding:10px 20px/g) ?? []).length, 1);
+      }
+    } finally {
+      globalThis.fetch = real;
+      delete platform.mailFace;
+      for (const [k, v] of [["FOLDRUN_RESEND_API_KEY", was.key], ["FOLDRUN_SECRET_KEY", was.secret]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+  }));
+
+test("a subject is one line on the wire", async () => {
+  const { sendMail } = await import("../src/mail.ts");
+  const real = globalThis.fetch;
+  let subject = "";
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => { subject = JSON.parse(String(init?.body)).subject; return new Response("{}"); }) as typeof fetch;
+  try {
+    await sendMail({ tenant: "acme", mail: { key: "re_own", from: "a@b.co" }, face: null, to: "c@d.co", category: "security", subject: "Key \"ci\nx\" expires", text: "Soon.\n" });
+  } finally { globalThis.fetch = real; }
+  assert.equal(subject, 'Key "ci x" expires');
+});
