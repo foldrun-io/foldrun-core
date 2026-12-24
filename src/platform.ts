@@ -71,6 +71,10 @@ export interface MailFace {
   sender(mail: { key: string; from: string }): { key: string; from: string };
 }
 
+/** Who served a model call: the provider's own API, a subscription login to
+ *  it, or Amazon Bedrock. */
+export type ServedRoute = "api" | "login" | "bedrock";
+
 export interface PlatformHooks {
   /** Is this a hosted install? The ONE question every commercial surface —
    *  the wallet, top-ups, plan limits, whatever is added next that assumes
@@ -190,9 +194,16 @@ export interface PlatformHooks {
    * priced at the fallback rate — a claude-fable-5-2 planner was stopped
    * "over budget" at $4.33 of a $4 ceiling having spent about $3 (FOL-460).
    *
+   * `route`: where the model was served, when it is known, since one Claude
+   * model costs one thing at Anthropic and another on Bedrock. Absent: where
+   * the platform's door would send it.
+   *
    * Default: absent — an install with no price list keeps the name's price.
    */
-  modelPrice?(provider: string, model: string): TokenPrice | null;
+  modelPrice?(provider: string, model: string, route?: ServedRoute): TokenPrice | null;
+  /** Where the calls a step made through the platform's door were sent, by
+   *  its meterId. Null: none ended, or it cannot be told. */
+  servedRoute?(tenant: string, runId: string, meter: string): Promise<ServedRoute | null>;
   /**
    * Should a trigger become a run? The flow file's `idempotency:`,
    * `throttle:`, `debounce:` and `disable_after:` are all answered here,
@@ -640,6 +651,7 @@ export function resetPlatform(): void {
   delete platform.records;
   delete platform.extractText;
   delete platform.modelPrice;
+  delete platform.servedRoute;
   delete platform.mailFace;
   delete platform.asksStartHooks;
 }

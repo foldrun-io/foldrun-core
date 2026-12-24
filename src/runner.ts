@@ -50,7 +50,7 @@ import { SUPPLY_TITLES, isSupplyDoor, supportsToolReferences, namedSupplyModel, 
 import type { GoRow, StepSupply } from "./store.ts";
 import { archiveRunOutputs, dropRunAgentOutputs, noteRefused } from "./run-outputs.ts";
 import { doorSentence, explainRefusal, modelErrorForPerson, refusalFromLine, supplyNote, type SupplyState } from "./refusal.ts";
-import { platform } from "./platform.ts";
+import { platform, type ServedRoute } from "./platform.ts";
 import { healthKey } from "./secret-health.ts";
 import { TEST_WRITES_DIR, overlayTestWrites, restoreDivertedDirs, snapshotDivertedDirs, testHeadline, testModeEnv, withholdSecrets } from "./test-mode.ts";
 
@@ -4642,8 +4642,13 @@ async function runStepBody(
     /** Prices for what ran: its gateway's catalogue, else the wallet's list. */
     const pricesOf = (onFallback: boolean, listed: Catalog | null): PriceSource => ({
       catalog: listed,
-      listed: (m) => listedPrice(onSupply && !onFallback ? supply.provider : null, m),
+      listed: (m) => listedPrice(onSupply && !onFallback ? supply.provider : null, m, served),
     });
+    /** Who served the step's calls, once the door's own records say. */
+    let served: ServedRoute | undefined;
+    const readServed = async () => {
+      if (step.meterId) served = (await platform.servedRoute?.(tenant, runId, step.meterId).catch(() => null)) ?? undefined;
+    };
     /** The list a go's tokens are priced on: the rates its row took as it
      *  started (a gateway changed or remapped since prices nothing it ran). */
     const rowCatalog = (row: GoRow | undefined): Catalog | null => {
@@ -6376,6 +6381,7 @@ async function runStepBody(
             slimGo.image = "slim";
             slimGo.browserPod = browserPodLine(first.browserPod!);
           } else {
+            await readServed();
             const lost = pricedCost(pricesOf(false, catalog), wireModel, first, push);
             step.podLostTry = {
               status: "lost",
@@ -6518,6 +6524,7 @@ async function runStepBody(
       // (a fallback's own, a re-attached go's as funded; B3b-4).
       const finalGo = lastGo();
       const ranOnFallback = !!(lastArgs as { [ON_FALLBACK]?: boolean })[ON_FALLBACK];
+      await readServed();
       setCost(step, pricedCost(pricesOf(finalGo ? finalGo.priceAt === "fallback" : ranOnFallback, finalGo ? rowCatalog(finalGo) : catalogNow(ranOnFallback)), finalGo?.priceWire ?? (ranOnFallback ? fallbackWire : wireModel), outcome, push));
       // The larger of what the sandbox counted and what the door did: a reply lost on its way back is still spent (Codex).
       const sideUsd = Math.max(launchCeiling === undefined ? outcome.sideCostUsd ?? 0 : earlierSpend.sideUsd + goSpend.sideUsd, doorSideUsd);
@@ -6960,6 +6967,7 @@ async function runStepBody(
       const consultCost = launchCeiling === undefined ? consultSpent : goConsultCost;
       // A billed execution's last go at the wire it started with (B3b-4).
       const finalLocal = lastGo();
+      await readServed();
       const priced = pricedCost(pricesOf(finalLocal ? finalLocal.priceAt === "fallback" : ranOnFallback, finalLocal ? rowCatalog(finalLocal) : catalogNow(ranOnFallback)), finalLocal?.priceWire ?? (ranOnFallback ? fallbackWire : wireModel), outcome, push);
       const stepCost = priced.usd;
       attemptUsageWritten.add(step);

@@ -7,16 +7,18 @@
 import type { TokenPrice } from "./catalog.ts";
 import { isSupplyProvider, supplyModelId } from "./model-supply.ts";
 import { spendCost, type ModelSpend } from "./model-spend.ts";
-import { platform } from "./platform.ts";
+import { platform, type ServedRoute } from "./platform.ts";
 import { knownPrice } from "./step-exec.ts";
 
-export function listedPrice(provider: string | null | undefined, model: string): TokenPrice | null {
+/** `route`: who served it. A session on no named supply runs on the operator's
+ *  own credential, which goes to the provider itself. */
+export function listedPrice(provider: string | null | undefined, model: string, route: ServedRoute | undefined = provider ? undefined : "api"): TokenPrice | null {
   if (!platform.modelPrice) return null;
   const at = model.indexOf("/");
   const named = at > 0 && isSupplyProvider(model.slice(0, at)) ? model.slice(0, at) : null;
   // The model's own prefix says whose it is, over the step's provider.
   const from = named ?? provider ?? "anthropic";
-  const p = platform.modelPrice(from, supplyModelId(model)) ?? platform.modelPrice(from, model);
+  const p = platform.modelPrice(from, supplyModelId(model), route) ?? platform.modelPrice(from, model, route);
   return p && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0 ? p : null;
 }
 
