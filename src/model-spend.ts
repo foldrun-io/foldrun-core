@@ -113,13 +113,20 @@ const sameModel = (a: string, b: string) => {
 /** What it costs at list price, or null when any model in it has no known
  *  price: part of a cost is not the cost. The model that answered is priced,
  *  else the name it was asked by. `sentAs`: the id the step's own model was
- *  sent as. */
-export function spendCost(spend: ModelSpend[], sentAs: string | null, priceOf: (model: string) => TokenPrice | null): SpendCost | null {
+ *  sent as. `quoted`: a gateway's own catalogue; it charges the step's calls
+ *  by the name they were sent under, whatever name it answers with. */
+export function spendCost(
+  spend: ModelSpend[],
+  sentAs: string | null,
+  priceOf: (model: string) => TokenPrice | null,
+  quoted?: (model: string) => TokenPrice | null,
+): SpendCost | null {
   let usd = 0;
   let estimated = false;
   for (const g of spend) {
     const asked = (g.own ? sentAs : g.declared) ?? null;
-    const answered = g.model ? priceOf(g.model) : null;
+    const byGateway = g.own && sentAs ? quoted?.(sentAs) : null;
+    const answered = byGateway ?? (g.model ? priceOf(g.model) : null);
     const price = answered ?? (asked ? priceOf(asked) : null);
     if (!price) return null;
     if (!answered && g.model && asked && !sameModel(g.model, asked)) estimated = true;

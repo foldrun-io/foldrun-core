@@ -91,3 +91,18 @@ test("token totals alone cannot say which card a long sum was on", () => {
   const out = { costUsd: 1, usage: { inputTokens: 120_000, outputTokens: 0 } };
   assert.equal(pricedCost({ catalog: null, listed: price }, "claude-haiku-5-5", out).estimated, true);
 });
+
+test("a customer's gateway prices the name it was sent, whatever name it answers under", () => {
+  const model = (id: string, usd: number) => ({ id, name: id, contextLength: null, promptPrice: usd, completionPrice: usd, tools: null, reasoning: null, efforts: null });
+  const catalog = { baseUrl: "", fetchedAt: "", models: [model("my-sonnet", 0.5)] };
+  const out = { costUsd: 9, spend: modelSpend([call("claude-sonnet-5-6", 1, 1)]) };
+  assert.deepEqual(pricedCost({ catalog, listed: price }, "my-sonnet", out), { usd: 1 });
+  // A sub-agent's call is still priced as what answered it.
+  const sub = { costUsd: 9, spend: modelSpend([call("claude-sonnet-5-6", 1, 1, 0, 0, false)]) };
+  assert.deepEqual(pricedCost({ catalog, listed: price }, "my-sonnet", sub), { usd: 12 });
+});
+
+test("on foldrun's own models the one that answered is priced when it is not the one sent", () => {
+  const out = { costUsd: 9, spend: modelSpend([call("claude-haiku-5-5", 1, 1)]) };
+  assert.deepEqual(pricedCost({ catalog: null, listed: price }, "claude-sonnet-5-6", out), { usd: 0.6 });
+});

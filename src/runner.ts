@@ -2727,7 +2727,7 @@ export function pricedCost(
   out: { costUsd: number | null; usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number } | null; turnsCostUsd?: number | null; spend?: ModelSpend[] },
   push: (type: "info" | "error", text: string) => void = () => {},
 ): { usd: number | null; estimated?: true } {
-  const known = out.spend?.length ? spendCost(out.spend, model, (m) => priceFrom(from, m)) : null;
+  const known = out.spend?.length ? spendCost(out.spend, model, (m) => priceFrom(from, m), (m) => tokenPriceOf(findModel(from.catalog, m))) : null;
   if (known) {
     if (out.costUsd !== null && Math.abs(known.usd - out.costUsd) > 0.000001) push("info", `cost at list price: $${known.usd.toFixed(6)} (sdk said $${out.costUsd.toFixed(6)})`);
     return known;
