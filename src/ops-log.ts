@@ -126,6 +126,10 @@ export const FIELDS: Record<string, Kind> = {
   // A beta feature name a caller asked for and the gateway did not send on
   // (FOL-337): the provider's own identifier, e.g. files-api-2025-04-14.
   beta: "id",
+  // One model call through the gateway (FOL-506, FOL-510): the id a model
+  // provider gave its answer (the caller is given only `requestId`), and the
+  // trace id of the caller's W3C traceparent, 32 hex characters.
+  upstreamId: "id", traceId: "id",
   // How many, how long, how much.
   count: "num", ms: "num", secs: "num", bytes: "num", usd: "num", attempt: "num",
   step: "num", port: "num", status: "num", exitCode: "num", percent: "num", tries: "num",
