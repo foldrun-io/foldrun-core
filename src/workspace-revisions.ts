@@ -316,11 +316,12 @@ function enqueue(tenant: string, scope: string, entry: Entry): void {
 
 /** One file a step wrote back to the workspace (run-container.ts
  *  applyContainerChanges): `base` is the sha of the folder's copy before the
- *  write (null: new file), `after` the bytes now on the folder. */
+ *  write (null: new file), `after` the bytes now on the folder, or null when they are
+ *  not carried (stepBytesBudget): the reconcile reads those from the folder. */
 export interface StepWrite {
   path: string;
   base: string | null;
-  after: Buffer;
+  after: Buffer | null;
   /** The sha of what the step was HANDED (null: no such file; undefined: not
    *  known, or the folder was merged with another writer's change). The head is
    *  held to the pinned revision's copy of the path only where the two agree. */
@@ -335,6 +336,17 @@ const MAX_STEP_FILE = 1024 * 1024;
  *  row through the synchronous bridge), so it is bounded. What does not fit is
  *  left to the reconcile too. */
 const MAX_STEP_ENTRY = 8 * 1024 * 1024;
+
+/** Which of a step's files recordStepOutputs will carry, asked one by one in
+ *  the order they are written: a caller holds on to the bytes of no other. */
+export function stepBytesBudget(): (rel: string, length: number) => boolean {
+  let total = 0;
+  return (rel, length) => {
+    if (!sideOf(rel) || isPlatformPath(rel) || length > MAX_STEP_FILE || total + length > MAX_STEP_ENTRY) return false;
+    total += length;
+    return true;
+  };
+}
 
 /**
  * FOL-126 phase 4. A step's copy-back lands as ONE revision (one journal
@@ -378,7 +390,7 @@ export function recordStepOutputs(
   for (const w of writes) {
     if (!sideOf(w.path)) continue; // not workspace content (runs/, .foldrun/ …)
     if (isPlatformPath(w.path)) continue; // the engine's own files: never content
-    if (w.after.length > MAX_STEP_FILE) {
+    if (!w.after || w.after.length > MAX_STEP_FILE) {
       marked.add(k); // the folder has it; the reconcile records it
       continue;
     }
@@ -391,7 +403,11 @@ export function recordStepOutputs(
     const body = isText(w.after) ? { after: w.after.toString("utf8") } : { after: w.after.toString("base64"), enc: "base64" as const };
     files.push({ path: w.path, before: null, ...body, base: w.base, ...(w.handed !== undefined ? { handed: w.handed } : {}) });
   }
-  if (!files.length) return 0;
+  if (!files.length) {
+    // Nothing queued would bring the marked files in: start it here.
+    if (marked.has(k)) setImmediate(() => void drain(k));
+    return 0;
+  }
   const idSource = meta.runId ? `${meta.runId}\0${meta.step ?? ""}` : crypto.randomBytes(12).toString("hex");
   enqueue(tenant, workspace, {
     id: `st${sha256Hex(Buffer.from(idSource)).slice(0, 22)}`,

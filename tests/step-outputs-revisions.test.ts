@@ -279,3 +279,32 @@ test("an entry whose authored half committed and whose state half failed commits
   assert.equal(conflictCopies.length, 1, `one conflict copy of b, not one per attempt (${conflictCopies.join(", ")})`);
   assert.equal(await text("memory/b.md"), "b person\n", "the head keeps the person's b");
 });
+
+test("a step's large file is not carried, but the project is marked for the reconcile", async () => {
+  await settleLifecycle();
+  const out = sandbox({ "agents/writer/outputs/big.bin": Buffer.alloc(9 * 1024 * 1024, 1), "agents/writer/outputs/mid.bin": Buffer.alloc(2 * 1024 * 1024, 2) });
+  applyContainerChanges(ws, out, {}, undefined, undefined, { revision: { tenant: T, runId: "run-large", step: "p" } });
+  assert.equal(needsReconcile(T, W), true);
+  assert.equal(fs.statSync(path.join(ws, "agents/writer/outputs/big.bin")).size, 9 * 1024 * 1024);
+  // By itself: nothing else has to change for the head to follow the folder.
+  // The mark goes as the reconcile starts, so it is the head that is waited for.
+  for (const end = Date.now() + 30_000; (await readAtHead(T, W, "agents/writer/outputs/mid.bin"))?.length !== 2 * 1024 * 1024; await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, "the head follows the folder");
+  assert.equal(needsReconcile(T, W), false);
+});
+
+test("a copy-back that fails midway: what it wrote reaches the head by itself", async () => {
+  await settleLifecycle();
+  const out = sandbox({ "memory/a.md": "a1\n", "memory/b.md": "b1\n" });
+  const real = fs.writeFileSync;
+  fs.writeFileSync = ((f: string, ...a: unknown[]) => {
+    if (String(f) === path.join(ws, "memory", "b.md")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+    return (real as (...x: unknown[]) => void)(f, ...a);
+  }) as typeof fs.writeFileSync;
+  try {
+    assert.throws(() => applyContainerChanges(ws, out, { "memory/a.md": sha("a0\n"), "memory/b.md": sha("b0\n") }, undefined, undefined, { revision: { tenant: T, runId: "run-full", step: "p" } }), /ENOSPC/);
+  } finally {
+    fs.writeFileSync = real;
+  }
+  assert.equal(fs.readFileSync(path.join(ws, "memory", "a.md"), "utf8"), "a1\n");
+  for (const end = Date.now() + 30_000; (await text("memory/a.md")) !== "a1\n"; await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, "the head follows the folder");
+});
