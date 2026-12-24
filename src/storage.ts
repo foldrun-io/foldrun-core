@@ -360,10 +360,10 @@ export const PUBLIC_VERSIONS_PREFIX = `${RESERVED}/public-versions/`;
 const publicVersionPath = (sha: string) => `${PUBLIC_VERSIONS_PREFIX}${sha}`;
 
 /** Keep these bytes as a published version; their sha256. */
-export async function holdPublicVersion(tenant: string, workspace: string, body: Buffer, mime: string): Promise<string> {
+export async function holdPublicVersion(tenant: string, workspace: string, body: Buffer | FileBody, mime: string): Promise<string> {
   if (!fileStoreEnabled()) throw new Error("this install keeps no project files, so it cannot keep a published version");
   if (body.length > maxBytes()) throw new Error(`the file is ${Math.round(body.length / 1e6)}MB — the limit is ${maxBytes() / 1e6}MB`);
-  const sha = sha256(body);
+  const sha = Buffer.isBuffer(body) ? sha256(body) : body.sha256;
   const driver = driverFor(tenant, workspace);
   const key = blobKey(tenant, workspace, sha);
   await withFileStoreLock(tenant, workspace, async () => {
@@ -1448,13 +1448,20 @@ async function* piecesOf(file: string): AsyncGenerator<Uint8Array> {
 }
 
 const SAVE_COPY = "foldrun-save-";
-let sweptSaveCopies = false;
+let sweptSaveCopiesAt = -Infinity;
 
-/** Copies a killed process left behind, removed once per process: older than
- *  any save takes. */
+/** A folder for a private copy of a file while it is checked and kept. The
+ *  caller removes it. Those a killed process left are removed here, at most
+ *  once an hour: older than any save takes. */
+export function saveCopyDir(): string {
+  sweepSaveCopies();
+  return fs.mkdtempSync(path.join(os.tmpdir(), SAVE_COPY));
+}
+
 function sweepSaveCopies(): void {
-  if (sweptSaveCopies) return;
-  sweptSaveCopies = true;
+  const now = Date.now();
+  if (now - sweptSaveCopiesAt < 3600_000) return;
+  sweptSaveCopiesAt = now;
   try {
     for (const name of fs.readdirSync(os.tmpdir())) {
       if (!/^foldrun-save-[A-Za-z0-9]{6}$/.test(name)) continue;
@@ -1475,8 +1482,7 @@ async function withBody<T>(file: string, use: (body: Buffer | FileBody, sha: str
     const bytes = fs.readFileSync(file);
     return use(bytes, sha256(bytes));
   }
-  sweepSaveCopies();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), SAVE_COPY));
+  const dir = saveCopyDir();
   try {
     const copy = path.join(dir, "body");
     if (!(await copySteady(file, copy))) throw Object.assign(new Error(`ENOENT: no such file, open '${file}'`), { code: "ENOENT", path: file });

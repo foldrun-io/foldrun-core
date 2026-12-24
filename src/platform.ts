@@ -268,7 +268,12 @@ export interface PlatformHooks {
   syncPublicShares(
     tenant: string,
     workspace: string,
-    opts?: { withhold?: (rel: string, bytes: Buffer) => Promise<string | null> | string | null },
+    opts?: {
+      withhold?: (rel: string, bytes: Buffer) => Promise<string | null> | string | null;
+      /** The same answer for a large file, from a private copy of it and its
+       *  sha256, so that it is never whole in memory. */
+      withholdFile?: (rel: string, file: string, sha: string) => Promise<string | null>;
+    },
   ): Promise<{ added: string[]; withheld?: { path: string; why: string; revoked: number }[] }>;
   /** This account's own data key, or null to use the install key. */
   tenantKey(tenant: string): Buffer | null;

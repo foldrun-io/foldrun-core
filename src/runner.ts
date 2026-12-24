@@ -2653,20 +2653,19 @@ async function publishPublicDir(
   try {
     // A file that holds a secret is never published, and loses the link it
     // had: a link serves the file as it is now (FOL-782).
+    // A file an earlier run marked (FOL-808) stays unpublished while its
+    // bytes are the marked ones, whatever this run can see in them.
+    const markOf = (rel: string, sha: () => string): string | null => {
+      try {
+        const rec = getFile(tenant, workspace, rel.replace(/^storage\//, ""));
+        return rec?.secret && rec.sha === sha() ? rec.secret : null;
+      } catch {
+        return null;
+      }
+    };
     const { added, withheld } = await platform.syncPublicShares(tenant, workspace, {
-      withhold: async (rel, bytes) => {
-        // A file an earlier run marked (FOL-808) stays unpublished while its
-        // bytes are the marked ones, whatever this run can see in them.
-        const rec = (() => {
-          try {
-            return getFile(tenant, workspace, rel.replace(/^storage\//, ""));
-          } catch {
-            return null;
-          }
-        })();
-        if (rec?.secret && rec.sha === crypto.createHash("sha256").update(bytes).digest("hex")) return rec.secret;
-        return secretInBytes(bytes, redactions);
-      },
+      withhold: async (rel, bytes) => markOf(rel, () => crypto.createHash("sha256").update(bytes).digest("hex")) ?? secretInBytes(bytes, redactions),
+      withholdFile: async (rel, file, sha) => markOf(rel, () => sha) ?? secretInFile(file, redactions),
     });
     if (added.length) push("info", `shared: ${added.join(", ")}`);
     for (const w of withheld ?? []) {
