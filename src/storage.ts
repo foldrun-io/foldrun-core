@@ -1448,13 +1448,20 @@ async function* piecesOf(file: string): AsyncGenerator<Uint8Array> {
 }
 
 const SAVE_COPY = "foldrun-save-";
-let sweptSaveCopies = false;
+let sweptSaveCopiesAt = -Infinity;
 
-/** Copies a killed process left behind, removed once per process: older than
- *  any save takes. */
+/** A folder for a private copy of a file while it is checked and kept. The
+ *  caller removes it. Those a killed process left are removed here, at most
+ *  once an hour: older than any save takes. */
+export function saveCopyDir(): string {
+  sweepSaveCopies();
+  return fs.mkdtempSync(path.join(os.tmpdir(), SAVE_COPY));
+}
+
 function sweepSaveCopies(): void {
-  if (sweptSaveCopies) return;
-  sweptSaveCopies = true;
+  const now = Date.now();
+  if (now - sweptSaveCopiesAt < 3600_000) return;
+  sweptSaveCopiesAt = now;
   try {
     for (const name of fs.readdirSync(os.tmpdir())) {
       if (!/^foldrun-save-[A-Za-z0-9]{6}$/.test(name)) continue;
@@ -1475,8 +1482,7 @@ async function withBody<T>(file: string, use: (body: Buffer | FileBody, sha: str
     const bytes = fs.readFileSync(file);
     return use(bytes, sha256(bytes));
   }
-  sweepSaveCopies();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), SAVE_COPY));
+  const dir = saveCopyDir();
   try {
     const copy = path.join(dir, "body");
     if (!(await copySteady(file, copy))) throw Object.assign(new Error(`ENOENT: no such file, open '${file}'`), { code: "ENOENT", path: file });
