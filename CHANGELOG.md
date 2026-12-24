@@ -13,6 +13,20 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [98.0.0] — 2026-12-24
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### New in the public API
+
+- `ServedRoute` from `@foldrun/core`
+
+- fix(step cost): the operator's fallback is priced as itself, not as who served the calls before it ([e96dcdf](https://github.com/foldrun-io/foldrun-core/commit/e96dcdf))
+- Ask who served a step only for a run with an id ([0049538](https://github.com/foldrun-io/foldrun-core/commit/0049538))
+- A step's cost goes by who served it: Anthropic's API, a login or Bedrock ([cec5ff4](https://github.com/foldrun-io/foldrun-core/commit/cec5ff4))
+
 ## [97.0.0] — 2026-12-24
 
 ### Breaking changes
