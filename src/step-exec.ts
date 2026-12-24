@@ -11,7 +11,7 @@
 import { MAX_TIMER_MS, setLongTimeout } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
-import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, type HookDef, type HookEvent, type HookRecord } from "./hooks.ts";
+import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, ASK_REASON_MAX, START_ASKS_MAX, type HookDef, type HookEvent, type HookRecord, type StartAsk } from "./hooks.ts";
 import fs from "node:fs";
 import { openPlain } from "./safe-open.ts";
 import os from "node:os";
@@ -112,6 +112,20 @@ export interface ExecOutcome {
    *  slim image (ExecOptions.browserPod): its reconnects, and — when the pod
    *  was lost — why, and what the step had written by then. */
   browserPod?: BrowserPodOutcome;
+  /** FOL-794: agent.before hooks asked a person before the agent starts, and
+   *  nobody has said yes to them yet. Nothing ran: no model call, no command.
+   *  Only ever beside `failed`, so a caller that does not know the field
+   *  fails closed; the runner parks the run at an approval gate instead. */
+  startAsk?: StartAsk[];
+}
+
+/** A person's yes to one agent.before hook's ask (FOL-794), as the host read
+ *  it from the run's record: that hook's ask does not hold this start again. */
+export interface StartApproval {
+  hook: string;
+  /** Who, as the decision reads ("by ana@example.com"). */
+  by: string;
+  at: string;
 }
 
 export interface ExecOptions {
@@ -150,6 +164,8 @@ export interface ExecOptions {
   /** Of hookNames, those the team's AGENTS.md turns on: a project hook may
    *  not replace one (hooks.ts resolveHooks). */
   teamHookNames?: string[];
+  /** FOL-794: the asks of agent.before hooks a person already approved, for this start and its retries. */
+  startApprovals?: StartApproval[];
   /** Which loop runs the turns: the SDK (the default) or foldrun's own
    *  (engine-loop.ts). The caller's choice, from configuration it trusts —
    *  never read from `env`, which carries the tenant's secrets by name. */
@@ -628,9 +644,16 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
 
   // agent.before — a gate: context it returns goes in front of the task; a
   // hook that fails refuses the step rather than run it unguarded.
+  //
+  // An `ask` (FOL-794) does not end the chain, as on a tool call: a later
+  // deny or a hook that fails still wins, and several asks are one question.
+  // The hooks are run again once a person answered, so what this pass added
+  // to the task is dropped with it.
   let prompt = opts.prompt;
+  const startAsk: StartAsk[] = [];
   for (const hook of hooks.filter((h) => h.on === "agent.before")) {
-    const a = await callHook(hook, { ...hookBase, event: "agent.before", hook: hook.name, prompt });
+    const yes = opts.startApprovals?.find((x) => x.hook === hook.name);
+    const a = await callHook(hook, { ...hookBase, event: "agent.before", hook: hook.name, prompt, ...(yes ? { approved: { by: yes.by, at: yes.at } } : {}) });
     if (!a.ok) {
       record({ hook: hook.name, event: "agent.before", did: "error", reason: `${a.failure}, so the agent is refused`, ms: a.ms });
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
@@ -642,6 +665,20 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       record({ hook: hook.name, event: "agent.before", did: "deny", reason: `${a.reason}, so the agent is refused`, ms: a.ms });
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     }
+    if (a.decision === "ask") {
+      // Checked again where the grant is in hand, as runToolCallHooks does.
+      if (!hookMayAsk(hook)) {
+        record({ hook: hook.name, event: "agent.before", did: "error", reason: "it answered ask without can: [ask] in its hook.md, so the agent is refused", ms: a.ms });
+        return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+      }
+      const why = (a.reason ?? "").trim().slice(0, ASK_REASON_MAX);
+      if (!yes) {
+        startAsk.push({ hook: hook.name, reason: why });
+        record({ hook: hook.name, event: "agent.before", did: "ask", reason: why, ms: a.ms });
+        continue;
+      }
+      record({ hook: hook.name, event: "agent.before", did: "note", reason: `asked, and already approved ${yes.by}: ${why}`, ms: a.ms });
+    }
     if (a.context) {
       prompt = `${prompt}\n\n${a.context}`;
       record({ hook: hook.name, event: "agent.before", did: "context", ms: a.ms });
@@ -649,6 +686,12 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       record({ hook: hook.name, event: "agent.before", did: "note", reason: a.note, ms: a.ms });
     }
   }
+  if (startAsk.length > START_ASKS_MAX) {
+    emit("error", `hooks: ${startAsk.length} agent.before hooks asked a person at once, and one question holds at most ${START_ASKS_MAX} — the agent is refused`);
+    return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+  }
+  // Before anything that is paid for: no model call, no command.
+  if (startAsk.length) return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null, startAsk };
   // The engine's own hooks (13 Dec 2026): each model call and reply, work
   // handed to a sub-agent and back, a memory saved, a conversation shortened.
   const hooksOn = (e: HookEvent) => hooks.filter((h) => h.on === e);

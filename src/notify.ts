@@ -37,11 +37,11 @@ import { WEBHOOK_EVENT_NAMES } from "./webhook-events.ts";
 import { opsLog, opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { readAgentsMd } from "./runner.ts";
-import { accountDir, workspaceDir, runCost, readRunFlow, readRun, runVerdict, type RunRecord } from "./store.ts";
+import { accountDir, workspaceDir, runCost, readRunFlow, readRun, runVerdict, hookGateOpen, type RunRecord } from "./store.ts";
 import { getSecret, secretSites, signingSecretShown, accountSecretUsableIn } from "./secrets.ts";
 import { siteCovers } from "./network.ts";
 import { publicUrl } from "./webhook.ts";
-import { approveLinkPath, approveLinkTtlMs } from "./approvals.ts";
+import { approveLinkPath, approveLinkTtlMs, startAskText } from "./approvals.ts";
 import { legacyGateMark, legacyGateWaiting, legacyStepGateId } from "./gate-answer.ts";
 import { noteSecretUse, healthKey } from "./secret-health.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
@@ -564,6 +564,8 @@ export function approvalLinks(
   const links: StepLinks[] = [];
   run.steps.forEach((s, i) => {
     if (s.status !== "awaiting-approval" || s.waitFor === "event") return;
+    // A hook's question (FOL-794) is answered by a person foldrun can name, by naming it: a link carries neither.
+    if (hookGateOpen(s)) return;
     // A budget gate (FOL-669) is answered on the run page, the API or the
     // CLI by naming it; a link decides a step, and gets none.
     if (s.budgetGate && !s.budgetGate.answeredAt) return;
@@ -879,7 +881,9 @@ export async function sendRunNotification(
   // FOL-669: a budget gate holds the run — a person's question, whatever
   // the steps it holds also say (`wait: event`).
   const budgetGate = waitingSteps.find((s) => s.budgetGate && !s.budgetGate.answeredAt)?.budgetGate ?? null;
-  const onEvent = !budgetGate && waitingSteps.length > 0 && waitingSteps.every((s) => s.waitFor === "event");
+  const onEvent = !budgetGate && waitingSteps.length > 0 && waitingSteps.every((s) => s.waitFor === "event" && !hookGateOpen(s));
+  // FOL-794: the agents whose own hooks asked before they start.
+  const heldAtStart = budgetGate ? [] : waitingSteps.filter((s) => hookGateOpen(s));
   const headline = blocked
     ? `⛔ ${run.flow} blocked`
     : run.status === "completed"
@@ -903,7 +907,7 @@ export async function sendRunNotification(
   // step's first line, which is the proposal's own summary ("… ·
   // TARGETS-PROPOSAL: 1 change"). Without these a gate email said only
   // that a step was waiting, and the decision meant opening the dashboard.
-  const asks = waitingSteps.map((s) => s.ask?.trim()).filter((a): a is string => Boolean(a));
+  const asks = waitingSteps.flatMap((s) => (hookGateOpen(s) ? startAskText(s.gate!).split("\n") : [s.ask?.trim() ?? ""])).filter(Boolean);
   const soFar =
     run.status === "awaiting-approval" && !summary
       ? [...run.steps].reverse().find((s) => s.status === "completed" && s.result?.trim())?.result?.trim().split("\n")[0] ?? null
@@ -929,7 +933,7 @@ export async function sendRunNotification(
     // FOL-793: each gate waiting on a person, by its id — what POST
     // …/runs/<id>/approve {gate} names, link or no link.
     ...(!budgetGate && waitingSteps.some((s) => s.gate && !s.gate.answer)
-      ? { gates: run.steps.flatMap((s, i) => (s.status === "awaiting-approval" && s.gate && !s.gate.answer ? [{ gate: s.gate.id, step: i, agent: s.agent }] : [])) }
+      ? { gates: run.steps.flatMap((s, i) => (s.status === "awaiting-approval" && s.gate && !s.gate.answer ? [{ gate: s.gate.id, step: i, agent: s.agent, ...(s.gate.kind === "hook" ? { kind: "hook", asks: (s.gate.asks ?? []).map(({ hook, reason }) => ({ hook, reason })) } : {}) }] : [])) }
       : {}),
     ...(budgetGate ? { reason: "budget", budget: { gate: budgetGate.id, spentUsd: budgetGate.spentUsd, ceilingUsd: budgetGate.ceilingUsd, steps: budgetGate.steps, ...(budgetGate.creditsPerUsd ? { creditsPerUsd: budgetGate.creditsPerUsd, spentCredits: usdToCredits(budgetGate.spentUsd, budgetGate.creditsPerUsd), budgetCredits: usdToCredits(budgetGate.ceilingUsd, budgetGate.creditsPerUsd) } : {}) } } : {}),
   };
@@ -1003,6 +1007,11 @@ export async function sendRunNotification(
       const budgetWords = !budgetGate ? ""
         : fa ? `\nتا اینجا ${money(budgetGate.spentUsd)} از ${money(budgetGate.ceilingUsd)} بودجه مصرف شده است. ادامه (یک بار یا با بودجهٔ بیشتر) یا توقف را در صفحهٔ اجرا انتخاب کنید، یا در ترمینال:\n\n  ${resume}\n`
         : `\nThe run asks before it starts ${budgetGate.steps === 1 ? "the next agent" : `the next ${budgetGate.steps} agents`}. Continue (once, or with more) or stop on the run's page, or in a terminal:\n\n  ${resume}\n`;
+      // A hook's question has no link that answers it: said where it is answered.
+      const answers = heldAtStart.map((s) => `${cli} approve ${run.id} --gate ${s.gate!.id}\n  ${cli} reject ${run.id} --gate ${s.gate!.id}`).join("\n  ");
+      const hookWords = !heldAtStart.length ? ""
+        : fa ? `\nپیش از شروع این ایجنت، یک هوک نظر یک نفر را خواسته است. در صفحهٔ اجرا جواب بدهید، یا در ترمینال:\n\n  ${answers}\n`
+        : `\nA hook asked for a person before this agent starts. Answer on the run's page, or in a terminal:\n\n  ${answers}\n`;
       const facts = fa
         ? `هزینه: ${faUsd(runCost(run), 4)}\nشروع: ${faWhen(run.startedAt)}\n${run.finishedAt ? `پایان: ${faWhen(run.finishedAt)}\n` : ""}`
         : `Cost: $${runCost(run).toFixed(4)}\nStarted: ${utc(run.startedAt)}\n${run.finishedAt ? `Finished: ${utc(run.finishedAt)}\n` : ""}`;
@@ -1026,6 +1035,7 @@ export async function sendRunNotification(
             (summary ? `\n${summary}\n` : soFar ? `\n${soFar}\n` : "") +
             (asks.length ? `\n${asks.map((a) => `${fa ? "سؤال" : "Question"}: ${a}`).join("\n")}\n` : "") +
             budgetWords +
+            hookWords +
             `\n${about(fa, { workspace, flow: run.flow, run: run.id })}${facts}`,
         },
       }, run);

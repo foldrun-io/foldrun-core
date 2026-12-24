@@ -112,6 +112,7 @@ test("hook references fit their owner, and step rescues insert a link", () => {
   assert.equal(items(PATH.flow, body + "on-fail: ")[0].insert, "[[writer]]");
   assert.equal(items(PATH.flow, body + "delegate: ")[0].label, "writer");
   assert.deepEqual(items(PATH.hook, "---\non: tool.before\ncan: [").map((i) => i.label), ["ask"]);
+  assert.deepEqual(items(PATH.hook, "---\non: agent.before\ncan: [").map((i) => i.label), ["ask"], "FOL-794: an agent's start may be asked about too");
   assert.ok(items(PATH.hook, "---\non: tool.after\ntool: ").some((i) => i.label === "Bash"));
   assert.equal(items(PATH.hook, "---\non: agent.before\ntool: ").length, 0);
   assert.deepEqual(items(PATH.agent, "---\nguardrail:\n  network: ").map((i) => i.label), ["open", "trusted", "none"]);

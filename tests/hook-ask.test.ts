@@ -83,15 +83,15 @@ test("parseAnswer: ask only from a hook granted it, and always with a reason", (
   assert.deepEqual(parseAnswer("tool.before", '{"decision":"ask","reason":"r","input":{"command":"ls"}}', { mayAsk: true }), { ok: true, decision: "ask", reason: "r", input: { command: "ls" } });
 });
 
-test("parseAnswer on agent.before: a JSON deny refuses (it used to be dropped); ask is refused", () => {
+test("parseAnswer on agent.before: a JSON deny refuses (it used to be dropped); ask needs the grant", () => {
   assert.deepEqual(parseAnswer("agent.before", '{"decision":"deny","reason":"closed on Sundays"}'), { ok: true, decision: "deny", reason: "closed on Sundays" });
   assert.match(parseAnswer("agent.before", '{"decision":"deny"}').failure!, /a deny needs a reason/);
-  assert.match(parseAnswer("agent.before", '{"decision":"ask","reason":"r"}').failure!, /only for a tool.before hook/);
+  assert.match(parseAnswer("agent.before", '{"decision":"ask","reason":"r"}').failure!, /only a hook with can: \[ask\]/);
   assert.match(parseAnswer("agent.before", '{"decision":"maybe"}').failure!, /decision must be allow or deny/);
   assert.deepEqual(parseAnswer("agent.before", '{"decision":"allow","context":"c"}'), { ok: true, context: "c" });
 });
 
-test("readHookDef: can: [ask] on a tool.before hook only; nothing else may be granted", () => {
+test("readHookDef: can: [ask] on a gate that may ask only; nothing else may be granted", () => {
   const w = workspace();
   try {
     const ok = readHookDef(hook(w.ws, "gate", "on: tool.before\ncan: [ask]", "1"), "workspace");
@@ -100,7 +100,7 @@ test("readHookDef: can: [ask] on a tool.before hook only; nothing else may be gr
     assert.ok(!("error" in str) && str.can?.includes("ask"), "one name on a line reads as a list");
     const none = readHookDef(hook(w.ws, "plain", "on: tool.before", "1"), "workspace");
     assert.ok(!("error" in none) && none.can === undefined);
-    const start = readHookDef(hook(w.ws, "start", "on: agent.before\ncan: [ask]", "1"), "workspace");
+    const start = readHookDef(hook(w.ws, "start", "on: model.before\ncan: [ask]", "1"), "workspace");
     assert.match((start as { error: string }).error, /only for a tool.before hook/);
     const bad = readHookDef(hook(w.ws, "bad", "on: tool.before\ncan: [approve]", "1"), "workspace");
     assert.match((bad as { error: string }).error, /can: is a list of what the hook may do/);

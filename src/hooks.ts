@@ -29,6 +29,7 @@
 // ones its hook.md names in `secrets:` from the step's own.
 
 import { documentMetadata } from "./document-header.ts";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -37,7 +38,7 @@ import { nearestField } from "./nearest-field.ts";
 import { stripLink } from "./refs.ts";
 import matter from "./matter.ts";
 
-import { HOOK_EVENTS, HOOK_CAN, PLATFORM_HOOK_EVENTS, isEngineHook, type HookEvent } from "./hook-events.ts";
+import { HOOK_EVENTS, HOOK_CAN, HOOK_ASK_EVENTS, PLATFORM_HOOK_EVENTS, isEngineHook, type HookEvent } from "./hook-events.ts";
 export * from "./hook-events.ts";
 
 /** Event names that are gone, and what replaced them (13 Dec 2026: a flow
@@ -65,8 +66,9 @@ export const DOOR_TIMEOUT = { default: 1, max: 3 } as const;
 export const HOOK_CODE_MAX = 100 * 1024;
 /** What a hook may be granted in its hook.md `can:` (FOL-167). `ask`: a
  *  tool.before hook may answer `decision: "ask"` — the call waits for a person
- *  to approve it. Only tool.before hooks, for now: a agent.before ask would park
- *  the step, which is not built. */
+ *  to approve it, live. An agent.before hook may too (FOL-794): the agent does
+ *  not start, its sandbox is released, and the run parks at an approval gate
+ *  until a named person decides (step-exec.ts startAsk, runner.ts). */
 export type HookCan = (typeof HOOK_CAN)[number];
 /** The longest reason an asking hook may give: it is shown to the person. */
 export const ASK_REASON_MAX = 500;
@@ -94,7 +96,8 @@ export interface HookDef {
    *  needs the provider's key). Unset: none, as before. */
   secrets?: string[];
   /** `can:` — what this hook is granted beyond allow and deny (FOL-167).
-   *  `ask` lets a tool.before hook hand the call to a person to approve. The
+   *  `ask` lets a tool.before hook hand the call to a person to approve, and
+   *  an agent.before hook hold the agent's start for one. The
    *  grant belongs to the hook folder that resolved (a workspace hook that
    *  shadows a library one carries only its own hook.md's grant). */
   can?: HookCan[];
@@ -107,7 +110,35 @@ export interface HookDef {
 }
 
 /** May this hook answer `ask`? */
-export const hookMayAsk = (hook: Pick<HookDef, "on" | "can">): boolean => hook.on === "tool.before" && !!hook.can?.includes("ask");
+export const hookMayAsk = (hook: Pick<HookDef, "on" | "can">): boolean => HOOK_ASK_EVENTS.includes(hook.on) && !!hook.can?.includes("ask");
+
+/** What a hook is, as one value: its code and everything its hook.md sets. A
+ *  person's yes to an agent.before ask is kept with it (FOL-794), so a hook
+ *  that changed since asks again. */
+export function hookDigest(hook: HookDef): string {
+  return crypto.createHash("sha256").update(JSON.stringify([hook.scope, hook.name, hook.on, hook.tool ?? null, hook.timeoutSec, hook.secrets ?? [], hook.can ?? [], hook.code])).digest("hex").slice(0, 32);
+}
+
+/** One agent.before hook that asked, and why (FOL-794). */
+export interface StartAsk {
+  hook: string;
+  reason: string;
+}
+
+/** The most hooks one start may be asked about by. */
+export const START_ASKS_MAX = 20;
+
+/** Asks as they cross from a sandbox: checked, never trusted; null for a
+ *  shape that is not one. Whether the hook may ask is the host's to say. */
+export function startAsksOf(x: unknown): StartAsk[] | null {
+  if (!Array.isArray(x) || x.length === 0 || x.length > START_ASKS_MAX) return null;
+  const out: StartAsk[] = [];
+  for (const a of x as Record<string, unknown>[]) {
+    if (!a || typeof a !== "object" || !isHookName(a.hook) || typeof a.reason !== "string" || !a.reason.trim()) return null;
+    out.push({ hook: a.hook, reason: a.reason.trim().slice(0, ASK_REASON_MAX) });
+  }
+  return out;
+}
 
 /** Read hook.md, or say in one sentence why it is not a hook. */
 export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { error: string } {
@@ -160,8 +191,8 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     const meant = typeof bad === "string" && nearestField(bad, HOOK_CAN);
     return { error: `hooks/${name}/hook.md: can: is a list of what the hook may do beyond allow and deny — ${HOOK_CAN.join(", ")}${meant ? ` — did you mean ${meant}?` : ""}` };
   }
-  if (can.includes("ask") && event !== "tool.before") {
-    return { error: `hooks/${name}/hook.md: can: [ask] is only for a tool.before hook — it asks a person to approve one call` };
+  if (can.includes("ask") && !HOOK_ASK_EVENTS.includes(event)) {
+    return { error: `hooks/${name}/hook.md: can: [ask] is only for a tool.before hook (it asks a person to approve one call) or an agent.before hook (it holds the agent's start for one)` };
   }
   // A start hook decides from the start alone: it is handed no secret (S3).
   if (event === "run.before" && secrets !== undefined) {
@@ -313,7 +344,7 @@ export function matchesTool(pattern: string | undefined, tool: string): boolean 
 /** What one hook said, normalised. */
 export interface HookAnswer {
   ok: boolean;
-  /** tool.before — `ask` only from a hook granted it (`can: [ask]`). */
+  /** tool.before, agent.before — `ask` only from a hook granted it (`can: [ask]`). */
   decision?: "allow" | "deny" | "ask";
   reason?: string;
   input?: Record<string, unknown>;
@@ -461,13 +492,24 @@ export function parseAnswer(on: HookEvent, stdout: string, opts: { mayAsk?: bool
     // A decision here used to be dropped: `{"decision":"deny"}` let the step
     // run (only exit 2 refused it). A deny refuses now; anything else that is
     // not allow is a wrong answer, and a failure refuses too.
+    if (on === "agent.before" && o.decision === "ask") {
+      // FOL-794: the start waits for a person, the run parked. What it adds
+      // to the task goes in only once the person said yes: the hook is run
+      // again then, so nothing of this answer but the reason is kept.
+      if (!opts.mayAsk) return { ok: false, failure: "it answered ask, and only a hook with can: [ask] in its hook.md may" };
+      const why = str("reason");
+      if (!why?.trim()) return { ok: false, failure: "an ask needs a reason — it is what the person is shown" };
+      const context = str("context");
+      if (context === null) return { ok: false, failure: "context must be text" };
+      return { ok: true, decision: "ask", reason: why, ...(context ? { context } : {}), ...(note ? { note } : {}) };
+    }
     if (o.decision !== undefined && o.decision !== "allow") {
       if (o.decision === "deny") {
         const why = str("reason");
         if (!why) return { ok: false, failure: "a deny needs a reason" };
         return { ok: true, decision: "deny", reason: why };
       }
-      if (o.decision === "ask") return { ok: false, failure: "ask is only for a tool.before hook (it waits on one call); an agent that always needs a person is approve: true in the flow" };
+      if (o.decision === "ask") return { ok: false, failure: "ask is only for a tool.before hook (it waits on one call) or an agent.before hook (it holds the agent's start)" };
       return { ok: false, failure: `decision must be allow or deny, not ${JSON.stringify(o.decision)}` };
     }
     if (on === "memory.before") {
@@ -614,7 +656,7 @@ export function hookLine(r: HookRecord): string {
     case "reply": return `hook ${r.hook} rewrote the agent's reply`;
     case "note": return `hook ${r.hook}${what}: ${r.reason}`;
     case "error": return `hook ${r.hook} failed on ${r.event}${what}: ${r.reason}`;
-    case "ask": return `hook ${r.hook} asks a person to approve${what}: ${r.reason}`;
+    case "ask": return `hook ${r.hook} asks a person to approve${what || (r.event === "agent.before" ? " this agent's start" : "")}: ${r.reason}`;
   }
 }
 

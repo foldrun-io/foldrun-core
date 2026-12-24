@@ -11,7 +11,7 @@
 // it.
 
 import crypto from "node:crypto";
-import { readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readRunFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord } from "./store.ts";
+import { hookGateOpen, readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readRunFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord, type StepGate } from "./store.ts";
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
@@ -22,6 +22,11 @@ import { claimGateAnswer, layGateAnswer, storedGateAnswer, legacyGateMark, legac
  *  budget gate (bg-…) or a live hook approval (q_…). */
 export function isStepGateId(id: string): boolean {
   return /^sg-[0-9a-f]{16}$/.test(id);
+}
+
+/** A gate id that names agent.before hooks' ask (FOL-794). */
+export function isHookGateId(id: string): boolean {
+  return /^hg-[0-9a-f]{16}$/.test(id);
 }
 import { approvalInput, askApprovalAfter, askApprovalBefore, noteOnRun, type ApprovalHookInput } from "./platform-hooks.ts";
 
@@ -75,6 +80,10 @@ export interface ApprovalDecision {
   /** Not a person's decision — a clock's (approve_within:) or an external
    *  event's: the approval hooks are not asked (they are about people). */
   system?: true;
+  /** FOL-794: the person at this computer's terminal, running the flow here
+   *  (`foldrun run`). Only for an agent.before hook's gate, only when the
+   *  flow names no approvers:, and never set by a server's door. */
+  local?: true;
 }
 
 // ----------------------------------------------------------------- links
@@ -217,7 +226,7 @@ export function checkApproveLink(
   }
   const waiting = run.steps
     .map((s, i) => ({ s, i }))
-    .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor !== "event" && (link.kind === "run" || i === link.step))
+    .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor !== "event" && !hookGateOpen(s) && (link.kind === "run" || i === link.step))
     // FOL-793: a link minted for one opening decides only it.
     .filter(({ s, i }) => link.kind !== "step" || !link.gate || (s.gate ? s.gate.id === link.gate && !s.gate.answer : legacyGateWaiting(s) && legacyStepGateId(run.id, i, legacyGateMark(run, s)) === link.gate))
     .map(({ i }) => i);
@@ -274,9 +283,13 @@ export async function decideApproval(
   }
   // FOL-669: a budget gate is its own question, answered only by naming it.
   // FOL-793: a gate id may also name one opening of an approval gate (sg-…).
-  const stepGate = typeof d.gate === "string" && isStepGateId(d.gate) ? d.gate : null;
+  // FOL-794: hg-… is an agent.before hook's ask, decided the same way under stricter rules.
+  const hookGate = typeof d.gate === "string" && isHookGateId(d.gate);
+  if (hookGate && allowed !== null) throw new ApprovalError("an emailed link does not answer a hook's question — open the run page, or name the gate as yourself", 409);
+  const stepGate = typeof d.gate === "string" && (hookGate || isStepGateId(d.gate)) ? d.gate : null;
   if (stepGate === null && (d.gate !== undefined || d.raise !== undefined)) return decideBudget(tenant, workspace, run, d, allowed);
   if (d.raise !== undefined) throw new ApprovalError("raise answers a budget gate — this gate is an approval gate", 400);
+  if (d.local && !hookGate) throw new ApprovalError("an answer at the terminal is for a hook's question", 400);
 
   // With no step named, a decision is for the gates waiting on a person: a
   // `wait: event` step waits on its event, and is approved by its payload or
@@ -288,7 +301,8 @@ export async function decideApproval(
     .filter(({ s, i }) =>
       s.status === "awaiting-approval" &&
       !budgetGateOpen(s) &&
-      (stepGate !== null ? s.gate?.id === stepGate && !s.gate.answer : true) &&
+      // A hook's question is never decided without naming it (FOL-794).
+      (stepGate !== null ? s.gate?.id === stepGate && !s.gate.answer : !hookGateOpen(s)) &&
       (d.step === undefined ? stepGate !== null || s.waitFor !== "event" : d.step === i) &&
       (allowed === null || allowed.includes(i)),
     );
@@ -301,12 +315,15 @@ export async function decideApproval(
       throw new ApprovalError(was.gate!.answer ? `that approval gate was already answered (${was.gate!.decision ?? "decided"} ${was.gate!.by ?? ""})`.trim() : "that approval gate is not waiting any more", 409);
     }
     const held = run.steps.find((s) => budgetGateOpen(s))?.budgetGate;
+    const asked = held ? [] : run.steps.flatMap((s, i) => (hookGateOpen(s) && (d.step === undefined || d.step === i) ? [s.gate!.id] : []));
+    if (asked.length) throw new ApprovalError(`the run is waiting on a hook's question — answer it by naming it (gate: ${asked.map((g) => `"${g}"`).join(" or ")})`, 409);
     throw new ApprovalError(
       held ? `the run is waiting at a budget gate — answer it by naming it (gate: "${held.id}"), with raise: <usd> to continue with more, or decision "reject" to stop` : "nothing is awaiting approval",
       409,
     );
   }
-  assertMayDecide(tenant, workspace, run, d);
+  if (hookGate) assertMayDecideHookGate(tenant, workspace, run, d);
+  else assertMayDecide(tenant, workspace, run, d);
 
   const note = typeof d.note === "string" ? d.note.trim() : "";
   const reason = (typeof d.reason === "string" ? d.reason.trim() : "") || note;
@@ -317,7 +334,9 @@ export async function decideApproval(
   // with its own agent's hooks (Codex, 13 Dec 2026: an unnamed approval
   // decides several); each gate's lines go on its own agent.
   const gateInput = (s: RunRecord["steps"][number], i: number): ApprovalHookInput => approvalInput(tenant, workspace, run, {
-    gate: { kind: s.ask ? "ask" : "approve", agent: s.agent ?? null, at: i + 1, ...(s.ask ? { question: s.ask.slice(0, 1000) } : {}), ...(s.gate ? { id: s.gate.id } : {}) },
+    gate: hookGateOpen(s)
+      ? { kind: "hook", agent: s.agent ?? null, at: i + 1, question: startAskText(s.gate!).slice(0, 1000), id: s.gate!.id }
+      : { kind: s.ask ? "ask" : "approve", agent: s.agent ?? null, at: i + 1, ...(s.ask ? { question: s.ask.slice(0, 1000) } : {}), ...(s.gate ? { id: s.gate.id } : {}) },
     decision: d.decision,
     by: { email: d.actor?.email ?? null, role: d.actor?.role ?? null, via: d.by },
     ...(note || reason ? { note: d.decision === "approve" ? note : reason } : {}),
@@ -326,7 +345,7 @@ export async function decideApproval(
 
   // `wait: event` keeps its own path (released by its payload, or by hand);
   // every gate a person is asked at is decided by its one claimed answer.
-  if (waiting.every(({ s }) => s.waitFor === "event")) return decideEventByHand(tenant, workspace, runId, run, d, waiting, asked, note, reason);
+  if (!hookGate && waiting.every(({ s }) => s.waitFor === "event")) return decideEventByHand(tenant, workspace, runId, run, d, waiting, asked, note, reason);
 
   // The openings this decision saw before the hooks: only they are decided
   // (an opening answered and replaced meanwhile is not this decision's).
@@ -350,7 +369,8 @@ export async function decideApproval(
       gate,
       id: newGateAnswerId(),
       decision: d.decision,
-      byText: d.by,
+      // A hook's question is answered by a person, and the record says who.
+      byText: hookGate && d.actor?.email ? `by ${d.actor.email.trim().toLowerCase()}` : d.by,
       ...(d.decision === "approve" && note ? { note: note.slice(0, 4000) } : {}),
       ...(d.decision === "reject" && reason ? { reason: reason.slice(0, 4000) } : {}),
       ...(d.link !== undefined ? { link: linkDigest(d.link) } : {}),
@@ -498,7 +518,7 @@ async function decideEventByHand(
     if (!got) throw new ApprovalError("run not found", 404);
     const fresh = got.run;
     const still = waiting.map(({ i }) => ({ s: fresh.steps[i]!, i }));
-    if (still.some(({ s }) => !s || s.status !== "awaiting-approval" || budgetGateOpen(s))) {
+    if (still.some(({ s }) => !s || s.status !== "awaiting-approval" || budgetGateOpen(s) || hookGateOpen(s))) {
       throw new ApprovalError("the run moved on — that step is not waiting any more; nothing was changed", 409);
     }
     decide(fresh, still);
@@ -665,6 +685,29 @@ export function assertMayDecideApproval(
   assertMayDecide(tenant, workspace, run, { decision, by: "", actor: { email, role: actor?.role ?? null } });
 }
 
+/** Who may answer an agent.before hook's question (FOL-794): a person foldrun
+ *  can name, under the flow's approvers: and the second-person rule — or the
+ *  approve_within: clock (always a no), or whoever runs the flow at this
+ *  computer's own terminal, when the flow names no approvers. */
+function assertMayDecideHookGate(tenant: string, workspace: string, run: RunRecord, d: ApprovalDecision): void {
+  if (d.system) {
+    if (d.decision !== "reject") throw new ApprovalError("only a person approves a hook's question", 403);
+    return;
+  }
+  if (d.local && !d.actor) {
+    const approvers = readRunFlow(tenant, workspace, run, true)?.approvers;
+    if (d.decision === "approve" && run.startedBy) throw new ApprovalError("this run was started by a named person, and nobody approves a run they started — an answer at this terminal could be theirs; decide it on the platform", 403);
+    if (d.decision === "approve" && approvers?.length) throw new ApprovalError(`this flow names who may approve it (${approvers.join(", ")}), and an answer at this terminal carries no identity to check — run it on the platform`, 403);
+    return;
+  }
+  assertMayDecideApproval(tenant, workspace, run, d.decision, d.actor);
+}
+
+/** What agent.before hooks ask, one line each: `name: why`. */
+export function startAskText(gate: Pick<StepGate, "asks">): string {
+  return (gate.asks ?? []).map((a) => `${a.hook}: ${a.reason}`).join("\n");
+}
+
 /**
  * A gate that ran out of time. `approve_within:` in the flow file stamps a
  * deadline when the run parks; past it, the gate is rejected and the run
@@ -704,6 +747,29 @@ export async function expireStaleGate(
       throw err;
     }
     return true;
+  }
+  // A hook's question (FOL-794) is answered only by name, the clock's no
+  // included: each one this deadline was for. One opened later in the same
+  // group carries its own, and the run's is the latest of them.
+  const asked = run.steps.filter((s) => hookGateOpen(s)).map((s) => s.gate!.id);
+  if (asked.length) {
+    let any = false;
+    for (const gate of asked) {
+      try {
+        await decideApproval(tenant, workspace, run.id, {
+          decision: "reject",
+          gate,
+          dueBy: run.approveBy,
+          system: true,
+          by: "automatically — nobody answered in time",
+          reason: `no decision within the flow's approve_within: (due ${run.approveBy})`,
+        });
+        any = true;
+      } catch (err) {
+        if ((err as { status?: number }).status !== 409) throw err;
+      }
+    }
+    return any;
   }
   if (!run.steps.some((s) => s.status === "awaiting-approval" && s.waitFor !== "event")) return false;
   try {
@@ -774,7 +840,7 @@ export function eventGatesFor(
   const parks = (i: number) => (run.steps[i]?.events ?? []).filter((e) => e?.text?.startsWith(EVENT_WAIT_LINE));
   const waiting = (i: number) => {
     const s = run.steps[i];
-    return !!s && s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s);
+    return !!s && s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s) && !hookGateOpen(s);
   };
   if (step !== null) {
     const lines = parks(step);
@@ -803,7 +869,7 @@ export async function deliverEvent(
   if (!run) throw new ApprovalError("run not found", 404);
   const waiting = run.steps
     .map((s, i) => ({ s, i }))
-    .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s) && (opts.step === undefined || opts.step === i));
+    .filter(({ s, i }) => s.status === "awaiting-approval" && s.waitFor === "event" && !budgetGateOpen(s) && !hookGateOpen(s) && (opts.step === undefined || opts.step === i));
   if (waiting.length === 0) {
     throw new ApprovalError(opts.step === undefined ? "this run is not waiting for an event" : `${run.steps[opts.step]?.agent ?? `entry ${opts.step} of the run`} is not waiting for an event`, 409);
   }

@@ -259,7 +259,7 @@ export interface ApprovalHookInput {
   target: { kind: "flow" | "agent"; name: string };
   /** approve: a `!` / `approve: true` gate; ask: a gate with a question
    *  (`ask:`); budget: a budget gate; hook: a tool.before hook asked a person
-   *  about one call; question: an agent asked a person mid-way (tools: [ask]). */
+   *  about one call (`tool`), or an agent.before hook about an agent's start; question: an agent asked a person mid-way (tools: [ask]). */
   gate: { kind: "approve" | "ask" | "budget" | "hook" | "question"; agent: string | null; at: number | null; id?: string; question?: string; tool?: string };
   /** approve | reject; answer for a question. */
   decision: "approve" | "reject" | "answer";
