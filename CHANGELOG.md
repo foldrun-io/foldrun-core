@@ -13,6 +13,48 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [97.0.0] — 2026-12-24
+
+### Breaking changes
+
+- `sendPlainNotification` from `@foldrun/core` — parameter 3 changed
+- `sendPlainNotificationOutcome` from `@foldrun/core` — parameter 3 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `MailFace` from `@foldrun/core`
+
+### New in the public API
+
+- `PlainMessage` from `@foldrun/core`
+- `@foldrun/core/generate-source`
+- `generateName` from `@foldrun/core/generate-source`
+- `generateSource` from `@foldrun/core/generate-source`
+
+- The review's findings: files stay in their folder, the price first, a busy engine waited for, exact numbers ([b9277bd](https://github.com/foldrun-io/foldrun-core/commit/b9277bd))
+- A mail template may set its heading, preview line and reason (FOL-536) ([5a46852](https://github.com/foldrun-io/foldrun-core/commit/5a46852))
+- A mail whose pictures are blocked shows the brand's name, not cut-off alt words (FOL-536) ([1cb1307](https://github.com/foldrun-io/foldrun-core/commit/1cb1307))
+- Every mail goes out in one shared layout, with its plain-text copy (FOL-536) ([577972c](https://github.com/foldrun-io/foldrun-core/commit/577972c))
+
+### Alerts and run mails
+
+- Persian for a brand that writes it, one button each (FOL-536) ([2e3ee0c](https://github.com/foldrun-io/foldrun-core/commit/2e3ee0c))
+
+### generate
+
+- a Markdown deck starts a slide at each heading ([5a86e41](https://github.com/foldrun-io/foldrun-core/commit/5a86e41))
+- a source file is read in a module of its own, and page.html#id takes one artboard ([301642b](https://github.com/foldrun-io/foldrun-core/commit/301642b))
+
+### Generate
+
+- a source file with its pictures, replace, and deck templates ([73dfe9a](https://github.com/foldrun-io/foldrun-core/commit/73dfe9a))
+
+### Mail
+
+- an address in words we did not write stays text, never a link or a button (FOL-536) ([cfe9e6f](https://github.com/foldrun-io/foldrun-core/commit/cfe9e6f))
+
 ## [96.2.0] — 2026-12-24
 
 ### Widened in the public API
