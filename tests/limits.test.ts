@@ -312,9 +312,9 @@ const dir = process.env.FOLDRUN_WEB_BROWSES_DIR, n = Number(process.env.FOLDRUN_
 if (process.argv.includes("fetch") && dir) for (let i = 1; i <= n; i++) try { fs.closeSync(fs.openSync(dir + "/" + i, "wx")); console.log("opened"); break; } catch {}
 console.log("limit " + n + " file " + process.env.FOLDRUN_BROWSER_PAGE_FILE);
 await new Promise((r) => setTimeout(r, 300));`);
-    const built = buildScriptTools(agentDir, [{ name: "web", run: "project/tools/web/run.mjs", description: "", args: { action: "", url: "", actions: "", live: "" }, galleryWeb: true }] as never, {});
+    const built = buildScriptTools(agentDir, [{ name: "web", run: "project/tools/web/run.mjs", description: "", args: { action: "", mode: "", url: "", actions: "", live: "" }, galleryWeb: true }] as never, {});
     const web = (built.server as unknown as { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[] }> }> } }).instance._registeredTools.web;
-    const go = async (action: string) => (await web.handler({ action, url: "https://a.com/" }, {})).content[0].text;
+    const go = async (action: string, mode = "markdown") => (await web.handler({ action, mode, url: "https://a.com/" }, {})).content[0].text;
     assert.match(await go("fetch"), /limit NaN/, "no limit, nothing to hold to");
     const c = new CallCounter({ "web.browse": 3, calls: 10 });
     c.share("web.browse", built.browseSlots!);
@@ -331,6 +331,8 @@ await new Promise((r) => setTimeout(r, 300));`);
     const files = (await Promise.all([go("browse"), go("browse"), go("browse")])).map((t) => /file (\S+)/.exec(t)![1]);
     assert.deepEqual(files.sort(), ["page-2.md", "page-3.md", "undefined"]);
     assert.match(await go("browse"), /file undefined/, "alone it is page.md, as before");
+    const beside = await Promise.all([go("browse", "screenshot"), go("browse"), go("browse", "text")]);
+    assert.ok(beside.every((t) => /file undefined/.test(t)), "only markdown calls write the file, so only they are numbered");
     built.dispose?.();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

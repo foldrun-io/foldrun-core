@@ -717,10 +717,11 @@ export function buildScriptTools(
         const ending = /^end$/i.test(values.live || "");
         const denied = browserCall && gate?.enter(inspect, session, ending);
         if (denied) return { content: [{ type: "text" as const, text: denied }], isError: true };
-        // Browse writes its page to outputs/page.md. Calls that run together
+        // Browse in markdown writes its page to outputs/page.md. Such calls that run together
         // write page-2.md, page-3.md … so none takes another's place.
-        if (browserCall && !reading++) pages = 0;
-        const page = browserCall ? ++pages : 0;
+        const writesPage = browserCall && values.mode?.trim().toLowerCase() === "markdown";
+        if (writesPage && !reading++) pages = 0;
+        const page = writesPage ? ++pages : 0;
         const bounded = boundedWeb(spec, values, exec);
         const browse = sample && bounded && browserCall;
         let result;
@@ -744,7 +745,7 @@ export function buildScriptTools(
             else if (live === "true" || live === "1") sessions.add(session);
           }
         } finally {
-          if (browserCall) reading--;
+          if (writesPage) reading--;
           if (browserCall) gate?.leave(inspect && result?.code === 0, session, ending && result?.code === 0);
           if (browse && !--browsing && !sessions.size) {
             clearInterval(sampling);
