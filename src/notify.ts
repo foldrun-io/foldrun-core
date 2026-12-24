@@ -48,6 +48,7 @@ import { fetchUntrusted } from "./untrusted-fetch.ts";
 import { processState } from "./process-state.ts";
 import { platform, type MailFace } from "./platform.ts";
 import { readMailFace, sendMail, type MailCategory } from "./mail.ts";
+import { contentFromText, type MailBlock } from "./mail-layout.ts";
 import { personStopped } from "./failure.ts";
 import { askNotifyBefore, noteOnRun, type NotifyHookInput } from "./platform-hooks.ts";
 
@@ -973,6 +974,24 @@ export async function sendRunNotification(
         },
       }, run);
       if (!gate.send) return false;
+      const subject = String(gate.body.subject).slice(0, 160);
+      const words = String(gate.body.text);
+      const base = (face?.origin ?? publicUrl())?.replace(/\/+$/, "");
+      const page = base ? `${base}/dashboard/${encodeURIComponent(workspace)}/runs/${encodeURIComponent(run.id)}` : null;
+      const open = page ? [{ label: "Open the run", url: page }] : [];
+      // The platform's own links come after the words, whatever the hook
+      // wrote. One gate: Approve is the button. Several: each step's pair.
+      const act: MailBlock[] = !links
+        ? open.map((button) => ({ button }))
+        : links.links.length === 1
+          ? [{ button: { label: "Approve", url: links.approveUrl } }, { links: [{ label: "Reject", url: links.rejectUrl }, ...open] }]
+          : [
+              ...links.links.flatMap((l): MailBlock[] => [{ p: `${l.step + 1} · ${l.agent}` }, { links: [{ label: "Approve", url: l.approveUrl }, { label: "Reject", url: l.rejectUrl }] }]),
+              ...(open.length ? [{ links: open }] : []),
+            ];
+      const said = contentFromText(subject, words, "en");
+      // One button a mail: an address in the words is a small link beside ours.
+      const blocks = said.blocks.map((b): MailBlock => ("button" in b && act.length ? { links: [b.button] } : b));
       const r = await sendMail({
         tenant,
         mail,
@@ -980,9 +999,9 @@ export async function sendRunNotification(
         to: config.email,
         category,
         workspace,
-        subject: String(gate.body.subject).slice(0, 160),
-        // The links last, as the platform writes them, whatever the hook wrote.
-        text: String(gate.body.text) + linkLines,
+        subject,
+        text: words + linkLines,
+        blocks: [...blocks, ...act],
       });
       if (r.status !== undefined) noteMailUse(tenant, r.status);
       if (!r.ok) {

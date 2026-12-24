@@ -425,3 +425,37 @@ test("a question an agent asks: `asking` subscribes to questions alone, the body
       server.close();
     }
   }));
+
+test("an approval mail: Approve is the button, Reject and the run are links, whole in the text; two gates get a pair each (FOL-536)", () =>
+  withWorkspace("---\nname: desk\nnotify:\n  email: ops@example.com\n  events: [failed, awaiting-approval]\n---\n", async () => {
+    const was = { key: process.env.FOLDRUN_RESEND_API_KEY, url: process.env.FOLDRUN_PUBLIC_URL, secret: process.env.FOLDRUN_SECRET_KEY };
+    Object.assign(process.env, { FOLDRUN_RESEND_API_KEY: "re_test", FOLDRUN_PUBLIC_URL: "https://dash.example.test", FOLDRUN_SECRET_KEY: was.secret ?? "notify-mail-test-install-key-0123" });
+    const sent: { html: string; text: string }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response("{}"); }) as typeof fetch;
+    const button = /padding:10px 20px[^>]*>([^<]+)<\/a>/g;
+    try {
+      const one = run("awaiting-approval");
+      assert.equal(await sendRunNotification("acme", "desk", one), true);
+      const m = sent[0];
+      assert.deepEqual([...m.html.matchAll(button)].map((x) => x[1]), ["Approve"]);
+      const approve = /^Approve:\n(https:\/\/dash\.example\.test\/v1\/approve\/\S+)$/m.exec(m.text)?.[1];
+      assert.ok(approve, m.text);
+      assert.ok(m.text.includes(`Reject: ${approve}&decision=reject`), m.text);
+      assert.ok(m.text.includes("Open the run: https://dash.example.test/dashboard/desk/runs/run-x"));
+      assert.ok(m.html.includes(approve.replace(/&/g, "&amp;")), "the signed link is whole in the button");
+
+      const two = { ...one, steps: [one.steps[0], { ...one.steps[0], agent: "editor" }] };
+      await sendRunNotification("acme", "desk", two);
+      assert.equal([...sent[1].html.matchAll(button)].length, 0, "neither gate is favoured");
+      assert.equal((sent[1].text.match(/^Approve: https/gm) ?? []).length, 2);
+      assert.equal((sent[1].text.match(/^Reject: https/gm) ?? []).length, 2);
+
+      await sendRunNotification("acme", "desk", run("failed"));
+      assert.deepEqual([...sent[2].html.matchAll(button)].map((x) => x[1]), ["Open the run"]);
+      assert.match(sent[2].text, /^run: run-x$/m);
+    } finally {
+      globalThis.fetch = real;
+      for (const [k, v] of [["FOLDRUN_RESEND_API_KEY", was.key], ["FOLDRUN_PUBLIC_URL", was.url], ["FOLDRUN_SECRET_KEY", was.secret]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+  }));

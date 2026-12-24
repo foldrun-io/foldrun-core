@@ -28,6 +28,7 @@ import { opsError } from "./ops-log.ts";
 import crypto from "node:crypto";
 import { platform, type MailFace } from "./platform.ts";
 import { installKey, publicUrl } from "./webhook.ts";
+import { contentFromText, mailLangOf, renderMail, type MailBlock, type MailBrand, type MailLang, type RenderedMail } from "./mail-layout.ts";
 
 export type MailCategory =
   | "security"
@@ -215,7 +216,13 @@ export interface MailMessage {
   mail: { key: string; from: string };
   to: string | string[];
   subject: string;
+  /** The words. Always sent in the shared layout (mail-layout.ts): as HTML,
+   *  and as the plain-text copy made from the same blocks. */
   text: string;
+  /** The body's blocks, when the message has a shape its text cannot say
+   *  (contentFromText reads the rest from `text`). */
+  blocks?: MailBlock[];
+  /** @deprecated ignored since FOL-536: every mail goes out in the layout. */
   html?: string;
   /** Reuse both values from the same durable event when retrying. */
   idempotency?: { key: string; createdAt: number };
@@ -316,6 +323,69 @@ function notePlatformSent(tenant: string, category: string, n: number, now = new
   platformSent.set(k, (platformSent.get(k) ?? 0) + n);
 }
 
+/** Why this person got the mail: the footer's first line. */
+const REASON: Record<MailLang, Record<MailCategory, (brand: string) => string>> = {
+  en: {
+    security: (b) => `You got this email because this address is used on ${b}.`,
+    invites: (b) => `You got this email because of an invitation on ${b}.`,
+    billing: (b) => `You got this email because you handle billing for an organization on ${b}.`,
+    account: (b) => `You got this email because it is about your organization on ${b}.`,
+    "run-alerts": () => "You got this email because a project sends its run alerts to this address.",
+    approvals: () => "You got this email because a project sends its approval requests to this address.",
+    "low-balance": (b) => `You got this email because you handle billing for an organization on ${b}.`,
+    "product-updates": (b) => `You got this email because you follow news about ${b}.`,
+  },
+  fa: {
+    security: (b) => `این ایمیل را گرفتید چون این نشانی در ${b} استفاده شده است.`,
+    invites: (b) => `این ایمیل برای دعوتی در ${b} برای شما فرستاده شد.`,
+    billing: (b) => `این ایمیل را گرفتید چون امور مالی سازمانی در ${b} با شماست.`,
+    account: (b) => `این ایمیل دربارهٔ سازمان شما در ${b} است و برای همین برای شما فرستاده شد.`,
+    "run-alerts": () => "این ایمیل را گرفتید چون اعلان اجراهای یک پروژه به این نشانی فرستاده می‌شود.",
+    approvals: () => "این ایمیل را گرفتید چون درخواست‌های تأیید یک پروژه به این نشانی فرستاده می‌شود.",
+    "low-balance": (b) => `این ایمیل را گرفتید چون امور مالی سازمانی در ${b} با شماست.`,
+    "product-updates": (b) => `این ایمیل را گرفتید چون خبرهای ${b} را دنبال می‌کنید.`,
+  },
+};
+
+/** foldrun's own brand for a mail, on this install. Its mark is a picture the
+ *  dashboard serves, so an install that does not know its address shows the name. */
+export function foldrunMailBrand(): MailBrand {
+  const base = publicUrl();
+  const logoUrl = base && /^https?:\/\//i.test(base) ? `${base}/mail/foldrun.png` : "";
+  return {
+    name: "foldrun", domain: "foldrun.io", ink: "#0A0A0A", paper: "#FAFAFA", accent: "#0A0A0A", logoUrl, ...(logoUrl ? {} : { nameOnly: true }),
+    fontUrl: "", dashboard: base ?? "https://foldrun.io", console: "", support: "hello@foldrun.io",
+  };
+}
+
+/** The brand of a face that names none: what its sender and address say, never foldrun's. */
+function brandOfSender(from: string, origin: string | null): MailBrand {
+  const address = (/<([^<>]+)>\s*$/.exec(from)?.[1] ?? from).trim();
+  const name = from.replace(/<[^<>]*>\s*$/, "").trim().replace(/^"|"$/g, "") || address;
+  let domain = address.split("@")[1] ?? "";
+  try { if (origin) domain = new URL(origin).hostname; } catch { /* the address's own */ }
+  return { ...foldrunMailBrand(), name, domain, logoUrl: "", nameOnly: true, dashboard: origin ?? "", support: address };
+}
+
+/** One message in the shared layout: what sendMail posts, and what a preview shows. */
+export function mailLayout(
+  m: Pick<MailMessage, "subject" | "text" | "blocks" | "category">,
+  face: Pick<MailFace, "brand" | "lang"> | null = null,
+  links: { page: string; oneClick: string; manage: string; workspace?: string | null } | null = null,
+): RenderedMail {
+  const brand = face?.brand ?? foldrunMailBrand();
+  const lang = mailLangOf(`${m.subject}\n${m.text}`, face?.lang ?? "en");
+  const required = isRequiredCategory(m.category);
+  const content = contentFromText(m.subject, m.text, lang, { codes: m.category === "security", notes: required });
+  return renderMail({
+    subject: m.subject, ...content, ...(m.blocks ? { blocks: m.blocks } : {}),
+    reason: REASON[lang][m.category](brand.name),
+    ...(links ? { unsubscribe: links.page, oneClick: links.oneClick, manage: links.manage } : {}),
+    // Off for one project only: the link says so.
+    ...(links?.workspace ? { unsubscribeLabel: lang === "fa" ? `لغو این ایمیل‌ها برای پروژهٔ ${links.workspace}` : `Stop ${mailCategory(m.category)?.label.toLowerCase()} from ${links.workspace}` } : {}),
+  }, lang, brand);
+}
+
 export async function sendMail(message: MailMessage): Promise<MailResult> {
   // The team's own face (platform.mailFace: CloudAgent's sender and address
   // for a CloudAgent team): its sender, and where its unsubscribe links go.
@@ -323,14 +393,16 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
   const ownKey = message.mail.key;
   let m: MailMessage;
   let origin: string | null;
+  let face: MailFace | null;
   try {
-    const face = message.face !== undefined ? message.face : ((await platform.mailFace?.(message.tenant)) ?? null);
+    face = message.face !== undefined ? message.face : ((await platform.mailFace?.(message.tenant)) ?? null);
     // The face picks the From, and the key only for the install's own mail (a brand with a mail account of
     // its own: CloudAgent's key goes with CloudAgent's From, or its sends are refused). An account's own key
     // is never swapped. The caps follow the key the caller chose: every platform key is capped alike.
     const worn = face ? face.sender({ ...message.mail }) : null;
     const platformKey = platformMailKeys().has(message.mail.key.trim());
     m = worn ? { ...message, mail: { key: platformKey && platformMailKeys().has(worn.key.trim()) ? worn.key : message.mail.key, from: worn.from } } : message;
+    if (face && !face.brand) face = { ...face, brand: brandOfSender(m.mail.from, face.origin) };
     origin = face?.origin ? face.origin.replace(/\/+$/, "") : null;
   } catch (err) {
     opsError("mail.face_unreadable", err, { tenant: message.tenant, kind: message.category, outcome: "not_sent" });
@@ -355,7 +427,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
   let status: number | undefined;
   let error: string | undefined;
 
-  const post = async (to: string[], headers: Record<string, string>, footer: string, key?: string) => {
+  const post = async (to: string[], mail: RenderedMail, headers: Record<string, string>, key?: string) => {
     try {
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
@@ -367,8 +439,8 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
           from: m.mail.from,
           to: to.length === 1 ? to[0] : to,
           subject: m.subject,
-          text: m.text + footer,
-          ...(m.html ? { html: m.html } : {}),
+          text: mail.text,
+          html: mail.html,
           ...(Object.keys(headers).length ? { headers } : {}),
         }),
         signal: AbortSignal.timeout(8000),
@@ -389,7 +461,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
   if (required) {
     if (capped && all.length > allowance) return { ok: false, error: overCap, sent: [], suppressed: [] };
     if (capped) notePlatformSent(m.tenant, allowanceCategory, all.length);
-    if (all.length) await post(all, {}, "", m.idempotency?.key);
+    if (all.length) await post(all, mailLayout(m, face), {}, m.idempotency?.key);
     return { ok: all.length > 0 && sent.length === all.length, status, error, sent, suppressed, from: m.mail.from };
   }
 
@@ -410,13 +482,10 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     const claim = { tenant: m.tenant, email: to, category: m.category, workspace: mailCategory(m.category)?.perWorkspace ? workspace : null };
     const issuedAt = m.idempotency?.createdAt ?? Date.now();
     const links = unsubscribeLinks(claim, issuedAt, origin);
-    const label = mailCategory(m.category)?.label.toLowerCase() ?? m.category;
-    const footer = links
-      ? `\n\n—\nStop ${label}${claim.workspace ? ` from ${claim.workspace}` : ""}: ${links.page}\n`
-      : "";
+    const mail = mailLayout(m, face, links && { ...links, manage: `${origin ?? publicUrl()}/dashboard/profile?tab=notifications`, workspace: claim.workspace });
     const key = m.idempotency && crypto.createHash("sha256")
       .update(JSON.stringify([m.idempotency.key, to])).digest("hex");
-    await post([to], unsubscribeHeaders(claim, issuedAt, origin), footer, key);
+    await post([to], mail, unsubscribeHeaders(claim, issuedAt, origin), key);
   }
   const wanted = all.length - suppressed.length;
   return { ok: sent.length === wanted, status, error, sent, suppressed, from: m.mail.from };
