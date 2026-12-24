@@ -11,7 +11,7 @@ export const generateName = (name: unknown, format: string): name is string =>
 
 export const GENERATE_HELP = [
   "Create one file. Input is exactly one of markdown, spec or files.",
-  "markdown: txt, md, docx, pdf, png, pptx (slides separated by ---).",
+  "markdown: txt, md, docx, pdf, png, pptx (a slide at each # or ## heading).",
   "spec: {rows: [[…]]} for csv and xlsx; {text} for txt, docx and pdf; any JSON for json; {svg} for svg and png; {html, width?, height?, artboard?} for a designed page as pdf or png (self-contained: no scripts, nothing from the internet).",
   "A deck as pptx, pdf (one page a slide) or png (every slide on one picture): {slides: [{layout?, title?, body?, notes?, …}], accent?: \"#RRGGBB\", footer?, dir?: rtl | ltr}. layout: title, section, content, columns, quote, numbers, table, chart, image, closing.",
   "files: [{name, base64}] for zip.",
