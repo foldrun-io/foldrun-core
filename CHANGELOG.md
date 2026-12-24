@@ -13,6 +13,29 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [96.1.0] — 2026-12-24
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepAttempt` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `AssertionResult` from `@foldrun/core`
+- `CaseResult` from `@foldrun/core`
+- `EvalResult` from `@foldrun/core`
+- `EvalHistoryEntry` from `@foldrun/core`
+- `Grade` from `@foldrun/core`
+- `GradeSummary` from `@foldrun/core`
+- `CompareConfigResult` from `@foldrun/core`
+- `ProbeReport` from `@foldrun/core`
+
+### New in the public API
+
+- `pricedCost` from `@foldrun/core`
+
+- A step's cost is the list price of the model that ran, not the SDK's guess (#623) ([1c2403f](https://github.com/foldrun-io/foldrun-core/commit/1c2403f))
+
 ## [96.0.0] — 2026-12-24
 
 ### Breaking changes
