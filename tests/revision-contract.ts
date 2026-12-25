@@ -723,6 +723,18 @@ export function revisionContract(label: string, make: () => Promise<Harness>): v
     await deps.revisions.move(from.tenant, "nothing-here", "nowhere");
   });
 
+  t("drop with keepFiles: the history goes, the index of the stored files stays (a rename, before they moved)", async (_h, deps) => {
+    const ws = fresh();
+    await publish(deps, (await edit(deps, ws, null, { "memory/a.md": "1" })).input);
+    const file = { path: "in/one.txt", sha: "a".repeat(64), size: 3, mime: "text/plain", updatedAt: new Date().toISOString(), by: "a@acme.test" };
+    assert.equal(await deps.revisions.putFile(ws, file, null), true);
+    await deps.revisions.drop({ ...ws, keepFiles: true });
+    assert.equal(await deps.revisions.head(ws), null);
+    assert.deepEqual((await deps.revisions.files(ws)).map((f) => f.path), ["in/one.txt"]);
+    await deps.revisions.drop(ws);
+    assert.deepEqual(await deps.revisions.files(ws), []);
+  });
+
   t("prune: removes the named revisions of one head, never the head, never the other head", async (_h, deps) => {
     const ws = fresh();
     const sws = { ...ws, scope: "state" as const };

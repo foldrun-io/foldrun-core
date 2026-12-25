@@ -166,6 +166,17 @@ test("a rename carries the history: the new name has it, the old name has none, 
   assert.equal((await inner.revisions({ tenant: T, workspace: "desk" })).length, 1);
 });
 
+test("a rename never drops the old name's stored files: they move after the folder", async () => {
+  await make("desk", { "memory/a.md": "a\n" });
+  const dropped: Parameters<RevisionStore["drop"]>[0][] = [];
+  const drop = inner.drop.bind(inner);
+  inner.drop = (target) => { dropped.push(target); return drop(target); };
+  await renameWorkspaceAsync(T, "desk", "bench");
+  const old = dropped.filter((d) => d.workspace === "desk");
+  assert.ok(old.length, "what is left under the old name is dropped");
+  assert.ok(old.every((d) => d.keepFiles), "never with the index of the stored files");
+});
+
 test("changes queued for the old name follow the rename and commit under the new one", async () => {
   await make("desk", { "memory/a.md": "a\n" });
   writeWorkspaceFile(T, "desk", "memory/queued.md", "queued\n", { by: "test" });

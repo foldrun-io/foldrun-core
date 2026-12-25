@@ -2247,7 +2247,9 @@ async function moveUnlocked(tenant: string, from: string, to: string, prepared: 
   if (driver.kind === "s3") await driver.removePrefix!(stagingPrefix(tenant, from));
   port?.docs?.drop(tenant, from, STORAGE_UPLOADS_DOC, null);
   if (!fs.existsSync(/*turbopackIgnore: true*/ src) && !(port && port.fileList(tenant, from).length)) {
-    if (prepared && driver.kind === "s3") await driver.removePrefix!(blobKey(tenant, from, ""));
+    // A retry after the index moved: the old objects may go. With no file under
+    // either name the index may have been lost, so the objects are kept.
+    if (prepared && driver.kind === "s3" && port?.fileList(tenant, to).length) await driver.removePrefix!(blobKey(tenant, from, ""));
     return;
   }
   const shas = driver.kind === "fs" ? [] : [...new Set(readIndex(tenant, from).files.map((f) => f.sha))];
