@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.0] — 2026-12-25
+
+- A refused project name says project, not workspace ([acd9530](https://github.com/foldrun-io/foldrun-core/commit/acd9530))
+
+### fix
+
+- a step a rerun kept counts once, in the run that did it ([f34d1f5](https://github.com/foldrun-io/foldrun-core/commit/f34d1f5))
+
 ## [99.2.0] — 2026-12-25
 
 ### Widened in the public API
