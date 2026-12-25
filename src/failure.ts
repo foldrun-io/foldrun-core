@@ -438,7 +438,7 @@ export function explainFailure(reason: string, step?: FailedStepLike | null, ctx
     };
   }
 
-  const lastError = step?.events.filter((e) => e.type === "error").at(-1);
+  const lastError = step?.events.filter(isFailureError).at(-1);
   if (lastError?.check || facts?.check || /^verify\b|^output: json|^schema:/.test(text)) {
     return { class: "user_code_error", kind: "check", message: `The agent's check did not hold: ${firstSentence(text)}`, fix: "Read the agent's reply against what the check asks; change the check or the agent's instructions." };
   }
@@ -509,7 +509,14 @@ function eventsBetween(step: FailedStepLike, from: number, to: number): FailedSt
   });
 }
 
-const lastError = (events: FailedStepLike["events"]) => events.filter((e) => e.type === "error").at(-1)?.text;
+/** An error that can be why a step failed. Runs saved before 25 Dec 2026 hold the
+ *  note on output files that were not kept as an error, written after the step
+ *  had ended: it hid the real reason (now an `info` line, run-outputs.ts noteRefused). */
+function isFailureError(e: { type: string; text: string }): boolean {
+  return e.type === "error" && !/^outputs: .*\bnot kept\b/.test(e.text);
+}
+
+const lastError = (events: FailedStepLike["events"]) => events.filter(isFailureError).at(-1)?.text;
 
 /** The step as its last try saw it (FOL-657): only the events from that
  *  try's start on (its own, and what the runner wrote after it), so a site

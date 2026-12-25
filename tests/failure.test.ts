@@ -519,3 +519,19 @@ test("optional steps need a platform diagnosis, not the catch-all platform_error
   assert.equal(failsRun({ ...writer, subagentOf: "scout" }), false);
   assert.equal(runFailure({ ...run(writer), steps: [optional("agent gave up"), writer] })?.kind, "platform");
 });
+
+test("a note on output files that were not kept is never why a step failed (run-my2ihude-8rw7, 25 Dec 2026)", () => {
+  const why = "verify `matches: ^GOOD` → no match";
+  const note = "outputs: video-checker/f/f02.png was not kept: its name cannot be stored (differs from another file of this agent only by upper and lower case)";
+  const at = (s: number) => `2026-12-25T05:23:${String(s).padStart(2, "0")}.000Z`;
+  const step = {
+    agent: "reel-poster", status: "failed", startedAt: at(0), finishedAt: at(21),
+    tries: [{ status: "failed", startedAt: at(0), finishedAt: at(21), error: why }],
+    events: [{ t: at(16), type: "error", text: why }, { t: at(25), type: "error", text: note }],
+  } as unknown as StepRecord;
+  assert.equal(stepFailure(step)?.reason, why);
+  assert.equal(stepFailure(step)?.kind, "check");
+  assert.equal(attemptFailure(step, 0)?.reason, why);
+  const run = { id: "r", flow: "f", status: "failed", steps: [step], startedAt: at(0), finishedAt: at(21) } as unknown as RunRecord;
+  assert.equal(runFailure(run)?.reason, why);
+});

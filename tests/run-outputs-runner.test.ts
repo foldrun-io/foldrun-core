@@ -69,7 +69,7 @@ test("on: an over-cap file is refused, on the run and in the step's trail, and n
     assert.equal(run.status, "completed", "a refused file does not fail the run");
     assert.deepEqual(run.outputsRefused, [{ agent: "writer", path: "huge.bin", bytes: 2 * MIB, reason: "file-cap", limit: MIB }]);
     assert.equal(run.outputsRefusedCount, 1);
-    assert.ok(run.steps[0].events.some((e) => e.type === "error" && /outputs: writer\/huge\.bin \(2\.0 MiB\) was not kept: a file may be at most 1\.0 MiB/.test(e.text)));
+    assert.ok(run.steps[0].events.some((e) => e.type === "info" && /outputs: writer\/huge\.bin \(2\.0 MiB\) was not kept: a file may be at most 1\.0 MiB/.test(e.text)));
     assert.deepEqual((await listRunOutputs("acme", "desk", run.id)).map((f) => f.path), ["small.txt"]);
     const onVolume = path.join(workspaceDir("acme", "desk"), "runs", run.id, "outputs");
     assert.equal(fs.existsSync(onVolume), false);
@@ -107,7 +107,7 @@ test("on a pod's own disk (localDisk) a failed publish does NOT fall back to the
     await inWorkspace("write: report.md => # done\nfinished", dead, async ({ run }) => {
       assert.equal(run.status, "completed", "bookkeeping does not fail a finished run");
       assert.equal(fs.existsSync(path.join(workspaceDir("acme", "desk"), "runs", run.id, "outputs")), false, "nothing copied to the volume");
-      assert.ok(run.steps[0].events.some((e) => e.type === "error" && /outputs: writer's outputs were not kept/.test(e.text)));
+      assert.ok(run.steps[0].events.some((e) => e.type === "info" && /outputs: writer's outputs were not kept/.test(e.text)));
     });
   } finally {
     setLocalDiskGate(null);
