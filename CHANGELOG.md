@@ -13,6 +13,22 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.2.0] — 2026-12-25
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunSummaryStep` from `@foldrun/core`
+
+### New in the public API
+
+- `isQuestionStep` from `@foldrun/core`
+
+### fix
+
+- whoever started a run may answer its ask: step ([34977ef](https://github.com/foldrun-io/foldrun-core/commit/34977ef))
+
 ## [99.1.0] — 2026-12-24
 
 ### ops log
