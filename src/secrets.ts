@@ -1009,12 +1009,16 @@ export function retargetSecretWorkspaces(tenant: string, from: string, to: strin
   return { changed, failed };
 }
 
-export function deleteSecret(tenant: string, name: string, workspace?: string) {
+/** False when that vault (the organization's, or one project's) holds no such name. */
+export function deleteSecret(tenant: string, name: string, workspace?: string): boolean {
+  let held = false;
   mutateVault(tenant, workspace, (all) => {
-    if (!(name in all)) return null;
+    held = Object.hasOwn(all, name);
+    if (!held) return null;
     delete all[name];
     return all;
   });
+  return held;
 }
 
 export interface SecretEntry {
