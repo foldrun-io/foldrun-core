@@ -211,7 +211,7 @@ function workspacesRoot(tenant: string) {
 export { isSafeName } from "./tool-names.ts";
 
 export function assertSafeName(name: string, kind: string) {
-  if (!isSafeName(name)) throw new Error(`invalid ${kind} "${name}" — kebab-case only`);
+  if (!isSafeName(name)) throw new Error(`invalid ${kind === "workspace" ? "project" : kind} "${name}" — kebab-case only`);
 }
 
 /**
