@@ -145,6 +145,16 @@ test("a folder with an underscore in its name is deleted whole, like any other",
     assert.deepEqual(rev.paths.sort(), ["tools/old_tool/run.mjs", "tools/old_tool/tool.md"]);
   }));
 
+test("a hook is one thing too: its folder goes whole, and a second delete says there was nothing", () =>
+  withData(() => {
+    saveWorkspace("acme", "desk", [{ path: "AGENTS.md", content: AGENTS }]);
+    writeWorkspaceFile("acme", "desk", "hooks/guard/hook.md", "---\nname: guard\non: tool.call\nrun: run.mjs\n---\n");
+    writeWorkspaceFile("acme", "desk", "hooks/guard/run.mjs", "console.log(1)\n");
+    assert.equal(deleteWorkspacePath("acme", "desk", "hooks/guard", { by: "matt@example.com" }), true);
+    assert.deepEqual(listRevisions("acme", "desk")[0].paths.sort(), ["hooks/guard/hook.md", "hooks/guard/run.mjs"]);
+    assert.equal(deleteWorkspacePath("acme", "desk", "hooks/guard"), false);
+  }));
+
 // ----------------------------------------------------------- attribution
 
 test("an eval on a workspace that never saw git is attributed to its latest revision", () =>
