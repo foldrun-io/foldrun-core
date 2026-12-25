@@ -3535,12 +3535,12 @@ export function assertDeletable(tenant: string, workspace: string, rel: string):
     }
     throw new Error(anchored);
   }
-  // Whole-folder units: an agent, a skill, a folder tool. Each is one thing
+  // Whole-folder units: an agent, a skill, a folder tool, a hook. Each is one thing
   // to its reader, so each is one thing to delete.
   // An underscore is allowed in the folder's name: a tool called
   // `my_tool` is one thing too, and its tool.md is refused alone above.
   if (/^agents\/[a-z0-9_-]+$/.test(norm) ||
-      /^(skills|tools)\/[a-z0-9_-]+$/.test(norm) ||
+      /^(skills|tools|hooks)\/[a-z0-9_-]+$/.test(norm) ||
       /^agents\/[a-z0-9_-]+\/skills\/[a-z0-9_-]+$/.test(norm)) {
     // The last part may be a link — rmSync removes the link, not what it
     // names — but a linked folder ABOVE it would delete outside.
