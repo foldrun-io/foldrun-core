@@ -340,3 +340,8 @@ test("captured calls on the volume: ids are plain names; a call lands in runs/<r
     seen.set(key, id);
   }
 }));
+
+test("a refused project name is called a project, the word customers see", () => {
+  assert.throws(() => assertSafeName("Not Safe", "workspace"), /^Error: invalid project "Not Safe" — kebab-case only$/);
+  assert.throws(() => assertSafeName("Not Safe", "flow"), /invalid flow "Not Safe"/);
+});

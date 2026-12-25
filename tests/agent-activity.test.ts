@@ -153,3 +153,14 @@ test("a cost that is an estimate stays marked in an agent's history and in the r
     assert.deepEqual(runFromSummary(summarizeRun(run)).steps.map((s) => s.costEstimated), [true, undefined]);
   });
 });
+
+test("a step a rerun kept is a row of that run and costs nothing there", () =>
+  withAccount(() => {
+    const at = (h: number) => new Date(Date.parse("2026-12-25T00:00:00Z") + h * 3_600_000).toISOString();
+    const run = (id: string, h: number, over: object) =>
+      writeRun("acme", "desk", { id, flow: "daily", status: "completed", startedAt: at(h), finishedAt: at(h), steps: [step("writer", "Done.", { costUsd: 0.02, ...over })] } as RunRecord);
+    run("first", 1, {});
+    run("again", 2, { carriedFrom: "first" });
+    run("answered", 3, { reusedFrom: "first" });
+    assert.deepEqual(listAgentSteps("acme", "desk", "writer").map((s) => [s.runId, s.costUsd ?? 0]), [["answered", 0], ["again", 0], ["first", 0.02]]);
+  }));

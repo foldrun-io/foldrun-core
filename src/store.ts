@@ -211,7 +211,7 @@ function workspacesRoot(tenant: string) {
 export { isSafeName } from "./tool-names.ts";
 
 export function assertSafeName(name: string, kind: string) {
-  if (!isSafeName(name)) throw new Error(`invalid ${kind} "${name}" — kebab-case only`);
+  if (!isSafeName(name)) throw new Error(`invalid ${kind === "workspace" ? "project" : kind} "${name}" — kebab-case only`);
 }
 
 /**
@@ -6661,8 +6661,10 @@ export function deniedPaths(step: Pick<StepRecord, "events">): number {
 export function listAgentSteps(tenant: string, workspace: string, agent: string): AgentStep[] {
   const out: AgentStep[] = [];
   for (const run of listRuns(tenant, workspace)) {
-    for (const step of run.steps) {
+    const metered = meteredSteps(run);
+    for (const [i, step] of run.steps.entries()) {
       if (step.agent !== agent) continue;
+      const here = metered[i]!;
       // A fan-out template expands into instances and produces nothing
       // itself; listing it would be a row that never has a result.
       if (step.status === ("expanded" as StepRecord["status"])) continue;
@@ -6674,7 +6676,9 @@ export function listAgentSteps(tenant: string, workspace: string, agent: string)
         headline: stepHeadline(step),
         instruction: step.instruction,
         stepStatus: step.status,
-        costUsd: step.costUsd,
+        // What it cost in this run: a step a rerun kept was paid for in the
+        // run that did it, and is on that run's row.
+        costUsd: here.carriedFrom || here.reusedFrom ? null : here.costUsd,
         ...(step.costEstimated ? { costEstimated: true as const } : {}),
         item: step.item,
         denied: deniedPaths(step),
