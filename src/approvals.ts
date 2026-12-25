@@ -11,7 +11,7 @@
 // it.
 
 import crypto from "node:crypto";
-import { hookGateOpen, readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readRunFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord, type StepGate } from "./store.ts";
+import { hookGateOpen, readRun, readRunStamped, writeRunAsync, writeRunIfUnchanged, readRunFlow, mayApprove, type FlowInfo, type RunEvent, type RunRecord, type StepGate, type StepRecord } from "./store.ts";
 import { platform } from "./platform.ts";
 import { approveToken, eventToken, installKey } from "./webhook.ts";
 import { budgetAmountProblem, budgetGateOpen, raisedBudget, BUDGET_MAX_USD, usd } from "./run-budget.ts";
@@ -323,7 +323,9 @@ export async function decideApproval(
     );
   }
   if (hookGate) assertMayDecideHookGate(tenant, workspace, run, d);
-  else assertMayDecide(tenant, workspace, run, d);
+  // One real gate among those this decision closes makes it an approval: an
+  // unnamed decision never carries a gate through beside a question.
+  else assertMayDecide(tenant, workspace, run, d, { question: waiting.every(({ s }) => isQuestionStep(s)) });
 
   const note = typeof d.note === "string" ? d.note.trim() : "";
   const reason = (typeof d.reason === "string" ? d.reason.trim() : "") || note;
@@ -633,6 +635,16 @@ async function decideBudget(
 }
 
 /**
+ * Is this step a question (`ask:`) and nothing more? Its answer informs the
+ * step; it does not sign anything off, so whoever started the run may give it.
+ * A step that also asks for approval (`!`, `approve: true`), waits on an
+ * event, or is held by a hook or by the run's budget is not one.
+ */
+export function isQuestionStep(s: Pick<StepRecord, "status" | "ask" | "approve" | "waitFor" | "gate" | "budgetGate">): boolean {
+  return !!s.ask?.trim() && !s.approve && s.waitFor !== "event" && !hookGateOpen(s) && !budgetGateOpen(s);
+}
+
+/**
  * The two rules a person's decision has to pass. A token-bearing door — the
  * emailed link, an external event — carries no actor and is not checked
  * here: possession of a token derived from the run is its own authority,
@@ -641,14 +653,15 @@ async function decideBudget(
  * Throws 403, which the routes surface verbatim: a refusal that does not say
  * which rule refused sends someone to the wrong settings page.
  */
-function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: ApprovalDecision, kind: { budget?: boolean } = {}): void {
+function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: ApprovalDecision, kind: { budget?: boolean; question?: boolean } = {}): void {
   if (!d.actor) return;
   const email = (d.actor.email ?? "").trim().toLowerCase();
   // Rejecting your own run is always allowed: stopping something you started
   // needs no second opinion, and the gate's whole purpose is that it does
   // not proceed. Only approval needs someone else — except at a budget gate
-  // (FOL-669), the starter's own cap on their own run.
-  if (d.decision === "approve" && !kind.budget && email && run.startedBy && run.startedBy === email) {
+  // (FOL-669), the starter's own cap on their own run, and at a question
+  // (`ask:`), which the starter often knows best. approvers: holds for both.
+  if (d.decision === "approve" && !kind.budget && !kind.question && email && run.startedBy && run.startedBy === email) {
     throw new ApprovalError(
       "you started this run — an approval gate asks a second person, so someone else has to answer it",
       403,
