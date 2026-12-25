@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.2] — 2026-12-25
+
+### docs
+
+- the starter's flow example has no {{topic}}, which nothing fills in ([f7f7db6](https://github.com/foldrun-io/foldrun-core/commit/f7f7db6))
+
 ## [99.3.1] — 2026-12-25
 
 ### fix
