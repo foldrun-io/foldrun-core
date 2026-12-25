@@ -465,7 +465,7 @@ compute: { vcpu: 4, memory: 8Gi, disk: 40Gi }  # optional: what one run may hold
 a2a: { publish: false }  # true: outside agents may call it over A2A (admin only; callers need an A2A key; an agent with a secret and Bash needs accept_risk: [agent])
 ---
 
-1. [[researcher]] — Find three sources on {{topic}}.
+1. [[researcher]] — Find three sources on the topic you are given.
 2. [[writer]] — Draft from what the researcher found.
    retry: {times: 1, model: opus, effort: high}
    verify: judge: the draft cites every source
