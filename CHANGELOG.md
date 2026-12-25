@@ -13,6 +13,15 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.5] — 2026-12-25
+
+- fix(failure): saved runs with the note keep their stop and check; koder still shows a file that was not kept ([bf5969c](https://github.com/foldrun-io/foldrun-core/commit/bf5969c))
+- fix(failure): a note on files that were not kept no longer hides why a step failed ([5616802](https://github.com/foldrun-io/foldrun-core/commit/5616802))
+
+### test
+
+- the note on files that were not kept is an info line ([094d330](https://github.com/foldrun-io/foldrun-core/commit/094d330))
+
 ## [99.3.4] — 2026-12-25
 
 ### fix
