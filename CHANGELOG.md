@@ -13,6 +13,37 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [100.0.0] — 2026-12-25
+
+### Breaking changes
+
+- `BrowseSettings` from `@foldrun/core` — engine changed
+- `BrowseSettings` from `@foldrun/core/providers` — engine changed
+
+### New in the public API
+
+- `BROWSE_ENVIRONMENT` from `@foldrun/core`
+- `ENVIRONMENT_LAUNCH_KEYS` from `@foldrun/core`
+- `ENVIRONMENT_NOT_LIVE` from `@foldrun/core`
+- `ENVIRONMENT_SCREEN_KEYS` from `@foldrun/core`
+- `environmentNotLive` from `@foldrun/core`
+- `environmentPairProblem` from `@foldrun/core`
+- `readEnvironmentValue` from `@foldrun/core`
+- `BrowseEnvironment` from `@foldrun/core`
+- `BROWSE_SETTING_KEYS` from `@foldrun/core`
+- `BROWSE_ENVIRONMENT` from `@foldrun/core/providers`
+- `ENVIRONMENT_LAUNCH_KEYS` from `@foldrun/core/providers`
+- `ENVIRONMENT_NOT_LIVE` from `@foldrun/core/providers`
+- `ENVIRONMENT_SCREEN_KEYS` from `@foldrun/core/providers`
+- `environmentNotLive` from `@foldrun/core/providers`
+- `environmentPairProblem` from `@foldrun/core/providers`
+- `readEnvironmentValue` from `@foldrun/core/providers`
+- `BrowseEnvironment` from `@foldrun/core/providers`
+- `BROWSE_SETTING_KEYS` from `@foldrun/core/providers`
+
+- The local checks clean up their own temporary files ([f254356](https://github.com/foldrun-io/foldrun-core/commit/f254356))
+- The browser's environment: screen, touch, speed, clock, sensors and more in web.browse ([bb8f546](https://github.com/foldrun-io/foldrun-core/commit/bb8f546))
+
 ## [99.3.7] — 2026-12-25
 
 ### fix
