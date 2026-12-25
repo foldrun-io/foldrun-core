@@ -34,7 +34,8 @@ for (const f of ["engine-loop.ts", "engine-common.ts", "mcp-specs.ts"]) {
 
 test("model-names.ts brings resolveModel and resolveEffort without the rest of core", async () => {
   const got = loads(src("model-names.ts")).filter((u) => u.startsWith("file:"));
-  assert.deepEqual(got.map((u) => u.split("/src/").pop()).sort(), ["frontmatter-fields.ts", "model-names.ts"]);
+  // browse-environment.ts: a table and its reader, which imports nothing, for the field list.
+  assert.deepEqual(got.map((u) => u.split("/src/").pop()).sort(), ["browse-environment.ts", "frontmatter-fields.ts", "model-names.ts"]);
   const m = await import("../src/model-names.ts");
   assert.equal(m.resolveModel("opus-5.5"), "claude-opus-5-5");
   assert.equal(m.retiredModelWord("small"), "haiku");

@@ -16,6 +16,8 @@
 //
 // A new field is added here first, then read.
 
+import { BROWSE_ENVIRONMENT } from "./browse-environment.ts";
+
 export const NETWORK_LEVELS = ["open", "trusted", "none"] as const;
 const PRIORITIES = ["high", "normal", "low"] as const;
 const UNITS = ["metric", "imperial"] as const;
@@ -79,6 +81,11 @@ export interface FieldSpec {
   /** Which of the four jobs it does, when it does one (set from JOB_FIELDS
    *  below, not by hand): the block it may also be written in. */
   job?: Job;
+  /** The keys inside it, where the editor and the JSON schema offer them.
+   *  Whoever validates the field still decides (validated). */
+  fields?: readonly FieldSpec[];
+  /** Or, for a map of names a person chooses, the keys inside each entry. */
+  entries?: readonly FieldSpec[];
 }
 
 /**
@@ -172,6 +179,62 @@ const MODEL_DEFAULTS: FieldSpec[] = [
 
 const COMPUTE = { key: "compute", place: "compute", type: "object" } as const;
 
+/** What one of `web.browse.identities:` takes beside the environment. */
+const IDENTITY_FIELDS = ["engine", "version", "device", "user_agent", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin"];
+const IDENTITY_ONLY: readonly FieldSpec[] = [
+  { key: "proxy", type: "string", help: "a proxy address, or the NAME of a secret holding it" },
+  { key: "headers", type: "object", help: "request headers this identity sends" },
+  { key: "geolocation", type: "string", examples: ["-33.87,151.21"], help: "latitude,longitude" },
+  { key: "permissions", type: "string", examples: ["geolocation,notifications"], help: "what pages are allowed, by name" },
+  { key: "color_scheme", type: "string", values: ["light", "dark", "no-preference"], help: "the person prefers light or dark" },
+  { key: "block", type: "string", examples: ["image,media,font"], help: "resource types not loaded" },
+];
+/** `web.browse:`, key by key. browse-settings.test.ts holds it equal to what
+ *  readBrowseSettings takes, so the editor offers nothing it would refuse. */
+const BROWSE_BASE: readonly FieldSpec[] = [
+  { key: "engine", type: "string", values: ["chromium", "chrome", "edge", "firefox", "safari", "webkit", "lightpanda", "obscura"], normalize: "lowercase", help: "which browser renders the page" },
+  { key: "version", type: ["string", "number"], examples: ["stable", "beta", "dev"], help: "a release channel, or a build the image carries" },
+  { key: "headless", type: "boolean", help: "false runs the browser with a window" },
+  { key: "device", type: "string", examples: ["iPhone 15", "Pixel 7", "iPad Mini"], help: "a phone or tablet to be: screen, touch, user agent" },
+  { key: "user_agent", type: "string", help: "the user agent every call sends" },
+  { key: "locale", type: "string", examples: ["en-US"], help: "the browser's language" },
+  { key: "timezone", type: "string", examples: ["Australia/Sydney"], help: "the browser's time zone, an IANA name" },
+  ...BROWSE_ENVIRONMENT.map((e): FieldSpec => ({
+    key: e.key, type: e.type, help: e.help,
+    ...(e.values ? { values: e.values } : {}), ...(e.examples ? { examples: e.examples } : {}),
+  })),
+  { key: "cookies", type: "string", help: "NAME of a secret: the site's sign-in cookies" },
+  { key: "cookie_domain", type: "string", examples: [".example.com"], help: "the site the cookies are for" },
+  { key: "storage", type: "string", help: "NAME of a secret: the site's signed-in Web Storage" },
+  { key: "storage_origin", type: "string", examples: ["https://www.example.com"], help: "the origin the storage is for" },
+  { key: "state", type: "string", help: "a saved login every call loads and keeps" },
+  { key: "state_key", type: "string", help: "NAME of a secret that encrypts the saved login" },
+  { key: "live", type: "boolean", help: "keep the page open between a step's calls" },
+  { key: "live_view", type: "boolean", help: "false: the page is not shown on the run page" },
+  { key: "video", type: "boolean", help: "record every call" },
+  { key: "allowed_domains", type: ["list", "string"], help: "the only sites this browser may reach" },
+  { key: "deny", type: ["list", "string"], help: "browse actions it may never take" },
+  { key: "boundaries", type: "boolean", help: "mark the page's words in every reply" },
+  { key: "init", type: ["list", "string"], help: "project scripts run in every page first" },
+  { key: "extensions", type: ["list", "string"], help: "project paths of unpacked Chrome extensions" },
+  { key: "webgpu", type: "boolean", help: "give pages WebGPU" },
+  { key: "ignore_https_errors", type: "boolean", help: "open pages whose certificate does not check out" },
+  { key: "via", type: "string", help: "a browser vendor that renders instead" },
+  { key: "key", type: "string", help: "NAME of a secret: the vendor's key" },
+  { key: "vendor_session", type: "object", help: "what the vendor's own session is asked for" },
+];
+export const BROWSE_IDENTITY_FIELDS: readonly FieldSpec[] = [
+  ...BROWSE_BASE.filter((f) => IDENTITY_FIELDS.includes(f.key) || BROWSE_ENVIRONMENT.some((e) => e.key === f.key)),
+  ...IDENTITY_ONLY,
+];
+export const BROWSE_FIELDS: readonly FieldSpec[] = [
+  ...BROWSE_BASE,
+  { key: "identities", type: "object", entries: BROWSE_IDENTITY_FIELDS, help: "named sets of these settings, chosen on a call as identity=<name>" },
+];
+const WEB_FIELDS: readonly FieldSpec[] = [
+  { key: "browse", type: ["object", "string"], fields: BROWSE_FIELDS, help: "how the browser presents itself, or a vendor's name" },
+];
+
 const AGENT: FieldSpec[] = [
   ...STEP_CAPS,
   MODEL,
@@ -195,7 +258,7 @@ const AGENT: FieldSpec[] = [
   { key: "budget", place: "budget", type: ["number", "string"], help: "USD per run" },
   { key: "limits", place: "caps", type: "object", validated: true, help: "call limits including generate.<format>, each time the agent runs" },
   { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "open | trusted | none, sites, or {level, allow, defaults}" },
-  { key: "web", type: "object", validated: true, help: "providers for the web tool's actions" },
+  { key: "web", type: "object", validated: true, fields: WEB_FIELDS, help: "providers for the web tool's actions" },
   { key: "provider", type: "object", help: "an Anthropic- or OpenAI-format endpoint for this agent" },
   { key: "runtime", place: "runtime", type: "object", help: "packages and system packages for its sandbox" },
   { key: "ask", place: "ask", type: "object", help: "{timeout} for tools: [ask]" },
@@ -217,7 +280,7 @@ const AGENTS_MD: FieldSpec[] = [
   { key: "mdagent_version", type: ["string", "number"], legacy: true, help: "older spelling of foldrun_version" },
   { key: "provider", type: "object", help: "the model endpoint every agent here uses unless it names its own" },
   { key: "runtime", place: "runtime", type: "object", help: "packages for agents that declare none" },
-  { key: "web", type: "object", validated: true, help: "web.browse defaults" },
+  { key: "web", type: "object", validated: true, fields: WEB_FIELDS, help: "web.browse defaults" },
   { key: "network", place: "network", type: ["string", "list", "object"], examples: NETWORK_LEVELS, validated: true, help: "every agent's default network" },
   { key: "limits", place: "caps", type: "object", validated: true, help: "per-agent call ceilings including generate.<format>" },
   { key: "hooks", place: "hooks", references: "hook", type: ["list", "string"], help: "hooks every agent here runs, and the runner's and platform's hooks asked for everything here: run.before, run.after, failure.before, approval.*, secret.before, network.before, notify.before, deploy.before and deploy.after (a deploy reads the copy already live)" },

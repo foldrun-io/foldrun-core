@@ -16,7 +16,7 @@ import { pathCompletion } from "./path-completions.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
 import { PROVIDERS } from "./providers.ts";
-import { FRONTMATTER, HOOK_ASK_EVENTS, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type SchemaKind } from "./frontmatter-fields.ts";
+import { FRONTMATTER, HOOK_ASK_EVENTS, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type FieldSpec, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
   /** Private files overlay the shared lists only inside their agent. */
@@ -568,9 +568,22 @@ export function completionsAt(
   const agents = vocab.agents.map((label) => ({ label, hint: "agent" }));
   const models = (vocab.models ?? []).map(({ id, hint }) => ({ label: id, hint }));
   const field = (key: string) => (step ? STEP_OPTION_SCHEMA : schemaKind ? FRONTMATTER[schemaKind] : []).find((f) => f.key === key && !f.legacy);
+  // The keys the schema lists inside a mapping (`web:` → `browse:` → …).
+  const nestedFields = (margin: number, prior: string): readonly FieldSpec[] | null => {
+    if (!margin || !schemaKind) return null;
+    const path = mappingPath(margin, prior).split(".").filter(Boolean);
+    let fields: readonly FieldSpec[] | undefined = FRONTMATTER[schemaKind];
+    for (let i = 0; i < path.length; i++) {
+      const spec: FieldSpec | undefined = fields?.find((f) => f.key === path[i]);
+      if (spec?.entries && i + 1 < path.length) { i++; fields = spec.entries; } else fields = spec?.fields;
+    }
+    return path.length && fields ? fields : null;
+  };
   const ownedField = (key: string, indent: string, prior: string) => {
     const spec = field(key);
     if (!indent || step) return spec;
+    const inside = nestedFields(indent.length, prior);
+    if (inside) return inside.find((f) => f.key === key);
     return spec?.job && mappingPath(indent.length, prior) === spec.job ? spec : undefined;
   };
   const listOptions = (key: string, indent: string, prior: string, inline: boolean): Completion[] | undefined => {
@@ -1023,6 +1036,16 @@ export function completionsAt(
       const partial = nested[2] ?? "";
       const choices = fieldsFor(path, kind).filter((c) => keys.has(c.label.split(".")[0]!));
       return keyMenu(partial, filter(choices, partial, Infinity), `${job.title} — ${job.what}`);
+    }
+  }
+
+  // 5c. A key inside a mapping whose keys the schema lists (web.browse:).
+  if (inFront && nested) {
+    const inside = nestedFields(nested[1].length, prior);
+    if (inside) {
+      const partial = nested[2] ?? "";
+      const parent = mappingPath(nested[1].length, prior);
+      return keyMenu(partial, filter(inside.map((f) => ({ label: f.key, insert: `${f.key}:${f.type === "object" ? "" : " "}`, hint: f.help })), partial, Infinity), `${parent} settings`);
     }
   }
 

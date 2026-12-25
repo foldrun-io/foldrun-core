@@ -1734,8 +1734,12 @@ FROM base AS browsers
 # roots or a distribution policy — each tried in this image, 8 Nov 2026), so
 # web browse puts the egress CA there for a step held to its network: list
 # (FOL-128). ~1 MB.
+# Fonts pages ask for by name and a Linux machine lacks: Liberation (the
+# widths of Arial, Times New Roman and Courier New), Carlito and Caladea
+# (Calibri and Cambria), and Vazirmatn for Persian. 8 MB installed, 3 MB to
+# download; a customer's own come with web.browse fonts:.
 RUN apt-get update \\
- && apt-get install -y --no-install-recommends xvfb libnss3-tools \\
+ && apt-get install -y --no-install-recommends xvfb libnss3-tools fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-vazirmatn-variable \\
  && rm -rf /var/lib/apt/lists/*
 # Google Chrome and Chrome beta come from Google's apt repository, which
 # Playwright adds; each is tried ENGINE_DOWNLOAD_ATTEMPTS times. Only on
