@@ -342,12 +342,13 @@ function persistLibraryFile(tenant: string, kind: LibraryKind, norm: string, con
   }], meta);
 }
 
+/** False when there was nothing at that path. */
 export function deleteLibraryPath(
   tenant: string,
   kind: LibraryKind,
   rel: string,
   meta: { by?: string; message?: string } = {},
-) {
+): boolean {
   const norm = path.normalize(rel);
   if (norm.startsWith("..") || path.isAbsolute(norm)) throw new Error(`illegal path: ${rel}`);
   // "." (or "./", "a/..") is the shelf itself: one call took every shared
@@ -356,7 +357,7 @@ export function deleteLibraryPath(
   const target = path.join(libraryDir(tenant, kind), norm);
   // The link itself may be removed; a linked folder above it may not be walked.
   assertLandsInside(libraryDir(tenant, kind), target, rel, false);
-  journalSourceDeletion(tenant, "@library", accountDir(tenant), `library/${kind}/${norm}`, { message: `deleted ${kind}/${norm}`, ...meta });
+  return journalSourceDeletion(tenant, "@library", accountDir(tenant), `library/${kind}/${norm}`, { message: `deleted ${kind}/${norm}`, ...meta });
 }
 
 // ---------- consumed by the runner ----------

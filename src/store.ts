@@ -3554,11 +3554,11 @@ export function assertDeletable(tenant: string, workspace: string, rel: string):
 }
 
 /** Delete the named entries without following links. A folder, its revision
- * and the ordered removals are a single recoverable source operation. */
-export function journalSourceDeletion(tenant: string, scope: string, root: string, rel: string, meta: ChangeMeta) {
+ * and the ordered removals are a single recoverable source operation. False: nothing was there. */
+export function journalSourceDeletion(tenant: string, scope: string, root: string, rel: string, meta: ChangeMeta): boolean {
   const absolute = path.join(root, rel);
   const st = fs.lstatSync(absolute, { throwIfNoEntry: false });
-  if (!st) return;
+  if (!st) return false;
   const remove: string[] = [];
   const prune: string[] = [];
   const files: RevisionFile[] = [];
@@ -3578,13 +3578,16 @@ export function journalSourceDeletion(tenant: string, scope: string, root: strin
     operationId: randomBytes(12).toString("hex"), id: newRevisionId(), commit: null,
     by: meta.by ?? "system", message: meta.message,
   } });
+  return true;
 }
 
-export function deleteWorkspacePath(tenant: string, workspace: string, rel: string, meta: ChangeMeta = {}) {
+/** False when there was nothing at that path. */
+export function deleteWorkspacePath(tenant: string, workspace: string, rel: string, meta: ChangeMeta = {}): boolean {
   const { norm, folder } = assertDeletable(tenant, workspace, rel);
   const dir = workspaceDir(tenant, workspace);
-  journalSourceDeletion(tenant, workspace, dir, norm, folder ? { message: `deleted ${norm}/`, ...meta } : meta);
+  if (!journalSourceDeletion(tenant, workspace, dir, norm, folder ? { message: `deleted ${norm}/`, ...meta } : meta)) return false;
   workspaceChanged(tenant, workspace, "write");
+  return true;
 }
 
 export function deleteWorkspace(tenant: string, workspace: string, resuming = false) {
