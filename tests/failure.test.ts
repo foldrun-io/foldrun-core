@@ -535,3 +535,14 @@ test("a note on output files that were not kept is never why a step failed (run-
   const run = { id: "r", flow: "f", status: "failed", steps: [step], startedAt: at(0), finishedAt: at(21) } as unknown as RunRecord;
   assert.equal(runFailure(run)?.reason, why);
 });
+
+test("saved runs: the note does not hide a stop, a check's own words, or carry a file name with a line break", () => {
+  const note = (name: string) => ({ t: "2026-12-25T05:23:25.000Z", type: "error", text: `outputs: w/${name} was not kept: its name cannot be stored` });
+  const stepWith = (events: object[]) => ({ agent: "w", status: "failed", events }) as unknown as StepRecord;
+  const e = (text: string, more: object = {}) => ({ t: "2026-12-25T05:23:16.000Z", type: "error", text, ...more });
+  const stopped = [e("stopped by a person"), e("sandbox ended: pod gone")];
+  assert.equal(stepFailure(stepWith([...stopped, note("a.png")]))?.kind, stepFailure(stepWith(stopped))?.kind);
+  assert.equal(stepFailure(stepWith([...stopped, note("a.png")]))?.kind, "stopped");
+  assert.equal(failureFactsOf(stepWith([e("the draft cites no source", { check: true }), note("a.png")]))?.check, true);
+  assert.equal(stepFailure(stepWith([e("verify `x` → no match"), note("a\nb.txt")]))?.reason, "verify `x` → no match");
+});
