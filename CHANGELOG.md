@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.6] — 2026-12-25
+
+- fix(generate): a file name without its ending gets it ([c5ffe6f](https://github.com/foldrun-io/foldrun-core/commit/c5ffe6f))
+
 ## [99.3.5] — 2026-12-25
 
 - fix(failure): saved runs with the note keep their stop and check; koder still shows a file that was not kept ([bf5969c](https://github.com/foldrun-io/foldrun-core/commit/bf5969c))
