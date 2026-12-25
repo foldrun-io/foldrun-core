@@ -8,7 +8,7 @@ export function isGalleryWeb(spec: { name: string; galleryWeb?: boolean }): bool
 const phases = ["setup", "service", "launch", "attach", "live", "navigate", "actions", "output", "cleanup"] as const;
 export type BrowsePhase = typeof phases[number];
 type Timed = { callId: string; phase: BrowsePhase; ms: number };
-const engines = ["chrome", "chromium", "firefox", "webkit", "lightpanda", "obscura"] as const;
+const engines = ["chrome", "chromium", "edge", "firefox", "webkit", "lightpanda", "obscura"] as const;
 export const fallbackReasons = ["architecture", "missing", "incompatible", "extensions", "webmcp"] as const;
 type Engine = typeof engines[number];
 export type BrowserLaunch = {

@@ -28,7 +28,7 @@ test("settings and a vendor travel in the same block; via: is name:", () => {
 test("an engine that does not exist is refused by name, not silently ignored", () => {
   const read = readBrowseSettings({ engine: "opera" });
   assert.match(read.error!, /web\.browse\.engine: opera/);
-  assert.match(read.error!, /chrome, firefox, safari/, "named the way the room talks, not by engine");
+  assert.match(read.error!, /chrome, edge, firefox, safari/, "named the way the room talks, not by engine");
   assert.deepEqual(webProblems({ web: { browse: { engine: "opera" } } }), [read.error]);
 });
 
@@ -241,8 +241,8 @@ test("an identity is checked with its own engine against the block it rides on",
   assert.match(webProblems({ web: { browse: { engine: "lightpanda", identities: { phone: { device: "Pixel 7" } } } } })[0], /^web\.browse\.identities\.phone\.device: device needs a browser that renders/);
 });
 
-test("six engines, chromium the default; every limited engine is one a file may name", () => {
-  assert.deepEqual([...BROWSE_ENGINES], ["chromium", "chrome", "firefox", "safari", "lightpanda", "obscura"]);
+test("seven engines, chromium the default; every limited engine is one a file may name", () => {
+  assert.deepEqual([...BROWSE_ENGINES], ["chromium", "chrome", "edge", "firefox", "safari", "lightpanda", "obscura"]);
   for (const e of Object.keys(BROWSE_ENGINE_LIMITS)) assert.equal(readBrowseSettings({ engine: e }).settings.engine, e);
   for (const e of ["lightpanda", "obscura", "firefox", "webkit"]) assert.ok(BROWSE_ENGINE_LIMITS[e].cannot.includes("live"), `${e}: live is Chromium-only`);
 });

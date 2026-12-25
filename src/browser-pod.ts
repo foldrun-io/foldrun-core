@@ -22,6 +22,7 @@
 // does anything the step start can already see needs a browser in the step
 // (lightpanda, obscura, live sessions, extensions) — slimBrowseBlocker.
 
+import { ENVIRONMENT_IN_STEP } from "./browse-environment.ts";
 import { grantedServer } from "./mcp-specs.ts";
 
 /** Set by the platform on a step it put on the slim image to browse
@@ -306,6 +307,14 @@ export function slimBrowseBlocker(env: Record<string, string | undefined>): stri
       const identities: Record<string, { version?: string }> = JSON.parse(env.FOLDRUN_BROWSER_IDENTITIES);
       if (Object.values(identities).some(identity => identity?.version)) return pinned;
     } catch { /* The browser ignores an unreadable identity map. */ }
+  }
+  const environments = [env.FOLDRUN_BROWSER_ENVIRONMENT];
+  try { for (const id of Object.values(JSON.parse(env.FOLDRUN_BROWSER_IDENTITIES || "{}") as Record<string, { environment?: string }>)) environments.push(id?.environment); } catch { /* as above */ }
+  for (const text of environments) {
+    let set: Record<string, unknown> = {};
+    try { set = JSON.parse(text || "{}") ?? {}; } catch { /* the browser refuses what it cannot read */ }
+    const own = Object.keys(set).find((k) => ENVIRONMENT_IN_STEP.includes(k) && set[k] !== "offline");
+    if (own) return `${own} is given to a browser in the agent's sandbox`;
   }
   if (env.FOLDRUN_BROWSER_EXTENSIONS) return "extensions load into a browser in the agent's sandbox";
   return null;

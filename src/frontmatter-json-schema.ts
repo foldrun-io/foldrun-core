@@ -21,7 +21,7 @@ interface Property {
   enum?: readonly string[];
   anyOf?: { type: string; pattern?: string; enum?: readonly string[]; items?: { enum: readonly string[] } }[];
   properties?: Record<string, Property>;
-  additionalProperties?: boolean;
+  additionalProperties?: boolean | Property;
 }
 
 function properties(fields: readonly FieldSpec[], jobs: boolean, showPlace: boolean): Record<string, Property> {
@@ -59,6 +59,10 @@ function properties(fields: readonly FieldSpec[], jobs: boolean, showPlace: bool
         property.anyOf = types.map((type) => type === "array" ? { type, items: { enum: f.values! } } : { type, enum: f.values });
       } else property.enum = f.values;
     }
+    // Offered, not enforced: the field's own reader decides, and it takes more
+    // (a vendor's settings, the other actions of the web tool).
+    if (f.fields) property.properties = properties(f.fields, false, false);
+    if (f.entries) property.additionalProperties = { type: "object", description: f.help, properties: properties(f.entries, false, false) };
     const members = jobs ? fields.filter((member) => member.job === f.key) : [];
     if (members.length) {
       property.properties = properties(members, false, showPlace);

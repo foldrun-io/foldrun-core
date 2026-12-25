@@ -1,3 +1,10 @@
+import {
+  BROWSE_ENVIRONMENT, ENVIRONMENT_LAUNCH_KEYS, ENVIRONMENT_NOT_LIVE, ENVIRONMENT_SCREEN_KEYS,
+  environmentAsks, environmentNotLive, environmentPairProblem, isBrowseEnvironmentKey, readEnvironmentValue, type BrowseEnvironment,
+} from "./browse-environment.ts";
+export { BROWSE_ENVIRONMENT, ENVIRONMENT_LAUNCH_KEYS, ENVIRONMENT_NOT_LIVE, ENVIRONMENT_SCREEN_KEYS, environmentNotLive, environmentPairProblem, readEnvironmentValue } from "./browse-environment.ts";
+export type { BrowseEnvironment } from "./browse-environment.ts";
+
 // The providers this runtime knows by name.
 //
 //   provider:
@@ -552,7 +559,7 @@ export interface SearchChoice {
  * single call decides — mode, actions, wait_for, block — stays in the call.
  */
 export interface BrowseSettings {
-  engine?: "chrome" | "chromium" | "firefox" | "webkit" | "lightpanda" | "obscura";
+  engine?: "chrome" | "chromium" | "edge" | "firefox" | "webkit" | "lightpanda" | "obscura";
   user_agent?: string;
   device?: string;
   locale?: string;
@@ -624,6 +631,9 @@ export interface BrowseSettings {
   /** What the vendor's own session is asked for (only with a vendor).
    *  Written `vendor_session:`; `session:` is the deprecated spelling. */
   vendor_session?: BrowseSession;
+  /** Screen, touch, preferences, speed, clock, sensors …: the keys of
+   *  BROWSE_ENVIRONMENT, written flat in the block and kept together here. */
+  environment?: BrowseEnvironment;
 }
 
 /** Every action web browse takes, which is what `deny:` may name. The
@@ -644,13 +654,16 @@ export const WEB_BROWSE_ACTIONS = [
 // browsers, and a file should read the way the room talks. Both spellings are
 // accepted forever: agents written before this keep working, and the engine
 // names remain the truth underneath (safari is WebKit, Safari's engine).
-const BROWSE_ENGINE_ALIASES: Record<string, "chrome" | "chromium" | "firefox" | "webkit" | "lightpanda" | "obscura"> = {
+const BROWSE_ENGINE_ALIASES: Record<string, NonNullable<BrowseSettings["engine"]>> = {
   // `chrome` is the branded Google Chrome (Playwright channel "chrome"), where
   // the image has it; `chromium` is the open-source build. Same engine, a
   // truer user-agent and codecs. Both still fall back to chromium if Chrome
   // is not installed (a laptop without it, or an arch Google does not ship).
   chrome: "chrome",
   chromium: "chromium",
+  // The real Microsoft Edge, where the machine has it. No stand-in: the image
+  // does not carry it, and a Chrome called Edge would answer nothing.
+  edge: "edge",
   firefox: "firefox",
   safari: "webkit",
   webkit: "webkit",
@@ -661,10 +674,10 @@ const BROWSE_ENGINE_ALIASES: Record<string, "chrome" | "chromium" | "firefox" | 
   // raster PDF), light like Lightpanda; no request interception.
   obscura: "obscura",
 };
-// Six engines, chrome by default in the cloud. The list a refusal prints, so a person
+// Seven engines, chrome by default in the cloud. The list a refusal prints, so a person
 // sees every spelling that works (webkit is safari's engine name and is
-// accepted too, as an alias, not a seventh browser).
-export const BROWSE_ENGINES = ["chromium", "chrome", "firefox", "safari", "lightpanda", "obscura"] as const;
+// accepted too, as an alias, not another browser).
+export const BROWSE_ENGINES = ["chromium", "chrome", "edge", "firefox", "safari", "lightpanda", "obscura"] as const;
 
 /**
  * What each engine cannot do, and the words a refusal uses. ONE table: the
@@ -676,7 +689,7 @@ export const BROWSE_ENGINES = ["chromium", "chrome", "firefox", "safari", "light
  *
  * An entry is what the tool prints for the option: a call argument (video,
  * trace, block…), `mode=<mode>`, or `headless: false`. A refusal reads
- * `<entry> <why>`. chromium and chrome can do all of it, so they have no row.
+ * `<entry> <why>`. chromium, chrome and edge can do all of it, so they have no row.
  */
 export const BROWSE_ENGINE_LIMITS: Record<string, { why: string; cannot: readonly string[] }> = {
   // Lightpanda never draws: no pixels, so nothing built on them.
@@ -685,6 +698,9 @@ export const BROWSE_ENGINE_LIMITS: Record<string, { why: string; cannot: readonl
     cannot: [
       "mode=screenshot", "mode=pdf", "mode=vitals", "mode=webmcp", "pdf", "webmcp", "video", "trace", "har", "device", "live", "session",
       "webgpu", "extensions", "annotate", "visual", "cpu_profile", "proxy", "headless: false",
+      "screen", "scale", "mobile", "touch", "cores", "reduced_motion", "contrast", "forced_colors", "media",
+      "network=slow-3g", "network=fast-3g", "network=4g", "network=offline", "cpu_slowdown", "clock", "javascript", "text_size", "vision",
+      "posture", "sensors", "idle", "client_certificate", "client_certificate_origin", "camera", "microphone", "fonts",
     ],
   },
   // Obscura draws — screenshots, a raster pdf — but cannot intercept a
@@ -696,10 +712,27 @@ export const BROWSE_ENGINE_LIMITS: Record<string, { why: string; cannot: readonl
     cannot: [
       "mode=webmcp", "webmcp", "video", "trace", "har", "device", "live", "session", "webgpu", "extensions", "cpu_profile",
       "block", "routes", "mock", "unmock", "proxy", "captcha", "allowed_domains", "headless: false",
+      "screen", "scale", "mobile", "touch", "cores", "reduced_motion", "contrast", "forced_colors", "media",
+      "network=slow-3g", "network=fast-3g", "network=4g", "network=offline", "cpu_slowdown", "clock", "javascript", "text_size", "vision",
+      "posture", "sensors", "idle", "client_certificate", "client_certificate_origin", "camera", "microphone", "fonts",
     ],
   },
-  firefox: { why: "is a Chromium feature — use engine chrome or chromium", cannot: ["mode=pdf", "mode=webmcp", "pdf", "webmcp", "live", "webgpu", "extensions", "cpu_profile"] },
-  webkit: { why: "is a Chromium feature — use engine chrome or chromium", cannot: ["mode=pdf", "mode=webmcp", "pdf", "webmcp", "live", "webgpu", "extensions", "cpu_profile"] },
+  firefox: {
+    why: "is a Chromium feature — use engine chrome or chromium",
+    cannot: [
+      "mode=pdf", "mode=webmcp", "pdf", "webmcp", "live", "webgpu", "extensions", "cpu_profile",
+      "mobile", "network=slow-3g", "network=fast-3g", "network=4g", "cores", "cpu_slowdown", "text_size", "vision", "posture",
+      "sensors", "idle", "camera", "microphone",
+    ],
+  },
+  webkit: {
+    why: "is a Chromium feature — use engine chrome or chromium",
+    cannot: [
+      "mode=pdf", "mode=webmcp", "pdf", "webmcp", "live", "webgpu", "extensions", "cpu_profile",
+      "network=slow-3g", "network=fast-3g", "network=4g", "cores", "cpu_slowdown", "text_size", "vision", "posture", "sensors",
+      "idle", "camera", "microphone",
+    ],
+  },
 };
 
 /** The refusal for one option on one engine, or null when the engine can. */
@@ -707,13 +740,14 @@ export function browseEngineRefusal(engine: string, what: string): string | null
   const row = BROWSE_ENGINE_LIMITS[engine];
   return row && row.cannot.includes(what) ? `${what} ${row.why}` : null;
 }
-const BROWSE_SETTING_KEYS = [
+export const BROWSE_SETTING_KEYS = [
   "engine", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "identities", "headless", "version", "live",
   "allowed_domains", "deny", "boundaries", "init", "extensions", "webgpu", "ignore_https_errors", "state_key", "state",
   "video", "live_view", "vendor_session",
+  ...BROWSE_ENVIRONMENT.map((e) => e.key),
   // Deprecated spelling of vendor_session (read, and warned about).
   "session",
-] as const;
+] as readonly string[];
 const BROWSE_DOMAIN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 /** A list setting: YAML's list, or one comma-separated line. */
 function browseList(v: unknown): string[] | null {
@@ -723,7 +757,7 @@ function browseList(v: unknown): string[] | null {
 }
 // What one identity may carry: the block's own settings, and the call
 // arguments that describe who the browser is rather than what one call does.
-const IDENTITY_KEYS = ["engine", "version", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "proxy", "headers", "geolocation", "permissions", "color_scheme", "block"] as const;
+const IDENTITY_KEYS = ["engine", "version", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "proxy", "headers", "geolocation", "permissions", "color_scheme", "block", ...BROWSE_ENVIRONMENT.map((e) => e.key)] as readonly string[];
 const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 function browseVersion(v: unknown): string | undefined {
@@ -733,14 +767,25 @@ function browseVersion(v: unknown): string | undefined {
 
 /** One named identity, checked the way the block is: text values, an
  *  engine that exists, secrets by NAME, a cookie with its domain. */
+function identityEnvironment(id: Record<string, string>): BrowseEnvironment {
+  return id.environment ? JSON.parse(id.environment) : {};
+}
+
 function readIdentity(name: string, raw: unknown): { identity?: Record<string, string>; error?: string } {
   const where = `web.browse.identities.${name}`;
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) return { error: `web.browse.identities: "${name}" is not a plain name (letters, digits, dot, dash, underscore).` };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `${where} must be a block of settings, like { device: "Pixel 7", locale: en-AU }.` };
   const out: Record<string, string> = {};
+  const environment: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!(IDENTITY_KEYS as readonly string[]).includes(k)) return { error: `${where}.${k} is not an identity setting — they are ${IDENTITY_KEYS.join(", ")}.` };
+    if (!IDENTITY_KEYS.includes(k)) return { error: `${where}.${k} is not an identity setting — they are ${IDENTITY_KEYS.join(", ")}.` };
     if (v === undefined || v === null || v === "") continue;
+    if (isBrowseEnvironmentKey(k)) {
+      const read = readEnvironmentValue(k, v);
+      if (read.error) return { error: `${where}.${k} ${read.error}.` };
+      environment[k] = read.value;
+      continue;
+    }
     if (k === "version") {
       const version = browseVersion(v);
       if (!version) return { error: `${where}.version: ${JSON.stringify(v)} — a plain label like stable, beta, dev, or a build name.` };
@@ -766,6 +811,7 @@ function readIdentity(name: string, raw: unknown): { identity?: Record<string, s
   }
   if (out.cookies && !out.cookie_domain) return { error: `${where}.cookies needs cookie_domain beside it — write \`cookie_domain: .example.com\`.` };
   if (out.storage && !out.storage_origin) return { error: `${where}.storage needs storage_origin beside it — write \`storage_origin: https://www.example.com\`.` };
+  if (Object.keys(environment).length) out.environment = JSON.stringify(environment);
   return { identity: out };
 }
 
@@ -857,6 +903,18 @@ export function browseSessionProblems(settings: BrowseSettings, vendor: string |
   const who = (pred: (x: SessionSupport) => boolean | undefined) =>
     BROWSER_APIS.filter((b) => b.session && pred(b.session)).map((b) => b.name).join(", ") || "none";
   const at = "web.browse.vendor_session";
+  // A vendor's browser is a machine of the vendor's: what has to be there
+  // when it starts, or beside it, cannot be asked for from here.
+  if (vendor) {
+    const sets: [string, BrowseEnvironment][] = [
+      ["web.browse", settings.environment ?? {}],
+      ...Object.entries(settings.identities ?? {}).map(([name, id]): [string, BrowseEnvironment] => [`web.browse.identities.${name}`, identityEnvironment(id)]),
+    ];
+    for (const [where, environment] of sets) for (const key of Object.keys(environment)) {
+      if (ENVIRONMENT_LAUNCH_KEYS.includes(key)) out.push(`${where}.${key}: ${api?.title ?? vendor} runs the browser on its own machine, which cannot be given this — drop it, or render elsewhere.`);
+      else if (api?.session?.refuses?.includes("device") && ENVIRONMENT_SCREEN_KEYS.includes(key)) out.push(`${where}.${key}: ${api.title} does not let a session change its screen (its docs) — drop it, or render elsewhere.`);
+    }
+  }
   for (const key of api?.session?.refuses ?? []) {
     if ((settings as Record<string, unknown>)[key] !== undefined) {
       out.push(`web.browse.${key}: ${api!.title} does not let a session change it (its docs) — drop it, or render elsewhere.`);
@@ -923,11 +981,17 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
   const settings: BrowseSettings = {};
   const rest: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(o)) {
-    if (!(BROWSE_SETTING_KEYS as readonly string[]).includes(k)) {
+    if (!BROWSE_SETTING_KEYS.includes(k)) {
       rest[k] = v;
       continue;
     }
     if (v === undefined || v === null || v === "") continue;
+    if (isBrowseEnvironmentKey(k)) {
+      const read = readEnvironmentValue(k, v);
+      if (read.error) return { settings, rest: left(rest), error: `web.browse.${k} ${read.error}.` };
+      settings.environment = { ...settings.environment, [k]: read.value };
+      continue;
+    }
     if (k === "identities") {
       if (!v || typeof v !== "object" || Array.isArray(v)) {
         return { settings, rest: left(rest), error: "web.browse.identities must be a map of name to settings, like { au-mobile: { device: \"Pixel 7\", locale: en-AU } }." };
@@ -1061,6 +1125,13 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
       };
     }
     (settings as Record<string, string>)[k] = v;
+  }
+  const pair = environmentPairProblem(settings.environment ?? {});
+  if (pair) return { settings, rest: left(rest), error: `web.browse.${pair}.` };
+  // An identity rides on the block, so the certificate may be split over the two.
+  for (const [name, id] of Object.entries(settings.identities ?? {})) {
+    const both = environmentPairProblem({ ...settings.environment, ...identityEnvironment(id) });
+    if (both) return { settings, rest: left(rest), error: `web.browse.identities.${name}.${both}.` };
   }
   // A cookie default without a domain would ride on whatever host the call
   // opens, which is one agent handing a site someone else's session. The
@@ -1276,6 +1347,7 @@ export function browseSettingsEnv(browseSettings: BrowseSettings): Record<string
     ...(browseSettings.storage_origin ? { FOLDRUN_BROWSER_STORAGE_ORIGIN: browseSettings.storage_origin } : {}),
     // The named identities, as one JSON map the tool picks from by name.
     ...(browseSettings.identities ? { FOLDRUN_BROWSER_IDENTITIES: JSON.stringify(browseSettings.identities) } : {}),
+    ...(browseSettings.environment ? { FOLDRUN_BROWSER_ENVIRONMENT: JSON.stringify(browseSettings.environment) } : {}),
     // Only the non-default travels: a window, on a virtual screen if need be.
     ...(browseSettings.headless === false ? { FOLDRUN_BROWSER_HEADLESS: "0" } : {}),
     ...(browseSettings.version ? { FOLDRUN_BROWSER_VERSION: browseSettings.version } : {}),
@@ -1421,7 +1493,12 @@ export function browseEngineProblems(settings: BrowseSettings): string[] {
   if (settings.extensions?.length) fromBlock.push(["extensions", "extensions"]);
   if (settings.allowed_domains?.length) fromBlock.push(["allowed_domains", "allowed_domains"]);
   if (settings.headless === false) fromBlock.push(["headless", "headless: false"]);
+  fromBlock.push(...environmentAsks(settings.environment ?? {}));
   const out: string[] = [];
+  if (settings.live) {
+    const all = [settings.environment ?? {}, ...Object.values(settings.identities ?? {}).map(identityEnvironment)];
+    for (const key of ENVIRONMENT_NOT_LIVE) if (all.some((e) => key in e)) out.push(`web.browse.${environmentNotLive(key)}.`);
+  }
   const engine = settings.engine ?? "chromium";
   for (const [key, what] of fromBlock) {
     const no = browseEngineRefusal(engine, what);
@@ -1430,6 +1507,8 @@ export function browseEngineProblems(settings: BrowseSettings): string[] {
   for (const [name, id] of Object.entries(settings.identities ?? {})) {
     const eng = id.engine ?? engine;
     const own: [string, string][] = (["device", "proxy", "block"] as const).filter((k) => id[k]).map((k) => [k, k]);
+    const environment = identityEnvironment(id);
+    own.push(...environmentAsks(environment));
     for (const [key, what] of own) {
       const no = browseEngineRefusal(eng, what);
       if (no) out.push(`web.browse.identities.${name}.${key}: ${no}.`);
@@ -1438,7 +1517,7 @@ export function browseEngineProblems(settings: BrowseSettings): string[] {
     // the engine must be able to do them too.
     if (id.engine && id.engine !== engine) {
       for (const [key, what] of fromBlock) {
-        if (id[key]) continue;
+        if (id[key] || key in environment) continue;
         const no = browseEngineRefusal(eng, what);
         if (no) out.push(`web.browse.identities.${name}: engine ${eng} with web.browse.${key} — ${no}.`);
       }
