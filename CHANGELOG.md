@@ -13,6 +13,13 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.4] — 2026-12-25
+
+### fix
+
+- a hook is deleted whole, like a tool or a skill ([2f3567e](https://github.com/foldrun-io/foldrun-core/commit/2f3567e))
+- renaming a project keeps its stored files ([7500a46](https://github.com/foldrun-io/foldrun-core/commit/7500a46))
+
 ## [99.3.3] — 2026-12-25
 
 ### fix
