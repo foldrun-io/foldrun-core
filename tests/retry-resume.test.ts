@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { OVERLOAD_RETRIES, keepInterruptedCalls, createFlowRun, driveRun, reconcileRuns, isAuthRefusal, launchCaps, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
+import { OVERLOAD_RETRIES, keepInterruptedCalls, createFlowRun, driveRun, reconcileAllRuns, reconcileRuns, isAuthRefusal, launchCaps, startFlowRun, waitForRun, isModelConnectionLost, dropRetrySafe, wroteToolCallAsText, TEXT_CALL_NOTE } from "../src/runner.ts";
 import { parseFlow, readRun, writeRun, runComputeMeter, billedTokenCost, type FlowStep } from "../src/store.ts";
 import { registerPlatform, platform } from "../src/platform.ts";
 import type { RunInContainerArgs, ContainerStepOutcome } from "../src/run-container.ts";
@@ -1789,5 +1789,28 @@ test("Generate before reattachment blocks a retry when the resumed output fails 
     assert.ok(done.events.some(e => e.type === "error" && e.text.startsWith("schema:")));
     assert.equal(calls, 1);
     assert.equal(done.status, "failed");
+  });
+});
+
+test("one unreadable run does not keep the abandoned runs after it open, in its account or another's", async () => {
+  await withFake(async () => ({ status: "completed", result: "", costUsd: 0 }), false, async (ws) => {
+    const before = platform.records;
+    const rows = fakeRecords();
+    registerPlatform({ records: rows });
+    try {
+      const at = new Date(Date.now() - 86_400_000).toISOString();
+      fs.mkdirSync(path.join(ws, "../../../beta/workspaces/desk/runs"), { recursive: true });
+      fs.writeFileSync(path.join(ws, "../../../beta/workspaces/desk/AGENTS.md"), "# desk\n");
+      const abandoned = (id: string, events: unknown) => ({ id, flow: "f", status: "running", startedAt: at, finishedAt: null, summary: null, steps: [{ agent: "worker", instruction: "x", group: 1, optional: false, status: "running", startedAt: at, finishedAt: null, result: null, costUsd: null, events }] }) as never;
+      // Newest, so it is met first; put straight in the store, which writeRun would refuse.
+      const bad = { ...(abandoned("run-1-bad", undefined) as object), startedAt: new Date(Date.now() - 80_000_000).toISOString() } as never;
+      rows.runPut("acme", "desk", bad, bad, true);
+      writeRun("acme", "desk", abandoned("run-2-good", []));
+      writeRun("beta", "desk", abandoned("run-3-other", []));
+      assert.deepEqual(reconcileAllRuns().map((r) => r.runId).sort(), ["run-2-good", "run-3-other"]);
+      assert.equal(readRun("beta", "desk", "run-3-other")?.status, "failed");
+    } finally {
+      registerPlatform({ records: before });
+    }
   });
 });

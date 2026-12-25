@@ -11771,7 +11771,9 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
   for (const workspace of listWorkspaces(tenant)) {
     // Live runs only, read whole — every other status is passed over below,
     // and parsing the workspace's whole history every sweep was the cost.
-    for (const summary of liveRuns(tenant, workspace.name)) {
+    // Each on its own: a record that cannot be read is said and passed over,
+    // or the runs after it, other accounts' too, stay `running` for good.
+    for (const summary of liveRuns(tenant, workspace.name)) try {
       if (drivingRuns.has(summary.id)) continue;
       // Driven by another process — a second worker pod, on a platform with
       // more than one. The idle window protects a quiet step from THIS
@@ -11882,6 +11884,8 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
           .then(() => onEnd(tenant, workspace.name, run.id))
           .catch((err) => opsError("reconcile.after_close_failed", err, { tenant, workspace: workspace.name, runId: run.id }));
       }
+    } catch (err) {
+      opsError("reconcile.run_failed", err, { tenant, workspace: workspace.name, runId: summary.id });
     }
   }
 
@@ -11896,7 +11900,14 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
  * `running` forever, with no process left to finish them.
  */
 export function reconcileAllRuns(now = Date.now(), live?: ReadonlySet<string>, onEnd?: ReconcileEnd): Reconciliation[] {
-  return listTenants().flatMap((tenant) => reconcileRuns(tenant, now, live, onEnd));
+  return listTenants().flatMap((tenant) => {
+    try {
+      return reconcileRuns(tenant, now, live, onEnd);
+    } catch (err) {
+      opsError("reconcile.account_failed", err, { tenant });
+      return [];
+    }
+  });
 }
 
 /**
