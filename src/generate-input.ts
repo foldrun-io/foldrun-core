@@ -1,5 +1,7 @@
 // Read in the browser too (the dashboard): nothing here may need Node. Reading a source file is generate-source.ts.
 
+import { GENERATE_FORMATS } from "./frontmatter-fields.ts";
+
 export const GENERATE_TEMPLATES = ["default", "dark", "editorial", "bold"] as const;
 /** The most one request may weigh, pictures included. */
 export const GENERATE_INPUT_MAX = 4 * 1024 * 1024;
@@ -20,6 +22,14 @@ export const generateName = (name: unknown, format: string): name is string =>
   /^[\p{L}\p{N}_][\p{L}\p{N}_. -]{0,149}$/u.test(name) &&
   new TextEncoder().encode(name).length <= 200 &&
   name.endsWith("." + format);
+/** The name with its ending: a model often says "Hello" for a PDF. A name that ends as another kind of file stays
+ *  as it is, for generateName to refuse. */
+export function withFormat<T>(name: T, format: string): T | string {
+  if (typeof name !== "string" || !name || name.endsWith("." + format)) return name;
+  const end = /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase();
+  if (end === format) return name.slice(0, -format.length) + format;
+  return end && (GENERATE_FORMATS as readonly string[]).includes(end) ? name : name + "." + format;
+}
 
 export const GENERATE_HELP = [
   "Create one file. Input is exactly one of markdown, spec or files.",

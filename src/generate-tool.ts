@@ -6,7 +6,7 @@ import { z } from "zod";
 import { operatorEndpoint } from "./operator.ts";
 import { GENERATE_FORMATS } from "./frontmatter-fields.ts";
 
-import { GENERATE_HELP, GENERATE_TEMPLATES, generateName } from "./generate-input.ts";
+import { GENERATE_HELP, GENERATE_TEMPLATES, generateName, withFormat } from "./generate-input.ts";
 import { generateSource } from "./generate-source.ts";
 export const GENERATE_TOOL = "mcp__foldrun_generate__generate";
 export { generateName };
@@ -25,7 +25,8 @@ export function buildGenerateTools(egress: string | null | undefined, workspaceR
       source: z.string().optional().describe("Path from the project's folder, e.g. storage/deck.json"),
       replace: z.boolean().optional().describe("Overwrite the file of that name"),
     },
-    ({ source, replace, ...args }) => queuePaidCall(spend, async () => {
+    ({ source, replace, ...given }) => queuePaidCall(spend, async () => {
+      const args = { ...given, name: withFormat(given.name, given.format) };
       const fail = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
       const ep = operatorEndpoint(egress);
       if (!ep) return fail("Generate needs a cloud run.");

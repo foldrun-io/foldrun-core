@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readLimits, limitKeysFor, CallCounter } from "../src/limits.ts";
 import { GENERATE_TOOL, generateName } from "../src/generate-tool.ts";
+import { withFormat } from "../src/generate-input.ts";
 for (const tool of ["generate", "file_generate", GENERATE_TOOL]) {
   test(tool + " counts toward the shared Generate and PDF caps", () => {
     assert.deepEqual(limitKeysFor(tool, { format: "pdf" }), ["calls", "generate", "generate.pdf"]);
@@ -20,6 +21,15 @@ test("generate caps apply per format and across the grant", () => {
   assert.ok(take("txt"));
   assert.ok(!generateName("../a.pdf", "pdf"));
   assert.ok(generateName("گزارش.pdf", "pdf"));
+});
+
+test("a name without its ending gets it; the ending of another kind of file is still refused", () => {
+  for (const [name, want] of [["Hello", "Hello.pdf"], ["گزارش", "گزارش.pdf"], ["v1.2", "v1.2.pdf"], ["A.PDF", "A.pdf"], ["a.pdf", "a.pdf"]]) {
+    assert.equal(withFormat(name, "pdf"), want);
+    assert.ok(generateName(want, "pdf"));
+  }
+  for (const name of ["deck.pptx", "../a", ""]) assert.ok(!generateName(withFormat(name, "pdf"), "pdf"), name);
+  assert.equal(withFormat(undefined, "pdf"), undefined);
 });
 
 import fs from "node:fs";
