@@ -528,7 +528,9 @@ export async function publishRunOutputs(
 }
 
 /** The caller's note on the run: what was refused, on the record, in the
- *  step's trail. Mutates `run` (the caller saves it). */
+ *  step's trail. Mutates `run` (the caller saves it). An `info` line: it is
+ *  written after the step ended, and the step's last error is read as why it failed.
+ *  "(… refused)" is what a quiet terminal (koder in the cloud) still prints of info lines. */
 export function noteRefused(
   run: { outputsRefused?: RefusedOutput[]; outputsRefusedCount?: number; steps: { status: string; events: { t: string; type: string; text: string }[] }[] },
   refused: readonly RefusedOutput[],
@@ -544,10 +546,10 @@ export function noteRefused(
   run.outputsRefusedCount = (run.outputsRefusedCount ?? have.length) + fresh.length + Math.max(0, total - refused.length);
   const last = run.steps.findLast((s) => s.status !== "pending") ?? run.steps[0];
   for (const r of fresh.slice(0, 20)) {
-    last?.events.push({ t: new Date().toISOString(), type: "error", text: `outputs: ${refusalText(r)}` });
+    last?.events.push({ t: new Date().toISOString(), type: "info", text: `outputs: ${refusalText(r)} (${r.reason} refused)` });
   }
   const more = fresh.length - 20 + Math.max(0, total - refused.length);
-  if (more > 0) last?.events.push({ t: new Date().toISOString(), type: "error", text: `outputs: ${more} more files were not kept` });
+  if (more > 0) last?.events.push({ t: new Date().toISOString(), type: "info", text: `outputs: ${more} more files were not kept (${more} refused)` });
 }
 
 /**

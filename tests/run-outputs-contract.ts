@@ -599,6 +599,8 @@ export function runOutputsContract(label: string, make: () => Promise<Harness>):
     assert.equal(run.outputsRefused?.length, 1);
     assert.equal(run.outputsRefusedCount, 1);
     assert.equal(run.steps[0].events.length, 1);
+    assert.equal(run.steps[0].events[0].type, "info", "never read as why the step failed");
+    assert.match(run.steps[0].events[0].text, /\(\S+ refused\)/, "koder prints it in a quiet cloud turn (REFUSED_NOTE)");
     assert.match(run.steps[0].events[0].text, /outputs: writer\/huge\.bin \(80 MiB\) was not kept: a file may be at most 64 MiB/);
     assert.match(refusalText({ agent: "w", path: "p", bytes: 5 * 1048576, reason: "run-cap", limit: 512 * 1048576 }), /this run's outputs may total at most 512 MiB/);
   });

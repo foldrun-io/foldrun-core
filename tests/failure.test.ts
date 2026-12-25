@@ -519,3 +519,30 @@ test("optional steps need a platform diagnosis, not the catch-all platform_error
   assert.equal(failsRun({ ...writer, subagentOf: "scout" }), false);
   assert.equal(runFailure({ ...run(writer), steps: [optional("agent gave up"), writer] })?.kind, "platform");
 });
+
+test("a note on output files that were not kept is never why a step failed (run-my2ihude-8rw7, 25 Dec 2026)", () => {
+  const why = "verify `matches: ^GOOD` → no match";
+  const note = "outputs: video-checker/f/f02.png was not kept: its name cannot be stored (differs from another file of this agent only by upper and lower case)";
+  const at = (s: number) => `2026-12-25T05:23:${String(s).padStart(2, "0")}.000Z`;
+  const step = {
+    agent: "reel-poster", status: "failed", startedAt: at(0), finishedAt: at(21),
+    tries: [{ status: "failed", startedAt: at(0), finishedAt: at(21), error: why }],
+    events: [{ t: at(16), type: "error", text: why }, { t: at(25), type: "error", text: note }],
+  } as unknown as StepRecord;
+  assert.equal(stepFailure(step)?.reason, why);
+  assert.equal(stepFailure(step)?.kind, "check");
+  assert.equal(attemptFailure(step, 0)?.reason, why);
+  const run = { id: "r", flow: "f", status: "failed", steps: [step], startedAt: at(0), finishedAt: at(21) } as unknown as RunRecord;
+  assert.equal(runFailure(run)?.reason, why);
+});
+
+test("saved runs: the note does not hide a stop, a check's own words, or carry a file name with a line break", () => {
+  const note = (name: string) => ({ t: "2026-12-25T05:23:25.000Z", type: "error", text: `outputs: w/${name} was not kept: its name cannot be stored` });
+  const stepWith = (events: object[]) => ({ agent: "w", status: "failed", events }) as unknown as StepRecord;
+  const e = (text: string, more: object = {}) => ({ t: "2026-12-25T05:23:16.000Z", type: "error", text, ...more });
+  const stopped = [e("stopped by a person"), e("sandbox ended: pod gone")];
+  assert.equal(stepFailure(stepWith([...stopped, note("a.png")]))?.kind, stepFailure(stepWith(stopped))?.kind);
+  assert.equal(stepFailure(stepWith([...stopped, note("a.png")]))?.kind, "stopped");
+  assert.equal(failureFactsOf(stepWith([e("the draft cites no source", { check: true }), note("a.png")]))?.check, true);
+  assert.equal(stepFailure(stepWith([e("verify `x` → no match"), note("a\nb.txt")]))?.reason, "verify `x` → no match");
+});
