@@ -208,7 +208,7 @@ test("FOL-496: what the store would not keep of a snapshot step's outputs is not
   }, async () => {
     const done = await go();
     assert.deepEqual(done.outputsRefused, [refusal]);
-    assert.ok(done.steps[0].events.some((e) => e.type === "error" && /^outputs: .*big\.bin/.test(e.text)), JSON.stringify(done.steps[0].events.slice(-4)));
+    assert.ok(done.steps[0].events.some((e) => e.type === "info" && /^outputs: .*big\.bin/.test(e.text)), JSON.stringify(done.steps[0].events.slice(-4)));
   }, ["able"]);
 });
 
