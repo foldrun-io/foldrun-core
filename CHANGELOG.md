@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.3] — 2026-12-25
+
+### fix
+
+- deleting a file or a secret says whether there was one ([f906337](https://github.com/foldrun-io/foldrun-core/commit/f906337))
+
 ## [99.3.2] — 2026-12-25
 
 ### docs
