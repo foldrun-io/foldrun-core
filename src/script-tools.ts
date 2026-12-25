@@ -319,7 +319,9 @@ export function runScript(
     });
     if (trail) child.stdio[3]?.on("data", trail.read);
     // A pipe here is a socket pair, which /proc/<pid>/fd cannot reopen.
-    if (token) child.stdin?.on("error", () => {}).end(token + "\n");
+    // Nothing is ever sent to any other script: closed, so one that reads its
+    // input ends instead of waiting (and being paid for) for ever.
+    child.stdin?.on("error", () => {}).end(token ? token + "\n" : undefined);
     // A stopped step stops its script: the call's stop kills it (its group
     // when it has one). A container run's script is not followed — as on
     // the SDK path before.
