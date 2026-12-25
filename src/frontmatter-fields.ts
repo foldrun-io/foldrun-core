@@ -17,6 +17,8 @@
 // A new field is added here first, then read.
 
 import { BROWSE_ENVIRONMENT } from "./browse-environment.ts";
+import { EFFORT_LEVELS, EFFORT_ALIASES } from "./model-names.ts";
+export { EFFORT_LEVELS, EFFORT_ALIASES } from "./model-names.ts";
 
 export const NETWORK_LEVELS = ["open", "trusted", "none"] as const;
 const PRIORITIES = ["high", "normal", "low"] as const;
@@ -115,37 +117,6 @@ export type SchemaKind = "agent" | "agents-md" | "flow" | "tool" | "skill" | "ev
 /** What can start a flow. store.ts re-exports it; parseFlow and the editor
  *  read this one. */
 export const FLOW_TRIGGERS = ["manual", "schedule", "webhook", "email", "flow", "once", "watch", "storage", "websocket"] as const;
-
-/** The effort levels; store.ts re-exports it with the aliases beside. */
-export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
-
-export const EFFORT_ALIASES: Readonly<Record<string, (typeof EFFORT_LEVELS)[number]>> = {
-  min: "low",
-  minimal: "low",
-  lowest: "low",
-  fast: "low",
-  quick: "low",
-
-  med: "medium",
-  mid: "medium",
-  moderate: "medium",
-  normal: "medium",
-  balanced: "medium",
-
-  default: "high", // the SDK's default, said out loud
-  deep: "high",
-
-  "x-high": "xhigh",
-  "extra-high": "xhigh",
-  extrahigh: "xhigh",
-  "very-high": "xhigh",
-  veryhigh: "xhigh",
-  higher: "xhigh",
-
-  maximum: "max",
-  highest: "max",
-  full: "max",
-};
 
 const EFFORT = { values: EFFORT_LEVELS, aliases: EFFORT_ALIASES, normalize: "trim-lowercase" } as const;
 

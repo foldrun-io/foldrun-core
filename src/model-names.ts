@@ -1,10 +1,40 @@
 // Model and effort words: which model family or level a word in `model:`
-// or `effort:` names. Its own module, importing only frontmatter-fields, so a
-// caller that needs these few functions does not load the whole of store.ts
-// and everything it reaches (FOL-265: foldrun code loaded all of core, about
-// 67 MB, for resolveModel and resolveEffort on every turn).
-import { EFFORT_LEVELS, EFFORT_ALIASES } from "./frontmatter-fields.ts";
-export { EFFORT_LEVELS } from "./frontmatter-fields.ts";
+// or `effort:` names. Its own module, importing nothing, so a caller that
+// needs these few functions does not load the whole of store.ts and everything
+// it reaches (FOL-265: foldrun code loaded all of core, about 67 MB, for
+// resolveModel and resolveEffort on every turn), nor the frontmatter table,
+// which reads the effort levels from here (26 Dec 2026).
+
+/** The effort levels; store.ts and the frontmatter schema re-export them. */
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+export const EFFORT_ALIASES: Readonly<Record<string, (typeof EFFORT_LEVELS)[number]>> = {
+  min: "low",
+  minimal: "low",
+  lowest: "low",
+  fast: "low",
+  quick: "low",
+
+  med: "medium",
+  mid: "medium",
+  moderate: "medium",
+  normal: "medium",
+  balanced: "medium",
+
+  default: "high", // the SDK's default, said out loud
+  deep: "high",
+
+  "x-high": "xhigh",
+  "extra-high": "xhigh",
+  extrahigh: "xhigh",
+  "very-high": "xhigh",
+  veryhigh: "xhigh",
+  higher: "xhigh",
+
+  maximum: "max",
+  highest: "max",
+  full: "max",
+};
 
 // Model selection (owner, 6 Dec 2026, FOL-753): a model is named by its
 // real family — `fable`, `opus`, `sonnet`, `haiku` — and a bare family name
