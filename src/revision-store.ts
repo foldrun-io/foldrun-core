@@ -190,8 +190,10 @@ export interface RevisionStore {
   /** Remove every head, revision and operation of one workspace (both heads),
    *  or of the whole account when `workspace` is omitted, with the pins its
    *  revisions held (so the objects can be collected). The next workspace of
-   *  that name starts empty. Safe to repeat; returns how many revisions went. */
-  drop(target: { tenant: string; workspace?: string }): Promise<number>;
+   *  that name starts empty. Safe to repeat; returns how many revisions went.
+   *  The index of its stored files goes too, unless `keepFiles`: a rename drops
+   *  what is left under the old name before the stored files have moved. */
+  drop(target: { tenant: string; workspace?: string; keepFiles?: boolean }): Promise<number>;
   /** Re-key a workspace's heads, revisions and operations (both heads) from one
    *  name to another, in one step. Whatever the new name already holds belonged
    *  to a workspace that no longer exists and is removed first. Revision ids
@@ -446,7 +448,9 @@ export function localRevisionStore(root: string = path.join(dataRoot(), ".revisi
       const ws = { tenant: target.tenant, workspace: target.workspace };
       return locked(ws, () => locked({ ...ws, scope: "state" }, async () => {
         const n = seqs(ws).length + seqs({ ...ws, scope: "state" }).length;
-        fs.rmSync(dirOf(ws), { recursive: true, force: true }); // the state head's folder is inside it
+        // The state head's folder is inside it; files.json is the index of the stored files.
+        if (!target.keepFiles) fs.rmSync(dirOf(ws), { recursive: true, force: true });
+        else if (fs.existsSync(dirOf(ws))) for (const f of fs.readdirSync(dirOf(ws))) if (f !== "files.json") fs.rmSync(path.join(dirOf(ws), f), { recursive: true, force: true });
         return n;
       }));
     },

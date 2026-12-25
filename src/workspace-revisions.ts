@@ -770,7 +770,9 @@ export async function moveWorkspaceRevisions(tenant: string, from: string, to: s
       // A commit on another pod that passed its guard between the move and the
       // folder rename left rows under the OLD name; its content is in the
       // folder now, so the old name's rows go and the new name is reconciled.
-      await deps.revisions.drop({ tenant, workspace: from });
+      // Its stored files stay: they move after the folder (moveWorkspaceStorage).
+      // Until 25 Dec 2026 their index went here, and the files with it.
+      await deps.revisions.drop({ tenant, workspace: from, keepFiles: true });
       marked.add(kb);
     }
   } finally {
