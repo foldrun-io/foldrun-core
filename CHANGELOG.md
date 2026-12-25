@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.7] — 2026-12-25
+
+### fix
+
+- a tool that reads its input ends instead of waiting for ever ([dea2f2d](https://github.com/foldrun-io/foldrun-core/commit/dea2f2d))
+
 ## [99.3.6] — 2026-12-25
 
 - fix(generate): a file name without its ending gets it ([c5ffe6f](https://github.com/foldrun-io/foldrun-core/commit/c5ffe6f))
