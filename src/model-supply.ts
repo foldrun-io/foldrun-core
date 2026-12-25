@@ -14,7 +14,7 @@
 // environment), the operator lists it, and the price list names the model.
 
 import { resolveDeferredTools } from "./deferred-tools.ts";
-import { providerPreset, type WireFormat } from "./providers.ts";
+import { providerPreset, type WireFormat } from "./model-providers.ts";
 import { CLAUDE_FAMILIES, FAMILY_ENV_NAMES, LATEST_FAMILY_MODELS, PROVIDER_NAME_ALIASES, claudeFamily, modelWordProblem, resolveModel, type ClaudeFamily } from "./model-names.ts";
 import { fitEffort, EFFORT_ORDER } from "./effort-fit.ts";
 

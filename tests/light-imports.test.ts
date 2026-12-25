@@ -34,8 +34,7 @@ for (const f of ["engine-loop.ts", "engine-common.ts", "mcp-specs.ts"]) {
 
 test("model-names.ts brings resolveModel and resolveEffort without the rest of core", async () => {
   const got = loads(src("model-names.ts")).filter((u) => u.startsWith("file:"));
-  // browse-environment.ts: a table and its reader, which imports nothing, for the field list.
-  assert.deepEqual(got.map((u) => u.split("/src/").pop()).sort(), ["browse-environment.ts", "frontmatter-fields.ts", "model-names.ts"]);
+  assert.deepEqual(got.map((u) => u.split("/src/").pop()).sort(), ["model-names.ts"]);
   const m = await import("../src/model-names.ts");
   assert.equal(m.resolveModel("opus-5.5"), "claude-opus-5-5");
   assert.equal(m.retiredModelWord("small"), "haiku");
@@ -43,6 +42,11 @@ test("model-names.ts brings resolveModel and resolveEffort without the rest of c
   const store = await import("../src/store.ts");
   assert.equal(store.resolveModel, m.resolveModel, "store.ts still exports the same functions");
   assert.equal(store.resolveEffort, m.resolveEffort);
+});
+
+test("the engine loop reads a model provider without the frontmatter, search and browser tables", () => {
+  const got = loads(src("engine-loop.ts")).map((u) => u.split("/src/").pop());
+  assert.deepEqual(got.filter((f) => /^(providers|browse-environment|frontmatter-fields)\.ts$/.test(f!)), []);
 });
 
 test("engine-mcp.ts still exports the helpers it did", async () => {

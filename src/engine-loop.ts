@@ -50,7 +50,7 @@ export type { OpenedIdentity } from "./engine-tools.ts";
 import { deferredCore, ToolSearch, SEARCH_THRESHOLD, SEARCH_NAME, SEARCH_DESCRIPTION, SEARCH_SCHEMA } from "./tool-search.ts";
 import type { McpConnection } from "./engine-mcp.ts";
 import { SUPPLY_PROVIDERS, namedSupplyModel, effortRunsAs } from "./model-supply.ts";
-import { providerPreset } from "./providers.ts";
+import { providerPreset } from "./model-providers.ts";
 import { resolveEffort, type Effort } from "./model-names.ts";
 import { SUMMARIZATION_SYSTEM_PROMPT, compacted, cutPoints, estimateTokens, fileLists, findCut, isContextOverflow, previousSummary, summaryRequest } from "./engine-compact.ts";
 import { DEFAULT_MAX_TOKENS, engineModel, readOptions, showsThinking, takesEffort, effortFor, decide, after, emptyUsage, addUsage, type Json, type Block, type LoopOptions, type Decision, type Usage } from "./engine-common.ts";
