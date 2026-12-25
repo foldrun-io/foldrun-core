@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [99.3.1] — 2026-12-25
+
+### fix
+
+- one unreadable run no longer stops the clean-up of every other abandoned run ([565a4b0](https://github.com/foldrun-io/foldrun-core/commit/565a4b0))
+
 ## [99.3.0] — 2026-12-25
 
 - A refused project name says project, not workspace ([acd9530](https://github.com/foldrun-io/foldrun-core/commit/acd9530))
