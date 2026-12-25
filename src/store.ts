@@ -5725,6 +5725,8 @@ export interface RunSummaryStep {
   item?: string;
   waitFor?: "event";
   ask?: string;
+  /** It asks for a second person's approval (`!`, `approve: true`). Absent on rows written before 25 Dec 2026. */
+  approve?: boolean;
   /** The step's instruction, kept for a parked step so the approvals banner can show the question without the record. */
   instruction?: string;
   /** When a parked step last spoke — the moment the banner sorts by. */
@@ -5872,6 +5874,7 @@ export function summarizeRun(run: RunRecord): RunSummary {
         ...(s.item ? { item: s.item } : {}),
         ...(s.waitFor ? { waitFor: s.waitFor } : {}),
         ...(s.ask ? { ask: s.ask } : {}),
+        ...(s.approve ? { approve: true as const } : {}),
         ...(s.budgetGate ? { budgetGate: s.budgetGate } : {}),
         ...(s.gate ? { gate: s.gate } : {}),
         ...(s.status === "awaiting-approval" ? { instruction: s.instruction, waitingSince: hookGateOpen(s) ? s.gate!.openedAt : s.events.at(-1)?.t ?? run.startedAt } : {}),

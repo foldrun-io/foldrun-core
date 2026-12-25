@@ -374,8 +374,9 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
 
     // A gate with no `preview:` shows only the previous step's reply and
     // whatever files that reply happens to name. The person deciding sees a
-    // summary, not the thing — unless the agent remembered.
-    if ((step.approve || step.ask) && !step.preview?.length) {
+    // summary, not the thing — unless the agent remembered. A question
+    // (`ask:`) says what it wants to know in its own words: nothing to show.
+    if (step.approve && !step.preview?.length) {
       warnings.push({
         step: i,
         line: step.line,
