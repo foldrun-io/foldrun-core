@@ -13,6 +13,18 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [100.1.0] — 2026-12-25
+
+### New in the public API
+
+- `EFFORT_ALIASES` from `@foldrun/core/model-names`
+
+- [CF-Pages-Skip] [skip ci] The pre-push checks: one temp folder, by its real name, gone at the end ([4cb98e1](https://github.com/foldrun-io/foldrun-core/commit/4cb98e1))
+
+### fix
+
+- a coding session starts without the frontmatter and web provider tables ([d34a9a4](https://github.com/foldrun-io/foldrun-core/commit/d34a9a4))
+
 ## [100.0.0] — 2026-12-25
 
 ### Breaking changes
