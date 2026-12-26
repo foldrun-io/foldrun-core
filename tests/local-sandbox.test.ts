@@ -510,7 +510,7 @@ test("git's answers are kept per repository, and asked again when anything they 
   fs.mkdirSync(proj);
   const git = (...a: string[]) => assert.equal(spawnSync("git", a, { encoding: "utf8" }).status, 0, a.join(" "));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(base, "global"), GIT_CONFIG_NOSYSTEM: "1" };
-  const wait = () => new Promise((r) => setTimeout(r, 1100)); // past the "racy" second
+  const wait = () => new Promise((r) => setTimeout(r, 1500)); // past the "racy" second, also where a virtual machine sets its clock back 0.12 s every 10 s (colima, 26 Dec 2026)
   try {
     git("init", "-q", proj);
     git("init", "-q", path.join(proj, "sub"));
@@ -593,7 +593,7 @@ test("kept git answers are not used when another git program would answer (Codex
     assert.equal(spawnSync(real, ["init", "-q", proj]).status, 0);
     const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(base, "global"), GIT_CONFIG_NOSYSTEM: "1" };
     const cache: GitCache = new Map();
-    await new Promise((r) => setTimeout(r, 1100));
+    await new Promise((r) => setTimeout(r, 1500));
     const pathVar = `${bin}:/usr/bin:/bin`;
     gitProtected(proj, pathVar, env, [proj], cache);
     const kept = [...cache.values()][0];
@@ -606,7 +606,7 @@ test("kept git answers are not used when another git program would answer (Codex
     // A git that cannot say where its system config is (2.39 has no `var GIT_CONFIG_SYSTEM`): nothing kept (Codex round 30).
     fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = GIT_CONFIG_SYSTEM ] && { echo "usage: git var (-l | <variable>)" >&2; exit 129; }; done\nexec ${real} "$@"\n`, { mode: 0o755 });
     const old: GitCache = new Map();
-    await new Promise((r) => setTimeout(r, 1100));
+    await new Promise((r) => setTimeout(r, 1500));
     gitProtected(proj, pathVar, { ...env, GIT_CONFIG_NOSYSTEM: "" }, [proj], old);
     assert.equal(old.size, 0, "an older git's answer is not kept");
   } finally {
@@ -619,7 +619,7 @@ test("kept git answers ask git which repository each time: a folder made bare be
   const outside = path.join(base, "outside");
   fs.mkdirSync(outside);
   const git = (...a: string[]) => assert.equal(spawnSync("git", a, { encoding: "utf8" }).status, 0, a.join(" "));
-  const wait = () => new Promise((r) => setTimeout(r, 1100));
+  const wait = () => new Promise((r) => setTimeout(r, 1500));
   try {
     // 1. Started below the top; the folder between is made a bare repository with hooks in the project.
     const proj = path.join(base, "proj");
@@ -686,7 +686,7 @@ test("kept git answers do not miss a folder becoming a repository, a hook added 
   fs.mkdirSync(outside);
   const git = (...a: string[]) => assert.equal(spawnSync("git", a, { encoding: "utf8" }).status, 0, a.join(" "));
   const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(outside, "global"), GIT_CONFIG_NOSYSTEM: "1" };
-  const wait = () => new Promise((r) => setTimeout(r, 1100));
+  const wait = () => new Promise((r) => setTimeout(r, 1500));
   try {
     // 1. Not a repository, then a bare one where it stands: asked every time.
     const cache: GitCache = new Map();
@@ -1665,7 +1665,7 @@ test("gitProtected on a worker thread gives the same paths, fills the cache, and
       }
     };
     age(d);
-    await new Promise((r) => setTimeout(r, 1100));
+    await new Promise((r) => setTimeout(r, 1500));
     const sync = new Map();
     gitProtected(d, process.env.PATH ?? "", process.env, [d], sync);
     const cache = new Map();
