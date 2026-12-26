@@ -166,6 +166,7 @@ const BROWSE_BASE: readonly FieldSpec[] = [
   { key: "engine", type: "string", values: ["chromium", "chrome", "edge", "firefox", "safari", "webkit", "lightpanda", "obscura"], normalize: "lowercase", help: "which browser renders the page" },
   { key: "version", type: ["string", "number"], examples: ["stable", "beta", "dev"], help: "a release channel, or a build the image carries" },
   { key: "headless", type: "boolean", help: "false runs the browser with a window" },
+  { key: "window", type: "string", values: ["current", "new"], help: "only with provider: local (a laptop client): current = your own signed-in Chrome (your opt-in), new (default) = a fresh window; refused in an agent or flow" },
   { key: "device", type: "string", examples: ["iPhone 15", "Pixel 7", "iPad Mini"], help: "a phone or tablet to be: screen, touch, user agent" },
   { key: "user_agent", type: "string", help: "the user agent every call sends" },
   { key: "locale", type: "string", examples: ["en-US"], help: "the browser's language" },
