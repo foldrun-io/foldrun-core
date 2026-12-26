@@ -1487,6 +1487,13 @@ function stepWebProviders(front: Record<string, unknown>, webWorkspace: Record<s
   const browseSettings = browseRead.settings;
   const browseChoice = resolveSearch(browseRead.rest, "browse");
   if (browseRead.error) browseChoice.error = browseChoice.error ?? browseRead.error;
+  // local and window belong to a laptop client (koder / Claude Code); this is
+  // the server runner, so refuse them rather than fall silently back to the
+  // hosted browser (owner, 26 Dec 2026).
+  if (!browseChoice.error) {
+    if (browseChoice.local) browseChoice.error = "web.browse: local is the browser on this computer (koder or Claude Code on a laptop); an agent or flow runs on the server, so use foldrun (the default) or a remote browser here.";
+    else if (browseSettings.window) browseChoice.error = `web.browse.window: ${browseSettings.window} needs provider: local — the browser on this computer; a server-run agent or flow has no "current" window to drive.`;
+  }
   // What the vendor's own session is asked for, checked against what that
   // vendor offers; a problem is on the record and the session is not sent.
   const sessionProblems = browseChoice.error ? [] : browseSessionProblems(browseSettings, browseChoice.provider);

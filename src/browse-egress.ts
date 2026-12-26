@@ -47,7 +47,7 @@ export function browseVendorOf(browse: unknown): string | null {
 /** Which tier a step's browser falls in: no vendor (or foldrun) is ours. */
 export function browseTier(vendor: string | null | undefined): { tier: BrowseTier; title: string } {
   const name = (vendor ?? "").trim().toLowerCase();
-  if (!name || name === "foldrun") return { tier: "hosted", title: "foldrun's own browser" };
+  if (!name || name === "foldrun" || name === "cloudagent") return { tier: "hosted", title: "foldrun's own browser" };
   const api = findBrowserApi(name);
   if (!api) return { tier: "none", title: name };
   return { tier: api.egress === "proxy" ? "vendor" : "none", title: api.title };

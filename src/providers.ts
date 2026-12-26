@@ -353,6 +353,11 @@ export interface SearchChoice {
   host?: string;
   /** `web.fetch: plain`: one plain request and nothing after it. */
   plain?: true;
+  /** `web.browse: local` / `web.fetch: local` — the browser on this computer,
+   *  driven through the local relay. Client doors only (koder / Claude Code on
+   *  a laptop): a server run refuses it, so the resolver marks it and the
+   *  door that runs server-side turns it down. */
+  local?: true;
   /** Set when the name cannot work; `check` prints it and refuses. */
   error?: string;
 }
@@ -415,6 +420,13 @@ export interface BrowseSettings {
   /** false runs the full browser with a window, on a virtual screen where
    *  the machine has none. Unset or true is the usual no-window browser. */
   headless?: boolean;
+  /** Only with `provider: local`: `current` drives the person's own open,
+   *  signed-in Chrome; `new` (the default) opens a fresh window signed into
+   *  nothing. `current` is the person's opt-in, enforced by the client — the
+   *  model may not choose it on its own, so a page it reads cannot act with
+   *  the person's live sign-ins. Meaningless for a cloud browser, which has
+   *  no "current" window. */
+  window?: "current" | "new";
   /** Which build of the engine to run: a Chrome release channel
    *  (`stable`/`beta`/`dev`) or a label naming a binary installed in the
    *  image (`/opt/browser/<engine>/<version>/`). Cloud calls require
@@ -568,7 +580,7 @@ export function browseEngineRefusal(engine: string, what: string): string | null
   return row && row.cannot.includes(what) ? `${what} ${row.why}` : null;
 }
 export const BROWSE_SETTING_KEYS = [
-  "engine", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "identities", "headless", "version", "live",
+  "engine", "user_agent", "device", "locale", "timezone", "cookies", "cookie_domain", "storage", "storage_origin", "identities", "headless", "window", "version", "live",
   "allowed_domains", "deny", "boundaries", "init", "extensions", "webgpu", "ignore_https_errors", "state_key", "state",
   "video", "live_view", "vendor_session",
   ...BROWSE_ENVIRONMENT.map((e) => e.key),
@@ -840,6 +852,12 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
       settings.headless = b;
       continue;
     }
+    // Only with provider: local. current or new; new is the default.
+    if (k === "window") {
+      if (v !== "current" && v !== "new") return { settings, rest: left(rest), error: `web.browse.window is current or new, not ${JSON.stringify(v)} — and only with provider: local.` };
+      settings.window = v;
+      continue;
+    }
     if (k === "live" || k === "boundaries" || k === "webgpu" || k === "ignore_https_errors" || k === "video") {
       const b = v === true || v === "true" ? true : v === false || v === "false" ? false : undefined;
       if (b === undefined) return { settings, rest: left(rest), error: `web.browse.${k} is true or false, not ${JSON.stringify(v)}.` };
@@ -1006,6 +1024,12 @@ export function readBrowseSettings(raw: unknown): { settings: BrowseSettings; re
   if (typeof rest.via === "string" && rest.name === undefined) {
     rest.name = rest.via;
     delete rest.via;
+  }
+  // `provider:` is the spelling the web-tool tree and the owner use
+  // (browser.provider); it reads the same as via (owner, 26 Dec 2026).
+  if (typeof rest.provider === "string" && rest.name === undefined) {
+    rest.name = rest.provider;
+    delete rest.provider;
   }
   return { settings, rest: Object.keys(rest).length ? rest : undefined };
 }
@@ -1243,9 +1267,20 @@ export function resolveSearch(name: unknown, kind: "search" | "fetch" | "browse"
 
   if (key in REFUSED_WEB) return { provider: null, error: `${field}: ${key} — ${REFUSED_WEB[key]}` };
   if (kind === "browse") {
+    // Our own cloud browser, by name. foldrun and cloudagent are the two
+    // brands of the one platform and resolve the same, like the unset default
+    // above (owner, 26 Dec 2026). It takes no key.
+    if (key === "foldrun" || key === "cloudagent") {
+      return read.secret ? { provider: null, error: "web.browse: the organization's own browser takes no key." } : { provider: null };
+    }
+    // The browser on this computer, through the local relay. Client doors
+    // only; a server run turns it down (it has no laptop). No key.
+    if (key === "local") {
+      return read.secret ? { provider: null, error: "web.browse: local — the browser on this computer takes no key." } : { provider: "local", local: true, index: "the browser on this computer, through the local relay" };
+    }
     const b = findBrowserApi(key);
     if (!b) {
-      return { provider: null, error: `web.browse: ${key} — no remote browser by that name. The ones this tool can connect to: ${BROWSER_APIS.map((a) => a.name).join(", ")}. Unset means the organization's own browser.` };
+      return { provider: null, error: `web.browse: ${key} — no browser by that name. Our own: foldrun (or cloudagent); on a laptop: local; remote: ${BROWSER_APIS.map((a) => a.name).join(", ")}. Unset means the organization's own browser.` };
     }
     return { provider: b.name, shape: "direct", index: b.what, secret: read.secret ?? b.secret, secretOptional: false, host: b.host };
   }
@@ -1377,7 +1412,13 @@ export function webProblems(front: Record<string, unknown>): string[] {
     }
     const choice = resolveSearch(value, kind);
     if (choice.error) out.push(choice.error);
-    else if (browse) out.push(...browseSessionProblems(browse, choice.provider));
+    else if (browse) {
+      out.push(...browseSessionProblems(browse, choice.provider));
+      // local and window belong to a laptop client (koder / Claude Code), not
+      // an agent or flow, which runs server-side (owner, 26 Dec 2026).
+      if (choice.local) out.push("web.browse: local is the browser on this computer (koder or Claude Code on a laptop); an agent or flow runs on the server, so use foldrun (the default) or a remote browser here.");
+      if (browse.window && !choice.local) out.push(`web.browse.window: ${browse.window} needs provider: local — the browser on this computer; a server-run agent or flow has no "current" window to drive.`);
+    }
   }
   return out;
 }

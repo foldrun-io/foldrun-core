@@ -53,8 +53,52 @@ test("a setting that is not text is refused", () => {
 });
 
 test("check still reports a vendor that cannot work, block or not", () => {
-  assert.match(webProblems({ web: { browse: { via: "nosuchvendor" } } })[0], /no remote browser by that name/);
+  assert.match(webProblems({ web: { browse: { via: "nosuchvendor" } } })[0], /no browser by that name/);
   assert.deepEqual(webProblems({ web: { browse: { engine: "firefox" } } }), [], "a good block is not a problem");
+});
+
+test("foldrun and cloudagent both mean the organization's own cloud browser", () => {
+  // Both brands of the one platform resolve like the unset default (owner, 26 Dec 2026).
+  assert.equal(resolveSearch("foldrun", "browse").provider, null);
+  assert.equal(resolveSearch("cloudagent", "browse").provider, null);
+  assert.equal(resolveSearch("foldrun", "browse").error, undefined);
+  assert.equal(resolveSearch("cloudagent", "browse").error, undefined);
+  // Our own browser takes no key.
+  assert.match(resolveSearch({ name: "foldrun", key: "${X}" } as unknown as string, "browse").error!, /takes no key/);
+});
+
+test("local is the browser on this computer, client doors only, and takes no key", () => {
+  const c = resolveSearch("local", "browse");
+  assert.equal(c.provider, "local");
+  assert.equal(c.local, true);
+  assert.equal(c.shape, undefined, "local is not a direct remote vendor");
+  assert.match(resolveSearch({ name: "local", key: "${X}" } as unknown as string, "browse").error!, /takes no key/);
+});
+
+test("window is current or new, only with provider: local", () => {
+  assert.equal(readBrowseSettings({ window: "current" }).settings.window, "current");
+  assert.equal(readBrowseSettings({ window: "new" }).settings.window, "new");
+  assert.match(readBrowseSettings({ window: "both" }).error!, /current or new/);
+  assert.match(readBrowseSettings({ window: "both" }).error!, /provider: local/);
+});
+
+test("the full block provider: local with window resolves, both via: and provider: spellings", () => {
+  // provider: is the tree's / owner's spelling; via: is the older one. Both read.
+  for (const key of ["provider", "via"] as const) {
+    const read = readBrowseSettings({ [key]: "local", window: "current" });
+    assert.equal(read.error, undefined);
+    assert.equal(read.settings.window, "current");
+    const choice = resolveSearch(read.rest, "browse");
+    assert.equal(choice.provider, "local");
+    assert.equal(choice.local, true);
+  }
+});
+
+test("local and window are refused in an agent or flow (server-side), foldrun/cloudagent are fine", () => {
+  assert.match(webProblems({ web: { browse: "local" } }).join(" "), /local is the browser on this computer/);
+  assert.match(webProblems({ web: { browse: { window: "current" } } }).join(" "), /window: current needs provider: local/);
+  assert.deepEqual(webProblems({ web: { browse: "foldrun" } }), [], "foldrun is the default cloud browser");
+  assert.deepEqual(webProblems({ web: { browse: "cloudagent" } }), [], "cloudagent is the same browser");
 });
 
 test("cookies are named in the file, never written into it", () => {

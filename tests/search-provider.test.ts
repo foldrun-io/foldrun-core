@@ -191,7 +191,7 @@ test("a remote browser resolves for web.browse with its secret, and only for bro
   }
   assert.equal(resolveSearch("bright-data", "browse").provider, "brightdata", "the hyphenated spelling");
   assert.match(resolveSearch("browserbase", "search").error!, /no provider or search API/);
-  assert.match(resolveSearch("exa", "browse").error!, /no remote browser by that name/);
+  assert.match(resolveSearch("exa", "browse").error!, /no browser by that name/);
 });
 
 test("the long form works for a browser too, and a literal key is still refused", () => {
@@ -209,5 +209,5 @@ test("webProblems names every web key that cannot work, and nothing else", () =>
   assert.equal(bad.length, 3);
   assert.match(bad[0], /web\.search: deepseek — DeepSeek has no server-side search/);
   assert.match(bad[1], /web\.fetch: brave — Brave Search searches but has no fetch here/);
-  assert.match(bad[2], /web\.browse: exa — no remote browser by that name/);
+  assert.match(bad[2], /web\.browse: exa — no browser by that name/);
 });
