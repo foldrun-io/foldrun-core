@@ -79,11 +79,11 @@ test("a run that finishes while we wait is picked up", async () => {
       );
     }, 400);
 
-    const started = Date.now();
+    const started = performance.now();
     const { run, timedOut } = await waitForRun("acme", "desk", "r1", 10_000);
     assert.equal(timedOut, false);
     assert.equal(run?.status, "completed");
-    assert.ok(Date.now() - started >= 300, "it should have actually waited");
+    assert.ok(performance.now() - started >= 300, "it should have actually waited");
   });
 });
 
