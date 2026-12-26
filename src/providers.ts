@@ -1239,7 +1239,8 @@ function readChoice(raw: unknown, field: string): { name: string; secret?: strin
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const o = raw as Record<string, unknown>;
     if (typeof o.name !== "string" || !o.name.trim()) {
-      return { error: `${field}: the long form needs \`name:\` — the API or provider to ask.` };
+      const extra = Object.keys(o).filter((k) => k !== "name" && k !== "key");
+      return { error: extra.length && o.name === undefined ? `${field}: ${extra.join(", ")} is not a setting here.` : `${field}: the long form needs \`name:\` — the API or provider to ask.` };
     }
     if (o.key === undefined) return { name: o.name };
     if (typeof o.key !== "string") return { error: `${field}.key must be a \${NAME} reference to a secret in the vault.` };

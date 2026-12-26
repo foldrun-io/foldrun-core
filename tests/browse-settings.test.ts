@@ -316,3 +316,8 @@ test("browseSettingsEnv: one block, the same defaults for the runner and a brows
   });
   assert.deepEqual(browseSettingsEnv({}), {});
 });
+
+test("a setting web.browse does not know is named, not asked for a name:", () => {
+  assert.equal(resolveSearch({ platform: "Win32" }, "browse").error, "web.browse: platform is not a setting here.");
+  assert.match(resolveSearch({ key: "${A_KEY}" }, "browse").error!, /the long form needs `name:`/);
+});
