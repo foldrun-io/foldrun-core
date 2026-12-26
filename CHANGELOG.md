@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [100.3.0] — 2026-12-26
+
+- feat(web): offer browser provider + values in the editor and schema (#668) ([da0b8c0](https://github.com/foldrun-io/foldrun-core/commit/da0b8c0))
+
+### test
+
+- a wait is measured on the steady clock ([da42898](https://github.com/foldrun-io/foldrun-core/commit/da42898))
+
 ## [100.2.0] — 2026-12-26
 
 ### Widened in the public API
