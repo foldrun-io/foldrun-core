@@ -78,9 +78,9 @@ test("a live claim is waited on, not raced", () => {
       // Stand in for a concurrent step that claimed the build and is still
       // working. The waiter must not write into the shared entry.
       fs.mkdirSync(path.join(entry(root), ".building"), { recursive: true });
-      const started = Date.now();
+      const started = performance.now();
       const out = prepareRuntime("acct", SPEC);
-      assert.ok(Date.now() - started >= 400, "it waited for the holder");
+      assert.ok(performance.now() - started >= 400, "it waited for the holder");
       assert.equal(out.error, null, out.error ?? "");
       assert.ok(out.interpreters[".py"], "the step still gets a working runtime");
       assert.ok(

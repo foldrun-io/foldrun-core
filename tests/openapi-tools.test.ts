@@ -226,10 +226,10 @@ test("typedToolName stays under 64 chars without collisions", () => {
 
 test("TokenBucket: a burst passes, the next call waits for the refill", async () => {
   const bucket = new TokenBucket(2, 2);
-  const t0 = Date.now();
+  const t0 = performance.now();
   await bucket.take();
   await bucket.take();
-  assert.ok(Date.now() - t0 < 100, "the first two are immediate");
+  assert.ok(performance.now() - t0 < 100, "the first two are immediate");
   const waited = await bucket.take();
   assert.ok(waited >= 400, `the third waits about half a second (waited ${waited}ms)`);
 });
@@ -305,7 +305,7 @@ test("buildApiTools: typed tools route path, query and header params; the generi
     const create = listed.tools.find((t) => t.name === "crm_createContact")!;
     assert.ok((create.inputSchema.properties as Record<string, unknown>).body, "a requestBody becomes a body argument");
 
-    const t0 = Date.now();
+    const t0 = performance.now();
     const r1 = await client.callTool({ name: "crm_getContact", arguments: { contactId: "a/b 1", expand: true } });
     assert.equal(r1.isError, false);
     await client.callTool({ name: "crm_listContacts", arguments: { limit: 5, "X_Trace": "trace-1" } });
@@ -313,7 +313,7 @@ test("buildApiTools: typed tools route path, query and header params; the generi
       name: "crm_createContact",
       arguments: { body: JSON.stringify({ email: "x@example.com" }) },
     });
-    const elapsed = Date.now() - t0;
+    const elapsed = performance.now() - t0;
     assert.ok(elapsed >= 450, `three calls at 2/s take at least ~500ms (took ${elapsed}ms)`);
 
     assert.equal(api.requests.length, 3);
