@@ -382,6 +382,7 @@ test("a package cache in or around the project, or behind a link that is not the
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-xdg-"));
     try {
       fs.mkdirSync(path.join(outside, "real"));
+      fs.chmodSync(path.join(outside, "real"), 0o755); // whatever this machine's umask is (Ubuntu's 002 made it others' to write)
       fs.symlinkSync(path.join(outside, "real"), path.join(outside, "foldrun-packages"));
       assert.match(cacheProblem(path.join(outside, "foldrun-packages", "proj-1"), proj, []) ?? "", /symbolic link/);
       assert.equal(cacheProblem(path.join(outside, "real", "proj-1"), proj, []), null, "the system's /var or /tmp link above it is fine");
