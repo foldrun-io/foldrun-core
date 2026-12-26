@@ -13,6 +13,24 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [100.2.0] — 2026-12-26
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `SearchChoice` from `@foldrun/core`
+- `BrowseSettings` from `@foldrun/core`
+- `SearchChoice` from `@foldrun/core/providers`
+- `BrowseSettings` from `@foldrun/core/providers`
+
+- feat(web): own and local browser providers, with window current|new (#665) ([181ae34](https://github.com/foldrun-io/foldrun-core/commit/181ae34))
+
+### test
+
+- the large-files memory check takes the least of three tries on a busy machine ([51fbfa9](https://github.com/foldrun-io/foldrun-core/commit/51fbfa9))
+- the package-cache test does not depend on the machine's umask ([d0b1855](https://github.com/foldrun-io/foldrun-core/commit/d0b1855))
+
 ## [100.1.0] — 2026-12-25
 
 ### New in the public API
