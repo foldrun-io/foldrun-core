@@ -80,7 +80,7 @@ test("a step that needs its own browser for them is not put on the slim image", 
 });
 
 test("the editor and the JSON schema offer exactly the keys the reader takes", () => {
-  const vendor = ["via", "key"]; // read by the vendor resolver
+  const vendor = ["provider", "via", "key"]; // read by the vendor resolver
   assert.deepEqual(BROWSE_FIELDS.map((f) => f.key).filter((k) => !vendor.includes(k)).sort(), BROWSE_SETTING_KEYS.filter((k) => k !== "session").sort());
   for (const f of BROWSE_IDENTITY_FIELDS) {
     const err = readBrowseSettings({ identities: { x: { [f.key]: { a: 1 } } } }).error ?? "";
@@ -92,10 +92,13 @@ test("the editor and the JSON schema offer exactly the keys the reader takes", (
     assert.deepEqual(browse.vision!.enum, BROWSE_ENVIRONMENT.find((e) => e.key === "vision")!.values);
     assert.equal(web.additionalProperties, undefined, "offered, not enforced");
     assert.ok((browse.identities!.additionalProperties as { properties: object }).properties.hasOwnProperty("screen"));
+    for (const p of ["foldrun", "cloudagent", "local", "browserbase"]) assert.ok(browse.provider!.enum!.includes(p), `provider offers ${p}`);
+    assert.deepEqual(browse.provider!.enum, browse.via!.enum, "via offers the same providers as provider");
   }
   const at = (text: string) => completionsAt("agents/a/agent.md", text, text.length, { agents: [], flows: [], knowledge: [], skills: [], tools: [], secrets: [], types: [] });
   assert.ok(at("---\nweb:\n  browse:\n    sc")!.items.some((i) => i.label === "screen"));
   assert.deepEqual(at("---\nweb:\n  browse:\n    posture: ")!.items.map((i) => i.label), ["continuous", "folded"]);
+  assert.ok(at("---\nweb:\n  browse:\n    provider: ")!.items.some((i) => i.label === "local") && at("---\nweb:\n  browse:\n    provider: ")!.items.some((i) => i.label === "foldrun"));
   assert.ok(at("---\nweb:\n  browse:\n    identities:\n      phone:\n        to")!.items.some((i) => i.label === "touch"));
   assert.ok(at("---\nweb:\n  br")!.items.some((i) => i.label === "browse"));
 });

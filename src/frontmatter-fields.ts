@@ -17,6 +17,7 @@
 // A new field is added here first, then read.
 
 import { BROWSE_ENVIRONMENT } from "./browse-environment.ts";
+import { BROWSER_APIS } from "./providers.ts";
 import { EFFORT_LEVELS, EFFORT_ALIASES } from "./model-names.ts";
 export { EFFORT_LEVELS, EFFORT_ALIASES } from "./model-names.ts";
 
@@ -160,6 +161,15 @@ const IDENTITY_ONLY: readonly FieldSpec[] = [
   { key: "color_scheme", type: "string", values: ["light", "dark", "no-preference"], help: "the person prefers light or dark" },
   { key: "block", type: "string", examples: ["image,media,font"], help: "resource types not loaded" },
 ];
+/** Who may run the browser, offered for `provider:`/`via:` completion: the
+ *  organization's own cloud browser (foldrun = cloudagent, the default), a
+ *  laptop client's own browser (local), or a remote vendor. Derived from
+ *  BROWSER_APIS so a new vendor shows up without a second edit. */
+const BROWSER_PROVIDER_VALUES: readonly string[] = [
+  "foldrun", "cloudagent", "local",
+  ...BROWSER_APIS.flatMap((a) => [a.name, ...(a.aliases ?? [])]),
+];
+
 /** `web.browse:`, key by key. browse-settings.test.ts holds it equal to what
  *  readBrowseSettings takes, so the editor offers nothing it would refuse. */
 const BROWSE_BASE: readonly FieldSpec[] = [
@@ -191,7 +201,8 @@ const BROWSE_BASE: readonly FieldSpec[] = [
   { key: "extensions", type: ["list", "string"], help: "project paths of unpacked Chrome extensions" },
   { key: "webgpu", type: "boolean", help: "give pages WebGPU" },
   { key: "ignore_https_errors", type: "boolean", help: "open pages whose certificate does not check out" },
-  { key: "via", type: "string", help: "a browser vendor that renders instead" },
+  { key: "provider", type: "string", values: BROWSER_PROVIDER_VALUES, help: "who runs the browser: foldrun (or cloudagent) the organization's own cloud browser (the default), local a laptop client's own browser (koder or Claude Code — see window:), or a remote vendor" },
+  { key: "via", type: "string", values: BROWSER_PROVIDER_VALUES, help: "older spelling of provider: the browser that renders instead" },
   { key: "key", type: "string", help: "NAME of a secret: the vendor's key" },
   { key: "vendor_session", type: "object", help: "what the vendor's own session is asked for" },
 ];
