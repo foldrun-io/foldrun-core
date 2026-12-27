@@ -156,8 +156,11 @@ test("a command's bash: found on PATH everywhere but Windows, where it is Git's 
   assert.equal(named("D:\\my\\bash.exe"), "D:\\my\\bash.exe", "the one a caller names comes first");
   assert.equal(named("/bin/bash"), `${git}\\bin\\bash.exe`, "a POSIX path is none on Windows");
   const gone = Object.assign(new Error("spawn bash ENOENT"), { code: "ENOENT" });
-  assert.match(shellStartError(gone, "win32"), /Install Git for Windows/);
-  assert.equal(shellStartError(gone, "linux"), "spawn bash ENOENT");
+  assert.match(shellStartError(gone, os.tmpdir(), "win32"), /Install Git for Windows/);
+  assert.equal(shellStartError(gone, os.tmpdir(), "linux"), "spawn bash ENOENT");
+  assert.equal(shellStartError(gone, path.join(os.tmpdir(), "no such folder"), "win32"), "spawn bash ENOENT", "the folder is what is missing");
+  const apps = "C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps";
+  assert.equal(at([`${apps}\\git.exe`, `${apps}\\bash.exe`, `${git}\\bin\\bash.exe`], { Path: apps, ProgramFiles: "C:\\Program Files" }), `${git}\\bin\\bash.exe`, "WSL's beside a git is still WSL's");
   assert.deepEqual(shellSpawn("win32"), { detached: false, windowsHide: true });
   assert.equal(shellSpawn("linux").detached, true);
 });

@@ -1684,7 +1684,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
     /* the job closed its input; a later write says so */
   });
   const started = await new Promise<string | null>((resolve) => {
-    child.once("error", (err) => resolve(ctx.sandbox ? err.message : shellStartError(err)));
+    child.once("error", (err) => resolve(ctx.sandbox ? err.message : shellStartError(err, ctx.cwd)));
     child.once("spawn", () => resolve(null));
   });
   if (started !== null) return fail(`the command could not start: ${started}`);
@@ -1977,7 +1977,7 @@ const bash: EngineTool = {
         const shown = sbx ? ownLines(text) : text;
         void noteFor(ctx, sbx, isError ? REFUSAL_SETTLE_MS : 0).then((note) => resolve({ text: note ? `${shown}\n${note}` : shown, ...(isError ? { isError: true } : {}) }));
       };
-      child.on("error", (err) => done(`the command could not start: ${ctx.sandbox ? err.message : shellStartError(err)}`, true));
+      child.on("error", (err) => done(`the command could not start: ${ctx.sandbox ? err.message : shellStartError(err, ctx.cwd)}`, true));
       // The shell has ended, but something it started in the background
       // (`server &`) still holds its output open: "close" would wait for
       // that, up to the timeout (FOL-273). Once the output has been quiet

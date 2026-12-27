@@ -137,13 +137,14 @@ export function hostBash(o: { platform?: NodeJS.Platform; env?: Record<string, s
   const installed = [get("ProgramFiles"), get("ProgramW6432"), local && w.join(local, "Programs")]
     .filter((d): d is string => Boolean(d))
     .map((d) => w.join(d, "Git", "bin", "bash.exe"));
-  const onPath = dirs.filter((d) => !/\\(system32|sysnative|windowsapps)(\\|$)/i.test(d)).map((d) => w.join(d, "bash.exe"));
-  return [...beside, ...installed, ...onPath].find((file) => exists(file)) ?? w.join(get("ProgramFiles") ?? "C:\\Program Files", "Git", "bin", "bash.exe");
+  const wsl = /\\(system32|sysnative|windowsapps)\\/i;
+  return [...beside, ...installed, ...dirs.map((d) => w.join(d, "bash.exe"))].find((file) => !wsl.test(file) && exists(file)) ?? w.join(get("ProgramFiles") ?? "C:\\Program Files", "Git", "bin", "bash.exe");
 }
 
 /** Why a command's shell did not start, with what to do where that is a missing bash on Windows. */
-export function shellStartError(err: Error, platform: NodeJS.Platform = process.platform): string {
-  return platform === "win32" && (err as NodeJS.ErrnoException).code === "ENOENT"
+export function shellStartError(err: Error, cwd: string, platform: NodeJS.Platform = process.platform): string {
+  // The same code is given for a folder that is gone: that is not a missing Git.
+  return platform === "win32" && (err as NodeJS.ErrnoException).code === "ENOENT" && fs.existsSync(cwd)
     ? "commands on Windows need Git's bash, which is not on this computer. Install Git for Windows (https://git-scm.com/download/win), then start again"
     : err.message;
 }
@@ -161,13 +162,13 @@ export function endShell(child: Pick<ChildProcess, "pid" | "exitCode" | "signalC
   if (!child.pid) return;
   try {
     if (platform !== "win32") return void process.kill(-child.pid, signal);
-    if (child.exitCode === null && child.signalCode === null) endWindowsTree(child.pid);
+    if (child.exitCode === null && child.signalCode === null && !endWindowsTree(child.pid)) child.kill("SIGKILL");
   } catch {
     // already gone
   }
 }
 
-/** Windows' own way to end a process and all below it. */
-export function endWindowsTree(pid: number): void {
-  spawnSync(path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10_000 });
+/** Windows' own way to end a process and all below it; false when it could not. */
+export function endWindowsTree(pid: number): boolean {
+  return spawnSync(path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10_000 }).status === 0;
 }
