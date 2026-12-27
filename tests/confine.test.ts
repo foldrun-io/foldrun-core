@@ -419,7 +419,8 @@ test("the project link is one a normal Windows user may make: a junction, else t
       makeProjectLink(at, "../..", root, platform, (to, link, kind) => {
         asked.push([to, kind]);
         if (kind === "junction" && junction.startsWith("E")) throw Object.assign(new Error(junction), { code: junction });
-        fs.symlinkSync(kind === "junction" && junction === "leads nowhere" ? path.join(root, "gone") : to, link, "dir");
+        // A junction with the full path is what this test may make on Windows too.
+        fs.symlinkSync(kind === "junction" && junction === "leads nowhere" ? path.join(root, "gone") : path.resolve(agent, to), link, "junction");
       });
       assert.equal(fs.readFileSync(path.join(at, "AGENTS.md"), "utf8"), "x");
     } finally {

@@ -584,6 +584,8 @@ function pointsToWorkspace(link: string, workspaceRoot: string): boolean {
   }
 }
 
+const sameEntry = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
+
 /**
  * Windows lets only an administrator (or Developer Mode) make a symbolic link, so there the link is a junction:
  * any user may make one, it needs a full path, and lstat, realpath and unlink treat it as a link. A junction
@@ -599,8 +601,10 @@ export function makeProjectLink(
   if (platform === "win32") {
     try {
       symlink(root, link, "junction");
+      const made = fs.lstatSync(link);
       if (pointsToWorkspace(link, root)) return;
-      fs.unlinkSync(link);
+      // Only the junction made here goes, never something another process put in its place.
+      if (made.isSymbolicLink() && sameEntry(made, fs.lstatSync(link))) fs.unlinkSync(link);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") throw err;
     }
@@ -656,8 +660,7 @@ function linkProjectPath(agentDir: string, workspaceRoot: string, name: string):
       workspaceLinks.delete(link);
       try {
         const current = fs.lstatSync(link);
-        if (current.isSymbolicLink() && current.dev === entry.stat.dev && current.ino === entry.stat.ino
-          && current.birthtimeMs === entry.stat.birthtimeMs) fs.unlinkSync(link);
+        if (current.isSymbolicLink() && sameEntry(current, entry.stat)) fs.unlinkSync(link);
       } catch {
         // Already gone.
       }
