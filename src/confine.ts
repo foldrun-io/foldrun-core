@@ -586,16 +586,32 @@ function pointsToWorkspace(link: string, workspaceRoot: string): boolean {
 
 /**
  * Windows lets only an administrator (or Developer Mode) make a symbolic link, so there the link is a junction:
- * any user may make one, it needs a full path, and lstat, realpath and unlink treat it as a link.
+ * any user may make one, it needs a full path, and lstat, realpath and unlink treat it as a link. A junction
+ * cannot lead to a network share: there, the symbolic link as before.
  */
-export function projectLinkArgs(target: string, root: string, platform: NodeJS.Platform = process.platform): [string, "dir" | "junction"] {
-  return platform === "win32" ? [root, "junction"] : [target, "dir"];
+export function makeProjectLink(
+  link: string,
+  target: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+  symlink: (to: string, at: string, kind: "dir" | "junction") => void = fs.symlinkSync,
+): void {
+  if (platform === "win32") {
+    try {
+      symlink(root, link, "junction");
+      if (pointsToWorkspace(link, root)) return;
+      fs.unlinkSync(link);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw err;
+    }
+  }
+  symlink(target, link, "dir");
 }
 
 function linkProjectPath(agentDir: string, workspaceRoot: string, name: string): { release: () => void; note: string | null; unsafe?: boolean } {
   const link = path.resolve(agentDir, name);
   const target = path.relative(path.resolve(agentDir), path.resolve(workspaceRoot)) || ".";
-  const [to, kind] = projectLinkArgs(target, path.resolve(workspaceRoot));
+  const make = () => makeProjectLink(link, target, path.resolve(workspaceRoot));
   let owned = workspaceLinks.get(link);
   if (owned && !pointsToWorkspace(link, workspaceRoot)) {
     return { note: `agents/${path.basename(agentDir)}/${name}/ no longer points to the project root. Move it aside to enable the link.`, unsafe: true, release: () => {} };
@@ -605,7 +621,7 @@ function linkProjectPath(agentDir: string, workspaceRoot: string, name: string):
     try {
       let stat: fs.Stats;
       try {
-        fs.symlinkSync(to, link, kind);
+        make();
         stat = fs.lstatSync(link);
       } catch (err) {
         if (name !== "workspace" || (err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
@@ -615,7 +631,7 @@ function linkProjectPath(agentDir: string, workspaceRoot: string, name: string):
         // Recover the legacy alias left by a step that missed its cleanup.
         if (!pointsToWorkspace(link, workspaceRoot)) {
           fs.unlinkSync(link);
-          fs.symlinkSync(to, link, kind);
+          make();
           stat = fs.lstatSync(link);
         }
       }
