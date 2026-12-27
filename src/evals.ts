@@ -660,7 +660,7 @@ function shell(command: string, cwd: string, runtimeEnv: Record<string, string> 
   return new Promise((resolve) => {
     // Never the platform's own environment: keys, database URL, tokens.
     const env = { ...hostSafeEnv(), ...runtimeEnv };
-    const child = spawn(hostBash() ?? "bash", loginShellArgs(command, env), { cwd, env });
+    const child = spawn(hostBash(), loginShellArgs(command, env), { cwd, env, windowsHide: true });
     let out = "";
     const append = (c: Buffer) => {
       if (out.length < 2000) out += c.toString();

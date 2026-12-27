@@ -26,11 +26,11 @@ import { StringDecoder } from "node:string_decoder";
 import { Spool, type KeepOutput } from "./output-spool.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import { createHash, randomBytes } from "node:crypto";
 import { LAUNCHER } from "./local-sandbox.ts";
-import { endShell, hostBash, shellSpawn, shellStartError } from "./host-env.ts";
+import { endShell, endWindowsTree, hostBash, shellSpawn, shellStartError } from "./host-env.ts";
 import { symbols } from "./lsp.ts";
 import { CHECK_MAX_BYTES, CHECK_MS, CHECK_MS_WALLED, checkerFor, guardChange, readBounded, type CheckOptions } from "./edit-check.ts";
 
@@ -335,13 +335,27 @@ function walled(ctx: ToolContext, file: string, write: boolean): ToolOutcome | n
   );
 }
 
-/** The shell a command outside the sandbox runs in: the one named, where this system has it (Windows: Git's bash). */
-const shellFor = (ctx: ToolContext) => (process.platform === "win32" ? hostBash() : ctx.shell) ?? "bash";
+/** Kept until the session ends, so what a command left running ends with it. Not on Windows once the shell has ended:
+ *  its id may be another program's by then (endShell). */
+function keepGroup(ctx: ToolContext, child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  ctx.groups.add(pid);
+  if (process.platform === "win32") child.once("exit", () => ctx.groups.delete(pid));
+}
 
 /** End everything the session's commands started and left running. */
 export function killGroups(ctx: ToolContext): void {
   for (const pgid of ctx.groups) {
-    endShell(pgid, "SIGKILL");
+    if (process.platform === "win32") {
+      endWindowsTree(pgid);
+      continue;
+    }
+    try {
+      process.kill(-pgid, "SIGKILL");
+    } catch {
+      // the group is already gone
+    }
   }
   ctx.groups.clear();
 }
@@ -1609,7 +1623,15 @@ function jobState(job: BgJob): string {
  *  the same bound killGroups works within. */
 function endJob(job: BgJob, ctx: ToolContext): void {
   const kill = (sig: NodeJS.Signals) => {
-    if (job.pid) endShell(job.pid, sig);
+    if (process.platform === "win32") {
+      if (job.pid && !job.exit) endWindowsTree(job.pid);
+      return;
+    }
+    try {
+      if (job.pid) process.kill(-job.pid, sig);
+    } catch {
+      // already gone
+    }
   };
   kill("SIGTERM");
   setTimeout(() => {
@@ -1629,8 +1651,8 @@ async function startJob(command: string, line: string, env: Record<string, strin
   jobSeq.set(jobs, n);
   const id = `${ctx.jobPrefix ?? "b"}${n}`;
   // A child that starts a process group of its own is not this job's to end — the same bound every command has.
-  const child = spawn(ctx.sandbox ? LAUNCHER : shellFor(ctx), ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, ...shellSpawn(), stdio: ["pipe", "pipe", "pipe"] });
-  if (child.pid) ctx.groups.add(child.pid);
+  const child = spawn(ctx.sandbox ? LAUNCHER : hostBash({ named: ctx.shell }), ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, ...shellSpawn(), stdio: ["pipe", "pipe", "pipe"] });
+  keepGroup(ctx, child);
   const job: BgJob = { id, command, pid: child.pid, out: "", base: 0, read: 0, exit: null, stdin: child.stdin, wake: new Set(), startedAt: Date.now(), ...(sbx ? { sbx, told: new Set<string>() } : {}), ...(ctx.keepOutput ? { spool: new Spool(ctx.keepOutput, `bash-${id}`) } : {}) };
   const wake = () => {
     for (const w of [...job.wake]) w();
@@ -1890,13 +1912,13 @@ const bash: EngineTool = {
       // too — a test runner's children, a server it left in the background.
       // Inside the walls the walls are put up by a fixed program, from an
       // environment no command could have shaped.
-      const child = spawn(ctx.sandbox ? LAUNCHER : shellFor(ctx), ["-c", line], {
+      const child = spawn(ctx.sandbox ? LAUNCHER : hostBash({ named: ctx.shell }), ["-c", line], {
         cwd: ctx.cwd,
         env: env as NodeJS.ProcessEnv,
         ...shellSpawn(),
         stdio: ["ignore", "pipe", "pipe"],
       });
-      if (child.pid) ctx.groups.add(child.pid);
+      keepGroup(ctx, child);
       let out = "";
       let dropped = 0;
       // Everything it prints, kept in files once it is long (output-spool.ts).
@@ -1936,7 +1958,7 @@ const bash: EngineTool = {
       child.stderr!.on("end", ending(errDecoder));
       let why: "timeout" | "stopped" | null = null;
       const killGroup = (signal: NodeJS.Signals) => {
-        if (child.pid) endShell(child.pid, signal);
+        endShell(child, signal);
       };
       const end = (reason: "timeout" | "stopped") => {
         if (why) return;

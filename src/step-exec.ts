@@ -31,7 +31,7 @@ import { notApprovedReason, type Approver } from "./hook-ask.ts";
 import { spawn } from "node:child_process";
 import { checkPaths, checkBashInput, isFilesystemTool, linkWorkspace, workspaceLinkEnv, resolveAgentPath, isWithin } from "./confine.ts";
 import { DELEGATE_TOOLS, delegateToolName, subagentGuard, toAgentDefinitions, type SubagentSpec } from "./subagents.ts";
-import { hostBash, hostSafeEnv, loginShellArgs } from "./host-env.ts";
+import { endShell, hostBash, hostSafeEnv, loginShellArgs, shellSpawn } from "./host-env.ts";
 import { sandboxShape, sdkLimitEnv, stepCommandLimits } from "./command-limits.ts";
 import { startStepWatchdogThread } from "./step-watchdog.ts";
 import { validateSchema, describeSchemaErrors, looksLikeSchema } from "./json-schema.ts";
@@ -2188,15 +2188,16 @@ function runVerify(
     // workspaceLinkEnv: `node project/tools/x/check.mjs` must run its
     // check, not pass for having skipped it (confine.ts says how).
     const shellEnv = workspaceLinkEnv({ ...hostSafeEnv(), ...env }, agentDir);
-    const child = spawn(hostBash() ?? "bash", loginShellArgs(command, shellEnv), {
+    const child = spawn(hostBash(), loginShellArgs(command, shellEnv), {
       cwd: agentDir,
       env: shellEnv,
       stdio: ["pipe", "pipe", "pipe"],
       // Its own process group, so an abort ends what the shell started
       // (`npm run build` and its children) and not only bash.
-      detached: true,
+      ...shellSpawn(),
     });
     const kill = () => {
+      if (process.platform === "win32") return endShell(child, "SIGKILL");
       try {
         process.kill(-child.pid!, "SIGKILL");
       } catch {
@@ -2335,6 +2336,7 @@ export function commandQuery(
     const killGroup = (sig: NodeJS.Signals) => {
       if (!child?.pid) return;
       killed ??= sig;
+      if (process.platform === "win32") return endShell(child, sig);
       try {
         process.kill(-child.pid, sig);
       } catch {
@@ -2342,7 +2344,7 @@ export function commandQuery(
       }
     };
     async function* run(): AsyncGenerator<unknown> {
-      const c = spawn(hostBash() ?? "bash", loginShellArgs(command, o.env), { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      const c = spawn(hostBash(), loginShellArgs(command, o.env), { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], ...shellSpawn() });
       child = c;
       c.stdin!.on("error", () => {});
       c.stdin!.end(o.stdin ?? "");

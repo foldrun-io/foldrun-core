@@ -149,9 +149,12 @@ test("a command's bash: found on PATH everywhere but Windows, where it is Git's 
   assert.equal(at([`${git}\\cmd\\git.exe`, `${git}\\bin\\bash.exe`], { Path: `C:\\Windows\\System32;${git}\\cmd` }), `${git}\\bin\\bash.exe`);
   assert.equal(at(["D:\\g\\mingw64\\bin\\git.exe", "D:\\g\\bin\\bash.exe"], { PATH: "D:\\g\\mingw64\\bin" }), "D:\\g\\bin\\bash.exe");
   assert.equal(at([`${git}\\bin\\bash.exe`], { ProgramFiles: "C:\\Program Files" }), `${git}\\bin\\bash.exe`, "installed, not on PATH");
-  assert.equal(at(["C:\\Windows\\System32\\bash.exe"], { Path: "C:\\Windows\\System32" }), null, "WSL's is another computer's");
+  assert.equal(at(["C:\\Windows\\System32\\bash.exe"], { Path: "C:\\Windows\\System32" }), `${git}\\bin\\bash.exe`, "WSL's is another computer's: Git's place, where starting it fails");
   assert.equal(at(["E:\\msys\\bash.exe"], { Path: "E:\\msys" }), "E:\\msys\\bash.exe");
   assert.equal(at(["E:\\b.exe"], { CLAUDE_CODE_GIT_BASH_PATH: "E:\\b.exe" }), "E:\\b.exe");
+  const named = (file: string) => hostBash({ platform: "win32", env: { ProgramFiles: "C:\\Program Files" }, named: file, exists: () => true });
+  assert.equal(named("D:\\my\\bash.exe"), "D:\\my\\bash.exe", "the one a caller names comes first");
+  assert.equal(named("/bin/bash"), `${git}\\bin\\bash.exe`, "a POSIX path is none on Windows");
   const gone = Object.assign(new Error("spawn bash ENOENT"), { code: "ENOENT" });
   assert.match(shellStartError(gone, "win32"), /Install Git for Windows/);
   assert.equal(shellStartError(gone, "linux"), "spawn bash ENOENT");
