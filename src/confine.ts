@@ -584,9 +584,18 @@ function pointsToWorkspace(link: string, workspaceRoot: string): boolean {
   }
 }
 
+/**
+ * Windows lets only an administrator (or Developer Mode) make a symbolic link, so there the link is a junction:
+ * any user may make one, it needs a full path, and lstat, realpath and unlink treat it as a link.
+ */
+export function projectLinkArgs(target: string, root: string, platform: NodeJS.Platform = process.platform): [string, "dir" | "junction"] {
+  return platform === "win32" ? [root, "junction"] : [target, "dir"];
+}
+
 function linkProjectPath(agentDir: string, workspaceRoot: string, name: string): { release: () => void; note: string | null; unsafe?: boolean } {
   const link = path.resolve(agentDir, name);
   const target = path.relative(path.resolve(agentDir), path.resolve(workspaceRoot)) || ".";
+  const [to, kind] = projectLinkArgs(target, path.resolve(workspaceRoot));
   let owned = workspaceLinks.get(link);
   if (owned && !pointsToWorkspace(link, workspaceRoot)) {
     return { note: `agents/${path.basename(agentDir)}/${name}/ no longer points to the project root. Move it aside to enable the link.`, unsafe: true, release: () => {} };
@@ -596,7 +605,7 @@ function linkProjectPath(agentDir: string, workspaceRoot: string, name: string):
     try {
       let stat: fs.Stats;
       try {
-        fs.symlinkSync(target, link, "dir");
+        fs.symlinkSync(to, link, kind);
         stat = fs.lstatSync(link);
       } catch (err) {
         if (name !== "workspace" || (err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
@@ -606,7 +615,7 @@ function linkProjectPath(agentDir: string, workspaceRoot: string, name: string):
         // Recover the legacy alias left by a step that missed its cleanup.
         if (!pointsToWorkspace(link, workspaceRoot)) {
           fs.unlinkSync(link);
-          fs.symlinkSync(target, link, "dir");
+          fs.symlinkSync(to, link, kind);
           stat = fs.lstatSync(link);
         }
       }

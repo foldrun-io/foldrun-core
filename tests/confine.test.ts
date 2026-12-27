@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkPaths, checkBash } from "../src/confine.ts";
+import { checkPaths, checkBash, linkWorkspace, projectLinkArgs } from "../src/confine.ts";
 
 const WORKSPACE = "/data/acme/workspaces/desk";
 const ROOTS = {
@@ -402,4 +402,23 @@ test("with the step's workspace link in place, a workspace/ path is checked but 
   // Still confined: the link does not open a way out.
   assert.equal(checkPaths("Read", { file_path: `${agentDir}/workspace/../../../../../../etc/passwd` }, roots).ok, false);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("the project link is one a normal Windows user may make: a junction, with the full path", (t) => {
+  assert.deepEqual(projectLinkArgs("../..", "C:\\w t\\shop", "win32"), ["C:\\w t\\shop", "junction"]);
+  assert.deepEqual(projectLinkArgs("../..", "/w/shop", "linux"), ["../..", "dir"]);
+  assert.deepEqual(projectLinkArgs("../..", "/w/shop", "darwin"), ["../..", "dir"]);
+
+  // The link itself, on whatever system this runs: made, leads to the root, gone after the step.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "confine link "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const agent = path.join(root, "agents", "a");
+  fs.mkdirSync(agent, { recursive: true });
+  fs.writeFileSync(path.join(root, "AGENTS.md"), "x");
+  const link = linkWorkspace(agent, root);
+  assert.equal(link.projectError, null);
+  assert.equal(fs.readFileSync(path.join(agent, "project", "AGENTS.md"), "utf8"), "x");
+  link.release();
+  assert.equal(fs.existsSync(path.join(agent, "project")), false);
+  assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), "x", "only the link goes, never what it leads to");
 });
