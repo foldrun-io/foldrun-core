@@ -431,7 +431,7 @@ test("the project link is one a normal Windows user may make: a junction, else t
   assert.deepEqual(made("linux", "made"), [["../..", "dir"]]);
   assert.deepEqual(made("win32", "made"), [[root, "junction"]]);
   assert.deepEqual(made("win32", "EINVAL"), [[root, "junction"], ["../..", "dir"]], "a network share");
-  assert.deepEqual(made("win32", "leads nowhere"), [[root, "junction"], ["../..", "dir"]]);
+  assert.throws(() => made("win32", "leads nowhere"), { code: "EEXIST" }, "a link that is not ours is reported, never taken away");
   assert.throws(() => made("win32", "EEXIST"), { code: "EEXIST" }, "a folder in the way is not tried again");
 
   // The link itself, on whatever system this runs: made, leads to the root, gone after the step.

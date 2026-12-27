@@ -601,10 +601,9 @@ export function makeProjectLink(
   if (platform === "win32") {
     try {
       symlink(root, link, "junction");
-      const made = fs.lstatSync(link);
       if (pointsToWorkspace(link, root)) return;
       // Only the junction made here goes, never something another process put in its place.
-      if (made.isSymbolicLink() && sameEntry(made, fs.lstatSync(link))) fs.unlinkSync(link);
+      if (path.resolve(fs.readlinkSync(link)) === path.resolve(root)) fs.unlinkSync(link);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") throw err;
     }

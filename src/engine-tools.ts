@@ -30,6 +30,7 @@ import { spawn } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import { createHash, randomBytes } from "node:crypto";
 import { LAUNCHER } from "./local-sandbox.ts";
+import { endShell, hostBash, shellSpawn, shellStartError } from "./host-env.ts";
 import { symbols } from "./lsp.ts";
 import { CHECK_MAX_BYTES, CHECK_MS, CHECK_MS_WALLED, checkerFor, guardChange, readBounded, type CheckOptions } from "./edit-check.ts";
 
@@ -334,14 +335,13 @@ function walled(ctx: ToolContext, file: string, write: boolean): ToolOutcome | n
   );
 }
 
+/** The shell a command outside the sandbox runs in: the one named, where this system has it (Windows: Git's bash). */
+const shellFor = (ctx: ToolContext) => (process.platform === "win32" ? hostBash() : ctx.shell) ?? "bash";
+
 /** End everything the session's commands started and left running. */
 export function killGroups(ctx: ToolContext): void {
   for (const pgid of ctx.groups) {
-    try {
-      process.kill(-pgid, "SIGKILL");
-    } catch {
-      // the group is already gone
-    }
+    endShell(pgid, "SIGKILL");
   }
   ctx.groups.clear();
 }
@@ -1609,11 +1609,7 @@ function jobState(job: BgJob): string {
  *  the same bound killGroups works within. */
 function endJob(job: BgJob, ctx: ToolContext): void {
   const kill = (sig: NodeJS.Signals) => {
-    try {
-      if (job.pid) process.kill(-job.pid, sig);
-    } catch {
-      // already gone
-    }
+    if (job.pid) endShell(job.pid, sig);
   };
   kill("SIGTERM");
   setTimeout(() => {
@@ -1633,7 +1629,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
   jobSeq.set(jobs, n);
   const id = `${ctx.jobPrefix ?? "b"}${n}`;
   // A child that starts a process group of its own is not this job's to end — the same bound every command has.
-  const child = spawn(ctx.sandbox ? LAUNCHER : ctx.shell ?? "bash", ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(ctx.sandbox ? LAUNCHER : shellFor(ctx), ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, ...shellSpawn(), stdio: ["pipe", "pipe", "pipe"] });
   if (child.pid) ctx.groups.add(child.pid);
   const job: BgJob = { id, command, pid: child.pid, out: "", base: 0, read: 0, exit: null, stdin: child.stdin, wake: new Set(), startedAt: Date.now(), ...(sbx ? { sbx, told: new Set<string>() } : {}), ...(ctx.keepOutput ? { spool: new Spool(ctx.keepOutput, `bash-${id}`) } : {}) };
   const wake = () => {
@@ -1666,7 +1662,7 @@ async function startJob(command: string, line: string, env: Record<string, strin
     /* the job closed its input; a later write says so */
   });
   const started = await new Promise<string | null>((resolve) => {
-    child.once("error", (err) => resolve(err.message));
+    child.once("error", (err) => resolve(ctx.sandbox ? err.message : shellStartError(err)));
     child.once("spawn", () => resolve(null));
   });
   if (started !== null) return fail(`the command could not start: ${started}`);
@@ -1894,10 +1890,10 @@ const bash: EngineTool = {
       // too — a test runner's children, a server it left in the background.
       // Inside the walls the walls are put up by a fixed program, from an
       // environment no command could have shaped.
-      const child = spawn(ctx.sandbox ? LAUNCHER : "bash", ["-c", line], {
+      const child = spawn(ctx.sandbox ? LAUNCHER : shellFor(ctx), ["-c", line], {
         cwd: ctx.cwd,
         env: env as NodeJS.ProcessEnv,
-        detached: true,
+        ...shellSpawn(),
         stdio: ["ignore", "pipe", "pipe"],
       });
       if (child.pid) ctx.groups.add(child.pid);
@@ -1940,11 +1936,7 @@ const bash: EngineTool = {
       child.stderr!.on("end", ending(errDecoder));
       let why: "timeout" | "stopped" | null = null;
       const killGroup = (signal: NodeJS.Signals) => {
-        try {
-          if (child.pid) process.kill(-child.pid, signal);
-        } catch {
-          // already gone
-        }
+        if (child.pid) endShell(child.pid, signal);
       };
       const end = (reason: "timeout" | "stopped") => {
         if (why) return;
@@ -1963,7 +1955,7 @@ const bash: EngineTool = {
         const shown = sbx ? ownLines(text) : text;
         void noteFor(ctx, sbx, isError ? REFUSAL_SETTLE_MS : 0).then((note) => resolve({ text: note ? `${shown}\n${note}` : shown, ...(isError ? { isError: true } : {}) }));
       };
-      child.on("error", (err) => done(`the command could not start: ${err.message}`, true));
+      child.on("error", (err) => done(`the command could not start: ${ctx.sandbox ? err.message : shellStartError(err)}`, true));
       // The shell has ended, but something it started in the background
       // (`server &`) still holds its output open: "close" would wait for
       // that, up to the timeout (FOL-273). Once the output has been quiet

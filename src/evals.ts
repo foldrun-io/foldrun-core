@@ -50,7 +50,7 @@ import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import { latestRevisionIdLocal as latestRevisionId } from "./history.ts";
 import matter from "./matter.ts";
 import { spawn } from "node:child_process";
-import { hostSafeEnv, loginShellArgs } from "./host-env.ts";
+import { hostBash, hostSafeEnv, loginShellArgs } from "./host-env.ts";
 import { boundedRegexTest } from "./bounded-match.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION, parseJudge } from "./judge-verdict.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
@@ -660,7 +660,7 @@ function shell(command: string, cwd: string, runtimeEnv: Record<string, string> 
   return new Promise((resolve) => {
     // Never the platform's own environment: keys, database URL, tokens.
     const env = { ...hostSafeEnv(), ...runtimeEnv };
-    const child = spawn("bash", loginShellArgs(command, env), { cwd, env });
+    const child = spawn(hostBash() ?? "bash", loginShellArgs(command, env), { cwd, env });
     let out = "";
     const append = (c: Buffer) => {
       if (out.length < 2000) out += c.toString();

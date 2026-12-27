@@ -36,6 +36,9 @@ const PREFIXES = ["LC_", "NODE_", "FOLDRUN_RUN_", "FOLDRUN_STEP_"];
 
 /** Does this name pass the allowlist? Exported so a test can pin the rule
  *  rather than the list. */
+import path from "node:path";
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 export function hostEnvAllowed(name: string): boolean {
   return EXACT.has(name) || PREFIXES.some((p) => name.startsWith(p));
 }
@@ -108,4 +111,53 @@ export function loginShellArgs(command: string, env: Record<string, string | und
   const back = RUNTIME_VARS.flatMap((k) => (env[k] ? [`${k}=${quote(env[k])}`] : []));
   if (env.PATH) back.unshift(`PATH=${quote(env.PATH)}"\${PATH:+:$PATH}"`);
   return ["-lc", back.length ? `export ${back.join(" ")}; ${command}` : command];
+}
+
+// ------------------------------------------------------------ the shell on this computer
+
+/** Where Git for Windows keeps bash, from its git.exe's folder (`cmd`, `bin` or `mingw64\\bin`). */
+const GIT_BASH_FROM = [["..", "bin", "bash.exe"], ["..", "..", "bin", "bash.exe"], ["bash.exe"]];
+
+/**
+ * The bash a command runs in on this computer. Everywhere but Windows: "bash", found on PATH. On Windows Git's own:
+ * its installer puts only git on PATH, so bash is looked for beside git, then where the installer puts it, then on
+ * PATH — never System32's or WindowsApps' (WSL's: another computer, with other files). Null: none is there.
+ */
+export function hostBash(o: { platform?: NodeJS.Platform; env?: Record<string, string | undefined>; exists?: (file: string) => boolean } = {}): string | null {
+  const { platform = process.platform, env = process.env, exists = fs.existsSync } = o;
+  if (platform !== "win32") return "bash";
+  const w = path.win32;
+  const get = (name: string) => env[Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase()) ?? name];
+  const named = get("CLAUDE_CODE_GIT_BASH_PATH");
+  if (named && w.isAbsolute(named) && exists(named)) return named;
+  const dirs = (get("PATH") ?? "").split(";").map((d) => d.replace(/^"|"$/g, "")).filter((d) => w.isAbsolute(d));
+  const beside = dirs.filter((d) => exists(w.join(d, "git.exe"))).flatMap((d) => GIT_BASH_FROM.map((to) => w.join(d, ...to)));
+  const local = get("LOCALAPPDATA");
+  const installed = [get("ProgramFiles"), get("ProgramW6432"), local && w.join(local, "Programs")]
+    .filter((d): d is string => Boolean(d))
+    .map((d) => w.join(d, "Git", "bin", "bash.exe"));
+  const onPath = dirs.filter((d) => !/\\(system32|sysnative|windowsapps)(\\|$)/i.test(d)).map((d) => w.join(d, "bash.exe"));
+  return [...beside, ...installed, ...onPath].find((file) => exists(file)) ?? null;
+}
+
+/** Why a command's shell did not start, with what to do where that is a missing bash on Windows. */
+export function shellStartError(err: Error, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" && (err as NodeJS.ErrnoException).code === "ENOENT"
+    ? "commands on Windows need Git's bash, which is not on this computer. Install Git for Windows (https://git-scm.com/download/win), then start again"
+    : err.message;
+}
+
+/** How a command's shell is started so that endShell can end all of it: a process group of its own; on Windows, which
+ *  has none, no group and no console window of its own. */
+export const shellSpawn = (platform: NodeJS.Platform = process.platform): { detached: boolean; windowsHide: boolean } => ({ detached: platform !== "win32", windowsHide: true });
+
+/** End a shell started with shellSpawn and what it started. Windows has no process groups and no SIGTERM: its own
+ *  taskkill ends the tree. Never throws. */
+export function endShell(pid: number, signal: NodeJS.Signals, platform: NodeJS.Platform = process.platform): void {
+  try {
+    if (platform !== "win32") process.kill(-pid, signal);
+    else spawnSync(path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10_000 });
+  } catch {
+    // already gone
+  }
 }
