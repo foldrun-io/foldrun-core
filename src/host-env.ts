@@ -36,6 +36,9 @@ const PREFIXES = ["LC_", "NODE_", "FOLDRUN_RUN_", "FOLDRUN_STEP_"];
 
 /** Does this name pass the allowlist? Exported so a test can pin the rule
  *  rather than the list. */
+import path from "node:path";
+import fs from "node:fs";
+import { spawnSync, type ChildProcess } from "node:child_process";
 export function hostEnvAllowed(name: string): boolean {
   return EXACT.has(name) || PREFIXES.some((p) => name.startsWith(p));
 }
@@ -108,4 +111,64 @@ export function loginShellArgs(command: string, env: Record<string, string | und
   const back = RUNTIME_VARS.flatMap((k) => (env[k] ? [`${k}=${quote(env[k])}`] : []));
   if (env.PATH) back.unshift(`PATH=${quote(env.PATH)}"\${PATH:+:$PATH}"`);
   return ["-lc", back.length ? `export ${back.join(" ")}; ${command}` : command];
+}
+
+// ------------------------------------------------------------ the shell on this computer
+
+/** Where Git for Windows keeps bash, from its git.exe's folder (`cmd`, `bin` or `mingw64\\bin`). */
+const GIT_BASH_FROM = [["..", "bin", "bash.exe"], ["..", "..", "bin", "bash.exe"], ["bash.exe"]];
+
+/**
+ * The bash a command runs in on this computer. Everywhere but Windows: "bash", found on PATH. On Windows Git's own:
+ * its installer puts only git on PATH, so bash is looked for beside git, then where the installer puts it, then on
+ * PATH — never System32's or WindowsApps' (WSL's: another computer, with other files). With none there, the place Git's
+ * installer would put it: starting it fails (shellStartError says what to do), and no other bash is run instead.
+ */
+export function hostBash(o: { platform?: NodeJS.Platform; env?: Record<string, string | undefined>; exists?: (file: string) => boolean; named?: string } = {}): string {
+  const { platform = process.platform, env = process.env, exists = fs.existsSync, named } = o;
+  if (platform !== "win32") return named ?? "bash";
+  const w = path.win32;
+  const get = (name: string) => env[Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase()) ?? name];
+  // The one the caller named (a POSIX path is none here), then the one the person named.
+  for (const file of [named, get("CLAUDE_CODE_GIT_BASH_PATH")]) if (file && /^([a-z]:|\\\\)/i.test(file) && exists(file)) return file;
+  const dirs = (get("PATH") ?? "").split(";").map((d) => d.replace(/^"|"$/g, "")).filter((d) => w.isAbsolute(d));
+  const beside = dirs.filter((d) => exists(w.join(d, "git.exe"))).flatMap((d) => GIT_BASH_FROM.map((to) => w.join(d, ...to)));
+  const local = get("LOCALAPPDATA");
+  const installed = [get("ProgramFiles"), get("ProgramW6432"), local && w.join(local, "Programs")]
+    .filter((d): d is string => Boolean(d))
+    .map((d) => w.join(d, "Git", "bin", "bash.exe"));
+  const wsl = /\\(system32|sysnative|windowsapps)\\/i;
+  return [...beside, ...installed, ...dirs.map((d) => w.join(d, "bash.exe"))].find((file) => !wsl.test(file) && exists(file)) ?? w.join(get("ProgramFiles") ?? "C:\\Program Files", "Git", "bin", "bash.exe");
+}
+
+/** Why a command's shell did not start, with what to do where that is a missing bash on Windows. */
+export function shellStartError(err: Error, cwd: string, platform: NodeJS.Platform = process.platform): string {
+  // The same code is given for a folder that is gone: that is not a missing Git.
+  return platform === "win32" && (err as NodeJS.ErrnoException).code === "ENOENT" && fs.existsSync(cwd)
+    ? "commands on Windows need Git's bash, which is not on this computer. Install Git for Windows (https://git-scm.com/download/win), then start again"
+    : err.message;
+}
+
+/** How a command's shell is started so that endShell can end all of it: a process group of its own; on Windows, which
+ *  has none, no group and no console window of its own. */
+export const shellSpawn = (platform: NodeJS.Platform = process.platform): { detached: boolean; windowsHide: boolean } => ({ detached: platform !== "win32", windowsHide: true });
+
+/**
+ * End a shell started with shellSpawn and what it started. Windows has no process groups and no SIGTERM: its own
+ * taskkill ends the tree, and only while the shell itself lives — once it has ended, Windows may give its id to
+ * another program, which is not ours to end. Never throws.
+ */
+export function endShell(child: Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "kill">, signal: NodeJS.Signals, platform: NodeJS.Platform = process.platform): void {
+  if (!child.pid) return;
+  try {
+    if (platform !== "win32") return void process.kill(-child.pid, signal);
+    if (child.exitCode === null && child.signalCode === null && !endWindowsTree(child.pid)) child.kill("SIGKILL");
+  } catch {
+    // already gone
+  }
+}
+
+/** Windows' own way to end a process and all below it; false when it could not. */
+export function endWindowsTree(pid: number): boolean {
+  return spawnSync(path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10_000 }).status === 0;
 }

@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { hostEnvAllowed, hostSafeEnv } from "../src/host-env.ts";
+import { hostEnvAllowed, hostSafeEnv, hostBash, shellSpawn, shellStartError } from "../src/host-env.ts";
 import { runScript, type ScriptSpec } from "../src/script-tools.ts";
 import { checkVerify } from "../src/step-exec.ts";
 
@@ -138,4 +138,29 @@ test("an apis: base left unfilled is reported unavailable, not handed to the mod
   const r = buildApiTools("t", [{ name: "self", base: "${FOLDRUN_API_URL}", description: "", headers: {}, query: {}, methods: ["GET"] }], "ws", { env: {}, missing: [] });
   assert.equal(r.toolNames.length, 0);
   assert.match(r.promptLines.join("\n"), /self\*\* — unavailable this run/);
+});
+
+test("a command's bash: found on PATH everywhere but Windows, where it is Git's own and never WSL's", () => {
+  const at = (files: string[], env: Record<string, string>) => hostBash({ platform: "win32", env, exists: (f) => files.includes(f) });
+  assert.equal(hostBash({ platform: "darwin" }), "bash");
+  assert.equal(hostBash({ platform: "linux" }), "bash");
+  const git = "C:\\Program Files\\Git";
+  // Git's installer puts only its cmd folder on PATH.
+  assert.equal(at([`${git}\\cmd\\git.exe`, `${git}\\bin\\bash.exe`], { Path: `C:\\Windows\\System32;${git}\\cmd` }), `${git}\\bin\\bash.exe`);
+  assert.equal(at(["D:\\g\\mingw64\\bin\\git.exe", "D:\\g\\bin\\bash.exe"], { PATH: "D:\\g\\mingw64\\bin" }), "D:\\g\\bin\\bash.exe");
+  assert.equal(at([`${git}\\bin\\bash.exe`], { ProgramFiles: "C:\\Program Files" }), `${git}\\bin\\bash.exe`, "installed, not on PATH");
+  assert.equal(at(["C:\\Windows\\System32\\bash.exe"], { Path: "C:\\Windows\\System32" }), `${git}\\bin\\bash.exe`, "WSL's is another computer's: Git's place, where starting it fails");
+  assert.equal(at(["E:\\msys\\bash.exe"], { Path: "E:\\msys" }), "E:\\msys\\bash.exe");
+  assert.equal(at(["E:\\b.exe"], { CLAUDE_CODE_GIT_BASH_PATH: "E:\\b.exe" }), "E:\\b.exe");
+  const named = (file: string) => hostBash({ platform: "win32", env: { ProgramFiles: "C:\\Program Files" }, named: file, exists: () => true });
+  assert.equal(named("D:\\my\\bash.exe"), "D:\\my\\bash.exe", "the one a caller names comes first");
+  assert.equal(named("/bin/bash"), `${git}\\bin\\bash.exe`, "a POSIX path is none on Windows");
+  const gone = Object.assign(new Error("spawn bash ENOENT"), { code: "ENOENT" });
+  assert.match(shellStartError(gone, os.tmpdir(), "win32"), /Install Git for Windows/);
+  assert.equal(shellStartError(gone, os.tmpdir(), "linux"), "spawn bash ENOENT");
+  assert.equal(shellStartError(gone, path.join(os.tmpdir(), "no such folder"), "win32"), "spawn bash ENOENT", "the folder is what is missing");
+  const apps = "C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps";
+  assert.equal(at([`${apps}\\git.exe`, `${apps}\\bash.exe`, `${git}\\bin\\bash.exe`], { Path: apps, ProgramFiles: "C:\\Program Files" }), `${git}\\bin\\bash.exe`, "WSL's beside a git is still WSL's");
+  assert.deepEqual(shellSpawn("win32"), { detached: false, windowsHide: true });
+  assert.equal(shellSpawn("linux").detached, true);
 });

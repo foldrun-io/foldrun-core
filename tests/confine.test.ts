@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkPaths, checkBash } from "../src/confine.ts";
+import { checkPaths, checkBash, linkWorkspace, makeProjectLink } from "../src/confine.ts";
 
 const WORKSPACE = "/data/acme/workspaces/desk";
 const ROOTS = {
@@ -402,4 +402,43 @@ test("with the step's workspace link in place, a workspace/ path is checked but 
   // Still confined: the link does not open a way out.
   assert.equal(checkPaths("Read", { file_path: `${agentDir}/workspace/../../../../../../etc/passwd` }, roots).ok, false);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("the project link is one a normal Windows user may make: a junction, else the symbolic link", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "confine link "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const agent = path.join(root, "agents", "a");
+  fs.mkdirSync(agent, { recursive: true });
+  fs.writeFileSync(path.join(root, "AGENTS.md"), "x");
+  const at = path.join(agent, "project");
+
+  /** Windows' part played here: what is asked for, and what it answers to a junction. */
+  const made = (platform: NodeJS.Platform, junction: "made" | "leads nowhere" | "EINVAL" | "EEXIST") => {
+    const asked: string[][] = [];
+    try {
+      makeProjectLink(at, "../..", root, platform, (to, link, kind) => {
+        asked.push([to, kind]);
+        if (kind === "junction" && junction.startsWith("E")) throw Object.assign(new Error(junction), { code: junction });
+        // A junction with the full path is what this test may make on Windows too.
+        fs.symlinkSync(kind === "junction" && junction === "leads nowhere" ? path.join(root, "gone") : path.resolve(agent, to), link, "junction");
+      });
+      assert.equal(fs.readFileSync(path.join(at, "AGENTS.md"), "utf8"), "x");
+    } finally {
+      fs.rmSync(at, { force: true });
+    }
+    return asked;
+  };
+  assert.deepEqual(made("linux", "made"), [["../..", "dir"]]);
+  assert.deepEqual(made("win32", "made"), [[root, "junction"]]);
+  assert.deepEqual(made("win32", "EINVAL"), [[root, "junction"], ["../..", "dir"]], "a network share");
+  assert.throws(() => made("win32", "leads nowhere"), { code: "EEXIST" }, "a link that is not ours is reported, never taken away");
+  assert.throws(() => made("win32", "EEXIST"), { code: "EEXIST" }, "a folder in the way is not tried again");
+
+  // The link itself, on whatever system this runs: made, leads to the root, gone after the step.
+  const link = linkWorkspace(agent, root);
+  assert.equal(link.projectError, null);
+  assert.equal(fs.readFileSync(path.join(at, "AGENTS.md"), "utf8"), "x");
+  link.release();
+  assert.equal(fs.existsSync(at), false);
+  assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), "x", "only the link goes, never what it leads to");
 });
