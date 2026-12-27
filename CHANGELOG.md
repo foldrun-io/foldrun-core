@@ -13,6 +13,21 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [100.4.0] — 2026-12-27
+
+### New in the public API
+
+- `makeProjectLink` from `@foldrun/core`
+
+### fix
+
+- a stop that taskkill cannot do still ends the shell; a missing folder is not a missing Git (#672) [skip ci] ([e41b288](https://github.com/foldrun-io/foldrun-core/commit/e41b288))
+- a setting web.browse does not know is named in the refusal [skip ci] ([88b1ce0](https://github.com/foldrun-io/foldrun-core/commit/88b1ce0))
+
+### test
+
+- a clock set back a little does not fail a wait ([cdfa67b](https://github.com/foldrun-io/foldrun-core/commit/cdfa67b))
+
 ## [100.3.0] — 2026-12-26
 
 - feat(web): offer browser provider + values in the editor and schema (#668) ([da0b8c0](https://github.com/foldrun-io/foldrun-core/commit/da0b8c0))
