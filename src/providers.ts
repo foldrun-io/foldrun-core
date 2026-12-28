@@ -1417,7 +1417,7 @@ export function webProblems(front: Record<string, unknown>): string[] {
       out.push(...browseSessionProblems(browse, choice.provider));
       // local and window belong to a laptop client (koder / Claude Code), not
       // an agent or flow, which runs server-side (owner, 26 Dec 2026).
-      if (choice.local) out.push("web.browse: local is the browser on this computer (koder or Claude Code on a laptop); an agent or flow runs on the server, so use foldrun (the default) or a remote browser here.");
+      if (choice.local) out.push("web.browse: local is the browser on this computer (the coding agent or Claude Code on a laptop); an agent or flow runs on the server, so use foldrun (the default) or a remote browser here.");
       if (browse.window && !choice.local) out.push(`web.browse.window: ${browse.window} needs provider: local — the browser on this computer; a server-run agent or flow has no "current" window to drive.`);
     }
   }

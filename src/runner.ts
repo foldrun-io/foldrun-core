@@ -1491,7 +1491,7 @@ function stepWebProviders(front: Record<string, unknown>, webWorkspace: Record<s
   // the server runner, so refuse them rather than fall silently back to the
   // hosted browser (owner, 26 Dec 2026).
   if (!browseChoice.error) {
-    if (browseChoice.local) browseChoice.error = "web.browse: local is the browser on this computer (koder or Claude Code on a laptop); an agent or flow runs on the server, so use foldrun (the default) or a remote browser here.";
+    if (browseChoice.local) browseChoice.error = "web.browse: local is the browser on this computer (the coding agent or Claude Code on a laptop); an agent or flow runs on the server, so use foldrun (the default) or a remote browser here.";
     else if (browseSettings.window) browseChoice.error = `web.browse.window: ${browseSettings.window} needs provider: local — the browser on this computer; a server-run agent or flow has no "current" window to drive.`;
   }
   // What the vendor's own session is asked for, checked against what that

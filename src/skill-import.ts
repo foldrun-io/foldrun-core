@@ -596,7 +596,7 @@ export function reviewSkill(src: SkillSource, opts: SkillReviewOptions): SkillRe
   if (hasSidecar && !left.includes("agents/openai.yaml")) {
     conversion.push({ file: "agents/openai.yaml", change: "kept as it is", reason: "foldrun reads a Codex skill's agents/openai.yaml: its display name and allow_implicit_invocation" });
   }
-  for (const p of skillPortability(front)) conversion.push({ file: "SKILL.md", change: Object.hasOwn(SKILL_FIELDS_KODER_ONLY, p.key) ? `${p.key}: kept, used by koder only` : `${p.key}: kept, not acted on`, reason: p.message });
+  for (const p of skillPortability(front)) conversion.push({ file: "SKILL.md", change: Object.hasOwn(SKILL_FIELDS_KODER_ONLY, p.key) ? `${p.key}: kept, used by the coding agent only` : `${p.key}: kept, not acted on`, reason: p.message });
   if (!skillChooseText(front)) {
     findings.push({ rule: "import/no-description", level: "confirm", file: "SKILL.md", message: "SKILL.md has no description — foldrun does not offer a skill to the model until it has one" });
   }

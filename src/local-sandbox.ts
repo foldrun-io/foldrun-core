@@ -369,7 +369,7 @@ export function compactDeny(paths: string[], platform: NodeJS.Platform = process
 
 /** What the person is told when the macOS sandbox cannot take the list (FOL-498). */
 const tooManyPaths = (n: number) =>
-  `this folder has too many git files to protect for the macOS sandbox (${n} after merging) — start koder inside one repository, not a folder of many`;
+  `this folder has too many git files to protect for the macOS sandbox (${n} after merging) — start inside one repository, not a folder of many`;
 /** The words for a profile too big for the macOS compiler, or a line too long for the system to start. */
 const TOO_BIG = /exceeds maximum \(65535\)|INSTR_JUMP_NE_MAX_LENGTH|serialize\.c|E2BIG/;
 

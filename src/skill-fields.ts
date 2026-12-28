@@ -194,15 +194,15 @@ export function skillChooseText(skill: Record<string, unknown>): string {
  * says what it does here (skill/portability).
  */
 export const SKILL_FIELDS_ELSEWHERE: Readonly<Record<string, string>> = {
-  model: "the agent's or flow's `model:` sets the model in foldrun; in koder, `/model`",
-  effort: "the agent's or flow's `effort:` sets it in foldrun; in koder, `/model`",
+  model: "the agent's or flow's `model:` sets the model in foldrun; in the coding agent, `/model`",
+  effort: "the agent's or flow's `effort:` sets it in foldrun; in the coding agent, `/model`",
   context: "a forked run is a sub-agent in foldrun: name one in the agent's `subagents:`",
   agent: "a forked run is a sub-agent in foldrun: name one in the agent's `subagents:`",
   background: "a forked run is a sub-agent in foldrun: name one in the agent's `subagents:`",
   hooks: "hooks live in `hooks/` and are turned on by the agent's, flow's or AGENTS.md's `hooks:`",
   shell: "foldrun runs commands in its sandbox's shell; `!` command blocks in a skill are not run",
   paths: "foldrun loads a skill on run tags (`when:`), not on the files a session touches",
-  "allowed-tools": "a skill never pre-approves a tool (it may come from anywhere): an agent's tools come from its `tools:`, koder's asks from `/permissions`",
+  "allowed-tools": "a skill never pre-approves a tool (it may come from anywhere): an agent's tools come from its `tools:`, the coding agent's asks from `/permissions`",
 };
 
 /**
@@ -211,8 +211,8 @@ export const SKILL_FIELDS_ELSEWHERE: Readonly<Record<string, string>> = {
  * with no arguments and no turn of its own to narrow).
  */
 export const SKILL_FIELDS_KODER_ONLY: Readonly<Record<string, string>> = {
-  arguments: "koder fills `$name` from what follows `/<skill>`; an agent reads the skill with no arguments",
-  "disallowed-tools": "koder turns those tools off for the turn `/<skill>` starts; an agent's tools come from its `tools:` and `disallowedTools:`",
+  arguments: "the coding agent fills `$name` from what follows `/<skill>`; an agent reads the skill with no arguments",
+  "disallowed-tools": "the coding agent turns those tools off for the turn `/<skill>` starts; an agent's tools come from its `tools:` and `disallowedTools:`",
 };
 
 /** The Claude Code fields this skill sets that foldrun does not act on (or
@@ -225,7 +225,7 @@ export function skillPortability(skill: Record<string, unknown>): { key: string;
       .map(([key, home]) => ({ key, message: `\`${key}:\` is a Claude Code skill field foldrun does not act on in a skill — ${home}` })),
     ...Object.entries(SKILL_FIELDS_KODER_ONLY)
       .filter(([key]) => set(key))
-      .map(([key, home]) => ({ key, message: `\`${key}:\` is used only when a person starts the skill in koder — ${home}` })),
+      .map(([key, home]) => ({ key, message: `\`${key}:\` is used only when a person starts the skill in the coding agent — ${home}` })),
   ];
 }
 

@@ -1836,7 +1836,7 @@ export function sandboxNote(refused: Array<{ kind: "write" | "read" | "site"; ta
   const verb = { write: "writing", read: "reading", site: "connecting to" } as const;
   // One physical line each: a name with a line break cannot add a line of its own.
   const one = (t: string, max: number) => t.slice(0, max).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  const lines = shown.map((r) => `[sandbox] koder's sandbox refused ${verb[r.kind]} ${one(r.target, 500)}: ${one(r.why, 300)}`);
+  const lines = shown.map((r) => `[sandbox] the sandbox refused ${verb[r.kind]} ${one(r.target, 500)}: ${one(r.why, 300)}`);
   if (refused.length > shown.length) lines.push(`[sandbox] and ${refused.length - shown.length} more refusals`);
   lines.push("[sandbox] these are the sandbox's rules, not a fault of this machine: running it again will not change them; if one is needed, ask the person");
   return lines.join("\n");
@@ -1857,7 +1857,7 @@ function bashDescription(limits?: import("./command-limits.ts").CommandLimits): 
     (background
       ? "For a server, a watcher or a long build, set run_in_background: it answers with a job id and its first output; then use tool_search to load BashJob to poll, wait, send input or stop it. Background jobs end when the agent finishes. "
       : "Background commands are switched off here: run_in_background is refused, so run each command in the foreground with a timeout that fits it, and split one that would take longer than the most allowed. ") +
-    "When koder's sandbox keeps a record of a command, lines starting [sandbox] after its output list the refusals the sandbox filed under that command (a line the command printed that starts so is shown as [sandbox?])."
+    "When the sandbox keeps a record of a command, lines starting [sandbox] after its output list the refusals the sandbox filed under that command (a line the command printed that starts so is shown as [sandbox?])."
   );
 }
 
