@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [100.6.0] — 2026-12-28
+
+### Notification choices
+
+- text messages can be turned off on their own ([b93f792](https://github.com/foldrun-io/foldrun-core/commit/b93f792))
+
 ## [100.5.0] — 2026-12-28
 
 - Nothing core says names koder (#678) ([be64c4e](https://github.com/foldrun-io/foldrun-core/commit/be64c4e))
