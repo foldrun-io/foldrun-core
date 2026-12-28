@@ -356,7 +356,7 @@ test("session_send: a cloud job leaves a message for the session that started it
   assert.equal(empty.isError, true);
   const none = buildPeerTools({ channel: null, self: "coder", siblings: [], emit });
   assert.equal(((await none.sessionSend({ text: "x" })) as { isError?: boolean }).isError, true);
-  const refused = buildPeerTools({ channel: { ...channel, report: async () => { throw new Error("only a cloud job started by a koder session can message it"); } }, self: "coder", siblings: [], emit });
+  const refused = buildPeerTools({ channel: { ...channel, report: async () => { throw new Error("only a cloud job started by a coding session can message it"); } }, self: "coder", siblings: [], emit });
   const r = (await refused.sessionSend({ text: "x" })) as { isError?: boolean; content: Array<{ text: string }> };
   assert.equal(r.isError, true);
   assert.match(r.content[0]!.text, /only a cloud job/);

@@ -27,7 +27,7 @@ function captureResend() {
 const install = { key: "re_install", from: "foldrun <hello@foldrun.io>" };
 const cloudagent: MailFace = {
   origin: "https://dash.cloudagent.ir",
-  cli: "koder",
+  cli: "cloudagent",
   sender: (m) => (m.key === install.key ? { ...m, from: "CloudAgent <hi@mail.cloudagent.ir>" } : m),
 };
 

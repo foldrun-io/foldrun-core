@@ -1557,8 +1557,8 @@ test("the sandbox's own record, in plain words: file refusals with the walls' re
     assert.match(r[1]!.why, /key or password/);
     assert.match(r[2]!.why, /a path this session protects/, "a custom denyRead is not called a key folder");
     const note = sandboxNote(r);
-    assert.match(note, /^\[sandbox\] koder's sandbox refused writing .*pre commit: git hooks/m);
-    assert.match(note, /^\[sandbox\] koder's sandbox refused connecting to example\.com:443: host is not on the allow list$/m);
+    assert.match(note, /^\[sandbox\] the sandbox refused writing .*pre commit: git hooks/m);
+    assert.match(note, /^\[sandbox\] the sandbox refused connecting to example\.com:443: host is not on the allow list$/m);
     assert.match(note, /and 1 more refusals/);
     assert.match(note, /not a fault of this machine/);
     assert.equal(sandboxNote([]), "");
@@ -1596,7 +1596,7 @@ test("inside the walls: a refused write is told from the sandbox's record; a ref
     assert.equal(r.isError, true, r.text);
     // macOS: the kernel's own record. Linux has no record of file refusals a
     // process cannot forge, so it says nothing rather than guess (koder-sandbox-plan.md).
-    if (process.platform === "darwin") assert.match(r.text, /\[exit code 1\]\n\[sandbox\] koder's sandbox refused writing .*pre-commit: git hooks/);
+    if (process.platform === "darwin") assert.match(r.text, /\[exit code 1\]\n\[sandbox\] the sandbox refused writing .*pre-commit: git hooks/);
     else assert.doesNotMatch(r.text, /^\[sandbox\]/m);
     assert.equal(fs.existsSync(path.join(proj, ".git/hooks/pre-commit")), false);
     // The file's own mode refused it, not the walls: no note.

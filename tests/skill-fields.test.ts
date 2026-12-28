@@ -376,11 +376,11 @@ test("disallowed-tools: whole tools under every name, and command patterns", () 
   assert.ok(Date.now() - t0 < 500);
 });
 
-test("check: arguments and disallowed-tools say koder uses them; allowed-tools never pre-approves", () => {
+test("check: arguments and disallowed-tools say the coding agent uses them; allowed-tools never pre-approves", () => {
   const notes = skillPortability({ arguments: "a", "disallowed-tools": "Write", "allowed-tools": "Read" });
   const by = Object.fromEntries(notes.map((n) => [n.key, n.message]));
-  assert.match(by.arguments!, /only when a person starts the skill in koder/);
-  assert.match(by["disallowed-tools"]!, /only when a person starts the skill in koder/);
+  assert.match(by.arguments!, /only when a person starts the skill in the coding agent/);
+  assert.match(by["disallowed-tools"]!, /only when a person starts the skill in the coding agent/);
   assert.match(by["allowed-tools"]!, /never pre-approves/);
 });
 

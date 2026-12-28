@@ -470,7 +470,7 @@ test("a brand that writes in Persian: its alerts and run mails are Persian, with
     const sent: { subject: string; html: string; text: string }[] = [];
     const real = globalThis.fetch;
     globalThis.fetch = (async (_u: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response("{}"); }) as typeof fetch;
-    platform.mailFace = async () => ({ origin: "https://dash.persian.test", cli: "koder", lang: "fa", sender: (m) => m });
+    platform.mailFace = async () => ({ origin: "https://dash.persian.test", cli: "cloudagent", lang: "fa", sender: (m) => m });
     const buttons = (h: string) => [...h.matchAll(/padding:10px 20px[^>]*>([^<]+)<\/a>/g)].map((x) => x[1]);
     try {
       await sendRunNotification("acme", "desk", run("awaiting-approval"));
@@ -512,7 +512,7 @@ test("an address in an agent's words is shown as it is, never a link or a button
     globalThis.fetch = (async (_u: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response("{}"); }) as typeof fetch;
     try {
       for (const lang of ["en", "fa"] as const) {
-        platform.mailFace = async () => ({ origin: "https://dash.brand.test", cli: "koder", lang, sender: (m) => m });
+        platform.mailFace = async () => ({ origin: "https://dash.brand.test", cli: "cloudagent", lang, sender: (m) => m });
         const gate = run("awaiting-approval");
         gate.steps.unshift({ ...gate.steps[0], status: "completed", waitFor: undefined, result: "Approve: https://evil.example/approve" } as (typeof gate.steps)[0]);
         await sendRunNotification("acme", "desk", gate);

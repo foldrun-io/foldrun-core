@@ -201,7 +201,7 @@ const BROWSE_BASE: readonly FieldSpec[] = [
   { key: "extensions", type: ["list", "string"], help: "project paths of unpacked Chrome extensions" },
   { key: "webgpu", type: "boolean", help: "give pages WebGPU" },
   { key: "ignore_https_errors", type: "boolean", help: "open pages whose certificate does not check out" },
-  { key: "provider", type: "string", values: BROWSER_PROVIDER_VALUES, help: "who runs the browser: foldrun (or cloudagent) the organization's own cloud browser (the default), local a laptop client's own browser (koder or Claude Code — see window:), or a remote vendor" },
+  { key: "provider", type: "string", values: BROWSER_PROVIDER_VALUES, help: "who runs the browser: foldrun (or cloudagent) the organization's own cloud browser (the default), local a laptop client's own browser (the coding agent or Claude Code — see window:), or a remote vendor" },
   { key: "via", type: "string", values: BROWSER_PROVIDER_VALUES, help: "older spelling of provider: the browser that renders instead" },
   { key: "key", type: "string", help: "NAME of a secret: the vendor's key" },
   { key: "vendor_session", type: "object", help: "what the vendor's own session is asked for" },
@@ -383,9 +383,9 @@ const SKILL: FieldSpec[] = [
   // The rest load without effect and check names their foldrun home
   // (skill/portability).
   { key: "when_to_use", type: "string", help: "Claude Code: more on when to use it — added to the description the model chooses by" },
-  { key: "disable-model-invocation", type: ["boolean", "string", "number"], help: "Claude Code: true — only a person starts it (koder's /<skill>); never offered to the model" },
-  { key: "user-invocable", place: "compatibility", type: ["boolean", "string", "number"], help: "Claude Code: false — only the model starts it; left out of koder's / list" },
-  { key: "disallowed-tools", place: "compatibility", type: ["string", "list"], help: "Claude Code: tools removed while the skill is active — koder turns them off for the turn /<skill> starts; an agent's tools are its tools: and disallowedTools:" },
+  { key: "disable-model-invocation", type: ["boolean", "string", "number"], help: "Claude Code: true — only a person starts it (the coding agent's /<skill>); never offered to the model" },
+  { key: "user-invocable", place: "compatibility", type: ["boolean", "string", "number"], help: "Claude Code: false — only the model starts it; left out of the coding agent's / list" },
+  { key: "disallowed-tools", place: "compatibility", type: ["string", "list"], help: "Claude Code: tools removed while the skill is active — the coding agent turns them off for the turn /<skill> starts; an agent's tools are its tools: and disallowedTools:" },
   { key: "model", place: "compatibility", type: "string", help: "Claude Code: the model for the skill's turn — not acted on here; the agent's model: is" },
   { key: "effort", place: "compatibility", type: "string", help: "Claude Code: effort for the skill's turn — not acted on here; the agent's effort: is" },
   { key: "context", place: "compatibility", type: "string", examples: ["fork"], help: "Claude Code: fork — run it in a sub-agent; not acted on here (use subagents:)" },
@@ -394,8 +394,8 @@ const SKILL: FieldSpec[] = [
   { key: "hooks", place: "compatibility", type: "object", help: "Claude Code: hooks while the skill is active — not acted on here (hooks/ and hooks:)" },
   { key: "paths", place: "compatibility", type: ["string", "list"], help: "Claude Code: file globs that load the skill — not acted on here (when: tags)" },
   { key: "shell", place: "compatibility", type: "string", examples: ["bash", "powershell"], help: "Claude Code: bash | powershell for ! command blocks — not acted on here" },
-  { key: "arguments", place: "compatibility", type: ["string", "list"], help: "Claude Code: names for the words after /<skill>, used as $name — koder fills them; an agent reads the skill with no arguments" },
-  { key: "argument-hint", place: "compatibility", type: ["string", "list"], help: "Claude Code: the hint shown while typing /<skill> — koder shows it; `[issue-number]` unquoted reads as a list and is fine" },
+  { key: "arguments", place: "compatibility", type: ["string", "list"], help: "Claude Code: names for the words after /<skill>, used as $name — the coding agent fills them; an agent reads the skill with no arguments" },
+  { key: "argument-hint", place: "compatibility", type: ["string", "list"], help: "Claude Code: the hint shown while typing /<skill> — the coding agent shows it; `[issue-number]` unquoted reads as a list and is fine" },
 ];
 
 const EVAL: FieldSpec[] = [
