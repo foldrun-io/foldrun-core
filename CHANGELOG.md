@@ -13,6 +13,10 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [100.4.1] — 2026-12-28
+
+- fix(runner): a step that only runs a command is no colleague to message ([842bff9](https://github.com/foldrun-io/foldrun-core/commit/842bff9))
+
 ## [100.4.0] — 2026-12-27
 
 ### New in the public API
