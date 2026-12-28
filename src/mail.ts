@@ -38,6 +38,7 @@ export type MailCategory =
   | "run-alerts"
   | "approvals"
   | "low-balance"
+  | "texts"
   | "product-updates";
 
 export interface MailCategoryInfo {
@@ -72,11 +73,11 @@ export const MAIL_CATEGORIES: readonly MailCategoryInfo[] = [
   },
   {
     id: "billing",
-    label: "Billing failures",
+    label: "Billing",
     required: true,
     perWorkspace: false,
-    description: "A payment that failed, and the grace period before runs stop.",
-    why: "a failed payment you never hear about is an organization that stops working without warning",
+    description: "Payment receipts, renewal and expiry notices, and work stopped because credits ran out.",
+    why: "You need to know when money moves or work stops.",
   },
   {
     id: "account",
@@ -106,6 +107,13 @@ export const MAIL_CATEGORIES: readonly MailCategoryInfo[] = [
     required: false,
     perWorkspace: false,
     description: "Credits are below the warning level. Runs still stop at $0 whether or not you are told.",
+  },
+  {
+    id: "texts",
+    label: "Text messages",
+    required: false,
+    perWorkspace: false,
+    description: "Optional account, low-balance and run alerts by text where available. Security, billing and sign-in codes are unaffected.",
   },
   {
     id: "product-updates",
@@ -341,6 +349,7 @@ const REASON: Record<MailLang, Record<MailCategory, (brand: string) => string>> 
     "run-alerts": () => "You got this email because a project sends its run alerts to this address.",
     approvals: () => "You got this email because a project sends its approval requests to this address.",
     "low-balance": (b) => `You got this email because you handle billing for an organization on ${b}.`,
+    texts: () => "",
     "product-updates": (b) => `You got this email because you follow news about ${b}.`,
   },
   fa: {
@@ -351,6 +360,7 @@ const REASON: Record<MailLang, Record<MailCategory, (brand: string) => string>> 
     "run-alerts": () => "این ایمیل را گرفتید چون اعلان اجراهای یک پروژه به این نشانی فرستاده می‌شود.",
     approvals: () => "این ایمیل را گرفتید چون درخواست‌های تأیید یک پروژه به این نشانی فرستاده می‌شود.",
     "low-balance": (b) => `این ایمیل را گرفتید چون امور مالی سازمانی در ${b} با شماست.`,
+    texts: () => "",
     "product-updates": (b) => `این ایمیل را گرفتید چون خبرهای ${b} را دنبال می‌کنید.`,
   },
 };
@@ -396,6 +406,7 @@ export function mailLayout(
 }
 
 export async function sendMail(message: MailMessage): Promise<MailResult> {
+  if (message.category === "texts") return { ok: false, error: "texts is a notification preference only", sent: [], suppressed: [] };
   // The team's own face (platform.mailFace: CloudAgent's sender and address
   // for a CloudAgent team): its sender, and where its unsubscribe links go.
   // The credential as the caller picked it, before the face may change it.

@@ -31,9 +31,15 @@ function captureResend() {
 
 const mail = { key: "re_test", from: "foldrun <hello@foldrun.io>" };
 
-test("the categories: four required, four a person may refuse", () => {
+test("the text preference is never an email category", async () => {
+  const result = await sendMail({ tenant: "acme", mail, to: "a@example.test", subject: "Notice", text: "body", category: "texts" });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.sent, []);
+});
+
+test("the categories: four required, five a person may refuse", () => {
   assert.deepEqual(MAIL_CATEGORIES.filter((c) => c.required).map((c) => c.id), ["security", "invites", "billing", "account"]);
-  assert.deepEqual(MAIL_CATEGORIES.filter((c) => !c.required).map((c) => c.id), ["run-alerts", "approvals", "low-balance", "product-updates"]);
+  assert.deepEqual(MAIL_CATEGORIES.filter((c) => !c.required).map((c) => c.id), ["run-alerts", "approvals", "low-balance", "texts", "product-updates"]);
   assert.ok(MAIL_CATEGORIES.filter((c) => c.required).every((c) => c.why), "a required category says why");
   assert.equal(isRequiredCategory("security"), true);
   assert.equal(isRequiredCategory("run-alerts"), false);
