@@ -81,7 +81,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.296",
-    "@anthropic-ai/sandbox-runtime": "0.0.83",
+    "@anthropic-ai/sandbox-runtime": "0.0.84",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/sdk": "1.32.3",
     "graphql": "17.1.0",
@@ -98,7 +98,7 @@
     "@types/ws": "8.18.2",
     "graphql-http": "1.23.3",
     "typescript": "^7",
-    "ws": "8.23.3"
+    "ws": "8.23.4"
   },
   "repository": {
     "type": "git",
