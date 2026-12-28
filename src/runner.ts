@@ -10080,11 +10080,13 @@ function driveRunInner(
         // a resumed run launched 77 leftover fixers at once).
         const launching = freshGroup.filter((s) => s.status === "pending" && !isSplicedRecord(s));
         // tools: [peers] — what each step of the group is told about the
-        // others, and the bus they share when they run in this process.
+        // others, and the bus they share when they run in this process. A
+        // step that only runs a command is no colleague: nothing in it reads
+        // a message.
         const peerBus = localPeerBus();
         const siblingsOf = (step: StepRecord): PeerInfo[] =>
           launching
-            .filter((s) => s !== step)
+            .filter((s) => s !== step && s.run === undefined)
             .map((s) => ({ agent: s.agent, step: run.steps.indexOf(s), instruction: (s.instruction ?? "").split("\n")[0].trim().slice(0, 200) }));
         // sandbox: own sub-agents (delegate-tools.ts): one job, run as a step
         // of its own — its own sandbox, tools, secrets and network, from its

@@ -83,6 +83,26 @@ test("in a sandbox: the command, its stdin and files go in; no model key or tran
   });
 });
 
+test("a command step is no colleague: a message to it would never be read", async () => {
+  const told: unknown[] = [];
+  const fake: Fake = async ({ input, emit }) => {
+    if (input.command === undefined) {
+      told.push(input.peers?.siblings.map((p) => `${p.agent}#${p.step}`));
+      return ok("done");
+    }
+    emit("info", "run: npm test", { commandStarted: true });
+    emit("info", "run: the command exited 0", { exitCode: 0 });
+    return ok("tested");
+  };
+  const files = { ...AGENT, "agents/writer/agent.md": "---\nname: writer\ndescription: writes\ntools: [peers]\n---\n\nWrite.\n" };
+  await withWs("fake", fake, files, async () => {
+    const run = startFlowRun("acme", "desk", [step({ agent: "writer", run: undefined }), step({ agent: "writer", run: undefined, instruction: "two" }), step()], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    assert.equal(done?.status, "completed", JSON.stringify(done?.steps.map((s) => s.events)));
+    assert.deepEqual(told.sort(), [["writer#0"], ["writer#1"]]);
+  });
+});
+
 test("Existing case and when rules find the last result across a silent command", async () => {
   const fake: Fake = async ({ input, emit }) => {
     if (input.command === "true") {
