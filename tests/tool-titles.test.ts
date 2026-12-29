@@ -364,5 +364,6 @@ test("container ingestion: every named variant names something the step declared
 
 test("code_run, the gateway's cloud sandbox (FOL-303), is Run, tagged cloud as a server tool", () => {
   assert.deepEqual(base(toolTitle("code_run", { command: "python3 x.py" })), { id: "run", title: "Run", hue: "run" });
+  assert.deepEqual(base(toolTitle("bash_code_execution", { command: "python3 x.py" })), { id: "run", title: "Run", hue: "run" }); // what code_execution's bash is called (FOL-759)
   assert.equal(toolTag("code_run", {}, { server: true }), "cloud");
 });
