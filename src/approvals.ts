@@ -49,8 +49,12 @@ export interface ApprovalDecision {
    * that flow's gates at all. And nobody approves a run they started
    * themselves: a gate exists so that a second person looks, and a flow a
    * person kicked off and then waved through is a gate that never happened.
+   * Except when there is no second person: `sole` says they are the
+   * organization's only member, and then their own approval counts (owner,
+   * 29 Dec 2026). The caller says it, because it knows who the members are;
+   * absent means "not known to be", and the rule holds.
    */
-  actor?: { email?: string | null; role?: string | null } | null;
+  actor?: { email?: string | null; role?: string | null; sole?: boolean } | null;
   /**
    * The emailed link's token, when a link is deciding. Read here rather
    * than trusted from the route, because what a link may decide is policy:
@@ -660,8 +664,9 @@ function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: A
   // needs no second opinion, and the gate's whole purpose is that it does
   // not proceed. Only approval needs someone else — except at a budget gate
   // (FOL-669), the starter's own cap on their own run, and at a question
-  // (`ask:`), which the starter often knows best. approvers: holds for both.
-  if (d.decision === "approve" && !kind.budget && !kind.question && email && run.startedBy && run.startedBy === email) {
+  // (`ask:`), which the starter often knows best, and in an organization of
+  // one, where there is nobody else to ask. approvers: holds for all of them.
+  if (d.decision === "approve" && !kind.budget && !kind.question && d.actor.sole !== true && email && run.startedBy && run.startedBy === email) {
     throw new ApprovalError(
       "you started this run — an approval gate asks a second person, so someone else has to answer it",
       403,
@@ -679,7 +684,7 @@ function assertMayDecide(tenant: string, workspace: string, run: RunRecord, d: A
 /**
  * May this person decide a tool.before hook's approval (FOL-167)? The same two
  * rules as a gate — the flow's `approvers:`, and nobody approves a run they
- * started — and one more: there must be a person. A gate's token-bearing
+ * started (unless they are the only member) — and one more: there must be a person. A gate's token-bearing
  * doors (an emailed link, an event) carry no actor and pass assertMayDecide;
  * an approval has no such door, so a decision with no address is refused
  * here rather than waved through. Throws 403 with the rule that refused.
@@ -689,13 +694,13 @@ export function assertMayDecideApproval(
   workspace: string,
   run: RunRecord,
   decision: "approve" | "reject",
-  actor: { email?: string | null; role?: string | null } | null | undefined,
+  actor: { email?: string | null; role?: string | null; sole?: boolean } | null | undefined,
 ): void {
   const email = (actor?.email ?? "").trim().toLowerCase();
   if (!email || !email.includes("@")) {
     throw new ApprovalError("an approval is decided by a person — signed in, or with their own `foldrun login` — not by an API key made by hand", 403);
   }
-  assertMayDecide(tenant, workspace, run, { decision, by: "", actor: { email, role: actor?.role ?? null } });
+  assertMayDecide(tenant, workspace, run, { decision, by: "", actor: { email, role: actor?.role ?? null, sole: actor?.sole === true } });
 }
 
 /** Who may answer an agent.before hook's question (FOL-794): a person foldrun
