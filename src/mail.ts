@@ -447,7 +447,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
   let status: number | undefined;
   let error: string | undefined;
 
-  const post = async (to: string[], mail: RenderedMail, headers: Record<string, string>, key?: string) => {
+  const post = async (to: string[], mail: RenderedMail, headers: Record<string, string>, key?: string, tries = 3): Promise<boolean> => {
     try {
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
@@ -467,7 +467,18 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
       });
       status = res.status;
       if (!res.ok) {
-        error = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300) || `HTTP ${res.status}`;
+        const reason = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300) || `HTTP ${res.status}`;
+        // Too many in one second: nothing was sent, so asking again cannot send
+        // it twice. A used-up day or month is not a wait. (27 Dec 2026: 10 of 20
+        // invitations sent in one go were refused here and never went out.)
+        const wait = Number(res.headers.get("retry-after") ?? 1);
+        if (res.status === 429 && tries > 1 && !/quota/i.test(reason) && wait >= 0 && wait <= 5) {
+          await new Promise((done) => setTimeout(done, wait * 1000 + Math.random() * 250));
+          // The answer reported is the last try's, never this one's.
+          status = undefined;
+          return post(to, mail, headers, key, tries - 1);
+        }
+        error = reason;
         return false;
       }
       sent.push(...to);
