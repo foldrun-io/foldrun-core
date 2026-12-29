@@ -114,9 +114,9 @@ test("a vendor's session block reaches the tool as JSON; your own proxy's secret
   assert.ok(events.some((e) => /secret MY_PROXY is not set/.test(e)), events.join("\n"));
 });
 
-test("a session option the vendor has not got is on the record, and no session is sent", async () => {
+test("an unsupported vendor region is on the record, and no session is sent", async () => {
   const { args, events } = await runAgent("tools: [web]\nweb:\n  browse:\n    via: steel\n    session:\n      region: eu\n");
   assert.equal(args!.env.FOLDRUN_BROWSER_VENDOR_SESSION, undefined);
   assert.equal(args!.env.FOLDRUN_BROWSER_SESSION, undefined);
-  assert.ok(events.some((e) => /error: web\.browse\.vendor_session\.region: Steel has no such option/.test(e)), events.join("\n"));
+  assert.ok(events.some((e) => /error: web\.browse\.vendor_session\.region: Steel's regions are/.test(e)), events.join("\n"));
 });
