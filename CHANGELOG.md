@@ -13,6 +13,12 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [101.1.0] — 2026-12-29
+
+### generate
+
+- xml, yaml, tar and gz (FOL-288) ([2557df6](https://github.com/foldrun-io/foldrun-core/commit/2557df6))
+
 ## [101.0.0] — 2026-12-29
 
 ### Breaking changes
