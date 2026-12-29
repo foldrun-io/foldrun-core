@@ -571,4 +571,4 @@ export function schemaKindOf(p: string): SchemaKind | null {
 }
 
 /** Closed list shared by the limits validator and Generate callers. */
-export const GENERATE_FORMATS = ["txt", "md", "csv", "json", "zip", "docx", "pptx", "xlsx", "pdf", "svg", "png"] as const;
+export const GENERATE_FORMATS = ["txt", "md", "csv", "json", "xml", "yaml", "zip", "tar", "gz", "docx", "pptx", "xlsx", "pdf", "svg", "png"] as const;
