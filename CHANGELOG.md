@@ -13,6 +13,36 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [101.0.0] — 2026-12-29
+
+### Breaking changes
+
+- `assertMayDecideApproval` from `@foldrun/core` — parameter 5 changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `ApprovalDecision` from `@foldrun/core`
+
+- fix(deps): node-forge 1.4.4 -> 1.5.0 (CVE-2026-159117, CVE-2026-161164) ([0ad4603](https://github.com/foldrun-io/foldrun-core/commit/0ad4603))
+- The organization's only member may approve the runs they start ([a608523](https://github.com/foldrun-io/foldrun-core/commit/a608523))
+- build(deps): bump the minor-and-patch group across 1 directory with 3 updates ([64857fe](https://github.com/foldrun-io/foldrun-core/commit/64857fe))
+- build(deps): bump the actions group with 2 updates ([d9be37d](https://github.com/foldrun-io/foldrun-core/commit/d9be37d))
+
+### engine
+
+- code_execution goes to the gateway, which runs it itself (FOL-759) ([9e0e33d](https://github.com/foldrun-io/foldrun-core/commit/9e0e33d))
+
+### Mail
+
+- a retry that gets no answer is not reported as too fast ([1dba5d5](https://github.com/foldrun-io/foldrun-core/commit/1dba5d5))
+- a send refused for being too fast waits and is tried again ([2a25033](https://github.com/foldrun-io/foldrun-core/commit/2a25033))
+
+### Web vendors
+
+- all 41 entries re-read against their docs on 29 Dec 2026 ([45a3454](https://github.com/foldrun-io/foldrun-core/commit/45a3454))
+
 ## [100.6.0] — 2026-12-28
 
 ### Notification choices
