@@ -34,7 +34,7 @@ test("everything a vendor offers passes; a session with no vendor is refused", (
 });
 
 test("an option the vendor has not got names the vendors that have it", () => {
-  assert.match(problems({ vendor_session: { region: "us-east" } }, "steel")[0], /region: Steel has no such option\. These do: browserbase, hyperbrowser, browserless/);
+  assert.match(problems({ vendor_session: { region: "us-east" } }, "brightdata")[0], /These do: browserbase, steel, hyperbrowser, browserless/);
   assert.match(problems({ vendor_session: { keep: "x" } }, "browserless")[0], /keep: Browserless has no such option\. These do: browserbase, steel, hyperbrowser/);
   assert.match(problems({ vendor_session: { captcha: true } }, "zenrows")[0], /captcha: ZenRows Scraping Browser has no such option/);
   assert.match(problems({ vendor_session: { block: ["trackers"] } }, "browserbase")[0], /cannot block trackers\. These can: hyperbrowser/);
@@ -43,6 +43,14 @@ test("an option the vendor has not got names the vendors that have it", () => {
 });
 
 test("ranges and names from the vendor's docs", () => {
+  for (const region of ["us-east", "us-west", "us-central", "eu-west", "eu-central", "ap-northeast", "ap-southeast", "sa-east"]) {
+    assert.deepEqual(problems({ vendor_session: { region, record: false } }, "steel"), []);
+  }
+  assert.match(problems({ vendor_session: { proxy: { city: "SYDNEY" } } }, "steel")[0], /needs a country/);
+  for (const [vendor, timeout] of [["hyperbrowser", 86400], ["browserless", 3600]] as const) {
+    assert.deepEqual(problems({ vendor_session: { timeout } }, vendor), []);
+    assert.match(problems({ vendor_session: { timeout: timeout + 1 } }, vendor)[0], /takes/);
+  }
   assert.match(problems({ vendor_session: { region: "mars" } }, "browserbase")[0], /regions are us-west-2, us-east-1, eu-central-1, ap-southeast-1 — not mars/);
   assert.match(problems({ vendor_session: { timeout: "20m" } }, "zenrows")[0], /takes 60s to 900s, not 1200s/);
   assert.match(problems({ vendor_session: { timeout: "10s" } }, "browserbase")[0], /takes 60s to 21600s/);
@@ -72,7 +80,7 @@ test("a saved login uses the vendor's own browser as it stands, so identity sett
 });
 
 test("check sees it through the web: block, worded that way", () => {
-  assert.match(webProblems({ web: { browse: { via: "steel", vendor_session: { region: "us-east" } } } })[0], /^web\.browse\.vendor_session\.region: Steel has no such option/);
+  assert.match(webProblems({ web: { browse: { via: "steel", vendor_session: { region: "mars" } } } })[0], /^web\.browse\.vendor_session\.region: Steel's regions are/);
   assert.deepEqual(webProblems({ web: { browse: { via: "hyperbrowser", vendor_session: { region: "europe-west", block: ["cookies"] } } } }), []);
 });
 
@@ -83,7 +91,7 @@ test("every vendor but a bare DevTools address says what its session takes", () 
 test("session: is the old name of vendor_session: — still read, warned about, and never both", () => {
   const old = readBrowseSettings({ via: "steel", session: { captcha: true } });
   assert.deepEqual(old.settings.vendor_session, { captcha: true }, "the old key fills the same setting");
-  assert.deepEqual(problems({ session: { region: "us-east" } }, "steel").length, 1, "and is checked the same way");
+  assert.deepEqual(problems({ session: { region: "mars" } }, "steel").length, 1, "and is checked the same way");
   assert.match(readBrowseSettings({ vendor_session: { captcha: true }, session: { captcha: true } }).error!, /keep vendor_session: only/);
   const w = webWarnings({ web: { browse: { via: "steel", session: { captcha: true } } } });
   assert.equal(w.length, 1);

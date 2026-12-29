@@ -62,6 +62,12 @@ test("every vendor integration names its docs page and was matched to it within 
   // The rule "integrations follow the latest docs", as a test CI can fail on.
   // When this fails: re-read the vendor's page, fix the adapter if it moved,
   // and bump `checked` in providers.ts in the same commit.
+  for (const p of webProviders()) {
+    if (p.name === "foldrun") continue;
+    for (const [action, support] of Object.entries(p.actions)) {
+      assert.ok(support.checked && support.checked >= "2026-12-29", p.name + " " + action);
+    }
+  }
   assert.deepEqual(staleIntegrations(new Date().toISOString().slice(0, 10)), []);
   assert.ok(staleIntegrations("2027-06-01").length > 0, "an old check is reported");
 });

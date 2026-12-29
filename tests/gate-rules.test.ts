@@ -90,6 +90,27 @@ test("nobody approves the run they started", () =>
     );
   }));
 
+test("the organization's only member approves the run they started", () =>
+  withFlow("description: plain", async () => {
+    park({ startedBy: "matt@example.com" });
+    const { steps } = await decideApproval("acme", "desk", "run-1", {
+      decision: "approve",
+      by: "by a human",
+      actor: { email: "matt@example.com", role: "owner", sole: true },
+    });
+    assert.deepEqual(steps, [0]);
+    assert.equal(readRun("acme", "desk", "run-1")!.steps[0].status, "pending");
+  }));
+
+test("an approvers: list still holds for the only member", () =>
+  withFlow("approvers: [sam@example.com]", async () => {
+    park({ startedBy: "matt@example.com" });
+    await rejects(
+      () => decideApproval("acme", "desk", "run-1", { decision: "approve", by: "by a human", actor: { email: "matt@example.com", role: "owner", sole: true } }),
+      /approvers: list does not include you/,
+    );
+  }));
+
 test("someone else approves it fine", () =>
   withFlow("description: plain", async () => {
     park({ startedBy: "matt@example.com" });
