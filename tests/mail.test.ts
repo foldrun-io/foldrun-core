@@ -215,3 +215,32 @@ test("every mail is posted in the layout, with its plain-text copy (FOL-536)", a
     delete process.env.FOLDRUN_PUBLIC_URL;
   }
 });
+
+test("too many mails in one second is waited out; a used-up quota or a bad request is not", async (t) => {
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  let calls = 0;
+  const answers = (...list: [number, string, string?][]) => {
+    calls = 0;
+    globalThis.fetch = (async () => {
+      const [status, body, after] = list[Math.min(calls++, list.length - 1)];
+      return new Response(body, { status, headers: after ? { "retry-after": after } : {} });
+    }) as typeof fetch;
+  };
+  const send = () => sendMail({ tenant: "acme", mail, to: "me@example.test", subject: "s", text: "t", category: "security" });
+  const fast = '{"name":"rate_limit_exceeded"}';
+
+  answers([429, fast, "0"], [429, fast, "0"], [200, "{}"]);
+  const sent = await send();
+  assert.deepEqual([sent.ok, sent.sent, sent.error, calls], [true, ["me@example.test"], undefined, 3]);
+
+  answers([429, fast, "0"]);
+  const refused = await send();
+  assert.deepEqual([refused.ok, refused.status, refused.error, calls], [false, 429, fast, 3]);
+
+  for (const once of [[429, '{"name":"daily_quota_exceeded"}', "0"], [429, fast, "3600"], [422, "bad address"]] as [number, string, string?][]) {
+    answers(once);
+    assert.equal((await send()).ok, false);
+    assert.equal(calls, 1, once[1]);
+  }
+});
