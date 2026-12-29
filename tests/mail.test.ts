@@ -238,6 +238,15 @@ test("too many mails in one second is waited out; a used-up quota or a bad reque
   const refused = await send();
   assert.deepEqual([refused.ok, refused.status, refused.error, calls], [false, 429, fast, 3]);
 
+  // Too fast, then no answer at all: the last try is what is reported.
+  calls = 0;
+  globalThis.fetch = (async () => {
+    if (calls++) throw new Error("socket hang up");
+    return new Response(fast, { status: 429, headers: { "retry-after": "0" } });
+  }) as typeof fetch;
+  const lost = await send();
+  assert.deepEqual([lost.ok, lost.status, lost.error, calls], [false, undefined, "socket hang up", 2]);
+
   for (const once of [[429, '{"name":"daily_quota_exceeded"}', "0"], [429, fast, "3600"], [422, "bad address"]] as [number, string, string?][]) {
     answers(once);
     assert.equal((await send()).ok, false);

@@ -474,6 +474,8 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
         const wait = Number(res.headers.get("retry-after") ?? 1);
         if (res.status === 429 && tries > 1 && !/quota/i.test(reason) && wait >= 0 && wait <= 5) {
           await new Promise((done) => setTimeout(done, wait * 1000 + Math.random() * 250));
+          // The answer reported is the last try's, never this one's.
+          status = undefined;
           return post(to, mail, headers, key, tries - 1);
         }
         error = reason;
