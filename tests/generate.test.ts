@@ -30,6 +30,8 @@ test("a name without its ending gets it; the ending of another kind of file is s
   }
   for (const name of ["deck.pptx", "../a", ""]) assert.ok(!generateName(withFormat(name, "pdf"), "pdf"), name);
   assert.equal(withFormat(undefined, "pdf"), undefined);
+  for (const [name, want] of [["data.csv", "data.csv.gz"], ["backup.tar", "backup.tar.gz"], ["a.gz", "a.gz"], ["a", "a.gz"]]) assert.equal(withFormat(name, "gz"), want);
+  assert.equal(withFormat("list", "yaml"), "list.yaml");
 });
 
 import fs from "node:fs";

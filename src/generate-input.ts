@@ -2,6 +2,8 @@
 
 import { GENERATE_FORMATS } from "./frontmatter-fields.ts";
 
+/** Made from files, not from text or a spec. gz holds one. */
+export const GENERATE_ARCHIVES: readonly string[] = ["zip", "tar", "gz"];
 export const GENERATE_TEMPLATES = ["default", "dark", "editorial", "bold"] as const;
 /** The most one request may weigh, pictures included. */
 export const GENERATE_INPUT_MAX = 4 * 1024 * 1024;
@@ -27,6 +29,8 @@ export const generateName = (name: unknown, format: string): name is string =>
 export function withFormat<T>(name: T, format: string): T | string {
   if (typeof name !== "string" || !name || name.endsWith("." + format)) return name;
   const end = /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase();
+  // data.csv and backup.tar as gz are data.csv.gz and backup.tar.gz.
+  if (format === "gz" && end !== "gz") return name + ".gz";
   if (end === format) return name.slice(0, -format.length) + format;
   return end && (GENERATE_FORMATS as readonly string[]).includes(end) ? name : name + "." + format;
 }
@@ -34,8 +38,8 @@ export function withFormat<T>(name: T, format: string): T | string {
 export const GENERATE_HELP = [
   "Create one file. Input is exactly one of markdown, spec or files.",
   "markdown: txt, md, docx, pdf, png, pptx (a slide at each # or ## heading).",
-  "spec: {rows: [[…]]} for csv and xlsx; {text} for txt, docx and pdf; any JSON for json; {svg} for svg and png; {html, width?, height?, artboard?} for a designed page as pdf or png (self-contained: no scripts, nothing from the internet).",
+  "spec: {rows: [[…]]} for csv and xlsx; {text} for txt, docx and pdf; any JSON for json and yaml; {text} (the XML itself, no doctype) for xml; {svg} for svg and png; {html, width?, height?, artboard?} for a designed page as pdf or png (self-contained: no scripts, nothing from the internet).",
   "A deck as pptx, pdf (one page a slide) or png (every slide on one picture): {slides: [{layout?, title?, body?, notes?, …}], accent?: \"#RRGGBB\", footer?, dir?: rtl | ltr}. layout: title, section, content, columns, quote, numbers, table, chart, image, closing.",
-  "files: [{name, base64}] for zip.",
+  "files: [{name, base64}] for zip and tar; one of them for gz.",
   "template: default, dark, editorial or bold for a deck; default for docx and xlsx.",
 ].join("\n");
