@@ -1751,10 +1751,10 @@ test("server tools (FOL-304): sent first in tools, the gateway's announcement pa
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
     const out: any[] = [];
-    const serverTools = [{ type: "web_search_20250305", name: "web_search" }, { type: "web_fetch_20250910", name: "web_fetch" }, { type: "code_execution_20250522", name: "code_execution" }];
+    const serverTools = [{ type: "web_search_20250305", name: "web_search" }, { type: "web_fetch_20250910", name: "web_fetch" }, { type: "computer_use_20251124", name: "computer_use" }];
     for await (const m of foldrunQuery({ prompt: "find hats", options: { cwd: os.tmpdir(), model: "m", tools: ["Glob"], serverTools, env: { ANTHROPIC_BASE_URL: url, ANTHROPIC_API_KEY: "k" } } as any })) out.push(m);
     assert.deepEqual(bodies[0].tools.slice(0, 2), serverTools.slice(0, 2), "the two known server tools first, as written");
-    assert.ok(!bodies[0].tools.some((t: any) => t.name === "code_execution"), "a server tool the engine does not know is never sent");
+    assert.ok(!bodies[0].tools.some((t: any) => t.name === "computer_use"), "a server tool the engine does not know is never sent");
     assert.equal(bodies[0].tools.at(-1).name, "Glob");
     const said = out.filter((m) => m.type === "system" && m.subtype === "server_tools");
     assert.equal(said.length, 1, "said once");

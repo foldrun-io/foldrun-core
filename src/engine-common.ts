@@ -449,9 +449,9 @@ export async function after(o: LoopOptions, name: string, id: string, input: Jso
  *  picked), rebuilt from their known fields so nothing else rides along. */
 /** A platform tool's name without a product name (owner, 30 Nov 2026): `<area>_<verb>`, as docs_read. */
 const AREA_VERB = /^[a-z]{2,20}_[a-z]{2,20}$/;
-/** Names that are never a generic platform tool: browse goes through its own door, and Anthropic's own families —
+/** Names that are never a generic platform tool (code_execution is one: foldrun runs it itself, FOL-759): browse goes through its own door, and Anthropic's own families —
  *  any `<x>_toolset` too (browser_toolset, computer_toolset, mcp_toolset; Codex review), which the gateway refuses. */
-const NOT_GENERIC = new Set(["web_browse", "web_search", "web_fetch", "text_editor", "code_execution", "tool_search", "computer_use"]);
+const NOT_GENERIC = new Set(["web_browse", "web_search", "web_fetch", "text_editor", "tool_search", "computer_use"]);
 const notGeneric = (name: string) => NOT_GENERIC.has(name) || name.endsWith("_toolset");
 export function serverToolsOf(raw: unknown[]): { type: string; name: string; [k: string]: unknown }[] {
   const ok: Record<string, RegExp> = { web_search: /^web_search_\d{8}$/, web_fetch: /^web_fetch_\d{8}$/, web_browse: /^web_browse_20251125$/ };
