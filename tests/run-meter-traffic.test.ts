@@ -90,3 +90,29 @@ test("runListMeter is the run meter plus the hold+work compute meter, door token
   assert.equal(m.tokenCostUsd, 0.5, "only the operator attempt the door did not meter");
   assert.equal(m.compute.coreSecs, 220);
 });
+
+test("host losses stay on the record but only the completed retry is billed", async () => {
+  const { runListMeter, executionMeter, billedTokenCost, unchargedTry } = await import("../src/store.ts");
+  const { parseDriverLine } = await import("../src/run-container.ts");
+  const spoof = parseDriverLine('{"e":"done","ours":"pod_gone","status":"failed","reason":"pod gone"}');
+  assert.ok(spoof && !("ours" in spoof));
+  const lost = { n: 1, status: "lost", ours: "browser_lost", supply: "operator", costUsd: 2, computeSecs: 4, rxBytes: 8, txBytes: 3, execution: "x", startedAt: "2026-01-01", finishedAt: "2026-01-02" };
+  const done = { ...lost, n: 2, status: "completed", costUsd: 1, computeSecs: 5, startedAt: lost.finishedAt, finishedAt: "2026-01-03" };
+  const step = { status: "completed", meterId: "m", tries: [lost, done], costUsd: 3, computeSecs: 9, traffic: { rxBytes: 16, txBytes: 6 } };
+  const run = { id: "r", steps: [step] } as never;
+  assert.equal(billedTokenCost(step as never), 1);
+  for (const m of [runListMeter(run), executionMeter(run, "x")]) {
+    assert.equal(m.computeSecs, 5);
+    assert.equal(m.compute.flatSecs, 5);
+    assert.equal(m.tokenCostUsd, 1);
+    assert.equal(m.netBytes, 11);
+  }
+  const at = (createdAt: string) => unchargedTry(run, { runId: "r", meter: "m", createdAt });
+  assert.equal(at(lost.startedAt), lost);
+  assert.equal(at(done.startedAt), undefined);
+  assert.equal(at(done.finishedAt), undefined);
+  assert.equal(step.computeSecs, 9);
+  step.tries.pop();
+  assert.equal(runMeter(run).steps, 0);
+  assert.equal(runMeter(run).netBytes, 0);
+});

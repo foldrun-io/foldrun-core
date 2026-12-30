@@ -232,6 +232,7 @@ test("the same orphan is run again from the start when the executor cannot resum
     const done = readRun("acme", "desk", run.id)!;
     assert.equal(done.status, "completed");
     assert.equal(calls[0].resume ?? null, null, "no resume for an executor that cannot");
+    assert.deepEqual(done.steps[0].tries?.map(t => t.ours), ["worker_lost", undefined]);
     assert.ok(done.steps[0].events.some((e) => /interrupted mid-run/.test(e.text)));
   });
 });

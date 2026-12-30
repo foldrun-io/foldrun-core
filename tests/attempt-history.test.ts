@@ -241,3 +241,22 @@ test("FOL-122: the start-up marks and the origin they count from are recorded to
     assert.equal(s.startupAt, new Date(origin).toISOString());
   });
 });
+
+test("only the host outcome marks a failed try and the retry keeps its own bytes", async () => {
+  let n = 0;
+  await withFake(async args => {
+    args.emit("error", "sandbox ended: pod gone");
+    const first = ++n === 1;
+    return { status: first ? "failed" : "completed", ours: "pod_gone", costUsd: 1, result: first ? null : "done",
+      res: { busyCpuSecs: 1, throttledSecs: 0, peakMemBytes: 0, rxBytes: first ? 7 : 3, txBytes: 1 },
+      timing: { sandboxMs: 10, firstOutputMs: null, totalMs: 1000 } };
+  }, null, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { runMeter } = await import("../src/store.ts");
+    assert.deepEqual(done!.steps[0].tries!.map(t => t.ours), ["pod_gone", undefined]);
+    assert.equal(runMeter(done!).netBytes, 4);
+    assert.equal(runMeter(done!).computeSecs, 1);
+    assert.equal(done!.steps[0].computeSecs, 2);
+  });
+});

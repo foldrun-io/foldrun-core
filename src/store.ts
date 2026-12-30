@@ -3963,6 +3963,8 @@ export interface StepMessage {
 
 /** One attempt of a step — see StepRecord.tries. */
 export interface StepAttempt {
+  /** Fixed reason observed by the host. Never accepted from the driver. */
+  ours?: string;
   /** The provider this attempt's calls went to (FOL-661: a retry on another model may use another). */
   provider?: string;
   modelSource?: StepRecord["modelSource"];
@@ -4214,6 +4216,7 @@ export interface StepRecord {
   /** The attempt running now whose row is not on the record yet: a driver
    *  that dies after the step's figures were saved writes it on resume. */
   attemptPending?: number;
+  attemptOurs?: string;
   /** The pending row is a rescue's or a delegated job's: written without
    *  re-totalling the step. */
   attemptPendingSolo?: boolean;
@@ -6185,11 +6188,12 @@ export const supplyBillsTokens = (supply: StepSupply) => supply === "operator";
 /** The step's tokens the platform bills, attempt by attempt where the
  *  attempts say whose key they ran on. */
 export function billedTokenCost(s: { credential?: string; supply?: StepSupply; meteredAtDoor?: boolean; costUsd?: number | null; tries?: StepAttempt[] }): number {
-  const tries = s.tries ?? [];
-  if (!tries.some((t) => t.supply)) return stepBillsTokens(s) ? s.costUsd ?? 0 : 0;
-  // Each attempt by its own supply — a lost slim go spent its tokens too,
-  // as the step's total says (sumAttempts) — and a row from before the
-  // field by the step's older rule (its credential).
+  const rows = s.tries ?? [];
+  const tries = rows.filter(chargeTry);
+  if (tries.length !== rows.length && !rows.some(t => t.supply))
+    return stepBillsTokens(s) ? sumAttempts(tries).costUsd ?? 0 : 0;
+  if (!rows.some((t) => t.supply)) return stepBillsTokens(s) ? s.costUsd ?? 0 : 0;
+  // A row from before supply was recorded uses the step credential.
   const legacy = !(s.credential ?? "").startsWith("provider:");
   return tries.reduce((n, t) => n + (!t.meteredAtDoor && (t.supply ? supplyBillsTokens(t.supply) : legacy) ? t.costUsd ?? 0 : 0), 0);
 }
@@ -6215,7 +6219,44 @@ export function billedTokenCost(s: { credential?: string; supply?: StepSupply; m
  *  are saved but not yet rows (its worker died before writing them, and the
  *  run was ended without it) is metered by them — its rows so far plus those
  *  goes, never by figures they replace. Any other step as it is. */
-function meteredStep(s: StepRecord, runId: string | undefined): StepRecord {
+/** A gateway admission has a step meter but no go id. Shared boundaries are ambiguous. */
+export function unchargedTry(run: RunRecord, call: { runId: string | null; meter?: string | null; createdAt?: string }): StepAttempt | undefined {
+  if (call.runId !== run.id || !call.meter || !call.createdAt) return;
+  const steps = run.steps.filter(s => s.meterId === call.meter);
+  const step = steps[0];
+  if (steps.length !== 1 || step.reusedFrom) return;
+  const at = Date.parse(call.createdAt);
+  const rows = executionTries(step).filter(t => !step.carriedFrom ||
+    (step.executionRun === run.id && !!t.execution && (step.executionsHere ?? [step.executionId]).includes(t.execution)));
+  const matches = rows.filter(t => {
+    const start = Date.parse(t.startedAt), end = Date.parse(t.finishedAt);
+    return !(start <= end) || (start <= at && at <= end);
+  });
+  const t = matches[0];
+  if (matches.length === 1 && !chargeTry(t) && Date.parse(t.startedAt) <= at && at <= Date.parse(t.finishedAt)) return t;
+}
+
+function chargeTry(t: StepAttempt): boolean {
+  return !t.ours || (t.status !== "failed" && t.status !== "lost");
+}
+
+function meteredStep(step: StepRecord, runId: string | undefined): StepRecord {
+  const s = ownStep(step, runId);
+  const rows = s.tries ?? [];
+  const omitted = rows.filter(t => !chargeTry(t));
+  if (!omitted.length) return s;
+  const tries = rows.filter(chargeTry);
+  const bytes = (key: "rxBytes" | "txBytes") => Math.max(0,
+    (s.traffic?.[key] ?? 0) - omitted.reduce((n, t) => n + (t[key] ?? 0), 0));
+  return {
+    ...s, tries, ...sumAttempts(tries),
+    status: tries.length ? s.status : "skipped",
+    actual: chargeTry(rows.at(-1)!) ? s.actual : null,
+    traffic: !tries.length ? null : s.traffic ? { rxBytes: bytes("rxBytes"), txBytes: bytes("txBytes") } : s.traffic,
+  };
+}
+
+function ownStep(s: StepRecord, runId: string | undefined): StepRecord {
   const started = (s.goes ?? []).some((g) => !g.open || !!g.rentFrom);
   // A step that ran (its rows say so) is metered whatever its status now: a
   // loop's later cycle may skip it, or leave it pending (Codex on B3b-4a, r8).
@@ -6376,7 +6417,7 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
     if ((s.carriedFrom || s.reusedFrom) && execution === undefined) continue;
     // A carried step's source rows name its source run's executions.
     const mine = (t: { execution?: string }) => !s.carriedFrom || (s.executionRun === run.id && !!t.execution && (s.executionsHere ?? [s.executionId]).includes(t.execution));
-    const tries = executionTries(s).filter((t) => t.execution === execution && mine(t));
+    const tries = executionTries(s).filter((t) => t.execution === execution && mine(t) && chargeTry(t));
     if (execution === undefined && !s.tries?.some((t) => t.execution !== undefined)) {
       // A step none of whose rows is tagged (from before the field): its
       // own figures, exactly as runListMeter bills it (Codex on B3b-1).
@@ -6398,7 +6439,7 @@ export function executionMeter(run: RunRecord, execution: string | undefined): R
       // Untagged: the step's bytes no tagged try accounts for (a row from
       // before the field kept its traffic on the step only).
       const all = s.traffic ?? (s.actual ? { rxBytes: s.actual.rxBytes ?? 0, txBytes: s.actual.txBytes ?? 0 } : null);
-      const tagged = (s.tries ?? []).filter((t) => t.execution !== undefined);
+      const tagged = (s.tries ?? []).filter((t) => t.execution !== undefined || !chargeTry(t));
       if (all) {
         netInBytes += Math.max(0, all.rxBytes - tagged.reduce((n, t) => n + (t.rxBytes ?? 0), 0));
         netOutBytes += Math.max(0, all.txBytes - tagged.reduce((n, t) => n + (t.txBytes ?? 0), 0));
