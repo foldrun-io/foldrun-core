@@ -9398,9 +9398,10 @@ function driveRunInner(
       function refuseRun(no: string, by?: StepRecord): void {
         if (by) run.billingRefusedBy = by.agent;
         run.billingRefused = no;
+        delete run.billingRefusedNew;
         refusedRuns.add(run.id);
       }
-      if (run.billingRefused) refusedRuns.add(run.id);
+      if (run.billingRefused && !run.billingRefusedNew) refusedRuns.add(run.id);
       // A fallback inside a step is a model change, funded like one.
       if (billingHooks())
         fundGoes.set(run.id, async (s, go) => {
@@ -9450,22 +9451,29 @@ function driveRunInner(
           } catch {
             // A question that could not be answered ends nobody's run.
           }
+          // A stop pressed while it was asked is on the record, not here yet.
+          save();
           if (no && !run.stopRequested) {
             step.billingRefusedHere = true;
-            if (!run.billingRefused) refuseRun(no, step);
+            if (!run.billingRefused) {
+              run.billingRefused = no;
+              run.billingRefusedNew = true;
+              run.billingRefusedBy = step.agent;
+            }
           }
         }
         return endedMeanwhile(step);
       }
       async function admitExecution(step: StepRecord): Promise<string | null> {
         // No platform bills by executions: none is made, the record is as before.
-        const refused = await mayStart(step);
-        if (refused || !billingHooks()) return refused;
+        if (!billingHooks()) return mayStart(step);
         // Closes that could not be made before (FOL-713 B3b): made now,
         // before anything new is funded, so their spend counts first.
         if (step.executionId && step.executionRun === run.id && step.executionEnded === step.executionId && step.executionClosed !== step.executionId) await closeExecution(step, true);
         // A delegated job shares its parent's execution: never closed on its own.
         for (const o of run.steps) if (o !== step && !o.subagentOf && !underWay.has(o) && ownExecution(o) && !inFlight(o)) await closeExecution(o);
+        const refused = await mayStart(step);
+        if (refused) return refused;
         // Resumed only when it was admitted: an id saved by a driver that
         // died before its admission came back is admitted again (refusable).
         const resume = ownExecution(step) && step.executionAdmitted === step.executionId;
@@ -10852,7 +10860,7 @@ function driveRunInner(
                 save();
                 if (run.stopRequested) break;
                 // The run's funding was refused (FOL-713 B3b): nothing new starts, a retry included.
-                if (run.billingRefused) {
+                if (run.billingRefused && !run.billingRefusedNew) {
                   step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${run.billingRefused}` });
                   save();
                   break;
@@ -10913,7 +10921,7 @@ function driveRunInner(
                   break;
                 }
                 // A sibling's funding was refused while this one waited (FOL-713 B3b).
-                if (run.billingRefused) {
+                if (run.billingRefused && !run.billingRefusedNew) {
                   step.status = "failed";
                   step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${run.billingRefused}` });
                   save();

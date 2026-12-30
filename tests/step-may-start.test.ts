@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
-import { runFailure, type FlowStep, type RunRecord } from "../src/store.ts";
+import { readRun, runFailure, writeRun, type FlowStep, type RunRecord } from "../src/store.ts";
 import { registerPlatform, platform, type PlatformHooks } from "../src/platform.ts";
 import type { ContainerStepOutcome } from "../src/run-container.ts";
 
@@ -89,4 +89,29 @@ test("a question that could not be answered ends nobody's run, and the record ga
   const { run } = await drive([step(), step({ group: 2 })], async () => { throw new Error("database"); });
   assert.equal(run.status, "completed");
   assert.equal(run.steps.some((s) => s.executionId || s.tries?.some((t) => t.execution)), false);
+});
+
+test("a step under way keeps its retries when one beside it is refused", async () => {
+  let refused!: () => void;
+  const said = new Promise<void>((r) => (refused = r));
+  const { run, ran } = await drive([step({ retry: 1 }), step({ agent: "fixer" })], async (a) => (a.step === 1 ? (refused(), "gone") : null), async (n) => {
+    if (n === 1) await said.then(() => new Promise((r) => setTimeout(r, 100)));
+    return over(n === 1 ? "failed" : "completed");
+  });
+  assert.equal(ran, 2);
+  assert.deepEqual(run.steps.map((s) => s.status), ["completed", "failed"]);
+  assert.equal(run.status, "failed");
+});
+
+test("a stop pressed while the platform is asked is a stop, whatever it answers", async () => {
+  for (const answer of [null, "gone"]) {
+    const { run, ran } = await drive([step(), step({ group: 2 })], async (a) => {
+      if (a.step === 0) return null;
+      writeRun("acme", "desk", { ...readRun("acme", "desk", a.run.id)!, stopRequested: true, stoppedBy: "ana@example.com" });
+      return answer;
+    });
+    assert.equal(ran, 1, String(answer));
+    assert.equal(run.steps[1]!.status, "skipped");
+    assert.equal(run.billingRefused, undefined);
+  }
 });
