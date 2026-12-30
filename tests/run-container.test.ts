@@ -515,7 +515,7 @@ function stage(text: string, name: string): string {
 
 test("the base image is pinned by digest — the same runner tag must always hold the same base", () => {
   const from = DOCKERFILE.split("\n")[0];
-  assert.match(from, /^FROM node:\d+-[a-z]+-slim@sha256:[0-9a-f]{64} AS base$/);
+  assert.match(from, /^FROM node:[\d.]+-[a-z]+-slim@sha256:[0-9a-f]{64} AS base$/);
   assert.doesNotMatch(DOCKERFILE, /FROM node:[^@\s]+ /, "no floating node tag anywhere");
 });
 
