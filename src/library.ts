@@ -152,7 +152,7 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
       const header = kind === "tools" || kind === "skills" || kind === "hooks"
         ? { owner: resolveOwner(data.owner, undefined, teamOwner).owner, ...documentMetadata(data.metadata) }
         : {};
-      return { name: kind === "tools" ? readToolName(data.name, fallback) : data.name ?? fallback, description: data.description ?? "", ...header };
+      return { name: readToolName(data.name, fallback), description: data.description ?? "", ...header };
     } catch {
       return { name: fallback, description: "" };
     }

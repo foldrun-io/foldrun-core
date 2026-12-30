@@ -1672,7 +1672,7 @@ export function agentAssets(tenant: string, workspace: string, agent: string): A
   const base = path.join(workspaceDir(tenant, workspace), "agents", agent);
   const nameOf = (file: string, fallback: string) => {
     try {
-      return matter(fs.readFileSync(file, "utf8")).data.name ?? fallback;
+      return readToolName(matter(fs.readFileSync(file, "utf8")).data.name, fallback);
     } catch {
       return fallback;
     }
@@ -2404,7 +2404,7 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
 
   steps.sort((a, b) => a.group - b.group);
   return {
-    name: data.name ?? path.basename(file, ".md"),
+    name: readToolName(data.name, path.basename(file, ".md")),
     file,
     trigger: data.trigger ?? "manual",
     schedule: data.schedule ?? null,
