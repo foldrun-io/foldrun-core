@@ -344,7 +344,9 @@ function keepGroup(ctx: ToolContext, child: ChildProcess): void {
   const pid = child.pid;
   if (!pid) return;
   ctx.groups.add(pid);
+  // Set either way: an id the system gives out again is this command's now.
   if (ctx.sandbox) ctx.walledGroups?.add(pid);
+  else ctx.walledGroups?.delete(pid);
   if (process.platform === "win32") child.once("exit", () => (ctx.groups.delete(pid), ctx.walledGroups?.delete(pid)));
 }
 
