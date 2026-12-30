@@ -72,6 +72,7 @@ import { enqueueAutoStart, platform, platformQueues } from "./platform.ts";
 import { agentHooks, checkStartHere, flowStartHooks, type AutoStart } from "./start-hooks.ts";
 import { whileStartBusy } from "./triggers.ts";
 import type { FlowStep } from "./store.ts";
+import { readToolName } from "./tool-names.ts";
 
 export type Assertion =
   | { type: "contains"; value: string }
@@ -267,7 +268,7 @@ export function parseEval(file: string, raw: string, defaults: { model?: string;
   }
 
   return {
-    name: data.name ?? path.basename(file, ".md"),
+    name: readToolName(data.name, path.basename(file, ".md")),
     file,
     ...(typeof data.description === "string" ? { description: data.description } : {}),
     ...resolveOwner(data.owner, defaults.projectOwner, defaults.teamOwner, "eval"),

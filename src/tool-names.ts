@@ -302,7 +302,7 @@ export function isNewToolName(name: string): boolean {
   return /^[a-z]/.test(name) && isSafeName(name);
 }
 
-/** Older manifests can have a scalar that YAML inferred from an unquoted name. */
+/** A name is text, for tools, flows, evals and the shared library alike: YAML reads an unquoted 0 or true as a number or a boolean, and then the file's own name stands. */
 export function readToolName(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
 }
