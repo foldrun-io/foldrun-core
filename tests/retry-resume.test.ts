@@ -1806,10 +1806,14 @@ test("one unreadable run does not keep the abandoned runs after it open, in its 
       // Newest, so it is met first; put straight in the store, which writeRun would refuse.
       const bad = { ...(abandoned("run-1-bad", undefined) as object), startedAt: new Date(Date.now() - 80_000_000).toISOString() } as never;
       rows.runPut("acme", "desk", bad, bad, true);
-      writeRun("acme", "desk", abandoned("run-2-good", []));
+      const owing = abandoned("run-2-good", []) as { steps: object[] };
+      Object.assign(owing.steps[0], { attemptPending: 1, attempts: 1, tryStartedAt: at, tryEventsFrom: 0 });
+      writeRun("acme", "desk", owing as never);
       writeRun("beta", "desk", abandoned("run-3-other", []));
       assert.deepEqual(reconcileAllRuns().map((r) => r.runId).sort(), ["run-2-good", "run-3-other"]);
       assert.equal(readRun("beta", "desk", "run-3-other")?.status, "failed");
+      const lost = readRun("acme", "desk", "run-2-good")!.steps[0];
+      assert.deepEqual([lost.tries?.map((t) => t.ours), lost.attemptPending], [["worker_lost"], undefined], "its owed try is written as ours (FOL-662)");
     } finally {
       registerPlatform({ records: before });
     }
