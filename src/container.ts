@@ -69,10 +69,13 @@ export function dockerfileFor(spec: RuntimeSpec | null): string {
     lines.push(`FROM python:${pyVersion}-slim`);
     if (wantsNode) {
       lines.push(
-        // The same Node.js as an image for JavaScript alone, never Debian's own older one. It needs libatomic.
+        // The same Node.js as an image for JavaScript alone, never Debian's own older one. It needs
+        // libatomic; a package with no build for it is compiled, with this Node's own headers.
         `COPY --from=node:${RUNTIME_NODE}-slim /usr/local/bin/node /usr/local/bin/node`,
         `COPY --from=node:${RUNTIME_NODE}-slim /usr/local/lib/node_modules /usr/local/lib/node_modules`,
-        "RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/* && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
+        `COPY --from=node:${RUNTIME_NODE}-slim /usr/local/include/node /usr/local/include/node`,
+        "ENV npm_config_nodedir=/usr/local",
+        "RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 make g++ && rm -rf /var/lib/apt/lists/* && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
       );
     }
   }
