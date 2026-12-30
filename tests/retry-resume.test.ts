@@ -232,6 +232,7 @@ test("the same orphan is run again from the start when the executor cannot resum
     const done = readRun("acme", "desk", run.id)!;
     assert.equal(done.status, "completed");
     assert.equal(calls[0].resume ?? null, null, "no resume for an executor that cannot");
+    assert.deepEqual(done.steps[0].tries?.map(t => t.ours), ["worker_lost", undefined]);
     assert.ok(done.steps[0].events.some((e) => /interrupted mid-run/.test(e.text)));
   });
 });
@@ -1805,10 +1806,17 @@ test("one unreadable run does not keep the abandoned runs after it open, in its 
       // Newest, so it is met first; put straight in the store, which writeRun would refuse.
       const bad = { ...(abandoned("run-1-bad", undefined) as object), startedAt: new Date(Date.now() - 80_000_000).toISOString() } as never;
       rows.runPut("acme", "desk", bad, bad, true);
-      writeRun("acme", "desk", abandoned("run-2-good", []));
-      writeRun("beta", "desk", abandoned("run-3-other", []));
+      const owing = abandoned("run-2-good", []) as { steps: object[] };
+      Object.assign(owing.steps[0], { attemptPending: 1, attempts: 1, tryStartedAt: at, tryEventsFrom: 0 });
+      writeRun("acme", "desk", owing as never);
+      const started = abandoned("run-3-other", []) as { steps: object[] };
+      Object.assign(started.steps[0], { attemptPending: 1, attempts: 1, tryStartedAt: at, tryEventsFrom: 0, executionId: "x", goes: [{ startedAt: at, rentFrom: at, open: true }] });
+      writeRun("beta", "desk", started as never);
       assert.deepEqual(reconcileAllRuns().map((r) => r.runId).sort(), ["run-2-good", "run-3-other"]);
       assert.equal(readRun("beta", "desk", "run-3-other")?.status, "failed");
+      const lost = readRun("acme", "desk", "run-2-good")!.steps[0];
+      assert.deepEqual([lost.tries?.map((t) => t.ours), lost.attemptPending], [["worker_lost"], undefined], "its owed try is written as ours (FOL-662)");
+      assert.equal(readRun("beta", "desk", "run-3-other")!.steps[0].attemptPending, undefined, "and one whose sandbox had started");
     } finally {
       registerPlatform({ records: before });
     }

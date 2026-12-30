@@ -2825,6 +2825,38 @@ function goRan(go: GoRow): boolean {
   return !go.open || !!go.rentFrom;
 }
 
+/** Close only work still open when the driver was lost. A finished go is a receipt. */
+function lostWorker(step: StepRecord, stopped?: boolean) {
+  if (stopped || step.failRun) return;
+  const ours = step.attemptOurs ?? "worker_lost";
+  const go = step.goes?.at(-1);
+  const finishedAt = new Date().toISOString();
+  if (go) {
+    if (!go.open || !go.rentFrom) return;
+    go.ours = ours;
+    go.finishedAt = finishedAt;
+    delete go.open;
+    return;
+  }
+  const startedAt = step.tryStartedAt ?? step.sandbox?.since;
+  if (!startedAt || step.tries?.some(t => t.startedAt === startedAt)) return;
+  if (step.attemptPending !== undefined) {
+    step.attemptOurs = ours;
+    return;
+  }
+  // Without execution hooks there is no later sweep to write this row.
+  const tries = step.tries ??= [];
+  const n = tries.length + 1;
+  const prior = tries.length > 0;
+  const now = trafficNow(step), mark = step.trafficMark;
+  // Never left for the next try's row.
+  delete step.attemptOurs;
+  tries.push({ n, status: "failed", ours, startedAt, finishedAt,
+    ...(mark ? { rxBytes: Math.max(0, now.rxBytes - mark.rxBytes), txBytes: Math.max(0, now.txBytes - mark.txBytes) } : {}),
+    costUsd: prior ? null : step.costUsd, computeSecs: prior ? null : step.computeSecs ?? null,
+    tokens: prior ? null : step.tokens ?? null, ...(step.supply ? { supply: step.supply } : {}) });
+}
+
 export function keepInterruptedCalls(step: StepRecord, priceOf: (model: string) => TokenPrice | null): void {
   const attempt = step.attempts ?? 1;
   if ((step.tries ?? []).some((t) => (t.attempt ?? t.n) === attempt)) return;
@@ -2920,6 +2952,28 @@ export function startAttemptOf(step: StepRecord): number {
         : 1;
 }
 
+/** A worker lost before the try that began at `startedAt`: its row stands beside that try's (FOL-662). */
+const lostBefore = (t: StepAttempt, startedAt?: string | null) => t.ours === "worker_lost" && t.startedAt !== startedAt;
+
+/** Write the row an ended attempt still owes: its driver went away before it could. */
+function writeOwedRow(s: StepRecord) {
+  if (s.attemptPending === undefined) return;
+  const tail = s.tries?.at(-1);
+  const same = !!tail && (tail.attempt ?? tail.n) === s.attemptPending && tail.status !== "lost" && !lostBefore(tail, s.tryStartedAt) && (!s.executionId || tail.execution === s.executionId || (!tail.execution && tail.startedAt === s.tryStartedAt));
+  // The step's own attempt that wrote no usage (refused before it ran):
+  // its figures are the earlier attempts', never this one's (as live).
+  if (!s.attemptPendingSolo && s.attemptUsageOf !== s.attemptPending) {
+    const none = s.tries?.length ? 0 : null;
+    s.costUsd = same ? tail!.costUsd : none;
+    s.tokens = same ? tail!.tokens : null;
+    s.computeSecs = same ? tail!.computeSecs : none;
+    s.turns = same ? tail!.turns : (none ?? undefined);
+  }
+  const ended: string = s.status;
+  const ranOn = (same ? tail.model : undefined) ?? soloModelThatRan(s, !!s.sandbox || !!s.goes?.some(goRan));
+  recordAttempt(s, s.attemptPending, ended === "completed" ? "completed" : "failed", s.tryStartedAt ?? new Date().toISOString(), typeof s.tryEventsFrom === "number" && s.tryEventsFrom <= s.events.length ? s.tryEventsFrom : s.events.length, same, ranOn, !s.attemptPendingSolo);
+}
+
 export function recordAttempt(
   step: StepRecord,
   /** The step's attempt (`attempts`) these rows belong to. */
@@ -2952,7 +3006,8 @@ export function recordAttempt(
   const attemptOf = (t: StepAttempt) => t.attempt ?? t.n;
   // Only this execution's: a loop's earlier cycle ended on the same attempt
   // number, and its row is another execution's (FOL-713 B3b).
-  const sameRun = (t: StepAttempt) => attemptOf(t) === attempt && (!billedOn || t.execution === step.executionId || (!t.execution && t.startedAt === startedAt));
+  // Nor a worker lost before its replacement began: that try stands beside it (FOL-662).
+  const sameRun = (t: StepAttempt) => attemptOf(t) === attempt && !lostBefore(t, startedAt) && (!billedOn || t.execution === step.executionId || (!t.execution && t.startedAt === startedAt));
   if (reattach && kept.length && sameRun(kept.at(-1)!)) {
     kept.pop();
     if (kept.length && sameRun(kept.at(-1)!) && kept.at(-1)!.status === "lost") kept.pop();
@@ -2993,6 +3048,7 @@ export function recordAttempt(
   const row: StepAttempt = {
     ...numbered(),
     status,
+    ...(status === "failed" && step.attemptOurs ? { ours: step.attemptOurs } : {}),
     costUsd: step.costUsd,
     ...(step.costEstimated ? { costEstimated: true as const } : {}),
     tokens: step.tokens ?? null,
@@ -3008,8 +3064,9 @@ export function recordAttempt(
     ...(step.image?.variant ? { image: step.image.variant } : {}),
     ...(step.browserPod ? { browserPod: browserPodLine(step.browserPod) } : {}),
     ...billed,
-    ...(billedOn && step.traffic ? { rxBytes: rx, txBytes: tx } : {}),
+    ...((billedOn || step.attemptOurs || step.podLostTry?.ours) && step.traffic ? { rxBytes: rx, txBytes: tx } : {}),
   };
+  delete step.attemptOurs;
   delete step.podLostTry;
   // A billed execution's goes (B3b-4): each its own row, by its own key,
   // wire, size, seconds, tokens and bytes, written when it started; the
@@ -3047,6 +3104,7 @@ export function recordAttempt(
           : { ...(goError ? { error: goError } : {}), ...(goImage ? { image: goImage } : {}), ...(goPod ? { browserPod: goPod } : {}) }),
       };
     });
+    if (status !== "failed") delete goRows.at(-1)!.ours;
     // The last go's bytes: the step's since the attempt's mark that no row
     // before it counted (a counter read late still lands on a row).
     const tail = goRows.at(-1)!;
@@ -4776,12 +4834,13 @@ async function runStepBody(
      *  wire it started with. */
     const closeGo = (
       row: GoRow | undefined,
-      out: { status: string; usage?: Parameters<typeof tokensOf>[0] | null; costUsd: number | null; turns?: number | null; turnsCostUsd?: number | null; spend?: ModelSpend[]; timing?: StepTiming | null; image?: { variant?: "full" | "slim" } | null; browserPod?: BrowserPodOutcome | null },
+      out: { status: string; ours?: string; usage?: Parameters<typeof tokensOf>[0] | null; costUsd: number | null; turns?: number | null; turnsCostUsd?: number | null; spend?: ModelSpend[]; timing?: StepTiming | null; image?: { variant?: "full" | "slim" } | null; browserPod?: BrowserPodOutcome | null },
       bytes: { rx: number; tx: number } | null,
     ) => {
       if (!row || receipts.has(row)) return;
       delete row.open;
       row.status = out.status === "completed" ? "completed" : "failed";
+      if (row.status === "failed" && out.ours) row.ours = out.ours;
       row.finishedAt = new Date().toISOString();
       setCost(row, pricedCost(pricesOf(row.priceAt === "fallback", rowCatalog(row)), row.priceWire ?? wireModel, out));
       row.tokens = tokensOf(out.usage ?? null);
@@ -6455,6 +6514,7 @@ async function runStepBody(
             const lost = pricedCost(pricesOf(false, catalog), wireModel, first, push);
             step.podLostTry = {
               status: "lost",
+              ...(first.ours ? { ours: first.ours } : {}),
               effort: step.effort,
               costUsd: lost.usd,
               ...(lost.estimated ? { costEstimated: true as const } : {}),
@@ -6477,7 +6537,7 @@ async function runStepBody(
               // The size this attempt held (as the full go's row records it;
               // a re-attach across a size change is amendment 17c, B3b-4).
               ...(step.executionId && held ? { reserved: { ...held } } : {}),
-              ...(step.executionId && step.trafficMark
+              ...(step.trafficMark && (step.executionId || step.traffic)
                 ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
                 : {}),
             };
@@ -6533,6 +6593,10 @@ async function runStepBody(
       if (commandStep && !outcome.deferred && outcome.status === "completed" && !commandExitedZero(step.events.slice(commandAttemptFrom(step, attemptFrom)))) {
         push("error", "run: the executor finished without running the command (no exit code came back) — not counted as passed");
         outcome = { ...outcome, status: "failed" };
+      }
+      if (outcome.status === "failed" && outcome.ours && !lastGo()) {
+        step.attemptOurs = outcome.ours;
+        save();
       }
       if (outcome.status === "failed" && outcome.reason && /OOMKilled|Evicted|ephemeral-storage/i.test(outcome.reason)) {
         step.roomEndedAt = size;
@@ -9050,9 +9114,10 @@ function driveRunInner(
           }
         }
         step.status = "failed";
+        keepInterruptedCalls(step, (model) => listedPrice(step.supplyProvider, model));
+        lostWorker(step, run.stopRequested); // reads when its sandbox began
         step.sandbox = null;
         step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
-        keepInterruptedCalls(step, (model) => listedPrice(step.supplyProvider, model));
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the agent that asked for it was told it failed" });
         // A billed job ends with a row of its own, even one that never ran:
         // the platform counts a job over by it, and releases what it held
@@ -9089,6 +9154,7 @@ function driveRunInner(
         // person's choice (rerun). Read over the step's whole record: a conservative "started" beats a second go.
         // Whether or not its "started" line reached the record: the driver writes it and runs on, and a worker that
         // died in between left a record that cannot tell (Codex r1).
+        if (!resumable) lostWorker(step, run.stopRequested);
         if (!resumable && step.run !== undefined) {
           orphaned = true;
           step.status = "failed";
@@ -9617,20 +9683,7 @@ function driveRunInner(
           save();
           continue;
         }
-        const tail = s.tries?.at(-1);
-        const same = !!tail && (tail.attempt ?? tail.n) === s.attemptPending && tail.status !== "lost" && (!s.executionId || tail.execution === s.executionId || (!tail.execution && tail.startedAt === s.tryStartedAt));
-        // The step's own attempt that wrote no usage (refused before it ran):
-        // its figures are the earlier attempts', never this one's (as live).
-        if (!s.attemptPendingSolo && s.attemptUsageOf !== s.attemptPending) {
-          const none = s.tries?.length ? 0 : null;
-          s.costUsd = same ? tail!.costUsd : none;
-          s.tokens = same ? tail!.tokens : null;
-          s.computeSecs = same ? tail!.computeSecs : none;
-          s.turns = same ? tail!.turns : (none ?? undefined);
-        }
-        const ended: string = s.status;
-        const ranOn = (same ? tail.model : undefined) ?? soloModelThatRan(s, !!s.sandbox || !!s.goes?.some(goRan));
-        recordAttempt(s, s.attemptPending, ended === "completed" ? "completed" : "failed", s.tryStartedAt ?? new Date().toISOString(), typeof s.tryEventsFrom === "number" && s.tryEventsFrom <= s.events.length ? s.tryEventsFrom : s.events.length, same, ranOn, !s.attemptPendingSolo);
+        writeOwedRow(s);
         save();
       }
       let gi = 0;
@@ -10290,9 +10343,10 @@ function driveRunInner(
             child.tryEventsFrom = childEventsFrom;
             child.attemptPending = 1;
             child.attemptPendingSolo = true;
-            if (!childReattach || !child.trafficMark) child.trafficMark = trafficNow(child);
-            save();
           }
+          // Kept without billing too: a lost try's bytes are its own row's.
+          if (!child.sandbox || !child.trafficMark) child.trafficMark = trafficNow(child);
+          save();
           try {
             await runStep(
               dir, tenant, child, null, save, modelOverride, tags, effortOverride, run.id, undefined,
@@ -10313,12 +10367,12 @@ function driveRunInner(
             reserved.delete(child);
           }
           const ranOn = soloModelThatRan(child, childReattach);
-          if (billedChild) {
+          if (billedChild || child.attemptOurs || child.podLostTry?.ours) {
             const childOutcome: string = child.status;
             recordAttempt(child, 1, childOutcome === "completed" ? "completed" : "failed", childStartedAt, childEventsFrom, childReattach, ranOn, false);
             save();
-            await attemptedExecution(parent);
-          }
+            if (billedChild) await attemptedExecution(parent);
+          } else delete child.trafficMark;
           // A job cancelled mid-question leaves none open (FOL-655).
           await closeAttemptQuestions(child, tenant, run.id, run.steps.indexOf(child));
           // runStep mutates child.status; widen past TS's "running" narrowing.
@@ -10665,6 +10719,8 @@ function driveRunInner(
                 const attemptStartedAt = reattach && step.tryStartedAt ? step.tryStartedAt : new Date().toISOString();
                 const eventsBefore = reattach && typeof step.tryEventsFrom === "number" && step.tryEventsFrom <= step.events.length ? step.tryEventsFrom : step.events.length;
                 step.tryStartedAt = attemptStartedAt;
+                // A lost worker's mark is its own try's, never this fresh one's.
+                if (!reattach) delete step.attemptOurs;
                 step.tryEventsFrom = eventsBefore;
                 step.attempts = attempt;
                 step.resumeAttempt = null;
@@ -10680,7 +10736,7 @@ function driveRunInner(
                   const lostGo = step.attemptPending !== undefined && !!step.trafficMark && step.executionRun === run.id;
                   step.attemptPending = attempt;
                   if (!lostGo && (!reattach || !step.trafficMark)) step.trafficMark = trafficNow(step);
-                }
+                } else if (!reattach || !step.trafficMark) step.trafficMark = trafficNow(step);
                 save();
                 // That save was the attempt's start under the fences: refused,
                 // the run is someone else's now, and no sandbox starts for it.
@@ -10779,7 +10835,7 @@ function driveRunInner(
                   // else nothing — never the earlier attempts' totals again.
                   // Only the tail row, the one recordAttempt replaces: an earlier loop cycle's row of the same number is not it.
                   const tail = step.tries?.at(-1);
-                  const own = reattach && tail && (tail.attempt ?? tail.n) === attempt && tail.status !== "lost" && (!step.executionId || tail.execution === step.executionId || (!tail.execution && tail.startedAt === attemptStartedAt)) ? tail : undefined;
+                  const own = reattach && tail && (tail.attempt ?? tail.n) === attempt && tail.status !== "lost" && !lostBefore(tail, attemptStartedAt) && (!step.executionId || tail.execution === step.executionId || (!tail.execution && tail.startedAt === attemptStartedAt)) ? tail : undefined;
                   // Nothing known, written as before any attempt ran: no figures; after earlier rows, zero.
                   const none = step.tries?.length ? 0 : null;
                   step.costUsd = own ? own.costUsd : none;
@@ -11257,9 +11313,9 @@ function driveRunInner(
             rec.tryEventsFrom = eventsBefore;
             rec.attemptPending = Math.max(1, rec.attempts ?? 1);
             rec.attemptPendingSolo = true;
-            if (!reattach || !rec.trafficMark) rec.trafficMark = trafficNow(rec);
-            save();
           }
+          if (!reattach || !rec.trafficMark) rec.trafficMark = trafficNow(rec);
+          save();
           let threw = false;
           try {
             await go(ceiling);
@@ -11269,15 +11325,18 @@ function driveRunInner(
             throw err;
           } finally {
             const ranOn = soloModelThatRan(rec, reattach);
-            // A try row only where a platform bills by them: without the
-            // hooks the record is exactly as before (Codex on B3b-1).
-            if (billingHooks() && rec.executionId) {
+            if ((billingHooks() && rec.executionId) || rec.attemptOurs || rec.podLostTry?.ours) {
               const outcome: string = rec.status;
               recordAttempt(rec, Math.max(1, rec.attempts ?? 1), !threw && outcome === "completed" ? "completed" : "failed", startedAt, eventsBefore, reattach, ranOn, false);
               save();
-              await attemptedExecution(rec);
-              await closeExecution(rec, true);
-            } else save();
+              if (billingHooks() && rec.executionId) {
+                await attemptedExecution(rec);
+                await closeExecution(rec, true);
+              }
+            } else {
+              delete rec.trafficMark;
+              save();
+            }
           }
         }
         // What a rescue's end means for the step it took over.
@@ -11894,6 +11953,7 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
       for (const step of run.steps) {
         if (step.status === "running") {
           interrupted.push(step.agent);
+          lostWorker(step, run.stopRequested);
           step.status = "failed";
           step.placementWait = null; // its sandbox is reaped below, and any wait for a machine with it
           step.events.push({
@@ -11901,6 +11961,8 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
             type: "error",
             text: "interrupted — the process running this agent went away before it finished",
           });
+          // No driver comes back to a run closed here, so its owed row is written now.
+          if (step.attemptOurs || step.goes?.at(-1)?.ours) writeOwedRow(step);
           // Nobody will read an answer now (FOL-655).
           void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         } else if (step.status === "pending" || step.status === "awaiting-approval") {

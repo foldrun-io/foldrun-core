@@ -254,6 +254,8 @@ export function pinnedTreeChanged(wsIn: string, wsOut: string): boolean {
 }
 
 export interface ContainerStepOutcome {
+  /** Fixed reason observed by the host. Never accepted from the driver. */
+  ours?: string;
   /** FOL-668: a pinned (reuse:) step changed its files, or its copy-out failed: its answer is not kept. */
   pinnedChanged?: boolean;
   status: "completed" | "failed";

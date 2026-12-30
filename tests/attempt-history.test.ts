@@ -241,3 +241,30 @@ test("FOL-122: the start-up marks and the origin they count from are recorded to
     assert.equal(s.startupAt, new Date(origin).toISOString());
   });
 });
+
+test("only the host outcome marks a failed try and the retry keeps its own bytes", async () => {
+  let n = 0;
+  await withFake(async args => {
+    args.emit("error", "sandbox ended: pod gone");
+    const first = ++n === 1;
+    return { status: first ? "failed" : "completed", ours: "pod_gone", costUsd: 1, result: first ? null : "done",
+      res: { busyCpuSecs: 1, throttledSecs: 0, peakMemBytes: 0, rxBytes: first ? 7 : 3, txBytes: 1 },
+      timing: { sandboxMs: 10, firstOutputMs: null, totalMs: 1000 } };
+  }, null, async () => {
+    const run = startFlowRun("acme", "desk", [step({ retry: 1 })], "f");
+    const { run: done } = await waitForRun("acme", "desk", run.id, 20_000);
+    const { runMeter } = await import("../src/store.ts");
+    assert.deepEqual(done!.steps[0].tries!.map(t => t.ours), ["pod_gone", undefined]);
+    assert.equal(runMeter(done!).netBytes, 4);
+    assert.equal(runMeter(done!).computeSecs, 1);
+    assert.equal(done!.steps[0].computeSecs, 2);
+  });
+});
+
+test("a re-attached replacement keeps the lost worker's own row beside its own (FOL-662)", async () => {
+  const { recordAttempt } = await import("../src/runner.ts");
+  const lost = { n: 1, status: "failed", ours: "worker_lost", startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T00:01:00Z", costUsd: 1, computeSecs: 5, tokens: null };
+  const step = { events: [], costUsd: 2, computeSecs: 7, tries: [lost], finishedAt: "2026-01-01T00:03:00Z" } as never as Parameters<typeof recordAttempt>[0];
+  recordAttempt(step, 1, "failed", "2026-01-01T00:02:00Z", 0, true);
+  assert.deepEqual(step.tries!.map((t) => t.ours), ["worker_lost", undefined]);
+});
