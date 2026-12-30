@@ -9438,10 +9438,10 @@ function driveRunInner(
         } else notStarted(step, run.billingRefused!);
         return run.billingRefused ?? (run.stopRequested ? "run stopped" : "run ended by a check");
       }
-      /** The platform's word on a new step (platform.stepMayStart), where no executions are billed. */
+      /** The platform's word on a new step (platform.stepMayStart). */
       async function mayStart(step: StepRecord): Promise<string | null> {
         // Under way already: its sandbox is there, or this is a later attempt.
-        if (!platform.stepMayStart || step.sandbox || startAttemptOf(step) > 1) return null;
+        if (!platform.stepMayStart || liveSandbox(step) || startAttemptOf(step) > 1) return null;
         delete step.billingRefusedHere;
         if (!run.billingRefused) {
           let no: string | null = null;
@@ -9459,7 +9459,8 @@ function driveRunInner(
       }
       async function admitExecution(step: StepRecord): Promise<string | null> {
         // No platform bills by executions: none is made, the record is as before.
-        if (!billingHooks()) return mayStart(step);
+        const refused = await mayStart(step);
+        if (refused || !billingHooks()) return refused;
         // Closes that could not be made before (FOL-713 B3b): made now,
         // before anything new is funded, so their spend counts first.
         if (step.executionId && step.executionRun === run.id && step.executionEnded === step.executionId && step.executionClosed !== step.executionId) await closeExecution(step, true);
@@ -11316,7 +11317,7 @@ function driveRunInner(
         // first, and a later group's verdict is that group's to act on, once
         // its steps that were still running have been re-attached to.
         const ender = freshGroup.find((s) => !!s.failRun && s.status === "failed" && !isSplicedRecord(s));
-        const groupRefused = run.steps.some((s) => s.billingRefusedHere && (s.executionRun === run.id || (!billingHooks() && !!run.billingRefused)) && (freshGroup.includes(s) || (isSplicedRecord(s) && s.group === freshGroup[0]?.group)));
+        const groupRefused = run.steps.some((s) => s.billingRefusedHere && (s.executionRun === run.id || !!run.billingRefused) && (freshGroup.includes(s) || (isSplicedRecord(s) && s.group === freshGroup[0]?.group)));
         if (groupFailed || ender || groupRefused) {
           if (ender) {
             ender.events.push({ t: new Date().toISOString(), type: "error", text: `the run ends here: ${ender.failRun}` });
