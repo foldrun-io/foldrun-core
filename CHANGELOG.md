@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [102.3.0] — 2026-12-30
+
+- refactor(core): no file needs itself through others, and a test keeps it so ([a1fd58b](https://github.com/foldrun-io/foldrun-core/commit/a1fd58b))
+
+### test
+
+- FOLDRUN_TEST_CONCURRENCY for a busy machine, as platform and web have ([2ba3b01](https://github.com/foldrun-io/foldrun-core/commit/2ba3b01))
+
 ## [102.2.1] — 2026-12-30
 
 ### fix
