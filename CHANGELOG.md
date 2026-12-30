@@ -13,6 +13,26 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [102.0.0] — 2026-12-30
+
+### Breaking changes
+
+- `PlatformHooks` from `@foldrun/core` — its shape changed
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `RunRecord` from `@foldrun/core`
+
+- Only a funding refusal stops work already under way ([45d8e7c](https://github.com/foldrun-io/foldrun-core/commit/45d8e7c))
+- A step under way keeps its retries when a new one is refused; a stop pressed meanwhile is a stop ([a2fbd6f](https://github.com/foldrun-io/foldrun-core/commit/a2fbd6f))
+- Ask before a new step whatever else the platform bills by; only a live sandbox is under way ([ae2e418](https://github.com/foldrun-io/foldrun-core/commit/ae2e418))
+
+### runner
+
+- the platform is asked before each new step (FOL-445) ([d34c1c1](https://github.com/foldrun-io/foldrun-core/commit/d34c1c1))
+
 ## [101.1.0] — 2026-12-29
 
 ### generate
