@@ -127,10 +127,10 @@ test("discovery uses deploy's agent import roots, tool precedence and callable h
       }
     }
   });
-  await t.test("a numeric flow name never reaches the completion filter", () => {
-    assert.deepEqual(v.flows, ["first"]);
+  await t.test("a flow with a numeric name is offered by its file's name, as text", () => {
+    assert.deepEqual(v.flows, ["broken", "first"]);
     const text = "---\nafter: [";
-    assert.equal(completionsAt("flows/f.md", text, text.length, v)?.items[0].label, "first");
+    assert.equal(completionsAt("flows/f.md", text, text.length, v)?.items[0].label, "broken");
   });
   await t.test("a project can grant a gallery tool without an installed copy", () => {
     assert.deepEqual(v.tools, ["format-text", "remote", "report", "ticket"]);
