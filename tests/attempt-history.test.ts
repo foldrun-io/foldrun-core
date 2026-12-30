@@ -260,3 +260,11 @@ test("only the host outcome marks a failed try and the retry keeps its own bytes
     assert.equal(done!.steps[0].computeSecs, 2);
   });
 });
+
+test("a re-attached replacement keeps the lost worker's own row beside its own (FOL-662)", async () => {
+  const { recordAttempt } = await import("../src/runner.ts");
+  const lost = { n: 1, status: "failed", ours: "worker_lost", startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T00:01:00Z", costUsd: 1, computeSecs: 5, tokens: null };
+  const step = { events: [], costUsd: 2, computeSecs: 7, tries: [lost], finishedAt: "2026-01-01T00:03:00Z" } as never as Parameters<typeof recordAttempt>[0];
+  recordAttempt(step, 1, "failed", "2026-01-01T00:02:00Z", 0, true);
+  assert.deepEqual(step.tries!.map((t) => t.ours), ["worker_lost", undefined]);
+});

@@ -2984,7 +2984,8 @@ export function recordAttempt(
   const attemptOf = (t: StepAttempt) => t.attempt ?? t.n;
   // Only this execution's: a loop's earlier cycle ended on the same attempt
   // number, and its row is another execution's (FOL-713 B3b).
-  const sameRun = (t: StepAttempt) => attemptOf(t) === attempt && (!billedOn || t.execution === step.executionId || (!t.execution && t.startedAt === startedAt));
+  // Nor a worker lost before its replacement began: that try stands beside it (FOL-662).
+  const sameRun = (t: StepAttempt) => attemptOf(t) === attempt && !(t.ours === "worker_lost" && t.startedAt !== startedAt) && (!billedOn || t.execution === step.executionId || (!t.execution && t.startedAt === startedAt));
   if (reattach && kept.length && sameRun(kept.at(-1)!)) {
     kept.pop();
     if (kept.length && sameRun(kept.at(-1)!) && kept.at(-1)!.status === "lost") kept.pop();
@@ -6514,7 +6515,7 @@ async function runStepBody(
               // The size this attempt held (as the full go's row records it;
               // a re-attach across a size change is amendment 17c, B3b-4).
               ...(step.executionId && held ? { reserved: { ...held } } : {}),
-              ...((step.executionId || first.ours) && step.trafficMark
+              ...(step.trafficMark && (step.executionId || step.traffic)
                 ? { rxBytes: Math.max(0, trafficNow(step).rxBytes - step.trafficMark.rxBytes), txBytes: Math.max(0, trafficNow(step).txBytes - step.trafficMark.txBytes) }
                 : {}),
             };
@@ -10708,6 +10709,8 @@ function driveRunInner(
                 const attemptStartedAt = reattach && step.tryStartedAt ? step.tryStartedAt : new Date().toISOString();
                 const eventsBefore = reattach && typeof step.tryEventsFrom === "number" && step.tryEventsFrom <= step.events.length ? step.tryEventsFrom : step.events.length;
                 step.tryStartedAt = attemptStartedAt;
+                // A lost worker's mark is its own try's, never this fresh one's.
+                if (!reattach) delete step.attemptOurs;
                 step.tryEventsFrom = eventsBefore;
                 step.attempts = attempt;
                 step.resumeAttempt = null;
