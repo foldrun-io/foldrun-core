@@ -156,6 +156,15 @@ export interface PlatformHooks {
    * Optional: without it every execution goes.
    */
   stepAdmit?(ask: { tenant: string; workspace: string; run: RunRecord; step: number; executionId: string; agent: string; model?: string; wireModel?: string; resume: boolean; modelChange?: boolean; firstGo?: boolean; supply?: "operator" | "own" | "foldrun"; delegation?: string }): Promise<string | null>;
+  /**
+   * Whether a step may start (FOL-445): asked before each new step, loop
+   * cycle, `each:` item or rescue, never for one already under way (a retry,
+   * a re-attach, a job it delegated). Null: go. A string: refused — the step
+   * is not started, the run starts nothing new and ends failed with it. A
+   * throw reads as yes. Optional, and nothing else on the record changes
+   * with it: `stepAdmit` is the one that funds executions.
+   */
+  stepMayStart?(ask: { tenant: string; workspace: string; run: RunRecord; step: number }): Promise<string | null>;
   /** FOL-713 step 6, slice 4: how long a run of this account may be active,
    *  asked once when a run is first driven (RunRecord.runLength). `by` says
    *  whose figure it is, for the trail ("the Pro plan"). Null: no limit. A

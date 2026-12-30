@@ -9421,9 +9421,45 @@ function driveRunInner(
           }
           return no;
         });
+      // Decided while a step was being asked about: a stop, a sibling's
+      // refusal, a sibling's check that ended the run. It does not start.
+      function endedMeanwhile(step: StepRecord): string | null {
+        if (!run.stopRequested && !run.billingRefused && !runEndedByCheck(run.steps)) return null;
+        if (!run.stopRequested && !run.billingRefused) {
+          step.status = "skipped";
+          step.skipReason = "run ended by a check";
+          step.events.push({ t: new Date().toISOString(), type: "info", text: "another agent's verify: ended the run while this agent was being admitted — skipped" });
+          save();
+        } else if (run.stopRequested) {
+          step.status = "skipped";
+          step.skipReason = "run stopped";
+          step.events.push({ t: new Date().toISOString(), type: "info", text: `run stopped by ${stoppedByText(run)} while this agent was being admitted — skipped` });
+          save();
+        } else notStarted(step, run.billingRefused!);
+        return run.billingRefused ?? (run.stopRequested ? "run stopped" : "run ended by a check");
+      }
+      /** The platform's word on a new step (platform.stepMayStart), where no executions are billed. */
+      async function mayStart(step: StepRecord): Promise<string | null> {
+        // Under way already: its sandbox is there, or this is a later attempt.
+        if (!platform.stepMayStart || step.sandbox || startAttemptOf(step) > 1) return null;
+        delete step.billingRefusedHere;
+        if (!run.billingRefused) {
+          let no: string | null = null;
+          try {
+            no = await platform.stepMayStart({ tenant, workspace, run, step: run.steps.indexOf(step) });
+          } catch {
+            // A question that could not be answered ends nobody's run.
+          }
+          if (no && !run.stopRequested) {
+            step.billingRefusedHere = true;
+            if (!run.billingRefused) refuseRun(no, step);
+          }
+        }
+        return endedMeanwhile(step);
+      }
       async function admitExecution(step: StepRecord): Promise<string | null> {
         // No platform bills by executions: none is made, the record is as before.
-        if (!billingHooks()) return null;
+        if (!billingHooks()) return mayStart(step);
         // Closes that could not be made before (FOL-713 B3b): made now,
         // before anything new is funded, so their spend counts first.
         if (step.executionId && step.executionRun === run.id && step.executionEnded === step.executionId && step.executionClosed !== step.executionId) await closeExecution(step, true);
@@ -9511,22 +9547,9 @@ function driveRunInner(
         // A resume with no sandbox to pick up starts afresh: the same.
         // A sibling's check may have ended the run meanwhile too: the attempt
         // loop's own check ran before this admission was asked.
-        if ((!resume || !liveSandbox(step)) && (run.stopRequested || run.billingRefused || runEndedByCheck(run.steps))) {
-          if (!run.stopRequested && !run.billingRefused) {
-            step.status = "skipped";
-            step.skipReason = "run ended by a check";
-            step.events.push({ t: new Date().toISOString(), type: "info", text: "another agent's verify: ended the run while this agent was being admitted — skipped" });
-            save();
-          } else if (run.stopRequested) {
-            step.status = "skipped";
-            step.skipReason = "run stopped";
-            step.events.push({ t: new Date().toISOString(), type: "info", text: `run stopped by ${stoppedByText(run)} while this agent was being admitted — skipped` });
-            save();
-          } else notStarted(step, run.billingRefused!);
-          await closeExecution(step);
-          return run.billingRefused ?? (run.stopRequested ? "run stopped" : "run ended by a check");
-        }
-        return null;
+        const ended = !resume || !liveSandbox(step) ? endedMeanwhile(step) : null;
+        if (ended) await closeExecution(step);
+        return ended;
       }
       async function attemptedExecution(step: StepRecord): Promise<void> {
         if (!step.executionId || !platform.stepAttempted) return;
@@ -11293,7 +11316,7 @@ function driveRunInner(
         // first, and a later group's verdict is that group's to act on, once
         // its steps that were still running have been re-attached to.
         const ender = freshGroup.find((s) => !!s.failRun && s.status === "failed" && !isSplicedRecord(s));
-        const groupRefused = run.steps.some((s) => s.billingRefusedHere && s.executionRun === run.id && (freshGroup.includes(s) || (isSplicedRecord(s) && s.group === freshGroup[0]?.group)));
+        const groupRefused = run.steps.some((s) => s.billingRefusedHere && (s.executionRun === run.id || (!billingHooks() && !!run.billingRefused)) && (freshGroup.includes(s) || (isSplicedRecord(s) && s.group === freshGroup[0]?.group)));
         if (groupFailed || ender || groupRefused) {
           if (ender) {
             ender.events.push({ t: new Date().toISOString(), type: "error", text: `the run ends here: ${ender.failRun}` });
