@@ -14,7 +14,6 @@ import assert from "node:assert/strict";
 
 import {
   writeWorkspaceFile,
-  renameWorkspaceFile,
   readWorkspaceFile,
   parseFlow,
   parseToolDef,
@@ -29,6 +28,7 @@ import {
   parseProvider,
   providerEnvFor,
 } from "./src/store.ts";
+import { renameWorkspaceFile } from "./src/source-rename.ts";
 import { lintFlow } from "./src/flow-lint.ts";
 import { completionsAt } from "./src/completions.ts";
 import { trustTier, buildIndex } from "./src/okf.ts";

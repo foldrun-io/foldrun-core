@@ -18,12 +18,12 @@ import { entriesNoFollow } from "./paths.ts";
 import path from "node:path";
 import { scanFiles } from "./scan.ts";
 import { configMatter } from "./matter.ts";
+import { assertSafeName, workspaceDir } from "./places.ts";
 import {
-  assertSafeName,
   listWorkspaceFiles,
   readWorkspaceFile,
-  workspaceEdit, writeSourceFiles,
-  workspaceDir,
+  workspaceEdit,
+  writeSourceFiles,
   workspaceTools,
   listWorkspaces,
 } from "./store.ts";

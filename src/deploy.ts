@@ -21,26 +21,23 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { workspaceDir, assertSafeName, accountDir } from "./places.ts";
 import {
   saveWorkspace,
   keptOnDeploy,
   replacementProblem,
-  workspaceDir,
   listRunSummaries,
   listWorkspaceFiles,
   trackedOnRestore,
   parseFlow,
   parseToolDef,
   WORKSPACE_DIRS,
-  assertSafeName,
   type DeployFile,
-  accountDir,
   frontmatterErrorText,
 } from "./store.ts";
 import { readPlain } from "./safe-open.ts";
 import { deployFile, fileBytes, encodingProblem, SKILL_MEMBER } from "./deploy-file.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
-import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import { libraryTools } from "./library.ts";
 import { lintFlow, regexProblem } from "./flow-lint.ts";
 import { parseEval } from "./evals.ts";
@@ -50,6 +47,8 @@ import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
 import matter, { configMatter, opensFrontmatter } from "./matter.ts";
 import { frontmatterProblems, schemaKindOf } from "./frontmatter-schema.ts";
 import { conformanceIssues } from "./okf.ts";
+import { writeDeployedCommit } from "./deployed-commit.ts";
+export { deployedCommit, writeDeployedCommit } from "./deployed-commit.ts";
 import { timezoneProblem } from "./clock.ts";
 import { webProblems, webWarnings, runnerEngines } from "./providers.ts";
 import { readLimits } from "./limits.ts";
@@ -1019,35 +1018,3 @@ export function deployWorkspace(
   return { ...plan, applied: true, commit, preserved }; // saveWorkspace told the platform
 }
 
-// Which commit a workspace is running.
-//
-// Outside the workspace directory on purpose: saveWorkspace replaces that
-// directory wholesale, so a marker written inside it would be deleted by the
-// very deploy it describes. It also is not a workspace file — nobody should
-// see it in the file tree or be able to edit it.
-const commitFile = (tenant: string, workspace: string) =>
-  path.join(workspaceDir(tenant, workspace), "..", `.${workspace}.deployed`);
-
-export function writeDeployedCommit(tenant: string, workspace: string, commit: string) {
-  const store = docStore(tenant, workspace);
-  if (store) return store.put(tenant, workspace, "deployed", "commit", { commit, at: new Date().toISOString() });
-  const f = commitFile(tenant, workspace);
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, `${JSON.stringify({ commit, at: new Date().toISOString() })}\n`);
-}
-
-export function deployedCommit(
-  tenant: string,
-  workspace: string,
-): { commit: string; at: string } | null {
-  let onFile: { commit: string; at: string } | null = null;
-  try {
-    onFile = JSON.parse(fs.readFileSync(commitFile(tenant, workspace), "utf8"));
-  } catch {
-    /* none */
-  }
-  const row = (quietly(() => docRows(tenant, workspace)?.get(tenant, workspace, "deployed", "commit"), undefined) as { commit: string; at: string } | undefined) ?? null;
-  // Written either way over time: the later deploy is the one running.
-  if (row && onFile) return String(row.at) >= String(onFile.at) ? row : onFile;
-  return row ?? onFile;
-}

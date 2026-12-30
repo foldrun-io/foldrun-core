@@ -19,10 +19,10 @@ import {
   workspaceDir,
   readWorkspaceFile,
   writeWorkspaceFile,
-  renameWorkspaceFile,
   deleteWorkspacePath,
   runOutputPathOnVolume as runOutputPath,
 } from "../src/store.ts";
+import { renameWorkspaceFile } from "../src/source-rename.ts";
 
 const TENANT = "fol83-links";
 const WS = "desk";

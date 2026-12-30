@@ -782,3 +782,28 @@ export function stampGenerated(
     return false;
   }
 }
+
+// memory/ and knowledge/ are OKF bundles, so index.md has to stay current —
+// a generated index that drifts is the same class of bug as a memory index
+// naming files that don't exist.
+export function syncBundleFor(file: string, change?: "Creation" | "Update", at?: Date) {
+  // Walk up to the bundle root — a concept may sit in a nested section.
+  let dir = path.dirname(file);
+  let hops = 0;
+  while (hops < 6) {
+    const base = path.basename(dir);
+    if (base === "memory" || base === "knowledge") break;
+    dir = path.dirname(dir);
+    hops++;
+  }
+  const kind = path.basename(dir);
+  if (kind !== "memory" && kind !== "knowledge") return;
+
+  // A workspace- or account-level bundle is a root; an agent's own is nested
+  // inside one, and the spec permits okf_version only at a bundle root.
+  const isRoot = path.basename(path.resolve(dir, "..", "..")) !== "agents";
+  syncIndex(dir, kind === "memory" ? "Memory" : "Knowledge", isRoot);
+  if (change) {
+    appendLog(dir, path.relative(dir, file).split(path.sep).join("/"), change, at);
+  }
+}

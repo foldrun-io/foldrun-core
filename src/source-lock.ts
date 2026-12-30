@@ -1,6 +1,7 @@
-import { withFlowRenameLocks } from "./flow-rename-state.ts";
+import { withFlowRenameLocks } from "./flow-moves.ts";
 import { recoverDeploy, deployPending, pendingFlowRename } from "./deploy-journal.ts";
-import { accountDir, workspaceDir, isSafeName } from "./store.ts";
+import { accountDir, workspaceDir } from "./places.ts";
+import { isSafeName } from "./tool-names.ts";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { dataRoot } from "./paths.ts";

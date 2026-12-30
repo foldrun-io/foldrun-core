@@ -18,8 +18,7 @@ import path from "node:path";
 import { configMatter } from "./matter.ts";
 import { runInEngine } from "./door.ts";
 import { hookNames, resolveHooks, type HookDef } from "./hooks.ts";
-import { accountDir, isOneSegment, workspaceDir } from "./store.ts";
-import { libraryDir } from "./library.ts";
+import { accountDir, isOneSegment, libraryDir, workspaceDir } from "./places.ts";
 
 /** rest, mcp, socket (the run socket a program opens), a2a, webhook, email,
  *  and stream: a WebSocket or SSE connection the platform holds open for a

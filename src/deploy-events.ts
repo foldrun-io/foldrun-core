@@ -4,9 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { dataRoot } from "./paths.ts";
-import { assertSafeName } from "./store.ts";
+import { assertSafeName } from "./places.ts";
 import { records } from "./records.ts";
-import { platformHooksFor, type DeployHookInput } from "./platform-hooks.ts";
+import type { DeployHookInput } from "./platform-hooks.ts";
+import { resolveRunHooks } from "./start-hooks.ts";
 
 export const DEPLOY_EVENTS = "deploy-events";
 export interface DeployNotice {
@@ -61,7 +62,10 @@ export function saveDeployEvent(tenant: string, workspace: string, event: Deploy
 }
 export function stageDeployEvent(tenant: string, workspace: string, id: string, notice: DeployNotice, unchanged = false) {
   if (deployEvents(tenant, workspace).some(e => e.id === id)) return;
-  const { hooks } = platformHooksFor({ tenant, workspace, on: "deploy.after" });
+  // What platformHooksFor answers where no flow or agent is named. Asked here
+  // without it: platform-hooks.ts needs store.ts, which publishes through this.
+  let hooks: ReturnType<typeof resolveRunHooks>["hooks"] = [];
+  try { hooks = resolveRunHooks({ tenant, workspace, on: "deploy.after" }).hooks; } catch { /* unreadable hooks: none are staged, as before */ }
   saveDeployEvent(tenant, workspace, { ...notice, id, createdAt: Date.now(), unchanged, completed: [], lines: [],
     hooks: hooks.map(({ name, code, timeoutSec }) => ({ name, code, timeoutSec })) });
 }

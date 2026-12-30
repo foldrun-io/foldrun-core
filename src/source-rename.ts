@@ -2,7 +2,7 @@ import { planBundleFiles } from "./rename-bundles.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { identitiesFile, flowIdentities } from "./flow-identity.ts";
-import { checkFlowMoves, destinationBusy, withRenameFence } from "./flow-rename-state.ts";
+import { checkFlowMoves, destinationBusy, withRenameFence } from "./flow-moves.ts";
 import { records } from "./records.ts";
 import { entriesNoFollow } from "./paths.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -11,22 +11,19 @@ import { schemaKindOf } from "./frontmatter-fields.ts";
 import { identity, referenceSpellings, visitReferences } from "./source-references.ts";
 import { configMatter } from "./matter.ts";
 import { revisionFile, newRevisionId, type RevisionFile } from "./history.ts";
-import { deployGeneration, replaceSource } from "./deploy-journal.ts";
+import { deployGeneration, pendingFlowRename, recoverDeploy, replaceSource } from "./deploy-journal.ts";
 import { readPlain } from "./safe-open.ts";
 import { isSkillAsset } from "./deploy-file.ts";
+import { assertSafeName, anchoredReason, workspaceDir, accountDir } from "./places.ts";
 import {
-  assertSafeName,
   assertEditablePath,
   assertReadableSourcePath,
-  anchoredReason,
   assertLandsInside,
   isPlatformPath,
   listWorkspaceFiles,
-  workspaceDir,
   notifyWorkspaceChanged,
   parseFlow,
   listFlows,
-  accountDir,
   type ChangeMeta,
 } from "./store.ts";
 
@@ -388,4 +385,20 @@ function planRename(
       for (const name of projectFiles.keys()) notifyWorkspaceChanged(tenant, name, "write");
     },
   };
+}
+
+/**
+ * Rename one editable file. Both ends pass the same gate as a write — a
+ * rename must not be able to move a file somewhere a write couldn't create
+ * it — and an existing target refuses rather than silently replacing
+ * someone's work. Bundle indexes on both sides are re-synced, because a
+ * memory file leaving a bundle is as much a change to its index as one
+ * arriving.
+ */
+export function renameWorkspaceFile(tenant: string, workspace: string, from: string, to: string, meta: ChangeMeta & {updateReferences?: boolean} = {}) {
+  const dir = workspaceDir(tenant, workspace);
+  if (pendingFlowRename(dir)) recoverDeploy(dir);
+  const plan = planWorkspaceRename(tenant, workspace, from, to, meta.updateReferences);
+  plan.commit(meta);
+  return {moves: plan.moves, changed: plan.changed};
 }

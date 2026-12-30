@@ -7,7 +7,7 @@ import { inboundGeneration, inboundId } from "./inbound.ts";
 import { opsLog } from "./ops-log.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { workspaceDir } from "./store.ts";
+import { workspaceDir } from "./places.ts";
 import { syncDirectory } from "./sync-directory.ts";
 import { installKeyMaterial, lockFileForProcess } from "./secrets.ts";
 import crypto from "node:crypto";

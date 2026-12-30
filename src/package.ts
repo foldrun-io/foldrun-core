@@ -27,8 +27,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import matter, { configMatter } from "./matter.ts";
+import { assertSafeName, workspaceDir } from "./places.ts";
 import {
-  assertSafeName,
   isEditablePath,
   listWorkspaceFiles,
   listWorkspaces,
@@ -38,7 +38,6 @@ import {
   saveWorkspace,
   blankTemplateFiles,
   writeSourceFiles,
-  workspaceDir,
   type DeployFile,
 } from "./store.ts";
 import { deployFile, fileBytes, isSkillAsset } from "./deploy-file.ts";

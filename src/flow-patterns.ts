@@ -20,7 +20,8 @@
 //
 // Pure: string in, string out. The caller reads and writes the file.
 
-import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, assertSafeName, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, unquote, whenRowsPath, normalizeUntilLine, MARKDOWN_BLOCK_RE, stepGateConflicts, type FlowStep } from "./store.ts";
+import { assertSafeName } from "./places.ts";
+import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, unquote, whenRowsPath, normalizeUntilLine, MARKDOWN_BLOCK_RE, stepGateConflicts, type FlowStep } from "./store.ts";
 import { STEP_OPTIONS } from "./frontmatter-fields.ts";
 import { parseStepLimits } from "./limits.ts";
 import { joinGroup, splitToRail, type Groups } from "./arrange.ts";

@@ -12,7 +12,8 @@
 import fs from "node:fs";
 import { deployWorkspace, planDeploy, type DeployOptions, type DeployResult } from "./deploy.ts";
 import { askDeployAfter, askDeployBefore, deployInput, type DeployHookInput, type PlatformHookResult } from "./platform-hooks.ts";
-import { workspaceDir, type DeployFile } from "./store.ts";
+import { workspaceDir } from "./places.ts";
+import { type DeployFile } from "./store.ts";
 
 export interface DeployHooksSaid {
   /** Lines a deployer reads: what deploy.before and deploy.after said. */

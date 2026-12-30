@@ -35,7 +35,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { dataRoot } from "./paths.ts";
-import { assertSafeName } from "./store.ts";
+import { assertSafeName } from "./places.ts";
 import { assertFilePath, withFileLock } from "./storage.ts";
 import type { ManifestId } from "./manifest.ts";
 

@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import matter from "./matter.ts";
 
-import { STORAGE_DIR } from "./store.ts";
+import { STORAGE_DIR } from "./places.ts";
 
 export interface LinkableDoc {
   /** What a person types between the brackets. */

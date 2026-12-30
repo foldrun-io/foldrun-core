@@ -36,7 +36,8 @@ import { configMatter } from "./matter.ts";
 import { libraryDir } from "./library.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { accountDir, readFlow, readRunStamped, workspaceDir, writeRunIfUnchanged, type RunEvent, type RunRecord } from "./store.ts";
+import { accountDir, workspaceDir } from "./places.ts";
+import { readFlow, readRunStamped, writeRunIfUnchanged, type RunEvent, type RunRecord } from "./store.ts";
 import { opsLog } from "./ops-log.ts";
 
 export type PlatformHookEvent =

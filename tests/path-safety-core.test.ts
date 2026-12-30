@@ -25,7 +25,6 @@ import {
   isOneSegment,
   deleteWorkspacePath,
   readWorkspaceFile,
-  renameWorkspaceFile,
   runOutputPathOnVolume,
   workspaceDir,
   writeWorkspaceFile,
@@ -33,6 +32,7 @@ import {
   readCapturedCall,
   writeCapturedCall,
 } from "../src/store.ts";
+import { renameWorkspaceFile } from "../src/source-rename.ts";
 import { assertFilePath } from "../src/storage.ts";
 import { assertManifestPath, assertNoCaseCollisions, emptyManifest, sha256Hex, type Manifest } from "../src/manifest.ts";
 

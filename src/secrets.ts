@@ -48,7 +48,7 @@ const GCM = { authTagLength: 16 } as const;
 // otherwise. See platform.ts — locally there is no account key.
 const tenantKey = (tenant: string) => platform.tenantKey(tenant);
 import crypto from "node:crypto";
-import { assertSafeName } from "./store.ts";
+import { assertSafeName } from "./places.ts";
 import { trimSlashes } from "./paths.ts";
 import { processState } from "./process-state.ts";
 import { SITE, siteCovers } from "./network.ts";

@@ -6,8 +6,9 @@
 // (platform.platformKeyAllowed). Every other account brings an API key;
 // asking for the platform's here is refused, not quietly billed to it.
 
-import { accountDir, workspaceDir, parseProvider, providerEnvFor } from "./store.ts";
-import { readAgentsMd } from "./runner.ts";
+import { accountDir, workspaceDir } from "./places.ts";
+import { parseProvider, providerEnvFor } from "./store.ts";
+import { readAgentsMd } from "./agents-md-read.ts";
 import { getSecret } from "./secrets.ts";
 import { platform, hostUrlProblem } from "./platform.ts";
 import { accountModelBlock, OWN_KEYS_OFF } from "./model-credential.ts";

@@ -1,11 +1,10 @@
 // The journal directory is private to the platform. Nothing in the deploy
 // payload can name it. A rename publishes the complete, fsynced intent.
-import { applyFlowMoves, withFlowRenameLocks, withRenameFence, type FlowMove } from "./flow-rename-state.ts";
-import { workspaceDir } from "./store.ts";
+import { applyFlowMoves, withFlowRenameLocks, withRenameFence, type FlowMove } from "./flow-moves.ts";
+import { workspaceDir } from "./places.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { syncWorkspaceBundles } from "./okf.ts";
-import { syncBundleFor } from "./store.ts";
+import { syncBundleFor, syncWorkspaceBundles } from "./okf.ts";
 import { recordRevision, revisionFileChanged, type RevisionFile } from "./history.ts";
 import { stageDeployEvent, type DeployNotice } from "./deploy-events.ts";
 import { readPlain } from "./safe-open.ts";

@@ -21,7 +21,8 @@ import path from "node:path";
 
 import { resolveSecrets, materializeSecrets, secretSites } from "./secrets.ts";
 import { siteCovers } from "./network.ts";
-import { listAgents, workspaceDir, type ToolDef } from "./store.ts";
+import { workspaceDir } from "./places.ts";
+import { listAgents, type ToolDef } from "./store.ts";
 import { libraryDir } from "./library.ts";
 import { secretsUsedByApi } from "./api-tools.ts";
 import { attachOperations, prefetchOpenApi, type OperationSpec } from "./openapi.ts";

@@ -19,7 +19,8 @@ import { builtinModules } from "node:module";
 import matter from "./matter.ts";
 import { parseRuntime } from "./runtime.ts";
 
-import { workspaceDir, workspaceTools, type ToolDef } from "./store.ts";
+import { workspaceDir } from "./places.ts";
+import { workspaceTools, type ToolDef } from "./store.ts";
 import { libraryDir, libraryTools } from "./library.ts";
 import { resolveRunPath } from "./script-tools.ts";
 

@@ -77,11 +77,10 @@ import { sendPlainNotification } from "./notify.ts";
 import { readMailFace } from "./mail.ts";
 import { canRunCommand, TOOL_MAP, BUILTIN_TOOLS, SECOND_MODEL_TOOLS, SECOND_MODEL_RE, builtinToolNames, type SecondModelTool, toolRefs, legacyUseNames, legacyUseError, retiredToolNames, retiredToolError, toolDenials, deniedRef, grantedOwnToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
+import { accountDir, workspaceDir, STORAGE_DIR, isOneSegment, isAgentName } from "./places.ts";
 import {
   type PlacementKind,
   type RoomLevel,
-  accountDir,
-  workspaceDir,
   buildMemoryIndex,
   workspaceMemoryIndex,
   knowledgeIndex,
@@ -120,8 +119,11 @@ import {
   writeRun,
   runHasEnded,
   claimDigest,
-  stampRunNeeds, orderedRunGroups, rewindReachableSteps,
-  failsRun, isSplicedRecord,
+  stampRunNeeds,
+  orderedRunGroups,
+  rewindReachableSteps,
+  failsRun,
+  isSplicedRecord,
   runSummary,
   verdictOf,
   REMOVED_SETTINGS,
@@ -136,12 +138,8 @@ import {
   sumTokens,
   tokensOf,
   parseSchemaText,
-  STORAGE_DIR,
-  adoptLegacyVersionKey,
   listAgents,
   readFrontmatter,
-  isOneSegment,
-  isAgentName,
   stoppedByText,
   addStepTraffic,
   runStepProblems,
@@ -193,6 +191,8 @@ import { textCandidates } from "./input-text.ts";
 import { resolveClock, localDate, type ClockChoice } from "./clock.ts";
 import { restoreTestWrites, saveTestWrites } from "./test-writes-store.ts";
 import { NO_PLAN } from "./model-env.ts";
+import { readAgentsMd, withoutAgentRules } from "./agents-md-read.ts";
+export { AGENT_RULES_START, AGENT_RULES_END, withoutAgentRules, readAgentsMd } from "./agents-md-read.ts";
 import { platformStepFailure, RUN_LENGTH_STOPPER } from "./failure.ts";
 
 export { localDate } from "./clock.ts";
@@ -696,47 +696,6 @@ export function discoverSkills(agentDir: string, subdir = "skills"): DiscoveredS
  * Returns null rather than throwing on unparseable YAML: a broken shared file
  * must not take down every agent under it.
  */
-/**
- * AGENTS.md without the block a coding tool reads.
- *
- * AGENTS.md is two things in a foldrun folder: the account's (or
- * workspace's) own context, which every running agent is given, and — the
- * convention Next.js set — the file a coding agent (Claude Code, Cursor,
- * Codex) reads before it edits the folder. The CLI writes a short managed
- * block for the second reader between these markers; it is about editing
- * the files, not about doing the work, so no running agent is shown it.
- */
-export const AGENT_RULES_START = "<!-- BEGIN:foldrun-agent-rules -->";
-export const AGENT_RULES_END = "<!-- END:foldrun-agent-rules -->";
-export function withoutAgentRules(body: string): string {
-  let out = body;
-  for (;;) {
-    const start = out.indexOf(AGENT_RULES_START);
-    if (start === -1) return out;
-    const end = out.indexOf(AGENT_RULES_END, start);
-    if (end === -1) return out;
-    out = out.slice(0, start) + out.slice(end + AGENT_RULES_END.length);
-  }
-}
-
-export function readAgentsMd(dir: string): { data: Record<string, unknown>; body: string } | null {
-  // Convert a pre-rename `mdagent_version:` before parsing. One name in the
-  // code, one on disk — the reader no longer knows two spellings, so a file
-  // written before the rename is migrated here rather than tolerated forever.
-  adoptLegacyVersionKey(dir);
-  for (const name of ["AGENTS.md", "project.md"]) {
-    const file = path.join(/*turbopackIgnore: true*/ dir, name);
-    if (!fs.existsSync(/*turbopackIgnore: true*/ file)) continue;
-    try {
-      const parsed = configMatter(fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8"));
-      return { data: parsed.data as Record<string, unknown>, body: withoutAgentRules(parsed.content).trim() };
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 /** Did the cluster end this step's last attempt for want of memory or disk
  *  (OOMKilled, Evicted)? Read from its last error, as the retry policy does. */
 const endedForRoom = (step: Pick<StepRecord, "events">): boolean =>

@@ -28,7 +28,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { workspaceDir } from "./store.ts";
+import { workspaceDir } from "./places.ts";
 import { records } from "./records.ts";
 
 /** What became of one trigger firing. `started` is here too: without it the
