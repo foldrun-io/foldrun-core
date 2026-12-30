@@ -45,7 +45,7 @@ import { documentMetadata, resolveOwner, type OwnerSource } from "./document-hea
 import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
-import { deployedCommit } from "./deploy.ts";
+import { deployedCommit } from "./deployed-commit.ts";
 import { docRows, docStore, quietly } from "./workspace-docs.ts";
 import { latestRevisionIdLocal as latestRevisionId } from "./history.ts";
 import matter from "./matter.ts";
@@ -55,16 +55,14 @@ import { boundedRegexTest } from "./bounded-match.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION, parseJudge } from "./judge-verdict.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { workspaceDir, accountDir, assertSafeName } from "./places.ts";
 import {
-  workspaceDir,
-  accountDir,
   readRun,
   runVerdict,
   writeWorkspaceFile,
   resolveModel,
   retiredModelWord,
   resolveEffort,
-  assertSafeName,
   type Effort,
 } from "./store.ts";
 import { startFlowRun, loadFlow, launchBudgetCeiling, launchCaps } from "./runner.ts";

@@ -23,7 +23,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { accountDir } from "./store.ts";
+import { accountDir } from "./places.ts";
 import { processState } from "./process-state.ts";
 
 /** How a credential is identified here. A name alone is not enough: the

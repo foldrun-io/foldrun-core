@@ -3,7 +3,8 @@
 // what the files alone do not carry — the account's network: and the
 // outward tools of the library and the workspace, nearest wins.
 
-import { accountDir, workspaceDir, type DeployFile } from "./store.ts";
+import { accountDir, workspaceDir } from "./places.ts";
+import { type DeployFile } from "./store.ts";
 import { libraryScriptCheckFiles } from "./account.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
 import { checkFiles, isSourcePath, libraryOutwardTools } from "./deploy.ts";

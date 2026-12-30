@@ -49,7 +49,8 @@
 // (`history`), never the text.
 
 import crypto from "node:crypto";
-import { compactionStepOf, isCheckpointRun, listRunSummaries, readRun, runFailure, workspaceDir, type RunRecord, type RunSummary, type StepRecord } from "./store.ts";
+import { workspaceDir } from "./places.ts";
+import { compactionStepOf, isCheckpointRun, listRunSummaries, readRun, runFailure, type RunRecord, type RunSummary, type StepRecord } from "./store.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { records } from "./records.ts";

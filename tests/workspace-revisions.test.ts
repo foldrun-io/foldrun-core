@@ -10,7 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { writeWorkspaceFile, deleteWorkspacePath, renameWorkspaceFile, workspaceDir } from "../src/store.ts";
+import { writeWorkspaceFile, deleteWorkspacePath, workspaceDir } from "../src/store.ts";
+import { renameWorkspaceFile } from "../src/source-rename.ts";
 import { fsBlobStore, bounded } from "../src/blob-store.ts";
 import { localRevisionStore, type RevisionStore } from "../src/revision-store.ts";
 import {

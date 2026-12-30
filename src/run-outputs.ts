@@ -66,7 +66,8 @@ import { opsError } from "./ops-log.ts";
 import { localDisk } from "./mirror-base.ts";
 import { refusalText } from "./run-output-refusal.ts";
 export { refusalText };
-import { isAgentName, listRunOutputsOnVolume, runOutputArchiveDir, registerRunRemovedHook, runOutputPathOnVolume, type RefusedOutput, type RunOutputFile } from "./store.ts";
+import { isAgentName } from "./places.ts";
+import { listRunOutputsOnVolume, runOutputArchiveDir, registerRunRemovedHook, runOutputPathOnVolume, type RefusedOutput, type RunOutputFile } from "./store.ts";
 
 // ----------------------------------------------------------- the record store
 

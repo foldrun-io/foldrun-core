@@ -14,7 +14,8 @@ import { UnsafeFileError, readPlain } from "./safe-open.ts";
 import { listRevisions, recordRevision, snapshotAt, SKILL_HISTORY_PREFIX, type RevisionFile, type RevisionSummary } from "./history.ts";
 import { mirrorOn } from "./mirror-base.ts";
 import { confirmsRevisionTree, flushRevisions, syncFromHeads, treeDigest } from "./workspace-revisions.ts";
-import { isOneSegment, writeSourceFiles } from "./store.ts";
+import { isOneSegment } from "./places.ts";
+import { writeSourceFiles } from "./store.ts";
 import { withSourceLock } from "./source-lock.ts";
 
 const fail = (message: string, status: number) => Object.assign(new Error(message), { status });

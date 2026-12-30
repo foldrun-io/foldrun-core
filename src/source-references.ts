@@ -1,5 +1,5 @@
 import path from "node:path";
-import { anchoredReason } from "./store.ts";
+import { anchoredReason } from "./places.ts";
 import { FRONTMATTER, STEP_OPTIONS, schemaKindOf } from "./frontmatter-fields.ts";
 import { STEP_RE, stripLink } from "./refs.ts";
 import { isRuntimeTool } from "./tool-names.ts";

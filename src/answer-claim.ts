@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { records } from "./records.ts";
-import { workspaceDir } from "./store.ts";
+import { workspaceDir } from "./places.ts";
 
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 

@@ -2,7 +2,8 @@
 // by its record index, never by walking its materialized files.
 import fs from "node:fs";
 import path from "node:path";
-import { accountFileSealed, isPlatformPath, LEGACY_FILES_DIR, STORAGE_DIR } from "./store.ts";
+import { LEGACY_FILES_DIR, STORAGE_DIR } from "./places.ts";
+import { accountFileSealed, isPlatformPath } from "./store.ts";
 import { SUBAGENT_IMPORT_DIRS } from "./kinds.ts";
 
 const imports: readonly string[] = [...SUBAGENT_IMPORT_DIRS, ".agents/skills"];

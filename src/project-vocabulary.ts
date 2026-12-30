@@ -14,7 +14,8 @@ import { linkableDocs } from "./linkable.ts";
 import { readBundle } from "./okf.ts";
 import { modelMayStart } from "./skill-fields.ts";
 import { discoverSkills } from "./runner.ts";
-import { isSafeName, projectAgentNames, projectFlowFiles, parseFlow, readToolDir, type ToolDef } from "./store.ts";
+import { isSafeName } from "./tool-names.ts";
+import { projectAgentNames, projectFlowFiles, parseFlow, readToolDir, type ToolDef } from "./store.ts";
 
 const sorted = (names: Iterable<string>) => [...new Set(names)].sort();
 

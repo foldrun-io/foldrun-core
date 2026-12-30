@@ -46,7 +46,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { workspaceDir, listRunSummaries, readRun, assertSafeName, type RunRecord, type RunSummary } from "./store.ts";
+import { workspaceDir, assertSafeName } from "./places.ts";
+import { listRunSummaries, readRun, type RunRecord, type RunSummary } from "./store.ts";
 import { listEvals, checkAssertion, judgeCall, judgeProcessEnv, type EvalInfo, type Assertion } from "./evals.ts";
 import { accountModelEnv, withModelEnv } from "./model-env.ts";
 import { judgeVerdict } from "./judge-verdict.ts";

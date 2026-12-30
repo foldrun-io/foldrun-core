@@ -15,7 +15,7 @@ import { platform } from "./platform.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { assertCurrentToolPath } from "./retired-tool-path.ts";
-import { dataRoot, singleWorkspace, singleAccountRoot, MAX_EDITABLE_FILE } from "./paths.ts";
+import { MAX_EDITABLE_FILE } from "./paths.ts";
 import matter, { parseLenient } from "./matter.ts";
 import { documentMetadata, resolveOwner } from "./document-header.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
@@ -26,44 +26,28 @@ import { KINDS } from "./kinds.ts";
 import { isUtf8 } from "node:buffer";
 import { attachmentSent, isSkillAsset, type SentFile } from "./deploy-file.ts";
 import { registerTreeReader, revisionFile, type RevisionFile } from "./history.ts";
+import { workspaceDir, accountDir } from "./places.ts";
 import {
   writeSourceFiles,
-  assertSafeName,
   assertCanonicalCase,
   buildMemoryIndex,
   parseToolDef,
   readToolDir,
   listWorkspaces,
   listAgents,
-  workspaceDir,
-  accountDir,
   assertLandsInside,
   landsInside,
-  deleteWorkspacePath, journalSourceDeletion,
+  deleteWorkspacePath,
+  journalSourceDeletion,
   assertDeletable,
   type ToolDef,
 } from "./store.ts";
 
 
-export type LibraryKind = "skills" | "memory" | "knowledge" | "tools" | "hooks";
+export { libraryDir, type LibraryKind } from "./places.ts";
+import { libraryDir, type LibraryKind } from "./places.ts";
 // The library follows the account navigation order in KINDS.
 export const LIBRARY_KINDS: LibraryKind[] = ["tools", "hooks", "knowledge", "memory", "skills"];
-
-export function libraryDir(tenant: string, kind?: LibraryKind) {
-  // Alongside the workspace in single-workspace mode: ./library, so a shared
-  // library is still possible on a laptop without inventing a home directory.
-  const single = singleWorkspace();
-  if (single) {
-    // The account scope, which is the workspace's parent only when the
-    // workspace is a flat one — see singleAccountRoot.
-    const base = path.join(singleAccountRoot()!, "library");
-    return kind ? path.join(base, kind) : base;
-  }
-  assertSafeName(tenant, "tenant");
-  return kind
-    ? path.join(dataRoot(), tenant, "library", kind)
-    : path.join(dataRoot(), tenant, "library");
-}
 
 export const LIBRARY_TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
 

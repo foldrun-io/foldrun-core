@@ -25,7 +25,8 @@ import path from "node:path";
 import { configMatter } from "./matter.ts";
 import { getSecret } from "./secrets.ts";
 import { noteSecretUse, healthKey } from "./secret-health.ts";
-import { accountDir, workspaceDir, listWorkspaces, listAgents, parseProvider, type ProviderSpec } from "./store.ts";
+import { accountDir, workspaceDir } from "./places.ts";
+import { listWorkspaces, listAgents, parseProvider, type ProviderSpec } from "./store.ts";
 import { fetchUntrusted } from "./untrusted-fetch.ts";
 import { TIER_DEFAULTS } from "./engine-common.ts";
 

@@ -58,7 +58,7 @@ import os from "node:os";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { dataRoot, singleWorkspace } from "./paths.ts";
-import { assertSafeName, workspaceDir, STORAGE_DIR, adoptLegacyFilesDir } from "./store.ts";
+import { assertSafeName, workspaceDir, STORAGE_DIR, adoptLegacyFilesDir } from "./places.ts";
 import { records } from "./records.ts";
 import { copySha, copyTemp, dropCopy, listCopies, noteCopy } from "./storage-copies.ts";
 import { copySteady, hashFile, hashFileSync, knownFileSha, warmFileSha, warmFileShas } from "./file-sha.ts";

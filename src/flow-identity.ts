@@ -1,7 +1,8 @@
 // A callback issued before a rename carries its original identity forever.
 // Reserve a fresh identity for a future flow created under the vacated name.
 import path from "node:path";
-import { isSafeName, workspaceDir } from "./store.ts";
+import { workspaceDir } from "./places.ts";
+import { isSafeName } from "./tool-names.ts";
 import { singleWorkspace } from "./paths.ts";
 import { readPlain } from "./safe-open.ts";
 

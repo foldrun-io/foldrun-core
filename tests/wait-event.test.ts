@@ -11,7 +11,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startFlowRun, waitForRun } from "../src/runner.ts";
-import { flowHasLiveRun, parseFlow, readRun, readRunFlow, renameWorkspaceFile, type FlowStep } from "../src/store.ts";
+import { flowHasLiveRun, parseFlow, readRun, readRunFlow, type FlowStep } from "../src/store.ts";
+import { renameWorkspaceFile } from "../src/source-rename.ts";
 import { deliverEvent, eventGatesFor } from "../src/approvals.ts";
 import { eventToken, approveToken, eventUrl } from "../src/webhook.ts";
 
