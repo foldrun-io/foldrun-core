@@ -10345,7 +10345,7 @@ function driveRunInner(
             child.attemptPendingSolo = true;
           }
           // Kept without billing too: a lost try's bytes are its own row's.
-          if (!childReattach || !child.trafficMark) child.trafficMark = trafficNow(child);
+          if (!child.sandbox || !child.trafficMark) child.trafficMark = trafficNow(child);
           save();
           try {
             await runStep(
@@ -11962,7 +11962,7 @@ export function reconcileRuns(tenant: string, now = Date.now(), live?: ReadonlyS
             text: "interrupted — the process running this agent went away before it finished",
           });
           // No driver comes back to a run closed here, so its owed row is written now.
-          if (step.attemptOurs) writeOwedRow(step);
+          if (step.attemptOurs || step.goes?.at(-1)?.ours) writeOwedRow(step);
           // Nobody will read an answer now (FOL-655).
           void closeAttemptQuestions(step, tenant, run.id, run.steps.indexOf(step), step.attemptId ?? undefined);
         } else if (step.status === "pending" || step.status === "awaiting-approval") {

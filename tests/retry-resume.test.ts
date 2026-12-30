@@ -1809,11 +1809,14 @@ test("one unreadable run does not keep the abandoned runs after it open, in its 
       const owing = abandoned("run-2-good", []) as { steps: object[] };
       Object.assign(owing.steps[0], { attemptPending: 1, attempts: 1, tryStartedAt: at, tryEventsFrom: 0 });
       writeRun("acme", "desk", owing as never);
-      writeRun("beta", "desk", abandoned("run-3-other", []));
+      const started = abandoned("run-3-other", []) as { steps: object[] };
+      Object.assign(started.steps[0], { attemptPending: 1, attempts: 1, tryStartedAt: at, tryEventsFrom: 0, executionId: "x", goes: [{ startedAt: at, rentFrom: at, open: true }] });
+      writeRun("beta", "desk", started as never);
       assert.deepEqual(reconcileAllRuns().map((r) => r.runId).sort(), ["run-2-good", "run-3-other"]);
       assert.equal(readRun("beta", "desk", "run-3-other")?.status, "failed");
       const lost = readRun("acme", "desk", "run-2-good")!.steps[0];
       assert.deepEqual([lost.tries?.map((t) => t.ours), lost.attemptPending], [["worker_lost"], undefined], "its owed try is written as ours (FOL-662)");
+      assert.equal(readRun("beta", "desk", "run-3-other")!.steps[0].attemptPending, undefined, "and one whose sandbox had started");
     } finally {
       registerPlatform({ records: before });
     }
