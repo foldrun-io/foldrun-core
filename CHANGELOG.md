@@ -13,6 +13,28 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [102.2.0] — 2026-12-30
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `StepAttempt` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+
+### New in the public API
+
+- `unchargedTry` from `@foldrun/core`
+
+- A try that failed because of us is not charged (FOL-662) ([0d81c15](https://github.com/foldrun-io/foldrun-core/commit/0d81c15))
+
+### FOL-662
+
+- resets under the settlement lock, a started go's owed row, bounded report reads ([53bd846](https://github.com/foldrun-io/foldrun-core/commit/53bd846))
+- third review: owed tries, net debt, atomic resets, reports per member and model ([5a30c74](https://github.com/foldrun-io/foldrun-core/commit/5a30c74))
+- second review: late, partial and reset give-backs come out right ([d0b91ad](https://github.com/foldrun-io/foldrun-core/commit/d0b91ad))
+- fixes from review: exact splits, returned credit keeps its top-up, no extra read per charge ([2d64327](https://github.com/foldrun-io/foldrun-core/commit/2d64327))
+
 ## [102.1.0] — 2026-12-30
 
 - A process group's walls are set at each launch (Codex, FOL-622) ([76118e5](https://github.com/foldrun-io/foldrun-core/commit/76118e5))
