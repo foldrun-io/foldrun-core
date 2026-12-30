@@ -13,6 +13,11 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [102.1.0] — 2026-12-30
+
+- A process group's walls are set at each launch (Codex, FOL-622) ([76118e5](https://github.com/foldrun-io/foldrun-core/commit/76118e5))
+- A change of the sandbox's rules ends only the jobs inside it (FOL-622) ([e276d20](https://github.com/foldrun-io/foldrun-core/commit/e276d20))
+
 ## [102.0.0] — 2026-12-30
 
 ### Breaking changes
