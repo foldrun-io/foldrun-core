@@ -101,11 +101,11 @@ async function launch(ctx: ToolContext, line: string, env: Record<string, string
   if (ctx.sandbox) {
     const l = await ctx.sandbox.launch(line, env);
     const child = spawn(LAUNCHER, ["-c", l.line], { cwd: ctx.cwd, env: l.env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
-    if (child.pid) ctx.groups.add(child.pid);
+    if (child.pid) ctx.groups.add(child.pid), ctx.sandbox && ctx.walledGroups?.add(child.pid);
     return { child, ...(l.token ? { token: l.token } : {}) };
   }
   const child = spawn("/bin/sh", ["-c", line], { cwd: ctx.cwd, env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
-  if (child.pid) ctx.groups.add(child.pid);
+  if (child.pid) ctx.groups.add(child.pid), ctx.sandbox && ctx.walledGroups?.add(child.pid);
   return { child };
 }
 

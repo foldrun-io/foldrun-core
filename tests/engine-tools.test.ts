@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ENGINE_TOOLS, imageMediaType, READ_IMAGE_BYTES, globToRegExp, killGroups, occurrences, capped, RESULT_CAP, matchInWorker, globMatcher, type ToolContext } from "../src/engine-tools.ts";
+import { ENGINE_TOOLS, imageMediaType, READ_IMAGE_BYTES, globToRegExp, killGroups, killWalledGroups, occurrences, capped, RESULT_CAP, matchInWorker, globMatcher, type ToolContext } from "../src/engine-tools.ts";
 
 function withDir(body: (dir: string, ctx: ToolContext, stop: AbortController) => Promise<void>) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-engine-tools-")));
@@ -378,6 +378,23 @@ test("what a command left in the background is ended when the session ends", () 
     killGroups(ctx);
     await new Promise((done) => setTimeout(done, 2500));
     assert.equal(fs.existsSync(marker), false, "the background job did not outlive the session");
+  }));
+
+test("changed walls end what runs inside them, never a job the person let run outside (FOL-622)", () =>
+  withDir(async (dir, base) => {
+    const ctx: ToolContext = { ...base, walledGroups: new Set() };
+    const file = (n: string) => path.join(dir, n);
+    const start = (n: string, c: ToolContext) => Bash.run({ command: `(sleep 1; touch ${file(n)}) >/dev/null 2>&1 & echo started` }, c);
+    const walls = { launch: async (line: string, env: Record<string, string>) => ({ line, env }), canRead: () => true, canWrite: () => true } as unknown as ToolContext["sandbox"];
+    assert.equal((await start("outside", ctx)).text, "started");
+    assert.equal((await start("inside", { ...ctx, sandbox: walls })).isError, undefined);
+    assert.deepEqual([ctx.groups.size, ctx.walledGroups!.size], [2, 1]);
+    killWalledGroups(ctx);
+    assert.deepEqual([ctx.groups.size, ctx.walledGroups!.size], [1, 0]);
+    await new Promise((done) => setTimeout(done, 1800));
+    assert.deepEqual([fs.existsSync(file("outside")), fs.existsSync(file("inside"))], [true, false]);
+    killGroups(ctx);
+    assert.equal(ctx.groups.size, 0, "the end of the turn still ends everything");
   }));
 
 test("a background job that keeps the output open does not hold the command: it returns when the shell ends, and says so (FOL-273)", () =>
