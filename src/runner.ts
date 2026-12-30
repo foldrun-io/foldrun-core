@@ -2827,12 +2827,13 @@ function goRan(go: GoRow): boolean {
 
 /** Close only work still open when the driver was lost. A finished go is a receipt. */
 function lostWorker(step: StepRecord, stopped?: boolean) {
-  if (stopped || step.failRun || step.attemptOurs) return;
+  if (stopped || step.failRun) return;
+  const ours = step.attemptOurs ?? "worker_lost";
   const go = step.goes?.at(-1);
   const finishedAt = new Date().toISOString();
   if (go) {
     if (!go.open || !go.rentFrom) return;
-    go.ours = "worker_lost";
+    go.ours = ours;
     go.finishedAt = finishedAt;
     delete go.open;
     return;
@@ -2840,14 +2841,18 @@ function lostWorker(step: StepRecord, stopped?: boolean) {
   const startedAt = step.tryStartedAt ?? step.sandbox?.since;
   if (!startedAt || step.tries?.some(t => t.startedAt === startedAt)) return;
   if (step.attemptPending !== undefined) {
-    step.attemptOurs = "worker_lost";
+    step.attemptOurs = ours;
     return;
   }
   // Without execution hooks there is no later sweep to write this row.
   const tries = step.tries ??= [];
   const n = tries.length + 1;
   const prior = tries.length > 0;
-  tries.push({ n, status: "failed", ours: "worker_lost", startedAt, finishedAt,
+  const now = trafficNow(step), mark = step.trafficMark;
+  // Never left for the next try's row.
+  delete step.attemptOurs;
+  tries.push({ n, status: "failed", ours, startedAt, finishedAt,
+    ...(mark ? { rxBytes: Math.max(0, now.rxBytes - mark.rxBytes), txBytes: Math.max(0, now.txBytes - mark.txBytes) } : {}),
     costUsd: prior ? null : step.costUsd, computeSecs: prior ? null : step.computeSecs ?? null,
     tokens: prior ? null : step.tokens ?? null, ...(step.supply ? { supply: step.supply } : {}) });
 }
@@ -6566,6 +6571,10 @@ async function runStepBody(
         push("error", "run: the executor finished without running the command (no exit code came back) — not counted as passed");
         outcome = { ...outcome, status: "failed" };
       }
+      if (outcome.status === "failed" && outcome.ours && !lastGo()) {
+        step.attemptOurs = outcome.ours;
+        save();
+      }
       if (outcome.status === "failed" && outcome.reason && /OOMKilled|Evicted|ephemeral-storage/i.test(outcome.reason)) {
         step.roomEndedAt = size;
         save();
@@ -6629,7 +6638,6 @@ async function runStepBody(
       // A billed execution's last go is priced at the wire it started with
       // (a fallback's own, a re-attached go's as funded; B3b-4).
       const finalGo = lastGo();
-      if (!finalGo && outcome.status === "failed" && outcome.ours) step.attemptOurs = outcome.ours;
       const ranOnFallback = !!(lastArgs as { [ON_FALLBACK]?: boolean })[ON_FALLBACK];
       await readServed();
       setCost(step, pricedCost(pricesOf(finalGo ? finalGo.priceAt === "fallback" : ranOnFallback, finalGo ? rowCatalog(finalGo) : catalogNow(ranOnFallback)), finalGo?.priceWire ?? (ranOnFallback ? fallbackWire : wireModel), outcome, push));
@@ -9083,10 +9091,10 @@ function driveRunInner(
           }
         }
         step.status = "failed";
+        keepInterruptedCalls(step, (model) => listedPrice(step.supplyProvider, model));
+        lostWorker(step, run.stopRequested); // reads when its sandbox began
         step.sandbox = null;
         step.placementWait = null; // its sandbox is gone, and any wait for a machine with it
-        keepInterruptedCalls(step, (model) => listedPrice(step.supplyProvider, model));
-        lostWorker(step, run.stopRequested);
         step.events.push({ t: new Date().toISOString(), type: "error", text: "interrupted — the worker driving this job restarted; the agent that asked for it was told it failed" });
         // A billed job ends with a row of its own, even one that never ran:
         // the platform counts a job over by it, and releases what it held

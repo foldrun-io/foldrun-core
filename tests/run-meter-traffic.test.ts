@@ -96,7 +96,7 @@ test("host losses stay on the record but only the completed retry is billed", as
   const { parseDriverLine } = await import("../src/run-container.ts");
   const spoof = parseDriverLine('{"e":"done","ours":"pod_gone","status":"failed","reason":"pod gone"}');
   assert.ok(spoof && !("ours" in spoof));
-  const lost = { n: 1, status: "lost", ours: "browser_lost", supply: "operator", costUsd: 2, computeSecs: 4, rxBytes: 8, txBytes: 3, execution: "x", startedAt: "2026-01-01", finishedAt: "2026-01-02" };
+  const lost = { n: 1, status: "lost", ours: "pod_gone", supply: "operator", costUsd: 2, computeSecs: 4, rxBytes: 8, txBytes: 3, execution: "x", startedAt: "2026-01-01", finishedAt: "2026-01-02" };
   const done = { ...lost, n: 2, status: "completed", costUsd: 1, computeSecs: 5, startedAt: lost.finishedAt, finishedAt: "2026-01-03" };
   const step = { status: "completed", meterId: "m", tries: [lost, done], costUsd: 3, computeSecs: 9, traffic: { rxBytes: 16, txBytes: 6 } };
   const run = { id: "r", steps: [step] } as never;
