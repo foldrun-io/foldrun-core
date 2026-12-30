@@ -9401,7 +9401,9 @@ function driveRunInner(
         delete run.billingRefusedNew;
         refusedRuns.add(run.id);
       }
-      if (run.billingRefused && !run.billingRefusedNew) refusedRuns.add(run.id);
+      /** Why work already under way may not go on either: its funding, not only a new step's. */
+      const fundingRefused = (): string | undefined => (run.billingRefusedNew ? undefined : run.billingRefused);
+      if (fundingRefused()) refusedRuns.add(run.id);
       // A fallback inside a step is a model change, funded like one.
       if (billingHooks())
         fundGoes.set(run.id, async (s, go) => {
@@ -9479,10 +9481,11 @@ function driveRunInner(
         const resume = ownExecution(step) && step.executionAdmitted === step.executionId;
         // Refused while it waited (a backoff, room): only a live sandbox
         // is picked up again; nothing new starts on it.
-        if (resume && run.billingRefused && !liveSandbox(step)) {
-          notStarted(step, run.billingRefused);
+        const noFunds = fundingRefused();
+        if (resume && noFunds && !liveSandbox(step)) {
+          notStarted(step, noFunds);
           await closeExecution(step);
-          return run.billingRefused;
+          return noFunds;
         }
         if (!resume && run.billingRefused) {
           notStarted(step, run.billingRefused);
@@ -10227,7 +10230,7 @@ function driveRunInner(
           // child's own model (a refusal: the job never starts).
           const billedChild = billingHooks() && !!parent.executionId && ownExecution(parent);
           // Refused before it started; a live one (a re-attach) is driven on.
-          if (billedChild && run.billingRefused && !child.sandbox) {
+          if (billedChild && fundingRefused() && !child.sandbox) {
             clearInterval(watch);
             reserved.delete(child);
             child.status = "failed";
@@ -10252,7 +10255,7 @@ function driveRunInner(
               // Its own refusal ends the run; one decided meanwhile (a
               // sibling's refusal, a stop, a check that ended the run) only
               // keeps this job from starting.
-              const meanwhile = no ? null : run.billingRefused ?? (run.stopRequested ? `run stopped by ${stoppedByText(run)}` : runEndedByCheck(run.steps));
+              const meanwhile = no ? null : fundingRefused() ?? (run.stopRequested ? `run stopped by ${stoppedByText(run)}` : runEndedByCheck(run.steps));
               if (no || meanwhile) {
                 if (no) {
                   // Refused like a start: the run starts nothing new, and the
@@ -10632,7 +10635,7 @@ function driveRunInner(
                     step.executionModelSource = asked.source;
                     save();
                     // Decided while it was out: a refusal, a stop, or a sibling's check that ended the run.
-                    const ended = run.billingRefused ?? (run.stopRequested ? `run stopped by ${stoppedByText(run)}` : runEndedByCheck(run.steps));
+                    const ended = fundingRefused() ?? (run.stopRequested ? `run stopped by ${stoppedByText(run)}` : runEndedByCheck(run.steps));
                     if (ended) {
                       step.status = "failed";
                       step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${ended}` });
@@ -10860,7 +10863,7 @@ function driveRunInner(
                 save();
                 if (run.stopRequested) break;
                 // The run's funding was refused (FOL-713 B3b): nothing new starts, a retry included.
-                if (run.billingRefused && !run.billingRefusedNew) {
+                if (fundingRefused()) {
                   step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${run.billingRefused}` });
                   save();
                   break;
@@ -10921,7 +10924,7 @@ function driveRunInner(
                   break;
                 }
                 // A sibling's funding was refused while this one waited (FOL-713 B3b).
-                if (run.billingRefused && !run.billingRefusedNew) {
+                if (fundingRefused()) {
                   step.status = "failed";
                   step.events.push({ t: new Date().toISOString(), type: "info", text: `not retried — ${run.billingRefused}` });
                   save();
