@@ -13,6 +13,16 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [102.2.1] — 2026-12-30
+
+### fix
+
+- a flow's, eval's or library item's name is always text ([b26ad08](https://github.com/foldrun-io/foldrun-core/commit/b26ad08))
+
+### test
+
+- a numeric flow name is offered as its file's name ([f75dfda](https://github.com/foldrun-io/foldrun-core/commit/f75dfda))
+
 ## [102.2.0] — 2026-12-30
 
 ### Widened in the public API
