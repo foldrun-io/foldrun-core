@@ -4728,6 +4728,9 @@ export interface RunRecord {
    *  no next group, rescue, retry or fan-out copy — and the run fails with
    *  this text once the steps already started finish. */
   billingRefused?: string;
+  /** That refusal was of new steps only (platform.stepMayStart): one already
+   *  under way keeps the attempts it has left. */
+  billingRefusedNew?: true;
   /** The agent whose step that refusal was (FOL-713 B3b). */
   billingRefusedBy?: string;
   /** The platform's admission hold this run was started on. */
