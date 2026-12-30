@@ -53,6 +53,9 @@ export interface ToolContext {
    *  left something in the background has returned, but what it left is
    *  still the step's: the loop ends every group when the step ends. */
   groups: Set<number>;
+  /** Those of them that run inside the walls: a change of the walls ends
+   *  these alone, never a job the person let run outside (FOL-622). */
+  walledGroups?: Set<number>;
   /** On a person's machine, the walls (local-sandbox.ts): commands run
    *  through `wrap`; the file tools refuse what canRead / canWrite refuse. */
   sandbox?: import("./engine-common.ts").SandboxWalls | null;
@@ -341,12 +344,25 @@ function keepGroup(ctx: ToolContext, child: ChildProcess): void {
   const pid = child.pid;
   if (!pid) return;
   ctx.groups.add(pid);
-  if (process.platform === "win32") child.once("exit", () => ctx.groups.delete(pid));
+  if (ctx.sandbox) ctx.walledGroups?.add(pid);
+  if (process.platform === "win32") child.once("exit", () => (ctx.groups.delete(pid), ctx.walledGroups?.delete(pid)));
 }
 
 /** End everything the session's commands started and left running. */
 export function killGroups(ctx: ToolContext): void {
-  for (const pgid of ctx.groups) {
+  endGroups(ctx.groups);
+  ctx.walledGroups?.clear();
+}
+
+/** End what they left running inside the walls, whose rules changed. */
+export function killWalledGroups(ctx: ToolContext): void {
+  const walled = [...(ctx.walledGroups ?? [])].filter((g) => ctx.groups.delete(g));
+  ctx.walledGroups?.clear();
+  endGroups(new Set(walled));
+}
+
+function endGroups(groups: Set<number>): void {
+  for (const pgid of groups) {
     if (process.platform === "win32") {
       endWindowsTree(pgid);
       continue;
@@ -357,7 +373,7 @@ export function killGroups(ctx: ToolContext): void {
       // the group is already gone
     }
   }
-  ctx.groups.clear();
+  groups.clear();
 }
 
 export interface ToolOutcome {

@@ -39,7 +39,7 @@ import fs from "node:fs";
 import { nearestExisting } from "./output-spool.ts";
 import path from "node:path";
 import type { QueryFn, QueryLike } from "./step-exec.ts";
-import { killGroups, type EngineTool, type ToolContext, type ToolOutcome } from "./engine-tools.ts";
+import { killGroups, killWalledGroups, type EngineTool, type ToolContext, type ToolOutcome } from "./engine-tools.ts";
 /** The engine's built-in tools, for a client tool that runs one of them with a context of its own (foldrun code's
  *  bash_outside runs Bash's background jobs outside the sandbox, FOL-296). */
 export { ENGINE_TOOLS } from "./engine-tools.ts";
@@ -454,7 +454,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
       .filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => ({ type: "text", text: t.slice(0, 20_000) }));
   };
-  const ctx: ToolContext = { cwd: o.cwd, workspaceRoot: o.workspaceRoot, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.canReadOpened ? { canReadOpened: o.canReadOpened } : {}), ...(o.jobs ? { jobs: o.jobs } : {}), ...(o.commandLimits ? { commandLimits: o.commandLimits } : {}), ...(o.keepOutputDir ? (() => {
+  const ctx: ToolContext = { cwd: o.cwd, workspaceRoot: o.workspaceRoot, env: o.shellEnv, signal, reads: new Map(), groups: new Set(), walledGroups: new Set(), sandbox: o.localSandbox, programs: o.programs, ...(o.toolsDir ? { toolsDir: o.toolsDir } : {}), ...(o.readable ? { readable: o.readable } : {}), ...(o.canReadOpened ? { canReadOpened: o.canReadOpened } : {}), ...(o.jobs ? { jobs: o.jobs } : {}), ...(o.commandLimits ? { commandLimits: o.commandLimits } : {}), ...(o.keepOutputDir ? (() => {
     // Each kept file is checked against the walls and the host's rules before a result points at it (readBack).
     const keep = keepOutputFor(o.keepOutputDir!, o.cwd);
     return keep ? { keepOutput: keep } : {};
@@ -462,7 +462,7 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
   // Inside the walls, what a command left running (a server in the
   // background) holds the rules it started under: when a later launch finds
   // them changed, it is ended before that launch goes ahead.
-  const unwatch = o.localSandbox?.onChange?.(() => killGroups(ctx));
+  const unwatch = o.localSandbox?.onChange?.(() => killWalledGroups(ctx));
   // An earlier conversation comes first (foldrun code's local turns carry
   // theirs, 19 Nov 2026); the prompt is always the newest user turn.
   if (o.history.length % 2 !== 0) throw new Error("history must end with the model's turn, so the prompt is the next user turn");
