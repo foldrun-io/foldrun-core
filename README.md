@@ -197,7 +197,7 @@ unchanged.
 
 ## Requirements
 
-Node 22+. Docker or Podman if your agents run scripts. `foldrun check` needs
+Node 26+. Docker or Podman if your agents run scripts. `foldrun check` needs
 no credential at all.
 
 To *run* an agent you need one of:

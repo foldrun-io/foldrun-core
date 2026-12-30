@@ -64,7 +64,7 @@ function dockerfileFor(spec: RuntimeSpec | null): string {
 
   const lines: string[] = [];
   if (wantsNode && !spec?.packages.length && spec?.python === undefined) {
-    lines.push("FROM node:22-slim");
+    lines.push("FROM node:26-slim");
   } else {
     lines.push(`FROM python:${pyVersion}-slim`);
     if (wantsNode) {

@@ -15,7 +15,7 @@ const tag = crypto.randomBytes(3).toString("hex");
 process.env.FOLDRUN_EGRESS_RELAY = `fol215-relay-${tag}`;
 const PORT = 18000 + (parseInt(tag, 16) % 1000);
 const HOSTPORT = PORT + 1000;
-const IMAGE = "node:22-trixie-slim"; // the runner image's base (NODE_BASE): the relay runs on its node
+const IMAGE = "node:26-trixie-slim"; // the runner image's base (NODE_BASE): the relay runs on its node
 const boxes: string[] = [];
 
 /** What a container on `net` can reach, each line "name OPEN|blocked". */

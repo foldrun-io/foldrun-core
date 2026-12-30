@@ -686,7 +686,7 @@ function linkProjectPath(agentDir: string, workspaceRoot: string, name: string):
  *
  * A data: URL rather than a file, so nothing has to be shipped to wherever
  * the step runs (host, run container, pod, a runtime: venv). Node ≥ 20.6
- * reads `--import` from NODE_OPTIONS; the runner image is Node 22. Python
+ * reads `--import` from NODE_OPTIONS; the runner image is Node 26. Python
  * needs nothing: `python3 workspace/x.py` is `__main__` however it is
  * reached.
  */
