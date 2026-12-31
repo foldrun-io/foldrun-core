@@ -16,7 +16,7 @@ npm test          # the whole suite, no network, no model calls
 npx tsc --noEmit -p .
 ```
 
-Node 22 or newer. No model key is needed: every test that would call a model
+Node 26 or newer. No model key is needed: every test that would call a model
 uses the stub executor.
 
 foldrun-cli, foldrun-platform and foldrun-web build on core's source, so a

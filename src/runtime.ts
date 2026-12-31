@@ -149,6 +149,10 @@ export function mergeRuntimes(...specs: (RuntimeSpec | null | undefined)[]): Run
  */
 export const RUNTIME_FROM_STORE = ".from-store";
 
+/** The Node.js every sandbox and script image runs. In the fingerprint of what npm installs, so a new
+ *  major builds node_modules again: a native addon built for one does not load in another. */
+export const RUNTIME_NODE = "26";
+
 export function fingerprint(spec: RuntimeSpec): string {
   const canonical = JSON.stringify({
     python: spec.python ?? null,
@@ -160,6 +164,7 @@ export function fingerprint(spec: RuntimeSpec): string {
     // Part of it when declared, because a venv whose packages compiled
     // against these libraries is not the venv built without them.
     ...(spec.system?.length ? { system: [...spec.system].sort() } : {}),
+    ...(spec.node !== undefined || spec.npm.length ? { runsOn: RUNTIME_NODE } : {}),
   });
   return crypto.createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }

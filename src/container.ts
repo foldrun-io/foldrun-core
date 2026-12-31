@@ -15,7 +15,7 @@ import path from "node:path";
 import { dataRoot } from "./paths.ts";
 import { spawnSync, spawn } from "node:child_process";
 import type { RuntimeSpec } from "./runtime.ts";
-import { fingerprint } from "./runtime.ts";
+import { fingerprint, RUNTIME_NODE } from "./runtime.ts";
 
 const BUILD_TIMEOUT_MS = 600_000;
 const IMAGE_PREFIX = "foldrun-runtime";
@@ -58,18 +58,24 @@ function imageExists(tag: string): boolean {
 }
 
 // A minimal image carrying just the declared runtimes and packages.
-function dockerfileFor(spec: RuntimeSpec | null): string {
+export function dockerfileFor(spec: RuntimeSpec | null): string {
   const wantsNode = spec ? spec.node !== undefined || spec.npm.length > 0 : false;
   const pyVersion = typeof spec?.python === "string" ? spec.python : "3.12";
 
   const lines: string[] = [];
   if (wantsNode && !spec?.packages.length && spec?.python === undefined) {
-    lines.push("FROM node:22-slim");
+    lines.push(`FROM node:${RUNTIME_NODE}-slim`);
   } else {
     lines.push(`FROM python:${pyVersion}-slim`);
     if (wantsNode) {
       lines.push(
-        "RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*",
+        // The same Node.js as an image for JavaScript alone, never Debian's own older one. It needs
+        // libatomic; a package with no build for it is compiled, with this Node's own headers.
+        `COPY --from=node:${RUNTIME_NODE}-slim /usr/local/bin/node /usr/local/bin/node`,
+        `COPY --from=node:${RUNTIME_NODE}-slim /usr/local/lib/node_modules /usr/local/lib/node_modules`,
+        `COPY --from=node:${RUNTIME_NODE}-slim /usr/local/include/node /usr/local/include/node`,
+        "ENV npm_config_nodedir=/usr/local",
+        "RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 make g++ && rm -rf /var/lib/apt/lists/* && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
       );
     }
   }

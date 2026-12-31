@@ -515,7 +515,7 @@ function stage(text: string, name: string): string {
 
 test("the base image is pinned by digest — the same runner tag must always hold the same base", () => {
   const from = DOCKERFILE.split("\n")[0];
-  assert.match(from, /^FROM node:\d+-[a-z]+-slim@sha256:[0-9a-f]{64} AS base$/);
+  assert.match(from, /^FROM node:[\d.]+-[a-z]+-slim@sha256:[0-9a-f]{64} AS base$/);
   assert.doesNotMatch(DOCKERFILE, /FROM node:[^@\s]+ /, "no floating node tag anywhere");
 });
 
@@ -570,7 +570,7 @@ test("each OS target records its definition, and the app part refuses a base fro
 test("with a base, the app part is built FROM its two images by digest and is otherwise the same text", () => {
   const on = runnerDockerfile(BASE);
   assert.deepEqual(on.split("\n").slice(0, 3), [`FROM ${BASE.slim} AS slim-os`, `FROM ${BASE.full} AS browsers`, "FROM slim-os AS base"]);
-  assert.doesNotMatch(on, /apt-get|node:22/, "no OS in it");
+  assert.doesNotMatch(on, /apt-get|node:26/, "no OS in it");
   assert.equal(on.slice(on.indexOf("FROM base AS core")), DOCKERFILE.slice(DOCKERFILE.indexOf("FROM base AS core")));
   assert.equal(runnerDockerfile(), DOCKERFILE);
 });

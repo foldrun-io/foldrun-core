@@ -12094,7 +12094,7 @@ export function skillsInScope(agentDir: string, tenant: string): DiscoveredSkill
  * Python only, so a JavaScript tool that declared no `runtime:` (the demo's
  * inline crm-upload, any folder tool's run.mjs) failed with no node to run
  * it. Python is named too whenever a .py script is present, because asking
- * for node alone builds on node:22-slim, which has no python3. Null when
+ * for node alone builds on node:26-slim, which has no python3. Null when
  * nothing beyond the default is needed.
  */
 export function scriptLanguages(scripts: ScriptSpec[]): RuntimeSpec | null {

@@ -1594,12 +1594,12 @@ export const ENGINE_FINISH_SH = `find /opt/browser -mindepth 1 -maxdepth 1 -newe
  && rm -rf /var/lib/apt/lists/* /tmp/.engine-stamp`;
 
 /** The base both targets start from, pinned by digest. The tag alone floats:
- *  `node:22-slim` is re-pushed for every Node patch and Debian point release,
+ *  `node:26-slim` is re-pushed for every Node patch and Debian point release,
  *  and will change Debian release when the Node image decides to, so the
  *  same runner tag — a hash of this text — could hold different bytes on two
  *  rebuilds. With the digest in the text, new base bytes mean a new tag.
  *
- *  Debian 13 (trixie), not the 12 that `node:22-slim` still names: its glibc
+ *  Debian 13 (trixie), never 12: its glibc
  *  (2.41) runs Lightpanda past 0.3.6, which wants 2.38; Debian 12 has 2.36.
  *  Python is 3.13 here (3.11 on 12): runtime.ts checkEntry rebuilds a cached
  *  venv whose interpreter moved, once per declaration.
@@ -1607,15 +1607,15 @@ export const ENGINE_FINISH_SH = `find /opt/browser -mindepth 1 -maxdepth 1 -newe
  *  Raise it on purpose (foldrun-infra/README.md, "Runner images"): read the
  *  current digest of the tag, put it here, build both targets on both arches
  *  and make one browse call per engine on the full image:
- *    docker buildx imagetools inspect node:22-trixie-slim --format '{{json .Manifest}}' | jq -r .digest
+ *    docker buildx imagetools inspect node:26-trixie-slim --format '{{json .Manifest}}' | jq -r .digest
  *  The digest names the multi-arch index, so the one pin serves amd64 and
  *  arm64 alike.
  *
- *  23 Oct 2026: Node 22.23.4 (the 21 Oct security release: Brotli decoder
- *  RCE, TLS hostname bypasses); the pin before carried 22.23.3. */
-export const NODE_BASE = "node:22-trixie-slim@sha256:8eb619e402eaede1748a3c8173bffab391592812e85136452f781741c7242ddf";
+ *  31 Dec 2026: Node 26.15.1 (owner: "update to node 26 every where"), the
+ *  same release the platform's own images run; it was 22.23.4. */
+export const NODE_BASE = "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 
-/** The npm in the runner image (1 Dec 2026). Node 22's own npm 10.9.9 bundles
+/** The npm in the runner image (1 Dec 2026). Node 22's own npm 10.9.9 bundled
  *  cross-spawn 7.0.6 (CVE-2026-137199, CRITICAL, fixed 7.1.0), which stopped
  *  the hosted deploy's image scan; npm 11 no longer bundles cross-spawn at all.
  *  The same pin as foldrun-infra's Dockerfile NPM_VERSION (brace-expansion,
