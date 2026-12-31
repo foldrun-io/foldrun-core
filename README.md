@@ -189,9 +189,9 @@ run it on the machine you are on. The platform — the dashboard, a queue and
 its worker, one sandbox per step, a vault, metering, a team — is built on
 it, in a separate package that plugs in through `src/platform.ts`. Nothing
 in this repository imports it. The platform is
-[foldrun-platform](https://github.com/foldrun-io/foldrun-platform) and
-[foldrun-web](https://github.com/foldrun-io/foldrun-web): run it on your own
-server with Docker Compose (`foldrun-web/self-hosting`), or use foldrun's
+[foldrun-platform](https://github.com/foldrun-io/foldrun-platform) and the
+dashboard: run it on your own server with Docker Compose
+([Running it yourself](https://docs.foldrun.io/self-hosting)), or use foldrun's
 hosted one; `foldrun deploy` moves a workspace from your machine to either
 unchanged.
 
