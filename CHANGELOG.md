@@ -13,6 +13,27 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [103.0.0] — 2026-12-31
+
+### Breaking changes
+
+- Node.js 26 or newer is needed; an installed copy on an older Node keeps running and says how to get it. (bde42f2)
+- the Node.js it runs on (>=26) — was >=22
+
+- fix(runtime): npm packages are built again for a new Node.js, and mixed images have it too ([5f71e22](https://github.com/foldrun-io/foldrun-core/commit/5f71e22))
+
+### deps
+
+- js-yaml 3.15.3 (a crafted file could use up the CPU) ([bf17c4f](https://github.com/foldrun-io/foldrun-core/commit/bf17c4f))
+
+### feat
+
+- Node.js 26, the sandbox image included ([bde42f2](https://github.com/foldrun-io/foldrun-core/commit/bde42f2))
+
+### fix
+
+- a mixed Python and Node.js image can compile a package that has no ready build ([36a1c62](https://github.com/foldrun-io/foldrun-core/commit/36a1c62))
+
 ## [102.3.0] — 2026-12-30
 
 - refactor(core): no file needs itself through others, and a test keeps it so ([a1fd58b](https://github.com/foldrun-io/foldrun-core/commit/a1fd58b))
