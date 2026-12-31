@@ -92,7 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        repo: [foldrun-cli, foldrun-platform, foldrun-web]
+        repo: [foldrun-cli, foldrun-platform] # foldrun-web is private: its pushes and the dev gate test it with core main
     steps:
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: bot
