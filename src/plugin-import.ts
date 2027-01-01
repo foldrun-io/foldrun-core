@@ -749,7 +749,15 @@ export function listPlugins(tenant: string, where: SkillImportWhere): InstalledP
   return [...out.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
-const isThere = (root: string, rel: string) => fs.lstatSync(path.join(root, rel), { throwIfNoEntry: false }) !== undefined;
+/** Is something there, readable or not? Gone too when a folder of its path is a file now. */
+function isThere(root: string, rel: string): boolean {
+  try {
+    fs.lstatSync(path.join(root, rel));
+    return true;
+  } catch (err) {
+    return !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
+  }
+}
 
 function bytesAt(shelf: string, rel: string): Buffer | null {
   if (targetProblem(shelf, rel) || !fs.existsSync(path.join(shelf, rel))) return null;

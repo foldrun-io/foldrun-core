@@ -735,8 +735,13 @@ test("a file swapped for one that cannot be read is the person's: kept, and said
   withData(() => {
     install(HOOKED);
     fs.truncateSync(desk("hooks/acme-guard/config/p.json"), 11 * 1024 * 1024);
+    assert.deepEqual(listPlugins("acme", DESK)[0]!.parts[0]!.edited, ["hooks/acme-guard/config/p.json"]);
     const plan = planPluginRemoval("acme", DESK, "acme.guard");
     assert.ok(plan.kept.some((f) => f.endsWith("config/p.json")) && !plan.removed.some((f) => f.endsWith("config/p.json")));
+    // Its folder is a file now: the list still answers.
+    fs.rmSync(desk("hooks/acme-guard/config"), { recursive: true });
+    fs.writeFileSync(desk("hooks/acme-guard/config"), "x");
+    assert.equal(listPlugins("acme", DESK).length, 1);
   }));
 
 test("a hook of the plugin's name that is there already: the refusal offers no prefix, which would not help", () =>
