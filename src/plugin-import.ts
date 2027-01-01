@@ -41,6 +41,7 @@ import { replaceSource } from "./deploy-journal.ts";
 import { listWorkspaceNames, notifyWorkspaceChanged, parseToolDef, workspaceTools } from "./store.ts";
 import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
+import { skillsInScope } from "./runner.ts";
 import { hookNames } from "./hooks.ts";
 import { readAgentsMd } from "./agents-md-read.ts";
 import { parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, pluginCwdProblem, pluginPath, PLUGIN_PLACES, type PortableEvent } from "./portable-hooks.ts";
@@ -755,7 +756,12 @@ function partRecord(shelf: string, name: string): PartRecord | null {
 function hookTaken(tenant: string, where: SkillImportWhere, name: string, shelf: string, mine: boolean): string | null {
   if (mine) return null;
   if (fs.existsSync(path.join(shelf, name))) return `a hook is already called "${name}"`;
-  return "workspace" in where && fs.existsSync(path.join(libraryDir(tenant, "hooks"), name)) ? `"${name}" is a shared hook of the organization, and this one would take its place` : null;
+  if ("workspace" in where) return fs.existsSync(path.join(libraryDir(tenant, "hooks"), name)) ? `"${name}" is a shared hook of the organization, and this one would take its place` : null;
+  // A project may not hold a hook of the name the organization turns on for
+  // everyone (hooks.ts resolveHooks): its agents would stop starting.
+  if (!hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks).includes(name)) return null;
+  const project = listWorkspaceNames(tenant).find((w) => fs.existsSync(path.join(workspaceDir(tenant, w), "hooks", name)));
+  return project ? `the organization turns on the hook "${name}", and the project ${project} has one of its own by that name: its agents would stop` : null;
 }
 
 /** Why a tool of this name cannot be put there, or null. */
@@ -1075,7 +1081,7 @@ function planRemoval(tenant: string, where: SkillImportWhere, name: string): { p
     : listWorkspaceNames(tenant).sort().flatMap((workspace) => {
         // A project's own part of the same name is the one its agents get.
         const tools = workspaceTools(tenant, workspace);
-        const own = (p: PluginPart) => p.kind === "tool" ? Object.hasOwn(tools, p.name) : [p.name, `${p.name}.md`].some((n) => fs.existsSync(path.join(workspaceDir(tenant, workspace), `${p.kind}s`, n)));
+        const own = (p: PluginPart) => p.kind === "skill" ? false : p.kind === "tool" ? Object.hasOwn(tools, p.name) : [p.name, `${p.name}.md`].some((n) => fs.existsSync(path.join(workspaceDir(tenant, workspace), `${p.kind}s`, n)));
         return uses(tenant, workspace, { ...plugin, parts: plugin.parts.filter((p) => !own(p)) }).map((u) => ({ workspace, ...u }));
       });
   const planDigest = sha(JSON.stringify([plugin, [...remove], kept, usedBy]));
@@ -1107,6 +1113,7 @@ function removeFiles(tenant: string, where: SkillImportWhere, files: Map<string,
   }
   const revision = newRevisionId();
   replaceSource(rootOf(tenant, where), gone, [...folders].sort((a, b) => b.length - a.length), new Map(), { tenant, scope, files: changes,
+    reviewedRemovals: Object.fromEntries(gone.map((f) => [f, { hash: files.get(f)!, file: f.slice(prefixOf(where).length) }])),
     meta: { by: opts.by ?? "system", message: opts.message, id: revision, operationId: crypto.randomUUID(), commit: null } });
   if ("workspace" in where) notifyWorkspaceChanged(tenant, where.workspace, "delete");
   return revision;
@@ -1127,8 +1134,12 @@ function uses(tenant: string, workspace: string, plugin: InstalledPlugin): Plugi
     } catch {
       continue;
     }
-    const named = { skill: refNames(agentFront.skills), tool: ownToolNames(agentFront), hook: [...hookNames(agentFront.hooks), ...everywhere] };
-    for (const p of plugin.parts) if (named[p.kind].includes(p.name)) out.push({ agent, kind: p.kind, name: p.name });
+    // The skill an agent gets is the nearest of its name: its own, the project's, the library's.
+    const skills = skillsInScope(path.join(agents, agent), tenant);
+    const wanted = refNames(agentFront.skills);
+    const given = (p: PluginPart) => skills.some((s) => wanted.includes(s.name) && (p.dir.startsWith("library/") ? !!s.dir?.endsWith(`../library/skills/${p.name}`) && !s.gallery : s.dir === `project/skills/${p.name}`));
+    const named = { tool: ownToolNames(agentFront), hook: [...hookNames(agentFront.hooks), ...everywhere] };
+    for (const p of plugin.parts) if (p.kind === "skill" ? given(p) : named[p.kind].includes(p.name)) out.push({ agent, kind: p.kind, name: p.name });
   }
   return out;
 }

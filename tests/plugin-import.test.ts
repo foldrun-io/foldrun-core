@@ -601,3 +601,58 @@ test("a hook given a file that stays behind is left out; a tool file of another 
     fs.writeFileSync(desk("tools/db.md"), "---\nname: db\nurl: https://x.example/mcp\n---\n");
     assert.deepEqual(used(), []);
   }));
+
+test("the skill an agent really gets decides what uses a plugin's skill", () =>
+  withData(() => {
+    install(PLUGIN, LIBRARY);
+    fs.mkdirSync(desk("agents/clerk"), { recursive: true });
+    fs.writeFileSync(desk("agents/clerk/agent.md"), "---\nname: clerk\nskills: [tidy]\n---\nHi\n");
+    const used = () => planPluginRemoval("acme", LIBRARY, "acme-tools").usedBy.map((u) => `${u.kind} ${u.name}`);
+    assert.deepEqual(used(), ["skill tidy"]);
+    fs.mkdirSync(desk("skills/mine"), { recursive: true });
+    fs.writeFileSync(desk("skills/mine/SKILL.md"), skill("other"));
+    assert.deepEqual(used(), ["skill tidy"]);
+    fs.writeFileSync(desk("skills/mine/SKILL.md"), skill("tidy"));
+    assert.deepEqual(used(), [], "the project's own skill of that name wins");
+    fs.rmSync(desk("skills/mine"), { recursive: true });
+    fs.mkdirSync(desk("agents/clerk/skills/tidy"), { recursive: true });
+    fs.writeFileSync(desk("agents/clerk/skills/tidy/SKILL.md"), skill("tidy"));
+    assert.deepEqual(used(), [], "the agent's own does");
+  }));
+
+test("a shared hook is refused where the organization turns it on and a project has its own of that name", () =>
+  withData(() => {
+    fs.mkdirSync(desk("hooks/acme-guard"), { recursive: true });
+    const plan = () => planPluginImport("acme", LIBRARY, reviewPlugin(read(HOOKED), { target: "library" }));
+    assert.equal(plan().refusal, null);
+    fs.writeFileSync(path.join(process.env.FOLDRUN_DATA!, "acme/AGENTS.md"), "---\nhooks: [acme-guard]\n---\n");
+    assert.match(plan().refusal!, /the project desk has one of its own/);
+  }));
+
+test("a file changed between the check and the removal stays, and the revision does not say it went", async () => {
+  const { replaceSource } = await import("../src/deploy-journal.ts");
+  const { listRevisions, revisionFile } = await import("../src/history.ts");
+  const sha = (t: string) => crypto.createHash("sha256").update(t).digest("hex");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-removal-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    const dir = path.join(root, "acme/workspaces/desk");
+    fs.mkdirSync(path.join(dir, "hooks/kit"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "hooks/kit/a.txt"), "mine now");
+    fs.writeFileSync(path.join(dir, "hooks/kit/b.txt"), "old");
+    const was = (f: string) => ({ hash: sha("old"), file: f });
+    replaceSource(dir, ["hooks/kit/a.txt", "hooks/kit/b.txt"], ["hooks/kit"], new Map(), {
+      tenant: "acme", scope: "desk", files: ["a", "b"].map((n) => revisionFile(`hooks/kit/${n}.txt`, Buffer.from("old"))),
+      reviewedRemovals: { "hooks/kit/a.txt": was("hooks/kit/a.txt"), "hooks/kit/b.txt": was("hooks/kit/b.txt") },
+      meta: { by: "t", message: "remove", id: "20270101T000000000Z-aaaaaa", operationId: crypto.randomUUID(), commit: null },
+    });
+    assert.equal(fs.readFileSync(path.join(dir, "hooks/kit/a.txt"), "utf8"), "mine now");
+    assert.ok(!fs.existsSync(path.join(dir, "hooks/kit/b.txt")));
+    assert.deepEqual((await listRevisions("acme", "desk")).flatMap((r) => r.paths), ["hooks/kit/b.txt"]);
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

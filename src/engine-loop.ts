@@ -780,7 +780,9 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
           if (out?.decision === "block" && out.reason) reasons.push(out.reason);
         }
         if (interrupted() || signal.aborted) return;
-        if (reasons.length) {
+        // What the person sent while the hooks ran is read here, or never.
+        const late = steered();
+        if (reasons.length || late.length) {
           const asked = await askBatch([]);
           if (interrupted() || signal.aborted) return;
           if (asked.stop !== null) {
@@ -789,8 +791,8 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
           }
           // The answer to come is the one that counts, an empty one too.
           lastText = "";
-          stopActive = true;
-          const content = [...reasons, ...asked.context].map((t) => ({ type: "text", text: t }));
+          stopActive = !late.length;
+          const content: Block[] = [...[...reasons, ...asked.context].map((t) => ({ type: "text", text: t })), ...late];
           messages.push({ role: "user", content });
           yield { type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: sessionId };
           continue;

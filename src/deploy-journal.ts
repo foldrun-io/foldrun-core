@@ -13,7 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 export class SourceWriteAborted extends Error {}
 
-export interface DeployRevision { flowMoves?: FlowMove[]; database?: boolean; related?: {scope: string; files: RevisionFile[]}[]; notice?: DeployNotice; rollbackWrites?: boolean; reviewed?: (string | null)[]; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
+export interface DeployRevision { flowMoves?: FlowMove[]; database?: boolean; related?: {scope: string; files: RevisionFile[]}[]; notice?: DeployNotice; rollbackWrites?: boolean; reviewed?: (string | null)[]; /** What a file to remove held when that was decided, by its path in `remove`, and its path in `files`: one that holds something else by now stays, and no revision says it went. */ reviewedRemovals?: Record<string, { hash: string; file: string }>; tenant: string; scope: string; files: RevisionFile[]; move?: { from: string; to: string }; refreshBundles?: boolean; sourceEntries?: [string, string | null][]; bundleEdits?: { path: string; change: "Creation" | "Update"; at: string }[]; meta: { operationId: string; fromOrganizationGit?: boolean; by: string; id: string; commit: string | null; message?: string; restoredFrom?: string; forceRevision?: boolean } }
 interface Intent { revision?: DeployRevision; createdDirectories?: string[]; preserve?: string[]; remove: string[]; prune: string[]; write: string[]; generation: string }
 const legacyDir = (dir: string) => path.join(path.dirname(dir), ".deploy-" + path.basename(dir));
 function intentDir(dir: string) {
@@ -116,6 +116,9 @@ function applyIntent(dir: string, journal: string, intent: Intent) {
   if (!fs.existsSync(path.join(journal, "removed"))) {
     for (const rel of intent.remove) {
       const file = inside(dir, rel);
+      const was = intent.revision?.reviewedRemovals?.[rel];
+      const st = was && fs.lstatSync(file, { throwIfNoEntry: false });
+      if (was && st && (!st.isFile() || createHash("sha256").update(readPlain(file)).digest("hex") !== was.hash)) continue;
       fs.rmSync(file, { force: true });
       dirty.add(path.dirname(file));
     }
@@ -173,7 +176,9 @@ function applyIntent(dir: string, journal: string, intent: Intent) {
   }
   for (const folder of dirty) if (fs.existsSync(folder)) sync(folder);
   if (intent.revision) {
-    const { tenant, scope, files, meta, sourceEntries } = intent.revision;
+    const { tenant, scope, meta, sourceEntries } = intent.revision;
+    const stayed = new Set(Object.entries(intent.revision.reviewedRemovals ?? {}).filter(([rel]) => fs.lstatSync(inside(dir, rel), { throwIfNoEntry: false })).map(([, r]) => r.file));
+    const files = intent.revision.files.filter((f) => !stayed.has(f.path));
     if (intent.revision.flowMoves?.length)
       applyFlowMoves(tenant, scope, intent.revision.flowMoves, !!intent.revision.database);
     if (intent.revision.refreshBundles) syncWorkspaceBundles(dir, { preserveMemory: true });

@@ -1970,3 +1970,19 @@ both("a message sent while a Stop hook's extra work runs starts a new count: the
     await model.close();
   }
 });
+
+both("a message sent while the Stop hooks run is read before the turn ends", async ({ loop }) => {
+  const model = await fakeModel([{ content: [say("finished")] }, { content: [say("that too")] }]);
+  const queue: string[] = [];
+  const active: boolean[] = [];
+  const Stop = [{ hooks: [async (i: { stop_hook_active: boolean }) => { active.push(i.stop_hook_active); if (active.length === 1) queue.push("one more thing"); return {}; }] }];
+  try {
+    let last: { result?: string } = {};
+    for await (const m of loop({ prompt: "go", options: { cwd: "/tmp", model: "m", tools: [], env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" }, hooks: { Stop }, steer: () => queue.splice(0) } } as never)) last = m as never;
+    assert.equal(last.result, "that too");
+    assert.match(JSON.stringify(model.requests[1].body.messages.at(-1)), /one more thing/);
+    assert.deepEqual(active, [false, false]);
+  } finally {
+    await model.close();
+  }
+});
