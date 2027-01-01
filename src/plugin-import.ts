@@ -11,8 +11,10 @@
 // A plugin has no folder of its own here. Its parts go where a project keeps
 // such things, so everything that reads a skill or a tool reads these too:
 //   a skill        skills/<name>/
-//   a command      skills/<name>/ (a command is a skill a person starts)
+//   a command      skills/<name>/ (a saved prompt, which is a skill)
 //   an MCP server  tools/<name>/tool.md
+//   its hooks      hooks/<plugin>/: hooks.json, the plugin's own files that
+//                  its programs may read, and a hook.md (portable-hooks.ts)
 // Each part's `.import.json` names the plugin and what its files held, which
 // is all an update or a removal needs: no second list that could disagree.
 //
@@ -39,6 +41,10 @@ import { replaceSource } from "./deploy-journal.ts";
 import { notifyWorkspaceChanged, parseToolDef } from "./store.ts";
 import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
+import { hookNames } from "./hooks.ts";
+import { readAgentsMd } from "./agents-md-read.ts";
+import { parsePortableHooks, PORTABLE_HOOKS_FILE, type PortableEvent } from "./portable-hooks.ts";
+import { HOOK_PROGRAM, SCRIPT_EXT, type DeployFile } from "./deploy-file.ts";
 import { readPlain } from "./safe-open.ts";
 import {
   archiveEntries,
@@ -72,7 +78,7 @@ import {
 // ---------------------------------------------------------------- types
 
 export type PluginFormat = "agent-plugins" | "claude";
-export type PluginPartKind = "skill" | "tool";
+export type PluginPartKind = "skill" | "tool" | "hook";
 
 export interface PluginSource {
   format: PluginFormat;
@@ -93,6 +99,14 @@ export interface PluginTool {
   content: string;
 }
 
+/** The plugin's hooks as the one hook folder they become. */
+export interface PluginHook {
+  name: string;
+  events: PortableEvent[];
+  /** Under hooks/<name>/, its hook.md among them. */
+  files: DeployFile[];
+}
+
 export interface PluginReview {
   format: PluginFormat;
   name: string;
@@ -104,6 +118,7 @@ export interface PluginReview {
   target: SkillTarget;
   skills: SkillReview[];
   tools: PluginTool[];
+  hook: PluginHook | null;
   /** `file` is relative to the plugin (`skills/tidy/SKILL.md`, `mcp.json`). */
   findings: SkillFinding[];
   conversion: SkillConversion[];
@@ -340,7 +355,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     if (!folders.includes(file.split("/")[1]!)) leave(path.posix.dirname(file), "a skill is read from skills/<name>/, not from a folder deeper");
   }
 
-  // ---- commands: a saved prompt a person starts by name, which is a skill
+  // ---- commands: a saved prompt, started by name or by the model, which is a skill
   const taken = (re: RegExp) => src.files.filter((f) => re.test(f.path)).map((f) => f.path);
   if (src.format === "claude") {
     for (const file of taken(/^commands\/[^/]+\.md$/)) {
@@ -375,8 +390,10 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   }
 
   // ---- what neither this version nor its format brings
-  if (src.files.some((f) => f.path === "hooks.json" || f.path.startsWith("hooks/")) || (src.format === "claude" && m.raw.hooks !== undefined)) {
-    leave("hooks", "a plugin's hooks are not imported yet — what they guard or add will not happen here");
+  const hook = src.format === "claude" ? null : hookFrom(src, m, normalizeSkillName(m.name.replaceAll(".", "-")), leave, findings);
+  if (hook) conversion.push({ file: PORTABLE_HOOKS_FILE, change: `the hook ${hook.name} (${hook.events.join(", ")})`, reason: `it runs for an agent whose hooks: name it, and for every agent when AGENTS.md's do` });
+  if (src.format === "claude" && (src.files.some((f) => f.path.startsWith("hooks/")) || m.raw.hooks !== undefined)) {
+    leave("hooks", "hooks in Claude Code's own format are not read — what they guard or add will not happen here");
   }
   if (src.format === "claude") {
     for (const [dir, what] of [["agents/", "agents"], ["output-styles/", "output styles"], ["monitors/", "background monitors"], ["themes/", "themes"]] as const) {
@@ -385,9 +402,9 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     if (src.files.some((f) => f.path === ".lsp.json") || m.raw.lspServers !== undefined) leave("language servers", "foldrun does not run a plugin's language servers");
     for (const k of ["skills", "commands"]) if (m.raw[k] !== undefined) leave(`${CLAUDE_MANIFEST} ${k}`, `only the ${k}/ folder is read, not a place the manifest names`);
   }
-  if (skills.length + tools.length > MAX_PARTS) throw refuse(`the plugin has more than ${MAX_PARTS} parts`);
-  if (!skills.length && !tools.length) {
-    throw refuse(left.length ? `nothing in the plugin can be imported: ${left.slice(0, 5).map((l) => `${l.part} (${l.reason})`).join("; ")}` : "the plugin is empty: it has no skills and no MCP servers");
+  if (skills.length + tools.length + (hook ? 1 : 0) > MAX_PARTS) throw refuse(`the plugin has more than ${MAX_PARTS} parts`);
+  if (!skills.length && !tools.length && !hook) {
+    throw refuse(left.length ? `nothing in the plugin can be imported: ${left.slice(0, 5).map((l) => `${l.part} (${l.reason})`).join("; ")}` : "the plugin is empty: it has no skills, no MCP servers and no hooks");
   }
 
   const order = { block: 0, confirm: 1, info: 2 };
@@ -403,6 +420,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     target,
     skills,
     tools,
+    hook,
     findings,
     conversion,
     left,
@@ -413,7 +431,57 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
 
 /** Everything a person is shown and everything that is written. */
 const pluginDigest = (r: Omit<PluginReview, "digest">): string =>
-  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content]), r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
+  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content]), r.hook && [r.hook.name, r.hook.files.map((f) => [f.path, f.content])], r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
+
+const MAX_HOOK_FILE = 512 * 1024;
+
+/** hooks.json and the plugin's files, as a hook folder. Its programs may read
+ *  anything the plugin ships, so all of it that a project can hold goes along. */
+function hookFrom(src: PluginSource, m: Manifest, name: string, leave: (part: string, reason: string) => void, findings: SkillFinding[]): PluginHook | null {
+  const file = src.files.find((f) => f.path === PORTABLE_HOOKS_FILE);
+  if (!file) return null;
+  const no = (reason: string) => (leave(PORTABLE_HOOKS_FILE, reason), null);
+  if (m.standard !== "1.1.0") return no(`hooks belong to version 1.1.0 of the standard, and plugin.json says ${m.standard}`);
+  const files: DeployFile[] = [];
+  const lost = new Map<string, string>();
+  for (const f of src.files) {
+    const content = asText(f.bytes);
+    const why = f.path === "hook.md" || f.path === SKILL_IMPORT_RECORD ? "foldrun writes a file of this name there"
+      : content === null || content.includes("\0") ? "it is not text"
+      : f.bytes.length > MAX_HOOK_FILE ? `it is over ${MAX_HOOK_FILE / 1024} KB`
+      : f.path.split("/").some((c) => c.startsWith(".")) ? "its name begins with a dot"
+      : /(^|\/)(runs|outputs)\//.test(f.path) || !(SCRIPT_EXT.test(f.path) || HOOK_PROGRAM.test(`hooks/${name}/${f.path}`)) ? "a hook folder holds no file of this kind"
+      : null;
+    if (why) lost.set(f.path, why);
+    else files.push({ path: f.path, content: content! });
+  }
+  const text = files.find((f) => f.path === PORTABLE_HOOKS_FILE)?.content;
+  if (text === undefined) return no(lost.get(PORTABLE_HOOKS_FILE)!);
+  const read = parsePortableHooks(text, (rel) => files.some((f) => f.path === rel));
+  if ("error" in read) return no(read.error);
+  for (const p of read.problems) leave(PORTABLE_HOOKS_FILE, p);
+  if (!read.handlers.length) return null;
+  for (const [f, why] of lost) findings.push({ rule: "import/left-out", level: "confirm", file: shown(f), message: `not beside the plugin's hooks: ${why}` });
+  for (const h of read.handlers) {
+    findings.push({ rule: "plugin/hook", level: "confirm", file: PORTABLE_HOOKS_FILE, message: `${h.event} runs \`${shown([h.command, ...h.args].join(" ")).slice(0, 300)}\` in the agent's sandbox` });
+  }
+  // As a script of a skill is scanned: these are programs from a stranger.
+  const at = `skills/${name}/scripts/`;
+  for (const s of scanFiles(files.filter((f) => !f.path.startsWith("skills/")).map((f) => ({ path: at + f.path, content: f.content })), { untrusted: true, skillImport: true })) {
+    if (s.rule.startsWith("config/") || s.rule.startsWith("skill/")) continue;
+    findings.push({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(at) ? s.file.slice(at.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message });
+  }
+  const events = [...new Set(read.handlers.map((h) => h.event))];
+  const description = `Hooks of the plugin ${m.displayName}${m.description ? `: ${m.description}` : ""}`.replace(/\s+/g, " ").slice(0, 400);
+  files.push({ path: "hook.md", content: `---\nname: ${name}\non: plugin\ndescription: ${JSON.stringify(description)}\n---\n` });
+  return { name, events, files: files.sort((a, b) => (a.path < b.path ? -1 : 1)) };
+}
+
+/** The parts that are a folder of files this module writes itself. */
+const foldersOf = (r: PluginReview): { kind: "tool" | "hook"; name: string; original: string; files: DeployFile[] }[] => [
+  ...r.tools.map((t) => ({ kind: "tool" as const, name: t.name, original: t.server, files: [{ path: "tool.md", content: t.content }] })),
+  ...(r.hook ? [{ kind: "hook" as const, name: r.hook.name, original: r.name, files: r.hook.files }] : []),
+];
 
 /** A Claude command as SKILL.md: the same prompt, with the description a
  *  skill needs when the command gives none. */
@@ -540,14 +608,14 @@ interface PartRecord {
 }
 
 const shelfOf = (tenant: string, where: SkillImportWhere, kind: PluginPartKind): string =>
-  kind === "skill" ? skillShelf(tenant, where).root : "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "tools") : libraryDir(tenant, "tools");
+  kind === "skill" ? skillShelf(tenant, where).root : "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), `${kind}s`) : libraryDir(tenant, `${kind}s`);
 const prefixOf = (where: SkillImportWhere) => ("workspace" in where ? "" : "library/");
 const dirOf = (where: SkillImportWhere, kind: PluginPartKind, name: string) => `${prefixOf(where)}${kind}s/${name}`;
 
 /** The plugins in a project or the library, from their parts' own records. */
 export function listPlugins(tenant: string, where: SkillImportWhere): InstalledPlugin[] {
   const out = new Map<string, InstalledPlugin>();
-  for (const kind of ["skill", "tool"] as const) {
+  for (const kind of ["skill", "tool", "hook"] as const) {
     const shelf = shelfOf(tenant, where, kind);
     const st = fs.lstatSync(shelf, { throwIfNoEntry: false });
     if (!st?.isDirectory()) continue;
@@ -598,6 +666,13 @@ function partRecord(shelf: string, name: string): PartRecord | null {
   };
 }
 
+/** Why a hook folder of this name cannot be put there, or null. */
+function hookTaken(tenant: string, where: SkillImportWhere, name: string, shelf: string, mine: boolean): string | null {
+  if (mine) return null;
+  if (fs.existsSync(path.join(shelf, name))) return `a hook is already called "${name}"`;
+  return "workspace" in where && fs.existsSync(path.join(libraryDir(tenant, "hooks"), name)) ? `"${name}" is a shared hook of the organization, and this one would take its place` : null;
+}
+
 /** Why a tool of this name cannot be put there, or null. */
 function toolTaken(tenant: string, where: SkillImportWhere, name: string, shelf: string, mine: boolean): string | null {
   if (isRuntimeTool(name)) return `"${name}" is a tool foldrun has itself`;
@@ -636,8 +711,8 @@ export function planPluginImport(tenant: string, where: SkillImportWhere, review
 interface Planned {
   plan: PluginPlan;
   skills: Map<string, SkillImportPlan>;
-  /** A tool's two files, by path under tools/; null: not there. */
-  tools: Map<string, string | null>;
+  /** A tool's and a hook's files, by the path the plan gives them; null: not there. */
+  seen: Map<string, string | null>;
   /** The files to remove, and what made them the plugin's to remove. */
   remove: Map<string, string>;
 }
@@ -665,23 +740,28 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
     findings.push(...plan.findings.slice(s.findings.length).map((f) => ({ ...f, file: at(f.file) })));
     state.push(plan.planDigest);
   }
-  const toolShelf = shelfOf(tenant, where, "tool");
-  const tools = new Map<string, string | null>();
-  for (const t of review.tools) {
-    const dir = dirOf(where, "tool", t.name);
-    parts.push({ kind: "tool", name: t.name, dir });
-    const problem = [`${t.name}/tool.md`, `${t.name}/${SKILL_IMPORT_RECORD}`].map((f) => targetProblem(toolShelf, f)).find(Boolean) ?? toolTaken(tenant, where, t.name, toolShelf, !!mine("tool", t.name));
+  const seen = new Map<string, string | null>();
+  for (const part of foldersOf(review)) {
+    const shelf = shelfOf(tenant, where, part.kind);
+    const dir = dirOf(where, part.kind, part.name);
+    const own = !!mine(part.kind, part.name);
+    parts.push({ kind: part.kind, name: part.name, dir });
+    const problem = [...part.files.map((f) => f.path), SKILL_IMPORT_RECORD].map((f) => targetProblem(shelf, `${part.name}/${f}`)).find(Boolean)
+      ?? (part.kind === "tool" ? toolTaken : hookTaken)(tenant, where, part.name, shelf, own);
     if (problem) {
       refusals.push(problem);
       continue;
     }
-    const now = bytesAt(toolShelf, `${t.name}/tool.md`);
-    (now === null ? added : now.equals(Buffer.from(t.content)) ? unchanged : overwritten).push(`${dir}/tool.md`);
-    if (now === null) added.push(`${dir}/${SKILL_IMPORT_RECORD}`);
-    const record = bytesAt(toolShelf, `${t.name}/${SKILL_IMPORT_RECORD}`);
-    tools.set(`${t.name}/tool.md`, now && sha(now)).set(`${t.name}/${SKILL_IMPORT_RECORD}`, record && sha(record));
-    state.push([t.name, now && sha(now), record && sha(record)]);
+    for (const f of part.files) {
+      const now = bytesAt(shelf, `${part.name}/${f.path}`);
+      seen.set(`${dir}/${f.path}`, now && sha(now));
+      (now === null ? added : now.equals(Buffer.from(f.content)) ? unchanged : overwritten).push(`${dir}/${f.path}`);
+    }
+    const record = bytesAt(shelf, `${part.name}/${SKILL_IMPORT_RECORD}`);
+    seen.set(`${dir}/${SKILL_IMPORT_RECORD}`, record && sha(record));
+    if (!record) added.push(`${dir}/${SKILL_IMPORT_RECORD}`);
   }
+  state.push([...seen]);
   const { remove, edited } = dropped(tenant, where, was, review);
   state.push([...remove]);
   let refusal: string | null = null;
@@ -716,7 +796,7 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
     installable: refusal === null,
     refusal,
   };
-  return { plan, skills, tools, remove };
+  return { plan, skills, seen, remove };
 }
 
 /** What the installed version has and the new one does not: removed, unless a
@@ -724,9 +804,9 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
 function dropped(tenant: string, where: SkillImportWhere, was: InstalledPlugin | null, review: PluginReview): { remove: Map<string, string>; edited: string[] } {
   const next = [
     ...review.skills.flatMap((s) => s.files.map((f) => `${dirOf(where, "skill", s.name)}/${f.path}`)),
-    ...review.tools.map((t) => `${dirOf(where, "tool", t.name)}/tool.md`),
+    ...foldersOf(review).flatMap((p) => p.files.map((f) => `${dirOf(where, p.kind, p.name)}/${f.path}`)),
   ];
-  const stays = new Set([...review.skills.map((s) => dirOf(where, "skill", s.name)), ...review.tools.map((t) => dirOf(where, "tool", t.name))]);
+  const stays = new Set([...review.skills.map((s) => dirOf(where, "skill", s.name)), ...foldersOf(review).map((p) => dirOf(where, p.kind, p.name))]);
   const key = (f: string) => f.normalize("NFC").toLowerCase();
   const respelt = new Map(next.map((f) => [key(f), f]));
   const remove = new Map<string, string>(), edited: string[] = [];
@@ -750,7 +830,7 @@ function dropped(tenant: string, where: SkillImportWhere, was: InstalledPlugin |
 /** A part's file, by the path a plan gives it. */
 function partFile(tenant: string, where: SkillImportWhere, file: string): Buffer | null {
   const rel = file.slice(prefixOf(where).length);
-  const kind = rel.startsWith("skills/") ? "skill" : "tool";
+  const kind = rel.startsWith("skills/") ? "skill" : rel.startsWith("tools/") ? "tool" : "hook";
   return bytesAt(shelfOf(tenant, where, kind), rel.slice(kind.length + 2));
 }
 
@@ -785,8 +865,8 @@ export function applyPluginImport(
   const { digest, ...rest } = review;
   if (opts.expect !== digest || digest !== pluginDigest(rest)) throw refuse("the plugin is not the one that was reviewed (its digest differs) — review it again and install what you saw", 409);
   // The files' own verdict, asked again: a review is an object a caller held.
-  if (review.tools.some((t) => toolFindings(t, "").some((f) => f.level === "block"))) throw refuse("the security review found what a plugin must not do — it cannot be imported", 422);
-  const { plan, skills, tools: seen, remove } = planParts(tenant, where, review, opts);
+  if (review.findings.some((f) => f.level === "block") || review.tools.some((t) => toolFindings(t, "").some((f) => f.level === "block"))) throw refuse("the security review found what a plugin must not do — it cannot be imported", 422);
+  const { plan, skills, seen, remove } = planParts(tenant, where, review, opts);
   if (!plan.installable) throw refuse(plan.refusal!, plan.blocked ? 422 : 409);
   if (opts.expectPlan !== plan.planDigest) throw refuse("the project has changed since the plan — plan again and confirm what it shows", 409);
 
@@ -799,35 +879,35 @@ export function applyPluginImport(
     const p = skills.get(s.name)!;
     return prepareSkillWrite(tenant, where, s, { expect: s.digest, expectPlan: p.planDigest, overwrite: !!p.clash?.folder, by: opts.by, now, plugin, leaving: leaving(p.dir) }).batch;
   });
-  const shelf = shelfOf(tenant, where, "tool");
-  if (review.tools.length) fs.mkdirSync(shelf, { recursive: true });
   const root = rootOf(tenant, where);
-  for (const t of review.tools) {
-    const files = [{ path: "tool.md", content: t.content }];
+  for (const part of foldersOf(review)) {
+    const shelf = shelfOf(tenant, where, part.kind);
+    const dir = dirOf(where, part.kind, part.name);
+    fs.mkdirSync(shelf, { recursive: true });
     const record = {
       format: RECORD_FORMAT,
       version: 1,
       source: review.format,
-      originalName: t.server,
-      name: t.name,
+      originalName: part.original,
+      name: part.name,
       importedAt: now.toISOString(),
       ...(opts.by ? { by: opts.by } : {}),
       digest: review.digest,
-      accepted: review.findings.filter((f) => f.level === "confirm" && f.message.startsWith(shown(t.server))).map((f) => ({ rule: f.rule, file: f.file })),
+      accepted: review.findings.filter((f) => f.level === "confirm").map((f) => ({ rule: f.rule, file: f.file, ...(f.line ? { line: f.line } : {}) })),
       plugin,
-      files: fileHashes(files),
+      files: { ...leaving(dir), ...fileHashes(part.files) },
     };
     const batch: ImportBatch = { writes: new Map(), reviewed: [], changes: [], written: [] };
-    for (const f of [...files, { path: SKILL_IMPORT_RECORD, content: `${JSON.stringify(record, null, 2)}\n` }]) {
-      const abs = path.join(shelf, t.name, f.path);
-      const before = bytesAt(shelf, `${t.name}/${f.path}`);
-      if ((before && sha(before)) !== seen.get(`${t.name}/${f.path}`)) throw refuse(`tools/${t.name}/${f.path} changed while the plugin was being imported — plan again`, 409);
+    for (const f of [...part.files, { path: SKILL_IMPORT_RECORD, content: `${JSON.stringify(record, null, 2)}\n` }]) {
+      const abs = path.join(shelf, part.name, f.path);
+      const before = bytesAt(shelf, `${part.name}/${f.path}`);
+      if ((before && sha(before)) !== seen.get(`${dir}/${f.path}`)) throw refuse(`${dir}/${f.path} changed while the plugin was being imported — plan again`, 409);
       const after = Buffer.from(f.content);
       if (before?.equals(after)) continue;
       batch.writes.set(path.relative(root, abs), { bytes: after, mode: 0o644, executable: false });
       batch.reviewed.push(before && sha(before));
-      batch.changes.push(revisionFile(`tools/${t.name}/${f.path}`, before, after));
-      batch.written.push(`${plan.parts.find((p) => p.kind === "tool" && p.name === t.name)!.dir}/${f.path}`);
+      batch.changes.push(revisionFile(`${part.kind}s/${part.name}/${f.path}`, before, after));
+      batch.written.push(`${dir}/${f.path}`);
     }
     batches.push(batch);
   }
@@ -906,6 +986,8 @@ function uses(tenant: string, workspace: string, plugin: InstalledPlugin): Plugi
   const agents = path.join(workspaceDir(tenant, workspace), "agents");
   if (!fs.existsSync(agents)) return [];
   const out: PluginRemovalPlan["usedBy"] = [];
+  // A hook the project's or the organization's AGENTS.md turns on is every agent's.
+  const everywhere = [workspaceDir(tenant, workspace), accountDir(tenant)].flatMap((d) => hookNames(readAgentsMd(d)?.data?.hooks));
   for (const agent of fs.readdirSync(agents).sort()) {
     const bytes = bytesAt(agents, `${agent}/agent.md`);
     if (!bytes) continue;
@@ -915,7 +997,7 @@ function uses(tenant: string, workspace: string, plugin: InstalledPlugin): Plugi
     } catch {
       continue;
     }
-    const named = { skill: refNames(agentFront.skills), tool: ownToolNames(agentFront) };
+    const named = { skill: refNames(agentFront.skills), tool: ownToolNames(agentFront), hook: [...hookNames(agentFront.hooks), ...everywhere] };
     for (const p of plugin.parts) if (named[p.kind].includes(p.name)) out.push({ agent, kind: p.kind, name: p.name });
   }
   return out;

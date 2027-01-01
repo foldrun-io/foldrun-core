@@ -427,6 +427,7 @@ export const HOOK_EVENTS = [
   "webhook.before", "run.before", "run.after", "failure.before",
   "approval.before", "approval.after", "secret.before", "network.before",
   "notify.before", "deploy.before", "deploy.after",
+  "plugin",
 ] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 export const HOOK_CAN = ["ask"] as const;
@@ -434,7 +435,7 @@ export const HOOK_CAN = ["ask"] as const;
 export const HOOK_ASK_EVENTS: readonly HookEvent[] = ["tool.before", "agent.before"];
 
 const HOOK: FieldSpec[] = [
-  { key: "on", place: "hooks", type: "string", validated: true, values: HOOK_EVENTS, help: "tool.before | tool.after | agent.before | agent.after | model.before | model.after (each model call, and its reply) | subagent.before | subagent.after (work handed to a sub-agent, and back) | memory.before (a lesson saved to memory/) | compaction.before (a long conversation about to be shortened) | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door) | run.after (a run ended) | failure.before (an agent failed, before a retry or rescue) | approval.before | approval.after (a person decides a gate) | secret.before (a secret is filled into a request) | network.before (the sandbox reaches a new site) | notify.before (an alert or notify: message is about to leave) | deploy.before | deploy.after (a project is deployed)" },
+  { key: "on", place: "hooks", type: "string", validated: true, values: HOOK_EVENTS, help: "plugin (the events are in hooks.json beside it, in the open Agent Plugins format) | tool.before | tool.after | agent.before | agent.after | model.before | model.after (each model call, and its reply) | subagent.before | subagent.after (work handed to a sub-agent, and back) | memory.before (a lesson saved to memory/) | compaction.before (a long conversation about to be shortened) | webhook.before (a flow's webhook, before any run) | run.before (before any new run, at every door) | run.after (a run ended) | failure.before (an agent failed, before a retry or rescue) | approval.before | approval.after (a person decides a gate) | secret.before (a secret is filled into a request) | network.before (the sandbox reaches a new site) | notify.before (an alert or notify: message is about to leave) | deploy.before | deploy.after (a project is deployed)" },
   { key: "tool", type: "string", validated: true, help: "only on tool events" },
   { key: "timeout", type: "number", validated: true, help: "seconds, 1 to 120 (a webhook.before hook, and every hook foldrun runs outside a sandbox — run.*, failure.before, approval.*, secret.before, network.before, notify.before, deploy.*: 1 to 3, default 1)" },
   { key: "secrets", place: "secrets", type: "list", validated: true, help: "secret names the hook is handed — a tool or agent hook: among the agent's own, in its environment; a webhook.before hook: from the vault, as req.secrets (never one bound to sites); a run.*, failure.before, approval.*, secret.before, network.before, notify.before or deploy.* hook: none" },

@@ -24,7 +24,7 @@ import { isGrpcTool, isProtoFileRef } from "./grpc-tools.ts";
 import { toolSort, type ToolSort } from "./tool-sort.ts";
 import { KINDS } from "./kinds.ts";
 import { isUtf8 } from "node:buffer";
-import { attachmentSent, isSkillAsset, type SentFile } from "./deploy-file.ts";
+import { attachmentSent, HOOK_PROGRAM, isSkillAsset, type SentFile } from "./deploy-file.ts";
 import { registerTreeReader, revisionFile, type RevisionFile } from "./history.ts";
 import { workspaceDir, accountDir } from "./places.ts";
 import {
@@ -55,7 +55,7 @@ function assertLibraryPath(kind: LibraryKind, rel: string) {
   const norm = path.normalize(rel);
   assertCanonicalCase(norm);
   if (norm.startsWith("..") || path.isAbsolute(norm)) throw new Error(`illegal path: ${rel}`);
-  if (!LIBRARY_TEXT_EXT.test(norm) && !isSkillAsset(`${kind}/${norm}`)) throw new Error(`unsupported file type: ${rel}`);
+  if (!LIBRARY_TEXT_EXT.test(norm) && !isSkillAsset(`${kind}/${norm}`) && !HOOK_PROGRAM.test(`${kind}/${norm}`)) throw new Error(`unsupported file type: ${rel}`);
   // A flat tool is a lone .md; a folder tool is tool.md plus the code it
   // runs, so anything is allowed one level down inside a tool's own folder.
   // (A flat tool's .graphql documents sit beside it in tools/, FOL-679.)

@@ -131,6 +131,8 @@ export interface LoopOptions {
    *  call — what they add goes with the results; `continue: false` ends the
    *  loop (the SDK's event and shape). */
   batch: HookFn[];
+  /** Asked when the model ends its turn: a reason sends it back to work. */
+  stop: HookFn[];
   /** PreCompact: before a summary is asked for. `customInstructions` in an
    *  answer is added to the summary request (foldrun's own field). */
   preCompact: HookFn[];
@@ -371,6 +373,7 @@ export function readOptions(options: Json, engine = "foldrun"): LoopOptions {
     pre: hookFns(options.hooks, "PreToolUse"),
     post: hookFns(options.hooks, "PostToolUse"),
     batch: hookFns(options.hooks, "PostToolBatch"),
+    stop: hookFns(options.hooks, "Stop"),
     preCompact: hookFns(options.hooks, "PreCompact"),
     canUseTool: typeof options.canUseTool === "function" ? (options.canUseTool as CanUseTool) : null,
     outer: (options.abortController as AbortController | undefined)?.signal ?? null,
@@ -434,7 +437,7 @@ export async function decide(o: LoopOptions, name: string, id: string, input: Js
 export async function after(o: LoopOptions, name: string, id: string, input: Json, outcome: ToolOutcome, sessionId: string, signal: AbortSignal): Promise<string[]> {
   const added: string[] = [];
   for (const hook of o.post) {
-    const out = await hook({ hook_event_name: "PostToolUse", session_id: sessionId, cwd: o.cwd, tool_name: name, tool_input: input, tool_response: outcome.text, tool_use_id: id }, id, { signal });
+    const out = await hook({ hook_event_name: "PostToolUse", session_id: sessionId, cwd: o.cwd, tool_name: name, tool_input: input, tool_response: outcome.text, is_error: outcome.isError === true, tool_use_id: id }, id, { signal });
     const context = (out as { hookSpecificOutput?: { additionalContext?: string } } | undefined)?.hookSpecificOutput?.additionalContext;
     if (context) added.push(context);
   }

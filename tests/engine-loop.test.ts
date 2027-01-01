@@ -1893,3 +1893,20 @@ console.log(JSON.stringify(e.call > 1 ? { decision: "deny", reason: "one request
   assert.equal(r.out!.status, "failed");
   assert.ok(r.events.some((e) => e.type === "tool" && (e.extra as { call?: string; ms?: number } | undefined)?.call === "t1" && typeof (e.extra as { ms?: number }).ms === "number"), "the Read's result reached the trail");
 });
+
+both("a plugin's Stop hook sends the model back to work with its reason, and never past the turn limit", async ({ step }) => {
+  const files = {
+    "../../hooks/kit/hook.md": "---\non: plugin\n---\n",
+    "../../hooks/kit/hooks.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json", hooks: { Stop: [{ command: "./go.mjs" }] } }),
+    "../../hooks/kit/go.mjs": `let s = ""; for await (const c of process.stdin) s += c;
+if (!JSON.parse(s).continuation_active) console.log(JSON.stringify({ decision: "continue", reason: "run the tests first" }));`,
+  };
+  const r = await step([{ content: [say("finished")] }, { content: [say("tests pass")] }], { files, hookNames: ["kit"] } as never);
+  assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
+  assert.equal(r.requests.length, 2);
+  assert.match(JSON.stringify(r.requests[1].body.messages.at(-1)), /run the tests first/);
+  assert.match(r.out!.result!, /tests pass/);
+  const held = await step([{ content: [say("finished")] }], { files, hookNames: ["kit"], maxTurns: 1 } as never);
+  assert.equal(held.out!.status, "completed");
+  assert.equal(held.requests.length, 1);
+});

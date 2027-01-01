@@ -42,6 +42,9 @@ export function fileBytes(file: SentFile): Buffer {
 // seeded nor read through the door — only rewritten by a run (2026-09-15).
 export const SCRIPT_EXT = /\.(py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml|env|md|[ct]sv)$/i;
 
+/** A program a hook folder brings by a plain name, as plugins do (`hooks/<name>/bin/check`): its first line says what runs it. */
+export const HOOK_PROGRAM = /^hooks\/[^/]+\/(?:[^/.][^/]*\/)*[A-Za-z0-9_-]+$/;
+
 export const SKILL_MEMBER = /^(?:agents\/[^/]+\/)?skills\/[^/]+\/.+/;
 
 // Only a folder skill has attachments. Its instructions, configuration and

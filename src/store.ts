@@ -92,7 +92,7 @@ import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimChars, trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
 import type { RunContext, RunInput, ConversationRecord, SessionMessage } from "./conversation.ts";
 import type { RunInputFile } from "./storage.ts";
-import { attachmentSent, deployFile, encodingProblem, fileBytes, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
+import { attachmentSent, deployFile, encodingProblem, fileBytes, HOOK_PROGRAM, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { replaceSource, recoverDeploy, deployGeneration } from "./deploy-journal.ts";
 import { readPlain, UnsafeFileError } from "./safe-open.ts";
 
@@ -2936,6 +2936,7 @@ function validateSourcePath(rel: string, existing: boolean) {
   if (/^agents\/[^/]+\/skills\/[^/]+\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
   // hooks/<name>/hook.md and run.mjs (FOL-739 follow-up): the dashboard's New hook and its editor write here, as a deploy does.
   if (/^(skills|memory|knowledge|tools|state|hooks)\//.test(norm) && SCRIPT_EXT.test(norm)) return norm;
+  if (HOOK_PROGRAM.test(norm)) return norm;
   if (/^(agents|flows|evals)\//.test(norm) && norm.endsWith(".md")) return norm;
   throw new Error(`not an editable path: ${rel}`);
 }
