@@ -680,3 +680,15 @@ test("a plugin's scripts are written as files that may run", () =>
     assert.ok(mode("hooks/acme-guard/hooks/check"));
     assert.equal(mode("hooks/acme-guard/hook.md"), 0);
   }));
+
+test("planning writes nothing, not even to an old AGENTS.md", () =>
+  withData(() => {
+    const old = "---\nmdagent_version: 1\nhooks: [x]\n---\n";
+    const files = [path.join(process.env.FOLDRUN_DATA!, "acme/AGENTS.md"), desk("AGENTS.md")];
+    install(HOOKED, LIBRARY);
+    fs.mkdirSync(desk("agents/clerk"), { recursive: true });
+    for (const f of files) fs.writeFileSync(f, old);
+    planPluginImport("acme", LIBRARY, reviewPlugin(read(HOOKED), { target: "library" }));
+    planPluginRemoval("acme", LIBRARY, "acme.guard");
+    for (const f of files) assert.equal(fs.readFileSync(f, "utf8"), old);
+  }));

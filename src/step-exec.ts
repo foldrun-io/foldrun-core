@@ -585,7 +585,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const texts: string[] = [];
   // An answer a Stop hook sent back whose message has not been read yet (the
   // SDK asks a hook beside its stream): skipped when it comes.
-  const sentBack = { text: "" };
+  // `held`: blocks that may be its start, until the whole of it was read.
+  const sentBack = { text: "", held: [] as string[] };
 
   fs.mkdirSync(path.join(agentDir, "outputs"), { recursive: true });
   fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
@@ -1362,7 +1363,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                   // its JSON and its checks are what it says from here on.
                   const last = (hookInput as { last_assistant_message?: unknown }).last_assistant_message;
                   const said = typeof last === "string" ? last.trim() : "";
-                  sentBack.text = said && !texts.join("\n").includes(said) && !texts.some((t) => said.includes(t.trim()) && t.trim()) ? said : "";
+                  const read = [...texts, ...sentBack.held];
+                  sentBack.text = said && !read.join("\n").includes(said) && !read.some((t) => said.includes(t.trim()) && t.trim()) ? said : "";
+                  sentBack.held = [];
                   texts.length = 0;
                   for (const r of goOn) record({ hook: r.hook, event: "plugin", did: "note", reason: `asked the agent to go on: ${r.answer.reason}`, ms: r.ms });
                   return { decision: "block" as const, reason: goOn.map((r) => r.answer.reason).join("\n\n") };
@@ -1770,10 +1773,13 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           // the step's result. (The SDK forwards only tool blocks by default.)
           if (via) continue;
           // Block by block from its start: anything else is the next answer.
-          if (sentBack.text.startsWith(block.text.trim())) sentBack.text = sentBack.text.slice(block.text.trim().length).trimStart();
-          else {
+          if (sentBack.text.startsWith(block.text.trim())) {
+            sentBack.text = sentBack.text.slice(block.text.trim().length).trimStart();
+            sentBack.held = sentBack.text ? [...sentBack.held, block.text] : [];
+          } else {
+            texts.push(...sentBack.held, block.text);
             sentBack.text = "";
-            texts.push(block.text);
+            sentBack.held = [];
           }
           emit("text", block.text);
         } else if (block.type === "tool_use") {
@@ -1935,6 +1941,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       "the model stream ended without a result — the model process likely died (out of memory?)",
     );
   }
+  // Only the start of the one sent back: an answer of its own after all.
+  texts.push(...sentBack.held);
   // agent.after hooks watch the reply, and may rewrite it. One that fails is
   // recorded and the reply stands: the work it describes is done.
   if (status === "completed") {

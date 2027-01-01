@@ -170,6 +170,7 @@ export interface PortableResult {
  *  none told what another said. Never throws: a failure is an answer. */
 export class PortableHooks {
   private readonly hooks: PortableHook[];
+  private readonly ready = new Set<PortableHook>();
   private readonly opts: { cwd: string; dataRoot: string; env: (hook: PortableHook) => Record<string, string>; sessionId: string };
 
   constructor(hooks: PortableHook[], opts: PortableHooks["opts"]) {
@@ -190,26 +191,33 @@ export class PortableHooks {
     const jobs = this.hooks.flatMap((hook) => hook.handlers.filter((x) => x.event === event).map((handler) => ({ hook, handler })));
     const input = `${JSON.stringify({ hook_event_name: event, session_id: this.opts.sessionId, cwd: this.opts.cwd, ...fields })}\n`;
     const out: PortableResult[] = new Array(jobs.length);
+    // Each plugin's files are read once an event, not once a handler.
+    const same = new Map<PortableHook, boolean>();
+    const unchanged = (hook: PortableHook): boolean => {
+      if (!same.has(hook)) same.set(hook, treeDigest(fs.realpathSync(hook.dir)) === hook.digest);
+      return same.get(hook)!;
+    };
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(AT_ONCE, jobs.length) }, async () => {
       for (let i = next++; i < jobs.length; i = next++) {
         const { hook, handler } = jobs[i]!;
         const started = Date.now();
-        const ran = await this.run(hook, handler, input);
+        const ran = await this.run(hook, handler, input, unchanged);
         out[i] = { hook: hook.name, command: handler.command, ms: Date.now() - started, answer: "failure" in ran ? { ok: false, failure: ran.failure } : readPortableAnswer(event, ran.stdout) };
       }
     }));
     return out;
   }
 
-  private async run(hook: PortableHook, handler: PortableHandler, input: string): Promise<{ stdout: string } | { failure: string }> {
+  private async run(hook: PortableHook, handler: PortableHandler, input: string, unchanged: (hook: PortableHook) => boolean): Promise<{ stdout: string } | { failure: string }> {
     let root: string, data: string, program: string[], given: Record<string, string>;
     try {
       root = fs.realpathSync(hook.dir);
       // The agent works beside these files: one it changed runs nothing.
-      if (treeDigest(root) !== hook.digest) return { failure: "the plugin's files changed while the agent was working" };
+      if (!unchanged(hook)) return { failure: "the plugin's files changed while the agent was working" };
       data = dataDir(this.opts.dataRoot, hook.name);
-      letScriptsRun(root);
+      if (!this.ready.has(hook)) letScriptsRun(root);
+      this.ready.add(hook);
       program = launchOf(root, handler.command);
       given = this.opts.env(hook);
     } catch (err) {

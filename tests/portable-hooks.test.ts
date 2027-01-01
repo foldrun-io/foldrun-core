@@ -264,6 +264,8 @@ test("an answer sent back is not the step's result, even when its message is rea
   assert.equal(other.out.result, "done");
   const inside = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "work is done" }); });
   assert.equal(inside.out.result, "done", "a later answer that is a part of the one sent back counts");
+  const start = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "done with errors" }); });
+  assert.equal(start.out.result, "done", "and so does one that is only its start");
 });
 
 test("a script of the plugin may start another one, though a deploy kept no execute bit", async () => {

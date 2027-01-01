@@ -43,7 +43,7 @@ import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { applicableSkills, skillsInScope } from "./runner.ts";
 import { hookNames } from "./hooks.ts";
-import { readAgentsMd } from "./agents-md-read.ts";
+import { readAgentsMdKeys } from "./agents-md.ts";
 import { parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, pluginCwdProblem, pluginPath, PLUGIN_PLACES, type PortableEvent } from "./portable-hooks.ts";
 import { HOOK_PROGRAM, SCRIPT_EXT, type DeployFile } from "./deploy-file.ts";
 import { readPlain } from "./safe-open.ts";
@@ -760,7 +760,7 @@ function hookTaken(tenant: string, where: SkillImportWhere, name: string, shelf:
   if ("workspace" in where) return fs.existsSync(path.join(libraryDir(tenant, "hooks"), name)) ? `"${name}" is a shared hook of the organization, and this one would take its place` : null;
   // A project may not hold a hook of the name the organization turns on for
   // everyone (hooks.ts resolveHooks): its agents would stop starting.
-  if (!hookNames(readAgentsMd(accountDir(tenant))?.data?.hooks).includes(name)) return null;
+  if (!hookNames(readAgentsMdKeys(accountDir(tenant)).hooks).includes(name)) return null;
   const project = listWorkspaceNames(tenant).find((w) => fs.existsSync(path.join(workspaceDir(tenant, w), "hooks", name)));
   return project ? `the organization turns on the hook "${name}", and the project ${project} has one of its own by that name: its agents would stop` : null;
 }
@@ -1130,7 +1130,7 @@ function uses(tenant: string, workspace: string, plugin: InstalledPlugin): Plugi
   if (!fs.existsSync(agents)) return [];
   const out: PluginRemovalPlan["usedBy"] = [];
   // A hook the project's or the organization's AGENTS.md turns on is every agent's.
-  const everywhere = [workspaceDir(tenant, workspace), accountDir(tenant)].flatMap((d) => hookNames(readAgentsMd(d)?.data?.hooks));
+  const everywhere = [workspaceDir(tenant, workspace), accountDir(tenant)].flatMap((d) => hookNames(readAgentsMdKeys(d).hooks));
   for (const agent of fs.readdirSync(agents).sort()) {
     const bytes = bytesAt(agents, `${agent}/agent.md`);
     if (!bytes) continue;
