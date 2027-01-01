@@ -903,7 +903,10 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     }
     context.push(...asked.context);
     // After the results: what hooks add, then what the person sent meanwhile.
-    const content: Block[] = [...results, ...context.map((c) => ({ type: "text", text: c })), ...steered()];
+    const sent = steered();
+    // The person asked for something new: its Stop is a first one again.
+    if (sent.length) stopActive = false;
+    const content: Block[] = [...results, ...context.map((c) => ({ type: "text", text: c })), ...sent];
     messages.push({ role: "user", content });
     yield { type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: sessionId };
   }

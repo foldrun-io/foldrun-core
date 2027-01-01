@@ -554,3 +554,34 @@ test("a server whose folder does not come along is left out at review", () => {
   assert.match(reasons(r("${PLUGIN_ROOT}/server/")), /no file of that folder can be imported/);
   for (const cwd of ["./", "./ok", "${PLUGIN_ROOT}", "${PLUGIN_ROOT}/ok", "${PLUGIN_DATA}/new"]) assert.equal(r(cwd).tools.length, 1, cwd);
 });
+
+test("a removal names the agents that use a part, however their file groups its fields, and in every project for the library's", () =>
+  withData(() => {
+    const agent = (ws: string, name: string, front: string) => {
+      const dir = path.join(path.dirname(desk("")), ws, "agents", name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "agent.md"), `---\nname: ${name}\n${front}\n---\nHi\n`);
+    };
+    install(HOOKED, LIBRARY);
+    const before = planPluginRemoval("acme", LIBRARY, "acme.guard");
+    agent("desk", "clerk", "guardrail: { hooks: [acme-guard] }");
+    agent("shop", "seller", "hooks: [acme-guard]");
+    const plan = planPluginRemoval("acme", LIBRARY, "acme.guard");
+    assert.deepEqual(plan.usedBy, [
+      { workspace: "desk", agent: "clerk", kind: "hook", name: "acme-guard" },
+      { workspace: "shop", agent: "seller", kind: "hook", name: "acme-guard" },
+    ]);
+    refused(() => removePlugin("acme", LIBRARY, "acme.guard", { expectPlan: before.planDigest }), /what uses it/, 409);
+    fs.mkdirSync(path.join(path.dirname(desk("")), "shop", "hooks", "acme-guard"), { recursive: true });
+    assert.equal(planPluginRemoval("acme", LIBRARY, "acme.guard").usedBy.length, 1, "the shop has its own hook of that name");
+  }));
+
+test("a server given a file that stays behind is left out at review", () => {
+  const big = "x".repeat(600 * 1024);
+  const r = (spec: object) => reasons(reviewPlugin(read({ ...PLUGIN, "mcp.json": servers({ db: { type: "stdio", ...spec } }), "server.mjs": big, "bin/server.mjs": big, "ok.mjs": "" }), { target: "project" }));
+  assert.match(r({ command: "node", args: ["server.mjs"] }), /it uses server\.mjs/);
+  assert.match(r({ command: "node", args: ["./server.mjs"], cwd: "./" }), /it uses server\.mjs/);
+  assert.match(r({ command: "node", args: ["--import=${PLUGIN_ROOT}/bin/server.mjs", "ok.mjs"] }), /it uses bin\/server\.mjs/);
+  assert.match(r({ command: "node", args: ["ok.mjs"], env: { X: "${PLUGIN_ROOT}/server.mjs" } }), /it uses server\.mjs/);
+  assert.doesNotMatch(r({ command: "node", args: ["ok.mjs"] }), /it uses/);
+});

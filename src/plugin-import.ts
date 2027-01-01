@@ -30,7 +30,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import matter, { opensFrontmatter } from "./matter.ts";
+import matter, { configMatter, opensFrontmatter } from "./matter.ts";
 import { PackageError } from "./package.ts";
 import { scanFiles } from "./scan.ts";
 import { accountDir, workspaceDir } from "./places.ts";
@@ -185,7 +185,8 @@ export interface PluginRemovalPlan {
   /** Changed since it was installed, or added beside it: kept. */
   kept: string[];
   /** Agents of the project that name a part: they have to be changed too. */
-  usedBy: { agent: string; kind: PluginPartKind; name: string }[];
+  /** `workspace`: the project the agent is in, for a plugin of the library. */
+  usedBy: { workspace?: string; agent: string; kind: PluginPartKind; name: string }[];
   planDigest: string;
 }
 
@@ -632,6 +633,10 @@ function toolFrom(server: string, name: string, given: unknown, m: Manifest, src
       const at = /^(?:\.|\$\{PLUGIN_ROOT\})(?:\/(.*))?$/s.exec((raw.cwd as string | undefined) ?? "./");
       const folder = at ? path.posix.normalize(at[1] || ".").replace(/\/$/, "") : ".";
       if (folder !== "." && !tree.files.some((f) => f.path.startsWith(`${folder}/`))) return no(`it starts in ${shown(folder)}, and no file of that folder can be imported`);
+      // A file it is given that stays behind (too large, not text): it could not start, or not work.
+      const given = [...args, ...env.map(([, v]) => v)].flatMap((t) => [path.posix.join(folder, t), ...[...t.matchAll(/\$\{PLUGIN_ROOT\}\/([^\s:;,"']+)/g)].map((x) => path.posix.normalize(x[1]!))]);
+      const missing = given.find((f) => tree.lost.has(f));
+      if (missing) return no(`it uses ${shown(missing)}, which cannot be imported (${tree.lost.get(missing)})`);
       files.push(...tree.files);
     }
     if (own || format === "agent-plugins") fields.push(["plugin", plugin], ...(raw.cwd !== undefined ? [["cwd", raw.cwd] as [string, unknown]] : []));
@@ -1055,7 +1060,13 @@ function planRemoval(tenant: string, where: SkillImportWhere, name: string): { p
     walk(path.join(rootOf(tenant, where), p.dir), p.dir);
   }
   kept.sort();
-  const usedBy = "workspace" in where ? uses(tenant, where.workspace, plugin) : [];
+  const usedBy = "workspace" in where
+    ? uses(tenant, where.workspace, plugin)
+    : listWorkspaceNames(tenant).sort().flatMap((workspace) => {
+        // A project's own part of the same name is the one its agents get.
+        const own = (p: PluginPart) => [p.name, `${p.name}.md`].some((n) => fs.existsSync(path.join(workspaceDir(tenant, workspace), `${p.kind}s`, n)));
+        return uses(tenant, workspace, { ...plugin, parts: plugin.parts.filter((p) => !own(p)) }).map((u) => ({ workspace, ...u }));
+      });
   const planDigest = sha(JSON.stringify([plugin, [...remove], kept, usedBy]));
   return { plan: { name, ...(plugin.version ? { version: plugin.version } : {}), removed: [...remove.keys()], kept, usedBy, planDigest }, remove };
 }
@@ -1101,7 +1112,7 @@ function uses(tenant: string, workspace: string, plugin: InstalledPlugin): Plugi
     if (!bytes) continue;
     let agentFront: Obj;
     try {
-      agentFront = matter(bytes.toString("utf8")).data as Obj;
+      agentFront = configMatter(bytes.toString("utf8")).data as Obj;
     } catch {
       continue;
     }

@@ -1945,3 +1945,28 @@ readline.createInterface({ input: process.stdin }).on("line", (l) => {
   assert.equal(gone.out!.status, "failed");
   assert.equal(gone.requests.length, 0);
 });
+
+both("a message sent while a Stop hook's extra work runs starts a new count: the next Stop is a first one", async ({ loop }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stop-steer-"));
+  fs.writeFileSync(path.join(dir, "a.txt"), "hi");
+  const model = await fakeModel([
+    { content: [say("finished")] },
+    { content: [use("t1", "Read", { file_path: path.join(dir, "a.txt") })] },
+    { content: [say("both done")] },
+  ]);
+  const active: boolean[] = [];
+  const queue: string[] = [];
+  const Stop = [{ hooks: [async (i: { stop_hook_active: boolean }) => {
+    active.push(i.stop_hook_active);
+    if (active.length > 1) return {};
+    return { decision: "block", reason: "check it" };
+  }] }];
+  const PreToolUse = [{ hooks: [async () => { queue.push("and one more thing"); return {}; }] }];
+  try {
+    for await (const _ of loop({ prompt: "go", options: { cwd: dir, model: "m", tools: ["Read"], env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" }, hooks: { Stop, PreToolUse }, steer: () => queue.splice(0) } } as never)) void _;
+    assert.match(JSON.stringify(model.requests[2].body.messages.at(-1)), /one more thing/);
+    assert.deepEqual(active, [false, false]);
+  } finally {
+    await model.close();
+  }
+});
