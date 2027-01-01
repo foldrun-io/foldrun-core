@@ -667,7 +667,7 @@ function toolFrom(server: string, name: string, given: unknown, m: Manifest, src
       if (program !== null && !tree.files.some((f) => f.path === program)) return no(`the plugin has no program ${shown(raw.command)} that can be imported${tree.lost.has(program) ? ` (${tree.lost.get(program)})` : ""}`);
       if (program !== null && !runnerOf(program, tree.files.find((f) => f.path === program)!.content)) return no(NO_RUNNER(raw.command));
       // It starts there, and a folder none of whose files came is not there.
-      const at = /^(?:\.|\$\{PLUGIN_ROOT\})(?:\/(.*))?$/s.exec((raw.cwd as string | undefined) ?? "./");
+      const at = /^(?:\.|\$\{PLUGIN_ROOT\})(?:\/([\s\S]*))?$/.exec((raw.cwd as string | undefined) ?? "./");
       const folder = at ? path.posix.normalize(at[1] || ".").replace(/\/$/, "") : ".";
       if (folder !== "." && !tree.files.some((f) => f.path.startsWith(`${folder}/`))) return no(`it starts in ${shown(folder)}, and no file of that folder can be imported`);
       // A file it is given that stays behind (too large, not text): it could not start, or not work.
