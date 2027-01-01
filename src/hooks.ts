@@ -249,7 +249,13 @@ function readPluginHook(dir: string, scope: HookDef["scope"], name: string, data
   } catch (err) {
     return { error: `hooks/${name}: on: plugin needs its ${PORTABLE_HOOKS_FILE} and plain files beside it (${(err as Error).message})` };
   }
-  const read = parsePortableHooks(text, (rel) => fs.lstatSync(path.join(dir, rel), { throwIfNoEntry: false })?.isFile() === true);
+  const read = parsePortableHooks(text, (rel) => {
+    try {
+      return fs.lstatSync(path.join(dir, rel)).isFile();
+    } catch {
+      return false; // not there, or a folder of its path is a file
+    }
+  });
   if ("error" in read) return { error: `hooks/${name}/${PORTABLE_HOOKS_FILE}: ${read.error}` };
   return {
     name, dir, scope, on: "plugin", timeoutSec,

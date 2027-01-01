@@ -416,7 +416,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   // plugin they will not find beside them.
   if (hook || tools.some((t) => t.files.length)) {
     // Scanned whole: what one folder leaves out for its own file, another may hold.
-    findings.push(...treeFindings(own, treeOf(src, `${shelf}tools/${own}`, []).files));
+    findings.push(...treeFindings(own, treeOf(src, `${shelf}tools/${own}`, []).files, findings));
     const { lost } = treeOf(src, `${shelf}tools/${own}`, [...(hook ? ["hook.md"] : []), ...(tools.some((t) => t.files.length) ? ["tool.md"] : [])]);
     for (const [f, why] of lost) findings.push({ rule: "import/left-out", level: "confirm", file: shown(f), message: `not beside the plugin's programs: ${why}` });
   }
@@ -487,12 +487,15 @@ function treeOf(src: PluginSource, dir: string, ours: string[]): { files: Deploy
 const lostFile = (given: string[], folder: string, lost: ReadonlyMap<string, string>): string | undefined =>
   given.flatMap((t) => [path.posix.join(folder, t), ...[...t.matchAll(/\$\{PLUGIN_ROOT\}\/([^\s:;,"']+)/g)].map((x) => path.posix.normalize(x[1]!))]).find((f) => lost.has(f));
 
-/** The scanner over a plugin's own programs: a stranger's scripts, as a skill's are. */
-function treeFindings(name: string, files: DeployFile[]): SkillFinding[] {
+/** The scanner over a plugin's own programs: a stranger's scripts, as a skill's
+ *  are; what a skill's own review already said (`known`) is not said twice. The
+ *  standard's `$schema` address names a format; nothing calls it. */
+function treeFindings(name: string, files: DeployFile[], known: SkillFinding[]): SkillFinding[] {
   const at = `skills/${name}/scripts/`;
-  return scanFiles(files.filter((f) => !f.path.startsWith("skills/")).map((f) => ({ path: at + f.path, content: f.content })), { untrusted: true, skillImport: true })
+  return scanFiles(files.filter((f) => !/^skills\/[^/]+\/SKILL\.md$/.test(f.path)).map((f) => ({ path: at + f.path, content: /^(?:plugin|mcp|hooks)\.json$/.test(f.path) ? f.content.replace(/("\$schema"\s*:\s*")https:\/\/agent-plugins\.org\/schemas\/[\w./-]*"/g, '$1"') : f.content })), { untrusted: true, skillImport: true })
     .filter((s) => !s.rule.startsWith("config/"))
-    .map((s) => ({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(at) ? s.file.slice(at.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }));
+    .map((s) => ({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(at) ? s.file.slice(at.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }))
+    .filter((f) => !known.some((k) => k.rule === f.rule && k.file === f.file && k.line === f.line));
 }
 
 /** hooks.json and the plugin's files, as a hook folder. Its programs may read

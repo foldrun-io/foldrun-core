@@ -171,7 +171,7 @@ export interface PortableResult {
 export class PortableHooks {
   private readonly hooks: PortableHook[];
   private readonly ready = new Set<PortableHook>();
-  private readonly opts: { cwd: string; dataRoot: string; env: (hook: PortableHook) => Record<string, string>; sessionId: string };
+  private readonly opts: { cwd: string; dataRoot: string; env: (hook: PortableHook) => Record<string, string>; sessionId: string; signal?: AbortSignal };
 
   constructor(hooks: PortableHook[], opts: PortableHooks["opts"]) {
     this.hooks = hooks;
@@ -202,7 +202,7 @@ export class PortableHooks {
       for (let i = next++; i < jobs.length; i = next++) {
         const { hook, handler } = jobs[i]!;
         const started = Date.now();
-        const ran = await this.run(hook, handler, input, unchanged);
+        const ran = this.opts.signal?.aborted ? { failure: STOPPED } : await this.run(hook, handler, input, unchanged);
         out[i] = { hook: hook.name, command: handler.command, ms: Date.now() - started, answer: "failure" in ran ? { ok: false, failure: ran.failure } : readPortableAnswer(event, ran.stdout) };
       }
     }));
@@ -226,7 +226,7 @@ export class PortableHooks {
     const fill = placesIn(root, data);
     // Python would write its cache into the plugin's folder, which has to stay as it was.
     const env = { ...given, PYTHONDONTWRITEBYTECODE: "1", PLUGIN_ROOT: root, PLUGIN_DATA: data };
-    return runProgram(program[0]!, [...program.slice(1), ...handler.args.map(fill)], { cwd: root, env, input, timeoutSec: hook.timeoutSec });
+    return runProgram(program[0]!, [...program.slice(1), ...handler.args.map(fill)], { cwd: root, env, input, timeoutSec: hook.timeoutSec, signal: this.opts.signal });
   }
 }
 
@@ -351,7 +351,10 @@ export function launchOf(root: string, command: string): string[] {
   return by ? [by === "node" ? process.execPath : by, file] : [file];
 }
 
-function runProgram(command: string, args: string[], o: { cwd: string; env: Record<string, string>; input: string; timeoutSec: number }): Promise<{ stdout: string } | { failure: string }> {
+/** What a handler cut off by the step's own end failed with. */
+const STOPPED = "the step was stopped";
+
+function runProgram(command: string, args: string[], o: { cwd: string; env: Record<string, string>; input: string; timeoutSec: number; signal?: AbortSignal }): Promise<{ stdout: string } | { failure: string }> {
   return new Promise((resolve) => {
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -375,9 +378,12 @@ function runProgram(command: string, args: string[], o: { cwd: string; env: Reco
       if (ended) return;
       ended = true;
       clearTimeout(timer);
+      o.signal?.removeEventListener("abort", stop);
       killAll();
       resolve(r);
     };
+    const stop = () => end({ failure: STOPPED });
+    o.signal?.addEventListener("abort", stop, { once: true });
     const timer = setTimeout(() => end({ failure: `timed out after ${o.timeoutSec}s` }), o.timeoutSec * 1000);
     child.stdout.on("data", (b: Buffer) => {
       if ((size += b.length) > OUTPUT_MAX) end({ failure: "it printed more than a hook may" });

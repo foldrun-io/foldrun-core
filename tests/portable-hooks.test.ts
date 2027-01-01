@@ -43,7 +43,7 @@ ${out.startsWith("!") ? out.slice(1) : `process.stdout.write(${JSON.stringify(ou
 }
 const seen = (w: { log: string }) => (fs.existsSync(w.log) ? fs.readFileSync(w.log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 
-async function step(w: { ws: string; agentDir: string }, hookNames: string[], body: (fire: Fire, prompt: string) => Promise<void> = async () => {}, over: Partial<ExecOptions> = {}) {
+async function step(w: { ws: string; agentDir: string }, hookNames: string[], body: (fire: Fire, prompt: string) => Promise<void> = async () => {}, over: Partial<ExecOptions> = {}, model?: QueryFn) {
   const lines: string[] = [];
   let failure: unknown = null, ran = false;
   const query: QueryFn = ({ prompt, options }) => {
@@ -60,7 +60,7 @@ async function step(w: { ws: string; agentDir: string }, hookNames: string[], bo
     agentDir: w.agentDir, workspaceRoot: w.ws, libraryRoot: path.join(w.ws, "no-library"),
     prompt: "do the task", model: "haiku", systemPrompt: "s", allowed: ["Bash", "Read", "Write", "Edit"], mcpNames: [], mcpServers: {}, env: { PATH: process.env.PATH!, CRM_TOKEN: "s3cret" },
     hookNames, hookBase: { run_id: "r" }, emit: (_t, text) => lines.push(text), ...over,
-  }, query);
+  }, model ?? query);
   if (failure) throw failure;
   return { out, lines, ran };
 }
@@ -266,6 +266,17 @@ test("an answer sent back is not the step's result, even when its message is rea
   assert.equal(inside.out.result, "done", "a later answer that is a part of the one sent back counts");
   const start = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "done with errors" }); });
   assert.equal(start.out.result, "done", "and so does one that is only its start");
+  // Two blocks: the first was read before the hook ran, the second after it.
+  const query: QueryFn = ({ options }) => Object.assign((async function* () {
+    const say = (id: string, text: string) => ({ type: "assistant", message: { id, model: "m", content: [{ type: "text", text }], usage: { input_tokens: 1, output_tokens: 1 } }, parent_tool_use_id: null });
+    yield say("a", "first part");
+    await (options as any).hooks.Stop[0].hooks[0]({ hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "first part\nsecond part" }, "s", {});
+    yield say("a", "second part");
+    yield say("b", "the accepted answer");
+    yield { type: "result", subtype: "success", result: "", total_cost_usd: 0 };
+  })(), { async interrupt() {} });
+  const split = await step(w, ["kit"], undefined, {}, query);
+  assert.equal(split.out.result, "the accepted answer");
 });
 
 test("a script of the plugin may start another one, though a deploy kept no execute bit", async () => {
@@ -285,4 +296,23 @@ test("a handler whose environment cannot be made is a failed handler, never a th
   });
   const [r] = await hooks.fire("SessionStart");
   assert.match((r!.answer as { failure: string }).failure, /could not start: no room/);
+});
+
+test("a stop ends a handler that is running, and no model call follows", async () => {
+  const w = workspace();
+  plugin(w, "kit", { SessionStart: "!setInterval(() => {}, 1000);" });
+  const t = Date.now();
+  const r = await step(w, ["kit"], undefined, { stopRequested: () => Date.now() - t > 500 });
+  assert.ok(Date.now() - t < 6000, "not its whole timeout");
+  assert.equal(r.out.status, "failed");
+  assert.equal(r.ran, false);
+});
+
+test("hooks.json that looks for a program inside a file loads the rest", () => {
+  const w = workspace();
+  const dir = plugin(w, "kit", { PreToolUse: "" }, { file: "x" });
+  fs.writeFileSync(path.join(dir, "hooks.json"), json({ PreToolUse: [{ command: "./bin/PreToolUse" }], Stop: [{ command: "./file/check" }] }));
+  const def = readHookDef(dir, "workspace") as { handlers: unknown[]; skipped: string[] };
+  assert.equal(def.handlers.length, 1);
+  assert.equal(def.skipped.length, 1);
 });

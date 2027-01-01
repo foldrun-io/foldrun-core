@@ -303,6 +303,15 @@ export interface ExecOptions {
 
 /** How often the stop flag is read while a step runs. */
 export const STOP_POLL_MS = 2000;
+
+/** What of `said` was not read yet: the last blocks read may be its start. */
+function unread(said: string, read: string[]): string {
+  for (let k = 0; k < read.length; k++) {
+    let rest = said;
+    if (read.slice(k).every((t) => rest.startsWith(t.trim()) && ((rest = rest.slice(t.trim().length).trimStart()), true))) return rest;
+  }
+  return said;
+}
 /** The least a `verify:` gets when the step used up most of its `timeout:` —
  *  capped by the timeout itself, so the step and its check together never
  *  run past timeout + this. Under the isolated path's backstop (+60 s). */
@@ -663,16 +672,28 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // Hooks in the open Agent Plugins format (`on: plugin`). This step is one
   // session of theirs; what a plugin keeps lives in the project's state/.
   const pluginHooks = hooks.filter((h) => h.on === "plugin");
+  const pluginHalt = new AbortController();
   const plugins = new PortableHooks(
     pluginHooks.map((h): PortableHook => ({ name: h.name, dir: h.dir, digest: h.code, handlers: h.handlers ?? [], timeoutSec: h.timeoutSec })),
-    { cwd: path.resolve(agentDir), dataRoot: path.join(workspaceRoot, "state", "plugins"), sessionId: crypto.randomUUID(), env: (h) => hookEnv(opts.env, pluginHooks.find((x) => x.name === h.name)!) },
+    { cwd: path.resolve(agentDir), dataRoot: path.join(workspaceRoot, "state", "plugins"), sessionId: crypto.randomUUID(), signal: pluginHalt.signal, env: (h) => hookEnv(opts.env, pluginHooks.find((x) => x.name === h.name)!) },
   );
   const mcpServerNames = new Set(Object.entries(opts.mcpServers).filter(([, s]) => typeof s !== "function" && s.type !== "sdk").map(([n]) => n));
   /** Fire one event: its failures on the trail, and what the rest said. */
   const plugin = async (event: PortableEvent, fields: Record<string, unknown> = {}, tool?: string, via?: string) => {
     const said: (PortableResult & { answer: { ok: true } })[] = [];
     let failed: string | null = null;
-    for (const r of await plugins.fire(event, fields)) {
+    // A stop ends the handlers too, also before the loop's own clocks exist.
+    const stopped = () => {
+      try {
+        if (opts.stopRequested?.()) pluginHalt.abort();
+      } catch {
+        // an unreadable record is not a stop
+      }
+    };
+    stopped();
+    const clock = setInterval(stopped, STOP_POLL_MS);
+    const results = await plugins.fire(event, fields).finally(() => clearInterval(clock));
+    for (const r of results) {
       if (r.answer.ok) said.push(r as PortableResult & { answer: { ok: true } });
       else {
         failed ??= `hook ${r.hook} failed on ${event} (${r.command}: ${r.answer.failure})`;
@@ -764,6 +785,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   if (opts.command === undefined && pluginHooks.length) {
     const added = (await plugin("SessionStart")).context();
     const task = await plugin("UserPromptSubmit", { prompt });
+    if (pluginHalt.signal.aborted) {
+      emit("error", "stopped by a person while the agent was working");
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    }
     if (task.deny || task.failed) {
       emit("error", `${task.deny ?? task.failed}, so the agent is refused`);
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
@@ -1364,7 +1389,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                   const last = (hookInput as { last_assistant_message?: unknown }).last_assistant_message;
                   const said = typeof last === "string" ? last.trim() : "";
                   const read = [...texts, ...sentBack.held];
-                  sentBack.text = said && !read.join("\n").includes(said) && !read.some((t) => said.includes(t.trim()) && t.trim()) ? said : "";
+                  sentBack.text = unread(said, read);
                   sentBack.held = [];
                   texts.length = 0;
                   for (const r of goOn) record({ hook: r.hook, event: "plugin", did: "note", reason: `asked the agent to go on: ${r.answer.reason}`, ms: r.ms });
@@ -1449,6 +1474,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const endWith = (why: "timeout" | "stopped" | "pod-lost" | "limits" | "hook") => {
     if (ended) return;
     ended = why;
+    pluginHalt.abort();
     void q.interrupt().catch(() => {});
     timers.push(setTimeout(() => abort.abort(), INTERRUPT_GRACE_MS));
   };
