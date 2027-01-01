@@ -550,14 +550,15 @@ function modelShape(p: SupplyProvider, model: unknown) {
 function askInWords(json: Record<string, unknown>): boolean {
   const ask: string[] = [];
   const choice = json.tool_choice as { type?: unknown; name?: unknown } | null | undefined;
-  if (choice?.type === "none") {
+  // A named tool no longer offered leaves none to call: the others were excluded by the choice.
+  const gone = choice?.type === "tool" && !(Array.isArray(json.tools) && json.tools.some((t) => (t as { name?: unknown } | null)?.name === choice.name));
+  if (choice?.type === "none" || gone) {
     delete json.tools;
     delete json.tool_choice;
   } else if (choice?.type === "any" || choice?.type === "tool") {
     ask.push(choice.type === "tool" ? `You must answer by calling the tool ${JSON.stringify(choice.name)}, and no other tool.` : "You must answer by calling one of the tools.");
     if (choice.type === "tool" && Array.isArray(json.tools)) {
-      const named = json.tools.filter((t) => (t as { name?: unknown } | null)?.name === choice.name);
-      if (named.length) json.tools = named;
+      json.tools = json.tools.filter((t) => (t as { name?: unknown } | null)?.name === choice.name);
     }
     json.tool_choice = { ...choice, type: "auto" };
     delete (json.tool_choice as Record<string, unknown>).name;
@@ -573,7 +574,7 @@ function askInWords(json: Record<string, unknown>): boolean {
     const before = typeof json.system === "string" ? (json.system ? [{ type: "text", text: json.system }] : []) : Array.isArray(json.system) ? json.system : [];
     json.system = [...before, ...ask.map((text) => ({ type: "text", text }))];
   }
-  return ask.length > 0 || choice?.type === "none";
+  return ask.length > 0 || choice?.type === "none" || gone;
 }
 
 /**
@@ -615,11 +616,13 @@ export function shapeRequest(p: SupplyProvider, json: Record<string, unknown>): 
       changed = true;
     }
   }
-  // A tool the request names outright is needed now, deferred or not.
+  // A tool the request names outright is needed now, deferred or not; so is
+  // every tool when one must be called and all of them are deferred.
   const choice = json.tool_choice as { type?: unknown; name?: unknown } | null | undefined;
-  if (shape.askInWords && choice?.type === "tool" && Array.isArray(json.tools)) {
+  if (shape.askInWords && (choice?.type === "tool" || choice?.type === "any") && Array.isArray(json.tools)) {
+    const all = choice.type === "any" && json.tools.every((t) => t?.defer_loading);
     json.tools = json.tools.map((t) => {
-      if (t?.name !== choice.name || !t?.defer_loading) return t;
+      if (!t?.defer_loading || !(all || t.name === choice.name)) return t;
       const { defer_loading: _, ...now } = t;
       return now;
     });
