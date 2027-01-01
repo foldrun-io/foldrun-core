@@ -1142,12 +1142,13 @@ export function commitImport(tenant: string, where: SkillImportWhere, batches: I
 }
 
 /** Everything applySkillImport checks, and the writes it would make.
- *  `plugin`: the plugin it came in, kept in the skill's record. */
+ *  `plugin`: the plugin it came in, kept in the skill's record; `leaving`:
+ *  files of its last version, recorded until they are removed. */
 export function prepareSkillWrite(
   tenant: string,
   where: SkillImportWhere,
   review: SkillReview,
-  opts: { expect: string; expectPlan?: string; overwrite?: boolean; by?: string; now?: Date; plugin?: ImportedFrom },
+  opts: { expect: string; expectPlan?: string; overwrite?: boolean; by?: string; now?: Date; plugin?: ImportedFrom; leaving?: Record<string, string> },
 ): { plan: SkillImportPlan; record: SkillImportRecord; batch: ImportBatch } {
   assertReviewShape(review);
   const notes = Array.isArray(review.findings) ? review.findings.filter((f) => typeof f?.rule === "string" && f.rule.startsWith("import/")) : [];
@@ -1179,7 +1180,7 @@ export function prepareSkillWrite(
     ...(opts.by ? { by: opts.by } : {}),
     digest: review.digest,
     accepted: plan.findings.filter((f) => f.level === "confirm").map((f) => ({ rule: f.rule, file: f.file, ...(f.line ? { line: f.line } : {}) })),
-    ...(opts.plugin ? { plugin: opts.plugin, files: fileHashes(review.files) } : {}),
+    ...(opts.plugin ? { plugin: opts.plugin, files: { ...opts.leaving, ...fileHashes(review.files) } } : {}),
   };
   const all = [...review.files, { path: SKILL_IMPORT_RECORD, content: `${JSON.stringify(record, null, 2)}\n` }];
 

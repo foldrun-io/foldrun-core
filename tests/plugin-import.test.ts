@@ -42,7 +42,7 @@ function withData(body: (root: string) => void) {
 
 type Files = Record<string, string | Buffer | object>;
 const bytes = (d: string | Buffer | object) => (Buffer.isBuffer(d) ? d : Buffer.from(typeof d === "string" ? d : JSON.stringify(d)));
-const read = (files: Files) => readPluginArchive(zip(Object.entries(files).map(([p, d]) => ({ path: p, data: bytes(d) }))));
+const read = (files: Files) => readPluginArchive(zip(Object.entries(files).filter(([, d]) => d !== undefined).map(([p, d]) => ({ path: p, data: bytes(d) }))));
 const id = (kind: string, v = "1.1.0") => `https://agent-plugins.org/schemas/${v}/${kind}.schema.json`;
 const manifest = (extra: object = {}) => ({ $schema: id("plugin"), name: "acme-tools", version: "1.0.0", ...extra });
 const servers = (mcpServers: object, v = "1.1.0") => ({ $schema: id("mcp", v), mcpServers });
@@ -321,4 +321,47 @@ test("a record that points outside its folder is not believed", () =>
     r.files = { "../../agents/x/agent.md": "0".repeat(64) };
     fs.writeFileSync(file, JSON.stringify(r));
     assert.ok(!planPluginRemoval("acme", DESK, "acme-tools").removed.some((f) => f.includes("..") || f.startsWith("tools/issues")));
+  }));
+
+test("a helper whose name only changed its case survives the update", () =>
+  withData(() => {
+    install({ ...PLUGIN, "skills/tidy/scripts/Tidy.py": PLUGIN["skills/tidy/scripts/tidy.py"]!, "skills/tidy/scripts/tidy.py": undefined as never } as Files);
+    install({ ...PLUGIN, "plugin.json": manifest({ version: "1.0.1" }), "skills/tidy/scripts/tidy.py": "print(2)\n" }, DESK, { update: true });
+    assert.equal(fs.readFileSync(desk("skills/tidy/scripts/tidy.py"), "utf8"), "print(2)\n");
+  }));
+
+test("an update that stopped before its removal is finished by the next", () =>
+  withData(() => {
+    install(PLUGIN);
+    const old = fs.readFileSync(desk("skills/tidy/scripts/tidy.py"));
+    install(NEXT, DESK, { update: true });
+    fs.mkdirSync(desk("skills/tidy/scripts"));
+    fs.writeFileSync(desk("skills/tidy/scripts/tidy.py"), old);
+    const again = planPluginImport("acme", DESK, reviewPlugin(read(NEXT), { target: "project" }), { update: true });
+    assert.deepEqual(again.removed, ["skills/tidy/scripts/tidy.py"]);
+    install(NEXT, DESK, { update: true });
+    assert.ok(!fs.existsSync(desk("skills/tidy/scripts")));
+  }));
+
+test("a removal is confirmed again when an agent starts using a part, or a file changes", () =>
+  withData(() => {
+    install(PLUGIN);
+    const plan = planPluginRemoval("acme", DESK, "acme-tools");
+    fs.mkdirSync(desk("agents/clerk"), { recursive: true });
+    fs.writeFileSync(desk("agents/clerk/agent.md"), "---\nname: clerk\ntools: [issues]\n---\nHi\n");
+    refused(() => removePlugin("acme", DESK, "acme-tools", { expectPlan: plan.planDigest }), /what uses it/, 409);
+    const next = planPluginRemoval("acme", DESK, "acme-tools");
+    fs.appendFileSync(desk("tools/issues/tool.md"), "\nMine.\n");
+    refused(() => removePlugin("acme", DESK, "acme-tools", { expectPlan: next.planDigest }), /changed since/, 409);
+    assert.ok(fs.existsSync(desk("tools/issues/tool.md")));
+  }));
+
+test("a tool edited after the plan is not overwritten by an update", () =>
+  withData(() => {
+    install(PLUGIN);
+    const review = reviewPlugin(read(NEXT), { target: "project" });
+    const plan = planPluginImport("acme", DESK, review, { update: true });
+    fs.appendFileSync(desk("tools/disk/tool.md"), "\nMine.\n");
+    refused(() => applyPluginImport("acme", DESK, review, { expect: review.digest, expectPlan: plan.planDigest, update: true }), /changed since the plan/, 409);
+    assert.match(fs.readFileSync(desk("tools/disk/tool.md"), "utf8"), /Mine/);
   }));
