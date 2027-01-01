@@ -1769,8 +1769,12 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           // A sub-agent's own words are its business; the parent's reply is
           // the step's result. (The SDK forwards only tool blocks by default.)
           if (via) continue;
-          if (sentBack.text.includes(block.text.trim())) sentBack.text = sentBack.text.replace(block.text.trim(), () => "");
-          else texts.push(block.text);
+          // Block by block from its start: anything else is the next answer.
+          if (sentBack.text.startsWith(block.text.trim())) sentBack.text = sentBack.text.slice(block.text.trim().length).trimStart();
+          else {
+            sentBack.text = "";
+            texts.push(block.text);
+          }
           emit("text", block.text);
         } else if (block.type === "tool_use") {
           if (!via && (DELEGATE_TOOLS as readonly string[]).includes(block.name)) {

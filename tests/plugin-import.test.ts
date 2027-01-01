@@ -672,3 +672,11 @@ test("a plan is for one place, and only a plugin with hooks is charged a hook's 
     const big = Object.fromEntries(Array.from({ length: 36 }, (_, i) => [`data/${i}.txt`, "x".repeat(500_000)]));
     assert.equal(reviewPlugin(read({ ...PLUGIN, "mcp.json": two, "run.sh": "echo\n", ...big }), { target: "project" }).tools.length, 2);
   }));
+
+test("a plugin's scripts are written as files that may run", () =>
+  withData(() => {
+    install(HOOKED);
+    const mode = (f: string) => fs.statSync(desk(f)).mode & 0o111;
+    assert.ok(mode("hooks/acme-guard/hooks/check"));
+    assert.equal(mode("hooks/acme-guard/hook.md"), 0);
+  }));

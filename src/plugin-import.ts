@@ -1002,7 +1002,9 @@ export function applyPluginImport(
       if ((before && sha(before)) !== seen.get(`${dir}/${f.path}`)) throw refuse(`${dir}/${f.path} changed while the plugin was being imported — plan again`, 409);
       const after = Buffer.from(f.content);
       if (before?.equals(after)) continue;
-      batch.writes.set(path.relative(root, abs), { bytes: after, mode: 0o644, executable: false });
+      // A program may start another of the plugin's: a script is one that may run.
+      const runs = f.content.startsWith("#!");
+      batch.writes.set(path.relative(root, abs), { bytes: after, mode: runs ? 0o755 : 0o644, executable: runs });
       batch.reviewed.push(before && sha(before));
       batch.changes.push(revisionFile(`${part.kind}s/${part.name}/${f.path}`, before, after));
       batch.written.push(`${dir}/${f.path}`);
@@ -1013,10 +1015,11 @@ export function applyPluginImport(
   const revision = commitImport(tenant, where, batches, { by: opts.by, message: `${plan.installed ? "update" : "import"} ${label}` });
   // After the new version stands: a removal that fails leaves files of the old
   // one, still recorded as the plugin's, and the next update takes them.
-  const removalRevision = remove.size ? removeFiles(tenant, where, remove, { by: opts.by, message: `update ${label}: what it no longer has` }) : null;
-  if (remove.size) settleRecords(tenant, where, review, new Set(remove.keys()), { by: opts.by, message: `update ${label}: its record` });
+  const took = remove.size ? removeFiles(tenant, where, remove, { by: opts.by, message: `update ${label}: what it no longer has` }) : null;
+  const removed = plan.removed.filter((f) => !took?.stayed.includes(f));
+  if (took) settleRecords(tenant, where, review, new Set(removed), { by: opts.by, message: `update ${label}: its record` });
   const written = [...review.skills.flatMap((s, i) => batches[i]!.written.map((f) => `${dirOf(where, "skill", s.name)}/${f}`)), ...batches.slice(review.skills.length).flatMap((b) => b.written)];
-  return { ...plan, written, revision, removalRevision };
+  return { ...plan, removed, written, revision, removalRevision: took?.revision ?? null };
 }
 
 /** The removal is done, so the files it took are nobody's: out of the parts'
@@ -1093,12 +1096,13 @@ function planRemoval(tenant: string, where: SkillImportWhere, name: string): { p
 export function removePlugin(tenant: string, where: SkillImportWhere, name: string, opts: { expectPlan: string; by?: string }): PluginRemovalPlan & { revision: string } {
   const { plan, remove } = planRemoval(tenant, where, name);
   if (opts.expectPlan !== plan.planDigest) throw refuse("the plugin, or what uses it, has changed since the plan — plan again and confirm what it shows", 409);
-  return { ...plan, revision: removeFiles(tenant, where, remove, { by: opts.by, message: `remove plugin ${name}${plan.version ? ` ${plan.version}` : ""}` }) };
+  const { revision, stayed } = removeFiles(tenant, where, remove, { by: opts.by, message: `remove plugin ${name}${plan.version ? ` ${plan.version}` : ""}` });
+  return { ...plan, removed: plan.removed.filter((f) => !stayed.includes(f)), kept: [...plan.kept, ...stayed], revision };
 }
 
 /** Remove files that still hold what they held when the removal was decided:
- *  one a person has changed since is theirs, and stays. */
-function removeFiles(tenant: string, where: SkillImportWhere, files: Map<string, string>, opts: { by?: string; message: string }): string {
+ *  one a person has changed since is theirs, and stays (`stayed`). */
+function removeFiles(tenant: string, where: SkillImportWhere, files: Map<string, string>, opts: { by?: string; message: string }): { revision: string; stayed: string[] } {
   const scope = "workspace" in where ? where.workspace : "@library";
   const changes: RevisionFile[] = [];
   const gone: string[] = [];
@@ -1118,7 +1122,7 @@ function removeFiles(tenant: string, where: SkillImportWhere, files: Map<string,
     reviewedRemovals: Object.fromEntries(gone.map((f) => [f, { hash: files.get(f)!, file: f.slice(prefixOf(where).length) }])),
     meta: { by: opts.by ?? "system", message: opts.message, id: revision, operationId: crypto.randomUUID(), commit: null } });
   if ("workspace" in where) notifyWorkspaceChanged(tenant, where.workspace, "delete");
-  return revision;
+  return { revision, stayed: [...files.keys()].filter((f) => partFile(tenant, where, f) !== null) };
 }
 
 function uses(tenant: string, workspace: string, plugin: InstalledPlugin): PluginRemovalPlan["usedBy"] {

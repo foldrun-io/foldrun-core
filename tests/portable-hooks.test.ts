@@ -262,6 +262,17 @@ test("an answer sent back is not the step's result, even when its message is rea
   assert.equal(late.out.result, null);
   const other = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "half of it" }); });
   assert.equal(other.out.result, "done");
+  const inside = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "work is done" }); });
+  assert.equal(inside.out.result, "done", "a later answer that is a part of the one sent back counts");
+});
+
+test("a script of the plugin may start another one, though a deploy kept no execute bit", async () => {
+  const w = workspace();
+  const dir = plugin(w, "kit", { PreToolUse: `!process.stdout.write(require("node:child_process").execFileSync("./check.sh", { encoding: "utf8" }))` }, { "check.sh": `#!/bin/sh\necho '{"decision":"deny","reason":"asked check"}'\n` });
+  assert.equal(fs.statSync(path.join(dir, "check.sh")).mode & 0o111, 0);
+  let out: Out;
+  await step(w, ["kit"], async (fire) => { out = await fire("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" } }); });
+  assert.match(JSON.stringify(out), /asked check/);
 });
 
 test("a handler whose environment cannot be made is a failed handler, never a thrown error", async () => {

@@ -209,6 +209,7 @@ export class PortableHooks {
       // The agent works beside these files: one it changed runs nothing.
       if (treeDigest(root) !== hook.digest) return { failure: "the plugin's files changed while the agent was working" };
       data = dataDir(this.opts.dataRoot, hook.name);
+      letScriptsRun(root);
       program = launchOf(root, handler.command);
       given = this.opts.env(hook);
     } catch (err) {
@@ -276,6 +277,7 @@ export function pluginServer(
   if (cwd.startsWith(data)) fs.mkdirSync(cwd, { recursive: true });
   const real = fs.realpathSync(cwd);
   if (![root, data].some((d) => real === d || real.startsWith(d + path.sep))) throw new Error("its cwd leads out of the plugin");
+  letScriptsRun(root);
   const program = [...launchOf(root, server.command), ...(server.args ?? []).map(fill)];
   return {
     // An MCP client here starts a server in the agent's folder and has no
@@ -300,6 +302,26 @@ export function asProcesses(servers: Record<string, unknown>, o: { workspaceRoot
       return [name, server]; // it cannot start, and the step says so
     }
   }));
+}
+
+/** A plugin's program starts others of its own (./bin/check): a deploy keeps
+ *  no execute bit there, so each script gets it back. Where the folder cannot
+ *  be changed it stays as it was written. */
+function letScriptsRun(root: string): void {
+  for (const e of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(path.join(e.parentPath, e.name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const { mode } = fs.fstatSync(fd);
+      const first = Buffer.alloc(2);
+      if ((mode & 0o111) === 0 && fs.readSync(fd, first, 0, 2, 0) === 2 && first.toString() === "#!") fs.fchmodSync(fd, (mode & 0o777) | 0o111);
+    } catch {
+      // not ours to change
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
 }
 
 /** The program a command is, and what has to come before it. A file brought by
