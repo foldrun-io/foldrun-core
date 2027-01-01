@@ -13,6 +13,13 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [103.1.0] — 2027-01-01
+
+- fix(model-supply): GLM is not told to call a tool when none is left ([666cda2](https://github.com/foldrun-io/foldrun-core/commit/666cda2))
+- fix(model-supply): GLM is never offered tools a named choice left out, and gets them all when one is required ([04d3b98](https://github.com/foldrun-io/foldrun-core/commit/04d3b98))
+- fix(model-supply): a deferred tool named by tool_choice is still sent to GLM ([f122230](https://github.com/foldrun-io/foldrun-core/commit/f122230))
+- feat(model-supply): each GLM model is sent the thinking, effort, tools and schema it takes ([43d2da3](https://github.com/foldrun-io/foldrun-core/commit/43d2da3))
+
 ## [103.0.0] — 2026-12-31
 
 ### Breaking changes
