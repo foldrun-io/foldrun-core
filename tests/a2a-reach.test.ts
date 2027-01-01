@@ -151,3 +151,10 @@ test("scan: published-flow-secret-code warns; accepted is info; the answer count
   assert.match(trifecta[0]!.message, /leads is published over A2A, so what an outside caller sends reaches worker, which holds secret CRM_TOKEN — and the flow's answer goes back to that caller/);
   assert.equal(scanFiles(files(PUB(), "tools: [read]")).filter((f) => f.rule.startsWith("security/published-flow")).length, 0, "nothing private, nothing to say");
 });
+
+test("PLUGIN_ROOT and PLUGIN_DATA are places only in a plugin's own server, and a secret's name anywhere else", () => {
+  const env = { A: "${PLUGIN_DATA}/x", B: "${CRM_TOKEN}" };
+  const reach = (def: Record<string, unknown>) => agentReach({ tools: ["db"] }, { toolDefs: new Map([["db", def]]) } as never).secrets;
+  assert.deepEqual([...reach({ plugin: "kit", command: "./s", env })], ["CRM_TOKEN"]);
+  assert.deepEqual([...reach({ base: "https://x.example", headers: env })].sort(), ["CRM_TOKEN", "PLUGIN_DATA"]);
+});

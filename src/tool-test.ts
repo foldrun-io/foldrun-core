@@ -43,6 +43,7 @@ import type { ApiSpec } from "./store.ts";
 import type { WebsocketSpec } from "./websocket-spec.ts";
 import { platform, guardsUntrustedUrls } from "./platform.ts";
 import type { GrpcSpec } from "./grpc-tools.ts";
+import { PLUGIN_PLACES, pluginServer } from "./portable-hooks.ts";
 
 export interface ToolTestResult {
   ok: boolean;
@@ -497,9 +498,9 @@ export async function testTool(
   const refusedMcp = hostCodeRefusal("mcp");
   if (refusedMcp) return done(refusedMcp);
 
-  const named = Object.entries(spec.env ?? {})
-    .map(([, v]) => String(v).match(/^\$\{([A-Z0-9_]+)\}$/)?.[1])
-    .filter((n): n is string => Boolean(n));
+  // Anywhere in a value, as a run fills them (runner.ts mcpConfig).
+  const named = [...new Set(Object.values(spec.env ?? {}).flatMap((v) => [...String(v).matchAll(/\$\{([A-Z][A-Z0-9_]*)\}/g)].map((m) => m[1]!)))]
+    .filter((n) => !(spec.plugin && PLUGIN_PLACES.has(n)));
   const { env: stored, missing } = resolveSecrets(tenant, named, workspace);
   const live = await liveSecrets(stored, { tenant, workspace });
   if ("error" in live) {
@@ -507,9 +508,22 @@ export async function testTool(
   }
   const env = live.env;
   const childEnv: NodeJS.ProcessEnv = { ...hostSafeBaseEnv() };
-  for (const [k, v] of Object.entries(spec.env ?? {})) childEnv[k] = substitute(String(v), env);
+  // A plugin's own two places are pluginServer's to fill in, below.
+  const known = spec.plugin ? { ...env, ...Object.fromEntries([...PLUGIN_PLACES].map((n) => [n, `\${${n}}`])) } : env;
+  for (const [k, v] of Object.entries(spec.env ?? {})) childEnv[k] = substitute(String(v), known);
 
-  const handshake = await mcpHandshake(spec.command, spec.args ?? [], childEnv);
+  let start = { command: spec.command, args: spec.args ?? [] };
+  if (spec.plugin) {
+    try {
+      // As a step starts it: from its tool folder, its two places filled in.
+      const made = pluginServer({ ...start, env: Object.fromEntries(Object.keys(spec.env ?? {}).map((k) => [k, childEnv[k] ?? ""])) }, spec.plugin, { workspaceRoot: workspaceDir(tenant, workspace), libraryRoot: libraryDir(tenant) });
+      Object.assign(childEnv, made.env);
+      start = made;
+    } catch (err) {
+      return done({ ok: false, transport: "mcp", missingSecrets: missing, summary: "the plugin's server cannot start", detail: (err as Error).message });
+    }
+  }
+  const handshake = await mcpHandshake(start.command, start.args, childEnv);
   return done({
     ok: handshake.ok,
     transport: "mcp",

@@ -53,6 +53,7 @@
       "./project-vocabulary",
       "./source-links",
       "./skill-fields",
+      "./plugin-import",
       "./skill-import",
       "./model-names"
     ]

@@ -11,7 +11,8 @@
 import { MAX_TIMER_MS, setLongTimeout } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
-import { runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, ASK_REASON_MAX, START_ASKS_MAX, type HookDef, type HookEvent, type HookRecord, type StartAsk } from "./hooks.ts";
+import { asProcesses, PortableHooks, pluginServer, type PluginServer, STOP_CONTINUES_MAX, completedProfile, toolProfile, type PortableEvent, type PortableHook, type PortableResult } from "./portable-hooks.ts";
+import { hookEnv, runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, ASK_REASON_MAX, START_ASKS_MAX, type HookDef, type HookEvent, type HookRecord, type StartAsk } from "./hooks.ts";
 import fs from "node:fs";
 import { openPlain } from "./safe-open.ts";
 import os from "node:os";
@@ -302,6 +303,15 @@ export interface ExecOptions {
 
 /** How often the stop flag is read while a step runs. */
 export const STOP_POLL_MS = 2000;
+
+/** What of `said` was not read yet: the last blocks read may be its start. */
+function unread(said: string, read: string[]): string {
+  for (let k = 0; k < read.length; k++) {
+    let rest = said;
+    if (read.slice(k).every((t) => rest.startsWith(t.trim()) && ((rest = rest.slice(t.trim().length).trimStart()), true))) return rest;
+  }
+  return said;
+}
 /** The least a `verify:` gets when the step used up most of its `timeout:` —
  *  capped by the timeout itself, so the step and its check together never
  *  run past timeout + this. Under the isolated path's backstop (+60 s). */
@@ -539,7 +549,7 @@ export async function executeStep(
   const stopWatchdog =
     opts.memoryWatchdog === true && process.platform === "linux" && sandboxShape().memoryBytes !== null
       ? startStepWatchdogThread({
-          mcpServers: opts.mcpServers as Record<string, unknown>,
+          mcpServers: asProcesses(opts.mcpServers as Record<string, unknown>, opts),
           onStop: (n) =>
             opts.emit("info", `stopped ${n.command}: the sandbox held ${Math.round(n.usedBytes / 2 ** 20)} MiB of its ${Math.round(n.limitBytes / 2 ** 20)} MiB, and the largest command goes before the agent does`),
         })
@@ -582,6 +592,10 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   let stopReason: string | null = null;
   let numTurns: number | null = null;
   const texts: string[] = [];
+  // An answer a Stop hook sent back whose message has not been read yet (the
+  // SDK asks a hook beside its stream): skipped when it comes.
+  // `held`: blocks that may be its start, until the whole of it was read.
+  const sentBack = { pending: [] as string[], held: [] as string[] };
 
   fs.mkdirSync(path.join(agentDir, "outputs"), { recursive: true });
   fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
@@ -599,8 +613,21 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     && (opts.sdkToolReferences ?? supportsToolReferences(opts.env.ANTHROPIC_BASE_URL));
   // alwaysLoad also makes the SDK wait for customer servers at startup.
   // In-process API tools need the same decision at registration time.
+  const pluginStarts = new Map<string, { command: string; args: string[]; env: Record<string, string> }>();
+  for (const [name, server] of Object.entries(opts.mcpServers)) {
+    const from = typeof server === "function" ? undefined : (server as { plugin?: PluginServer }).plugin;
+    if (!from) continue;
+    try {
+      const { command, args, env } = pluginServer(server as { command: string }, from, { workspaceRoot, libraryRoot });
+      pluginStarts.set(name, { command, args, env });
+    } catch (err) {
+      emit("error", `tools/${from.folder}: the plugin's server cannot start (${(err as Error).message})`);
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    }
+  }
   const mcpServers = Object.fromEntries(Object.entries(opts.mcpServers).map(([name, server]) => [
     name, typeof server === "function" ? server(!sdkSearch)
+      : pluginStarts.has(name) ? { type: "stdio" as const, ...pluginStarts.get(name)!, ...(sdkSearch ? {} : { alwaysLoad: true }) }
       : sdkSearch || server.type === "sdk" ? server : { ...server, alwaysLoad: true },
   ]));
   const withSearch = (tools: string[]) => tools.includes("ToolSearch") ? tools : [...tools, "ToolSearch"];
@@ -641,6 +668,80 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   const callHook = (hook: HookDef, event: Record<string, unknown>) => runHook(hook, event, { cwd: agentDir, env: opts.env });
   const record = (r: HookRecord, via?: string) =>
     emit(r.did === "error" || r.did === "deny" ? "error" : "info", hookLine(r), { hook: r, ...(via ? { subagent: via } : {}) });
+
+  // Hooks in the open Agent Plugins format (`on: plugin`). This step is one
+  // session of theirs; what a plugin keeps lives in the project's state/.
+  const pluginHooks = hooks.filter((h) => h.on === "plugin");
+  const pluginHalt = new AbortController();
+  /** What the plugins' handlers took before the loop began; null once it has. */
+  let startupMs: number | null = 0;
+  let startupTimedOut = false;
+  const plugins = new PortableHooks(
+    pluginHooks.map((h): PortableHook => ({ name: h.name, dir: h.dir, digest: h.code, handlers: h.handlers ?? [], timeoutSec: h.timeoutSec })),
+    { cwd: path.resolve(agentDir), dataRoot: path.join(workspaceRoot, "state", "plugins"), sessionId: crypto.randomUUID(), signal: pluginHalt.signal, env: (h) => hookEnv(opts.env, pluginHooks.find((x) => x.name === h.name)!) },
+  );
+  const mcpServerNames = new Set(Object.entries(opts.mcpServers).filter(([, s]) => typeof s !== "function" && s.type !== "sdk").map(([n]) => n));
+  /** Fire one event: its failures on the trail, and what the rest said. */
+  const plugin = async (event: PortableEvent, fields: Record<string, unknown> = {}, tool?: string, via?: string) => {
+    const said: (PortableResult & { answer: { ok: true } })[] = [];
+    let failed: string | null = null;
+    // A stop ends the handlers too, also before the loop's own clocks exist.
+    const stopped = () => {
+      try {
+        if (opts.stopRequested?.()) pluginHalt.abort();
+      } catch {
+        // an unreadable record is not a stop
+      }
+    };
+    stopped();
+    const clock = setInterval(stopped, STOP_POLL_MS);
+    // Before the loop its clock is not there yet: the step's `timeout:` counts this work too.
+    const began = Date.now();
+    const limit = startupMs !== null && opts.timeoutSec ? setLongTimeout(() => {
+      startupTimedOut = true;
+      pluginHalt.abort();
+    }, Math.max(0, opts.timeoutSec * 1000 - startupMs)) : null;
+    const results = await plugins.fire(event, fields).finally(() => {
+      clearInterval(clock);
+      limit?.clear();
+      if (startupMs !== null) startupMs += Date.now() - began;
+    });
+    for (const r of results) {
+      if (r.answer.ok) said.push(r as PortableResult & { answer: { ok: true } });
+      else {
+        failed ??= `hook ${r.hook} failed on ${event} (${r.command}: ${r.answer.failure})`;
+        record({ hook: r.hook, event: "plugin", did: "error", ...(tool ? { tool } : {}), reason: `${event}: ${r.command} ${r.answer.failure}`, ms: r.ms }, via);
+      }
+    }
+    const denied = said.filter((r) => r.answer.decision === "deny");
+    for (const r of denied) record({ hook: r.hook, event: "plugin", did: "deny", ...(tool ? { tool } : {}), reason: r.answer.reason, ms: r.ms }, via);
+    const context = said.filter((r) => r.answer.context !== undefined);
+    return {
+      failed,
+      deny: denied.length ? denied.map((r) => `hook ${r.hook}: ${r.answer.reason}`).join("; ") : null,
+      goOn: said.filter((r) => r.answer.decision === "continue"),
+      /** What they add, put on the trail only by who uses it. */
+      context: () => context.map((r) => {
+        record({ hook: r.hook, event: "plugin", did: "context", ...(tool ? { tool } : {}), ms: r.ms }, via);
+        return r.answer.context!;
+      }),
+    };
+  };
+  /** PreToolUse on a call as it will run. A hook that fails refuses it, as tool.before's do. */
+  const pluginRefusal = async (tool: string, input: Record<string, unknown>, id: string, via?: string): Promise<string | null> => {
+    if (!plugins.has("PreToolUse")) return null;
+    const profile = toolProfile(tool, input, { cwd: agentDir, mcpServers: mcpServerNames });
+    const r = await plugin("PreToolUse", { tool_use_id: id, tool_name: tool, tool_input: input, ...(profile ? { tool_profile: profile } : {}) }, tool, via);
+    return r.deny ?? (r.failed ? `${r.failed}, so the call is refused` : null);
+  };
+  /** PostToolUse: what the hooks add to the result, for whoever made the call. */
+  const pluginAfter = async (tool: string, input: unknown, result: unknown, error: string | null, id: string, via?: string): Promise<string | null> => {
+    if (!plugins.has("PostToolUse")) return null;
+    const profile = completedProfile(toolProfile(tool, (input ?? {}) as Record<string, unknown>, { cwd: agentDir, mcpServers: mcpServerNames }), error);
+    const r = await plugin("PostToolUse", { tool_use_id: id, tool_name: tool, tool_input: input ?? {}, tool_result: result ?? null, ...(profile ? { tool_profile: profile } : {}) }, tool, via);
+    return r.context().join("\n\n") || null;
+  };
+  let stopContinues = 0;
 
   // agent.before — a gate: context it returns goes in front of the task; a
   // hook that fails refuses the step rather than run it unguarded.
@@ -692,6 +793,22 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   }
   // Before anything that is paid for: no model call, no command.
   if (startAsk.length) return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null, startAsk };
+  // The plugins' turn, on the task as it now stands. A run: line has no
+  // agent session: only its command is asked about (PreToolUse, below).
+  if (opts.command === undefined && pluginHooks.length) {
+    const added = (await plugin("SessionStart")).context();
+    const task = await plugin("UserPromptSubmit", { prompt });
+    if (pluginHalt.signal.aborted) {
+      emit("error", startupTimedOut ? `timed out after ${opts.timeoutSec}s (timeout: in the flow file) — a plugin's hooks took all of it before the agent began` : "stopped by a person while the agent was working");
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    }
+    if (task.deny || task.failed) {
+      emit("error", `${task.deny ?? task.failed}, so the agent is refused`);
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    }
+    added.push(...task.context());
+    if (added.length) prompt = `${prompt}\n\n${added.join("\n\n")}`;
+  }
   // The engine's own hooks (13 Dec 2026): each model call and reply, work
   // handed to a sub-agent and back, a memory saved, a conversation shortened.
   const hooksOn = (e: HookEvent) => hooks.filter((h) => h.on === e);
@@ -856,7 +973,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     // memory.before is asked once per memory file a call edits (at most
     // MEMORY_EDITS_ASKED), and the engine gates may be asked twice: before
     // tool.before and again about its rewrite (Codex).
-    toolHooks.reduce((sum, h) => sum + h.timeoutSec, 0)
+    toolHooks.reduce((sum, h) => sum + h.timeoutSec, 0) + plugins.seconds("PreToolUse")
       + 2 * (subagentBefore.reduce((sum, h) => sum + h.timeoutSec, 0) + MEMORY_EDITS_ASKED * memoryBefore.reduce((sum, h) => sum + h.timeoutSec, 0))
       + (toolHooks.some(hookMayAsk) ? Math.max(0, opts.approvalWaitSec ?? 0) + 30 : 0)
       + 60,
@@ -877,7 +994,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     let command = opts.command;
     const first = checkBashInput({ command });
     if (!first.ok) return refuse(first.reason ?? "the shell check refused it");
-    if (toolHooks.length) {
+    if (toolHooks.length || plugins.has("PreToolUse")) {
       const v = await runToolCallHooks(toolHooks, { tool: "Bash", input: { command }, base: hookBase }, callHook);
       for (const r of v.records) record(r);
       if (v.decision === "deny") return refuse(v.reason ?? "a tool.before hook refused it");
@@ -887,6 +1004,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
         command = String((v.input as Record<string, unknown>).command ?? "");
         if (!command.trim()) return refuse("a tool.before hook rewrote it to nothing");
       }
+      const no = await pluginRefusal("Bash", { command }, crypto.randomUUID());
+      if (no) return refuse(no);
       // FOL-167: a hook asked a person — about the command as it will run,
       // every rewrite and check done. No yes, no shell.
       if (v.decision === "ask") {
@@ -1079,7 +1198,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
             // tool.before hooks — after foldrun's own checks, so a hook never
             // sees a call that was going to be refused anyway, and handed the
             // input as the tool would get it (the workspace/ prefix expanded).
-            if (toolHooks.length) {
+            if (toolHooks.length || plugins.has("PreToolUse")) {
               const input = (engineInput ?? verdict?.updatedInput ?? hookInput.tool_input ?? {}) as Record<string, unknown>;
               // A sub-agent's call says so: a hook that guards the step's own
               // model differently from its delegates can tell them apart.
@@ -1124,6 +1243,20 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                 }
                 return { ok: true, input: (again.updatedInput ?? final) as Record<string, unknown> };
               };
+              // The plugins' PreToolUse: the call as it will run, and before
+              // a person is asked about one they would refuse.
+              if (plugins.has("PreToolUse")) {
+                const final = v.input ? finalCheck(v.input, "the rewritten call") : null;
+                if (final && !final.ok) {
+                  refundCall();
+                  return deny(final.why);
+                }
+                const no = await pluginRefusal(hookInput.tool_name, final ? final.input : input, hookInput.tool_use_id, via);
+                if (no) {
+                  refundCall();
+                  return deny(no);
+                }
+              }
               if (v.decision === "ask") {
                 // FOL-167: the person is asked about the call as it will run —
                 // after every rewrite and every check — and only a yes runs
@@ -1239,9 +1372,53 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
               }],
             }
           : {}),
-        ...(opts.inbox || resultHooks.length || subagentAfter.length
+        ...(plugins.has("PostToolUse")
+          ? {
+              // The SDK's own event for a call that failed; foldrun's engine
+              // says so on PostToolUse itself.
+              PostToolUseFailure: [{
+                timeout: plugins.seconds("PostToolUse") + 30,
+                hooks: [async (hookInput: HookInput) => {
+                  if (hookInput.hook_event_name !== "PostToolUseFailure") return {};
+                  const via = "agent_id" in hookInput && hookInput.agent_id ? (subagentNames.get(String(hookInput.agent_id)) ?? "subagent") : undefined;
+                  const added = await pluginAfter(hookInput.tool_name, hookInput.tool_input, hookInput.error, hookInput.error, hookInput.tool_use_id, via);
+                  return added ? { hookSpecificOutput: { hookEventName: "PostToolUseFailure" as const, additionalContext: added } } : {};
+                }],
+              }],
+            }
+          : {}),
+        ...(plugins.has("Stop")
+          ? {
+              Stop: [{
+                timeout: plugins.seconds("Stop") + 30,
+                hooks: [async (hookInput: HookInput) => {
+                  if (hookInput.hook_event_name !== "Stop") return {};
+                  if (!hookInput.stop_hook_active) stopContinues = 0;
+                  const { goOn } = await plugin("Stop", { continuation_active: hookInput.stop_hook_active === true });
+                  if (!goOn.length) return {};
+                  if (stopContinues >= STOP_CONTINUES_MAX) {
+                    emit("info", `hooks asked the agent to go on ${STOP_CONTINUES_MAX} times in a row: this time it finishes`);
+                    return {};
+                  }
+                  stopContinues++;
+                  // What it said so far was not accepted: the step's result,
+                  // its JSON and its checks are what it says from here on.
+                  const last = (hookInput as { last_assistant_message?: unknown }).last_assistant_message;
+                  const said = typeof last === "string" ? last.trim() : "";
+                  // One sent back before it is still to be read: so is this one, after it.
+                  const rest = sentBack.pending.length ? said : unread(said, texts);
+                  if (rest) sentBack.pending.push(rest);
+                  texts.length = 0;
+                  for (const r of goOn) record({ hook: r.hook, event: "plugin", did: "note", reason: `asked the agent to go on: ${r.answer.reason}`, ms: r.ms });
+                  return { decision: "block" as const, reason: goOn.map((r) => r.answer.reason).join("\n\n") };
+                }],
+              }],
+            }
+          : {}),
+        ...(opts.inbox || resultHooks.length || subagentAfter.length || plugins.has("PostToolUse")
           ? {
               PostToolUse: [{
+                ...(plugins.has("PostToolUse") ? { timeout: resultHooks.reduce((n, h) => n + h.timeoutSec, 0) + subagentAfter.reduce((n, h) => n + h.timeoutSec, 0) + plugins.seconds("PostToolUse") + 60 } : {}),
                 hooks: [async (hookInput: HookInput) => {
                   if (hookInput.hook_event_name !== "PostToolUse") return {};
                   // subagent.after: the job came back. Watches; the parent reads the result as it is.
@@ -1259,12 +1436,15 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                     if (!a.ok) record({ hook: hook.name, event: "tool.after", did: "error", tool: hookInput.tool_name, reason: a.failure, ms: a.ms });
                     else if (a.note) record({ hook: hook.name, event: "tool.after", did: "note", tool: hookInput.tool_name, reason: a.note, ms: a.ms });
                   }
-                  if (!opts.inbox) return {};
+                  const of = "agent_id" in hookInput && hookInput.agent_id ? String(hookInput.agent_id) : undefined;
+                  const response = (hookInput as { tool_response?: unknown }).tool_response;
+                  const failed = (hookInput as { is_error?: unknown }).is_error === true;
+                  const added = await pluginAfter(hookInput.tool_name, hookInput.tool_input, response, failed ? String(response ?? "it failed") : null, hookInput.tool_use_id, of ? (subagentNames.get(of) ?? "subagent") : undefined);
                   // A sub-agent's call: the message is for the step's own
                   // model, and draining it here would hand it to a context
                   // that ends with the delegation — and lose it.
-                  if ("agent_id" in hookInput && hookInput.agent_id) return {};
-                  const context = await opts.inbox!().catch(() => null);
+                  const message = of || !opts.inbox ? null : await opts.inbox().catch(() => null);
+                  const context = [added, message].filter(Boolean).join("\n\n");
                   return context ? { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: context } } : {};
                 }],
               }],
@@ -1306,11 +1486,13 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // was nothing to check it against. The backstop timer fires regardless,
   // and a stop is read on a clock rather than between groups.
   let ended: "timeout" | "stopped" | "pod-lost" | "limits" | "hook" | null = null;
-  const startedAt = Date.now();
+  const startedAt = Date.now() - (startupMs ?? 0);
+  startupMs = null;
   const timers: NodeJS.Timeout[] = [];
   const endWith = (why: "timeout" | "stopped" | "pod-lost" | "limits" | "hook") => {
     if (ended) return;
     ended = why;
+    pluginHalt.abort();
     void q.interrupt().catch(() => {});
     timers.push(setTimeout(() => abort.abort(), INTERRUPT_GRACE_MS));
   };
@@ -1634,7 +1816,19 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           // A sub-agent's own words are its business; the parent's reply is
           // the step's result. (The SDK forwards only tool blocks by default.)
           if (via) continue;
-          texts.push(block.text);
+          // Block by block from its start: anything else is the next answer.
+          if (sentBack.pending[0]?.startsWith(block.text.trim())) {
+            sentBack.pending[0] = sentBack.pending[0].slice(block.text.trim().length).trimStart();
+            sentBack.held.push(block.text);
+            if (!sentBack.pending[0]) {
+              sentBack.pending.shift();
+              sentBack.held = [];
+            }
+          } else {
+            texts.push(...sentBack.held, block.text);
+            sentBack.pending = [];
+            sentBack.held = [];
+          }
           emit("text", block.text);
         } else if (block.type === "tool_use") {
           if (!via && (DELEGATE_TOOLS as readonly string[]).includes(block.name)) {
@@ -1795,6 +1989,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
       "the model stream ended without a result — the model process likely died (out of memory?)",
     );
   }
+  // Only the start of the one sent back: an answer of its own after all.
+  texts.push(...sentBack.held);
   // agent.after hooks watch the reply, and may rewrite it. One that fails is
   // recorded and the reply stands: the work it describes is done.
   if (status === "completed") {

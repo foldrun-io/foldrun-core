@@ -653,6 +653,8 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     return { stop: null, context };
   };
   let overflowed = false;
+  // Whether what the model is doing now is a Stop hook's own request.
+  let stopActive = false;
   for (;;) {
     if (o.maxTurns !== null && turns >= o.maxTurns) {
       yield result("error_max_turns", null);
@@ -761,9 +763,38 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
           }
           // A new question: the answer to come is its own, not this one (Codex).
           lastText = "";
+          stopActive = false;
           more.push(...asked.context.map((c) => ({ type: "text", text: c })));
           messages.push({ role: "user", content: more });
           yield { type: "user", message: { role: "user", content: more }, parent_tool_use_id: null, session_id: sessionId };
+          continue;
+        }
+      }
+      // Stop hooks (the SDK's event): one that blocks sends the model back to
+      // work with its reason. Not past the turn limit: the work that is done
+      // would then end as a failure.
+      if (end.subtype === "success" && o.stop.length && (o.maxTurns === null || turns < o.maxTurns)) {
+        const reasons: string[] = [];
+        for (const hook of o.stop) {
+          const out = (await hook({ hook_event_name: "Stop", session_id: sessionId, cwd: o.cwd, stop_hook_active: stopActive, last_assistant_message: text }, undefined, { signal })) as { decision?: string; reason?: string } | undefined;
+          if (out?.decision === "block" && out.reason) reasons.push(out.reason);
+        }
+        if (interrupted() || signal.aborted) return;
+        // What the person sent while the hooks ran is read here, or never.
+        const late = steered();
+        if (reasons.length || late.length) {
+          const asked = await askBatch([]);
+          if (interrupted() || signal.aborted) return;
+          if (asked.stop !== null) {
+            yield { ...result("error_during_execution", null), errors: [asked.stop] };
+            return;
+          }
+          // The answer to come is the one that counts, an empty one too.
+          lastText = "";
+          stopActive = !late.length;
+          const content: Block[] = [...[...reasons, ...asked.context].map((t) => ({ type: "text", text: t })), ...late];
+          messages.push({ role: "user", content });
+          yield { type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: sessionId };
           continue;
         }
       }
@@ -874,7 +905,10 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
     }
     context.push(...asked.context);
     // After the results: what hooks add, then what the person sent meanwhile.
-    const content: Block[] = [...results, ...context.map((c) => ({ type: "text", text: c })), ...steered()];
+    const sent = steered();
+    // The person asked for something new: its Stop is a first one again.
+    if (sent.length) stopActive = false;
+    const content: Block[] = [...results, ...context.map((c) => ({ type: "text", text: c })), ...sent];
     messages.push({ role: "user", content });
     yield { type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: sessionId };
   }

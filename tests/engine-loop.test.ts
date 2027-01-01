@@ -1893,3 +1893,96 @@ console.log(JSON.stringify(e.call > 1 ? { decision: "deny", reason: "one request
   assert.equal(r.out!.status, "failed");
   assert.ok(r.events.some((e) => e.type === "tool" && (e.extra as { call?: string; ms?: number } | undefined)?.call === "t1" && typeof (e.extra as { ms?: number }).ms === "number"), "the Read's result reached the trail");
 });
+
+both("a plugin's Stop hook sends the model back to work with its reason, and never past the turn limit", async ({ step }) => {
+  const files = {
+    "../../hooks/kit/hook.md": "---\non: plugin\n---\n",
+    "../../hooks/kit/hooks.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json", hooks: { Stop: [{ command: "./go.mjs" }] } }),
+    "../../hooks/kit/go.mjs": `let s = ""; for await (const c of process.stdin) s += c;
+if (!JSON.parse(s).continuation_active) console.log(JSON.stringify({ decision: "continue", reason: "run the tests first" }));`,
+  };
+  const r = await step([{ content: [say("finished")] }, { content: [say("tests pass")] }], { files, hookNames: ["kit"] } as never);
+  assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
+  assert.equal(r.requests.length, 2);
+  assert.match(JSON.stringify(r.requests[1].body.messages.at(-1)), /run the tests first/);
+  assert.equal(r.out!.result, "tests pass", "the answer that was sent back is no part of the result");
+  const query = foldrunQuery;
+  const model = await fakeModel([{ content: [say("finished")] }, { content: [] }]);
+  try {
+    let last: { result?: unknown } = {};
+    for await (const m of query({ prompt: "x", options: { cwd: r.root, model: "test-model", env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" }, hooks: { Stop: [{ hooks: [async (i: { stop_hook_active: boolean }) => (i.stop_hook_active ? {} : { decision: "block", reason: "go on" })] }] } } } as never)) last = m as never;
+    assert.equal(last.result, "", "the answer the hook sent back is not the result");
+  } finally { await model.close(); }
+  const held = await step([{ content: [say("finished")] }], { files, hookNames: ["kit"], maxTurns: 1 } as never);
+  assert.equal(held.out!.status, "completed");
+  assert.equal(held.requests.length, 1);
+});
+
+both("a plugin's own MCP server runs from its tool folder, with its two places set and filled in", async ({ step }) => {
+  const server = `#!/usr/bin/env node
+import readline from "node:readline";
+const say = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+readline.createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "initialize") say(m.id, { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "db", version: "1" } });
+  else if (m.method === "tools/list") say(m.id, { tools: [{ name: "where", description: "d", inputSchema: { type: "object", properties: {} } }] });
+  else if (m.method === "tools/call") say(m.id, { content: [{ type: "text", text: JSON.stringify({ cwd: process.cwd(), root: process.env.PLUGIN_ROOT, data: process.env.PLUGIN_DATA, cfg: process.env.CFG, args: process.argv.slice(2) }) }] });
+});
+`;
+  const spec = (plugin: object) => ({ db: { type: "stdio", command: "./server.mjs", args: ["${PLUGIN_DATA}/x", "${HOME}"], env: { CFG: "${PLUGIN_ROOT}/c.json" }, plugin: { name: "kit", scope: "workspace", folder: "db", ...plugin } } });
+  const go = (plugin: object) => step([{ content: [use("t1", "mcp__db__where", {})] }, { content: [say("done")] }], {
+    files: { "../../tools/db/server.mjs": server }, mcpNames: ["db"], mcpServers: spec(plugin), allowed: ["mcp__db__where"],
+  } as never);
+  const r = await go({});
+  assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
+  const root = path.join(r.root, "tools/db"), data = path.join(r.root, "state/plugins/kit");
+  const text = JSON.stringify(r.requests[1].body.messages.at(-1));
+  const got = JSON.parse(JSON.parse(text).content[0].content[0]?.text ?? JSON.parse(text).content[0].content);
+  assert.deepEqual(got, { cwd: root, root, data, cfg: `${root}/c.json`, args: [`${data}/x`, "${HOME}"] });
+  const moved = await go({ cwd: "${PLUGIN_DATA}/work" });
+  assert.match(JSON.stringify(moved.requests[1].body.messages.at(-1)), /state\/plugins\/kit\/work/);
+  const gone = await go({ folder: "nope" });
+  assert.equal(gone.out!.status, "failed");
+  assert.equal(gone.requests.length, 0);
+});
+
+both("a message sent while a Stop hook's extra work runs starts a new count: the next Stop is a first one", async ({ loop }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stop-steer-"));
+  fs.writeFileSync(path.join(dir, "a.txt"), "hi");
+  const model = await fakeModel([
+    { content: [say("finished")] },
+    { content: [use("t1", "Read", { file_path: path.join(dir, "a.txt") })] },
+    { content: [say("both done")] },
+  ]);
+  const active: boolean[] = [];
+  const queue: string[] = [];
+  const Stop = [{ hooks: [async (i: { stop_hook_active: boolean }) => {
+    active.push(i.stop_hook_active);
+    if (active.length > 1) return {};
+    return { decision: "block", reason: "check it" };
+  }] }];
+  const PreToolUse = [{ hooks: [async () => { queue.push("and one more thing"); return {}; }] }];
+  try {
+    for await (const _ of loop({ prompt: "go", options: { cwd: dir, model: "m", tools: ["Read"], env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" }, hooks: { Stop, PreToolUse }, steer: () => queue.splice(0) } } as never)) void _;
+    assert.match(JSON.stringify(model.requests[2].body.messages.at(-1)), /one more thing/);
+    assert.deepEqual(active, [false, false]);
+  } finally {
+    await model.close();
+  }
+});
+
+both("a message sent while the Stop hooks run is read before the turn ends", async ({ loop }) => {
+  const model = await fakeModel([{ content: [say("finished")] }, { content: [say("that too")] }]);
+  const queue: string[] = [];
+  const active: boolean[] = [];
+  const Stop = [{ hooks: [async (i: { stop_hook_active: boolean }) => { active.push(i.stop_hook_active); if (active.length === 1) queue.push("one more thing"); return {}; }] }];
+  try {
+    let last: { result?: string } = {};
+    for await (const m of loop({ prompt: "go", options: { cwd: "/tmp", model: "m", tools: [], env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" }, hooks: { Stop }, steer: () => queue.splice(0) } } as never)) last = m as never;
+    assert.equal(last.result, "that too");
+    assert.match(JSON.stringify(model.requests[1].body.messages.at(-1)), /one more thing/);
+    assert.deepEqual(active, [false, false]);
+  } finally {
+    await model.close();
+  }
+});

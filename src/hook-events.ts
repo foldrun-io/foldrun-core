@@ -7,7 +7,7 @@ export { HOOK_EVENTS, HOOK_CAN, HOOK_ASK_EVENTS, type HookEvent } from "./frontm
 export const STEP_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set([
   "tool.before", "tool.after", "agent.before", "agent.after",
   "model.before", "model.after", "subagent.before", "subagent.after",
-  "memory.before", "compaction.before",
+  "memory.before", "compaction.before", "plugin",
 ]);
 /** The events the runner asks about a run, outside any sandbox: they run where
  *  start hooks run (door.ts's engine — no filesystem, network, process or

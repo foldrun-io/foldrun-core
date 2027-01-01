@@ -38,6 +38,7 @@ import { nearestField } from "./nearest-field.ts";
 import { stripLink } from "./refs.ts";
 import matter from "./matter.ts";
 
+import { parsePortableHooks, treeDigest, PORTABLE_HOOKS_FILE, type PortableHandler } from "./portable-hooks.ts";
 import { HOOK_EVENTS, HOOK_CAN, HOOK_ASK_EVENTS, PLATFORM_HOOK_EVENTS, isEngineHook, type HookEvent } from "./hook-events.ts";
 export * from "./hook-events.ts";
 
@@ -104,6 +105,10 @@ export interface HookDef {
   /** The old event name hook.md still says, when it loaded as `on` through
    *  RENAMED_EVENTS; the run says to rename it. */
   renamedFrom?: string;
+  /** `on: plugin`: the handlers of its hooks.json (portable-hooks.ts), and the
+   *  ones that are skipped and why. `code` is then the folder's digest. */
+  handlers?: PortableHandler[];
+  skipped?: string[];
   /** run.mjs as it was when the step started. The hook runs from this copy,
    *  so an agent that edits the file mid-step changes nothing that runs. */
   code: string;
@@ -146,7 +151,6 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
   if (!NAME.test(name)) return { error: `hooks/${name}: a hook's folder name is lowercase letters, digits and dashes` };
   const md = path.join(dir, "hook.md");
   if (!fs.existsSync(md)) return { error: `hooks/${name}: no hook.md` };
-  if (!fs.existsSync(path.join(dir, "run.mjs"))) return { error: `hooks/${name}: no run.mjs beside hook.md` };
   let data: Record<string, unknown>;
   try {
     data = (matter(fs.readFileSync(md, "utf8")).data ?? {}) as Record<string, unknown>;
@@ -164,6 +168,8 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     return { error: `hooks/${name}/hook.md: on: must be one of ${HOOK_EVENTS.join(", ")}${on === "run.end" ? " (a run that ended is on: run.after)" : meant ? ` — did you mean ${meant}?` : ""}` };
   }
   const event = on as HookEvent;
+  if (event === "plugin") return readPluginHook(dir, scope, name, data);
+  if (!fs.existsSync(path.join(dir, "run.mjs"))) return { error: `hooks/${name}: no run.mjs beside hook.md` };
   if (data.tool !== undefined && (typeof data.tool !== "string" || !data.tool.trim())) {
     return { error: `hooks/${name}/hook.md: tool: is a tool name or pattern, like Bash, Write|Edit or mcp__*` };
   }
@@ -225,6 +231,39 @@ export function readHookDef(dir: string, scope: HookDef["scope"]): HookDef | { e
     ...documentMetadata(data.metadata),
     ...(Array.isArray(secrets) && secrets.length ? { secrets: secrets as string[] } : {}),
     ...(can.length ? { can: [...new Set(can as HookCan[])] } : {}),
+    code,
+  };
+}
+
+/** A hook folder in the open format: its events and programs are hooks.json's. */
+function readPluginHook(dir: string, scope: HookDef["scope"], name: string, data: Record<string, unknown>): HookDef | { error: string } {
+  const at = `hooks/${name}/hook.md`;
+  const no = ["tool", "can", "secrets"].find((k) => data[k] !== undefined);
+  if (no) return { error: `${at}: ${no}: means nothing with on: plugin — ${PORTABLE_HOOKS_FILE} says what runs, and it is handed no secret` };
+  const timeoutSec = data.timeout === undefined ? HOOK_TIMEOUT_DEFAULT.gate : Number(data.timeout);
+  if (!Number.isFinite(timeoutSec) || timeoutSec <= 0 || timeoutSec > HOOK_TIMEOUT_MAX) return { error: `${at}: timeout: is seconds, 1 to ${HOOK_TIMEOUT_MAX}` };
+  let text: string, code: string;
+  try {
+    text = fs.readFileSync(path.join(dir, PORTABLE_HOOKS_FILE), "utf8");
+    code = treeDigest(dir);
+  } catch (err) {
+    return { error: `hooks/${name}: on: plugin needs its ${PORTABLE_HOOKS_FILE} and plain files beside it (${(err as Error).message})` };
+  }
+  const read = parsePortableHooks(text, (rel) => {
+    try {
+      return fs.lstatSync(path.join(dir, rel)).isFile();
+    } catch {
+      return false; // not there, or a folder of its path is a file
+    }
+  });
+  if ("error" in read) return { error: `hooks/${name}/${PORTABLE_HOOKS_FILE}: ${read.error}` };
+  return {
+    name, dir, scope, on: "plugin", timeoutSec,
+    ...(typeof data.description === "string" ? { description: data.description } : {}),
+    ...(typeof data.owner === "string" ? { owner: data.owner } : {}),
+    ...documentMetadata(data.metadata),
+    handlers: read.handlers,
+    ...(read.problems.length ? { skipped: read.problems } : {}),
     code,
   };
 }
@@ -322,6 +361,7 @@ export function resolveHooks(args: {
     else {
       hooks.push(def);
       if (def.renamedFrom) notes.push(renamedNote(def));
+      for (const p of def.skipped ?? []) notes.push(`warning: hooks/${def.name}/${PORTABLE_HOOKS_FILE}: ${p} — it does not run`);
     }
   }
   return { hooks, missing, errors, notes, teamShadowed };
@@ -398,6 +438,7 @@ export async function runHook(
   if (hook.on === "run.before") return Promise.resolve(done({ ok: false, failure: "a run.before hook runs at a door before a run exists (runStartHooks), never as an agent's process" }));
   if (hook.on === "run.after" || hook.on === "failure.before") return Promise.resolve(done({ ok: false, failure: `a ${hook.on} hook runs in the runner's engine (runRunHooks), never as an agent's process` }));
   if (PLATFORM_HOOK_EVENTS.has(hook.on)) return Promise.resolve(done({ ok: false, failure: `a ${hook.on} hook runs in the platform's engine (runPlatformHooks), never as an agent's process` }));
+  if (hook.on === "plugin") return Promise.resolve(done({ ok: false, failure: `its programs are run by ${PORTABLE_HOOKS_FILE}'s events (portable-hooks.ts), never as run.mjs` }));
   return new Promise((resolve) => {
     let out = "";
     let err = "";
