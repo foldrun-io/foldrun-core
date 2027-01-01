@@ -13,6 +13,91 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [103.2.0] — 2027-01-01
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `McpSpec` from `@foldrun/core`
+- `HookDef` from `@foldrun/core/hooks`
+- `SkillImportRecord` from `@foldrun/core/skill-import`
+
+### New in the public API
+
+- `@foldrun/core/plugin-import`
+- `PluginFormat` from `@foldrun/core/plugin-import`
+- `PluginPartKind` from `@foldrun/core/plugin-import`
+- `PluginSource` from `@foldrun/core/plugin-import`
+- `PluginTool` from `@foldrun/core/plugin-import`
+- `PluginHook` from `@foldrun/core/plugin-import`
+- `PluginReview` from `@foldrun/core/plugin-import`
+- `PluginReviewOptions` from `@foldrun/core/plugin-import`
+- `PluginPart` from `@foldrun/core/plugin-import`
+- `PluginPlan` from `@foldrun/core/plugin-import`
+- `InstalledPlugin` from `@foldrun/core/plugin-import`
+- `PluginRemovalPlan` from `@foldrun/core/plugin-import`
+- `readPluginArchive` from `@foldrun/core/plugin-import`
+- `readPluginFolder` from `@foldrun/core/plugin-import`
+- `looksLikePlugin` from `@foldrun/core/plugin-import`
+- `reviewPlugin` from `@foldrun/core/plugin-import`
+- `listPlugins` from `@foldrun/core/plugin-import`
+- `planPluginImport` from `@foldrun/core/plugin-import`
+- `PluginImportResult` from `@foldrun/core/plugin-import`
+- `applyPluginImport` from `@foldrun/core/plugin-import`
+- `planPluginRemoval` from `@foldrun/core/plugin-import`
+- `removePlugin` from `@foldrun/core/plugin-import`
+- `ImportedFrom` from `@foldrun/core/skill-import`
+- `fileHashes` from `@foldrun/core/skill-import`
+- `ImportEntries` from `@foldrun/core/skill-import`
+- `archiveEntries` from `@foldrun/core/skill-import`
+- `folderEntries` from `@foldrun/core/skill-import`
+- `shown` from `@foldrun/core/skill-import`
+- `assertSafeEntries` from `@foldrun/core/skill-import`
+- `importLevel` from `@foldrun/core/skill-import`
+- `asText` from `@foldrun/core/skill-import`
+- `targetProblem` from `@foldrun/core/skill-import`
+- `ImportBatch` from `@foldrun/core/skill-import`
+- `commitImport` from `@foldrun/core/skill-import`
+- `prepareSkillWrite` from `@foldrun/core/skill-import`
+
+- fix(plugins): patterns an ES2017 target can compile ([2b15742](https://github.com/foldrun-io/foldrun-core/commit/2b15742))
+- A stop ends a plugin's handlers; every copied program is reviewed; a half-read answer sent back is not the result ([a5468e9](https://github.com/foldrun-io/foldrun-core/commit/a5468e9))
+- Plugin planning writes nothing; an answer that starts a sent-back one counts; files read once an event ([fcb87a3](https://github.com/foldrun-io/foldrun-core/commit/fcb87a3))
+- Plugin scripts may start each other; a removal says what it took; a sent-back answer is matched from its start ([10ccd49](https://github.com/foldrun-io/foldrun-core/commit/10ccd49))
+- Plugin plans are for one place, count the copies they make, and name agents that get every skill ([0a5987e](https://github.com/foldrun-io/foldrun-core/commit/0a5987e))
+- Removals checked as they happen, late messages read, shared hooks that would clash refused ([9cab350](https://github.com/foldrun-io/foldrun-core/commit/9cab350))
+- An answer a Stop hook sent back is no part of a step's result; plugin review gaps ([57213c8](https://github.com/foldrun-io/foldrun-core/commit/57213c8))
+- Name a tool's fields so the agent-field guard does not read them ([9c14952](https://github.com/foldrun-io/foldrun-core/commit/9c14952))
+- Plugin programs kept in library history, servers that count on their folder, names checked both ways ([3c36941](https://github.com/foldrun-io/foldrun-core/commit/3c36941))
+- A plugin's own MCP programs run from its tool folder, and SSE servers import ([ebdf434](https://github.com/foldrun-io/foldrun-core/commit/ebdf434))
+- Hooks in the open Agent Plugins format, and a plugin's hooks imported ([ba800c7](https://github.com/foldrun-io/foldrun-core/commit/ba800c7))
+- A plugin's tool never takes a name an inline tool holds, and what is confirmed names who made it ([9952160](https://github.com/foldrun-io/foldrun-core/commit/9952160))
+- Names the frontmatter guard does not read as agent fields ([9774ae5](https://github.com/foldrun-io/foldrun-core/commit/9774ae5))
+- A plugin's update and removal never take a file a person changed since ([e133747](https://github.com/foldrun-io/foldrun-core/commit/e133747))
+
+### Import a plugin
+
+- its skills and MCP servers, updated and removed as one ([0d0b122](https://github.com/foldrun-io/foldrun-core/commit/0d0b122))
+
+### Plugin hooks
+
+- files checked before every handler; a refused rewrite never reaches them; answers sent back are kept in order ([2d6c92a](https://github.com/foldrun-io/foldrun-core/commit/2d6c92a))
+- every scanner finding counts, and only reviewed handlers are installed ([383b8e6](https://github.com/foldrun-io/foldrun-core/commit/383b8e6))
+
+### Plugin import
+
+- bounded copies, one data folder per plugin, names kept apart ([01ac7dc](https://github.com/foldrun-io/foldrun-core/commit/01ac7dc))
+
+### Plugins
+
+- a folder that became a file does not stop the list ([4079ffb](https://github.com/foldrun-io/foldrun-core/commit/4079ffb))
+- a file that cannot be read is kept and said to be; large updates plan fast; a hook clash offers what helps ([f9fcb9c](https://github.com/foldrun-io/foldrun-core/commit/f9fcb9c))
+- hooks before the agent count against the step's timeout; names a project cannot read back stay out; an unreadable file is no new one ([febfda4](https://github.com/foldrun-io/foldrun-core/commit/febfda4))
+- a program nothing can run is left out; too many parts are refused at once; no Python cache in a tool's folder ([a58a779](https://github.com/foldrun-io/foldrun-core/commit/a58a779))
+- removals name every user of a part, files a server needs must come along ([18ccac6](https://github.com/foldrun-io/foldrun-core/commit/18ccac6))
+- dropped files are nobody's, a server's folder must come along, bounded reads ([0b9e0c7](https://github.com/foldrun-io/foldrun-core/commit/0b9e0c7))
+
 ## [103.1.0] — 2027-01-01
 
 - fix(model-supply): GLM is not told to call a tool when none is left ([666cda2](https://github.com/foldrun-io/foldrun-core/commit/666cda2))
