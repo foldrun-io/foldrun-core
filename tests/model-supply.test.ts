@@ -383,6 +383,48 @@ test("a saved run carrying the old limits still loads and resumes at the model's
   });
 });
 
+test("each GLM model is sent the thinking and effort it takes (1 Jan 2027)", async () => {
+  const { SUPPLY_PROVIDERS, shapeRequest, effortRunsAs } = await import("../src/model-supply.ts");
+  const sent = (model: string, more: Record<string, unknown>) => {
+    const b: Record<string, unknown> = { model, max_tokens: 10, messages: [{ role: "user", content: "hi" }], ...more };
+    shapeRequest(SUPPLY_PROVIDERS.zai, b);
+    return b;
+  };
+  for (const model of ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx-legal", "zai/glm-5.4", "glm-5.4[1m]"]) {
+    const off = sent(model, { thinking: { type: "disabled" }, output_config: { effort: "max" } });
+    assert.deepEqual([off.thinking, off.output_config], [{ type: "enabled" }, { effort: "low" }], `${model} cannot stop thinking`);
+    for (const [word, runs] of Object.entries({ low: "low", medium: "high", high: "high", xhigh: "max", max: "max" })) {
+      assert.deepEqual(sent(model, { output_config: { effort: word } }).output_config, { effort: runs }, `${model} ${word}`);
+      assert.equal(effortRunsAs("zai", model, word), runs);
+    }
+  }
+  assert.deepEqual(sent("glm-5.2", { thinking: { type: "disabled" } }).thinking, { type: "disabled" }, "5.2 can stop");
+  assert.equal(effortRunsAs("zai", "glm-5.2", "low"), "high");
+  for (const model of ["glm-5", "glm-5.1", "glm-5-turbo", "glm-4.7", "glm-4.6v"]) {
+    assert.ok(!("output_config" in sent(model, { output_config: { effort: "high" } })), `${model} takes no effort`);
+    assert.equal(effortRunsAs("zai", model, "high"), null);
+  }
+  // Z.ai ignores these without saying so: they are asked for in words.
+  const schema = { type: "object", properties: { a: { type: "string" } } };
+  const shaped = sent("glm-5.4", { system: "Be brief.", output_config: { effort: "high", format: { type: "json_schema", schema } } });
+  assert.deepEqual(shaped.output_config, { effort: "high" });
+  const words = shaped.system as { text: string }[];
+  assert.equal(words[0]!.text, "Be brief.");
+  assert.ok(words[1]!.text.includes(JSON.stringify(schema)));
+  const tools = [{ name: "a", input_schema: {} }, { name: "b", input_schema: {} }];
+  const named = sent("glm-5.4", { tools, tool_choice: { type: "tool", name: "b", disable_parallel_tool_use: true } });
+  assert.deepEqual([named.tools, named.tool_choice], [[tools[1]], { type: "auto", disable_parallel_tool_use: true }]);
+  assert.match((named.system as { text: string }[])[0]!.text, /calling the tool "b"/);
+  const any = sent("glm-5.4", { tools, tool_choice: { type: "any" } });
+  assert.deepEqual([any.tools, any.tool_choice], [tools, { type: "auto" }]);
+  const none = sent("glm-5.4", { tools, tool_choice: { type: "none" } });
+  assert.ok(!("tools" in none) && !("tool_choice" in none) && !("system" in none));
+  assert.ok(!("system" in sent("glm-5.4", { tools, tool_choice: { type: "auto" } })), "auto is left alone");
+  const plain = sent("glm-5.4", { top_k: 5, speed: "standard", temperature: 0.3, top_p: 0.9, stop_sequences: ["x"] });
+  assert.ok(!("top_k" in plain) && !("speed" in plain));
+  assert.deepEqual([plain.temperature, plain.top_p, plain.stop_sequences], [0.3, 0.9, ["x"]]);
+});
+
 test("Z.ai, Qwen, MiniMax and MiMo are sent only what each documents (10 Nov 2026)", async () => {
   const { SUPPLY_PROVIDERS, SUPPLY_TITLES, shapeRequest, supplyProviderBlock, effortRunsAs } = await import("../src/model-supply.ts");
   const sdk = () => ({

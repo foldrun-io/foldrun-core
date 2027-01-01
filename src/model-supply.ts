@@ -71,6 +71,12 @@ export interface SendShape {
   /** Resolve tool references into definitions and drop still-deferred tools
    *  for endpoints without Anthropic's tool search. */
   dropDeferredTools?: boolean;
+  /** The endpoint reads only `tool_choice: auto` and ignores a JSON schema,
+   *  without saying so: both are asked for in the system prompt instead. The
+   *  model follows them as instructions; nothing guarantees it. */
+  askInWords?: boolean;
+  /** Models of this provider that take less than the rest, first match wins. */
+  models?: { match: RegExp; effort?: Record<string, string>; alwaysThinks?: boolean }[];
 }
 
 export const SUPPLY_PROVIDERS: Record<SupplyProviderName, SupplyProvider> = {
@@ -161,9 +167,27 @@ export const SUPPLY_PROVIDERS: Record<SupplyProviderName, SupplyProvider> = {
     free: [],
     // docs.z.ai documents no request schema for its Anthropic endpoint, only
     // that Claude Code runs on it; its OpenAI one takes thinking.type
-    // enabled | disabled (GLM-5.3 refuses disabled). Context editing and
-    // tool search are Claude's alone.
-    send: { drop: ["context_management", "service_tier"], thinking: ["type", "budget_tokens"], thinkingType: { adaptive: "enabled" }, mergeSystemMessages: true, dropDeferredTools: true },
+    // enabled | disabled. Context editing and tool search are Claude's alone;
+    // top_k and speed are in none of its schemas.
+    // Effort and thinking by model (docs.z.ai chat-completion, 1 Jan 2027):
+    // GLM-5.3 and 5.4 always think and take low | high | max; GLM-5.2 takes
+    // every word and runs high or max; older ones take no effort. Medium and
+    // xhigh go up, as Z.ai itself maps them on 5.2.
+    send: {
+      drop: ["context_management", "service_tier", "top_k", "speed"],
+      thinking: ["type", "budget_tokens"],
+      thinkingType: { adaptive: "enabled" },
+      // Measured 1 Jan 2027: any, tool and none all ran as auto, and a schema
+      // came back as prose.
+      askInWords: true,
+      models: [
+        { match: /^glm-5\.[34](?:$|[-[])/i, alwaysThinks: true, effort: { minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max", max: "max" } },
+        { match: /^glm-5\.2(?:$|[-[])/i, effort: { low: "high", medium: "high", high: "high", xhigh: "max", max: "max" } },
+        { match: /^glm-/i, effort: {} },
+      ],
+      mergeSystemMessages: true,
+      dropDeferredTools: true,
+    },
   },
   qwen: {
     name: "qwen",
@@ -516,6 +540,42 @@ export function supplyProviderBlock(provider: SupplyProviderName, tiers: SupplyT
   };
 }
 
+/** What one model takes, where it differs from its provider's others. */
+function modelShape(p: SupplyProvider, model: unknown) {
+  const id = typeof model === "string" ? model.trim().split("/").pop()! : "";
+  return p.send?.models?.find((m) => m.match.test(id));
+}
+
+/** SendShape.askInWords: tool_choice and the output schema as instructions. */
+function askInWords(json: Record<string, unknown>): boolean {
+  const ask: string[] = [];
+  const choice = json.tool_choice as { type?: unknown; name?: unknown } | null | undefined;
+  if (choice?.type === "none") {
+    delete json.tools;
+    delete json.tool_choice;
+  } else if (choice?.type === "any" || choice?.type === "tool") {
+    ask.push(choice.type === "tool" ? `You must answer by calling the tool ${JSON.stringify(choice.name)}, and no other tool.` : "You must answer by calling one of the tools.");
+    if (choice.type === "tool" && Array.isArray(json.tools)) {
+      const named = json.tools.filter((t) => (t as { name?: unknown } | null)?.name === choice.name);
+      if (named.length) json.tools = named;
+    }
+    json.tool_choice = { ...choice, type: "auto" };
+    delete (json.tool_choice as Record<string, unknown>).name;
+  }
+  const oc = json.output_config as Record<string, unknown> | null | undefined;
+  const format = (oc && typeof oc === "object" ? oc.format : undefined) as { type?: unknown; schema?: unknown } | null | undefined;
+  if (format?.type === "json_schema") {
+    ask.push(`Your final answer must be one JSON value that matches this JSON Schema, with no other text and no code fence:\n${JSON.stringify(format.schema)}`);
+    delete oc!.format;
+    if (!Object.keys(oc!).length) delete json.output_config;
+  }
+  if (ask.length) {
+    const before = typeof json.system === "string" ? (json.system ? [{ type: "text", text: json.system }] : []) : Array.isArray(json.system) ? json.system : [];
+    json.system = [...before, ...ask.map((text) => ({ type: "text", text }))];
+  }
+  return ask.length > 0 || choice?.type === "none";
+}
+
 /**
  * Reshape a request body for a provider (its `send`), in place. True when
  * anything changed. What a provider's schema does not list is not sent,
@@ -538,6 +598,14 @@ export function shapeRequest(p: SupplyProvider, json: Record<string, unknown>): 
       const t = json.thinking as Record<string, unknown>;
       for (const k of Object.keys(t)) if (!shape.thinking.includes(k)) (delete t[k], (changed = true));
     }
+  }
+  const own = modelShape(p, json.model);
+  // A model that cannot stop thinking refuses `disabled`: it thinks as little as it can.
+  if (own?.alwaysThinks && (json.thinking as Record<string, unknown> | null | undefined)?.type === "disabled") {
+    json.thinking = { type: "enabled" };
+    const o = json.output_config;
+    json.output_config = { ...(o && typeof o === "object" ? o : {}), effort: "low" };
+    changed = true;
   }
   if (shape.thinkingType && json.thinking && typeof json.thinking === "object") {
     const t = json.thinking as Record<string, unknown>;
@@ -574,12 +642,15 @@ export function shapeRequest(p: SupplyProvider, json: Record<string, unknown>): 
     }
     json.messages = out;
   }
+  if (shape.askInWords && askInWords(json)) changed = true;
   const oc = json.output_config;
-  if (shape.effort && oc && typeof oc === "object" && typeof (oc as Record<string, unknown>).effort === "string") {
+  const efforts = own?.effort ?? shape.effort;
+  if (efforts && oc && typeof oc === "object" && typeof (oc as Record<string, unknown>).effort === "string") {
     const word = (oc as Record<string, unknown>).effort as string;
-    const to = shape.effort[word];
+    const to = Object.hasOwn(efforts, word) ? efforts[word] : undefined;
     if (to === undefined) {
       delete (oc as Record<string, unknown>).effort;
+      if (own && !Object.keys(oc).length) delete json.output_config;
       changed = true;
     } else if (to !== word) {
       (oc as Record<string, unknown>).effort = to;
@@ -609,6 +680,8 @@ export function effortRunsAs(provider: SupplyProviderName, model: string, word: 
   if (!(EFFORT_ORDER as readonly string[]).includes(word)) return null;
   const p = SUPPLY_PROVIDERS[provider];
   if ((p.send?.fields && !p.send.fields.includes("output_config")) || p.send?.drop?.includes("output_config")) return null;
+  const own = modelShape(p, model)?.effort;
+  if (own) return own[word] ?? null;
   if (p.send?.effort) return p.send.effort[word] ?? null;
   if (provider === "deepseek") return DEEPSEEK_RUNS[word] ?? null;
   if (provider === "qwen" && /^qwen3\.8/i.test(model)) return QWEN38_RUNS[word] ?? null;
