@@ -673,6 +673,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // session of theirs; what a plugin keeps lives in the project's state/.
   const pluginHooks = hooks.filter((h) => h.on === "plugin");
   const pluginHalt = new AbortController();
+  /** What the plugins' handlers took before the loop began; null once it has. */
+  let startupMs: number | null = 0;
+  let startupTimedOut = false;
   const plugins = new PortableHooks(
     pluginHooks.map((h): PortableHook => ({ name: h.name, dir: h.dir, digest: h.code, handlers: h.handlers ?? [], timeoutSec: h.timeoutSec })),
     { cwd: path.resolve(agentDir), dataRoot: path.join(workspaceRoot, "state", "plugins"), sessionId: crypto.randomUUID(), signal: pluginHalt.signal, env: (h) => hookEnv(opts.env, pluginHooks.find((x) => x.name === h.name)!) },
@@ -692,7 +695,17 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     };
     stopped();
     const clock = setInterval(stopped, STOP_POLL_MS);
-    const results = await plugins.fire(event, fields).finally(() => clearInterval(clock));
+    // Before the loop its clock is not there yet: the step's `timeout:` counts this work too.
+    const began = Date.now();
+    const limit = startupMs !== null && opts.timeoutSec ? setLongTimeout(() => {
+      startupTimedOut = true;
+      pluginHalt.abort();
+    }, Math.max(0, opts.timeoutSec * 1000 - startupMs)) : null;
+    const results = await plugins.fire(event, fields).finally(() => {
+      clearInterval(clock);
+      limit?.clear();
+      if (startupMs !== null) startupMs += Date.now() - began;
+    });
     for (const r of results) {
       if (r.answer.ok) said.push(r as PortableResult & { answer: { ok: true } });
       else {
@@ -786,7 +799,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     const added = (await plugin("SessionStart")).context();
     const task = await plugin("UserPromptSubmit", { prompt });
     if (pluginHalt.signal.aborted) {
-      emit("error", "stopped by a person while the agent was working");
+      emit("error", startupTimedOut ? `timed out after ${opts.timeoutSec}s (timeout: in the flow file) — a plugin's hooks took all of it before the agent began` : "stopped by a person while the agent was working");
       return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
     }
     if (task.deny || task.failed) {
@@ -1469,7 +1482,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // was nothing to check it against. The backstop timer fires regardless,
   // and a stop is read on a clock rather than between groups.
   let ended: "timeout" | "stopped" | "pod-lost" | "limits" | "hook" | null = null;
-  const startedAt = Date.now();
+  const startedAt = Date.now() - (startupMs ?? 0);
+  startupMs = null;
   const timers: NodeJS.Timeout[] = [];
   const endWith = (why: "timeout" | "stopped" | "pod-lost" | "limits" | "hook") => {
     if (ended) return;

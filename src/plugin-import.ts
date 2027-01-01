@@ -38,7 +38,7 @@ import { LIBRARY_TEXT_EXT, libraryDir, libraryTools } from "./library.ts";
 import { readSkillFront, skillChooseText } from "./skill-fields.ts";
 import { newRevisionId, revisionFile, type RevisionFile } from "./history.ts";
 import { replaceSource } from "./deploy-journal.ts";
-import { listWorkspaceNames, notifyWorkspaceChanged, parseToolDef, workspaceTools } from "./store.ts";
+import { assertCanonicalCase, listWorkspaceNames, notifyWorkspaceChanged, parseToolDef, workspaceTools } from "./store.ts";
 import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { applicableSkills, skillsInScope } from "./runner.ts";
@@ -451,7 +451,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
 
 /** Everything a person is shown and everything that is written. */
 const pluginDigest = (r: Omit<PluginReview, "digest">): string =>
-  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content, t.files.map((f) => [f.path, f.content])]), r.hook && [r.hook.name, r.hook.files.map((f) => [f.path, f.content])], r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
+  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.server, t.name, t.content, t.files.map((f) => [f.path, f.content])]), r.hook && [r.hook.name, r.hook.files.map((f) => [f.path, f.content])], r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
 
 const MAX_TREE_FILE = 512 * 1024;
 /** Files that are a part by themselves or say something to a person: no program of the plugin is among them. */
@@ -461,6 +461,16 @@ const MAX_COPIED_BYTES = 2 * SKILL_IMPORT_LIMITS.maxTotalBytes;
 
 /** A plugin's name as a folder's. */
 const folderName = (name: string) => normalizeSkillName(name.replaceAll(".", "-"));
+
+/** A standard file in another case (agents.md): a project could not read it back. */
+function misspelt(file: string): string | null {
+  try {
+    assertCanonicalCase(file);
+    return null;
+  } catch {
+    return "its name is a standard one in another case";
+  }
+}
 
 /** The plugin's files that a project can hold under `dir`, and why not the
  *  rest. `ours`: the names foldrun writes there itself, in any case: a Mac's
@@ -478,7 +488,8 @@ function treeOf(src: PluginSource, dir: string, ours: string[]): { files: Deploy
       : f.bytes.length > MAX_TREE_FILE ? `it is over ${MAX_TREE_FILE / 1024} KB`
       : f.path.split("/").some((c) => c.startsWith(".")) ? "its name begins with a dot"
       : /(^|\/)(runs|outputs)\//.test(f.path) || !(text.test(f.path) || HOOK_PROGRAM.test(`${at}/${f.path}`)) ? `${library ? "the library" : "a project"} holds no file of this kind there`
-      : null;
+      : misspelt(f.path)
+        ?? null;
     if (why) lost.set(f.path, why);
     else files.push({ path: f.path, content: content! });
   }
@@ -865,6 +876,7 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
     }
     for (const f of part.files) {
       const now = bytesAt(shelf, `${part.name}/${f.path}`);
+      if (now === null && fs.lstatSync(path.join(shelf, part.name, f.path), { throwIfNoEntry: false })) refusals.push(`${dir}/${f.path}: what is there cannot be read`);
       seen.set(`${dir}/${f.path}`, now && sha(now));
       (now === null ? added : now.equals(Buffer.from(f.content)) ? unchanged : overwritten).push(`${dir}/${f.path}`);
     }

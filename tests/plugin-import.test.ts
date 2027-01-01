@@ -717,3 +717,16 @@ test("a program nothing says how to run is left out, a .cjs is node's; too many 
   assert.throws(() => reviewPlugin(read({ "plugin.json": manifest({ name: "acme.many" }), "mcp.json": { $schema: "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json", mcpServers: servers } }), { target: "project" }), /more than 100 parts/);
   assert.ok(Date.now() - t < 3000);
 });
+
+test("a standard name in another case stays behind; a file that is there and cannot be read is no new file", () =>
+  withData(() => {
+    const files = { ...HOOKED, "docs/agents.md": "x\n" };
+    const r = reviewPlugin(read(files), { target: "project" });
+    assert.ok(!r.hook!.files.some((f) => f.path === "docs/agents.md"));
+    assert.ok(r.findings.some((f) => f.file === "docs/agents.md" && /another case/.test(f.message)));
+    install(HOOKED);
+    fs.truncateSync(desk("hooks/acme-guard/config/p.json"), 11 * 1024 * 1024);
+    const plan = planPluginImport("acme", DESK, reviewPlugin(read(HOOKED), { target: "project" }), { update: true });
+    assert.equal(plan.installable, false);
+    assert.match(plan.refusal!, /cannot be read/);
+  }));

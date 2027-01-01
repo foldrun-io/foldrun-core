@@ -322,3 +322,13 @@ test("what runs a file: its first line, its extension, or nothing", () => {
   assert.deepEqual(runnerOf("a.cjs", "x"), ["node"]);
   assert.equal(runnerOf("a", "x"), null);
 });
+
+test("the step's timeout counts what a plugin's hooks take before the agent begins", async () => {
+  const w = workspace();
+  plugin(w, "kit", { SessionStart: "!setInterval(() => {}, 1000);" });
+  const t = Date.now();
+  const r = await step(w, ["kit"], undefined, { timeoutSec: 1 });
+  assert.ok(Date.now() - t < 4000);
+  assert.equal(r.ran, false);
+  assert.match(r.lines.join("\n"), /timed out after 1s/);
+});
