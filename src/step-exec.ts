@@ -595,7 +595,7 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   // An answer a Stop hook sent back whose message has not been read yet (the
   // SDK asks a hook beside its stream): skipped when it comes.
   // `held`: blocks that may be its start, until the whole of it was read.
-  const sentBack = { text: "", held: [] as string[] };
+  const sentBack = { pending: [] as string[], held: [] as string[] };
 
   fs.mkdirSync(path.join(agentDir, "outputs"), { recursive: true });
   fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
@@ -1247,7 +1247,11 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
               // a person is asked about one they would refuse.
               if (plugins.has("PreToolUse")) {
                 const final = v.input ? finalCheck(v.input, "the rewritten call") : null;
-                const no = await pluginRefusal(hookInput.tool_name, final?.ok ? final.input : v.input ?? input, hookInput.tool_use_id, via);
+                if (final && !final.ok) {
+                  refundCall();
+                  return deny(final.why);
+                }
+                const no = await pluginRefusal(hookInput.tool_name, final ? final.input : input, hookInput.tool_use_id, via);
                 if (no) {
                   refundCall();
                   return deny(no);
@@ -1401,9 +1405,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                   // its JSON and its checks are what it says from here on.
                   const last = (hookInput as { last_assistant_message?: unknown }).last_assistant_message;
                   const said = typeof last === "string" ? last.trim() : "";
-                  const read = [...texts, ...sentBack.held];
-                  sentBack.text = unread(said, read);
-                  sentBack.held = [];
+                  // One sent back before it is still to be read: so is this one, after it.
+                  const rest = sentBack.pending.length ? said : unread(said, texts);
+                  if (rest) sentBack.pending.push(rest);
                   texts.length = 0;
                   for (const r of goOn) record({ hook: r.hook, event: "plugin", did: "note", reason: `asked the agent to go on: ${r.answer.reason}`, ms: r.ms });
                   return { decision: "block" as const, reason: goOn.map((r) => r.answer.reason).join("\n\n") };
@@ -1813,12 +1817,16 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           // the step's result. (The SDK forwards only tool blocks by default.)
           if (via) continue;
           // Block by block from its start: anything else is the next answer.
-          if (sentBack.text.startsWith(block.text.trim())) {
-            sentBack.text = sentBack.text.slice(block.text.trim().length).trimStart();
-            sentBack.held = sentBack.text ? [...sentBack.held, block.text] : [];
+          if (sentBack.pending[0]?.startsWith(block.text.trim())) {
+            sentBack.pending[0] = sentBack.pending[0].slice(block.text.trim().length).trimStart();
+            sentBack.held.push(block.text);
+            if (!sentBack.pending[0]) {
+              sentBack.pending.shift();
+              sentBack.held = [];
+            }
           } else {
             texts.push(...sentBack.held, block.text);
-            sentBack.text = "";
+            sentBack.pending = [];
             sentBack.held = [];
           }
           emit("text", block.text);

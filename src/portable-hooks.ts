@@ -127,6 +127,16 @@ export function treeDigest(dir: string): string {
   return h.digest("hex");
 }
 
+/** How the files of a folder stand on the disk, none of them read: any write,
+ *  swap or rename moves a change time, which no program can set back. */
+function treeStamp(root: string): string {
+  return fs.readdirSync(root, { recursive: true, withFileTypes: true }).map((e) => {
+    const at = path.join(e.parentPath, e.name);
+    const s = fs.lstatSync(at, { bigint: true });
+    return `${at}\0${s.ino}\0${s.size}\0${s.mode}\0${s.ctimeNs}`;
+  }).sort().join("\n");
+}
+
 /** A hook folder in this format, as the runner holds it. */
 export interface PortableHook {
   name: string;
@@ -170,7 +180,8 @@ export interface PortableResult {
  *  none told what another said. Never throws: a failure is an answer. */
 export class PortableHooks {
   private readonly hooks: PortableHook[];
-  private readonly ready = new Set<PortableHook>();
+  /** Each plugin whose files were read and are as reviewed, and how they stood on the disk then. */
+  private readonly ready = new Map<PortableHook, string>();
   private readonly opts: { cwd: string; dataRoot: string; env: (hook: PortableHook) => Record<string, string>; sessionId: string; signal?: AbortSignal };
 
   constructor(hooks: PortableHook[], opts: PortableHooks["opts"]) {
@@ -191,33 +202,38 @@ export class PortableHooks {
     const jobs = this.hooks.flatMap((hook) => hook.handlers.filter((x) => x.event === event).map((handler) => ({ hook, handler })));
     const input = `${JSON.stringify({ hook_event_name: event, session_id: this.opts.sessionId, cwd: this.opts.cwd, ...fields })}\n`;
     const out: PortableResult[] = new Array(jobs.length);
-    // Each plugin's files are read once an event, not once a handler.
-    const same = new Map<PortableHook, boolean>();
-    const unchanged = (hook: PortableHook): boolean => {
-      if (!same.has(hook)) same.set(hook, treeDigest(fs.realpathSync(hook.dir)) === hook.digest);
-      return same.get(hook)!;
-    };
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(AT_ONCE, jobs.length) }, async () => {
       for (let i = next++; i < jobs.length; i = next++) {
         const { hook, handler } = jobs[i]!;
         const started = Date.now();
-        const ran = this.opts.signal?.aborted ? { failure: STOPPED } : await this.run(hook, handler, input, unchanged);
+        const ran = this.opts.signal?.aborted ? { failure: STOPPED } : await this.run(hook, handler, input);
         out[i] = { hook: hook.name, command: handler.command, ms: Date.now() - started, answer: "failure" in ran ? { ok: false, failure: ran.failure } : readPortableAnswer(event, ran.stdout) };
       }
     }));
     return out;
   }
 
-  private async run(hook: PortableHook, handler: PortableHandler, input: string, unchanged: (hook: PortableHook) => boolean): Promise<{ stdout: string } | { failure: string }> {
+  /** Asked before every handler: one may change what the next would run. The
+   *  files are read again only when the disk says something was touched. */
+  private unchanged(hook: PortableHook, root: string): boolean {
+    const was = this.ready.get(hook);
+    if (was !== undefined && was === treeStamp(root)) return true;
+    this.ready.delete(hook);
+    return treeDigest(root) === hook.digest;
+  }
+
+  private async run(hook: PortableHook, handler: PortableHandler, input: string): Promise<{ stdout: string } | { failure: string }> {
     let root: string, data: string, program: string[], given: Record<string, string>;
     try {
       root = fs.realpathSync(hook.dir);
       // The agent works beside these files: one it changed runs nothing.
-      if (!unchanged(hook)) return { failure: "the plugin's files changed while the agent was working" };
+      if (!this.unchanged(hook, root)) return { failure: "the plugin's files changed while the agent was working" };
       data = dataDir(this.opts.dataRoot, hook.name);
-      if (!this.ready.has(hook)) letScriptsRun(root);
-      this.ready.add(hook);
+      if (!this.ready.has(hook)) {
+        letScriptsRun(root);
+        this.ready.set(hook, treeStamp(root));
+      }
       program = launchOf(root, handler.command);
       given = this.opts.env(hook);
     } catch (err) {

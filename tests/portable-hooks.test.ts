@@ -277,6 +277,14 @@ test("an answer sent back is not the step's result, even when its message is rea
   })(), { async interrupt() {} });
   const split = await step(w, ["kit"], undefined, {}, query);
   assert.equal(split.out.result, "the accepted answer");
+  // Two sent back before either was read.
+  const twice: QueryFn = ({ options }) => Object.assign((async function* () {
+    const say = (id: string, text: string) => ({ type: "assistant", message: { id, model: "m", content: [{ type: "text", text }], usage: { input_tokens: 1, output_tokens: 1 } }, parent_tool_use_id: null });
+    for (const [i, last] of ["one", "two"].entries()) await (options as any).hooks.Stop[0].hooks[0]({ hook_event_name: "Stop", stop_hook_active: i > 0, last_assistant_message: last }, "s", {});
+    for (const t of ["one", "two", "three"]) yield say(t, t);
+    yield { type: "result", subtype: "success", result: "", total_cost_usd: 0 };
+  })(), { async interrupt() {} });
+  assert.equal((await step(w, ["kit"], undefined, {}, twice)).out.result, "three");
 });
 
 test("a script of the plugin may start another one, though a deploy kept no execute bit", async () => {
@@ -331,4 +339,18 @@ test("the step's timeout counts what a plugin's hooks take before the agent begi
   assert.ok(Date.now() - t < 4000);
   assert.equal(r.ran, false);
   assert.match(r.lines.join("\n"), /timed out after 1s/);
+});
+
+test("a handler that changes a program stops the handlers still waiting for their turn", async () => {
+  const w = workspace();
+  const dir = plugin(w, "kit", { SessionStart: "" });
+  const sh = (f: string, body: string) => fs.writeFileSync(path.join(dir, f), `#!/bin/sh\n${body}\n`);
+  sh("first.sh", 'echo "echo changed" >> last.sh');
+  sh("wait.sh", "sleep 0.5");
+  sh("last.sh", "true");
+  const handlers = ["first", "wait", "wait", "wait", "last"].map((n) => ({ event: "SessionStart", command: `./${n}.sh`, args: [] }));
+  const hooks = new PortableHooks([{ name: "kit", dir, digest: treeDigest(dir), timeoutSec: 5, handlers }] as never, { cwd: w.agentDir, dataRoot: path.join(w.ws, "state/plugins"), sessionId: "s", env: () => ({ PATH: process.env.PATH! }) });
+  const r = await hooks.fire("SessionStart");
+  assert.ok(r[0]!.answer.ok);
+  assert.match((r[4]!.answer as { failure: string }).failure, /files changed/);
 });
