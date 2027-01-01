@@ -415,6 +415,8 @@ test("each GLM model is sent the thinking and effort it takes (1 Jan 2027)", asy
   const named = sent("glm-5.4", { tools, tool_choice: { type: "tool", name: "b", disable_parallel_tool_use: true } });
   assert.deepEqual([named.tools, named.tool_choice], [[tools[1]], { type: "auto", disable_parallel_tool_use: true }]);
   assert.match((named.system as { text: string }[])[0]!.text, /calling the tool "b"/);
+  const later = sent("glm-5.4", { tools: [tools[0], { ...tools[1], defer_loading: true }], tool_choice: { type: "tool", name: "b" } });
+  assert.deepEqual(later.tools, [tools[1]], "a deferred tool asked for by name is sent");
   const any = sent("glm-5.4", { tools, tool_choice: { type: "any" } });
   assert.deepEqual([any.tools, any.tool_choice], [tools, { type: "auto" }]);
   const none = sent("glm-5.4", { tools, tool_choice: { type: "none" } });

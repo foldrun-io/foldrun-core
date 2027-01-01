@@ -615,6 +615,15 @@ export function shapeRequest(p: SupplyProvider, json: Record<string, unknown>): 
       changed = true;
     }
   }
+  // A tool the request names outright is needed now, deferred or not.
+  const choice = json.tool_choice as { type?: unknown; name?: unknown } | null | undefined;
+  if (shape.askInWords && choice?.type === "tool" && Array.isArray(json.tools)) {
+    json.tools = json.tools.map((t) => {
+      if (t?.name !== choice.name || !t?.defer_loading) return t;
+      const { defer_loading: _, ...now } = t;
+      return now;
+    });
+  }
   if (shape.dropDeferredTools) {
     const resolved = resolveDeferredTools(json);
     if (resolved !== json) {
