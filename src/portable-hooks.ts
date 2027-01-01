@@ -277,7 +277,7 @@ export interface PluginServer {
 
 /** Why this is not a place a plugin's server may start, or null. */
 export function pluginCwdProblem(cwd: string): string | null {
-  const m = /^(?:\.|\$\{PLUGIN_(?:ROOT|DATA)\})((?:\/.*)?)$/s.exec(cwd);
+  const m = /^(?:\.|\$\{PLUGIN_(?:ROOT|DATA)\})((?:\/[\s\S]*)?)$/.exec(cwd);
   return m && cwd !== "." && !/[\\\0]/.test(cwd) && !path.posix.normalize(`.${m[1]}`).startsWith("..") ? null : "its cwd is not a folder of the plugin";
 }
 
