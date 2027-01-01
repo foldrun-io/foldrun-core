@@ -203,19 +203,20 @@ export class PortableHooks {
   }
 
   private async run(hook: PortableHook, handler: PortableHandler, input: string): Promise<{ stdout: string } | { failure: string }> {
-    let root: string, data: string, program: string[];
+    let root: string, data: string, program: string[], given: Record<string, string>;
     try {
       root = fs.realpathSync(hook.dir);
       // The agent works beside these files: one it changed runs nothing.
       if (treeDigest(root) !== hook.digest) return { failure: "the plugin's files changed while the agent was working" };
       data = dataDir(this.opts.dataRoot, hook.name);
       program = launchOf(root, handler.command);
+      given = this.opts.env(hook);
     } catch (err) {
       return { failure: `could not start: ${(err as Error).message}` };
     }
     const fill = placesIn(root, data);
     // Python would write its cache into the plugin's folder, which has to stay as it was.
-    const env = { ...this.opts.env(hook), PYTHONDONTWRITEBYTECODE: "1", PLUGIN_ROOT: root, PLUGIN_DATA: data };
+    const env = { ...given, PYTHONDONTWRITEBYTECODE: "1", PLUGIN_ROOT: root, PLUGIN_DATA: data };
     return runProgram(program[0]!, [...program.slice(1), ...handler.args.map(fill)], { cwd: root, env, input, timeoutSec: hook.timeoutSec });
   }
 }

@@ -41,7 +41,7 @@ import { replaceSource } from "./deploy-journal.ts";
 import { listWorkspaceNames, notifyWorkspaceChanged, parseToolDef, workspaceTools } from "./store.ts";
 import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
-import { skillsInScope } from "./runner.ts";
+import { applicableSkills, skillsInScope } from "./runner.ts";
 import { hookNames } from "./hooks.ts";
 import { readAgentsMd } from "./agents-md-read.ts";
 import { parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, pluginCwdProblem, pluginPath, PLUGIN_PLACES, type PortableEvent } from "./portable-hooks.ts";
@@ -376,6 +376,8 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     for (const file of taken(/^commands\/.+\/[^/]+\.md$/)) leave(file, "a command in a folder of its own is not read");
   }
 
+  const hook = src.format === "claude" ? null : hookFrom(src, m, own, shelf, leave, findings);
+
   // ---- MCP servers
   const tools: PluginTool[] = [];
   // Each part that runs the plugin's programs holds its files, as each hook
@@ -385,7 +387,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   const mcpFile = src.format === "claude" ? ".mcp.json" : "mcp.json";
   for (const [server, raw] of Object.entries(readServers(src, m, mcpFile, leave))) {
     const part = `${mcpFile} ${server}`;
-    const made = toolFrom(server, nameOf(server), raw, m, src, own, shelf, room(tools.filter((t) => t.files.length).length + 2));
+    const made = toolFrom(server, nameOf(server), raw, m, src, own, shelf, room(tools.filter((t) => t.files.length).length + (hook ? 2 : 1)));
     if ("problem" in made) {
       leave(part, made.problem);
       continue;
@@ -399,7 +401,6 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   }
 
   // ---- what neither this version nor its format brings
-  const hook = src.format === "claude" ? null : hookFrom(src, m, own, shelf, leave, findings);
   if (hook) conversion.push({ file: PORTABLE_HOOKS_FILE, change: `the hook ${hook.name} (${hook.events.join(", ")})`, reason: `it runs for an agent whose hooks: name it, and for every agent when AGENTS.md's do` });
   if (src.format === "claude" && (src.files.some((f) => f.path.startsWith("hooks/")) || m.raw.hooks !== undefined)) {
     leave("hooks", "hooks in Claude Code's own format are not read — what they guard or add will not happen here");
@@ -821,7 +822,8 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
   if (near) refusals.push(`the plugin ${near.name} is already here, and its name is too close: the two would share one data folder`);
   const findings = [...review.findings];
   const added: string[] = [], overwritten: string[] = [], unchanged: string[] = [];
-  const state: unknown[] = [review.digest, was?.parts.map((p) => [p.dir, p.files, p.edited]) ?? null];
+  // The place is in the digest: a yes for one project is no yes for another.
+  const state: unknown[] = [tenant, "workspace" in where ? where.workspace : null, review.digest, was?.parts.map((p) => [p.dir, p.files, p.edited]) ?? null];
   const skills = new Map<string, SkillImportPlan>();
   const parts: PluginPart[] = [];
   for (const s of review.skills) {
@@ -1084,7 +1086,7 @@ function planRemoval(tenant: string, where: SkillImportWhere, name: string): { p
         const own = (p: PluginPart) => p.kind === "skill" ? false : p.kind === "tool" ? Object.hasOwn(tools, p.name) : [p.name, `${p.name}.md`].some((n) => fs.existsSync(path.join(workspaceDir(tenant, workspace), `${p.kind}s`, n)));
         return uses(tenant, workspace, { ...plugin, parts: plugin.parts.filter((p) => !own(p)) }).map((u) => ({ workspace, ...u }));
       });
-  const planDigest = sha(JSON.stringify([plugin, [...remove], kept, usedBy]));
+  const planDigest = sha(JSON.stringify([tenant, where, plugin, [...remove], kept, usedBy]));
   return { plan: { name, ...(plugin.version ? { version: plugin.version } : {}), removed: [...remove.keys()], kept, usedBy, planDigest }, remove };
 }
 
@@ -1135,9 +1137,10 @@ function uses(tenant: string, workspace: string, plugin: InstalledPlugin): Plugi
       continue;
     }
     // The skill an agent gets is the nearest of its name: its own, the project's, the library's.
-    const skills = skillsInScope(path.join(agents, agent), tenant);
-    const wanted = refNames(agentFront.skills);
-    const given = (p: PluginPart) => skills.some((s) => wanted.includes(s.name) && (p.dir.startsWith("library/") ? !!s.dir?.endsWith(`../library/skills/${p.name}`) && !s.gallery : s.dir === `project/skills/${p.name}`));
+    // One with no skills: gets them all; `when:` only says on which runs.
+    const only = agentFront.skills === undefined || agentFront.skills === null ? null : refNames(agentFront.skills);
+    const skills = applicableSkills(skillsInScope(path.join(agents, agent), tenant).map((s) => ({ ...s, when: [] })), only, []);
+    const given = (p: PluginPart) => skills.some((s) => (p.dir.startsWith("library/") ? !!s.dir?.endsWith(`../library/skills/${p.name}`) && !s.gallery : s.dir === `project/skills/${p.name}`));
     const named = { tool: ownToolNames(agentFront), hook: [...hookNames(agentFront.hooks), ...everywhere] };
     for (const p of plugin.parts) if (p.kind === "skill" ? given(p) : named[p.kind].includes(p.name)) out.push({ agent, kind: p.kind, name: p.name });
   }

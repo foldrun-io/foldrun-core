@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { executeStep, type ExecOptions, type QueryFn } from "../src/step-exec.ts";
 import { readHookDef, STEP_HOOK_EVENTS } from "../src/hooks.ts";
-import { asProcesses, launchOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, treeDigest, type PortableEvent } from "../src/portable-hooks.ts";
+import { PortableHooks, asProcesses, launchOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, treeDigest, type PortableEvent } from "../src/portable-hooks.ts";
 
 type Out = Record<string, any> | undefined;
 type Fire = (event: string, input?: Record<string, unknown>) => Promise<Out>;
@@ -262,4 +262,14 @@ test("an answer sent back is not the step's result, even when its message is rea
   assert.equal(late.out.result, null);
   const other = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "half of it" }); });
   assert.equal(other.out.result, "done");
+});
+
+test("a handler whose environment cannot be made is a failed handler, never a thrown error", async () => {
+  const w = workspace();
+  const dir = plugin(w, "kit", { SessionStart: "" });
+  const hooks = new PortableHooks([{ name: "kit", dir, digest: treeDigest(dir), timeoutSec: 5, handlers: [{ event: "SessionStart", command: "./bin/SessionStart", args: [] }] } as never], {
+    cwd: w.agentDir, dataRoot: path.join(w.ws, "state/plugins"), sessionId: "s", env: () => { throw new Error("no room for a home folder"); },
+  });
+  const [r] = await hooks.fire("SessionStart");
+  assert.match((r!.answer as { failure: string }).failure, /could not start: no room/);
 });

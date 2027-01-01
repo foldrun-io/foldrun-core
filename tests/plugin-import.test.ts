@@ -596,7 +596,7 @@ test("a hook given a file that stays behind is left out; a tool file of another 
     fs.writeFileSync(desk("agents/clerk/agent.md"), "---\nname: clerk\ntools: [db]\n---\nHi\n");
     fs.mkdirSync(desk("tools"), { recursive: true });
     fs.writeFileSync(desk("tools/db.md"), "---\nname: reporting\nurl: https://x.example/mcp\n---\n");
-    const used = () => planPluginRemoval("acme", LIBRARY, "acme-tools").usedBy.map((u) => u.name);
+    const used = () => planPluginRemoval("acme", LIBRARY, "acme-tools").usedBy.filter((u) => u.kind === "tool").map((u) => u.name);
     assert.deepEqual(used(), ["db"]);
     fs.writeFileSync(desk("tools/db.md"), "---\nname: db\nurl: https://x.example/mcp\n---\n");
     assert.deepEqual(used(), []);
@@ -618,6 +618,11 @@ test("the skill an agent really gets decides what uses a plugin's skill", () =>
     fs.mkdirSync(desk("agents/clerk/skills/tidy"), { recursive: true });
     fs.writeFileSync(desk("agents/clerk/skills/tidy/SKILL.md"), skill("tidy"));
     assert.deepEqual(used(), [], "the agent's own does");
+    fs.rmSync(desk("agents/clerk/skills"), { recursive: true });
+    fs.writeFileSync(desk("agents/clerk/agent.md"), "---\nname: clerk\n---\nHi\n");
+    assert.deepEqual(used(), ["skill tidy"], "an agent that names none gets them all");
+    fs.writeFileSync(desk("agents/clerk/agent.md"), "---\nname: clerk\nskills: []\n---\nHi\n");
+    assert.deepEqual(used(), [], "an empty list gets none");
   }));
 
 test("a shared hook is refused where the organization turns it on and a project has its own of that name", () =>
@@ -656,3 +661,14 @@ test("a file changed between the check and the removal stays, and the revision d
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a plan is for one place, and only a plugin with hooks is charged a hook's copy", () =>
+  withData(() => {
+    fs.mkdirSync(path.join(process.env.FOLDRUN_DATA!, "acme/workspaces/other"), { recursive: true });
+    const r = reviewPlugin(read(PLUGIN), { target: "project" });
+    const digest = (workspace: string) => planPluginImport("acme", { workspace }, r).planDigest;
+    assert.notEqual(digest("desk"), digest("other"));
+    const two = servers({ a: { type: "stdio", command: "./run.sh" }, b: { type: "stdio", command: "./run.sh" } });
+    const big = Object.fromEntries(Array.from({ length: 36 }, (_, i) => [`data/${i}.txt`, "x".repeat(500_000)]));
+    assert.equal(reviewPlugin(read({ ...PLUGIN, "mcp.json": two, "run.sh": "echo\n", ...big }), { target: "project" }).tools.length, 2);
+  }));
