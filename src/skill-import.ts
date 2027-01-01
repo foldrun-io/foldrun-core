@@ -166,7 +166,20 @@ export interface SkillImportRecord {
   digest: string;
   /** The findings the person saw and installed it with. */
   accepted: { rule: string; file: string; line?: number }[];
+  /** The plugin it came in (plugin-import.ts), and what each file held then:
+   *  how an update or a removal tells an edited file from an untouched one. */
+  plugin?: ImportedFrom;
+  files?: Record<string, string>;
 }
+
+/** The plugin a part was installed by. */
+export interface ImportedFrom {
+  name: string;
+  version?: string;
+}
+
+export const fileHashes = (files: DeployFile[]): Record<string, string> =>
+  Object.fromEntries(files.map((f) => [f.path, crypto.createHash("sha256").update(fileBytes(f)).digest("hex")]));
 
 export const SKILL_IMPORT_RECORD = ".import.json";
 
@@ -187,6 +200,18 @@ const refuse = (message: string, status = 400) => new PackageError(message, stat
 /** Read a `.skill` or `.zip`: exactly one skill, SKILL.md at the top or
  *  under one top folder. Throws PackageError (400) on anything refused. */
 export function readSkillArchive(zip: Buffer | Uint8Array): SkillSource {
+  const { entries, skipped } = archiveEntries(zip, "skill");
+  return fromEntries(entries, skipped, null);
+}
+
+/** What an upload holds, before anyone asks whether it is a skill or a
+ *  plugin (plugin-import.ts): plain files only, a `.git` folder left out. */
+export interface ImportEntries {
+  entries: SkillFile[];
+  skipped: string[];
+}
+
+export function archiveEntries(zip: Buffer | Uint8Array, noun: "skill" | "plugin"): ImportEntries {
   const buf = Buffer.isBuffer(zip) ? zip : Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);
   let entries;
   try {
@@ -197,19 +222,24 @@ export function readSkillArchive(zip: Buffer | Uint8Array): SkillSource {
   }
   for (const e of entries) {
     const type = (e.mode ?? 0) & 0o170000;
-    if (type === 0o120000) throw refuse(`${shown(e.path)} is a link — a skill holds files, not links`);
+    if (type === 0o120000) throw refuse(`${shown(e.path)} is a link — a ${noun} holds files, not links`);
     if (type && type !== 0o100000) throw refuse(`${shown(e.path)} is not a regular file`);
   }
   // A repository's own files are not the skill (as readSkillFolder skips them).
   const git = (p: string) => p.split("/").some((c) => c.toLowerCase() === ".git");
   const skipped = [...new Set(entries.filter((e) => git(e.path)).map((e) => `${e.path.split("/").slice(0, e.path.split("/").findIndex((c) => c.toLowerCase() === ".git") + 1).join("/")}/`))].sort();
-  return fromEntries(entries.filter((e) => !git(e.path)).map((e) => ({ path: e.path, bytes: e.data })), skipped, null);
+  return { entries: entries.filter((e) => !git(e.path)).map((e) => ({ path: e.path, bytes: e.data })), skipped };
 }
 
 /** Read a skill folder on this machine, never following a link: the folder
  *  itself or anything in it that is a link, a device, a FIFO or a socket is
  *  refused. Same rules and limits as an archive. */
 export function readSkillFolder(dir: string): SkillSource {
+  const { entries, skipped } = folderEntries(dir, "skill");
+  return fromEntries(entries, skipped, path.basename(path.resolve(dir)));
+}
+
+export function folderEntries(dir: string, noun: "skill" | "plugin"): ImportEntries {
   let st: fs.Stats;
   try {
     st = fs.lstatSync(dir);
@@ -228,7 +258,7 @@ export function readSkillFolder(dir: string): SkillSource {
       const r = rel ? `${rel}/${e.name}` : e.name;
       const p = path.join(abs, e.name);
       const s = fs.lstatSync(p);
-      if (s.isSymbolicLink()) throw refuse(`${shown(r)} is a link — a skill holds files, not links`);
+      if (s.isSymbolicLink()) throw refuse(`${shown(r)} is a link — a ${noun} holds files, not links`);
       if (s.isDirectory()) {
         if (e.name === ".git") {
           skipped.push(`${r}/`);
@@ -256,7 +286,7 @@ export function readSkillFolder(dir: string): SkillSource {
     }
   };
   walk(dir, "", 0);
-  return fromEntries(out, skipped, path.basename(path.resolve(dir)));
+  return { entries: out, skipped };
 }
 
 /** Zero-width, bidi, tag characters, controls and slash look-alikes: a name
@@ -264,7 +294,7 @@ export function readSkillFolder(dir: string): SkillSource {
 const MISLEADING_NAME = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u2044\u2215\u29f8\uff0f\uff3c]|\uDB40[\uDC00-\uDC7F]/;
 
 /** A name safe to put in a message: what it cannot show is escaped. */
-const shown = (p: string) => JSON.stringify(p).slice(1, -1).replace(MISLEADING_NAME, "?");
+export const shown = (p: string) => JSON.stringify(p).slice(1, -1).replace(MISLEADING_NAME, "?");
 
 /** A compiled program, by its first bytes, whatever its name. */
 function compiledProgram(p: string, b: Buffer): string | null {
@@ -282,8 +312,9 @@ function compiledProgram(p: string, b: Buffer): string | null {
   return null;
 }
 
-function fromEntries(entries: { path: string; bytes: Buffer }[], skipped: string[], folder: string | null): SkillSource {
-  if (!entries.length) throw refuse("there are no files in it — a skill is a folder with a SKILL.md");
+/** Every name safe and told apart, and nothing compiled: what any import
+ *  asks of its files before reading one. */
+export function assertSafeEntries(entries: SkillFile[], noun: "skill" | "plugin"): void {
   const lower = new Map<string, string>();
   const dirs = new Map<string, string>();
   for (const e of entries) {
@@ -304,12 +335,17 @@ function fromEntries(entries: { path: string; bytes: Buffer }[], skipped: string
       dirs.set(k, d);
     }
     const compiled = compiledProgram(e.path, e.bytes);
-    if (compiled) throw refuse(`${shown(e.path)} is ${compiled} — a skill brings its source, never a compiled program`);
+    if (compiled) throw refuse(`${shown(e.path)} is ${compiled} — a ${noun} brings its source, never a compiled program`);
   }
   for (const [key, d] of dirs) {
     const file = lower.get(key);
     if (file !== undefined) throw refuse(`${shown(file)} is both a file and the folder ${shown(d)}`);
   }
+}
+
+function fromEntries(entries: SkillFile[], skipped: string[], folder: string | null): SkillSource {
+  if (!entries.length) throw refuse("there are no files in it — a skill is a folder with a SKILL.md");
+  assertSafeEntries(entries, "skill");
   // Exactly one skill: SKILL.md at the top, or under the one top folder.
   const skillMds = entries.filter((e) => /(?:^|\/)skill\.md$/i.test(e.path));
   let root = "";
@@ -386,7 +422,7 @@ export const SKILL_IMPORT_BLOCKING: ReadonlySet<string> = new Set([
 /** Shown for the person to confirm, whatever their level in check. */
 const CONFIRM = new Set(["skill/shell-injection", "skill/network", "skill/env-read", "skill/install", "skill/write-outside", "content/injection-phrase"]);
 
-function importLevel(f: ScanFinding): SkillFindingLevel {
+export function importLevel(f: ScanFinding): SkillFindingLevel {
   if (SKILL_IMPORT_BLOCKING.has(f.rule)) return "block";
   if (CONFIRM.has(f.rule)) return "confirm";
   if (f.level === "info" || scanRule(f.rule)?.category === "config") return "info";
@@ -432,7 +468,7 @@ function whyLeftOut(target: SkillTarget, name: string, rel: string, content: str
 }
 
 /** Bytes as text, or null: not UTF-8, or holding a NUL. */
-function asText(b: Buffer): string | null {
+export function asText(b: Buffer): string | null {
   const s = b.toString("utf8");
   if (s.includes("\u0000") || !Buffer.from(s, "utf8").equals(b)) return null;
   return s;
@@ -1027,7 +1063,7 @@ export function planSkillImport(tenant: string, where: SkillImportWhere, review:
 
 /** Why a file cannot be written at `rel` under `root`, or null: a link on
  *  the way, a file where a folder is needed, a folder where the file goes. */
-function targetProblem(root: string, rel: string): string | null {
+export function targetProblem(root: string, rel: string): string | null {
   // The shelf itself and the folder above it: lstat, so a linked shelf is
   // seen for what it is rather than resolved and trusted.
   for (const d of [path.dirname(root), root]) {
@@ -1073,6 +1109,46 @@ export function applySkillImport(
   review: SkillReview,
   opts: { expect: string; expectPlan?: string; overwrite?: boolean; by?: string; now?: Date },
 ): SkillImportResult {
+  const { plan, record, batch } = prepareSkillWrite(tenant, where, review, opts);
+  const revision = commitImport(tenant, where, [batch], { by: opts.by, message: `import skill ${review.name} from ${review.source === "plain" ? "file" : review.source}` });
+  return { ...plan, written: batch.written, revision, record };
+}
+
+/** One part of an import, checked and ready to write. */
+export interface ImportBatch {
+  writes: Map<string, { bytes: Buffer; mode: number; executable: boolean }>;
+  reviewed: (string | null)[];
+  changes: RevisionFile[];
+  written: string[];
+}
+
+/** Write the parts of an import in one step and one revision: all of them
+ *  land, or none does. Nothing is deleted. */
+export function commitImport(tenant: string, where: SkillImportWhere, batches: ImportBatch[], opts: { by?: string; message: string }): string {
+  const scope = "workspace" in where ? where.workspace : "@library";
+  const root = "workspace" in where ? workspaceDir(tenant, scope) : accountDir(tenant);
+  const revision = newRevisionId();
+  const writes = new Map(batches.flatMap((b) => [...b.writes]));
+  const changes = batches.flatMap((b) => b.changes);
+  try {
+    replaceSource(root, [], [], writes, { tenant, scope, files: changes, rollbackWrites: true, reviewed: batches.flatMap((b) => b.reviewed),
+      meta: { by: opts.by ?? "system", message: opts.message, id: revision, operationId: crypto.randomUUID(), commit: null } });
+  } catch (err) {
+    const cause = err instanceof SourceWriteAborted ? err.cause : err;
+    throw new PackageError(`the import could not be written: ${cause instanceof Error ? cause.message : String(cause)}`, 500, { cause: err });
+  }
+  if ("workspace" in where && changes.length) notifyWorkspaceChanged(tenant, where.workspace, "write");
+  return revision;
+}
+
+/** Everything applySkillImport checks, and the writes it would make.
+ *  `plugin`: the plugin it came in, kept in the skill's record. */
+export function prepareSkillWrite(
+  tenant: string,
+  where: SkillImportWhere,
+  review: SkillReview,
+  opts: { expect: string; expectPlan?: string; overwrite?: boolean; by?: string; now?: Date; plugin?: ImportedFrom },
+): { plan: SkillImportPlan; record: SkillImportRecord; batch: ImportBatch } {
   assertReviewShape(review);
   const notes = Array.isArray(review.findings) ? review.findings.filter((f) => typeof f?.rule === "string" && f.rule.startsWith("import/")) : [];
   if (!opts.expect || opts.expect !== skillDigest(review.target, review.name, review.files, { source: review.source, originalName: review.originalName, notes }) || opts.expect !== review.digest) {
@@ -1103,9 +1179,9 @@ export function applySkillImport(
     ...(opts.by ? { by: opts.by } : {}),
     digest: review.digest,
     accepted: plan.findings.filter((f) => f.level === "confirm").map((f) => ({ rule: f.rule, file: f.file, ...(f.line ? { line: f.line } : {}) })),
+    ...(opts.plugin ? { plugin: opts.plugin, files: fileHashes(review.files) } : {}),
   };
   const all = [...review.files, { path: SKILL_IMPORT_RECORD, content: `${JSON.stringify(record, null, 2)}\n` }];
-  const message = `import skill ${review.name} from ${review.source === "plain" ? "file" : review.source}`;
 
   // Every file checked by the plan above, then written in one step: each a
   // new file renamed over its name (a link or a second hard link put there
@@ -1114,8 +1190,7 @@ export function applySkillImport(
   // skill's knowledge/ folder is its own, written exactly as reviewed.
   const shelf = "workspace" in where ? path.join(workspaceDir(tenant, where.workspace), "skills") : libraryDir(tenant, "skills");
   const folder = path.join(shelf, review.name);
-  const scope = "workspace" in where ? where.workspace : "@library";
-  const root = "workspace" in where ? workspaceDir(tenant, scope) : accountDir(tenant);
+  const root = "workspace" in where ? workspaceDir(tenant, where.workspace) : accountDir(tenant);
   const writes = new Map<string, { bytes: Buffer; mode: number; executable: boolean }>();
   const reviewed: (string | null)[] = [];
   const changes: RevisionFile[] = [];
@@ -1130,7 +1205,6 @@ export function applySkillImport(
     return !now.isSymbolicLink() && now.isDirectory() && now.ino === pinned.ino && now.dev === pinned.dev;
   };
   if (pinned.isSymbolicLink() || !pinned.isDirectory()) throw refuse("the skills folder is not a plain folder", 409);
-  const revision = newRevisionId();
   const realShelf = fs.realpathSync(shelf);
   let held = 0;
   try {
@@ -1160,12 +1234,8 @@ export function applySkillImport(
       changes.push(revisionFile(`skills/${review.name}/${f.path}`, before, after));
       written.push(f.path);
     }
-    replaceSource(root, [], [], writes, { tenant, scope, files: changes, rollbackWrites: true, reviewed,
-      meta: { by: opts.by ?? "system", message, id: revision, operationId: crypto.randomUUID(), commit: null } });
   } catch (err) {
-    const cause = err instanceof SourceWriteAborted ? err.cause : err;
-    throw new PackageError(`the import could not be written: ${cause instanceof Error ? cause.message : String(cause)}`, 500, { cause: err });
+    throw new PackageError(`the import could not be written: ${err instanceof Error ? err.message : String(err)}`, 500, { cause: err });
   }
-  if ("workspace" in where && changes.length) notifyWorkspaceChanged(tenant, where.workspace, "write");
-  return { ...plan, written, revision, record };
+  return { plan, record, batch: { writes, reviewed, changes, written } };
 }
