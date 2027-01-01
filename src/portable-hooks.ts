@@ -23,6 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { INTERPRETER_BY_EXT } from "./tool-sort.ts";
+import { readPlain } from "./safe-open.ts";
 
 export const PORTABLE_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"] as const;
 export type PortableEvent = (typeof PORTABLE_EVENTS)[number];
@@ -114,8 +115,11 @@ export function treeDigest(dir: string): string {
         continue;
       }
       if (!e.isFile()) throw new Error(`${r} is not a plain file`);
-      const data = fs.readFileSync(at);
-      if (++files > TREE_MAX_FILES || (bytes += data.length) > TREE_MAX_BYTES) throw new Error("the folder holds more than a plugin may");
+      // Never more than is left of the allowance is read, whatever the file holds.
+      const left = TREE_MAX_BYTES - bytes;
+      if (++files > TREE_MAX_FILES || fs.lstatSync(at).size > left) throw new Error("the folder holds more than a plugin may");
+      const data = readPlain(at, { maxBytes: left });
+      bytes += data.length;
       h.update(`${r}\0${data.length}\0`).update(data);
     }
   };

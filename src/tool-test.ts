@@ -498,9 +498,9 @@ export async function testTool(
   const refusedMcp = hostCodeRefusal("mcp");
   if (refusedMcp) return done(refusedMcp);
 
-  const named = Object.entries(spec.env ?? {})
-    .map(([, v]) => String(v).match(/^\$\{([A-Z0-9_]+)\}$/)?.[1])
-    .filter((n): n is string => Boolean(n) && !(spec.plugin && PLUGIN_PLACES.has(n!)));
+  // Anywhere in a value, as a run fills them (runner.ts mcpConfig).
+  const named = [...new Set(Object.values(spec.env ?? {}).flatMap((v) => [...String(v).matchAll(/\$\{([A-Z][A-Z0-9_]*)\}/g)].map((m) => m[1]!)))]
+    .filter((n) => !(spec.plugin && PLUGIN_PLACES.has(n)));
   const { env: stored, missing } = resolveSecrets(tenant, named, workspace);
   const live = await liveSecrets(stored, { tenant, workspace });
   if ("error" in live) {

@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { executeStep, type ExecOptions, type QueryFn } from "../src/step-exec.ts";
 import { readHookDef, STEP_HOOK_EVENTS } from "../src/hooks.ts";
-import { asProcesses, launchOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, type PortableEvent } from "../src/portable-hooks.ts";
+import { asProcesses, launchOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, treeDigest, type PortableEvent } from "../src/portable-hooks.ts";
 
 type Out = Record<string, any> | undefined;
 type Fire = (event: string, input?: Record<string, unknown>) => Promise<Out>;
@@ -243,4 +243,13 @@ test("the watchdog is told the program a plugin's server becomes, not the shell 
   const plain = { type: "stdio", command: "npx", args: ["x"] };
   const out = asProcesses({ plain, db: { type: "stdio", command: "./s.mjs", args: ["${PLUGIN_ROOT}"], plugin: { name: "kit", scope: "workspace", folder: "db" } } }, { workspaceRoot: w.ws, libraryRoot: "/none" });
   assert.deepEqual(out, { plain, db: { type: "stdio", command: process.execPath, args: [path.join(dir, "s.mjs"), dir] } });
+});
+
+test("a folder over the limit is refused by its size, before it is read", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-big-"));
+  fs.writeFileSync(path.join(dir, "a"), "x");
+  assert.match(treeDigest(dir), /^[0-9a-f]{64}$/);
+  fs.truncateSync(path.join(dir, "a"), 3 * 1024 ** 3); // 3 GB that take no room: reading it whole would throw another error
+  assert.throws(() => treeDigest(dir), /more than a plugin may/);
+  fs.rmSync(dir, { recursive: true });
 });

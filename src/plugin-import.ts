@@ -628,6 +628,10 @@ function toolFrom(server: string, name: string, given: unknown, m: Manifest, src
       if (!room) return no("the plugin is too large to put beside this many servers that run its programs");
       const tree = treeOf(src, `${shelf}tools/${name}`, ["tool.md"]);
       if (program !== null && !tree.files.some((f) => f.path === program)) return no(`the plugin has no program ${shown(raw.command)} that can be imported${tree.lost.has(program) ? ` (${tree.lost.get(program)})` : ""}`);
+      // It starts there, and a folder none of whose files came is not there.
+      const at = /^(?:\.|\$\{PLUGIN_ROOT\})(?:\/(.*))?$/s.exec((raw.cwd as string | undefined) ?? "./");
+      const folder = at ? path.posix.normalize(at[1] || ".").replace(/\/$/, "") : ".";
+      if (folder !== "." && !tree.files.some((f) => f.path.startsWith(`${folder}/`))) return no(`it starts in ${shown(folder)}, and no file of that folder can be imported`);
       files.push(...tree.files);
     }
     if (own || format === "agent-plugins") fields.push(["plugin", plugin], ...(raw.cwd !== undefined ? [["cwd", raw.cwd] as [string, unknown]] : []));
@@ -987,8 +991,41 @@ export function applyPluginImport(
   // After the new version stands: a removal that fails leaves files of the old
   // one, still recorded as the plugin's, and the next update takes them.
   const removalRevision = remove.size ? removeFiles(tenant, where, remove, { by: opts.by, message: `update ${label}: what it no longer has` }) : null;
+  if (remove.size) settleRecords(tenant, where, review, new Set(remove.keys()), { by: opts.by, message: `update ${label}: its record` });
   const written = [...review.skills.flatMap((s, i) => batches[i]!.written.map((f) => `${dirOf(where, "skill", s.name)}/${f}`)), ...batches.slice(review.skills.length).flatMap((b) => b.written)];
   return { ...plan, written, revision, removalRevision };
+}
+
+/** The removal is done, so the files it took are nobody's: out of the parts'
+ *  records. One a person puts back later under the same name is theirs. */
+function settleRecords(tenant: string, where: SkillImportWhere, review: PluginReview, gone: ReadonlySet<string>, opts: { by?: string; message: string }): void {
+  const root = rootOf(tenant, where);
+  const batch: ImportBatch = { writes: new Map(), reviewed: [], changes: [], written: [] };
+  const still = new Map<string, Set<string>>([
+    ...review.skills.map((s) => [dirOf(where, "skill", s.name), new Set(s.files.map((f) => f.path))] as const),
+    ...foldersOf(review).map((p) => [dirOf(where, p.kind, p.name), new Set(p.files.map((f) => f.path))] as const),
+  ]);
+  for (const [dir, has] of still) {
+    const file = `${dir}/${SKILL_IMPORT_RECORD}`;
+    const before = partFile(tenant, where, file);
+    if (!before) continue;
+    const record = JSON.parse(before.toString("utf8")) as { files?: Record<string, string> };
+    const files = Object.fromEntries(Object.entries(record.files ?? {}).filter(([f]) => has.has(f) || !gone.has(`${dir}/${f}`)));
+    const after = Buffer.from(`${JSON.stringify({ ...record, files }, null, 2)}\n`);
+    if (before.equals(after)) continue;
+    const rel = file.slice(prefixOf(where).length);
+    const [kind, ...rest] = rel.split("/");
+    batch.writes.set(path.relative(root, path.join(shelfOf(tenant, where, kind!.slice(0, -1) as PluginPartKind), ...rest)), { bytes: after, mode: 0o644, executable: false });
+    batch.reviewed.push(sha(before));
+    batch.changes.push(revisionFile(rel, before, after));
+  }
+  if (!batch.writes.size) return;
+  try {
+    commitImport(tenant, where, [batch], opts);
+  } catch {
+    // The update itself stands. A record left as it was is read as an update
+    // that stopped in between, which the next one finishes.
+  }
 }
 
 // ---------------------------------------------------------------- 6. remove

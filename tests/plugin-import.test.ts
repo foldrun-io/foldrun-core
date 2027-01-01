@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -342,6 +343,11 @@ test("an update that stopped before its removal is finished by the next", () =>
     install(NEXT, DESK, { update: true });
     fs.mkdirSync(desk("skills/tidy/scripts"));
     fs.writeFileSync(desk("skills/tidy/scripts/tidy.py"), old);
+    // What the disk holds when it stops there: the file, and the record that still names it.
+    const at = desk("skills/tidy/.import.json");
+    const record = JSON.parse(fs.readFileSync(at, "utf8"));
+    record.files["scripts/tidy.py"] = crypto.createHash("sha256").update(old).digest("hex");
+    fs.writeFileSync(at, JSON.stringify(record));
     const again = planPluginImport("acme", DESK, reviewPlugin(read(NEXT), { target: "project" }), { update: true });
     assert.deepEqual(again.removed, ["skills/tidy/scripts/tidy.py"]);
     install(NEXT, DESK, { update: true });
@@ -528,3 +534,23 @@ test("the library's history and listing hold a plugin's programs, and what it ca
     install(files, LIBRARY);
     assert.ok(currentTree("acme", "@library")!.some((f) => f.path === "hooks/acme-guard/hooks/check"));
   }));
+
+test("a file an update dropped is nobody's: put back by a person, the next update and a removal leave it", () =>
+  withData(() => {
+    install(HOOKED);
+    const v = (version: string) => ({ ...HOOKED, "plugin.json": manifest({ name: "acme.guard", version }), "config/p.json": undefined as never });
+    assert.deepEqual(install(v("2.0.0"), DESK, { update: true }).removed, ["hooks/acme-guard/config/p.json"]);
+    const own = desk("hooks/acme-guard/config/p.json");
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, JSON.stringify(HOOKED["config/p.json"]));
+    assert.deepEqual(install(v("3.0.0"), DESK, { update: true }).removed, []);
+    const plan = planPluginRemoval("acme", DESK, "acme.guard");
+    assert.deepEqual(plan.kept, ["hooks/acme-guard/config/p.json"]);
+  }));
+
+test("a server whose folder does not come along is left out at review", () => {
+  const r = (cwd: string) => reviewPlugin(read({ ...PLUGIN, "mcp.json": servers({ db: { type: "stdio", command: "node", args: ["s.js"], cwd } }), "server/a.png": Buffer.from([0x89, 0, 1]), "ok/s.js": "" }), { target: "project" });
+  assert.match(reasons(r("./server")), /no file of that folder can be imported/);
+  assert.match(reasons(r("${PLUGIN_ROOT}/server/")), /no file of that folder can be imported/);
+  for (const cwd of ["./", "./ok", "${PLUGIN_ROOT}", "${PLUGIN_ROOT}/ok", "${PLUGIN_DATA}/new"]) assert.equal(r(cwd).tools.length, 1, cwd);
+});
