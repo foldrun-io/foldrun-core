@@ -38,7 +38,7 @@ import { LIBRARY_TEXT_EXT, libraryDir, libraryTools } from "./library.ts";
 import { readSkillFront, skillChooseText } from "./skill-fields.ts";
 import { newRevisionId, revisionFile, type RevisionFile } from "./history.ts";
 import { replaceSource } from "./deploy-journal.ts";
-import { listWorkspaceNames, notifyWorkspaceChanged, parseToolDef } from "./store.ts";
+import { listWorkspaceNames, notifyWorkspaceChanged, parseToolDef, workspaceTools } from "./store.ts";
 import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { hookNames } from "./hooks.ts";
@@ -481,6 +481,10 @@ function treeOf(src: PluginSource, dir: string, ours: string[]): { files: Deploy
   return { files, lost };
 }
 
+/** The first file these arguments name that did not come along, or undefined. */
+const lostFile = (given: string[], folder: string, lost: ReadonlyMap<string, string>): string | undefined =>
+  given.flatMap((t) => [path.posix.join(folder, t), ...[...t.matchAll(/\$\{PLUGIN_ROOT\}\/([^\s:;,"']+)/g)].map((x) => path.posix.normalize(x[1]!))]).find((f) => lost.has(f));
+
 /** The scanner over a plugin's own programs: a stranger's scripts, as a skill's are. */
 function treeFindings(name: string, files: DeployFile[]): SkillFinding[] {
   const at = `skills/${name}/scripts/`;
@@ -502,16 +506,23 @@ function hookFrom(src: PluginSource, m: Manifest, name: string, shelf: string, l
   const read = parsePortableHooks(text, (rel) => files.some((f) => f.path === rel));
   if ("error" in read) return no(read.error);
   for (const p of read.problems) leave(PORTABLE_HOOKS_FILE, p);
-  if (!read.handlers.length) return null;
-  for (const h of read.handlers) {
+  // One whose file stays behind would fail each time, and a guard that fails
+  // refuses every call.
+  const handlers = read.handlers.filter((h) => {
+    const missing = lostFile(h.args, ".", lost);
+    if (missing) leave(PORTABLE_HOOKS_FILE, `${h.event}: it uses ${shown(missing)}, which cannot be imported (${lost.get(missing)})`);
+    return !missing;
+  });
+  if (!handlers.length) return null;
+  for (const h of handlers) {
     findings.push({ rule: "plugin/hook", level: "confirm", file: PORTABLE_HOOKS_FILE, message: `${h.event} runs \`${shown([h.command, ...h.args].join(" ")).slice(0, 300)}\` in the agent's sandbox` });
   }
   // Only the handlers that were reviewed: one left out because its program is
   // missing must not start running when a file of that name turns up.
   const kept: Record<string, { command: string; args: string[] }[]> = {};
-  for (const h of read.handlers) (kept[h.event] ??= []).push({ command: h.command, args: h.args });
+  for (const h of handlers) (kept[h.event] ??= []).push({ command: h.command, args: h.args });
   files.find((f) => f.path === PORTABLE_HOOKS_FILE)!.content = `${JSON.stringify({ $schema: PORTABLE_HOOKS_SCHEMA, hooks: kept }, null, 2)}\n`;
-  const events = [...new Set(read.handlers.map((h) => h.event))];
+  const events = [...new Set(handlers.map((h) => h.event))];
   const description = `Hooks of the plugin ${m.displayName}${m.description ? `: ${m.description}` : ""}`.replace(/\s+/g, " ").slice(0, 400);
   files.push({ path: "hook.md", content: `---\nname: ${name}\non: plugin\ndescription: ${JSON.stringify(description)}\n---\n` });
   return { name, events, files: files.sort((a, b) => (a.path < b.path ? -1 : 1)) };
@@ -634,8 +645,7 @@ function toolFrom(server: string, name: string, given: unknown, m: Manifest, src
       const folder = at ? path.posix.normalize(at[1] || ".").replace(/\/$/, "") : ".";
       if (folder !== "." && !tree.files.some((f) => f.path.startsWith(`${folder}/`))) return no(`it starts in ${shown(folder)}, and no file of that folder can be imported`);
       // A file it is given that stays behind (too large, not text): it could not start, or not work.
-      const given = [...args, ...env.map(([, v]) => v)].flatMap((t) => [path.posix.join(folder, t), ...[...t.matchAll(/\$\{PLUGIN_ROOT\}\/([^\s:;,"']+)/g)].map((x) => path.posix.normalize(x[1]!))]);
-      const missing = given.find((f) => tree.lost.has(f));
+      const missing = lostFile([...args, ...env.map(([, v]) => v)], folder, tree.lost);
       if (missing) return no(`it uses ${shown(missing)}, which cannot be imported (${tree.lost.get(missing)})`);
       files.push(...tree.files);
     }
@@ -1064,7 +1074,8 @@ function planRemoval(tenant: string, where: SkillImportWhere, name: string): { p
     ? uses(tenant, where.workspace, plugin)
     : listWorkspaceNames(tenant).sort().flatMap((workspace) => {
         // A project's own part of the same name is the one its agents get.
-        const own = (p: PluginPart) => [p.name, `${p.name}.md`].some((n) => fs.existsSync(path.join(workspaceDir(tenant, workspace), `${p.kind}s`, n)));
+        const tools = workspaceTools(tenant, workspace);
+        const own = (p: PluginPart) => p.kind === "tool" ? Object.hasOwn(tools, p.name) : [p.name, `${p.name}.md`].some((n) => fs.existsSync(path.join(workspaceDir(tenant, workspace), `${p.kind}s`, n)));
         return uses(tenant, workspace, { ...plugin, parts: plugin.parts.filter((p) => !own(p)) }).map((u) => ({ workspace, ...u }));
       });
   const planDigest = sha(JSON.stringify([plugin, [...remove], kept, usedBy]));

@@ -585,3 +585,19 @@ test("a server given a file that stays behind is left out at review", () => {
   assert.match(r({ command: "node", args: ["ok.mjs"], env: { X: "${PLUGIN_ROOT}/server.mjs" } }), /it uses server\.mjs/);
   assert.doesNotMatch(r({ command: "node", args: ["ok.mjs"] }), /it uses/);
 });
+
+test("a hook given a file that stays behind is left out; a tool file of another name hides no shared tool", () =>
+  withData(() => {
+    const r = reviewPlugin(read({ ...HOOKED, "hooks.json": hooksJson({ PreToolUse: [{ command: "node", args: ["./big.js"] }], Stop: [{ command: "./hooks/check" }] }), "big.js": "x".repeat(600 * 1024) }), { target: "project" });
+    assert.deepEqual(r.hook!.events, ["Stop"]);
+    assert.match(reasons(r), /PreToolUse: it uses big\.js/);
+    install({ ...PLUGIN, "mcp.json": servers({ db: { type: "stdio", command: "npx", args: ["a@1.0.0"] } }) }, LIBRARY);
+    fs.mkdirSync(desk("agents/clerk"), { recursive: true });
+    fs.writeFileSync(desk("agents/clerk/agent.md"), "---\nname: clerk\ntools: [db]\n---\nHi\n");
+    fs.mkdirSync(desk("tools"), { recursive: true });
+    fs.writeFileSync(desk("tools/db.md"), "---\nname: reporting\nurl: https://x.example/mcp\n---\n");
+    const used = () => planPluginRemoval("acme", LIBRARY, "acme-tools").usedBy.map((u) => u.name);
+    assert.deepEqual(used(), ["db"]);
+    fs.writeFileSync(desk("tools/db.md"), "---\nname: db\nurl: https://x.example/mcp\n---\n");
+    assert.deepEqual(used(), []);
+  }));

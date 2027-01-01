@@ -465,3 +465,33 @@ test("a value written with its sites: bound in the same write, an older binding 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a secret that is called PLUGIN_DATA is neither filled into a plugin's server nor granted for it", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "foldrun-mcp-plugin-"));
+  const prev = process.env.FOLDRUN_DATA;
+  process.env.FOLDRUN_DATA = root;
+  try {
+    fs.mkdirSync(path.join(root, "acme/workspaces/desk"), { recursive: true });
+    const { setSecret, setSecretSites } = await import("../src/secrets.ts");
+    const { mcpConfig, grantStdioBound, liveMcpServers } = await import("../src/runner.ts");
+    const live = { PLUGIN_DATA: "secret-value-one", CRM_KEY: "secret-value-two" };
+    for (const [n, v] of Object.entries(live)) {
+      setSecret("acme", n, v);
+      setSecretSites("acme", n, ["api.example.com"]);
+    }
+    const spec = { name: "db", description: "", args: [], headers: {}, command: "./s", env: { D: "${PLUGIN_DATA}/x", K: "${CRM_KEY}" } };
+    const granted = (plugin: object) => {
+      const grant = { secrets: {} } as { secrets: Record<string, unknown> };
+      const servers = { db: mcpConfig({ ...spec, ...plugin }, "acme", "desk") };
+      grantStdioBound(servers, grant as never, live);
+      const env = (liveMcpServers(servers, live).db as { env: Record<string, string> }).env;
+      return { names: Object.keys(grant.secrets).sort(), d: env.D };
+    };
+    assert.deepEqual(granted({ plugin: { name: "kit", scope: "workspace", folder: "db" } }), { names: ["CRM_KEY"], d: "${PLUGIN_DATA}/x" });
+    assert.deepEqual(granted({}), { names: ["CRM_KEY", "PLUGIN_DATA"], d: "secret-value-one/x" });
+  } finally {
+    if (prev === undefined) delete process.env.FOLDRUN_DATA;
+    else process.env.FOLDRUN_DATA = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

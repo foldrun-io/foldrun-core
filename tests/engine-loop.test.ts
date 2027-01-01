@@ -1905,7 +1905,7 @@ if (!JSON.parse(s).continuation_active) console.log(JSON.stringify({ decision: "
   assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
   assert.equal(r.requests.length, 2);
   assert.match(JSON.stringify(r.requests[1].body.messages.at(-1)), /run the tests first/);
-  assert.match(r.out!.result!, /tests pass/);
+  assert.equal(r.out!.result, "tests pass", "the answer that was sent back is no part of the result");
   const query = foldrunQuery;
   const model = await fakeModel([{ content: [say("finished")] }, { content: [] }]);
   try {

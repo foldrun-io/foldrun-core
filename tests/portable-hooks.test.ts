@@ -253,3 +253,13 @@ test("a folder over the limit is refused by its size, before it is read", () => 
   assert.throws(() => treeDigest(dir), /more than a plugin may/);
   fs.rmSync(dir, { recursive: true });
 });
+
+test("an answer sent back is not the step's result, even when its message is read after the hook ran", async () => {
+  const w = workspace();
+  plugin(w, "kit", { Stop: '{"decision":"continue","reason":"run the tests"}' });
+  // step()'s fake model says "done" after the hook: the late message.
+  const late = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "done" }); });
+  assert.equal(late.out.result, null);
+  const other = await step(w, ["kit"], async (fire) => { await fire("Stop", { stop_hook_active: false, last_assistant_message: "half of it" }); });
+  assert.equal(other.out.result, "done");
+});

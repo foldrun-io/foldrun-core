@@ -583,6 +583,9 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
   let stopReason: string | null = null;
   let numTurns: number | null = null;
   const texts: string[] = [];
+  // An answer a Stop hook sent back whose message has not been read yet (the
+  // SDK asks a hook beside its stream): skipped when it comes.
+  const sentBack = { text: "" };
 
   fs.mkdirSync(path.join(agentDir, "outputs"), { recursive: true });
   fs.mkdirSync(path.join(agentDir, "memory"), { recursive: true });
@@ -1355,6 +1358,12 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
                     return {};
                   }
                   stopContinues++;
+                  // What it said so far was not accepted: the step's result,
+                  // its JSON and its checks are what it says from here on.
+                  const last = (hookInput as { last_assistant_message?: unknown }).last_assistant_message;
+                  const said = typeof last === "string" ? last.trim() : "";
+                  sentBack.text = said && !texts.join("\n").includes(said) && !texts.some((t) => said.includes(t.trim()) && t.trim()) ? said : "";
+                  texts.length = 0;
                   for (const r of goOn) record({ hook: r.hook, event: "plugin", did: "note", reason: `asked the agent to go on: ${r.answer.reason}`, ms: r.ms });
                   return { decision: "block" as const, reason: goOn.map((r) => r.answer.reason).join("\n\n") };
                 }],
@@ -1760,7 +1769,8 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
           // A sub-agent's own words are its business; the parent's reply is
           // the step's result. (The SDK forwards only tool blocks by default.)
           if (via) continue;
-          texts.push(block.text);
+          if (sentBack.text.includes(block.text.trim())) sentBack.text = sentBack.text.replace(block.text.trim(), () => "");
+          else texts.push(block.text);
           emit("text", block.text);
         } else if (block.type === "tool_use") {
           if (!via && (DELEGATE_TOOLS as readonly string[]).includes(block.name)) {

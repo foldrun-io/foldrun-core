@@ -329,7 +329,7 @@ export function grantStdioBound(servers: Record<string, McpServerConfig>, grant:
     const tpl = MCP_TEMPLATES.get(server);
     if (!tpl?.env || tpl.secrets === false) continue;
     for (const n of new Set(Object.values(tpl.env).flatMap(placeholderNames))) {
-      if (isModelKeyName(n)) continue;
+      if (isModelKeyName(n) || (PLUGIN_PLACES.has(n) && "plugin" in server)) continue;
       const sites = secretSites(tpl.tenant, [n], tpl.workspace)[n] ?? [];
       if (!sites.length) continue;
       const v = Object.prototype.hasOwnProperty.call(live, n) ? live[n] : getSecret(tpl.tenant, n, tpl.workspace)?.value;
