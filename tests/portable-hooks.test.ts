@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { executeStep, type ExecOptions, type QueryFn } from "../src/step-exec.ts";
 import { readHookDef, STEP_HOOK_EVENTS } from "../src/hooks.ts";
-import { PortableHooks, asProcesses, launchOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, treeDigest, type PortableEvent } from "../src/portable-hooks.ts";
+import { PortableHooks, asProcesses, launchOf, runnerOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, treeDigest, type PortableEvent } from "../src/portable-hooks.ts";
 
 type Out = Record<string, any> | undefined;
 type Fire = (event: string, input?: Record<string, unknown>) => Promise<Out>;
@@ -315,4 +315,10 @@ test("hooks.json that looks for a program inside a file loads the rest", () => {
   const def = readHookDef(dir, "workspace") as { handlers: unknown[]; skipped: string[] };
   assert.equal(def.handlers.length, 1);
   assert.equal(def.skipped.length, 1);
+});
+
+test("what runs a file: its first line, its extension, or nothing", () => {
+  assert.deepEqual(runnerOf("a", "#!/usr/bin/env -S node --no-warnings\nx"), ["node", "--no-warnings"]);
+  assert.deepEqual(runnerOf("a.cjs", "x"), ["node"]);
+  assert.equal(runnerOf("a", "x"), null);
 });

@@ -292,7 +292,8 @@ export function pluginServer(
     // setting for another: the shell changes to it and becomes the program.
     command: "/bin/sh",
     args: ["-c", 'cd "$1" && shift && exec "$@"', "sh", real, ...program],
-    env: { ...Object.fromEntries(Object.entries(server.env ?? {}).map(([k, v]) => [k, fill(v)])), PLUGIN_ROOT: root, PLUGIN_DATA: data },
+    // No cache of Python's in the tool's folder: it would be there after a removal.
+    env: { PYTHONDONTWRITEBYTECODE: "1", ...Object.fromEntries(Object.entries(server.env ?? {}).map(([k, v]) => [k, fill(v)])), PLUGIN_ROOT: root, PLUGIN_DATA: data },
     program,
   };
 }
@@ -341,14 +342,22 @@ export function launchOf(root: string, command: string): string[] {
   const file = path.join(root, rel);
   const real = fs.realpathSync(file);
   if (real !== file) throw new Error(`${command} is a link`);
-  const first = fs.readFileSync(file).subarray(0, 256).toString("utf8").split("\n")[0]!;
+  const by = runnerOf(rel, fs.readFileSync(file).subarray(0, 256).toString("utf8"));
+  return by ? [by[0] === "node" ? process.execPath : by[0]!, ...by.slice(1), file] : [file];
+}
+
+/** What runs this file, by its first line or its extension; null when neither
+ *  says, and then a file that came without an execute bit cannot start. */
+export function runnerOf(file: string, text: string): string[] | null {
+  const first = text.slice(0, 256).split("\n")[0]!;
   const words = /^#!\s*(\S.*)$/.exec(first.trimEnd())?.[1]!.split(/\s+/);
   if (words) {
     const env = words[0]!.endsWith("/env") ? words.slice(words[1] === "-S" ? 2 : 1) : words;
-    if (env[0]) return [env[0] === "node" ? process.execPath : env[0], ...env.slice(1), file];
+    if (env[0]) return env;
   }
-  const by = INTERPRETER_BY_EXT[path.extname(file).toLowerCase()];
-  return by ? [by === "node" ? process.execPath : by, file] : [file];
+  const ext = path.posix.extname(file).toLowerCase();
+  const by = ext === ".cjs" ? "node" : INTERPRETER_BY_EXT[ext];
+  return by ? [by] : null;
 }
 
 /** What a handler cut off by the step's own end failed with. */

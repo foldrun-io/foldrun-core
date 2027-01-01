@@ -44,7 +44,7 @@ import { refNames } from "./refs.ts";
 import { applicableSkills, skillsInScope } from "./runner.ts";
 import { hookNames } from "./hooks.ts";
 import { readAgentsMdKeys } from "./agents-md.ts";
-import { parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, pluginCwdProblem, pluginPath, PLUGIN_PLACES, type PortableEvent } from "./portable-hooks.ts";
+import { runnerOf, parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, pluginCwdProblem, pluginPath, PLUGIN_PLACES, type PortableEvent } from "./portable-hooks.ts";
 import { HOOK_PROGRAM, SCRIPT_EXT, type DeployFile } from "./deploy-file.ts";
 import { readPlain } from "./safe-open.ts";
 import {
@@ -385,7 +385,9 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   const size = src.files.reduce((n, f) => n + f.bytes.length, 0);
   const room = (copies: number) => copies * size <= MAX_COPIED_BYTES;
   const mcpFile = src.format === "claude" ? ".mcp.json" : "mcp.json";
+  const tooMany = () => refuse(`the plugin has more than ${MAX_PARTS} parts`);
   for (const [server, raw] of Object.entries(readServers(src, m, mcpFile, leave))) {
+    if (skills.length + tools.length + (hook ? 1 : 0) > MAX_PARTS) throw tooMany();
     const part = `${mcpFile} ${server}`;
     const made = toolFrom(server, nameOf(server), raw, m, src, own, shelf, room(tools.filter((t) => t.files.length).length + (hook ? 2 : 1)));
     if ("problem" in made) {
@@ -420,7 +422,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     const { lost } = treeOf(src, `${shelf}tools/${own}`, [...(hook ? ["hook.md"] : []), ...(tools.some((t) => t.files.length) ? ["tool.md"] : [])]);
     for (const [f, why] of lost) findings.push({ rule: "import/left-out", level: "confirm", file: shown(f), message: `not beside the plugin's programs: ${why}` });
   }
-  if (skills.length + tools.length + (hook ? 1 : 0) > MAX_PARTS) throw refuse(`the plugin has more than ${MAX_PARTS} parts`);
+  if (skills.length + tools.length + (hook ? 1 : 0) > MAX_PARTS) throw tooMany();
   if (!skills.length && !tools.length && !hook) {
     throw refuse(left.length ? `nothing in the plugin can be imported: ${left.slice(0, 5).map((l) => `${l.part} (${l.reason})`).join("; ")}` : "the plugin is empty: it has no skills, no MCP servers and no hooks");
   }
@@ -483,6 +485,8 @@ function treeOf(src: PluginSource, dir: string, ours: string[]): { files: Deploy
   return { files, lost };
 }
 
+const NO_RUNNER = (command: string) => `nothing says what runs ${shown(command)}: it needs a first line like #!/usr/bin/env node, or an extension such as .sh, .py or .mjs`;
+
 /** The first file these arguments name that did not come along, or undefined. */
 const lostFile = (given: string[], folder: string, lost: ReadonlyMap<string, string>): string | undefined =>
   given.flatMap((t) => [path.posix.join(folder, t), ...[...t.matchAll(/\$\{PLUGIN_ROOT\}\/([^\s:;,"']+)/g)].map((x) => path.posix.normalize(x[1]!))]).find((f) => lost.has(f));
@@ -514,6 +518,11 @@ function hookFrom(src: PluginSource, m: Manifest, name: string, shelf: string, l
   // One whose file stays behind would fail each time, and a guard that fails
   // refuses every call.
   const handlers = read.handlers.filter((h) => {
+    const program = pluginPath(h.command);
+    if (program !== null && !runnerOf(program, files.find((f) => f.path === program)!.content)) {
+      leave(PORTABLE_HOOKS_FILE, `${h.event}: ${NO_RUNNER(h.command)}`);
+      return false;
+    }
     const missing = lostFile(h.args, ".", lost);
     if (missing) leave(PORTABLE_HOOKS_FILE, `${h.event}: it uses ${shown(missing)}, which cannot be imported (${lost.get(missing)})`);
     return !missing;
@@ -645,6 +654,7 @@ function toolFrom(server: string, name: string, given: unknown, m: Manifest, src
       if (!room) return no("the plugin is too large to put beside this many servers that run its programs");
       const tree = treeOf(src, `${shelf}tools/${name}`, ["tool.md"]);
       if (program !== null && !tree.files.some((f) => f.path === program)) return no(`the plugin has no program ${shown(raw.command)} that can be imported${tree.lost.has(program) ? ` (${tree.lost.get(program)})` : ""}`);
+      if (program !== null && !runnerOf(program, tree.files.find((f) => f.path === program)!.content)) return no(NO_RUNNER(raw.command));
       // It starts there, and a folder none of whose files came is not there.
       const at = /^(?:\.|\$\{PLUGIN_ROOT\})(?:\/(.*))?$/s.exec((raw.cwd as string | undefined) ?? "./");
       const folder = at ? path.posix.normalize(at[1] || ".").replace(/\/$/, "") : ".";

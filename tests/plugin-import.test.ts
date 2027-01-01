@@ -705,3 +705,15 @@ test("a program under skills/ that no skill's review read is reviewed with the r
   assert.ok(said.length);
   assert.equal(new Set(said).size, said.length);
 });
+
+test("a program nothing says how to run is left out, a .cjs is node's; too many servers are refused at once", () => {
+  const hooks = (command: string, body: string) => reviewPlugin(read({ "plugin.json": manifest({ name: "acme.guard" }), "skills/a/SKILL.md": "---\nname: a\ndescription: Does a.\n---\nx\n", "hooks.json": hooksJson({ PreToolUse: [{ command }] }), [command.slice(2)]: body }), { target: "project" });
+  const bare = hooks("./check", "echo hi\n");
+  assert.equal(bare.hook, null);
+  assert.match(JSON.stringify(bare.left), /nothing says what runs/);
+  assert.ok(hooks("./check", "#!/bin/sh\n").hook);
+  const servers = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`s${i}`, { type: "streamable-http", url: `https://s${i}.example/mcp` }]));
+  const t = Date.now();
+  assert.throws(() => reviewPlugin(read({ "plugin.json": manifest({ name: "acme.many" }), "mcp.json": { $schema: "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json", mcpServers: servers } }), { target: "project" }), /more than 100 parts/);
+  assert.ok(Date.now() - t < 3000);
+});
