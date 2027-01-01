@@ -440,3 +440,22 @@ test("mcp: a remote server's url goes through the guard too", () =>
     });
     assert.equal(seen.length, 2);
   }));
+
+test("mcp: a plugin's own server is tested from its tool folder, as a step starts it", () =>
+  withWorkspace({
+    "AGENTS.md": "---\nname: desk\n---\n",
+    "tools/db/tool.md": "---\nname: db\nplugin: kit\ncommand: ./server.mjs\nenv: {CFG: \"${PLUGIN_ROOT}/c\"}\n---\n",
+    "tools/db/server.mjs": `#!/usr/bin/env node
+import readline from "node:readline";
+const say = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+readline.createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "initialize") say(m.id, { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "db", version: "1" } });
+  else if (m.method === "tools/list") say(m.id, { tools: [{ name: process.env.CFG === process.cwd() + "/c" ? "right_place" : "wrong", description: "d", inputSchema: { type: "object" } }] });
+});
+`,
+  }, async () => {
+    const r = await testTool("acme", "desk", workspaceTools("acme", "desk").db!);
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.match(JSON.stringify(r), /right_place/);
+  }));

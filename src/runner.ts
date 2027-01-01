@@ -17,6 +17,7 @@ import { latestRevisionId } from "./history.ts";
 import { maskPatterns, recordCallIo, redactionsFor, scrubWith, secretInBytes, secretInFile } from "./capture.ts";
 import { callSink, flushCalls } from "./captured-calls.ts";
 import { AUTH_REFUSAL, platformCause } from "./issues.ts";
+import { PLUGIN_PLACES } from "./portable-hooks.ts";
 import { hookDigest, hookNames, hookMayAsk, isHookRecord, matchesTool, resolveHooks, STEP_HOOK_EVENTS, type HookDef, type HookEvent, type StartAsk } from "./hooks.ts";
 import { leaseHooksFor } from "./platform-hooks.ts";
 import { agentHooks, flowStartHooks, resolveRunHooks, runRunHooks, runTarget, UnreadableHooks, type FailureInput, type RunHookResult } from "./start-hooks.ts";
@@ -358,7 +359,7 @@ export function liveMcpServers(servers: Record<string, McpServerConfig>, live: R
     }
     // A withheld name (bound to sites, no proxy to fill it) stays ${NAME}.
     const held = server.type === "stdio" ? stdioWithhold : withhold;
-    const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => (held.includes(n) ? null : plainSecret(tpl, n, live)) ?? whole);
+    const render = (text: string) => text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, n: string) => (held.includes(n) || (PLUGIN_PLACES.has(n) && "plugin" in server) ? null : plainSecret(tpl, n, live)) ?? whole);
     const fill = (values: Record<string, string>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, render(v)]));
     out[name] =
       (server.type === "http" || server.type === "sse")
@@ -388,7 +389,7 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
   const secrets = opts.secrets !== false;
   const fillOne = (v: string) =>
     v.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, secretName) => {
-      if (!secrets || isModelKeyName(secretName)) return whole;
+      if (!secrets || isModelKeyName(secretName) || (spec.plugin && PLUGIN_PLACES.has(secretName))) return whole;
       // A recipe (an oauth2 connection, a service account…) stays ${NAME}
       // here: liveMcpServers fills it with the live token once the step has
       // made it, before any server is started (FOL-677).
@@ -411,6 +412,8 @@ export function mcpConfig(spec: McpSpec, tenant: string, workspace: string, opts
           command: spec.command!,
           args: spec.args,
           env: fill(spec.env),
+          // Resolved where the folders are (step-exec.ts): in the sandbox.
+          ...(spec.plugin ? { plugin: spec.plugin } : {}),
         },
         { url: "", headers: {}, env: spec.env ?? {}, tenant, workspace, secrets },
       );

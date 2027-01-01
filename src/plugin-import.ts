@@ -43,7 +43,7 @@ import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { hookNames } from "./hooks.ts";
 import { readAgentsMd } from "./agents-md-read.ts";
-import { parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, type PortableEvent } from "./portable-hooks.ts";
+import { parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, pluginCwdProblem, pluginPath, PLUGIN_PLACES, type PortableEvent } from "./portable-hooks.ts";
 import { HOOK_PROGRAM, SCRIPT_EXT, type DeployFile } from "./deploy-file.ts";
 import { readPlain } from "./safe-open.ts";
 import {
@@ -97,6 +97,8 @@ export interface PluginTool {
   /** Vault secrets it asks for by name. */
   secrets: string[];
   content: string;
+  /** The plugin's own files, beside tool.md, when the server runs from them. */
+  files: DeployFile[];
 }
 
 /** The plugin's hooks as the one hook folder they become. */
@@ -321,7 +323,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     left.push({ part: shown(part), reason });
     findings.push({ rule: "import/left-out", level: "confirm", file: shown(part), message: `not imported: ${reason}` });
   };
-  const own = normalizeSkillName(m.name);
+  const own = normalizeSkillName(m.name.replaceAll(".", "-"));
   const nameOf = (raw: string) => (opts.prefix ? normalizeSkillName(`${own}-${raw}`) : normalizeSkillName(raw));
   for (const k of m.unknown) findings.push({ rule: "import/unknown-field", level: "info", file: STANDARD_MANIFEST, message: `${shown(k)} is not a field of the standard: ignored` });
 
@@ -376,7 +378,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   const mcpFile = src.format === "claude" ? ".mcp.json" : "mcp.json";
   for (const [server, raw] of Object.entries(readServers(src, m, mcpFile, leave))) {
     const part = `${mcpFile} ${server}`;
-    const made = toolFrom(server, nameOf(server), raw, m, src.format);
+    const made = toolFrom(server, nameOf(server), raw, m, src, own);
     if ("problem" in made) {
       leave(part, made.problem);
       continue;
@@ -390,7 +392,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   }
 
   // ---- what neither this version nor its format brings
-  const hook = src.format === "claude" ? null : hookFrom(src, m, normalizeSkillName(m.name.replaceAll(".", "-")), leave, findings);
+  const hook = src.format === "claude" ? null : hookFrom(src, m, own, leave, findings);
   if (hook) conversion.push({ file: PORTABLE_HOOKS_FILE, change: `the hook ${hook.name} (${hook.events.join(", ")})`, reason: `it runs for an agent whose hooks: name it, and for every agent when AGENTS.md's do` });
   if (src.format === "claude" && (src.files.some((f) => f.path.startsWith("hooks/")) || m.raw.hooks !== undefined)) {
     leave("hooks", "hooks in Claude Code's own format are not read — what they guard or add will not happen here");
@@ -401,6 +403,13 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     }
     if (src.files.some((f) => f.path === ".lsp.json") || m.raw.lspServers !== undefined) leave("language servers", "foldrun does not run a plugin's language servers");
     for (const k of ["skills", "commands"]) if (m.raw[k] !== undefined) leave(`${CLAUDE_MANIFEST} ${k}`, `only the ${k}/ folder is read, not a place the manifest names`);
+  }
+  // Its own programs, once however many parts run them, and what of the
+  // plugin they will not find beside them.
+  if (hook || tools.some((t) => t.files.length)) {
+    const { files, lost } = treeOf(src, `tools/${own}`, "");
+    findings.push(...treeFindings(own, files));
+    for (const [f, why] of lost) findings.push({ rule: "import/left-out", level: "confirm", file: shown(f), message: `not beside the plugin's programs: ${why}` });
   }
   if (skills.length + tools.length + (hook ? 1 : 0) > MAX_PARTS) throw refuse(`the plugin has more than ${MAX_PARTS} parts`);
   if (!skills.length && !tools.length && !hook) {
@@ -431,9 +440,36 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
 
 /** Everything a person is shown and everything that is written. */
 const pluginDigest = (r: Omit<PluginReview, "digest">): string =>
-  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content]), r.hook && [r.hook.name, r.hook.files.map((f) => [f.path, f.content])], r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
+  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content, t.files.map((f) => [f.path, f.content])]), r.hook && [r.hook.name, r.hook.files.map((f) => [f.path, f.content])], r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
 
-const MAX_HOOK_FILE = 512 * 1024;
+const MAX_TREE_FILE = 512 * 1024;
+
+/** The plugin's files that a project can hold under `dir`, and why not the
+ *  rest. `ours`: the file foldrun writes there itself. */
+function treeOf(src: PluginSource, dir: string, ours: string): { files: DeployFile[]; lost: Map<string, string> } {
+  const files: DeployFile[] = [];
+  const lost = new Map<string, string>();
+  for (const f of src.files) {
+    const content = asText(f.bytes);
+    const why = f.path === ours || f.path === SKILL_IMPORT_RECORD ? "foldrun writes a file of this name there"
+      : content === null || content.includes("\0") ? "it is not text"
+      : f.bytes.length > MAX_TREE_FILE ? `it is over ${MAX_TREE_FILE / 1024} KB`
+      : f.path.split("/").some((c) => c.startsWith(".")) ? "its name begins with a dot"
+      : /(^|\/)(runs|outputs)\//.test(f.path) || !(SCRIPT_EXT.test(f.path) || HOOK_PROGRAM.test(`${dir}/${f.path}`)) ? "a project holds no file of this kind there"
+      : null;
+    if (why) lost.set(f.path, why);
+    else files.push({ path: f.path, content: content! });
+  }
+  return { files, lost };
+}
+
+/** The scanner over a plugin's own programs: a stranger's scripts, as a skill's are. */
+function treeFindings(name: string, files: DeployFile[]): SkillFinding[] {
+  const at = `skills/${name}/scripts/`;
+  return scanFiles(files.filter((f) => !f.path.startsWith("skills/")).map((f) => ({ path: at + f.path, content: f.content })), { untrusted: true, skillImport: true })
+    .filter((s) => !s.rule.startsWith("config/"))
+    .map((s) => ({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(at) ? s.file.slice(at.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message }));
+}
 
 /** hooks.json and the plugin's files, as a hook folder. Its programs may read
  *  anything the plugin ships, so all of it that a project can hold goes along. */
@@ -442,34 +478,15 @@ function hookFrom(src: PluginSource, m: Manifest, name: string, leave: (part: st
   if (!file) return null;
   const no = (reason: string) => (leave(PORTABLE_HOOKS_FILE, reason), null);
   if (m.standard !== "1.1.0") return no(`hooks belong to version 1.1.0 of the standard, and plugin.json says ${m.standard}`);
-  const files: DeployFile[] = [];
-  const lost = new Map<string, string>();
-  for (const f of src.files) {
-    const content = asText(f.bytes);
-    const why = f.path === "hook.md" || f.path === SKILL_IMPORT_RECORD ? "foldrun writes a file of this name there"
-      : content === null || content.includes("\0") ? "it is not text"
-      : f.bytes.length > MAX_HOOK_FILE ? `it is over ${MAX_HOOK_FILE / 1024} KB`
-      : f.path.split("/").some((c) => c.startsWith(".")) ? "its name begins with a dot"
-      : /(^|\/)(runs|outputs)\//.test(f.path) || !(SCRIPT_EXT.test(f.path) || HOOK_PROGRAM.test(`hooks/${name}/${f.path}`)) ? "a hook folder holds no file of this kind"
-      : null;
-    if (why) lost.set(f.path, why);
-    else files.push({ path: f.path, content: content! });
-  }
+  const { files, lost } = treeOf(src, `hooks/${name}`, "hook.md");
   const text = files.find((f) => f.path === PORTABLE_HOOKS_FILE)?.content;
   if (text === undefined) return no(lost.get(PORTABLE_HOOKS_FILE)!);
   const read = parsePortableHooks(text, (rel) => files.some((f) => f.path === rel));
   if ("error" in read) return no(read.error);
   for (const p of read.problems) leave(PORTABLE_HOOKS_FILE, p);
   if (!read.handlers.length) return null;
-  for (const [f, why] of lost) findings.push({ rule: "import/left-out", level: "confirm", file: shown(f), message: `not beside the plugin's hooks: ${why}` });
   for (const h of read.handlers) {
     findings.push({ rule: "plugin/hook", level: "confirm", file: PORTABLE_HOOKS_FILE, message: `${h.event} runs \`${shown([h.command, ...h.args].join(" ")).slice(0, 300)}\` in the agent's sandbox` });
-  }
-  // As a script of a skill is scanned: these are programs from a stranger.
-  const at = `skills/${name}/scripts/`;
-  for (const s of scanFiles(files.filter((f) => !f.path.startsWith("skills/")).map((f) => ({ path: at + f.path, content: f.content })), { untrusted: true, skillImport: true })) {
-    if (s.rule.startsWith("config/")) continue;
-    findings.push({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(at) ? s.file.slice(at.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message });
   }
   // Only the handlers that were reviewed: one left out because its program is
   // missing must not start running when a file of that name turns up.
@@ -484,7 +501,7 @@ function hookFrom(src: PluginSource, m: Manifest, name: string, leave: (part: st
 
 /** The parts that are a folder of files this module writes itself. */
 const foldersOf = (r: PluginReview): { kind: "tool" | "hook"; name: string; original: string; files: DeployFile[] }[] => [
-  ...r.tools.map((t) => ({ kind: "tool" as const, name: t.name, original: t.server, files: [{ path: "tool.md", content: t.content }] })),
+  ...r.tools.map((t) => ({ kind: "tool" as const, name: t.name, original: t.server, files: [...t.files, { path: "tool.md", content: t.content }] })),
   ...(r.hook ? [{ kind: "hook" as const, name: r.hook.name, original: r.name, files: r.hook.files }] : []),
 ];
 
@@ -521,20 +538,32 @@ function readServers(src: PluginSource, m: Manifest, file: string, leave: (part:
 }
 
 const FIELDS = { stdio: ["type", "command", "args", "env", "cwd", "extensions"], remote: ["type", "url", "headers", "extensions"] };
-/** The plugin's own folder, in either format's spelling: it is not kept here. */
-const PLUGIN_FOLDER = /\$\{?(?:CLAUDE_)?PLUGIN_(?:ROOT|DATA)\b/;
+const PLUGIN_FOLDER = /\$\{PLUGIN_(?:ROOT|DATA)\}/;
+/** A text without the two places the runner fills: what ${…} is left is a secret's, or nobody's. */
+const places = (t: string) => t.replace(/\$\{PLUGIN_(?:ROOT|DATA)\}/g, "");
+/** Claude Code's ${CLAUDE_PLUGIN_ROOT} and ${CLAUDE_PLUGIN_DATA}, in the standard's spelling. */
+function claudePlaces(raw: Obj): Obj {
+  const say = (v: unknown): unknown =>
+    typeof v === "string" ? v.replace(/\$\{CLAUDE_PLUGIN_(ROOT|DATA)\}/g, "${PLUGIN_$1}") : Array.isArray(v) ? v.map(say) : isObj(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, say(x)])) : v;
+  const out = say(raw) as Obj;
+  if (typeof out.command === "string") out.command = out.command.replace(/^\$\{PLUGIN_ROOT\}\//, "./");
+  return out;
+}
 const SECRET = /\$\{([A-Z][A-Z0-9_]*)\}/g;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 /** A server as the tool file that calls it, or why it cannot be one. */
-function toolFrom(server: string, name: string, raw: unknown, m: Manifest, format: PluginFormat): PluginTool | { problem: string } {
+function toolFrom(server: string, name: string, given: unknown, m: Manifest, src: PluginSource, plugin: string): PluginTool | { problem: string } {
+  const format = src.format;
   const no = (problem: string) => ({ problem });
-  if (!isObj(raw)) return no("it is not an object");
+  if (!isObj(given)) return no("it is not an object");
+  // Claude Code's name for the plugin's folder is the standard's here.
+  const raw = format === "claude" ? claudePlaces(given) : given;
+  const files: DeployFile[] = [];
   if (!isNewToolName(name) || name.length > 64) return no("its name cannot be a tool's: it needs to start with a letter");
   const type = raw.type ?? (format === "claude" ? (raw.command !== undefined ? "stdio" : raw.url !== undefined ? "http" : undefined) : undefined);
-  const remote = type === "streamable-http" || (format === "claude" && type === "http");
-  if (type === "sse") return no("it uses the old SSE transport, which foldrun does not call");
-  if (!remote && type !== "stdio") return no("it does not say a transport foldrun has (stdio or streamable-http)");
+  const remote = type === "streamable-http" || type === "sse" || (format === "claude" && type === "http");
+  if (!remote && type !== "stdio") return no("it does not say a transport foldrun has (stdio, streamable-http or sse)");
   if (format === "agent-plugins") {
     const extra = Object.keys(raw).find((k) => !FIELDS[remote ? "remote" : "stdio"].includes(k));
     if (extra) return no(`${shown(extra)} is not a field of its transport`);
@@ -558,7 +587,7 @@ function toolFrom(server: string, name: string, raw: unknown, m: Manifest, forma
     if (url.username || url.password || raw.url.includes("#")) return no("its url holds a sign-in or a fragment");
     // A host a secret's value would decide is no host a person can be shown.
     if (/^https:\/\/[^/?]*\$/i.test(raw.url)) return no("its url does not say which site it calls");
-    fields.push(["url", raw.url], ...(headers.length ? [["headers", raw.headers] as [string, unknown]] : []));
+    fields.push(["url", raw.url], ...(type === "sse" ? [["type", "sse"] as [string, unknown]] : []), ...(headers.length ? [["headers", raw.headers] as [string, unknown]] : []));
     texts.push(raw.url, ...headers.flat());
     runs = `sends what the agent gives it to ${url.host}`;
   } else {
@@ -567,14 +596,24 @@ function toolFrom(server: string, name: string, raw: unknown, m: Manifest, forma
     if (raw.env !== undefined && !isStrings(raw.env)) return no("its env is not text");
     const args = (raw.args ?? []) as string[];
     const env = Object.entries((raw.env ?? {}) as Record<string, string>);
-    if (raw.command.includes("/") || raw.cwd !== undefined || [raw.command, ...args, ...env.flat()].some((t) => PLUGIN_FOLDER.test(t))) {
-      return no("it runs a program from the plugin's own folder, which is not imported yet");
+    if (env.some(([k]) => PLUGIN_PLACES.has(k))) return no("its env sets PLUGIN_ROOT or PLUGIN_DATA, which are foldrun's to set");
+    const program = pluginPath(raw.command);
+    if (program === null && !/^[A-Za-z0-9._+-]+$/.test(raw.command)) return no("its command is not one program: a name, or a path in the plugin that begins with ./");
+    if (raw.cwd !== undefined && (typeof raw.cwd !== "string" || pluginCwdProblem(raw.cwd))) return no("its cwd is not a folder of the plugin");
+    const inPlugin = (a: string) => src.files.some((f) => f.path === a.replace(/^\.\//, "") || f.path.startsWith(`${a.replace(/^\.\//, "").replace(/\/$/, "")}/`));
+    // Started in the plugin's folder, so a bare \`server.mjs\` is a file of it too.
+    const own = program !== null || raw.cwd !== undefined || [...args, ...env.map(([, v]) => v)].some((t) => PLUGIN_FOLDER.test(t)) || args.some((a) => a !== "" && inPlugin(a));
+    if (own) {
+      const tree = treeOf(src, `tools/${name}`, "tool.md");
+      if (program !== null && !tree.files.some((f) => f.path === program)) return no(`the plugin has no program ${shown(raw.command)} that can be imported${tree.lost.has(program) ? ` (${tree.lost.get(program)})` : ""}`);
+      files.push(...tree.files);
     }
-    if (!/^[A-Za-z0-9._-]+$/.test(raw.command)) return no("its command is not one program's name");
+    if (own || format === "agent-plugins") fields.push(["plugin", plugin], ...(raw.cwd !== undefined ? [["cwd", raw.cwd] as [string, unknown]] : []));
+    if (format === "claude" && own) (raw.env = { ...(raw.env as Obj | undefined), CLAUDE_PLUGIN_ROOT: "${PLUGIN_ROOT}" });
     // The runner fills a secret into an env value and nowhere else.
-    if (format === "claude" && [...args, ...env.map(([k]) => k)].some((t) => t.includes("${"))) return no("it is written with a ${…} in its arguments, which foldrun does not fill in (only in env)");
-    fields.push(["command", raw.command], ...(args.length ? [["args", args] as [string, unknown]] : []), ...(env.length ? [["env", raw.env] as [string, unknown]] : []));
-    texts.push(raw.command, ...args, ...env.flat());
+    if (format === "claude" && [...args.map(places), ...env.map(([k]) => k)].some((t) => t.includes("${"))) return no("it is written with a ${…} in its arguments, which foldrun does not fill in (only in env)");
+    fields.push(["command", raw.command], ...(args.length ? [["args", args] as [string, unknown]] : []), ...(raw.env && Object.keys(raw.env).length ? [["env", raw.env] as [string, unknown]] : []));
+    texts.push(raw.command, ...args.map(places), ...env.flat().map(places));
     runs = `runs \`${shown([raw.command, ...args].join(" ")).slice(0, 300)}\` in the agent's sandbox`;
   }
   const secrets = [...new Set(texts.flatMap((t) => [...t.matchAll(SECRET)].map((x) => x[1]!)))];
@@ -587,7 +626,7 @@ function toolFrom(server: string, name: string, raw: unknown, m: Manifest, forma
   const description = `${server}, from the plugin ${m.displayName}${m.description ? `: ${m.description}` : ""}`.replace(/\s+/g, " ").slice(0, 400);
   // JSON is YAML: a value with a quote, a colon or a newline stays one value.
   const yaml = [["name", name], ["description", description], ...fields].map(([k, v]) => `${k}: ${JSON.stringify(v)}`);
-  return { name, server, runs, secrets, content: `---\n${yaml.join("\n")}\n---\n` };
+  return { name, server, runs, secrets, files, content: `---\n${yaml.join("\n")}\n---\n` };
 }
 
 /** The scanner over a tool file, and its command line read as a script. */

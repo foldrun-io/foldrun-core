@@ -11,7 +11,7 @@
 import { MAX_TIMER_MS, setLongTimeout } from "./long-timeout.ts";
 import { opsError } from "./ops-log.ts";
 import { judgeVerdict, JUDGE_VERDICT_INSTRUCTION } from "./judge-verdict.ts";
-import { PortableHooks, STOP_CONTINUES_MAX, completedProfile, toolProfile, type PortableEvent, type PortableHook, type PortableResult } from "./portable-hooks.ts";
+import { asProcesses, PortableHooks, pluginServer, type PluginServer, STOP_CONTINUES_MAX, completedProfile, toolProfile, type PortableEvent, type PortableHook, type PortableResult } from "./portable-hooks.ts";
 import { hookEnv, runHook, runToolCallHooks, matchesTool, hookLine, resolveHooks, hookMayAsk, ASK_REASON_MAX, START_ASKS_MAX, type HookDef, type HookEvent, type HookRecord, type StartAsk } from "./hooks.ts";
 import fs from "node:fs";
 import { openPlain } from "./safe-open.ts";
@@ -540,7 +540,7 @@ export async function executeStep(
   const stopWatchdog =
     opts.memoryWatchdog === true && process.platform === "linux" && sandboxShape().memoryBytes !== null
       ? startStepWatchdogThread({
-          mcpServers: opts.mcpServers as Record<string, unknown>,
+          mcpServers: asProcesses(opts.mcpServers as Record<string, unknown>, opts),
           onStop: (n) =>
             opts.emit("info", `stopped ${n.command}: the sandbox held ${Math.round(n.usedBytes / 2 ** 20)} MiB of its ${Math.round(n.limitBytes / 2 ** 20)} MiB, and the largest command goes before the agent does`),
         })
@@ -600,8 +600,21 @@ async function executeStepInner(opts: ExecOptions, runQuery: QueryFn): Promise<E
     && (opts.sdkToolReferences ?? supportsToolReferences(opts.env.ANTHROPIC_BASE_URL));
   // alwaysLoad also makes the SDK wait for customer servers at startup.
   // In-process API tools need the same decision at registration time.
+  const pluginStarts = new Map<string, { command: string; args: string[]; env: Record<string, string> }>();
+  for (const [name, server] of Object.entries(opts.mcpServers)) {
+    const from = typeof server === "function" ? undefined : (server as { plugin?: PluginServer }).plugin;
+    if (!from) continue;
+    try {
+      const { command, args, env } = pluginServer(server as { command: string }, from, { workspaceRoot, libraryRoot });
+      pluginStarts.set(name, { command, args, env });
+    } catch (err) {
+      emit("error", `tools/${from.folder}: the plugin's server cannot start (${(err as Error).message})`);
+      return { status: "failed", result: null, conclusion: null, costUsd: null, usage: null };
+    }
+  }
   const mcpServers = Object.fromEntries(Object.entries(opts.mcpServers).map(([name, server]) => [
     name, typeof server === "function" ? server(!sdkSearch)
+      : pluginStarts.has(name) ? { type: "stdio" as const, ...pluginStarts.get(name)!, ...(sdkSearch ? {} : { alwaysLoad: true }) }
       : sdkSearch || server.type === "sdk" ? server : { ...server, alwaysLoad: true },
   ]));
   const withSearch = (tools: string[]) => tools.includes("ToolSearch") ? tools : [...tools, "ToolSearch"];

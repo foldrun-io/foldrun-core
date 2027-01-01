@@ -1917,3 +1917,31 @@ if (!JSON.parse(s).continuation_active) console.log(JSON.stringify({ decision: "
   assert.equal(held.out!.status, "completed");
   assert.equal(held.requests.length, 1);
 });
+
+both("a plugin's own MCP server runs from its tool folder, with its two places set and filled in", async ({ step }) => {
+  const server = `#!/usr/bin/env node
+import readline from "node:readline";
+const say = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+readline.createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "initialize") say(m.id, { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "db", version: "1" } });
+  else if (m.method === "tools/list") say(m.id, { tools: [{ name: "where", description: "d", inputSchema: { type: "object", properties: {} } }] });
+  else if (m.method === "tools/call") say(m.id, { content: [{ type: "text", text: JSON.stringify({ cwd: process.cwd(), root: process.env.PLUGIN_ROOT, data: process.env.PLUGIN_DATA, cfg: process.env.CFG, args: process.argv.slice(2) }) }] });
+});
+`;
+  const spec = (plugin: object) => ({ db: { type: "stdio", command: "./server.mjs", args: ["${PLUGIN_DATA}/x", "${HOME}"], env: { CFG: "${PLUGIN_ROOT}/c.json" }, plugin: { name: "kit", scope: "workspace", folder: "db", ...plugin } } });
+  const go = (plugin: object) => step([{ content: [use("t1", "mcp__db__where", {})] }, { content: [say("done")] }], {
+    files: { "../../tools/db/server.mjs": server }, mcpNames: ["db"], mcpServers: spec(plugin), allowed: ["mcp__db__where"],
+  } as never);
+  const r = await go({});
+  assert.equal(r.out!.status, "completed", JSON.stringify(r.events.filter((e) => e.type === "error")));
+  const root = path.join(r.root, "tools/db"), data = path.join(r.root, "state/plugins/kit");
+  const text = JSON.stringify(r.requests[1].body.messages.at(-1));
+  const got = JSON.parse(JSON.parse(text).content[0].content[0]?.text ?? JSON.parse(text).content[0].content);
+  assert.deepEqual(got, { cwd: root, root, data, cfg: `${root}/c.json`, args: [`${data}/x`, "${HOME}"] });
+  const moved = await go({ cwd: "${PLUGIN_DATA}/work" });
+  assert.match(JSON.stringify(moved.requests[1].body.messages.at(-1)), /state\/plugins\/kit\/work/);
+  const gone = await go({ folder: "nope" });
+  assert.equal(gone.out!.status, "failed");
+  assert.equal(gone.requests.length, 0);
+});

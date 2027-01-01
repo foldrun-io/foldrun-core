@@ -204,19 +204,91 @@ export class PortableHooks {
       root = fs.realpathSync(hook.dir);
       // The agent works beside these files: one it changed runs nothing.
       if (treeDigest(root) !== hook.digest) return { failure: "the plugin's files changed while the agent was working" };
-      fs.mkdirSync(this.opts.dataRoot, { recursive: true });
-      data = path.join(fs.realpathSync(this.opts.dataRoot), hook.name);
-      fs.mkdirSync(data, { recursive: true });
-      if (fs.realpathSync(data) !== data) return { failure: "its data folder is a link" };
+      data = dataDir(this.opts.dataRoot, hook.name);
       program = launchOf(root, handler.command);
     } catch (err) {
       return { failure: `could not start: ${(err as Error).message}` };
     }
-    const fill = (a: string) => a.replace(/\$\{PLUGIN_(ROOT|DATA)\}/g, (_, which) => (which === "ROOT" ? root : data));
+    const fill = placesIn(root, data);
     // Python would write its cache into the plugin's folder, which has to stay as it was.
     const env = { ...this.opts.env(hook), PYTHONDONTWRITEBYTECODE: "1", PLUGIN_ROOT: root, PLUGIN_DATA: data };
     return runProgram(program[0]!, [...program.slice(1), ...handler.args.map(fill)], { cwd: root, env, input, timeoutSec: hook.timeoutSec });
   }
+}
+
+/** The two names a plugin's settings may hold; never secrets. */
+export const PLUGIN_PLACES: ReadonlySet<string> = new Set(["PLUGIN_ROOT", "PLUGIN_DATA"]);
+
+const placesIn = (root: string, data: string) => (text: string) => text.replace(/\$\{PLUGIN_(ROOT|DATA)\}/g, (_, which) => (which === "ROOT" ? root : data));
+
+/** The folder a plugin keeps things in from run to run. */
+function dataDir(dataRoot: string, name: string): string {
+  fs.mkdirSync(dataRoot, { recursive: true });
+  const data = path.join(fs.realpathSync(dataRoot), name);
+  fs.mkdirSync(data, { recursive: true });
+  if (fs.realpathSync(data) !== data) throw new Error("its data folder is a link");
+  return data;
+}
+
+/** An MCP server that came in a plugin: whose, the tool folder it is in, and
+ *  where it starts. */
+export interface PluginServer {
+  name: string;
+  scope: "workspace" | "account";
+  folder: string;
+  cwd?: string;
+}
+
+/** Why this is not a place a plugin's server may start, or null. */
+export function pluginCwdProblem(cwd: string): string | null {
+  const m = /^(?:\.|\$\{PLUGIN_(?:ROOT|DATA)\})((?:\/.*)?)$/s.exec(cwd);
+  return m && cwd !== "." && !/[\\\0]/.test(cwd) && !path.posix.normalize(`.${m[1]}`).startsWith("..") ? null : "its cwd is not a folder of the plugin";
+}
+
+/**
+ * A plugin's stdio server as the program to start: from its tool folder, with
+ * PLUGIN_ROOT and PLUGIN_DATA set and filled in where the standard fills them
+ * (args, env values, cwd). Throws when its files are not there.
+ */
+export function pluginServer(
+  server: { command: string; args?: string[]; env?: Record<string, string> },
+  plugin: PluginServer,
+  o: { workspaceRoot: string; libraryRoot: string },
+): { command: string; args: string[]; env: Record<string, string>; program: string[] } {
+  const root = fs.realpathSync(path.join(plugin.scope === "account" ? o.libraryRoot : o.workspaceRoot, "tools", plugin.folder));
+  const data = dataDir(path.join(o.workspaceRoot, "state", "plugins"), plugin.name);
+  const fill = placesIn(root, data);
+  const wanted = plugin.cwd ?? "./";
+  const wrong = pluginCwdProblem(wanted);
+  if (wrong) throw new Error(wrong);
+  const cwd = path.resolve(root, fill(wanted));
+  if (cwd.startsWith(data)) fs.mkdirSync(cwd, { recursive: true });
+  const real = fs.realpathSync(cwd);
+  if (![root, data].some((d) => real === d || real.startsWith(d + path.sep))) throw new Error("its cwd leads out of the plugin");
+  const program = [...launchOf(root, server.command), ...(server.args ?? []).map(fill)];
+  return {
+    // An MCP client here starts a server in the agent's folder and has no
+    // setting for another: the shell changes to it and becomes the program.
+    command: "/bin/sh",
+    args: ["-c", 'cd "$1" && shift && exec "$@"', "sh", real, ...program],
+    env: { ...Object.fromEntries(Object.entries(server.env ?? {}).map(([k, v]) => [k, fill(v)])), PLUGIN_ROOT: root, PLUGIN_DATA: data },
+    program,
+  };
+}
+
+/** The same servers with a plugin's as the program its process becomes: for
+ *  whoever looks for the process (step-watchdog.ts). */
+export function asProcesses(servers: Record<string, unknown>, o: { workspaceRoot: string; libraryRoot: string }): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(servers).map(([name, server]) => {
+    const s = server as { command: string; plugin?: PluginServer } | undefined;
+    if (!s || typeof s !== "object" || !s.plugin) return [name, server];
+    try {
+      const [command, ...args] = pluginServer(s, s.plugin, o).program;
+      return [name, { type: "stdio", command, args }];
+    } catch {
+      return [name, server]; // it cannot start, and the step says so
+    }
+  }));
 }
 
 /** The program a command is, and what has to come before it. A file brought by

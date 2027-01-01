@@ -92,6 +92,7 @@ import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimChars, trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
 import type { RunContext, RunInput, ConversationRecord, SessionMessage } from "./conversation.ts";
 import type { RunInputFile } from "./storage.ts";
+import type { PluginServer } from "./portable-hooks.ts";
 import { attachmentSent, deployFile, encodingProblem, fileBytes, HOOK_PROGRAM, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { replaceSource, recoverDeploy, deployGeneration } from "./deploy-journal.ts";
 import { readPlain, UnsafeFileError } from "./safe-open.ts";
@@ -553,6 +554,9 @@ export interface McpSpec {
   url?: string;
   type?: "sse";
   headers: Record<string, string>;
+  /** `plugin:` on a folder tool: the server runs as a plugin's does
+   *  (portable-hooks.ts pluginServer). `dir` is readToolDir's to say. */
+  plugin?: PluginServer;
 }
 
 /** `outward: true` in a tool's frontmatter: this one sends, posts, buys,
@@ -642,7 +646,10 @@ export function parseMcpDef(data: unknown, name: string): ToolDef | null {
   // `mcpServers: {docs: null}` (or a string, a list) is no server: skipped,
   // as the old `{ ...raw }` spread made it, never a throw in agentContext.
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-  return mcpDefOf(data as Record<string, unknown>, name);
+  const def = mcpDefOf(data as Record<string, unknown>, name);
+  // `plugin:` is a folder tool's: written in an agent there is no folder.
+  if (def?.kind === "mcp") delete def.spec.plugin;
+  return def;
 }
 
 function mcpDefOf(data: Record<string, unknown>, name: string): ToolDef | null {
@@ -661,6 +668,7 @@ function mcpDefOf(data: Record<string, unknown>, name: string): ToolDef | null {
       url,
       ...(url && data.type === "sse" ? { type: "sse" as const } : {}),
       headers: asRecord(data.headers),
+      ...(command && typeof data.plugin === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(data.plugin) ? { plugin: { name: data.plugin, scope: "workspace" as const, folder: "", ...(typeof data.cwd === "string" ? { cwd: data.cwd } : {}) } } : {}),
     },
   };
 }
@@ -754,7 +762,7 @@ export function parseToolDef(
     }
     return { kind: "http", name, spec: { ...api, ...(guide ? { guide } : {}), websocket } };
   }
-  if (kind === "mcp") return parseMcpDef(data, name);
+  if (kind === "mcp") return mcpDefOf(data, name);
   if (kind === "script") {
     // `guide` is the body's, never the frontmatter's: an author's `guide:`
     // would otherwise ride to the model in place of the manual.
@@ -905,6 +913,10 @@ function readToolDir(dir: string, scope: "workspace" | "account" = "workspace"):
       // `outward: true` rides on the definition so a caller that resolved the
       // grants — `check` — can ask which agents can act outside the workspace
       // without reading every tool file a second time.
+      if (def?.kind === "mcp" && def.spec.plugin) {
+        if (folder) def.spec.plugin = { ...def.spec.plugin, scope, folder };
+        else delete def.spec.plugin; // a lone file has no folder to run from
+      }
       if (def) out[def.name] = toolIsOutward(d) ? { ...def, outward: true } : def;
       else broken.push(`${fallbackName}: no base, run, command or fenced code block — nothing to call`);
     } catch (err) {

@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { executeStep, type ExecOptions, type QueryFn } from "../src/step-exec.ts";
 import { readHookDef, STEP_HOOK_EVENTS } from "../src/hooks.ts";
-import { launchOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, type PortableEvent } from "../src/portable-hooks.ts";
+import { asProcesses, launchOf, parsePortableHooks, pluginPath, PORTABLE_HOOKS_SCHEMA, readPortableAnswer, toolProfile, type PortableEvent } from "../src/portable-hooks.ts";
 
 type Out = Record<string, any> | undefined;
 type Fire = (event: string, input?: Record<string, unknown>) => Promise<Out>;
@@ -233,4 +233,14 @@ test("a handler that hangs, floods or leaves a child behind ends", async () => {
   plugin(w, "loud", { PreToolUse: '!process.stdout.write("x".repeat(3e6));' });
   await step(w, ["slow"], async (fire) => assert.match(denied(await fire("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" } }))!, /timed out after 1s/));
   await step(w, ["loud"], async (fire) => assert.match(denied(await fire("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" } }))!, /more than a hook may/));
+});
+
+test("the watchdog is told the program a plugin's server becomes, not the shell that starts it", () => {
+  const w = workspace();
+  const dir = path.join(w.ws, "tools/db");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "s.mjs"), "#!/usr/bin/env node\n");
+  const plain = { type: "stdio", command: "npx", args: ["x"] };
+  const out = asProcesses({ plain, db: { type: "stdio", command: "./s.mjs", args: ["${PLUGIN_ROOT}"], plugin: { name: "kit", scope: "workspace", folder: "db" } } }, { workspaceRoot: w.ws, libraryRoot: "/none" });
+  assert.deepEqual(out, { plain, db: { type: "stdio", command: process.execPath, args: [path.join(dir, "s.mjs"), dir] } });
 });

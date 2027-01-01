@@ -359,6 +359,8 @@ const TOOL: FieldSpec[] = [
   { key: "code", type: "string", help: "script: the program inline" },
   { key: "command", type: "string", help: "mcp: the server's command" },
   { key: "env", type: "object", help: "mcp: its environment" },
+  { key: "plugin", type: "string", help: "mcp, a folder tool: the plugin it came in — its command (./bin/server) runs from the tool's folder, with PLUGIN_ROOT and PLUGIN_DATA (state/plugins/<plugin>) set and filled in args:, env: and cwd:" },
+  { key: "cwd", type: "string", help: "mcp, with plugin: where it starts — ./dir, ${PLUGIN_ROOT}/dir or ${PLUGIN_DATA}/dir; the tool's folder by default" },
   { key: "url", type: "string", help: "alone: an MCP server over http; with operations:, mutations: or persisted: a GraphQL endpoint; ws:// or wss://: a WebSocket" },
   { key: "protocols", type: ["list", "string"], help: "websocket: the subprotocols to offer (Sec-WebSocket-Protocol), in order" },
   { key: "guide", type: "string", legacy: true, help: "ignored — the guide is the body" },

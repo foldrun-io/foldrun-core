@@ -24,6 +24,7 @@
 // target, not taken on trust from the manifest: a manifest is the sender's
 // claim, the files are what will run.
 
+import { PLUGIN_PLACES } from "./portable-hooks.ts";
 import fs from "node:fs";
 import path from "node:path";
 import matter, { configMatter } from "./matter.ts";
@@ -530,7 +531,7 @@ function needsOf(tenant: string, workspace: string, exists: boolean, files: Depl
     // server's env) — not the prose, where ${PATH} is a shell variable.
     if (/^(agents\/[^/]+\/agent\.md|tools\/.+\.md)$/.test(f.path)) {
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(f.content)?.[1] ?? "";
-      for (const m of fm.matchAll(/\$\{([A-Z][A-Z0-9_]*)\}/g)) need.secrets.add(m[1]!);
+      for (const m of fm.matchAll(/\$\{([A-Z][A-Z0-9_]*)\}/g)) if (!PLUGIN_PLACES.has(m[1]!)) need.secrets.add(m[1]!);
     }
     if (/^flows\/.+\.md$/.test(f.path)) {
       let steps: ReturnType<typeof parseFlow>["steps"] = [];
